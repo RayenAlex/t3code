@@ -140,6 +140,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
 }));
 
 it("applies saved Magpie settings live and refreshes CPA only on a button click", async () => {
+  using _registry = { [Symbol.dispose]: () => appAtomRegistry.reset() };
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
