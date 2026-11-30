@@ -4,11 +4,18 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
+interface TextDeltaTiming {
+  readonly firstDeltaAtMs: number;
+  readonly lastDeltaAtMs: number;
+  readonly contentTokens?: number;
+}
+
 export interface ProviderTextDeltaUpdate {
   readonly turnId: string;
   readonly itemId: string;
   readonly text: string;
   readonly completed: boolean;
+  readonly outputTiming?: TextDeltaTiming;
 }
 
 export interface ProviderTextDeltaCoalescer {
@@ -16,11 +23,13 @@ export interface ProviderTextDeltaCoalescer {
     readonly turnId: string;
     readonly itemId: string;
     readonly delta: string;
+    readonly emittedAtMs?: number;
   }) => Effect.Effect<void>;
   readonly complete: (input: {
     readonly turnId: string;
     readonly itemId: string;
     readonly finalText?: string;
+    readonly contentTokens?: number;
     readonly emitEmpty?: boolean;
   }) => Effect.Effect<string>;
   readonly flushTurn: (turnId: string) => Effect.Effect<void>;
@@ -31,6 +40,7 @@ interface BufferedProviderText {
   readonly itemId: string;
   readonly text: string;
   readonly dirty: boolean;
+  readonly outputTiming?: TextDeltaTiming;
 }
 
 function providerTextBufferKey(turnId: string, itemId: string): string {
@@ -66,6 +76,7 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
               itemId: message.itemId,
               text: message.text,
               completed: options.completed,
+              ...(message.outputTiming === undefined ? {} : { outputTiming: message.outputTiming }),
             });
           }
           const emitUpdates = Effect.forEach(updates, input.emit, { discard: true });
@@ -97,7 +108,7 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
     });
 
     return {
-      append: ({ turnId, itemId, delta }) =>
+      append: ({ turnId, itemId, delta, emittedAtMs }) =>
         delta.length === 0
           ? Effect.void
           : Effect.uninterruptible(
@@ -107,12 +118,26 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
                     yield* Ref.update(buffered, (current) => {
                       const key = providerTextBufferKey(turnId, itemId);
                       const existing = current.get(key);
+                      const previousTiming = existing?.outputTiming;
+                      const usableTimestamp =
+                        emittedAtMs !== undefined &&
+                        (existing === undefined ||
+                          (previousTiming !== undefined &&
+                            emittedAtMs >= previousTiming.lastDeltaAtMs));
                       const next = new Map(current);
                       next.set(key, {
                         turnId,
                         itemId,
                         text: `${existing?.text ?? ""}${delta}`,
                         dirty: true,
+                        ...(usableTimestamp
+                          ? {
+                              outputTiming: {
+                                firstDeltaAtMs: previousTiming?.firstDeltaAtMs ?? emittedAtMs,
+                                lastDeltaAtMs: emittedAtMs,
+                              },
+                            }
+                          : {}),
                       });
                       return next;
                     });
@@ -128,14 +153,30 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
                 }
               }),
             ),
-      complete: ({ turnId, itemId, finalText, emitEmpty = true }) =>
+      complete: ({ turnId, itemId, finalText, contentTokens, emitEmpty = true }) =>
         flushLock.withPermit(
           Effect.gen(function* () {
             const key = providerTextBufferKey(turnId, itemId);
             const existing = (yield* Ref.get(buffered)).get(key);
             const text = finalText !== undefined ? finalText : (existing?.text ?? "");
             if (emitEmpty || text.length > 0) {
-              yield* input.emit({ turnId, itemId, text, completed: true });
+              // A completion can replace buffered text. Its count only matches the
+              // observed window when all of that text arrived as deltas.
+              const timing = existing?.text === text ? existing.outputTiming : undefined;
+              yield* input.emit({
+                turnId,
+                itemId,
+                text,
+                completed: true,
+                ...(timing === undefined
+                  ? {}
+                  : {
+                      outputTiming: {
+                        ...timing,
+                        ...(contentTokens === undefined ? {} : { contentTokens }),
+                      },
+                    }),
+              });
             }
             yield* Ref.update(buffered, (current) => {
               const next = new Map(current);

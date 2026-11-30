@@ -234,6 +234,7 @@ import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
+import * as GitCommitPanel from "./git/GitCommitPanel.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { assertCheckoutIdle } from "./git/sharedCheckoutGuard.ts";
 import { refreshPushedPullRequests } from "./git/refreshPushedPullRequests.ts";
@@ -1567,6 +1568,7 @@ export const layerWsRpc = (
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
       const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
+      const gitCommitPanel = yield* GitCommitPanel.GitCommitPanel;
       const review = yield* ReviewService.ReviewService;
       const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
       const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
@@ -1958,6 +1960,7 @@ export const layerWsRpc = (
           },
           settings,
           magpieGlmQuotaSettings: magpieGlmQuota !== undefined,
+          magpieCpaQuotaRefresh: magpieGlmQuota !== undefined,
           ...(magpieGlmQuota?.binding && currentSession.scopes.includes(AuthProvidersManageScope)
             ? { magpieGlmQuota: magpieGlmQuota.binding }
             : {}),
@@ -3329,6 +3332,19 @@ export const layerWsRpc = (
             .pipe(Effect.map((cancelled) => ({ cancelled }))),
         [WS_METHODS.vcsRefreshStatus]: (input) =>
           vcsStatusBroadcaster.refreshStatus(input.cwd, { localOnly: input.localOnly ?? false }),
+        [WS_METHODS.gitPanelInspect]: gitCommitPanel.inspect,
+        [WS_METHODS.gitPanelLog]: gitCommitPanel.log,
+        [WS_METHODS.gitPanelDiff]: gitCommitPanel.diff,
+        [WS_METHODS.gitPanelApply]: (input) =>
+          gitCommitPanel
+            .apply(input)
+            .pipe(
+              Effect.tap(({ path }) =>
+                vcsStatusBroadcaster
+                  .refreshStatus(path, { localOnly: input.action.kind !== "push" })
+                  .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach),
+              ),
+            ),
         [WS_METHODS.vcsPull]: (input) =>
           gitWorkflow.pullCurrentBranch(input.cwd).pipe(
             Effect.matchCauseEffect({

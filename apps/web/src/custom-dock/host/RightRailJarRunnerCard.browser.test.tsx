@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import "~/index.css";
 
 import { render } from "../../../test/render";
 import {
@@ -54,7 +55,7 @@ const WEB_PROJECT = {
   scripts: ["dev", "build:prod", "build:stage"],
 } as const;
 
-it("runs mvn-op, JAR, and mvn-p actions in single-module mode and toggles collapse", async () => {
+it("keeps a single JAR on one row, with native launch and packaging behind More", async () => {
   const onRun = vi.fn();
   await using screen = await render(
     <RightRailJarRunnerCard
@@ -72,18 +73,33 @@ it("runs mvn-op, JAR, and mvn-p actions in single-module mode and toggles collap
     />,
   );
 
-  await screen.getByRole("button", { name: "Run" }).click();
-  await screen.getByRole("button", { name: "JAR run" }).click();
-  await screen.getByRole("button", { name: "Package" }).click();
+  const card = screen.getByRole("region", { name: "JAR runner" });
+  const run = card.getByRole("button", { name: "Run", exact: true });
+  const more = card.getByRole("button", { name: "More actions" });
+  const native = card.getByRole("button", { name: "JAR run", exact: true });
+  const configure = card.getByRole("button", { name: "Configure profile and ports" });
+
+  await expect.element(configure).toHaveAttribute("aria-expanded", "false");
+  await expect.element(more).toHaveAttribute("aria-expanded", "false");
+  await expect.element(native).not.toBeInTheDocument();
+  expect(card.element().getBoundingClientRect().height).toBeLessThanOrEqual(44);
+
+  await run.click();
+  await more.click();
+  await native.click();
+  await card.getByRole("button", { name: "Package" }).click();
   expect(onRun).toHaveBeenNthCalledWith(1, SINGLE_MODULE[0]!.module, "mvn-op");
   expect(onRun).toHaveBeenNthCalledWith(2, SINGLE_MODULE[0]!.module, "jar");
   expect(onRun).toHaveBeenNthCalledWith(3, SINGLE_MODULE[0]!.module, "mvn-p");
 
-  await screen.getByRole("button", { name: "Collapse JAR runner" }).click();
-  await expect.element(screen.getByRole("button", { name: "Run" })).not.toBeInTheDocument();
-
-  await screen.getByRole("button", { name: "Expand JAR runner" }).click();
-  await expect.element(screen.getByRole("button", { name: "Run" })).toBeVisible();
+  await configure.click();
+  await expect.element(native).not.toBeInTheDocument();
+  await expect.element(card.getByLabelText("Profile")).toBeVisible();
+  await more.click();
+  await expect.element(card.getByLabelText("Profile")).not.toBeInTheDocument();
+  await more.click();
+  await expect.element(run).toBeVisible();
+  expect(card.element().getBoundingClientRect().height).toBeLessThanOrEqual(44);
 });
 
 it("lists multiple modules with independent controls, custom config chips, and batch actions", async () => {
@@ -109,11 +125,12 @@ it("lists multiple modules with independent controls, custom config chips, and b
     />,
   );
 
-  await expect.element(screen.getByText("1/3 running")).toBeVisible();
-  await expect.element(screen.getByText("gznqi")).toBeVisible();
-  await expect.element(screen.getByText("local2")).toBeVisible();
-  await expect.element(screen.getByText(":9021")).toBeVisible();
-  await expect.element(screen.getByText("debug 50058")).toBeVisible();
+  await expect.element(screen.getByText("1/3", { exact: true })).toBeVisible();
+  const expand = screen.getByRole("button", { name: "Expand JAR runner" });
+  const gznqiRun = screen.getByRole("button", { name: "gznqi Run", exact: true });
+  await expect.element(expand).toHaveAttribute("aria-expanded", "false");
+  await expect.element(expand).toHaveAccessibleDescription("1/3 running");
+  await expect.element(gznqiRun).not.toBeInTheDocument();
   await expect.element(screen.getByText("sms failed")).toBeVisible();
 
   await screen.getByRole("button", { name: "Start all (mvn-op, unique debug ports)" }).click();
@@ -122,7 +139,12 @@ it("lists multiple modules with independent controls, custom config chips, and b
   expect(onRunAll).toHaveBeenNthCalledWith(1, "mvn-op");
   expect(onRunAll).toHaveBeenNthCalledWith(2, "jar");
   expect(onStopAll).toHaveBeenCalledTimes(1);
+  await expect.element(expand).toHaveAttribute("aria-expanded", "false");
 
+  await expand.click();
+  await expect.element(gznqiRun).toBeVisible();
+  await expect.element(screen.getByText("local2:9021", { exact: true })).toBeVisible();
+  await screen.getByRole("button", { name: "More actions for sms" }).click();
   await screen.getByRole("button", { name: "sms JAR run" }).click();
   expect(onRun).toHaveBeenCalledWith(MULTI_MODULES[2]!.module, "jar");
 
@@ -131,6 +153,10 @@ it("lists multiple modules with independent controls, custom config chips, and b
 
   await screen.getByRole("button", { name: "Open gznqi-websocket terminal" }).click();
   expect(onOpenTerminal).toHaveBeenCalledWith("term-2");
+
+  await screen.getByRole("button", { name: "Collapse JAR runner" }).click();
+  await expand.click();
+  await expect.element(screen.getByRole("button", { name: "sms JAR run" })).not.toBeInTheDocument();
 });
 
 it("edits module profile and ports inline and previews the resulting mvn-op command", async () => {
@@ -174,6 +200,7 @@ it("edits module profile and ports inline and previews the resulting mvn-op comm
 
   await using screen = await render(<StatefulHarness />);
 
+  await screen.getByRole("button", { name: "Expand JAR runner" }).click();
   await screen.getByRole("button", { name: "Configure gznqi profile and ports" }).click();
   await screen.getByRole("button", { name: "local2" }).click();
   await screen.getByLabelText("Server port").fill("9021");
@@ -187,6 +214,10 @@ it("edits module profile and ports inline and previews the resulting mvn-op comm
     )
     .toBeVisible();
 
+  await screen.getByLabelText("Server port").fill("65536");
+  await expect
+    .element(screen.getByRole("button", { name: "gznqi Run", exact: true }))
+    .toBeDisabled();
   await screen.getByRole("button", { name: "Reset defaults" }).click();
   await expect.element(screen.getByText("mvn-op --debug-port=50055")).toBeVisible();
 });
@@ -220,10 +251,16 @@ it("runs npm dev and build scripts for a lone front-end project", async () => {
     />,
   );
 
-  await expect.element(screen.getByRole("region", { name: "Quick run" })).toBeInTheDocument();
+  const card = screen.getByRole("region", { name: "Quick run" });
+  const builds = card.getByRole("button", { name: "Build scripts" });
+  await expect.element(card).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Run" })).not.toBeInTheDocument();
+  await expect.element(builds).toHaveAttribute("aria-expanded", "false");
+  await expect.element(card.getByRole("button", { name: "build:prod" })).not.toBeInTheDocument();
+  expect(card.element().getBoundingClientRect().height).toBeLessThanOrEqual(44);
 
   await screen.getByRole("button", { name: "dev" }).click();
+  await builds.click();
   await screen.getByRole("button", { name: "build:prod" }).click();
   await screen.getByRole("button", { name: "build:stage" }).click();
   expect(onRunNpm).toHaveBeenNthCalledWith(1, WEB_PROJECT, "dev");
@@ -236,8 +273,8 @@ it("runs npm dev and build scripts for a lone front-end project", async () => {
   await screen.getByRole("button", { name: "Open runner terminal" }).click();
   expect(onOpenTerminal).toHaveBeenCalledWith("term-1");
 
-  await screen.getByRole("button", { name: "Collapse quick run" }).click();
-  await expect.element(screen.getByRole("button", { name: "dev" })).not.toBeInTheDocument();
+  await builds.click();
+  await expect.element(screen.getByRole("button", { name: "dev" })).toBeVisible();
 });
 
 it("edits the npm proxy target inline and previews the dev command that carries it", async () => {
@@ -287,10 +324,14 @@ it("edits the npm proxy target inline and previews the dev command that carries 
   await proxyInput.fill("http://10.0.0.1:9021; npm run build");
   await expect.element(screen.getByText("Enter a port, host:port, or http(s) URL")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "dev" })).toBeDisabled();
-  await expect.element(screen.getByRole("button", { name: "build:prod" })).toBeEnabled();
 
   await screen.getByRole("button", { name: "Reset defaults" }).click();
   await expect.element(screen.getByText("npm run dev")).toBeVisible();
+
+  await proxyInput.fill("invalid target");
+  await screen.getByRole("button", { name: "Build scripts" }).click();
+  await expect.element(proxyInput).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "build:prod" })).toBeEnabled();
 });
 
 it("lists an npm project beside JAR modules with its own controls and backend port picks", async () => {
@@ -299,44 +340,73 @@ it("lists an npm project beside JAR modules with its own controls and backend po
   const onStop = vi.fn();
   const onChangeConfig = vi.fn();
 
-  await using screen = await render(
-    <RightRailJarRunnerCard
-      canRun
-      busyKey={null}
-      modules={[
-        MULTI_MODULES[0]!,
-        {
-          module: WEB_PROJECT,
-          run: { command: "npm:dev", terminalId: "term-3", running: true },
-          config: { ...EMPTY_MODULE_CONFIG, proxyTarget: "http://10.0.0.1:9021" },
-          availableProfiles: [],
-        },
-      ]}
-      error={null}
-      onRun={vi.fn()}
-      onRunNpm={onRunNpm}
-      onRunAll={onRunAll}
-      onOpenTerminal={vi.fn()}
-      onStop={onStop}
-      onStopAll={vi.fn()}
-      onChangeConfig={onChangeConfig}
-    />,
-  );
+  function StatefulHarness() {
+    const jar = MULTI_MODULES[0]!;
+    const [jarConfig, setJarConfig] = useState(jar.config);
+    return (
+      <RightRailJarRunnerCard
+        canRun
+        busyKey={null}
+        modules={[
+          { ...jar, config: jarConfig },
+          {
+            module: WEB_PROJECT,
+            run: { command: "npm:dev", terminalId: "term-3", running: true },
+            config: { ...EMPTY_MODULE_CONFIG, proxyTarget: "http://10.0.0.1:9021" },
+            availableProfiles: [],
+          },
+        ]}
+        error={null}
+        onRun={vi.fn()}
+        onRunNpm={onRunNpm}
+        onRunAll={onRunAll}
+        onOpenTerminal={vi.fn()}
+        onStop={onStop}
+        onStopAll={vi.fn()}
+        onChangeConfig={(moduleId, next) => {
+          if (moduleId === jar.module.id) setJarConfig(next);
+          onChangeConfig(moduleId, next);
+        }}
+      />
+    );
+  }
 
-  await expect.element(screen.getByRole("region", { name: "Quick run" })).toBeInTheDocument();
-  await expect.element(screen.getByText("2/2 running")).toBeVisible();
+  const container = document.createElement("div");
+  container.style.width = "260px";
+  await using screen = await render(<StatefulHarness />, { container });
+
+  const card = screen.getByRole("region", { name: "Quick run" });
+  await expect.element(screen.getByText("2/2", { exact: true })).toBeVisible();
+  await expect
+    .element(screen.getByRole("button", { name: "Configure web backend target" }))
+    .not.toBeInTheDocument();
+  expect(card.element().getBoundingClientRect().height).toBeLessThanOrEqual(36);
+
+  await screen.getByText("Quick run", { exact: true }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse quick run" }))
+    .toHaveAttribute("aria-expanded", "true");
   await expect.element(screen.getByText("10.0.0.1:9021")).toBeVisible();
+  expect(card.element().getBoundingClientRect().height).toBeLessThanOrEqual(122);
   await expect
     .element(screen.getByRole("button", { name: "Start all (mvn-op, unique debug ports)" }))
     .not.toBeInTheDocument();
 
+  await screen.getByRole("button", { name: "Configure gznqi profile and ports" }).click();
+  const serverPort = screen.getByLabelText("Server port");
+  await serverPort.fill("9032");
   await screen.getByRole("button", { name: "Configure web backend target" }).click();
-  await screen.getByRole("button", { name: "gznqi :9021" }).click();
+  await expect.element(serverPort).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "gznqi :9032" }).click();
   expect(onChangeConfig).toHaveBeenCalledWith("npm:web", {
     ...EMPTY_MODULE_CONFIG,
-    proxyTarget: "9021",
+    proxyTarget: "9032",
   });
 
+  await screen.getByRole("button", { name: "Build scripts for web" }).click();
+  await expect
+    .element(screen.getByLabelText("Backend URL / port (PROXY_TARGET)"))
+    .not.toBeInTheDocument();
   await screen.getByRole("button", { name: "web npm run build:stage" }).click();
   expect(onRunNpm).toHaveBeenCalledWith(WEB_PROJECT, "build:stage");
   expect(onRunAll).not.toHaveBeenCalled();
@@ -345,7 +415,8 @@ it("lists an npm project beside JAR modules with its own controls and backend po
   expect(onStop).toHaveBeenCalledWith("npm:web", "term-3");
 });
 
-it("hides the proxy settings for an npm project without a dev script", async () => {
+it("offers builds on demand without proxy settings for an npm project without dev", async () => {
+  const onRunNpm = vi.fn();
   await using screen = await render(
     <RightRailJarRunnerCard
       canRun
@@ -360,7 +431,7 @@ it("hides the proxy settings for an npm project without a dev script", async () 
       ]}
       error={null}
       onRun={vi.fn()}
-      onRunNpm={vi.fn()}
+      onRunNpm={onRunNpm}
       onRunAll={vi.fn()}
       onOpenTerminal={vi.fn()}
       onStop={vi.fn()}
@@ -372,7 +443,11 @@ it("hides the proxy settings for an npm project without a dev script", async () 
   await expect
     .element(screen.getByRole("button", { name: "Configure backend target" }))
     .not.toBeInTheDocument();
-  await expect.element(screen.getByRole("button", { name: "build" })).toBeVisible();
+  const build = screen.getByRole("button", { name: "build", exact: true });
+  await expect.element(build).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Build scripts" }).click();
+  await build.click();
+  expect(onRunNpm).toHaveBeenCalledWith({ ...WEB_PROJECT, scripts: ["build"] }, "build");
 });
 
 it("stores npm proxy targets next to JAR module settings", () => {

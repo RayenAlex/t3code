@@ -193,6 +193,22 @@ describe("quietThreadAtom", () => {
     expect(thread.read()).toBe(first);
   });
 
+  it("keeps the same value as the live response timing advances", () => {
+    const outputTiming = { firstDeltaAtMs: 1000, lastDeltaAtMs: 1100 };
+    using thread = setup(withItem({ ...assistant, outputTiming }));
+    const first = thread.read();
+    thread.push(
+      withItem({
+        ...assistant,
+        text: "Hello",
+        updatedAt: later,
+        outputTiming: { ...outputTiming, lastDeltaAtMs: 1300 },
+      }),
+    );
+    expect(thread.read()).toBe(first);
+    expect(first?.projection.turnItems[0]).not.toHaveProperty("outputTiming");
+  });
+
   it("passes a structure change on", () => {
     const thread = setup(withItem(assistant));
     const first = thread.read();

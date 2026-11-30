@@ -1,4 +1,5 @@
 import { WS_METHODS } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 
 import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from "./runtime.ts";
@@ -11,6 +12,35 @@ export function createGitEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
 ) {
   return {
+    panelSnapshot: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:git:panel-snapshot",
+      tag: WS_METHODS.gitPanelInspect,
+    }),
+    panelLog: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:git:panel-log",
+      tag: WS_METHODS.gitPanelLog,
+    }),
+    panelDiff: createEnvironmentRpcQueryAtomFamily(runtime, {
+      label: "environment-data:git:panel-diff",
+      tag: WS_METHODS.gitPanelDiff,
+    }),
+    panelApply: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:git:panel-apply",
+      tag: WS_METHODS.gitPanelApply,
+      scheduler: vcsCommandScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.worktreePath ?? input.cwd]),
+      },
+      onSettled: ({ environmentId, input }, registry) =>
+        input.action.kind === "deleteBranch"
+          ? invalidateCachedVcsRefs(registry, {
+              environmentId,
+              cwd: input.worktreePath ?? input.cwd,
+            })
+          : Effect.void,
+    }),
     pullRequestResolution: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:git:resolve-pull-request",
       tag: WS_METHODS.gitResolvePullRequest,

@@ -154,6 +154,43 @@ describe("CodexAdapterV2 assistant message streaming", () => {
       assert.equal((yield* Ref.get(updates)).length, 2);
     }),
   );
+
+  it.effect("does not attach a count to timing for different or incompletely timed text", () =>
+    Effect.gen(function* () {
+      const updates = yield* Ref.make<ReadonlyArray<ProviderTextDeltaUpdate>>([]);
+      const coalescer = yield* makeProviderTextDeltaCoalescer({
+        flushIntervalMs: 50,
+        emit: (update) => Ref.update(updates, (current) => [...current, update]),
+      });
+      const turnId = "turn-1";
+      yield* coalescer.append({ turnId, itemId: "corrected", delta: "Partial", emittedAtMs: 1000 });
+      yield* coalescer.append({ turnId, itemId: "corrected", delta: " text", emittedAtMs: 1200 });
+      yield* coalescer.complete({
+        turnId,
+        itemId: "corrected",
+        finalText: "Different text",
+        contentTokens: 3,
+      });
+      yield* coalescer.append({ turnId, itemId: "untimed", delta: "First part" });
+      yield* coalescer.append({
+        turnId,
+        itemId: "untimed",
+        delta: ", second part",
+        emittedAtMs: 1200,
+      });
+      yield* coalescer.append({
+        turnId,
+        itemId: "untimed",
+        delta: ", last part",
+        emittedAtMs: 1400,
+      });
+      yield* coalescer.complete({ turnId, itemId: "untimed", contentTokens: 8 });
+      assert.deepEqual(
+        (yield* Ref.get(updates)).map(({ outputTiming }) => outputTiming),
+        [undefined, undefined],
+      );
+    }),
+  );
 });
 
 describe("CodexAdapterV2 runtime policy", () => {
@@ -1776,8 +1813,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                           Effect.andThen(client.request(method, params)),
                         ),
                       handleServerNotification: (method, handler) =>
-                        client.handleServerNotification(method, (payload) =>
-                          onNotification(method).pipe(Effect.andThen(handler(payload))),
+                        client.handleServerNotification(method, (payload, notification) =>
+                          onNotification(method).pipe(
+                            Effect.andThen(handler(payload, notification)),
+                          ),
                         ),
                       raw: {
                         ...client.raw,
@@ -3759,6 +3798,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           params: {
             threadId: nativeThreadId,
             turnId: nativeTurnId,
+            contentTokenCount: 6,
             item: {
               type: "agentMessage",
               id,
@@ -3779,6 +3819,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             prompt: "Alert me, then finish.",
           }),
           agentMessage("call_alert_1", "I found an important detail.", "async"),
+          ...["Here is ", "the ordinary final answer."].map((delta, index) => ({
+            type: "emit_inbound" as const,
+            label: `text-${index}`,
+            frame: {
+              method: "item/agentMessage/delta",
+              emittedAtMs: 1_795_858_000_000 + index * 200,
+              params: {
+                threadId: nativeThreadId,
+                turnId: nativeTurnId,
+                itemId: "msg_final",
+                delta,
+              },
+            },
+          })),
           agentMessage("msg_final", "Here is the ordinary final answer.", null),
           {
             type: "emit_inbound",
@@ -3827,6 +3881,12 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         } = item.turnItem as typeof item.turnItem & { messageId?: unknown; text?: unknown };
         return rest;
       };
+      assert.equal(Reflect.get(classification("call_alert_1"), "outputTiming"), undefined);
+      assert.deepEqual(Reflect.get(classification("msg_final"), "outputTiming"), {
+        firstDeltaAtMs: 1_795_858_000_000,
+        lastDeltaAtMs: 1_795_858_000_200,
+        contentTokens: 6,
+      });
       assert.notDeepEqual(classification("call_alert_1"), classification("msg_final"));
     }).pipe(
       Effect.provide(

@@ -62,6 +62,7 @@ export class CodexAppServerClient extends Context.Service<
       method: M,
       handler: (
         payload: CodexRpc.ServerNotificationParamsByMethod[M],
+        notification: CodexProtocol.CodexAppServerIncomingNotification,
       ) => Effect.Effect<void, CodexError.CodexAppServerError>,
     ) => Effect.Effect<void>;
     readonly handleUnknownServerRequest: (
@@ -84,6 +85,7 @@ type ServerRequestHandler = (
 ) => Effect.Effect<unknown, CodexError.CodexAppServerError>;
 type ServerNotificationHandler = (
   payload: unknown,
+  notification: CodexProtocol.CodexAppServerIncomingNotification,
 ) => Effect.Effect<void, CodexError.CodexAppServerError>;
 
 /** The generated `turn/start` schema omits these fields; this is what the wire accepts. */
@@ -192,7 +194,7 @@ export const make = Effect.fn("effect-codex-app-server/CodexAppServerClient.make
       return decodeNotificationPayload(notification.method, schema, notification.params).pipe(
         Effect.tapError(warnUndecodableNotification),
         Effect.flatMap((decoded) =>
-          Effect.forEach(handlers, (handler) => handler(decoded), { discard: true }),
+          Effect.forEach(handlers, (handler) => handler(decoded, notification), { discard: true }),
         ),
         Effect.ignore,
       );

@@ -266,6 +266,9 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   promptCacheTtlMs: Schema.optional(PositiveInt),
   autoCompactThreshold: Schema.optional(PositiveInt),
   promptCacheExpiresAt: Schema.optional(Schema.String),
+  responseCompletion: Schema.optionalKey(
+    Schema.Struct({ itemId: TurnItemId, completedAtMs: NonNegativeInt, outputTokens: PositiveInt }),
+  ),
   updatedAt: Schema.String,
 });
 export type OrchestrationV2ProviderTurnTokenUsage =
@@ -1786,6 +1789,12 @@ export type OrchestrationV2ModelSwitch = typeof OrchestrationV2ModelSwitch.Type;
 
 const AssistantMessagePhase = Schema.Literals(["commentary", "partial_answer", "final_answer"]);
 
+const AssistantOutputTiming = Schema.Struct({
+  firstDeltaAtMs: NonNegativeInt,
+  lastDeltaAtMs: NonNegativeInt,
+  contentTokens: Schema.optionalKey(NonNegativeInt),
+});
+
 const OrchestrationV2TurnItemBaseFields = {
   /** Wire-only cursor for collapsed work; persisted items keep their complete history. */
   deferredWork: Schema.optionalKey(
@@ -1940,6 +1949,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     ...OrchestrationV2TurnItemBaseFields,
     type: Schema.Literal("assistant_message"),
     phase: Schema.optional(AssistantMessagePhase),
+    outputTiming: Schema.optionalKey(AssistantOutputTiming),
     /** The provider sent this mid-turn, apart from the turn's answer. */
     delivery: Schema.optional(Schema.Literal("async")),
     messageId: MessageId,
@@ -2843,6 +2853,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     ...OrchestrationV2TurnItemJsonBaseFields,
     type: Schema.Literal("assistant_message"),
     phase: Schema.optional(AssistantMessagePhase),
+    outputTiming: Schema.optionalKey(AssistantOutputTiming),
     /** The provider sent this mid-turn, apart from the turn's answer. */
     delivery: Schema.optional(Schema.Literal("async")),
     messageId: MessageId,

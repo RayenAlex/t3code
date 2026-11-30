@@ -48,15 +48,17 @@ store and is not sent back to the client.
 Save to apply the setting immediately. This does not change the routing or login
 of your Claude Code or Codex instances. If a GLM model is exposed under a different
 name, enter its exact ID as a model alias. The card appears in the open right rail
-when that model is selected. Re-reading shows Magpie's cached quota; it does not
-refresh the vendor's quota or identify which account handled the last message.
+when that model is selected. The GLM card re-reads Magpie's cached quota. The
+card does not identify which account handled the last message.
 
 To display GPT quota, turn on **Show GPT quota** and save. For a route through
 Magpie's `cpa` provider, enter `cpa` as the **Magpie GPT provider ID**. Leave the
 provider ID blank to use Magpie's built-in Codex subscription. If the selected
 provider has multiple cards, enter its exact account login or alias as shown in
-Magpie. T3 only reads the cached card on Magpie with the same gateway key; no
-CLIProxyAPI management address or key is needed. It shows the balance or quota
+Magpie. Opening the card reads Magpie's cache. With `cpa` selected, clicking
+refresh asks Magpie to refresh that quota using the saved gateway key. The key
+must allow quota refresh; a read-only key can only read the cache. T3 does not
+need a CLIProxyAPI management address or key. It shows the balance or quota
 windows that Magpie reports, not a percentage inferred from the balance or from
 request counts. For models without GPT in their ID or name, enter the exact ID as
 an alias. GPT quota normally appears for instances using that gateway. If your

@@ -284,6 +284,7 @@ import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { Kbd } from "../ui/kbd";
 import { useSoftwareKeyboardOpen } from "../../hooks/useSoftwareKeyboardOpen";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { ComposerContextMeter } from "../../custom-dock/composer-context/ComposerContextMeter";
 import { publishComposerQuotaSelection } from "../../custom-dock/host/composerQuotaSelection";
 import { usePanelAnimationSettings } from "../../panelAnimations";
 import { readEnvironmentScope, readPreparedConnection } from "../../state/session";
@@ -2538,20 +2539,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     setPrompt(savedValue);
   };
   const saveCitationDraftToPromptStable = useStableCallback(saveCitationDraftToPrompt);
+  const canCompactThreadContext =
+    !compactDisabled &&
+    !noProviderAvailable &&
+    activePendingApproval === null &&
+    pendingUserInputs.length === 0 &&
+    phase !== "running" &&
+    !isSendBusy &&
+    Boolean(activeThreadId);
   const compactThreadContext = () => {
     if (
-      !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) ||
-      compactDisabled ||
-      noProviderAvailable ||
-      activePendingApproval !== null ||
-      pendingUserInputs.length > 0 ||
-      phase === "running" ||
-      isSendBusy ||
-      !activeThreadId
+      canCompactThreadContext &&
+      readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)
     ) {
-      return;
+      onCompactContext();
     }
-    onCompactContext();
   };
   const compactThreadContextStable = useStableCallback(compactThreadContext);
   const expandMobileComposer = () => {
@@ -4100,15 +4102,25 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               <div
                 data-chat-composer-footer="true"
                 className={cn(
-                  "flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
+                  "@container/context-footer flex min-w-0 flex-nowrap items-center overflow-visible px-2 pb-2",
                   pendingUserInputs.length > 0 && "pt-2",
                   showMobilePendingAnswerActions &&
                     speechInput.state.phase === "idle" &&
                     "hidden sm:flex",
                 )}
               >
-                {composerAttachButton && !dictationTakesFooter ? (
-                  <div className="me-2">{composerAttachButton}</div>
+                {!dictationTakesFooter ? (
+                  <div className="me-2 flex shrink-0 items-center gap-0.5">
+                    {composerAttachButton}
+                    <ComposerContextMeter
+                      key={scopedThreadKey(routeThreadRef)}
+                      scope={routeKind === "server" && !freshSessionArmed ? routeThreadRef : null}
+                      canCompact={canOperateThread && canCompactThreadContext}
+                      modelSelection={selectedModelSelection}
+                      providers={providerStatuses}
+                      onCompact={compactThreadContextStable}
+                    />
+                  </div>
                 ) : null}
                 <div
                   data-chat-composer-actions="right"

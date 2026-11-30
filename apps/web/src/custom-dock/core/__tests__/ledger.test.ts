@@ -22,7 +22,7 @@ import { expect, it, vi } from "vite-plus/test";
 import { makeThreadProjectionFixture } from "../../../test-fixtures";
 import { derivePlanSnapshot, estimatePlanTiming } from "../plans";
 import { deriveLiveStreamTps, estimateTextTokens } from "../streamRate";
-import { deriveDockSnapshot, rememberDockRuns } from "../threadObserver";
+import { deriveDockSnapshot, deriveTurnOutputProgress, rememberDockRuns } from "../threadObserver";
 import {
   deriveActivitySnapshot,
   deriveRecentRunsTelemetry,
@@ -463,6 +463,7 @@ it("derives objective live activity without reading streamed reasoning text", ()
   };
   const runningCommand = {
     ...command(2100, 2200),
+    title: "Ran command",
     status: "running" as const,
     completedAt: null,
   };
@@ -472,6 +473,12 @@ it("derives objective live activity without reading streamed reasoning text", ()
     liveAction: { kind: "command", detail: "vp test run" },
     toolCount: 1,
   });
+  expect(
+    deriveActivitySnapshot(
+      { ...projection, runs: [activeRun], turnItems: [{ ...runningCommand, input: "" }] },
+      3000,
+    ).liveAction,
+  ).toEqual({ kind: "command", detail: null });
 
   const fileEdit: Extract<OrchestrationV2TurnItem, { type: "file_change" }> = {
     id: TurnItemId.make("edit-1"),
@@ -954,7 +961,7 @@ it("reports event-driven step progress without wall-clock creep to 95% and calib
 });
 
 it("tracks live output progress across settled and running turns for active runs", () => {
-  const { projection, run, turn } = fixture();
+  const { projection, run, turn, command } = fixture();
   const active = { ...run, status: "running" as const, completedAt: null };
   const scope = { environmentId: EnvironmentId.make("local"), threadId: run.threadId };
   const runningTurn: OrchestrationV2ProviderTurn = {
@@ -986,7 +993,7 @@ it("tracks live output progress across settled and running turns for active runs
     reportedAtMs: 12000,
   });
 
-  // Per-response live tokenUsage excludes an earlier bash execution from its active duration.
+  // Per-response live tokenUsage times the response that called the tool, from the turn's start to the call.
   const bashBeforeReply: OrchestrationV2TurnItem = {
     id: TurnItemId.make("bash-before-reply"),
     threadId: run.threadId,
@@ -1006,17 +1013,13 @@ it("tracks live output progress across settled and running turns for active runs
     input: "vp test run",
     exitCode: 0,
   };
-  const replyAfterBash: OrchestrationV2ProviderTurn = {
+  const reported = (updatedAt: string): OrchestrationV2ProviderTurn => ({
     ...turn(2),
     status: "running",
     completedAt: null,
-    tokenUsage: {
-      usedTokens: 5200,
-      inputTokens: 5000,
-      outputTokens: 160,
-      updatedAt: "1970-01-01T00:00:36.000Z",
-    },
-  };
+    tokenUsage: { usedTokens: 5200, inputTokens: 5000, outputTokens: 160, updatedAt },
+  });
+  const replyAfterBash = reported("1970-01-01T00:00:36.000Z");
   const afterBashSnapshot = deriveDockSnapshot(
     {
       ...projection,
@@ -1035,6 +1038,86 @@ it("tracks live output progress across settled and running turns for active runs
     startedAtMs: 2000,
     reportedAtMs: 36_000,
   });
+  const liveProjection = (
+    turn: OrchestrationV2ProviderTurn,
+    turnItems: ReadonlyArray<OrchestrationV2TurnItem>,
+  ) => ({
+    ...projection,
+    runs: [active],
+    attempts: projection.attempts.map((attempt) => ({ ...attempt, status: "running" as const })),
+    providerTurns: [turn],
+    turnItems,
+  });
+
+  // A report that lands after a tool, with no model output since, still belongs to the response that
+  // called the tool: Codex reports usage again once the tool result changes the input.
+  const lateBash: OrchestrationV2TurnItem = {
+    ...bashBeforeReply,
+    id: TurnItemId.make("bash-late"),
+    startedAt: at(20_000),
+    completedAt: at(24_000),
+    updatedAt: at(24_000),
+  };
+  expect(
+    deriveDockSnapshot(
+      liveProjection(reported("1970-01-01T00:00:24.200Z"), [lateBash]),
+      scope,
+      50_000,
+      [],
+    ).liveOutputProgress,
+  ).toEqual({ outputTokens: 160, activeMs: 18_000, startedAtMs: 2000, reportedAtMs: 24_200 });
+
+  // The response that called the second tool started when the first one finished.
+  const earlierBash: OrchestrationV2TurnItem = {
+    ...bashBeforeReply,
+    id: TurnItemId.make("bash-earlier"),
+    startedAt: at(4000),
+    completedAt: at(8000),
+    updatedAt: at(8000),
+  };
+  const secondBash: OrchestrationV2TurnItem = {
+    ...lateBash,
+    id: TurnItemId.make("bash-second"),
+    completedAt: at(22_000),
+    updatedAt: at(22_000),
+  };
+  expect(
+    deriveDockSnapshot(
+      liveProjection(reported("1970-01-01T00:00:22.200Z"), [earlierBash, secondBash]),
+      scope,
+      50_000,
+      [],
+    ).liveOutputProgress,
+  ).toEqual({ outputTokens: 160, activeMs: 12_000, startedAtMs: 2000, reportedAtMs: 22_200 });
+
+  // Once the model starts again after the tool, a later report is that new response's own.
+  const thinkingAfterBash: OrchestrationV2TurnItem = {
+    id: TurnItemId.make("reason-after-bash"),
+    threadId: run.threadId,
+    runId: active.id,
+    nodeId: run.rootNodeId!,
+    providerThreadId: run.providerThreadId!,
+    providerTurnId: replyAfterBash.id,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 2,
+    status: "running",
+    title: null,
+    startedAt: at(34_500),
+    completedAt: null,
+    updatedAt: at(35_500),
+    type: "reasoning",
+    text: "abcd".repeat(40),
+    streaming: true,
+  };
+  expect(
+    deriveDockSnapshot(
+      liveProjection(replyAfterBash, [bashBeforeReply, thinkingAfterBash]),
+      scope,
+      50_000,
+      [],
+    ).liveOutputProgress,
+  ).toEqual({ outputTokens: 160, activeMs: 2000, startedAtMs: 2000, reportedAtMs: 36_000 });
   expect(
     deriveLiveStreamTps({
       projection: {
@@ -1050,13 +1133,26 @@ it("tracks live output progress across settled and running turns for active runs
     }),
   ).toBe(80);
 
-  const completedSnapshot = deriveDockSnapshot(
-    { ...projection, runs: [run], providerTurns: [turn(1, settled(200, 100, 40))] },
-    scope,
-    12000,
-    [],
-  );
+  const completedProjection = {
+    ...projection,
+    runs: [run],
+    providerTurns: [turn(1, settled(200, 100, 40))],
+    turnItems: [command(4000, 6000)],
+  };
+  const completedSnapshot = deriveDockSnapshot(completedProjection, scope, 12000, []);
   expect(completedSnapshot.liveOutputProgress).toBeNull();
+  expect(deriveTurnOutputProgress(completedProjection, run)).toEqual({
+    outputTokens: 40,
+    activeMs: 8000,
+    startedAtMs: 2000,
+    reportedAtMs: 12_000,
+  });
+  expect(
+    deriveTurnOutputProgress(
+      { ...projection, runs: [run], providerTurns: [reported("1970-01-01T00:00:12.000Z")] },
+      run,
+    ),
+  ).toBeNull();
 });
 
 it("estimates live streaming TPS from active reasoning and assistant text without provider usage", () => {

@@ -780,6 +780,7 @@ export const ServerConfig = Schema.Struct({
   featureFlags: Schema.optionalKey(ServerFeatureFlags),
   magpieGlmQuota: Schema.optionalKey(MagpieGlmQuotaBinding),
   magpieGlmQuotaSettings: Schema.optionalKey(Schema.Boolean),
+  magpieCpaQuotaRefresh: Schema.optionalKey(Schema.Boolean),
   /** Settings patches may carry `secretProviders`; older servers drop the key without an error. */
   secretProviderSettings: Schema.optionalKey(Schema.Boolean),
   /** Secret settings may point at a secret provider; older servers drop the reference. */

@@ -8,8 +8,9 @@ import {
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/components/ChatView";
 import stylesheet from "~/index.css?inline";
@@ -73,12 +74,13 @@ it("keeps the dock close action below the native window controls", async () => {
   await expect.element(screen.getByRole("button", { name: "Open Custom Dock" })).toBeVisible();
 });
 
-it("removes task coordination after a turn ends without removing the chat", async () => {
+it("animates task coordination while working and removes it after the turn ends", async () => {
   using _style = installStyles();
   await page.viewport(1600, 960);
   const thread = threadWithHistory("task-lifecycle", 1);
   const completed = thread.runs[0]!;
   const active = { ...completed, status: "running" as const, completedAt: null };
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(DateTime.toEpochMillis(active.requestedAt));
   using _environment = installFakeEnvironment([{ ...thread, runs: [active] }]);
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
@@ -100,7 +102,11 @@ it("removes task coordination after a turn ends without removing the chat", asyn
     nodeId: NodeId.make("task-lifecycle-node"),
     kind: "todo_list",
     status: "active",
-    steps: [{ id: "old", text: "Previous turn step", status: "running" }],
+    steps: [
+      { id: "prepared", text: "Read source", status: "completed" },
+      { id: "old", text: "Previous turn step", status: "running" },
+      { id: "verify", text: "Run tests", status: "pending" },
+    ],
   };
   const details = page.getByRole("button", { name: "Toggle thread details panel", exact: true });
   await expect.element(details).toHaveAttribute("aria-pressed", "true");
@@ -111,11 +117,41 @@ it("removes task coordination after a turn ends without removing the chat", asyn
   await taskTrigger.click();
   const oldStep = page.getByText(/Previous turn step/);
   await expect.element(oldStep, { timeout: 3000 }).toBeVisible();
-  await page.getByRole("button", { name: "Collapse task coordination" }).click();
+  const popover = page.getByRole("dialog", { name: "Task coordination" });
+  await expect.element(popover.getByText("1/3", { exact: true })).toBeVisible();
+  const popoverProgress = popover.getByRole("progressbar", { name: "1/3" });
+  const segments = popoverProgress.element().querySelectorAll<HTMLElement>("[data-plan-segment]");
+  expect(segments).toHaveLength(3);
+  await userEvent.hover(segments[0]!);
+  await expect.element(page.getByRole("tooltip").getByText(/Read source · Done/)).toBeVisible();
+  await popover.getByRole("button", { name: "Open Custom Dock" }).click();
+  const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
+  const drawerProgress = drawer.getByRole("progressbar", { name: "1/3" });
+  await expect.element(drawerProgress).toBeVisible();
+  expect(drawerProgress.element().querySelectorAll("[data-plan-segment]")).toHaveLength(3);
+  await expect.element(popover).not.toBeInTheDocument();
+  await drawer.getByRole("button", { name: "Close Custom Dock" }).click();
 
   await details.click();
   const rightTask = page.getByRole("button", { name: "Collapse task coordination" });
   await expect.element(rightTask, { timeout: 3000 }).toBeVisible();
+  const rightProgress = page.getByRole("progressbar", { name: "1/3" });
+  await expect.element(rightProgress).toBeVisible();
+  expect(rightProgress.element().querySelectorAll("[data-plan-segment]")).toHaveLength(3);
+  const rightCard = rightProgress.element().closest("[data-custom-dock-right-tasks]")!;
+  await expect.element(page.getByRole("heading", { name: "Thinking", exact: true })).toBeVisible();
+  await vi.waitFor(() => {
+    const runningAnimations = rightCard
+      .getAnimations({ subtree: true })
+      .filter((animation) => animation instanceof CSSAnimation)
+      .filter((animation) => animation.playState === "running")
+      .map((animation) => animation.animationName);
+    expect(runningAnimations).toContain("spin");
+  });
+  await rightTask.click();
+  await expect.element(rightProgress).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Open task coordination" }).click();
+  await expect.element(rightProgress).toBeVisible();
   await act(() => emitThreadEvent(thread.id, { type: "run.updated", payload: completed }));
   await expect.element(rightTask, { timeout: 3000 }).not.toBeInTheDocument();
   await expect.element(oldStep).not.toBeInTheDocument();

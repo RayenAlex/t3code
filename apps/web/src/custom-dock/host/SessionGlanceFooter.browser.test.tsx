@@ -1,6 +1,8 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
+import stylesheet from "~/index.css?inline";
+
 import { act, fakeTimers, render } from "../../../test/render";
 import { DockRuntime, type DockSnapshot } from "./panelContext";
 import { ComposerTaskPlan, panelDefinition } from "../panels/session-glance";
@@ -97,26 +99,13 @@ function footer(
   );
 }
 
-it("distinguishes the run number from Todo progress and labels the current run's settled usage", async () => {
+it("keeps the run number, Todo and settled token metrics without repeating the output rate", async () => {
   await using screen = await render(footer(snapshot));
   await expect.element(screen.getByText("Run 17")).toBeVisible();
   await expect.element(screen.getByText("1/2 steps")).toBeVisible();
-  await expect.element(screen.getByText("89 tok/s")).toBeVisible();
   await expect.element(screen.getByText("This run: 900 tokens")).toBeVisible();
   await expect.element(screen.getByText("Cache hit 91%")).toBeVisible();
-
-  // Prefers model output TPS (excluding bash/tool time) over wall-time turn average in the footer.
-  await screen.rerender(
-    footer({
-      ...snapshot,
-      currentRun: {
-        ...snapshot.currentRun!,
-        turnAvgOutputTps: 12,
-        activeOutputTps: 95,
-      },
-    }),
-  );
-  await expect.element(screen.getByText("95 tok/s")).toBeVisible();
+  await expect.element(screen.getByText("89 tok/s")).not.toBeInTheDocument();
 });
 
 it("does not turn a pending run into zero usage or display a stale rate", async () => {
@@ -224,45 +213,8 @@ it("shows live objective action in the footer and waiting state in task coordina
   await expect.element(screen.getByText(/steps/)).not.toBeInTheDocument();
 });
 
-it("keeps live output TPS steady while tools run and updates when active streaming speed changes", async () => {
-  const run = snapshot.currentRun!;
+it("does not repeat live output rate or context usage in the footer", async () => {
   const live: DockSnapshot = {
-    ...snapshot,
-    latestResponseTokens: 120,
-    liveOutputProgress: {
-      outputTokens: 120,
-      activeMs: 3000,
-      startedAtMs: 3000,
-      reportedAtMs: 6000,
-    },
-    currentRun: {
-      ...run,
-      status: "pending",
-      tokenUsage: null,
-      cacheHitRate: null,
-      turnAvgOutputTps: null,
-      activeOutputTps: null,
-    },
-  };
-  using _timers = fakeTimers({ now: 6000 });
-  await using screen = await render(footer(live, 3000));
-  await expect.element(screen.getByText("~40 tok/s")).toBeVisible();
-
-  // Advancing wall time during a tool run without new tokens must not decay the displayed rate.
-  await act(() => vi.advanceTimersByTime(5000));
-  await expect.element(screen.getByText("~40 tok/s")).toBeVisible();
-
-  // When live streaming updates via readLiveTps, the footer reflects the latest model rate.
-  let rate = 85;
-  await screen.rerender(footer(live, 3000, () => rate));
-  await expect.element(screen.getByText("~85 tok/s")).toBeVisible();
-  rate = 110;
-  await act(() => vi.advanceTimersByTime(1000));
-  await expect.element(screen.getByText("~110 tok/s")).toBeVisible();
-});
-
-it("shows context window progress, percentage, and used/max ratio in the footer when reported", async () => {
-  const withLimit: DockSnapshot = {
     ...snapshot,
     contextWindow: {
       usedTokens: 124_000,
@@ -271,30 +223,43 @@ it("shows context window progress, percentage, and used/max ratio in the footer 
       remainingTokens: 76_000,
       autoCompactThreshold: 180_000,
     },
+    latestResponseTokens: 120,
+    liveOutputProgress: {
+      outputTokens: 120,
+      activeMs: 3000,
+      startedAtMs: 3000,
+      reportedAtMs: 6000,
+    },
+    currentRun: {
+      ...snapshot.currentRun!,
+      status: "pending",
+      tokenUsage: null,
+      cacheHitRate: null,
+      turnAvgOutputTps: null,
+      activeOutputTps: null,
+    },
   };
-  await using screen = await render(footer(withLimit));
-  await expect.element(screen.getByText(/62%/)).toBeVisible();
-  await expect.element(screen.getByText(/\(124K\/200K\)/)).toBeVisible();
-  await expect.element(screen.getByText(/Context 62%/)).not.toBeInTheDocument();
-
-  await screen.rerender(
-    footer({
-      ...snapshot,
-      contextWindow: {
-        usedTokens: 900,
-        maxTokens: null,
-        usedPercentage: null,
-        remainingTokens: null,
-        autoCompactThreshold: null,
-      },
-    }),
-  );
-  await expect.element(screen.getByLabelText("Context window 900")).toBeVisible();
+  using _timers = fakeTimers({ now: 6000 });
+  const readLiveTps = vi.fn(() => 85);
+  await using screen = await render(footer(live, 3000, readLiveTps));
+  await expect.element(screen.getByText("Run 17")).toBeVisible();
+  await expect.element(screen.getByText(/tok\/s|62%|124K\/200K/)).not.toBeInTheDocument();
+  expect(readLiveTps).not.toHaveBeenCalled();
 });
 
-it("keeps task coordination progress bars event-driven while updating calibrated step estimates and pausing on user wait", async () => {
+it("renders weighted plan segments and keeps them event-driven while step timers pause on user wait", async () => {
+  const styles = document.createElement("style");
+  styles.textContent = stylesheet;
+  document.head.append(styles);
+  using _styles = { [Symbol.dispose]: () => styles.remove() };
   const planSnapshot: DockSnapshot = {
     ...snapshot,
+    activity: {
+      ...snapshot.activity,
+      liveAction: { kind: "command", detail: "npm test" },
+      toolCount: 9,
+      files: [{ path: "launcher.ts" }],
+    },
     plans: {
       todoStatus: "provided",
       todoScope: "current",
@@ -354,17 +319,38 @@ it("keeps task coordination progress bars event-driven while updating calibrated
     </DockRuntime>,
   );
 
-  await expect.element(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "20");
-  await expect.element(screen.getByText("0%", { exact: true })).toBeVisible();
+  const overall = screen.getByRole("progressbar", { name: "1/3" });
+  const activeStep = screen.getByRole("progressbar", { name: "实现精准进度计算" });
+  const segments = () =>
+    Array.from(overall.element().querySelectorAll<HTMLElement>("[data-plan-segment]"));
+  const fills = () => segments().map((segment) => segment.querySelector<HTMLElement>("div"));
+  await expect.element(overall).toHaveAttribute("aria-valuenow", "20");
+  expect(segments().map((segment) => segment.dataset.planSegment)).toEqual([
+    "step-1",
+    "step-2",
+    "step-3",
+  ]);
+  const widths = segments().map((segment) => segment.getBoundingClientRect().width);
+  expect(widths[1]! / widths[0]!).toBeCloseTo(1.65 / 0.7, 1);
+  expect(widths[2]! / widths[0]!).toBeCloseTo(1.2 / 0.7, 1);
+  expect(fills().map((fill) => fill?.style.width ?? "0%")).toEqual(["100%", "0%", "0%"]);
+  await expect.element(activeStep).toHaveAttribute("aria-valuenow", "0");
+  await expect.element(screen.getByRole("heading", { name: "Running npm test" })).toBeVisible();
+  await expect.element(screen.getByText("9 tool calls")).toBeVisible();
+  await expect.element(screen.getByText("1 files changed")).toBeVisible();
+  await expect.element(screen.getByText(/^Elapsed/)).toBeVisible();
+  await expect.element(screen.getByText("0:09", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("2s / ~16s")).toBeVisible();
   await expect.element(screen.getByText("~12s")).toBeVisible();
 
   // Wall-clock ticks advance elapsed time and self-calibrate overrun estimates,
   // but never creep overall or step progress bars toward 95%.
   await act(() => vi.advanceTimersByTime(25_000));
-  await expect.element(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "20");
-  await expect.element(screen.getByText("0%", { exact: true })).toBeVisible();
+  await expect.element(overall).toHaveAttribute("aria-valuenow", "20");
+  await expect.element(activeStep).toHaveAttribute("aria-valuenow", "0");
+  expect(fills()[1]?.style.width).toBe("0%");
   await expect.element(screen.getByText(/27s \/ ~\d+s/)).toBeVisible();
+  await expect.element(screen.getByText("0:34", { exact: true })).toBeVisible();
 
   // Real execution events advance step and overall progress immediately.
   const progressed: DockSnapshot = {
@@ -389,8 +375,11 @@ it("keeps task coordination progress bars event-driven while updating calibrated
       <ComposerTaskPlan snapshot={progressed} />
     </DockRuntime>,
   );
-  await expect.element(screen.getByRole("progressbar")).toHaveAttribute("aria-valuenow", "48");
-  await expect.element(screen.getByText("60%", { exact: true })).toBeVisible();
+  await expect.element(overall).toHaveAttribute("aria-valuenow", "48");
+  await expect.element(activeStep).toHaveAttribute("aria-valuenow", "60");
+  expect(fills()[1]?.style.width).toBe("60%");
+  const runningColor = getComputedStyle(fills()[1]!).backgroundColor;
+  expect(runningColor).not.toBe(getComputedStyle(fills()[0]!).backgroundColor);
 
   // Waiting on user input pauses active step elapsed ticking.
   const pausedSnapshot: DockSnapshot = {
@@ -413,5 +402,57 @@ it("keeps task coordination progress bars event-driven while updating calibrated
     </DockRuntime>,
   );
   await act(() => vi.advanceTimersByTime(10_000));
+  await expect.element(screen.getByRole("heading", { name: "Needs you" })).toBeVisible();
+  await expect.element(screen.getByText("ETA paused")).toBeVisible();
+  await expect.element(overall).toHaveAttribute("aria-valuenow", "48");
+  expect(fills()[1]?.style.width).toBe("60%");
+  expect(getComputedStyle(fills()[1]!).backgroundColor).not.toBe(runningColor);
   await expect.element(screen.getByText(/27s \//)).toBeVisible();
+  await screen.rerender(
+    <DockRuntime
+      value={{
+        snapshot: pausedSnapshot,
+        runOrdinal: 17,
+        runStartedAtMs: 1000,
+        cwd: undefined,
+      }}
+    >
+      <ComposerTaskPlan
+        snapshot={{
+          ...pausedSnapshot,
+          activity: { ...pausedSnapshot.activity, toolCount: 10 },
+        }}
+      />
+    </DockRuntime>,
+  );
+  await expect.element(screen.getByText(/27s \//)).toBeVisible();
+
+  const complete: DockSnapshot = {
+    ...progressed,
+    plans: {
+      ...progressed.plans,
+      todoStatus: "provided",
+      todoScope: "current",
+      todoRunOrdinal: 17,
+      overallPercent: 100,
+      referenceEtaMs: 0,
+      steps: progressed.plans.steps.map((step, index) => ({
+        ...step,
+        stage: "Done" as const,
+        durationMs: index === 0 ? 420 : step.durationMs,
+      })),
+    },
+  };
+  await screen.rerender(<ComposerTaskPlan snapshot={complete} />);
+  const finished = screen.getByRole("progressbar", { name: "3/3" });
+  await expect.element(finished).toHaveAttribute("aria-valuenow", "100");
+  expect(
+    Array.from(
+      finished.element().querySelectorAll<HTMLElement>("[data-plan-segment] > div"),
+      (fill) => fill.style.width,
+    ),
+  ).toEqual(["100%", "100%", "100%"]);
+  await expect.element(screen.getByText("0.4s", { exact: true })).toBeVisible();
+  await expect.element(activeStep).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("heading", { name: "All steps complete" })).toBeVisible();
 });

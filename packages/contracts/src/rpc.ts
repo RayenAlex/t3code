@@ -149,6 +149,16 @@ import {
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
 import {
+  GitPanelApplyInput,
+  GitPanelApplyResult,
+  GitPanelDiff,
+  GitPanelDiffInput,
+  GitPanelLog,
+  GitPanelLogInput,
+  GitPanelSnapshot,
+  GitPanelTarget,
+} from "./gitCommitPanel.ts";
+import {
   GitActionProgressEvent,
   VcsSwitchRefInput,
   VcsSwitchRefResult,
@@ -545,6 +555,10 @@ export const WS_METHODS = {
   providerInstallRemove: "provider.install.remove",
 
   vcsPull: "vcs.pull",
+  gitPanelInspect: "gitPanel.inspect",
+  gitPanelLog: "gitPanel.log",
+  gitPanelDiff: "gitPanel.diff",
+  gitPanelApply: "gitPanel.apply",
   vcsRefreshStatus: "vcs.refreshStatus",
   vcsListRefs: "vcs.listRefs",
   vcsCreateWorktree: "vcs.createWorktree",
@@ -1868,6 +1882,29 @@ const WsSubscribeVcsStatusRpc = Rpc.make(WS_METHODS.subscribeVcsStatus, {
   stream: true,
 });
 
+const GitPanelRpcError = Schema.Union([GitCommandError, EnvironmentAuthorizationError]);
+
+const WsGitPanelInspectRpc = Rpc.make(WS_METHODS.gitPanelInspect, {
+  payload: GitPanelTarget,
+  success: GitPanelSnapshot,
+  error: GitPanelRpcError,
+});
+const WsGitPanelLogRpc = Rpc.make(WS_METHODS.gitPanelLog, {
+  payload: GitPanelLogInput,
+  success: GitPanelLog,
+  error: GitPanelRpcError,
+});
+const WsGitPanelDiffRpc = Rpc.make(WS_METHODS.gitPanelDiff, {
+  payload: GitPanelDiffInput,
+  success: GitPanelDiff,
+  error: GitPanelRpcError,
+});
+const WsGitPanelApplyRpc = Rpc.make(WS_METHODS.gitPanelApply, {
+  payload: GitPanelApplyInput,
+  success: GitPanelApplyResult,
+  error: GitPanelRpcError,
+});
+
 const WsVcsPullRpc = Rpc.make(WS_METHODS.vcsPull, {
   payload: VcsPullInput,
   success: VcsPullResult,
@@ -2697,6 +2734,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,
   WsVcsPullRpc,
+  WsGitPanelInspectRpc,
+  WsGitPanelLogRpc,
+  WsGitPanelDiffRpc,
+  WsGitPanelApplyRpc,
   WsVcsRefreshStatusRpc,
   WsGitRunStackedActionRpc,
   WsGitResolvePullRequestRpc,

@@ -46,9 +46,12 @@ it("clamps saved width and restores composer, drawer, and external panel prefere
   });
 });
 
-it("enables context metric when upgrading older preferences and preserves explicit opt-out", () => {
+it("drops duplicated composer metrics from saved preferences while keeping the other selections", () => {
   const values = new Map<string, string>([
-    ["t3.custom-dock.v1", JSON.stringify({ visibleMetrics: ["output-rate", "tokens", "cache"] })],
+    [
+      "t3.custom-dock.v1",
+      JSON.stringify({ metricsVersion: 2, visibleMetrics: ["context", "output-rate", "tokens"] }),
+    ],
   ]);
   const storage: Storage = {
     get length() {
@@ -61,14 +64,12 @@ it("enables context metric when upgrading older preferences and preserves explic
     clear: () => values.clear(),
   };
   const upgraded = createDockStore(storage);
-  expect(upgraded.getState().visibleMetrics).toEqual(["context", "output-rate", "tokens", "cache"]);
+  expect(upgraded.getState().visibleMetrics).toEqual(["tokens"]);
 
-  upgraded.getState().setVisibleMetrics(["output-rate", "tokens", "cache"]);
-  expect(createDockStore(storage).getState().visibleMetrics).toEqual([
-    "output-rate",
-    "tokens",
-    "cache",
-  ]);
+  upgraded.getState().setVisibleMetrics(["output-rate", "cache"]);
+  expect(createDockStore(storage).getState().visibleMetrics).toEqual(["cache"]);
+  upgraded.getState().setVisibleMetrics(["context", "output-rate"]);
+  expect(createDockStore(storage).getState().visibleMetrics).toEqual([]);
 });
 
 it("sorts registered panels and rejects names that could shadow a built-in", () => {

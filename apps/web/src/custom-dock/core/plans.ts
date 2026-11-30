@@ -688,8 +688,16 @@ function fileBasename(filePath: string): string {
 
 function liveToolAction(item: ThreadStructureTurnItem): LiveActivityAction | null {
   switch (item.type) {
-    case "command_execution":
-      return { kind: "command", detail: compactDetail(item.title ?? item.input) };
+    case "command_execution": {
+      const title = compactDetail(item.title);
+      return {
+        kind: "command",
+        detail:
+          title === "Ran command"
+            ? compactDetail(item.input)
+            : (title ?? compactDetail(item.input)),
+      };
+    }
     case "file_change":
       return { kind: "file_change", detail: compactDetail(fileBasename(item.fileName)) };
     case "file_search":

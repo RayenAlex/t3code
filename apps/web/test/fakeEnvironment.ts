@@ -635,6 +635,7 @@ export function installFakeEnvironment(
     readonly holdCommand?: (command: OrchestrationV2Command) => boolean;
     readonly providers?: ReadonlyArray<unknown>;
     readonly magpieGlmQuota?: ServerConfig["magpieGlmQuota"];
+    readonly magpieCpaQuotaRefresh?: boolean;
   },
 ): Disposable {
   threads = fixtures;
@@ -645,6 +646,7 @@ export function installFakeEnvironment(
     ),
     keybindings: options?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS,
     ...(options?.magpieGlmQuota ? { magpieGlmQuota: options.magpieGlmQuota } : {}),
+    ...(options?.magpieCpaQuotaRefresh ? { magpieCpaQuotaRefresh: true } : {}),
   };
   dispatched = [];
   acceptCommands = options?.acceptCommands === true;

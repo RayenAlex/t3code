@@ -1,0 +1,44 @@
+[data-git-panel-dots] {
+  --git-panel-signal: #bf493e;
+  --git-panel-dot: color-mix(in oklab, var(--muted-foreground) 20%, transparent);
+  background-image: radial-gradient(circle, var(--git-panel-dot) 0.8px, transparent 0.8px);
+  background-size: 16px 16px;
+}
+
+.dark [data-git-panel-dots] {
+  --git-panel-signal: #ed8275;
+}
+
+[data-git-panel-window] {
+  width: min(1200px, calc(100vw - 2rem));
+  max-width: none;
+  max-height: min(920px, calc(100dvh - 3rem));
+}
+
+[data-git-panel-workbench] {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+
+[data-git-panel-history] {
+  display: grid;
+  grid-template-columns: minmax(0, 170px) minmax(0, 1fr);
+}
+
+@media (max-width: 850px) {
+  [data-git-panel-workbench] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 550px) {
+  [data-git-panel-window] {
+    max-height: calc(100dvh - 2.5rem);
+  }
+
+  [data-git-panel-history] {
+    grid-template-columns: minmax(0, 110px) minmax(0, 1fr);
+  }
+}

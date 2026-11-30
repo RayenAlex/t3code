@@ -1,0 +1,459 @@
+import {
+  AuthSourceControlWriteScope,
+  type EnvironmentId,
+  type GitPanelApplyInput,
+  type GitPanelSnapshot,
+  type GitPanelTarget,
+} from "@t3tools/contracts";
+import { AsyncResult } from "effect/reactivity";
+import {
+  AlertTriangleIcon,
+  ArrowDownIcon,
+  ArrowUpIcon,
+  GitBranchIcon,
+  GitCommitHorizontalIcon,
+  LayersIcon,
+  RotateCwIcon,
+} from "lucide-react";
+import { useRef, useState } from "react";
+
+import { Button } from "../../components/ui/button";
+import { DialogDescription, DialogPopup, DialogTitle } from "../../components/ui/dialog";
+import { Textarea } from "../../components/ui/textarea";
+import { gitEnvironment } from "../../state/git";
+import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
+import { useEnvironmentScope } from "../../state/session";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { useGitPanelCopy, type GitPanelCopy } from "./copy";
+import {
+  DiffCard,
+  FileGroups,
+  nodeCard,
+  SectionTitle,
+  type DiffSelection,
+} from "./GitPanelChanges";
+import { GitPanelHistory } from "./GitPanelHistory";
+
+export function GitPanelDialog({
+  environmentId,
+  cwd,
+  worktreePath,
+  onSelectWorktree,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly cwd: string;
+  readonly worktreePath: string | undefined;
+  readonly onSelectWorktree: (path: string | undefined) => void;
+}) {
+  const copy = useGitPanelCopy();
+  const [drafts, setDrafts] = useState<Readonly<Record<string, string>>>({});
+  const draftPath = worktreePath ?? cwd;
+  const message = drafts[draftPath] ?? "";
+  return (
+    <DialogPopup
+      data-git-panel-window
+      className="flex min-w-0 flex-col overflow-hidden"
+      bottomStickOnMobile={false}
+    >
+      <div className="shrink-0 border-b bg-card px-4 py-3 pe-12">
+        <DialogTitle>{copy.title}</DialogTitle>
+        <DialogDescription className="mt-0.5">{copy.description}</DialogDescription>
+      </div>
+      <GitPanelWorkspace
+        key={draftPath}
+        environmentId={environmentId}
+        target={{ cwd, ...(worktreePath === undefined ? {} : { worktreePath }) }}
+        message={message}
+        onMessage={(value) => setDrafts((current) => ({ ...current, [draftPath]: value }))}
+        onSelectWorktree={onSelectWorktree}
+        copy={copy}
+      />
+    </DialogPopup>
+  );
+}
+
+function Worktrees({
+  snapshot,
+  copy,
+  busy,
+  onSelect,
+  onRefresh,
+}: {
+  readonly snapshot: GitPanelSnapshot;
+  readonly copy: GitPanelCopy;
+  readonly busy: boolean;
+  readonly onSelect: (path: string) => void;
+  readonly onRefresh: () => void;
+}) {
+  return (
+    <section className={nodeCard} aria-label={copy.worktrees}>
+      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <SectionTitle icon={LayersIcon}>
+          {copy.worktrees}{" "}
+          <span className="font-mono text-xs text-muted-foreground">
+            {snapshot.worktrees.length}
+          </span>
+        </SectionTitle>
+        <Button variant="ghost-muted" size="sm" disabled={busy} onClick={onRefresh}>
+          <RotateCwIcon />
+          {copy.refresh}
+        </Button>
+      </div>
+      <div className="mt-2.5 grid max-h-40 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2 overflow-y-auto overscroll-contain">
+        {snapshot.worktrees.map((worktree, index) => (
+          <Button
+            key={worktree.path}
+            variant={worktree.path === snapshot.path ? "secondary" : "outline"}
+            size="sm-multiline"
+            aria-pressed={worktree.path === snapshot.path}
+            disabled={busy || worktree.changed === null}
+            onClick={() => onSelect(worktree.path)}
+            className="h-auto min-w-0 justify-start text-start"
+          >
+            <span className="min-w-0 grow py-1.5">
+              <span className="flex min-w-0 justify-between gap-1 text-3xs text-muted-foreground">
+                <span>{index === 0 ? copy.main : copy.linked}</span>
+                <span className="shrink-0 tabular-nums">
+                  {worktree.changed === null
+                    ? copy.unavailable
+                    : worktree.conflicts > 0
+                      ? `${copy.conflict} ${worktree.conflicts}`
+                      : copy.files(worktree.changed)}
+                </span>
+              </span>
+              <span className="block truncate font-mono text-xs font-semibold">
+                {worktree.changed === null ? copy.unavailable : (worktree.branch ?? copy.detached)}
+              </span>
+              <span className="block font-mono text-3xs wrap-anywhere text-muted-foreground">
+                {worktree.path}
+              </span>
+            </span>
+          </Button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function resolveFileSelection(
+  snapshot: GitPanelSnapshot | null,
+  selection: DiffSelection | null,
+): DiffSelection | null {
+  if (selection?.kind === "commit") return selection;
+  const list = snapshot?.files ?? [];
+  const match =
+    selection &&
+    (list.find((file) => file.path === selection.path && file.group === selection.group) ??
+      list.find((file) => file.path === selection.path));
+  const file = match || list[0];
+  return file ? { kind: "file", path: file.path, group: file.group } : null;
+}
+
+function GitPanelWorkspace({
+  environmentId,
+  target,
+  message,
+  onMessage,
+  onSelectWorktree,
+  copy,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly target: GitPanelTarget;
+  readonly message: string;
+  readonly onMessage: (value: string) => void;
+  readonly onSelectWorktree: (path: string | undefined) => void;
+  readonly copy: GitPanelCopy;
+}) {
+  const canWrite = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
+  const [previewedBranch, setPreviewedBranch] = useState<string>();
+  const [selection, setSelection] = useState<DiffSelection | null>(null);
+  const [notified, setNotified] = useState<{ text: string; error: boolean } | null>(null);
+  const [working, setWorking] = useState(false);
+  const [confirmAbort, setConfirmAbort] = useState(false);
+  const workingRef = useRef(false);
+  const applyCommand = useAtomCommand(gitEnvironment.panelApply, { reportFailure: false });
+  const snapshotQuery = useEnvironmentQuery(
+    gitEnvironment.panelSnapshot({ environmentId, input: target }),
+  );
+  const snapshot = snapshotQuery.data;
+  const selected = resolveFileSelection(snapshot, selection);
+  const log = useEnvironmentQuery(
+    snapshot === null
+      ? null
+      : gitEnvironment.panelLog({
+          environmentId,
+          input: { ...target, ...(previewedBranch === undefined ? {} : { ref: previewedBranch }) },
+        }),
+  );
+  const diff = useEnvironmentQuery(
+    selected === null
+      ? null
+      : gitEnvironment.panelDiff({
+          environmentId,
+          input: { ...target, selection: selected },
+        }),
+  );
+  const busy = working || snapshotQuery.isPending;
+  const writable =
+    canWrite && !busy && snapshotQuery.error === null && snapshot?.otherOperation !== true;
+
+  const refresh = () => {
+    snapshotQuery.refresh();
+    log.refresh();
+    diff.refresh();
+  };
+
+  async function run(action: GitPanelApplyInput["action"]) {
+    if (!snapshot || !writable || workingRef.current) return;
+    workingRef.current = true;
+    setWorking(true);
+    setNotified(null);
+    setConfirmAbort(false);
+    try {
+      const result = await applyCommand({
+        environmentId,
+        input: { ...target, indexVersion: snapshot.indexVersion, action },
+      });
+      if (AsyncResult.isFailure(result)) {
+        setNotified({ text: formatEnvironmentQueryError(result.cause), error: true });
+      } else if (AsyncResult.isSuccess(result)) {
+        const { outcome } = result.value;
+        if (outcome === "committed") {
+          onMessage("");
+          setPreviewedBranch(undefined);
+        } else if (outcome === "merged") {
+          setPreviewedBranch(undefined);
+        } else if (outcome === "branch_deleted" && action.kind === "deleteBranch") {
+          setPreviewedBranch((current) => (current === action.ref ? undefined : current));
+          setSelection(null);
+        }
+        setNotified({
+          text: action.kind === "abortMerge" ? copy.aborted : copy[outcome],
+          error: false,
+        });
+      }
+      refresh();
+    } finally {
+      workingRef.current = false;
+      setWorking(false);
+    }
+  }
+
+  if (!snapshot) {
+    return (
+      <div data-git-panel-dots className="p-4" data-git-panel-workspace>
+        <section className={nodeCard}>
+          <p role={snapshotQuery.error ? "alert" : "status"} className="text-sm wrap-anywhere">
+            {snapshotQuery.error ?? copy.loading}
+          </p>
+          {snapshotQuery.error && (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={snapshotQuery.refresh}>
+                {copy.refresh}
+              </Button>
+              {target.worktreePath !== undefined && (
+                <Button variant="outline" size="sm" onClick={() => onSelectWorktree(undefined)}>
+                  {copy.main}
+                </Button>
+              )}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  }
+  const staged = snapshot.files.filter((file) => file.group === "staged").length;
+  const conflicts = snapshot.files.filter((file) => file.group === "conflict").length;
+  const merging = snapshot.mergeHead !== null;
+  const mergedRef = snapshot.refs.find((ref) => ref.oid === snapshot.mergeHead)?.name;
+  const mergeSource =
+    mergedRef?.replace(/^refs\/(?:heads|remotes)\//, "") ?? snapshot.mergeHead?.slice(0, 8);
+  const canCommit =
+    writable &&
+    snapshot.branch !== null &&
+    conflicts === 0 &&
+    (staged > 0 || merging) &&
+    message.trim().length > 0;
+  const canPush =
+    writable && snapshot.branch !== null && snapshot.head !== null && !merging && conflicts === 0;
+  return (
+    <div
+      data-git-panel-dots
+      className="min-h-0 min-w-0 space-y-3 overflow-auto overscroll-contain bg-background/85 p-3 sm:p-4"
+      data-git-panel-workspace
+      aria-busy={working}
+    >
+      <Worktrees
+        snapshot={snapshot}
+        copy={copy}
+        busy={busy}
+        onSelect={(path) => path !== snapshot.path && onSelectWorktree(path)}
+        onRefresh={refresh}
+      />
+      <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-2xl border border-border/70 bg-card px-3 py-2 shadow-xs">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-xs">
+          <GitBranchIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="min-w-0 truncate font-mono font-medium">
+            {snapshot.branch ?? copy.detached}
+          </span>
+          <span className="max-w-48 truncate rounded-full bg-muted px-2 py-0.5 font-mono text-2xs text-muted-foreground">
+            {snapshot.upstream ?? copy.noUpstream}
+          </span>
+          {snapshot.upstream && (
+            <div className="flex gap-1 rounded-full bg-muted px-2 py-0.5 text-2xs tabular-nums text-muted-foreground">
+              <span className="flex items-center gap-0.5">
+                <ArrowUpIcon className="size-3" aria-hidden />
+                {copy.ahead(snapshot.ahead)}
+              </span>
+              <span className="flex items-center gap-0.5">
+                <ArrowDownIcon className="size-3" aria-hidden />
+                {copy.behind(snapshot.behind)}
+              </span>
+            </div>
+          )}
+        </div>
+        <Button
+          size="sm-pill"
+          variant="outline"
+          disabled={!canPush}
+          onClick={() => void run({ kind: "push" })}
+        >
+          <ArrowUpIcon />
+          {copy.push}
+        </Button>
+      </div>
+      {merging && (
+        <div className="rounded-xl border border-warning/40 bg-warning-surface p-3 text-xs text-warning-foreground">
+          <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5 font-semibold">
+              <AlertTriangleIcon className="size-4 shrink-0" aria-hidden />
+              {conflicts > 0 ? `${copy.conflict} · ${copy.files(conflicts)}` : copy.activeMerge}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {confirmAbort && (
+                <Button size="xs" variant="ghost" onClick={() => setConfirmAbort(false)}>
+                  {copy.cancel}
+                </Button>
+              )}
+              <Button
+                size="xs"
+                variant="warning-outline"
+                disabled={!writable}
+                onClick={() =>
+                  confirmAbort ? void run({ kind: "abortMerge" }) : setConfirmAbort(true)
+                }
+              >
+                {confirmAbort ? copy.confirm : copy.abort}
+              </Button>
+            </div>
+          </div>
+          <p className="mt-1.5 font-mono wrap-anywhere">
+            {mergeSource} → {snapshot.branch ?? "HEAD"}
+          </p>
+          <p className="mt-1">
+            {confirmAbort ? copy.confirmAbort : conflicts > 0 ? copy.fixConflicts : copy.mergeReady}
+          </p>
+        </div>
+      )}
+      {(!canWrite || snapshot.otherOperation) && (
+        <p className="rounded-lg border bg-card px-3 py-2 text-xs text-muted-foreground">
+          {!canWrite ? copy.readOnly : copy.otherOperation}
+        </p>
+      )}
+      {snapshotQuery.error && (
+        <p
+          className="rounded-lg border border-destructive/45 bg-card px-3 py-2 text-xs wrap-anywhere text-destructive-foreground"
+          role="alert"
+        >
+          {snapshotQuery.error}
+        </p>
+      )}
+      {(working || notified) && (
+        <p
+          role={!working && notified?.error ? "alert" : "status"}
+          className={
+            notified?.error
+              ? "rounded-lg border border-destructive/45 bg-card px-3 py-2 text-xs wrap-anywhere text-destructive-foreground"
+              : "rounded-lg border bg-card px-3 py-2 text-xs wrap-anywhere"
+          }
+        >
+          {working ? copy.pushing : notified?.text}
+        </p>
+      )}
+      <div data-git-panel-workbench>
+        <section className={nodeCard} aria-label={copy.changes}>
+          <FileGroups
+            copy={copy}
+            files={snapshot.files}
+            selected={selected}
+            disabled={!writable}
+            onPick={setSelection}
+            onStage={(kind, paths) => void run({ kind, paths })}
+          />
+          <form
+            className="mt-3 min-w-0 space-y-2 border-t border-border/70 pt-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (canCommit) void run({ kind: "commit", message: message.trim() });
+            }}
+          >
+            <label className="block text-xs font-semibold">
+              <span className="mb-1.5 block">{copy.message}</span>
+              <Textarea
+                size="sm"
+                placeholder={copy.placeholder}
+                rows={3}
+                value={message}
+                maxLength={10000}
+                disabled={!canWrite || working}
+                onChange={(event) => onMessage(event.currentTarget.value)}
+              />
+            </label>
+            <p className="truncate rounded-full bg-muted px-2 py-1 font-mono text-3xs text-muted-foreground">
+              {snapshot.branch ?? copy.detached}
+            </p>
+            <Button type="submit" size="sm" className="w-full min-w-0" disabled={!canCommit}>
+              <GitCommitHorizontalIcon />
+              {merging ? copy.finishMerge : copy.commit(staged)}
+            </Button>
+          </form>
+        </section>
+        <div className="min-w-0 space-y-3">
+          <DiffCard
+            copy={copy}
+            selected={selected}
+            diff={diff.data}
+            error={diff.error}
+            pending={diff.isPending}
+          />
+          <GitPanelHistory
+            copy={copy}
+            snapshot={snapshot}
+            log={log.data}
+            logError={log.error}
+            pending={log.isPending}
+            viewingRef={previewedBranch}
+            selectionOid={selected?.kind === "commit" ? selected.oid : null}
+            canMerge={
+              writable &&
+              !!snapshot.head &&
+              !!snapshot.branch &&
+              !merging &&
+              snapshot.files.length === 0
+            }
+            canFetch={writable}
+            canDelete={writable && !merging}
+            onRef={(branch) => {
+              if (branch !== previewedBranch) setNotified(null);
+              setPreviewedBranch(branch);
+            }}
+            onCommit={(oid) => setSelection({ kind: "commit", oid })}
+            onFetch={(ref) => void run({ kind: "fetchBranch", ref })}
+            onMerge={(ref, target) => void run({ kind: "merge", ref, target })}
+            onDelete={({ name, oid }) => void run({ kind: "deleteBranch", ref: name, target: oid })}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

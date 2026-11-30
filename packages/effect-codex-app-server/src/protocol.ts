@@ -31,6 +31,7 @@ export interface CodexAppServerProtocolLogEvent {
 export interface CodexAppServerIncomingNotification {
   readonly method: string;
   readonly params?: unknown;
+  readonly emittedAtMs?: unknown;
 }
 
 export interface CodexAppServerIncomingRequest {

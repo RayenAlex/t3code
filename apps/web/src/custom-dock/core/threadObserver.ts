@@ -15,8 +15,10 @@ import {
   intervalUnionMs,
   isTerminalRun,
   latestDockRun,
+  mergeIntervals,
   subtractIntervals,
   timestampMs,
+  type TimeInterval,
 } from "./runStructure";
 
 type PendingWrites = {
@@ -86,11 +88,12 @@ export type LiveOutputProgress = {
   readonly reportedAtMs: number;
 };
 
-function liveOutputProgress(
+export function deriveTurnOutputProgress(
   projection: ThreadStructure,
   run: OrchestrationV2Run | null,
 ): LiveOutputProgress | null {
-  if (run === null || isTerminalRun(run)) return null;
+  if (run === null) return null;
+  const terminal = isTerminalRun(run);
   const startedAtMs = timestampMs(run.workStartedAt ?? run.startedAt);
   if (startedAtMs === null) return null;
   const attemptIds = new Set(
@@ -120,7 +123,9 @@ function liveOutputProgress(
         : undefined;
     if (settledOutput !== undefined && settledOutput > 0) {
       const turnStart = timestampMs(turn.startedAt) ?? startedAtMs;
-      const completedAt = timestampMs(turn.completedAt ?? turn.startedAt) ?? turnStart;
+      const completedAt =
+        timestampMs(turn.completedAt ?? (terminal ? run.completedAt : null) ?? turn.startedAt) ??
+        turnStart;
       samples.push({
         tokens: settledOutput,
         startMs: turnStart,
@@ -130,6 +135,7 @@ function liveOutputProgress(
       reportedAtMs = Math.max(reportedAtMs, completedAt);
       continue;
     }
+    if (terminal) continue;
     const report = turn.tokenUsage;
     if (turn.status !== "running" || report?.outputTokens === undefined || report.outputTokens <= 0)
       continue;
@@ -146,37 +152,65 @@ function liveOutputProgress(
   }
   if (samples.length === 0) return null;
 
-  const { blockingNonModel, effectiveNonModel } = collectRunTimingIntervals({
+  const windowStart = samples.reduce((min, sample) => Math.min(min, sample.startMs), startedAtMs);
+  const { blockingNonModel, effectiveNonModel, streaming } = collectRunTimingIntervals({
     projection,
     runId: run.id,
     rootNodeId: run.rootNodeId,
-    windowStart: startedAtMs,
+    windowStart,
     windowEnd: reportedAtMs,
   });
+  const blocking = mergeIntervals(blockingNonModel);
+  const modelOutput = mergeIntervals(streaming);
 
   let outputTokens = 0;
   let activeMs = 0;
   for (const sample of samples) {
     outputTokens += sample.tokens;
-    let windowStart = sample.startMs;
-    if (sample.perResponse) {
-      // Live turn.tokenUsage reports the latest single response, not the whole run; anchor after the last completed tool/wait.
-      let lastBlockingEnd: number | null = null;
-      for (const [, end] of blockingNonModel) {
-        if (end >= sample.startMs && end <= sample.endMs) {
-          lastBlockingEnd = lastBlockingEnd === null ? end : Math.max(lastBlockingEnd, end);
-        }
-      }
-      if (lastBlockingEnd !== null && sample.endMs - lastBlockingEnd >= 200) {
-        windowStart = lastBlockingEnd;
-      }
-    }
-    activeMs += intervalUnionMs(
-      subtractIntervals([[windowStart, sample.endMs]], effectiveNonModel),
-    );
+    const window = sample.perResponse
+      ? liveResponseWindow(blocking, modelOutput, sample.startMs, sample.endMs)
+      : ([sample.startMs, sample.endMs] as const);
+    activeMs += intervalUnionMs(subtractIntervals([window], effectiveNonModel));
   }
 
   return outputTokens > 0 ? { outputTokens, activeMs, startedAtMs, reportedAtMs } : null;
+}
+
+function deriveLiveOutputProgress(
+  projection: ThreadStructure,
+  run: OrchestrationV2Run | null,
+): LiveOutputProgress | null {
+  return run === null || isTerminalRun(run) ? null : deriveTurnOutputProgress(projection, run);
+}
+
+const MIN_RESPONSE_WINDOW_MS = 200;
+
+// Live turn.tokenUsage reports the latest single response. Its tokens were produced before the tool or wait
+// that ended that response, so a report landing after a tool belongs to the response that called it unless
+// the model has started again since.
+function liveResponseWindow(
+  blocking: ReadonlyArray<TimeInterval>,
+  modelOutput: ReadonlyArray<TimeInterval>,
+  turnStartMs: number,
+  reportedAtMs: number,
+): TimeInterval {
+  const lastBlockingEnd = blocking.findLast(
+    ([, end]) => end >= turnStartMs && end <= reportedAtMs,
+  )?.[1];
+  if (lastBlockingEnd === undefined) return [turnStartMs, reportedAtMs];
+  if (
+    reportedAtMs - lastBlockingEnd >= MIN_RESPONSE_WINDOW_MS &&
+    modelOutput.some(([start]) => start >= lastBlockingEnd && start <= reportedAtMs)
+  ) {
+    return [lastBlockingEnd, reportedAtMs];
+  }
+  const leadingToolStart = blocking.findLast(([start]) => start <= reportedAtMs)?.[0];
+  if (leadingToolStart === undefined) return [turnStartMs, reportedAtMs];
+  const previousEnd = blocking.findLast(([, end]) => end <= leadingToolStart)?.[1];
+  return [
+    previousEnd === undefined ? turnStartMs : Math.max(turnStartMs, previousEnd),
+    leadingToolStart,
+  ];
 }
 
 export function deriveDockSnapshot(
@@ -195,7 +229,7 @@ export function deriveDockSnapshot(
         deriveRunTelemetry(projection, run, nowMs))
       : null,
     latestResponseTokens: latestResponseTokens(projection, run),
-    liveOutputProgress: liveOutputProgress(projection, run),
+    liveOutputProgress: deriveLiveOutputProgress(projection, run),
     recentRuns,
     plans: derivePlanSnapshot(projection, nowMs),
     activity: deriveActivitySnapshot(projection, nowMs),

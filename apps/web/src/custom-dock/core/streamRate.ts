@@ -13,6 +13,16 @@ import type { LiveOutputProgress } from "./threadObserver";
 
 export { estimateTextTokens };
 
+const MIN_ACTIVE_MS = 200;
+
+/** Reported output tokens over the run's model time; a shorter window is noise. */
+export function liveOutputTps(progress: LiveOutputProgress | null): number | null {
+  if (progress === null || progress.outputTokens <= 0 || progress.activeMs < MIN_ACTIVE_MS) {
+    return null;
+  }
+  return (progress.outputTokens * 1000) / progress.activeMs;
+}
+
 export function deriveLiveStreamTps(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly runId: OrchestrationV2Run["id"] | null;
@@ -71,13 +81,5 @@ export function deriveLiveStreamTps(input: {
     if (measuredMs >= 200) return (measuredTokens * 1000) / measuredMs;
   }
 
-  if (
-    providerProgress !== null &&
-    providerProgress.outputTokens > 0 &&
-    providerProgress.activeMs >= 200
-  ) {
-    return (providerProgress.outputTokens * 1000) / providerProgress.activeMs;
-  }
-
-  return null;
+  return liveOutputTps(providerProgress);
 }

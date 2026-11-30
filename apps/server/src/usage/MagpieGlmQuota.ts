@@ -8,6 +8,7 @@ import {
   magpieGatewayOrigin,
   magpieQuotaFamily,
   matchesMagpieGptRoute,
+  MAGPIE_CPA_PROVIDER,
   MagpieQuotaBalancePart,
   type MagpieQuotaFamily,
   type MagpieGlmQuota as Quota,
@@ -39,6 +40,9 @@ import { SECRET_REDACTED } from "../settingsSecrets.ts";
 
 const CONFIG_ENV = "T3CODE_MAGPIE_GLM_QUOTA";
 const CARDS_PATH = "/v1/magpie/quotas/cards";
+const REFRESH_PATH = "/v1/magpie/quotas/refresh";
+const CARDS_TIMEOUT_MS = 2_000;
+const REFRESH_TIMEOUT_MS = 35_000; // Magpie allows up to 30 seconds for the upstream read.
 const MAX_CACHE_AGE_MS = 15 * 60_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const NANOS_PER_MINUTE = 60_000_000_000;
@@ -254,6 +258,22 @@ const make = Effect.gen(function* () {
   const environment = yield* HostProcess.Environment;
   const legacy = Option.getOrUndefined(decodeConfig(environment[CONFIG_ENV]));
   const legacyOrigin = legacy && magpieGatewayOrigin(legacy.url);
+  const fetchCards = (
+    request: HttpClientRequest.HttpClientRequest,
+    headers: Readonly<Record<string, string>>,
+    timeoutMs: number,
+  ) =>
+    http
+      .execute(HttpClientRequest.setHeaders(request, headers))
+      .pipe(
+        Effect.flatMap(HttpClientResponse.filterStatusOk),
+        Effect.flatMap(readCards),
+        Effect.scoped,
+        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
+        Effect.timeout(timeoutMs),
+        Effect.option,
+      );
   const read = Effect.fn("MagpieGlmQuota.read")(function* (
     input: MagpieGlmQuotaInput,
   ): Effect.fn.Return<Quota, never, FileSystem.FileSystem | Path.Path> {
@@ -291,6 +311,9 @@ const make = Effect.gen(function* () {
     );
     if (!family) return { status: "notApplicable" };
     const gptProvider = gpt?.provider;
+    if (input.refresh && (family !== "gpt" || gptProvider !== MAGPIE_CPA_PROVIDER)) {
+      return { status: "notApplicable" };
+    }
     const cardProvider = family === "gpt" ? (gptProvider ?? "codex") : config.provider;
     const cardKinds =
       family === "gpt"
@@ -304,35 +327,46 @@ const make = Effect.gen(function* () {
         ? { authorization: `Bearer ${saved.gatewayKey}` }
         : {}
       : yield* gatewayHeaders(settings.value.providerInstances[input.instanceId]);
-    const reply = yield* http
-      .execute(
-        HttpClientRequest.get(`${origin}${CARDS_PATH}`).pipe(HttpClientRequest.setHeaders(headers)),
-      )
-      .pipe(
-        Effect.flatMap(HttpClientResponse.filterStatusOk),
-        Effect.flatMap(readCards),
-        Effect.scoped,
-        Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-        Effect.provideService(HttpClient.TracerPropagationEnabled, false),
-        Effect.timeout("2 seconds"),
-        Effect.option,
-      );
+    const matchCards = (data: readonly unknown[]) =>
+      data.flatMap((raw) => {
+        const card = Option.getOrUndefined(decodeCardIdentity(raw));
+        return card &&
+          !card.from &&
+          card.provider === cardProvider &&
+          cardKinds.includes(card.kind) &&
+          ((card.user ?? "") === cardUser ||
+            (family === "gpt" && (!cardUser || card.alias === cardUser)))
+          ? [{ raw, user: card.user }]
+          : [];
+      });
+    const reply = yield* fetchCards(
+      HttpClientRequest.get(`${origin}${CARDS_PATH}`),
+      headers,
+      CARDS_TIMEOUT_MS,
+    );
     if (Option.isNone(reply)) return { status: "unreachable" };
-    const matches = reply.value.data.filter((raw) => {
-      const card = Option.getOrUndefined(decodeCardIdentity(raw));
-      return (
-        card &&
-        !card.from &&
-        card.provider === cardProvider &&
-        cardKinds.includes(card.kind) &&
-        ((card.user ?? "") === cardUser ||
-          (family === "gpt" && (!cardUser || card.alias === cardUser)))
+    let matches = matchCards(reply.value.data);
+    if (input.refresh) {
+      if (matches.length > 1) return { status: "ambiguous" };
+      const user = matches[0]?.user;
+      // Magpie's refresh uses the account's user, not its display alias.
+      if (cardUser && !user) return { status: "noCard" };
+      const query = new URLSearchParams({
+        provider: MAGPIE_CPA_PROVIDER,
+        ...(user ? { user } : {}),
+      });
+      const refreshed = yield* fetchCards(
+        HttpClientRequest.post(`${origin}${REFRESH_PATH}?${query}`),
+        headers,
+        REFRESH_TIMEOUT_MS,
       );
-    });
+      if (Option.isNone(refreshed)) return { status: "refreshFailed" };
+      matches = matchCards(refreshed.value.data).filter((card) => !user || card.user === user);
+    }
     if (matches.length === 0) return { status: "noCard" };
     if (matches.length > 1) return { status: "ambiguous" };
     return toQuota(
-      matches[0],
+      matches[0]?.raw,
       yield* DateTime.nowAsDate.pipe(Effect.map((date) => date.getTime())),
       family,
     );

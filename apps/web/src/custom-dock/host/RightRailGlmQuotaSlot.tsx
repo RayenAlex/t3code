@@ -6,6 +6,7 @@ import {
   magpieGatewayOrigin,
   magpieQuotaFamily,
   matchesMagpieGptRoute,
+  MAGPIE_CPA_PROVIDER,
   type MagpieQuotaFamily,
   type MagpieQuotaBalancePart,
   type EnvironmentId,
@@ -15,7 +16,7 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { Clock3, Gauge, RefreshCw } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { Button } from "../../components/ui/button";
@@ -78,6 +79,9 @@ export function RightRailGlmQuotaSlot({ scope }: { readonly scope: ScopedThreadR
       environmentId={scope.environmentId}
       binding={binding}
       gptBinding={gptBinding}
+      canRefreshCpa={
+        config?.magpieCpaQuotaRefresh === true && saved?.gpt?.provider === MAGPIE_CPA_PROVIDER
+      }
       model={model}
       modelName={modelName}
       read={read}
@@ -89,6 +93,7 @@ type GlmQuotaSelectionProps = {
   readonly environmentId: EnvironmentId;
   readonly binding: MagpieGlmQuotaBinding | undefined;
   readonly gptBinding?: MagpieGlmQuotaBinding | undefined;
+  readonly canRefreshCpa?: boolean;
   readonly model: MagpieGlmQuotaInput | undefined;
   readonly modelName?: string | undefined;
   readonly read: QuotaRead;
@@ -104,6 +109,7 @@ export function GlmQuotaSelection({
   environmentId,
   binding,
   gptBinding,
+  canRefreshCpa = false,
   model,
   modelName,
   read,
@@ -124,6 +130,7 @@ export function GlmQuotaSelection({
       environmentId={environmentId}
       input={model}
       read={read}
+      canRefresh={family === "gpt" && canRefreshCpa}
       now={now}
     />
   );
@@ -134,40 +141,57 @@ function MagpieQuotaReading({
   environmentId,
   input,
   read,
+  canRefresh,
   now,
 }: {
   readonly family: MagpieQuotaFamily;
   readonly environmentId: EnvironmentId;
   readonly input: MagpieGlmQuotaInput;
   readonly read: QuotaRead;
+  readonly canRefresh: boolean;
   readonly now: number;
 }) {
-  const [attempt, setAttempt] = useState(0);
-  const [sample, setSample] = useState<{
-    readonly attempt: number;
-    readonly quota: MagpieGlmQuota;
-  }>();
+  const [quota, setQuota] = useState<MagpieGlmQuota>();
+  const controller = useRef<AbortController | null>(null);
   const { instanceId, model } = input;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the on-demand RPC and aborts it when the selection leaves the rail
-  useEffect(() => {
-    const cancellation = new AbortController();
-    void read({ environmentId, input: { instanceId, model } }, cancellation.signal).then(
-      (quota) => {
-        if (!cancellation.signal.aborted) setSample({ attempt, quota });
+  function load(signal: AbortSignal, refresh: boolean) {
+    const target = {
+      environmentId,
+      input: { instanceId, model, ...(refresh ? { refresh: true as const } : {}) },
+    };
+    void read(target, signal).then(
+      (next) => {
+        if (!signal.aborted) setQuota(next);
       },
       () => {
-        if (!cancellation.signal.aborted) setSample({ attempt, quota: { status: "unreachable" } });
+        if (!signal.aborted) setQuota({ status: "unreachable" });
       },
     );
-    return () => cancellation.abort();
-  }, [attempt, environmentId, instanceId, model, read]);
-  const quota = sample?.attempt === attempt ? sample.quota : undefined;
+  }
+  const loadForSelection = useStableCallback(load);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens a read-only RPC on selection and cancels pending requests when that selection leaves the rail
+  useEffect(() => {
+    const cancellation = new AbortController();
+    controller.current = cancellation;
+    loadForSelection(cancellation.signal, false);
+    return () => {
+      controller.current = null;
+      cancellation.abort();
+    };
+  }, [loadForSelection]);
+  function readAgain() {
+    const signal = controller.current?.signal;
+    if (!signal || quota === undefined) return;
+    setQuota(undefined);
+    load(signal, canRefresh);
+  }
   return (
     <MagpieQuotaCard
       family={family}
       quota={quota}
       now={now}
-      readAgain={() => setAttempt((value) => value + 1)}
+      canRefresh={canRefresh}
+      readAgain={readAgain}
     />
   );
 }
@@ -224,11 +248,13 @@ function MagpieQuotaCard({
   family,
   quota,
   now,
+  canRefresh,
   readAgain,
 }: {
   readonly family: MagpieQuotaFamily;
   readonly quota: MagpieGlmQuota | undefined;
   readonly now: number;
+  readonly canRefresh: boolean;
   readonly readAgain: () => void;
 }) {
   const copy = useDockCopy();
@@ -241,16 +267,23 @@ function MagpieQuotaCard({
       ? [{ text: fresh.balance }]
       : [];
   if (quota?.status === "notApplicable" || quota?.status === "notConfigured") return null;
-  const message =
-    quota?.status === "noCard"
-      ? copy.glmQuotaNoCard
-      : quota?.status === "ambiguous"
-        ? copy.glmQuotaAmbiguous
-        : quota?.status === "unreachable"
-          ? copy.glmQuotaUnreachable
-          : quota === undefined
-            ? copy.glmQuotaReading
-            : copy.glmQuotaUnconfirmed;
+  const actionLabel = canRefresh ? copy.cpaQuotaRefresh : copy.glmQuotaReadAgain;
+  const message = (() => {
+    switch (quota?.status) {
+      case "noCard":
+        return copy.glmQuotaNoCard;
+      case "ambiguous":
+        return copy.glmQuotaAmbiguous;
+      case "unreachable":
+        return copy.glmQuotaUnreachable;
+      case "refreshFailed":
+        return copy.cpaQuotaRefreshFailed;
+      case undefined:
+        return copy.glmQuotaReading;
+      default:
+        return canRefresh ? copy.cpaQuotaUnconfirmed : copy.glmQuotaUnconfirmed;
+    }
+  })();
   return (
     <TooltipProvider>
       <section
@@ -273,8 +306,8 @@ function MagpieQuotaCard({
           <Button
             variant="ghost"
             size="icon-xs"
-            aria-label={copy.glmQuotaReadAgain}
-            title={copy.glmQuotaReadAgain}
+            aria-label={actionLabel}
+            title={actionLabel}
             onClick={readAgain}
             disabled={quota === undefined}
           >

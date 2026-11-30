@@ -14,6 +14,7 @@ export type MagpieGlmQuotaBinding = typeof MagpieGlmQuotaBinding.Type;
 export const MagpieGlmQuotaInput = Schema.Struct({
   instanceId: ProviderInstanceId,
   model: TrimmedNonEmptyString.check(Schema.isMaxLength(512)),
+  refresh: Schema.optionalKey(Schema.Literal(true)),
 });
 export type MagpieGlmQuotaInput = typeof MagpieGlmQuotaInput.Type;
 
@@ -43,10 +44,13 @@ export const MagpieGlmQuota = Schema.Union([
       "ambiguous",
       "unconfirmed",
       "unreachable",
+      "refreshFailed",
     ]),
   }),
 ]);
 export type MagpieGlmQuota = typeof MagpieGlmQuota.Type;
+
+export const MAGPIE_CPA_PROVIDER = "cpa";
 
 export function magpieGatewayOrigin(value: string): string | undefined {
   try {

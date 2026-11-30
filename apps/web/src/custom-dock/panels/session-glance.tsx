@@ -1,5 +1,5 @@
 import { Tabs } from "@base-ui/react/tabs";
-import { secondTick, toServerClock } from "@t3tools/client-runtime/clock";
+import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/shell";
 import { isAbsolutePath, workspaceRelativeFilePath } from "@t3tools/shared/path";
@@ -8,22 +8,25 @@ import {
   Activity,
   Check,
   ChevronRight,
-  Circle,
   CircleAlert,
   CircleCheck,
   CircleDot,
   FileCode2,
   GitCompare,
   ListTodo,
+  Pause,
   Timer,
 } from "lucide-react";
 import { lazy, Suspense, useState, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { Button } from "../../components/ui/button";
+import { Spinner } from "../../components/ui/spinner";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { tickTextContent } from "../../lib/tickTextContent";
 import { useRightPanelStore } from "../../rightPanelStore";
 import { estimatePlanTiming, type LiveActivityAction } from "../core/plans";
+import { liveOutputTps } from "../core/streamRate";
 import type { LiveOutputProgress } from "../core/threadObserver";
 import { DockTab, DockTabList } from "../host/DockTabs";
 import {
@@ -76,18 +79,25 @@ function ClockLabel({
   elapsedMs,
   startedAtMs,
   environmentId,
+  stopwatch = false,
 }: {
   readonly elapsedMs: number;
   readonly startedAtMs: number | null;
   readonly environmentId?: EnvironmentId;
+  readonly stopwatch?: boolean;
 }) {
   const messages = useMessages();
+  const formatDuration = (durationMs: number) => {
+    if (!stopwatch) return formatWorkingDurationLabel(durationMs, messages);
+    const seconds = Math.floor(Math.max(0, durationMs) / 1000);
+    return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+  };
   return (
     <span
       className="tabular-nums"
       ref={tickTextContent(
         (now) =>
-          formatWorkingDurationLabel(
+          formatDuration(
             startedAtMs === null
               ? elapsedMs
               : Math.max(
@@ -95,19 +105,13 @@ function ClockLabel({
                   (environmentId === undefined ? now : toServerClock(environmentId, now)) -
                     startedAtMs,
                 ),
-            messages,
           ),
         startedAtMs !== null,
       )}
     >
-      {formatWorkingDurationLabel(elapsedMs, messages)}
+      {formatDuration(elapsedMs)}
     </span>
   );
-}
-
-function providerRate(progress: LiveOutputProgress | null): number | null {
-  if (progress === null || progress.outputTokens <= 0 || progress.activeMs < 200) return null;
-  return (progress.outputTokens * 1000) / progress.activeMs;
 }
 
 function LiveRateLabel({
@@ -123,58 +127,16 @@ function LiveRateLabel({
 }) {
   const formatRate = (rate: number | null) =>
     rate === null ? fallback : template.replace("{value}", number(rate));
-  const initial = providerRate(progress);
+  const initial = liveOutputTps(progress);
   return (
     <span
       className="tabular-nums"
       ref={tickTextContent((nowMs) => {
-        const rate = readLiveTps ? readLiveTps(nowMs) : providerRate(progress);
+        const rate = readLiveTps ? readLiveTps(nowMs) : liveOutputTps(progress);
         return formatRate(rate);
       }, readLiveTps !== undefined)}
     >
       {formatRate(initial)}
-    </span>
-  );
-}
-
-function LiveFooterRate({
-  separated,
-  progress,
-  readLiveTps,
-  template,
-  ariaLabel,
-}: {
-  readonly separated: boolean;
-  readonly progress: LiveOutputProgress | null;
-  readonly readLiveTps?: ((nowMs: number) => number | null) | undefined;
-  readonly template: string;
-  readonly ariaLabel: string;
-}) {
-  const initial = providerRate(progress);
-  const initialText = initial === null ? "" : template.replace("{value}", number(initial));
-  return (
-    <span
-      className="hidden shrink-0 @xs/dock-bar:inline-flex"
-      aria-label={ariaLabel}
-      style={initialText === "" ? { display: "none" } : undefined}
-      ref={(node) => {
-        if (!node) return;
-        const valueNode = node.querySelector("[data-live-rate-value]");
-        const write = () => {
-          const rate = readLiveTps ? readLiveTps(Date.now()) : providerRate(progress);
-          const next = rate === null ? "" : template.replace("{value}", number(rate));
-          node.style.display = next === "" ? "none" : "";
-          if (valueNode && valueNode.textContent !== next) valueNode.textContent = next;
-        };
-        write();
-        return readLiveTps !== undefined ? secondTick.subscribe(write) : undefined;
-      }}
-    >
-      <FooterMetric separated={separated}>
-        <span data-live-rate-value className="tabular-nums">
-          {initialText}
-        </span>
-      </FooterMetric>
     </span>
   );
 }
@@ -189,70 +151,107 @@ function Phase({ phase }: { readonly phase: DockSnapshot["activity"]["phase"] })
   );
 }
 
-function PlanProgressBar({
-  steps,
-  overallPercent,
-  label,
-}: {
-  readonly steps: DockSnapshot["plans"]["steps"];
-  readonly overallPercent: number;
-  readonly label?: ReactNode;
-}) {
-  const done = steps.filter((step) => step.stage === "Done").length;
-  const total = steps.length;
-  const isComplete = total > 0 && done === total;
-  const pct = isComplete ? 100 : Math.min(99, Math.max(0, overallPercent));
-  return (
-    <div className="space-y-1.5">
-      {label !== undefined && (
-        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
-          {label}
-          <span
-            data-plan-percent
-            className="shrink-0 font-mono text-2xs font-medium text-foreground tabular-nums"
-          >
-            {pct}%
-          </span>
-        </div>
-      )}
-      <div
-        role="progressbar"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={pct}
-        aria-label={`${done}/${total}`}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
-      >
-        <div
-          data-plan-fill
-          className={`h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none ${
-            isComplete ? "bg-success-foreground" : "bg-info-foreground"
-          }`}
-          style={{ width: `${pct}%` }}
-        />
-      </div>
-    </div>
-  );
+function stepProgressPercent(step: PlanStep) {
+  if (step.stage === "Done") return 100;
+  return step.stage === "Now" ? Math.min(99, Math.max(0, step.progressPercent)) : 0;
 }
 
-function ActiveStepProgress({ progressPercent }: { readonly progressPercent: number }) {
-  const pct = Math.min(99, Math.max(0, progressPercent));
-  const fillWidth = pct <= 0 ? 0 : Math.max(pct, 6);
+function measuredStepTime(
+  elapsedMs: number,
+  copy: typeof en,
+  messages: ReturnType<typeof useMessages>,
+) {
+  return elapsedMs > 0 && elapsedMs < 1000
+    ? copy.taskSeconds.replace("{count}", number(elapsedMs / 1000))
+    : formatWorkingDurationLabel(elapsedMs, messages);
+}
+
+function PlanProgressBar({ snapshot }: { readonly snapshot: DockSnapshot }) {
+  const copy = useDockCopy();
+  const messages = useMessages();
+  const { runStartedAtMs } = useDockRuntime();
+  const { steps, overallPercent, referenceEtaMs } = snapshot.plans;
+  const paused = snapshot.activity.phase === "needs_you";
+  const done = steps.filter((step) => step.stage === "Done").length;
+  const total = steps.length;
+  if (total === 0) return null;
+  const isComplete = done === total;
+  const pct = isComplete ? 100 : Math.min(99, Math.max(0, overallPercent));
   return (
-    <div className="mt-1 flex items-center gap-2">
-      <div className="h-1 flex-1 overflow-hidden rounded-full bg-muted">
-        <div
-          data-step-fill
-          className="h-full rounded-full bg-warning-foreground transition-[width] duration-300 ease-out motion-reduce:transition-none"
-          style={{ width: `${fillWidth}%` }}
-        />
+    <div className="space-y-1">
+      <Tooltip<string>>
+        {({ payload }) => (
+          <>
+            <div
+              role="progressbar"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={pct}
+              aria-label={`${done}/${total}`}
+              className="flex h-1 w-full"
+              style={{ columnGap: `min(var(--spacing), ${25 / total}%)` }}
+            >
+              {steps.map((step) => {
+                const done = step.stage === "Done";
+                const waiting = paused && step.stage === "Now";
+                const status = waiting ? copy.needs_you : copy[step.stage];
+                const timing = done ? step.durationMs : step.estimatedDurationMs;
+                const timeLabel =
+                  timing === null
+                    ? null
+                    : done
+                      ? measuredStepTime(timing, copy, messages)
+                      : `~${formatWorkingDurationLabel(timing, messages)}`;
+                const fill = done
+                  ? "bg-success-foreground"
+                  : waiting
+                    ? "bg-warning-foreground"
+                    : "bg-info-foreground";
+                return (
+                  <TooltipTrigger
+                    key={step.id}
+                    render={<div data-plan-segment={step.id} />}
+                    payload={`${step.label} · ${status}${timeLabel === null ? "" : ` · ${timeLabel}`}`}
+                    className={`min-w-0 basis-0 overflow-hidden rounded-full ${waiting ? "bg-warning-foreground/20" : "bg-muted-foreground/20"}`}
+                    style={{ flexGrow: step.weight > 0 ? step.weight : 1 }}
+                  >
+                    {step.stage !== "Next" && (
+                      <div
+                        className={`h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none ${fill}`}
+                        style={{ width: `${stepProgressPercent(step)}%` }}
+                      />
+                    )}
+                  </TooltipTrigger>
+                );
+              })}
+            </div>
+            <TooltipPopup role="tooltip">{payload}</TooltipPopup>
+          </>
+        )}
+      </Tooltip>
+      <div className="flex items-baseline justify-between gap-2 text-2xs text-muted-foreground">
+        <span className={paused ? "text-warning-foreground" : undefined}>
+          {paused ? (
+            copy.taskEtaPaused
+          ) : isComplete ? (
+            copy.taskNoRemaining
+          ) : referenceEtaMs !== null ? (
+            <span aria-description={copy.etaHelp}>
+              {copy.eta}: ~
+              <LiveEtaLabel
+                steps={steps}
+                fallbackEtaMs={referenceEtaMs}
+                runStartedAtMs={runStartedAtMs}
+                paused={paused}
+                environmentId={snapshot.threadMeta.environmentId}
+              />
+            </span>
+          ) : null}
+        </span>
+        <span className="shrink-0 font-mono font-semibold text-foreground tabular-nums">
+          {pct}%
+        </span>
       </div>
-      <span
-        data-step-percent
-        className="w-7 shrink-0 text-right font-mono text-3xs text-muted-foreground tabular-nums"
-      >
-        {pct}%
-      </span>
     </div>
   );
 }
@@ -321,8 +320,7 @@ function ActiveStepDurationLabel({
       className="tabular-nums"
       ref={tickTextContent((nowMs) => {
         const serverNow = environmentId === undefined ? nowMs : toServerClock(environmentId, nowMs);
-        const elapsedMs =
-          anchorMs === null ? (step.activeElapsedMs ?? 0) : Math.max(0, serverNow - anchorMs);
+        const elapsedMs = isLive ? Math.max(0, serverNow - anchorMs) : (step.activeElapsedMs ?? 0);
         const estimatedMs =
           estimatePlanTiming({
             steps,
@@ -421,7 +419,7 @@ function formatLiveAction(
 
 function SessionGlanceBar() {
   const copy = useDockCopy();
-  const { snapshot, runOrdinal, runStartedAtMs, readLiveTps } = useDockRuntime();
+  const { snapshot, runOrdinal, runStartedAtMs } = useDockRuntime();
   const metrics = useStore(dockPreferences, (state) => state.visibleMetrics);
   if (!snapshot) return null;
   const { phase, liveAction } = snapshot.activity;
@@ -450,17 +448,8 @@ function SessionGlanceBar() {
     counters?.inputTokens != null && counters.outputTokens != null
       ? counters.inputTokens + counters.outputTokens
       : null;
-  const liveOutput = runStartedAtMs !== null ? snapshot.liveOutputProgress : null;
-  const showLiveRate =
-    metrics.includes("output-rate") &&
-    runStartedAtMs !== null &&
-    (liveOutput !== null || readLiveTps !== undefined);
-  const settledRate = run?.activeOutputTps ?? run?.turnAvgOutputTps ?? null;
-  const showSettledRate = metrics.includes("output-rate") && !showLiveRate && settledRate !== null;
   const showTokens = metrics.includes("tokens") && totalTokens !== null;
   const showCache = metrics.includes("cache") && run?.cacheHitRate != null;
-  const contextWindow = snapshot.contextWindow;
-  const showContext = metrics.includes("context") && contextWindow !== null;
   const usageState =
     run?.status === "pending"
       ? copy.pending
@@ -482,7 +471,7 @@ function SessionGlanceBar() {
   const showSecondaryLiveAction = steps.length > 0 && liveLabel !== null;
   const hasProgress = runOrdinal !== null || steps.length > 0 || liveLabel !== null;
   const showRightMetrics =
-    showContext || showTokens || showCache || showLatestResponse || (showUsageState && usageState);
+    showTokens || showCache || showLatestResponse || (showUsageState && usageState);
   return (
     <>
       <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden whitespace-nowrap">
@@ -515,31 +504,11 @@ function SessionGlanceBar() {
             <FooterMetric separated={hasProgress || showClock}>{liveLabel}</FooterMetric>
           </span>
         )}
-        {showLiveRate && (
-          <LiveFooterRate
-            separated={hasProgress || showClock}
-            progress={liveOutput}
-            readLiveTps={readLiveTps}
-            template={copy.footerLiveRate}
-            ariaLabel={`${copy.activeTps} · ${copy.liveRateHelp}`}
-          />
-        )}
-        {showSettledRate && (
-          <span
-            className="hidden shrink-0 @xs/dock-bar:inline-flex"
-            aria-label={`${copy.activeTps} · ${run?.activeOutputTps != null ? copy.activeTime : copy.wallTime}`}
-          >
-            <FooterMetric separated={hasProgress || showClock}>
-              {copy.footerRate.replace("{value}", number(settledRate))}
-            </FooterMetric>
-          </span>
-        )}
       </span>
       {showRightMetrics && (
         <span className="flex min-w-0 max-w-3/5 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap">
-          {showContext && <FooterContextMetric context={contextWindow} />}
           {showTokens && (
-            <FooterMetric separated={showContext}>
+            <FooterMetric>
               {(run?.status === "partial" ? copy.footerReportedTokens : copy.footerTokens).replace(
                 "{value}",
                 COMPACT.format(totalTokens),
@@ -547,84 +516,21 @@ function SessionGlanceBar() {
             </FooterMetric>
           )}
           {showCache && (
-            <span
-              className={
-                showContext || showTokens ? "hidden shrink-0 @xs/dock-bar:inline-flex" : "shrink-0"
-              }
-            >
-              <FooterMetric separated={showContext || showTokens}>
+            <span className={showTokens ? "hidden shrink-0 @xs/dock-bar:inline-flex" : "shrink-0"}>
+              <FooterMetric separated={showTokens}>
                 {copy.footerCache.replace("{value}", percent(run.cacheHitRate))}
               </FooterMetric>
             </span>
           )}
           {showLatestResponse && (
-            <FooterMetric separated={showContext}>
+            <FooterMetric separated={showCache}>
               {copy.footerLatestResponse.replace("{value}", COMPACT.format(latestResponseTokens))}
             </FooterMetric>
           )}
-          {showUsageState && usageState && (
-            <FooterMetric separated={showContext}>{usageState}</FooterMetric>
-          )}
+          {showUsageState && usageState && <FooterMetric>{usageState}</FooterMetric>}
         </span>
       )}
     </>
-  );
-}
-
-function FooterContextMetric({
-  context,
-}: {
-  readonly context: NonNullable<DockSnapshot["contextWindow"]>;
-}) {
-  const copy = useDockCopy();
-  const pct =
-    context.usedPercentage === null ? null : Math.min(100, Math.max(0, context.usedPercentage));
-  const isCritical = pct !== null && pct >= 90;
-  const isWarning =
-    !isCritical &&
-    ((pct !== null && pct >= 75) ||
-      (context.autoCompactThreshold !== null &&
-        context.usedTokens >= context.autoCompactThreshold));
-  const textTone = isCritical
-    ? "text-destructive-foreground"
-    : isWarning
-      ? "text-warning-foreground"
-      : undefined;
-  const fillTone = isCritical
-    ? "bg-destructive-foreground"
-    : isWarning
-      ? "bg-warning-foreground"
-      : "bg-primary";
-  const detail =
-    context.maxTokens !== null && pct !== null
-      ? `${copy.context} ${number(context.usedTokens)} / ${number(context.maxTokens)} (${percent(pct / 100)})`
-      : `${copy.context} ${number(context.usedTokens)}`;
-  return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1.5 tabular-nums ${textTone ?? ""}`}
-      aria-label={detail}
-    >
-      {pct !== null && (
-        <span
-          aria-hidden="true"
-          className="inline-block h-1.5 w-7 shrink-0 overflow-hidden rounded-full bg-muted"
-        >
-          <span
-            className={`block h-full rounded-full ${fillTone}`}
-            style={{ width: `${Math.max(pct, pct > 0 ? 6 : 0)}%` }}
-          />
-        </span>
-      )}
-      <span>
-        {pct !== null ? percent(pct / 100) : COMPACT.format(context.usedTokens)}
-        {context.maxTokens !== null && pct !== null && (
-          <span className="hidden text-muted-foreground/80 @xs/dock-bar:inline">
-            {" "}
-            ({COMPACT.format(context.usedTokens)}/{COMPACT.format(context.maxTokens)})
-          </span>
-        )}
-      </span>
-    </span>
   );
 }
 
@@ -721,12 +627,6 @@ function TodoStep({
   );
 }
 
-const STEP_ICON = {
-  Done: { Icon: Check, tone: "bg-foreground text-background" },
-  Now: { Icon: CircleDot, tone: "text-warning-foreground" },
-  Next: { Icon: Circle, tone: "text-muted-foreground" },
-};
-
 export function ComposerTaskPlan({
   snapshot,
   compact = false,
@@ -735,139 +635,180 @@ export function ComposerTaskPlan({
   readonly compact?: boolean;
 }) {
   const copy = useDockCopy();
+  const messages = useMessages();
   const { runStartedAtMs } = useDockRuntime();
-  const { plans, activity } = snapshot;
+  const { plans, activity, threadMeta, currentRun } = snapshot;
+  const { steps } = plans;
   const paused = activity.phase === "needs_you";
+  const complete = steps.length > 0 && steps.every((step) => step.stage === "Done");
   const liveLabel = formatLiveAction(activity.liveAction, copy);
-  const showActivityStrip =
-    liveLabel !== null || activity.files.length > 0 || activity.toolCount > 0;
-  const activityStrip = showActivityStrip ? (
-    <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-muted/65 px-2.5 py-1.5 text-xs text-muted-foreground">
-      <Phase phase={activity.phase} />
-      {liveLabel !== null && liveLabel !== copy[activity.phase] && (
-        <span className="min-w-0 truncate text-foreground">{liveLabel}</span>
-      )}
-      {activity.toolCount > 0 && (
-        <FooterMetric separated>
-          {copy.summaryTools.replace("{count}", number(activity.toolCount))}
-        </FooterMetric>
-      )}
-      {activity.files.length > 0 && (
-        <FooterMetric separated>
-          {copy.summaryFiles.replace("{count}", number(activity.files.length))}
-        </FooterMetric>
-      )}
-    </div>
-  ) : null;
-  const pad = compact ? "px-3 py-2.5" : "px-4 py-3";
-  if (plans.todoStatus === "not_provided")
-    return (
-      <div className={`space-y-2 ${pad} ${compact ? "text-xs" : "text-sm"} text-muted-foreground`}>
-        {activityStrip}
-        <p>{liveLabel !== null ? copy.todoWaiting : copy.todoNotProvided}</p>
-      </div>
-    );
-  const done = plans.steps.filter((step) => step.stage === "Done").length;
+  const title = paused
+    ? copy.needs_you
+    : complete
+      ? copy.taskComplete
+      : (liveLabel ?? copy[activity.phase]);
+  const command =
+    !paused && !complete && activity.liveAction?.kind === "command"
+      ? activity.liveAction.detail
+      : null;
+  const [commandPrefix, commandSuffix] = copy.actionCommand.split("{detail}");
+  const Status = paused ? Pause : complete ? Check : CircleDot;
+  const statusTone = paused
+    ? "border-warning-foreground/35 text-warning-foreground"
+    : complete
+      ? "border-success-foreground/35 text-success-foreground"
+      : "border-border text-foreground";
+  const activeDot = paused
+    ? "bg-warning-foreground ring-warning-foreground/20"
+    : "bg-info-foreground ring-info-foreground/20";
+  const activeFill = paused ? "bg-warning-foreground" : "bg-info-foreground";
+  const hasRunTime = runStartedAtMs !== null || currentRun !== null;
   return (
-    <div className={pad}>
-      {activityStrip}
-      <PlanProgressBar
-        steps={plans.steps}
-        overallPercent={plans.overallPercent}
-        label={
-          <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-            <span className="font-mono tabular-nums">
-              {done}/{plans.steps.length}
-            </span>
-            {plans.referenceEtaMs !== null && (
-              <FooterMetric separated>
-                {copy.eta}:{" "}
-                <LiveEtaLabel
-                  steps={plans.steps}
-                  fallbackEtaMs={plans.referenceEtaMs}
-                  runStartedAtMs={runStartedAtMs}
-                  paused={paused}
-                  environmentId={snapshot.threadMeta.environmentId}
-                />
-              </FooterMetric>
+    <div className={compact ? "px-3 pt-1 pb-3" : "px-4 pt-1 pb-3.5"}>
+      <div className={`flex items-center ${compact ? "gap-2.5" : "gap-3"}`}>
+        <span
+          aria-hidden="true"
+          className={`grid shrink-0 place-items-center rounded-full border-2 ${compact ? "size-8" : "size-9"} ${statusTone}`}
+        >
+          {!complete && activity.phase === "working" ? (
+            <Spinner size="lg" />
+          ) : (
+            <Status className="size-5" />
+          )}
+        </span>
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <h3 className="line-clamp-2 text-sm leading-snug font-semibold wrap-break-word">
+            {command ? (
+              <>
+                {commandPrefix}
+                <code className="font-mono">{command}</code>
+                {commandSuffix}
+              </>
+            ) : (
+              title
             )}
-          </span>
-        }
-      />
-      <ol className="mt-2 space-y-0.5">
-        {plans.steps.map((step) => {
-          const { Icon, tone } = STEP_ICON[step.stage];
-          const hasActiveTiming =
-            step.stage === "Now" &&
-            (step.durationAnchorAt !== null ||
+          </h3>
+          <PlanProgressBar snapshot={snapshot} />
+        </div>
+      </div>
+      {plans.todoStatus === "not_provided" ? (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {liveLabel !== null ? copy.todoWaiting : copy.todoNotProvided}
+        </p>
+      ) : (
+        <ol className="mt-2.5">
+          {steps.map((step) => {
+            const active = step.stage === "Now";
+            const done = step.stage === "Done";
+            const status = active && paused ? copy.needs_you : copy[step.stage];
+            const hasActiveTiming =
+              step.durationAnchorAt !== null ||
               step.activeElapsedMs !== null ||
-              step.estimatedDurationMs !== null);
-          return (
-            <li
-              key={step.id}
-              className={`flex items-start gap-2 ${compact ? "min-h-8 py-1" : "min-h-10 gap-2.5 py-1.5"}`}
-            >
-              <span
-                className={`mt-0.5 grid shrink-0 place-items-center rounded-full ${compact ? "size-4" : "size-5"} ${tone}`}
+              step.estimatedDurationMs !== null;
+            const dot = done
+              ? "bg-success-foreground"
+              : active
+                ? `${activeDot} ring-4`
+                : "border border-muted-foreground/60 bg-card";
+            return (
+              <li
+                key={step.id}
+                className={`relative flex items-start gap-2.5 before:absolute before:inset-y-0 before:left-2 before:w-px before:bg-border first:before:top-3.5 last:before:bottom-auto last:before:h-3.5 only:before:hidden ${compact ? "py-1" : "py-1.5"}`}
               >
-                <Icon
+                <span
                   aria-hidden="true"
-                  className={
-                    step.stage === "Done"
-                      ? compact
-                        ? "size-2.5"
-                        : "size-3"
-                      : compact
-                        ? "size-4"
-                        : "size-5"
-                  }
-                />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`min-w-0 flex-1 wrap-break-word font-medium ${compact ? "text-xs leading-snug" : "text-sm"}`}
-                  >
-                    <span className="sr-only">{copy[step.stage]}: </span>
-                    {step.label}
-                  </span>
-                  <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-2xs text-muted-foreground">
-                    {step.stage === "Done" ? (
-                      step.durationMs !== null ? (
-                        <ClockLabel elapsedMs={step.durationMs} startedAtMs={null} />
+                  className="relative grid size-4 shrink-0 place-items-center"
+                >
+                  <span className={`size-2 rounded-full ${dot}`} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-2 text-xs leading-4">
+                    <span
+                      className={`min-w-0 wrap-break-word ${active ? "font-semibold" : done ? "text-foreground" : "text-muted-foreground"}`}
+                    >
+                      {!active && <span className="sr-only">{status}: </span>}
+                      {step.label}
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono text-2xs tabular-nums ${active ? (paused ? "text-warning-foreground" : "text-info-foreground") : "text-muted-foreground"}`}
+                    >
+                      {active ? (
+                        status
+                      ) : done ? (
+                        step.durationMs === null ? (
+                          DASH
+                        ) : (
+                          measuredStepTime(step.durationMs, copy, messages)
+                        )
                       ) : (
-                        copy.Done
-                      )
-                    ) : hasActiveTiming ? (
-                      <ActiveStepDurationLabel
-                        step={step}
-                        steps={plans.steps}
-                        runStartedAtMs={runStartedAtMs}
-                        paused={paused}
-                        environmentId={snapshot.threadMeta.environmentId}
-                      />
-                    ) : step.stage === "Next" ? (
-                      <PendingStepEstimateLabel
-                        step={step}
-                        steps={plans.steps}
-                        runStartedAtMs={runStartedAtMs}
-                        paused={paused}
-                        environmentId={snapshot.threadMeta.environmentId}
-                        fallback={copy.Next}
-                      />
-                    ) : (
-                      copy[step.stage]
-                    )}
-                  </span>
+                        <PendingStepEstimateLabel
+                          step={step}
+                          steps={steps}
+                          runStartedAtMs={runStartedAtMs}
+                          paused={paused}
+                          environmentId={threadMeta.environmentId}
+                          fallback={DASH}
+                        />
+                      )}
+                    </span>
+                  </div>
+                  {active && (
+                    <div className="mt-1 flex items-center gap-2 text-2xs text-muted-foreground">
+                      <div
+                        role="progressbar"
+                        aria-label={step.label}
+                        aria-valuenow={stepProgressPercent(step)}
+                        className="h-0.75 min-w-0 flex-1 overflow-hidden rounded-full bg-muted-foreground/20"
+                      >
+                        <div
+                          className={`h-full rounded-full transition-[width] duration-300 ease-out motion-reduce:transition-none ${activeFill}`}
+                          style={{ width: `${stepProgressPercent(step)}%` }}
+                        />
+                      </div>
+                      {hasActiveTiming && (
+                        <span className="shrink-0 font-mono">
+                          <ActiveStepDurationLabel
+                            step={step}
+                            steps={steps}
+                            runStartedAtMs={runStartedAtMs}
+                            paused={paused}
+                            environmentId={threadMeta.environmentId}
+                          />
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
-                {step.stage === "Now" && (
-                  <ActiveStepProgress progressPercent={step.progressPercent} />
-                )}
-              </div>
-            </li>
-          );
-        })}
-      </ol>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      <footer className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border/65 pt-2 text-2xs text-muted-foreground">
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 tabular-nums">
+          <FooterMetric>
+            {copy.summaryTools.replace("{count}", number(activity.toolCount))}
+          </FooterMetric>
+          {!compact && activity.files.length > 0 && (
+            <FooterMetric separated>
+              {copy.summaryFiles.replace("{count}", number(activity.files.length))}
+            </FooterMetric>
+          )}
+        </span>
+        {hasRunTime && (
+          <span className="ml-auto shrink-0">
+            {copy.taskElapsed}{" "}
+            <span className="font-mono">
+              <ClockLabel
+                elapsedMs={currentRun?.elapsedMs ?? 0}
+                startedAtMs={runStartedAtMs}
+                environmentId={threadMeta.environmentId}
+                stopwatch
+              />
+            </span>
+          </span>
+        )}
+      </footer>
     </div>
   );
 }
@@ -884,7 +825,6 @@ function TodoPanel({
   const { plans, activity, threadMeta } = snapshot;
   const paused = activity.phase === "needs_you";
   const done = plans.steps.filter((step) => step.stage === "Done").length;
-  const referenceEtaMs = plans.referenceEtaMs;
   const proposed = plans.proposedPlan;
   const liveLabel = formatLiveAction(activity.liveAction, copy);
   return (
@@ -902,31 +842,7 @@ function TodoPanel({
           <p className="truncate text-xs text-muted-foreground">{liveLabel}</p>
         )}
         {plans.todoStatus === "provided" ? (
-          <>
-            <PlanProgressBar
-              steps={plans.steps}
-              overallPercent={plans.overallPercent}
-              label={
-                <span className="font-mono tabular-nums">
-                  {done}/{plans.steps.length}
-                </span>
-              }
-            />
-            <p aria-description={copy.etaHelp} className="text-2xs text-muted-foreground">
-              {copy.eta}:{" "}
-              {referenceEtaMs === null ? (
-                DASH
-              ) : (
-                <LiveEtaLabel
-                  steps={plans.steps}
-                  fallbackEtaMs={referenceEtaMs}
-                  runStartedAtMs={runStartedAtMs}
-                  paused={paused}
-                  environmentId={threadMeta.environmentId}
-                />
-              )}
-            </p>
-          </>
+          <PlanProgressBar snapshot={snapshot} />
         ) : (
           <div className="space-y-1 text-xs text-muted-foreground">
             <p>{liveLabel !== null ? copy.todoWaiting : copy.todoNotProvided}</p>

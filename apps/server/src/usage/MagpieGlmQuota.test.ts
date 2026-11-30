@@ -1,6 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
+import {
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type MagpieGlmQuotaSettings,
+  type ServerProvider,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -41,6 +46,23 @@ const CONFIG = {
   user: "work",
   modelAliases: ["daily"],
 };
+const CPA_SETTINGS = {
+  ...CONFIG,
+  url: LAN_ORIGIN,
+  enabled: true,
+  kind: "plan",
+  gatewayKey: "test-cpa-gateway-key",
+  revision: "cpa",
+  gpt: { enabled: true, provider: "cpa", user: "", modelAliases: [], routeOrigin: ORIGIN },
+} satisfies MagpieGlmQuotaSettings;
+const CPA_CARD = {
+  provider: "cpa",
+  kind: "balance",
+  readAt: READ_AT,
+  windows: [],
+  balance: "5h 40%",
+};
+const GPT_MODEL = "cpa/gpt-6.2-sol";
 
 interface ClaudeInstance {
   /** The `env` of Claude's own settings for this instance's home. */
@@ -66,7 +88,9 @@ function readWith(input: {
   readonly config?: unknown;
   readonly endpoint?: string;
   readonly model?: string;
-  readonly respond?: () => Response;
+  readonly saved?: MagpieGlmQuotaSettings;
+  readonly refresh?: true;
+  readonly respond?: (call: Call) => Response;
   readonly instance?: ClaudeInstance;
 }) {
   return Effect.gen(function* () {
@@ -86,7 +110,12 @@ function readWith(input: {
     const calls: Array<Call> = [];
     const result = yield* Effect.gen(function* () {
       const quota = yield* MagpieGlmQuota.MagpieGlmQuota;
-      return yield* quota.read({ instanceId, model: input.model ?? "zhipu/glm-5" });
+      const selection = {
+        instanceId,
+        model: input.model ?? "zhipu/glm-5",
+        ...(input.refresh ? { refresh: input.refresh } : {}),
+      };
+      return yield* quota.read(selection);
     }).pipe(
       Effect.provide(
         MagpieGlmQuota.layer.pipe(
@@ -97,11 +126,13 @@ function readWith(input: {
                   {
                     instanceId,
                     enabled: true,
+                    driver: input.instance ? "claudeAgent" : "codex",
                     auth: { endpoint: input.endpoint ?? ORIGIN },
                   } as ServerProvider,
                 ]),
               }),
               ServerSettings.ServerSettingsService.layerTest({
+                ...(input.saved ? { magpieGlmQuota: input.saved } : {}),
                 providerInstances: input.instance
                   ? {
                       [CLAUDE_INSTANCE]: {
@@ -122,14 +153,17 @@ function readWith(input: {
       }),
       Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
         const headers = new Headers(init?.headers);
-        calls.push({
+        const call = {
           url: String(url),
           method: init?.method,
           redirect: init?.redirect,
           authorization: headers.get("authorization"),
           apiKey: headers.get("x-api-key"),
-        });
-        return input.respond?.() ?? Response.json({ object: "list", data: input.cards ?? [CARD] });
+        };
+        calls.push(call);
+        return (
+          input.respond?.(call) ?? Response.json({ object: "list", data: input.cards ?? [CARD] })
+        );
       }),
     );
     return { result, calls };
@@ -444,6 +478,85 @@ it.layer(NodeServices.layer)("Magpie GLM quota", (it) => {
           }),
         );
       }),
+  );
+
+  it.effect.each([
+    { user: "", account: {}, query: "provider=cpa" },
+    {
+      user: "Work CPA",
+      account: { user: "Work / US +1", alias: "Work CPA" },
+      query: "provider=cpa&user=Work+%2F+US+%2B1",
+    },
+  ])("refreshes only the selected CPA quota (query: $query)", ({ user, account, query }) =>
+    Effect.gen(function* () {
+      const saved = { ...CPA_SETTINGS, gpt: { ...CPA_SETTINGS.gpt, user } };
+      const cached = { ...CPA_CARD, ...account, readAt: "2026-11-25T11:30:00Z" };
+      const checkedAt = "2026-11-25T11:59:30.000Z";
+      const next = { ...CPA_CARD, ...account, readAt: checkedAt, balance: "5h 42%" };
+      const { result, calls } = yield* readWith({
+        saved,
+        model: GPT_MODEL,
+        refresh: true,
+        respond: ({ method }) => Response.json({ data: [CARD, method === "POST" ? next : cached] }),
+      });
+      expect(result).toMatchObject({ status: "ready", checkedAt, balance: "5h 42%" });
+      expect(calls).toEqual([
+        {
+          url: `${LAN_ORIGIN}/v1/magpie/quotas/cards`,
+          method: "GET",
+          redirect: "error",
+          authorization: "Bearer test-cpa-gateway-key",
+          apiKey: null,
+        },
+        {
+          url: `${LAN_ORIGIN}/v1/magpie/quotas/refresh?${query}`,
+          method: "POST",
+          redirect: "error",
+          authorization: "Bearer test-cpa-gateway-key",
+          apiKey: null,
+        },
+      ]);
+    }),
+  );
+
+  it.effect("does not claim an old CPA reading was refreshed when Magpie refuses the POST", () =>
+    Effect.gen(function* () {
+      const { result, calls } = yield* readWith({
+        saved: CPA_SETTINGS,
+        model: GPT_MODEL,
+        refresh: true,
+        respond: ({ method }) =>
+          method === "POST"
+            ? new Response(null, { status: 403 })
+            : Response.json({ data: [CPA_CARD] }),
+      });
+      expect(result).toEqual({ status: "refreshFailed" });
+      expect(calls.map(({ method }) => method)).toEqual(["GET", "POST"]);
+    }),
+  );
+
+  it.effect("does not refresh ambiguous CPA cards or unrelated model selections", () =>
+    Effect.gen(function* () {
+      const ambiguous = yield* readWith({
+        saved: CPA_SETTINGS,
+        model: GPT_MODEL,
+        refresh: true,
+        cards: [
+          { ...CPA_CARD, user: "one" },
+          { ...CPA_CARD, user: "two" },
+        ],
+      });
+      expect(ambiguous.result).toEqual({ status: "ambiguous" });
+      expect(ambiguous.calls.map(({ method }) => method)).toEqual(["GET"]);
+      const wrongModel = yield* readWith({ saved: CPA_SETTINGS, refresh: true });
+      expect(wrongModel).toEqual({ result: { status: "notApplicable" }, calls: [] });
+      const wrongProvider = yield* readWith({
+        saved: { ...CPA_SETTINGS, gpt: { ...CPA_SETTINGS.gpt, provider: "codex" } },
+        model: GPT_MODEL,
+        refresh: true,
+      });
+      expect(wrongProvider).toEqual({ result: { status: "notApplicable" }, calls: [] });
+    }),
   );
 
   it.effect("loads only the bound plan's model windows through the fixed read-only endpoint", () =>

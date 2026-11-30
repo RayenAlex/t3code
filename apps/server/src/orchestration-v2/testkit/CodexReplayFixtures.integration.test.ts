@@ -115,3 +115,77 @@ it.effect(
       assert.isTrue(writes.every((count) => count <= 3));
     }),
 );
+
+it.effect.each([true, false])(
+  "persists only an unambiguous matching Codex response (separate usage: %s)",
+  (separateUsage) =>
+    Effect.gen(function* () {
+      const fixture = findReplayFixture("command_output_streaming")!;
+      const driver = fixture.providers.find((provider) => provider.driver === "codex")!;
+      const result = yield* runReplayFixture({
+        fixtureName: fixture.name,
+        buildInput: fixture.buildInput,
+        driver,
+        harness: CodexOrchestratorReplayHarness,
+        materializeWorkspace: (transcript, workspace) =>
+          Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
+        // Extend the recorded completion with the optional count that newer Codex versions send.
+        transformTranscript: (transcript) => ({
+          ...transcript,
+          entries: transcript.entries
+            .filter(
+              (entry) =>
+                separateUsage ||
+                entry.type !== "emit_inbound" ||
+                !Predicate.isObject(entry.frame) ||
+                entry.frame.method !== "thread/tokenUsage/updated" ||
+                entry.frame.emittedAtMs !== 1_791_001_639_853,
+            )
+            .map((entry) =>
+              entry.type === "emit_inbound" &&
+              Predicate.isObject(entry.frame) &&
+              entry.frame.method === "item/completed" &&
+              Predicate.isObject(entry.frame.params) &&
+              Predicate.isObject(entry.frame.params.item) &&
+              entry.frame.params.item.type === "agentMessage"
+                ? {
+                    ...entry,
+                    frame: {
+                      ...entry.frame,
+                      params: { ...entry.frame.params, contentTokenCount: 16 },
+                    },
+                  }
+                : entry,
+            ),
+        }),
+      });
+      const replies = [...result.projections.values()].flatMap((projection) =>
+        projection.turnItems.filter((item) => item.type === "assistant_message"),
+      );
+      assert.includeDeepMembers(
+        replies.map((item) => item.outputTiming),
+        [
+          {
+            firstDeltaAtMs: 1_791_001_642_660,
+            lastDeltaAtMs: 1_791_001_642_870,
+            contentTokens: 16,
+          },
+        ],
+      );
+      const answer = replies.find((reply) => reply.phase === "final_answer")!;
+      const turns = [...result.projections.values()].flatMap(
+        (projection) => projection.providerTurns,
+      );
+      const turn = turns.find((turn) => turn.id === answer.providerTurnId);
+      assert.deepEqual(
+        turn?.tokenUsage?.responseCompletion,
+        separateUsage
+          ? {
+              itemId: answer.id,
+              completedAtMs: 1_791_001_642_955,
+              outputTokens: 8,
+            }
+          : undefined,
+      );
+    }),
+);

@@ -55,6 +55,7 @@ import { RightRailGeminiQuotaCard } from "./RightRailGeminiQuotaCard";
 import { RightRailGlmQuotaSlot } from "./RightRailGlmQuotaSlot";
 import { RightRailJarRunnerSlot } from "./RightRailJarRunnerSlot";
 import { RightRailTaskPortal, useRightRailGeometry } from "./RightRailTaskSlot";
+import { GitPanelSlot } from "../git-panel/GitPanelLauncher";
 import { resolveDockPanels } from "./registry";
 import type { CustomDockPanelDefinition, ExternalWebPanelConfig, RunSummary } from "./types";
 
@@ -360,6 +361,43 @@ const FOOTER_ROW =
 const FOOTER_TRIGGER =
   "group/dock-footer flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md text-left text-xs text-muted-foreground tabular-nums outline-none hover:text-foreground focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring";
 
+function TaskPanelHeader({
+  title,
+  children,
+  compact = false,
+}: {
+  readonly title: ReactNode;
+  readonly children: ReactNode;
+  readonly compact?: boolean;
+}) {
+  const { snapshot } = useDockRuntime();
+  const steps = snapshot?.plans.steps ?? [];
+  const done = steps.filter((step) => step.stage === "Done").length;
+  const tone =
+    snapshot?.activity.phase === "needs_you"
+      ? "bg-warning-foreground/15 text-warning-foreground"
+      : done === steps.length
+        ? "bg-success-foreground/15 text-success-foreground"
+        : "bg-info-foreground/15 text-info-foreground";
+  return (
+    <header
+      className={`flex shrink-0 items-center justify-between gap-2 pt-2.5 pb-1 ${compact ? "px-3" : "px-4"}`}
+    >
+      <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted-foreground">
+        {title}
+        {steps.length > 0 && (
+          <span
+            className={`shrink-0 rounded-full px-1.5 py-0.5 font-mono text-2xs leading-none font-semibold tabular-nums ${tone}`}
+          >
+            {done}/{steps.length}
+          </span>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">{children}</div>
+    </header>
+  );
+}
+
 export function CompactBar({
   anchor,
   panel,
@@ -404,26 +442,23 @@ export function CompactBar({
                 data-custom-dock-task-panel
                 className="flex max-h-[min(var(--available-height),55dvh)] min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-popover text-popover-foreground shadow-xl outline-none"
               >
-                <header className="flex shrink-0 items-center justify-between gap-3 border-b border-border/65 px-4 py-2">
-                  <Popover.Title className="min-w-0 truncate text-sm font-semibold">
-                    {copy.tasks}
-                  </Popover.Title>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <Popover.Close
-                      render={<Button variant="ghost" size="icon-xs" />}
-                      aria-label={copy.openDock}
-                      onClick={open}
-                    >
-                      <PanelRight aria-hidden="true" />
-                    </Popover.Close>
-                    <Popover.Close
-                      render={<Button variant="secondary" size="xs" />}
-                      aria-label={copy.closeTasks}
-                    >
-                      {copy.collapseTasks}
-                    </Popover.Close>
-                  </div>
-                </header>
+                <TaskPanelHeader
+                  title={<Popover.Title className="truncate">{copy.tasks}</Popover.Title>}
+                >
+                  <Popover.Close
+                    render={<Button variant="ghost" size="icon-xs" />}
+                    aria-label={copy.openDock}
+                    onClick={open}
+                  >
+                    <PanelRight aria-hidden="true" />
+                  </Popover.Close>
+                  <Popover.Close
+                    render={<Button variant="ghost" size="icon-xs" />}
+                    aria-label={copy.closeTasks}
+                  >
+                    <ChevronUp aria-hidden="true" />
+                  </Popover.Close>
+                </TaskPanelHeader>
                 <div className="min-h-0 overflow-y-auto overscroll-contain">{panel}</div>
               </Popover.Popup>
             </Popover.Positioner>
@@ -451,35 +486,22 @@ function RightRailTaskCard({
 }) {
   const copy = useDockCopy();
   const [minimized, setMinimized] = useState(false);
-  const steps = snapshot.plans.steps;
-  const done = steps.filter((step) => step.stage === "Done").length;
   return (
     <>
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border/65 px-3 py-2">
-        <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold">
-          <ListTodo className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <span className="truncate">{copy.tasks}</span>
-          {steps.length > 0 && (
-            <span className="shrink-0 font-mono text-2xs font-normal text-muted-foreground tabular-nums">
-              {done}/{steps.length}
-            </span>
-          )}
-        </span>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <Button variant="ghost" size="icon-xs" aria-label={copy.openDock} onClick={open}>
-            <PanelRight aria-hidden="true" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={minimized ? copy.openTasks : copy.closeTasks}
-            aria-expanded={!minimized}
-            onClick={() => setMinimized((value) => !value)}
-          >
-            {minimized ? <ChevronDown aria-hidden="true" /> : <ChevronUp aria-hidden="true" />}
-          </Button>
-        </div>
-      </header>
+      <TaskPanelHeader title={<h2 className="truncate">{copy.tasks}</h2>} compact>
+        <Button variant="ghost" size="icon-xs" aria-label={copy.openDock} onClick={open}>
+          <PanelRight aria-hidden="true" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          aria-label={minimized ? copy.openTasks : copy.closeTasks}
+          aria-expanded={!minimized}
+          onClick={() => setMinimized((value) => !value)}
+        >
+          {minimized ? <ChevronDown aria-hidden="true" /> : <ChevronUp aria-hidden="true" />}
+        </Button>
+      </TaskPanelHeader>
       {!minimized && (
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <ComposerTaskPlan snapshot={snapshot} compact />
@@ -580,6 +602,7 @@ function DockSurfaces({
   return (
     <>
       <DockShortcut />
+      {scope && <GitPanelSlot key={`git:${threadKey(scope)}`} scope={scope} />}
       {rightRail && scope && (
         <RightRailTaskPortal geometry={rightRail}>
           <RightRailGlmQuotaSlot scope={scope} />

@@ -136,7 +136,7 @@ vi.mock(import("~/rpc/requestLatencyState"), async (original) => ({
   trackRpcRequestSent: () => {},
 }));
 
-it("applies saved Magpie settings to the open chat rail without reconnecting", async () => {
+it("applies saved Magpie settings live and refreshes CPA only on a button click", async () => {
   const style = document.createElement("style");
   style.textContent = stylesheet;
   document.head.append(style);
@@ -151,6 +151,7 @@ it("applies saved Magpie settings to the open chat rail without reconnecting", a
   const threadRef = scopeThreadRef(ENVIRONMENT_ID, thread.id);
   using _environment = installFakeEnvironment([thread], {
     acceptCommands: true,
+    magpieCpaQuotaRefresh: true,
     providers: [
       {
         ...CODEX_PROVIDER,
@@ -176,23 +177,30 @@ it("applies saved Magpie settings to the open chat rail without reconnecting", a
   };
   const save = (magpieGlmQuota: NonNullable<typeof DEFAULT_SERVER_SETTINGS.magpieGlmQuota>) =>
     emitEnvironmentSettings({ ...DEFAULT_SERVER_SETTINGS, magpieGlmQuota });
-  using _quota = answerRpc(WS_METHODS.serverReadMagpieGlmQuota, (input: typeof glm) => {
-    reads(input);
-    return Effect.succeed({
-      status: "ready",
-      checkedAt: "2026-11-25T11:58:00Z",
-      expiresAt: "2099-01-01T00:00:00Z",
-      windows: [
-        {
-          id: "glm-5h",
-          kind: "session",
-          label: "5 hours",
-          usedPercent: 23,
-          resetsAt: "2099-01-01T00:00:00Z",
-        },
-      ],
-    });
-  });
+  const finishRefresh = Promise.withResolvers<void>();
+  using _quota = answerRpc(
+    WS_METHODS.serverReadMagpieGlmQuota,
+    (input: typeof glm & { readonly refresh?: true }) => {
+      reads(input);
+      const result = {
+        status: "ready",
+        checkedAt: input.refresh ? "2026-11-25T11:59:00Z" : "2026-11-25T11:58:00Z",
+        expiresAt: "2099-01-01T00:00:00Z",
+        windows: [
+          {
+            id: "glm-5h",
+            kind: "session",
+            label: "5 hours",
+            usedPercent: input.refresh ? 42 : 23,
+            resetsAt: "2099-01-01T00:00:00Z",
+          },
+        ],
+      };
+      return input.refresh
+        ? Effect.promise(() => finishRefresh.promise).pipe(Effect.as(result))
+        : Effect.succeed(result);
+    },
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
@@ -242,6 +250,16 @@ it("applies saved Magpie settings to the open chat rail without reconnecting", a
   await expect.element(gptCard.getByText("77% left")).toBeVisible();
   expect(reads).toHaveBeenCalledTimes(4);
   expect(reads).toHaveBeenLastCalledWith(gptModel);
+
+  const refresh = gptCard.getByRole("button", { name: /Magpie/ });
+  await refresh.click();
+  await vi.waitFor(() => expect(reads).toHaveBeenLastCalledWith({ ...gptModel, refresh: true }));
+  await expect.element(refresh).toHaveAccessibleName("Refresh quota in Magpie");
+  await expect.element(refresh).toBeDisabled();
+  finishRefresh.resolve();
+  await expect.element(gptCard.getByText("58% left")).toBeVisible();
+  await expect.element(refresh).toBeEnabled();
+  expect(reads).toHaveBeenCalledTimes(5);
 });
 
 it("opens a linked Linear issue from an inactive thread's sidebar badge", async () => {
