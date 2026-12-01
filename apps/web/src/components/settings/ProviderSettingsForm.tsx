@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
@@ -13,10 +13,11 @@ import {
   type SecretReference,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { PlusIcon, XIcon } from "lucide-react";
+import { AlertTriangleIcon, PlusIcon, XIcon } from "lucide-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
 import { Input } from "../ui/input";
@@ -103,6 +104,29 @@ function fieldAcceptsString(
 // Field text authored in contracts and the provider and source-control packages, which the server
 // also imports. Keyed by that English; text not listed here shows as authored.
 const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
+  ["Orchestrator relay", msg("Orchestrator relay")],
+  [
+    "Experimental. Use a separate Antigravity instance and sign in to Google again.",
+    msg("Experimental. Use a separate Antigravity instance and sign in to Google again."),
+  ],
+  ["External only", msg("External only")],
+  ["Google + external (advanced)", msg("Google + external (advanced)")],
+  ["External API", msg("External API")],
+  ["Google account catalog", msg("Google account catalog")],
+  ["Chat Completions", msg("Chat Completions")],
+  ["Responses", msg("Responses")],
+  ["Planner source", msg("Planner source")],
+  ["Planner model ID", msg("Planner model ID")],
+  ["Planner API base URL", msg("Planner API base URL")],
+  ["Planner API key", msg("Planner API key")],
+  ["Planner API format", msg("Planner API format")],
+  ["Planner reasoning effort", msg("Planner reasoning effort")],
+  ["Executor source", msg("Executor source")],
+  ["Executor model ID", msg("Executor model ID")],
+  ["Executor API base URL", msg("Executor API base URL")],
+  ["Executor API key", msg("Executor API key")],
+  ["Executor API format", msg("Executor API format")],
+  ["Executor reasoning effort", msg("Executor reasoning effort")],
   ["Binary path", msg("Binary path")],
   ["CODEX_HOME path", msg("CODEX_HOME path")],
   ["Shadow home path", msg("Shadow home path")],
@@ -324,6 +348,26 @@ export function deriveProviderSettingsFields(
         return [];
       }
       if (isLocalAcp && key !== "source" && key !== "commandPath") return [];
+      if (
+        definition.driverKind === "antigravity" &&
+        key.startsWith("relay") &&
+        key !== "relayMode" &&
+        value !== undefined
+      ) {
+        const mode = readProviderConfigString(value, "relayMode");
+        if (mode !== "external-only" && mode !== "mixed") return [];
+        if (key.endsWith("Source") && mode !== "mixed") return [];
+        const roleSource = key.startsWith("relayPlanner")
+          ? "relayPlannerSource"
+          : "relayExecutorSource";
+        if (
+          mode === "mixed" &&
+          readProviderConfigString(value, roleSource) === "official" &&
+          !key.endsWith("Model") &&
+          !key.endsWith("Source")
+        )
+          return [];
+      }
 
       const annotatedTitle = readFieldAnnotationString(fieldSchema, "title");
       const annotatedDescription = readFieldAnnotationString(fieldSchema, "description");
@@ -951,16 +995,36 @@ export function ProviderSettingsForm({
   return (
     <>
       {fields.map((field) => (
-        <ProviderSettingsFieldRow
-          key={field.key}
-          field={field}
-          value={value}
-          idPrefix={idPrefix}
-          variant={variant}
-          onChange={onChange}
-          managedReason={managed?.keys.has(field.key) ? managed.reason : undefined}
-          environmentId={environmentId}
-        />
+        <Fragment key={field.key}>
+          <ProviderSettingsFieldRow
+            field={field}
+            value={value}
+            idPrefix={idPrefix}
+            variant={variant}
+            onChange={onChange}
+            managedReason={managed?.keys.has(field.key) ? managed.reason : undefined}
+            environmentId={environmentId}
+          />
+          {definition.driverKind === "antigravity" &&
+          field.key === "relayMode" &&
+          readProviderConfigString(value, "relayMode") === "mixed" ? (
+            <div className="px-4 pb-3">
+              <Alert variant="error">
+                <AlertTriangleIcon />
+                <AlertTitle>
+                  <T>Mixed model routing is enabled</T>
+                </AlertTitle>
+                <AlertDescription>
+                  <T>
+                    Google and the external provider can receive conversation text and handoff
+                    summaries. Tool traces do not cross providers, but summaries may still contain
+                    sensitive content.
+                  </T>
+                </AlertDescription>
+              </Alert>
+            </div>
+          ) : null}
+        </Fragment>
       ))}
       {isLocalAcp ? (
         <ProviderCommandArguments

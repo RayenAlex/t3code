@@ -542,6 +542,33 @@ describe("EnvironmentProviderSettings instance removal", () => {
     );
   });
 
+  it("warns in red about sharing conversation text when an instance uses mixed routing", async () => {
+    await setup();
+    const instanceId = ProviderInstanceId.make("antigravity_relay");
+    const driver = ProviderDriverKind.make("antigravity");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [instanceId]: {
+          driver,
+          enabled: true,
+          config: {
+            relayMode: "mixed",
+            relayPlannerSource: "official",
+            relayPlannerModel: "gemini-4-neon",
+            relayExecutorModel: "test-executor",
+          },
+        },
+      },
+    };
+    await setProviders([{ ...provider(), instanceId, driver }]);
+    await using _screen = await render(panel({ targetInstanceId: instanceId }));
+    await expect.element(page.getByText("Orchestrator relay", { exact: true })).toBeVisible();
+    const warning = page.getByRole("alert").filter({ hasText: "Mixed model routing is enabled" });
+    await expect.element(warning).toHaveAttribute("data-variant", "error");
+    expect(warning.element().textContent).toContain("handoff summaries");
+  });
+
   it("warns that resetting an enabled default-off provider turns it off", async () => {
     await setup();
     const antigravityId = ProviderInstanceId.make("antigravity");

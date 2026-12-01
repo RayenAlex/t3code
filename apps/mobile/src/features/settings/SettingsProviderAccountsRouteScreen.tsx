@@ -154,6 +154,13 @@ function ProviderAccount({
   const gt = useGT();
   const environmentId = environment.environmentId;
   const instanceId = provider.instanceId;
+  const config = environment.serverConfig.settings.providerInstances[instanceId]?.config;
+  const mixedRelay =
+    provider.driver === "antigravity" &&
+    config !== null &&
+    typeof config === "object" &&
+    "relayMode" in config &&
+    config.relayMode === "mixed";
   const target = { environmentId, input: { instanceId } };
   const auth = useEnvironmentQuery(serverEnvironment.providerAuthState(target));
   const options = { reportFailure: false, reportDefect: false };
@@ -439,6 +446,14 @@ function ProviderAccount({
         <ProviderAccountSummary key={email} name={name} status={status} email={email} />
         {trailing}
       </View>
+      {mixedRelay ? (
+        <Text accessibilityRole="alert" className="px-4 pb-3 text-danger-foreground">
+          <T>
+            Mixed model routing is enabled. Conversation text and handoff summaries can reach Google
+            and the external provider. Manage this setting in web or desktop.
+          </T>
+        </Text>
+      ) : null}
       {interaction?.type === "deviceCode" ||
       interaction?.type === "terminal" ||
       interaction?.type === "credentials" ||

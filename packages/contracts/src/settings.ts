@@ -909,8 +909,91 @@ const antigravityGcpFieldVisibility = {
   values: ["oauth-business", "agent-platform"],
 } satisfies ProviderSettingsFormAnnotation["visibleWhen"];
 
+const AntigravityRelayMode = Schema.Literals(["off", "external-only", "mixed"]);
+const AntigravityRelaySource = Schema.Literals(["external", "official"]);
+const AntigravityRelayWireApi = Schema.Literals(["chat", "responses"]);
+
+const relaySourceOptions = [
+  { value: "external", label: "External API" },
+  { value: "official", label: "Google account catalog" },
+] as const;
+const relayWireApiOptions = [
+  { value: "chat", label: "Chat Completions" },
+  { value: "responses", label: "Responses" },
+] as const;
+const relayRoleFields = (prefix: "Planner" | "Executor") => ({
+  source: Schema.optionalKey(AntigravityRelaySource).pipe(
+    Schema.annotateKey({
+      title: `${prefix} source`,
+      providerSettingsForm: { control: "select", options: relaySourceOptions },
+    }),
+  ),
+  model: Schema.optionalKey(TrimmedString).pipe(
+    Schema.annotateKey({
+      title: `${prefix} model ID`,
+      providerSettingsForm: { clearWhenEmpty: "omit" },
+    }),
+  ),
+  baseUrl: Schema.optionalKey(TrimmedString).pipe(
+    Schema.annotateKey({
+      title: `${prefix} API base URL`,
+      providerSettingsForm: { clearWhenEmpty: "omit" },
+    }),
+  ),
+  apiKey: Schema.optionalKey(TrimmedString).pipe(
+    Schema.annotateKey({
+      title: `${prefix} API key`,
+      settingsSecret: true,
+      providerSettingsForm: { control: "password", clearWhenEmpty: "omit" },
+    }),
+  ),
+  wireApi: Schema.optionalKey(AntigravityRelayWireApi).pipe(
+    Schema.annotateKey({
+      title: `${prefix} API format`,
+      providerSettingsForm: { control: "select", options: relayWireApiOptions },
+    }),
+  ),
+  effort: Schema.optionalKey(TrimmedString).pipe(
+    Schema.annotateKey({
+      title: `${prefix} reasoning effort`,
+      providerSettingsForm: { clearWhenEmpty: "omit", placeholder: "Optional" },
+    }),
+  ),
+});
+const plannerRelayFields = relayRoleFields("Planner");
+const executorRelayFields = relayRoleFields("Executor");
+const antigravityRelaySettingsFields = {
+  relayMode: Schema.optionalKey(AntigravityRelayMode).pipe(
+    Schema.annotateKey({
+      title: "Orchestrator relay",
+      description: "Experimental. Use a separate Antigravity instance and sign in to Google again.",
+      providerSettingsForm: {
+        control: "select",
+        options: [
+          { value: "off", label: "Off" },
+          { value: "external-only", label: "External only" },
+          { value: "mixed", label: "Google + external (advanced)" },
+        ],
+      },
+    }),
+  ),
+  relayPlannerSource: plannerRelayFields.source,
+  relayPlannerModel: plannerRelayFields.model,
+  relayPlannerBaseUrl: plannerRelayFields.baseUrl,
+  relayPlannerApiKey: plannerRelayFields.apiKey,
+  relayPlannerWireApi: plannerRelayFields.wireApi,
+  relayPlannerEffort: plannerRelayFields.effort,
+  relayExecutorSource: executorRelayFields.source,
+  relayExecutorModel: executorRelayFields.model,
+  relayExecutorBaseUrl: executorRelayFields.baseUrl,
+  relayExecutorApiKey: executorRelayFields.apiKey,
+  relayExecutorWireApi: executorRelayFields.wireApi,
+  relayExecutorEffort: executorRelayFields.effort,
+};
+
 export const AntigravitySettings = makeProviderSettingsSchema(
   {
+    ...antigravityRelaySettingsFields,
     enabled: Schema.Boolean.pipe(
       Schema.withDecodingDefault(Effect.succeed(false)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
@@ -980,7 +1063,18 @@ export const AntigravitySettings = makeProviderSettingsSchema(
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
     ),
   },
-  { order: ["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"] },
+  {
+    order: [
+      "authMethod",
+      "apiKey",
+      "gcpProject",
+      "gcpLocation",
+      "binaryPath",
+      ...(Object.keys(antigravityRelaySettingsFields) as Array<
+        keyof typeof antigravityRelaySettingsFields
+      >),
+    ],
+  },
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;
 

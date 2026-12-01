@@ -93,24 +93,31 @@ const make = Effect.gen(function* () {
       if (!rootSessionId || providerThread?.providerInstanceId !== subagent.providerInstanceId) {
         return NO_CHILDREN;
       }
-      const directories = yield* resolveAntigravityInstanceDirectories(
-        stateDir,
-        subagent.providerInstanceId,
-      ).pipe(Effect.provideService(Digest.Digest, digest), Effect.provideService(Path.Path, path));
-      const children = yield* readAntigravityChildWork({
-        profileDirectory: directories.profile,
-        rootSessionId,
-        nativeTaskId,
-        launch: { title: subagent.title, prompt: subagent.prompt },
-        // Only batches from the same agent session can share its records.
-        siblings: others.flatMap((other) => {
-          const id = other.nativeTaskRef?.nativeId;
-          return id && sessionOf(other.runId) === rootSessionId
-            ? [{ nativeTaskId: id, title: other.title, prompt: other.prompt }]
-            : [];
-        }),
+      const siblings = others.flatMap((other) => {
+        const id = other.nativeTaskRef?.nativeId;
+        return id && sessionOf(other.runId) === rootSessionId
+          ? [{ nativeTaskId: id, title: other.title, prompt: other.prompt }]
+          : [];
       });
-      return { children };
+      for (const relay of [false, true]) {
+        const directories = yield* resolveAntigravityInstanceDirectories(
+          stateDir,
+          subagent.providerInstanceId,
+          relay,
+        ).pipe(
+          Effect.provideService(Digest.Digest, digest),
+          Effect.provideService(Path.Path, path),
+        );
+        const children = yield* readAntigravityChildWork({
+          profileDirectory: directories.profile,
+          rootSessionId,
+          nativeTaskId,
+          launch: { title: subagent.title, prompt: subagent.prompt },
+          siblings,
+        });
+        if (children.length > 0) return { children };
+      }
+      return NO_CHILDREN;
     },
     (effect, input) =>
       effect.pipe(

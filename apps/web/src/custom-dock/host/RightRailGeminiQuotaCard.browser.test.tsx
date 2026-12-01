@@ -1,11 +1,14 @@
 import { ProviderInstanceId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
 
+import "~/index.css";
+
 import { render } from "../../../test/render";
 import type { GeminiQuotaCardState } from "../core/geminiQuota";
 import { RightRailGeminiQuotaCard } from "./RightRailGeminiQuotaCard";
 
 const NOW = Date.parse("2026-11-24T12:00:00.000Z");
+const CHECKED_AT = "2026-11-24T11:55:00.000Z";
 
 const readyCard: GeminiQuotaCardState = {
   status: "ready",
@@ -13,7 +16,7 @@ const readyCard: GeminiQuotaCardState = {
   accountLabel: "rayen",
   email: "rayen@example.com",
   accentColor: "#8c7bd1",
-  checkedAt: "2026-11-24T11:55:00.000Z",
+  checkedAt: CHECKED_AT,
   fiveHour: {
     window: {
       id: "gemini-5h",
@@ -60,18 +63,37 @@ it("renders 5-hour and weekly Gemini quota progress bars with account badge and 
   );
 
   await expect.element(screen.getByText("rayen")).toBeVisible();
-  await expect.element(screen.getByText("82% left")).toBeVisible();
   await expect.element(screen.getByText("8% left")).toBeVisible();
+  await expect.element(screen.getByText("Vertical line: even usage pace")).toBeVisible();
+  await expect.element(screen.getByText(/^Updated at /)).toHaveAttribute("datetime", CHECKED_AT);
 
   const fiveHourBar = screen.getByRole("progressbar", { name: "5-hour" });
   const weeklyBar = screen.getByRole("progressbar", { name: "Weekly" });
   await expect.element(fiveHourBar).toHaveAttribute("aria-valuenow", "82");
+  await expect.element(fiveHourBar).toHaveAttribute("aria-valuetext", "82% left");
   await expect.element(weeklyBar).toHaveAttribute("aria-valuenow", "8");
 
   await screen.getByRole("button", { name: "Refresh Gemini quota" }).click();
   await screen.getByRole("button", { name: "Open usage page" }).click();
   expect(onRefresh).toHaveBeenCalledTimes(1);
   expect(onOpenUsage).toHaveBeenCalledTimes(1);
+});
+
+it("does not report an unobserved quota window as exhausted or invent an update time", async () => {
+  await using screen = await render(
+    <RightRailGeminiQuotaCard
+      card={{ ...readyCard, fiveHour: null, checkedAt: null }}
+      now={NOW}
+      refreshing={false}
+      onRefresh={vi.fn()}
+      onOpenUsage={vi.fn()}
+    />,
+  );
+
+  const fiveHourBar = screen.getByRole("progressbar", { name: "5-hour" });
+  await expect.element(fiveHourBar).toBeVisible();
+  await expect.element(fiveHourBar).not.toHaveAttribute("aria-valuenow");
+  await expect.element(screen.getByText(/^Updated at /)).not.toBeInTheDocument();
 });
 
 it("shows an unavailable notice when the current Antigravity account cannot read quota", async () => {
