@@ -186,10 +186,12 @@ export interface AntigravityInstanceDirectories {
 /** Hashes the instance ID so case-only differences stay separate on case-insensitive filesystems. */
 export const resolveAntigravityInstanceDirectories = Effect.fn(
   "resolveAntigravityInstanceDirectories",
-)(function* (stateDir: string, instanceId: ProviderInstanceId) {
+)(function* (stateDir: string, instanceId: ProviderInstanceId, relay = false) {
   const digest = yield* Digest.Digest;
   const path = yield* Path.Path;
-  const key = Hex.encode(yield* digest.digest(Digest.sha256, new TextEncoder().encode(instanceId)));
+  // A historical relayed session must never load into the direct Google runtime.
+  const identity = relay ? `antigravity-relay\0${instanceId}` : instanceId;
+  const key = Hex.encode(yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity)));
   return {
     profile: path.join(stateDir, "providers", "antigravity", key),
     runtimeTemp: path.join(stateDir, "antigravity-tmp", key.slice(0, 12)),
@@ -556,7 +558,33 @@ export function buildAntigravityAcpSpawnInput(input: {
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
   readonly runtimeTempDirectory?: string;
+  readonly relay?: { readonly cloudEndpoint: string; readonly egressProxy: string } | undefined;
 }): AcpSessionRuntime.AcpSpawnInput {
+  const env = antigravityEnvironment(
+    input.profile,
+    input.baseEnv ?? process.env,
+    input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
+    input.runtimeTempDirectory,
+  );
+  if (input.relay) {
+    for (const key of Object.keys(env)) {
+      if (/^(?:http_proxy|https_proxy|all_proxy|no_proxy|grpc_proxy|no_grpc_proxy)$/i.test(key)) {
+        Reflect.deleteProperty(env, key);
+      }
+    }
+    Object.assign(env, {
+      HTTP_PROXY: input.relay.egressProxy,
+      http_proxy: input.relay.egressProxy,
+      HTTPS_PROXY: input.relay.egressProxy,
+      https_proxy: input.relay.egressProxy,
+      ALL_PROXY: input.relay.egressProxy,
+      all_proxy: input.relay.egressProxy,
+      grpc_proxy: input.relay.egressProxy,
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+      no_grpc_proxy: "localhost,127.0.0.1,::1",
+    });
+  }
   return {
     command: input.installation.executablePath,
     args: [
@@ -566,14 +594,12 @@ export function buildAntigravityAcpSpawnInput(input: {
       "--app-data-dir",
       // The CLI joins this beneath gemini-dir, including when the value is absolute.
       "antigravity-acp",
+      ...(input.relay
+        ? ["--cloud_code_endpoint", input.relay.cloudEndpoint, "--disable-telemetry"]
+        : []),
     ],
     cwd: input.cwd,
-    env: antigravityEnvironment(
-      input.profile,
-      input.baseEnv ?? process.env,
-      input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
-      input.runtimeTempDirectory,
-    ),
+    env,
     extendEnv: false,
   };
 }

@@ -113,6 +113,34 @@ describe("Antigravity process environment", () => {
     });
   });
 
+  it("confines only a relayed process to the scoped endpoint and proxy", () => {
+    const baseline = { no_proxy: "*", ALL_PROXY: "http://old-proxy:1000", KeepMe: "present" };
+    const relay = {
+      cloudEndpoint: "http://127.0.0.1:61234/capability",
+      egressProxy: "http://127.0.0.1:61234",
+    };
+    const spawn = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/usr/bin/agy" },
+      profile,
+      cwd: "/project",
+      baseEnv: baseline,
+      relay,
+    });
+    expect(spawn.args?.slice(-3)).toEqual([
+      "--cloud_code_endpoint",
+      relay.cloudEndpoint,
+      "--disable-telemetry",
+    ]);
+    expect(spawn.env).toMatchObject({
+      HTTPS_PROXY: relay.egressProxy,
+      https_proxy: relay.egressProxy,
+      ALL_PROXY: relay.egressProxy,
+      no_proxy: "localhost,127.0.0.1,::1",
+      KeepMe: "present",
+    });
+    expect(baseline.no_proxy).toBe("*");
+  });
+
   it("passes only the configured method's credential and keeps the GCP pair out of the environment", () => {
     const baseEnv = { PATH: "/usr/bin", GOOGLE_API_KEY: "ambient-key" };
     const spawnFor = (auth: AntigravityAuthConfig) =>
@@ -208,6 +236,18 @@ describe("Antigravity process environment", () => {
       );
       expect(first.profile.toLowerCase()).not.toBe(second.profile.toLowerCase());
       expect(first.runtimeTemp.toLowerCase()).not.toBe(second.runtimeTemp.toLowerCase());
+    }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerPosix))),
+  );
+
+  it.effect("keeps the direct and relay native sessions in different account profiles", () =>
+    Effect.gen(function* () {
+      const instance = ProviderInstanceId.make("antigravity");
+      const direct = yield* resolveAntigravityInstanceDirectories("/userdata", instance);
+      const relay = yield* resolveAntigravityInstanceDirectories("/userdata", instance, true);
+      const disabled = yield* resolveAntigravityInstanceDirectories("/userdata", instance, false);
+      expect(relay.profile).not.toBe(direct.profile);
+      expect(relay.runtimeTemp).not.toBe(direct.runtimeTemp);
+      expect(disabled).toEqual(direct);
     }).pipe(Effect.provide(Layer.mergeAll(NodeCrypto.layer, NodePath.layerPosix))),
   );
 

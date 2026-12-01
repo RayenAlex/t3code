@@ -6,9 +6,14 @@ export function useGitPanelCopy() {
   return {
     locale,
     history: gt("Git Log"),
-    gitLabel: gt("Git"),
     title: gt("Git commit panel"),
     open: gt("Open Git commit panel"),
+    launcherDirty: gt("Uncommitted", { $context: "Git worktree has uncommitted changes" }),
+    launcherClean: gt("Clean", { $context: "Git worktree has no changes" }),
+    launcherSynced: gt("Up to date", { $context: "Git branch matches its tracked upstream" }),
+    launcherActions: gt("Stage, commit and merge"),
+    launcherHistory: gt("Branches and commit history"),
+    launcherOpen: gt("Open", { $context: "verb, opens the Git panel" }),
     description: gt(
       "Review, stage, commit, or merge. Switching worktrees does not change this thread.",
     ),

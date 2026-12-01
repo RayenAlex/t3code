@@ -87,6 +87,8 @@ import {
 } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import { makeAntigravityRelay } from "../antigravityExternal/AntigravityRelay.ts";
+import { resolveRelayConfig } from "../antigravityExternal/RelayConfig.ts";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
 
 const DRIVER = ProviderDriverKind.make("antigravity");
@@ -168,7 +170,19 @@ export const AntigravityDriver: ProviderDriver<
       gcpProject: settings.gcpProject,
       gcpLocation: settings.gcpLocation,
     };
-    const authConfigIssue = antigravityAuthConfigIssue(auth);
+    const relayConfig = resolveRelayConfig(settings);
+    const relayEnabled = settings.relayMode !== undefined && settings.relayMode !== "off";
+    const authConfigIssue = relayConfig.issue ?? antigravityAuthConfigIssue(auth);
+    const instanceScope = yield* Effect.scope;
+    const startRelay =
+      relayConfig.config === undefined
+        ? undefined
+        : yield* Effect.cached(
+            makeAntigravityRelay(relayConfig.config).pipe(
+              Scope.provide(instanceScope),
+              Effect.provideService(HttpClient.HttpClient, httpClient),
+            ),
+          );
     const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
     const userHome = resolveAntigravityUserHome(
       yield* HostProcess.Platform,
@@ -178,6 +192,7 @@ export const AntigravityDriver: ProviderDriver<
     const directories = yield* resolveAntigravityInstanceDirectories(
       host.paths.stateDir,
       instanceId,
+      relayEnabled,
     ).pipe(
       Effect.provideService(Digest.Digest, digest),
       Effect.provideService(Path.Path, path),
@@ -260,6 +275,23 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      if (relayEnabled && executable.source !== "managed") {
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "configure",
+          detail:
+            "The experimental Orchestrator relay requires the T3-managed Antigravity runtime.",
+        });
+      }
+      const relay =
+        startRelay === undefined
+          ? undefined
+          : yield* startRelay.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProviderSetupError({ instanceId, operation: "start", detail: cause.detail }),
+              ),
+            );
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
         baseEnv: processEnvironment,
@@ -314,6 +346,7 @@ export const AntigravityDriver: ProviderDriver<
           baseEnv,
           auth,
           runtimeTempDirectory,
+          relay,
         }),
       };
     });
@@ -615,6 +648,14 @@ export const AntigravityDriver: ProviderDriver<
             }),
         ),
       );
+      if (relayEnabled && executable.source !== "managed") {
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "configure",
+          detail:
+            "The experimental Orchestrator relay requires the T3-managed Antigravity runtime.",
+        });
+      }
       const previousRejection = rejectedExternalRuntime;
       const identity =
         executable.version === null && previousRejection

@@ -38,7 +38,7 @@ export type GeminiQuotaCardState =
       readonly accountLabel: string;
       readonly email: string | null;
       readonly accentColor: string;
-      readonly checkedAt: string;
+      readonly checkedAt: string | null;
       readonly fiveHour: GeminiQuotaWindowState | null;
       readonly weekly: GeminiQuotaWindowState | null;
     }
@@ -206,7 +206,7 @@ export function resolveGeminiQuotaCard(input: {
       accountLabel,
       email,
       accentColor,
-      checkedAt: provider.usageLimits?.checkedAt ?? new Date(input.now).toISOString(),
+      checkedAt: null,
       fiveHour: fiveHour ? toQuotaWindowState(fiveHour, input.now) : null,
       weekly: weekly ? toQuotaWindowState(weekly, input.now) : null,
     };

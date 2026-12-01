@@ -56,7 +56,9 @@ describe("ProviderSettingsForm helpers", () => {
     const antigravity = providerClients.get(ProviderDriverKind.make("antigravity"));
     expect(antigravity).toBeDefined();
     const keysFor = (value?: unknown) =>
-      deriveProviderSettingsFields(antigravity!, value).map((field) => field.key);
+      deriveProviderSettingsFields(antigravity!, value)
+        .map((field) => field.key)
+        .filter((key) => !key.startsWith("relay"));
 
     expect(keysFor({})).toEqual(["authMethod", "binaryPath"]);
     expect(
@@ -85,6 +87,24 @@ describe("ProviderSettingsForm helpers", () => {
       "binaryPath",
     ]);
     expect(keysFor()).toEqual(["authMethod", "apiKey", "gcpProject", "gcpLocation", "binaryPath"]);
+  });
+
+  it("only shows relay role credentials for active external routes", () => {
+    const antigravity = providerClients.get(ProviderDriverKind.make("antigravity"))!;
+    const relay = (config: unknown) =>
+      deriveProviderSettingsFields(antigravity, config).filter((field) =>
+        field.key.startsWith("relay"),
+      );
+    expect(relay({}).map((field) => field.key)).toEqual(["relayMode"]);
+    const externalOnly = relay({ relayMode: "external-only" });
+    expect(externalOnly.find((field) => field.key === "relayPlannerApiKey")?.secret).toBe(true);
+    expect(externalOnly.find((field) => field.key === "relayExecutorApiKey")?.secret).toBe(true);
+    expect(externalOnly.some((field) => field.key.endsWith("Source"))).toBe(false);
+    const mixed = relay({ relayMode: "mixed", relayPlannerSource: "official" });
+    expect(mixed.some((field) => field.key === "relayPlannerSource")).toBe(true);
+    expect(mixed.some((field) => field.key === "relayPlannerModel")).toBe(true);
+    expect(mixed.some((field) => field.key === "relayPlannerApiKey")).toBe(false);
+    expect(mixed.some((field) => field.key === "relayExecutorApiKey")).toBe(true);
   });
 
   it("does not store a text value its field's schema rejects", () => {

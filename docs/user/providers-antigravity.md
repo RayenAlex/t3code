@@ -55,3 +55,13 @@ Add a separate Antigravity instance in **Settings → Providers** for each Googl
 - T3 Code does not read your Google account's Antigravity allowances; **Usage** shows tokens and cost from Antigravity's local history.
 - Use **Refresh provider status** (web/desktop) or **Refresh models** (mobile) to reload models and access.
 - For `SUBSCRIPTION_REQUIRED` or account restriction errors, see [Google's account plans](https://antigravity.google/docs/plans).
+
+## Experimental Orchestrator relay
+
+Use a separate Antigravity instance with the T3-managed runtime and **Google account** sign-in. In web or desktop, open the instance's **Runtime** settings and choose an **Orchestrator relay** mode. Relay and direct mode have separate sign-in and native conversation storage. Do not switch modes on an instance with active work; use a new thread for the relay.
+
+- **Off** (default): T3 does not start the relay; the instance uses the official runtime as before.
+- **External only**: Set a model ID, OpenAI-compatible API base URL, API format, and any required API key for each role. Google sign-in and model catalogue lookups still go to Google; model generation goes to the two configured external models.
+- **Google + external (advanced)**: Pick **Google account catalog** for exactly one role and enter its exact standalone Google model ID. The other role uses an external API. Both providers can receive conversation text and handoff summaries. Cross-provider tool calls, results, attachments, and private reasoning are removed, but a plan or summary can still include sensitive text. Use only with an account and data you are authorized to share with both services.
+
+After saving both roles, sign in to the separate relay profile and refresh models. In a new thread, choose **Orchestrator (custom)**. The API base URL must use HTTPS, except for HTTP on loopback. This preview supports text and function tools over Chat Completions or Responses; it does not import AGY Lab account or model settings. The native protocol is version-specific, and an unrecognized operation fails instead of falling back to another provider. The relay restricts the runtime’s proxy traffic; it is not a network sandbox for commands or tools.
