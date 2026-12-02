@@ -1,0 +1,366 @@
+import type * as EffectAcpSchema from "effect-acp/compat";
+import type * as EffectAcpErrors from "effect-acp/errors";
+import {
+  ProviderDriverKind,
+  type ProviderApprovalOption,
+  type RuntimeMode,
+} from "@t3tools/contracts";
+import type { ZcodeSettings } from "../settings.ts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import type * as SecureRandom from "effect/crypto/SecureRandom";
+import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+
+import {
+  acpPermissionDisposition,
+  type AcpPermissionDisposition,
+  type AcpRuntimePolicy,
+} from "@t3tools/provider-acp/server/clientPolicy";
+import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
+
+export const ZCODE_DRIVER_KIND = ProviderDriverKind.make("zcode");
+export const ZCODE_DEFAULT_MODEL_SLUG = "default";
+export const ZCODE_MODE_CONFIG_ID = "mode";
+export const ZCODE_MODEL_CONFIG_ID = "model";
+
+// ZCode natively enforces approvals in `build` and bypasses them in `yolo`.
+export const ZCODE_SUPPORTED_RUNTIME_MODES = [
+  "approval-required",
+  "full-access",
+] as const satisfies ReadonlyArray<RuntimeMode>;
+
+export function zcodeModeValue(policy: {
+  readonly runtimeMode: RuntimeMode;
+  readonly approvalPolicy?: unknown;
+  readonly sandboxPolicy?: unknown;
+}): "yolo" | "build" {
+  return policy.runtimeMode === "full-access" &&
+    policy.approvalPolicy === undefined &&
+    policy.sandboxPolicy === undefined
+    ? "yolo"
+    : "build";
+}
+
+export function zcodeApprovalOptions(
+  request: EffectAcpSchema.RequestPermissionRequest,
+): ReadonlyArray<ProviderApprovalOption> {
+  const has = (kind: EffectAcpSchema.PermissionOption["kind"]) =>
+    request.options.some((option) => option.kind === kind && option.optionId.trim().length > 0);
+  return [
+    ...(has("allow_once")
+      ? [{ decision: "accept", label: "Allow once" } as const]
+      : has("allow_always")
+        ? [{ decision: "acceptForSession", label: "Always allow" } as const]
+        : []),
+    ...(has("reject_once") ? [{ decision: "decline", label: "Deny" } as const] : []),
+    { decision: "cancel", label: "Cancel" },
+  ];
+}
+
+// Never auto-approve with persistent `allow_always` / `allow_project` grants that outlive the thread.
+export function zcodePermissionDisposition(
+  policy: AcpRuntimePolicy,
+  request: EffectAcpSchema.RequestPermissionRequest,
+): AcpPermissionDisposition {
+  const disposition = acpPermissionDisposition(policy, request);
+  const offersOnce = request.options.some(
+    (option) => option.kind === "allow_once" && option.optionId.trim().length > 0,
+  );
+  return disposition === "allow" && !offersOnce ? "ask" : disposition;
+}
+
+const CurrentServerRelease = Schema.fromJsonString(
+  Schema.Struct({
+    releaseDir: Schema.optional(Schema.String),
+  }),
+);
+const decodeCurrentServerRelease = Schema.decodeUnknownOption(CurrentServerRelease);
+
+const BuiltinTableRevision = Schema.fromJsonString(
+  Schema.Struct({
+    revision: Schema.optional(Schema.Union([Schema.Number, Schema.String])),
+  }),
+);
+const decodeBuiltinTableRevision = Schema.decodeUnknownOption(BuiltinTableRevision);
+
+const parseRevisionNumber = (raw: string): number => {
+  const rev = Option.getOrUndefined(decodeBuiltinTableRevision(raw))?.revision;
+  if (typeof rev === "number" && Number.isFinite(rev)) return rev;
+  if (typeof rev === "string") {
+    const parsed = Number(rev);
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return -1;
+};
+
+const collectBuiltinTableFiles = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  rootDir: string,
+  maxDepth: number,
+): Effect.fn.Return<ReadonlyArray<string>> {
+  const out: Array<string> = [];
+  const queue: Array<{ readonly dir: string; readonly depth: number }> = [
+    { dir: rootDir, depth: 0 },
+  ];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    const entries = yield* fs.readDirectory(current.dir).pipe(Effect.orElseSucceed(() => []));
+    for (const name of entries) {
+      const full = path.join(current.dir, name);
+      if (name === "zcode-builtin.json") {
+        out.push(full);
+        continue;
+      }
+      if (current.depth < maxDepth) {
+        const info = yield* fs.stat(full).pipe(Effect.orElseSucceed(() => undefined));
+        if (info?.type === "Directory") {
+          queue.push({ dir: full, depth: current.depth + 1 });
+        }
+      }
+    }
+  }
+  return out;
+});
+
+const pickNewestBuiltinTable = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  candidates: ReadonlyArray<string>,
+) {
+  let bestPath: string | undefined;
+  let bestRevision = -2;
+  for (const candidate of new Set(candidates)) {
+    const raw = yield* fs.readFileString(candidate).pipe(Effect.orElseSucceed(() => undefined));
+    if (raw === undefined) continue;
+    const revision = parseRevisionNumber(raw);
+    if (bestPath === undefined || revision > bestRevision) {
+      bestPath = candidate;
+      bestRevision = revision;
+    }
+  }
+  return bestPath;
+});
+
+const isNodeScriptPath = (target: string): boolean => /\.(?:c|m)?js$/i.test(target);
+
+export interface ZcodeResolvedPaths {
+  readonly bridgeCommand: string;
+  readonly bridgeArgs: ReadonlyArray<string>;
+  readonly cliBinaryPath: string | undefined;
+  readonly builtinProviderConfigFile: string | undefined;
+  readonly personalProviderConfigFile: string | undefined;
+}
+
+export interface ZcodeResolvePathsInput {
+  readonly settings: Pick<ZcodeSettings, "bridgePath" | "binaryPath"> | null | undefined;
+  readonly environment: NodeJS.ProcessEnv;
+  readonly homeDirectory: string;
+  readonly platform: NodeJS.Platform;
+  readonly nodeExecutable: string;
+}
+
+const fileExists = (fs: FileSystem.FileSystem, target: string) =>
+  fs.exists(target).pipe(Effect.orElseSucceed(() => false));
+
+const firstExisting = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  candidates: ReadonlyArray<string>,
+) {
+  for (const candidate of candidates) {
+    if (yield* fileExists(fs, candidate)) return candidate;
+  }
+  return undefined;
+});
+
+const resolveZcodeServerCliPath = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  homeDirectory: string,
+) {
+  const currentPath = path.join(homeDirectory, ".zcode", "server", "current.json");
+  const raw = yield* fs.readFileString(currentPath).pipe(Effect.orElseSucceed(() => undefined));
+  if (raw === undefined) return undefined;
+  const releaseDir = Option.getOrUndefined(decodeCurrentServerRelease(raw))?.releaseDir?.trim();
+  if (!releaseDir) return undefined;
+  const candidate = path.join(releaseDir, "runtime", "zcode.cjs");
+  return (yield* fileExists(fs, candidate)) ? candidate : undefined;
+});
+
+/**
+ * Resolves the ZCode ACP backend command and paired CLI provider-config env paths.
+ * Priority: explicit `bridgePath` > local patched WSL/Linux install > `zcode-acp-server` on PATH.
+ */
+export const resolveZcodePaths = Effect.fn("ZcodeAcpSupport.resolveZcodePaths")(function* (
+  input: ZcodeResolvePathsInput,
+): Effect.fn.Return<ZcodeResolvedPaths, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const explicitBridge = input.settings?.bridgePath?.trim() ?? "";
+
+  let bridgeCommand: string;
+  let bridgeArgs: ReadonlyArray<string> = [];
+  if (explicitBridge.length > 0) {
+    if (isNodeScriptPath(explicitBridge)) {
+      bridgeCommand = input.nodeExecutable;
+      bridgeArgs = [explicitBridge];
+    } else {
+      bridgeCommand = explicitBridge;
+    }
+  } else {
+    const localWrapper = path.join(
+      input.homeDirectory,
+      ".local",
+      "share",
+      "zcode-acp-0.95.1",
+      "zcode-acp-wsl.sh",
+    );
+    const localBridgeJs = path.join(
+      input.homeDirectory,
+      ".local",
+      "share",
+      "zcode-acp-0.95.1",
+      "node_modules",
+      "zcode-acp-server",
+      "dist",
+      "cli.js",
+    );
+    if (input.platform !== "win32" && (yield* fileExists(fs, localWrapper))) {
+      bridgeCommand = localWrapper;
+    } else if (yield* fileExists(fs, localBridgeJs)) {
+      bridgeCommand = input.nodeExecutable;
+      bridgeArgs = [localBridgeJs];
+    } else {
+      bridgeCommand = "zcode-acp-server";
+    }
+  }
+
+  const explicitCli = input.settings?.binaryPath?.trim() || input.environment.ZCODE_BIN?.trim();
+  const discoveredCli =
+    explicitCli && explicitCli.length > 0
+      ? explicitCli
+      : ((yield* resolveZcodeServerCliPath(fs, path, input.homeDirectory)) ??
+        (yield* firstExisting(
+          fs,
+          input.platform === "darwin"
+            ? ["/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs"]
+            : input.platform === "win32" && input.environment.LOCALAPPDATA
+              ? [
+                  path.join(
+                    input.environment.LOCALAPPDATA,
+                    "Programs",
+                    "ZCode",
+                    "resources",
+                    "glm",
+                    "zcode.cjs",
+                  ),
+                ]
+              : [],
+        )));
+
+  // ZCode requires builtin and personal provider config paths as a pair so the
+  // bridge's `basedOnZCodeBuiltinRevision` hash matches what `zcode.cjs` loads.
+  // Pick the highest-revision cached table so newly released models (e.g. GLM-5.4)
+  // are never shadowed by an older bundled copy.
+  const explicitBuiltin = input.environment.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim();
+  const builtinProviderConfigFile = explicitBuiltin
+    ? (yield* fileExists(fs, explicitBuiltin))
+      ? explicitBuiltin
+      : undefined
+    : yield* pickNewestBuiltinTable(fs, [
+        ...(yield* collectBuiltinTableFiles(
+          fs,
+          path,
+          path.join(input.homeDirectory, ".zcode", "v2", "runtime", "provider"),
+          4,
+        )),
+        path.join(
+          input.homeDirectory,
+          ".zcode",
+          "v2",
+          "runtime",
+          "provider",
+          "bundled",
+          "zcode-builtin.json",
+        ),
+        ...(discoveredCli
+          ? [
+              path.join(path.dirname(discoveredCli), "provider", "zcode-builtin.json"),
+              path.resolve(
+                path.dirname(discoveredCli),
+                "..",
+                "config",
+                "provider",
+                "zcode-builtin.json",
+              ),
+            ]
+          : []),
+      ]);
+  const personalProviderConfigFile =
+    builtinProviderConfigFile === undefined
+      ? undefined
+      : input.environment.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE?.trim() ||
+        path.join(input.homeDirectory, ".zcode", "v2", "provider_config.json");
+
+  return {
+    bridgeCommand,
+    bridgeArgs,
+    cliBinaryPath: discoveredCli,
+    builtinProviderConfigFile,
+    personalProviderConfigFile,
+  };
+});
+
+export function buildZcodeAcpSpawnInput(
+  resolved: ZcodeResolvedPaths,
+  cwd: string,
+  environment?: NodeJS.ProcessEnv,
+): AcpSessionRuntime.AcpSpawnInput {
+  const mergedEnv: NodeJS.ProcessEnv = {
+    ...environment,
+    ...(resolved.cliBinaryPath && !environment?.ZCODE_BIN
+      ? { ZCODE_BIN: resolved.cliBinaryPath }
+      : {}),
+    ...(resolved.builtinProviderConfigFile && !environment?.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE
+      ? { ZCODE_BUILTIN_PROVIDER_CONFIG_FILE: resolved.builtinProviderConfigFile }
+      : {}),
+    ...(resolved.personalProviderConfigFile && !environment?.ZCODE_PERSONAL_PROVIDER_CONFIG_FILE
+      ? { ZCODE_PERSONAL_PROVIDER_CONFIG_FILE: resolved.personalProviderConfigFile }
+      : {}),
+  };
+  return {
+    command: resolved.bridgeCommand,
+    args: [...resolved.bridgeArgs],
+    cwd,
+    env: mergedEnv,
+  };
+}
+
+export interface ZcodeAcpRuntimeInput extends Omit<
+  AcpSessionRuntime.AcpSessionRuntimeOptions,
+  "authMethodId" | "spawn"
+> {
+  readonly resolved: ZcodeResolvedPaths;
+  readonly environment?: NodeJS.ProcessEnv;
+}
+
+export const makeZcodeAcpRuntime = Effect.fn("ZcodeAcpSupport.makeZcodeAcpRuntime")(function* (
+  input: ZcodeAcpRuntimeInput,
+): Effect.fn.Return<
+  AcpSessionRuntime.AcpSessionRuntime["Service"],
+  EffectAcpErrors.AcpError,
+  ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
+> {
+  const { resolved, environment, ...runtimeOptions } = input;
+  const context = yield* Layer.build(
+    AcpSessionRuntime.layer({
+      ...runtimeOptions,
+      spawn: buildZcodeAcpSpawnInput(resolved, input.cwd, environment),
+    }),
+  );
+  return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(Effect.provide(context));
+});

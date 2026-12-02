@@ -218,6 +218,8 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ["Executor API format", msg("Executor API format")],
   ["Executor reasoning effort", msg("Executor reasoning effort")],
   ["Binary path", msg("Binary path")],
+  ["ACP bridge path", msg("ACP bridge path")],
+  ["ZCode CLI path", msg("ZCode CLI path")],
   ["CODEX_HOME path", msg("CODEX_HOME path")],
   ["Shadow home path", msg("Shadow home path")],
   ["Launch arguments", msg("Launch arguments")],
@@ -319,6 +321,18 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string | Msg> = new Map([
   ],
   ["Path to the Grok CLI binary.", msg("Path to the Grok CLI binary.")],
   ["Path to the Kiro CLI binary.", msg("Path to the Kiro CLI binary.")],
+  [
+    "Path to zcode-acp-server, a launcher script, or an ACP-capable ZCode CLI. Leave blank to auto-detect.",
+    msg(
+      "Path to zcode-acp-server, a launcher script, or an ACP-capable ZCode CLI. Leave blank to auto-detect.",
+    ),
+  ],
+  [
+    "Optional path to zcode or zcode.cjs. Leave blank to auto-detect from ZCode Desktop or WSL Source Server.",
+    msg(
+      "Optional path to zcode or zcode.cjs. Leave blank to auto-detect from ZCode Desktop or WSL Source Server.",
+    ),
+  ],
   [
     "Path to the Muse Code binary on this environment. Sign in with muse login on that host.",
     msg("Path to the Muse Code binary on this environment. Sign in with muse login on that host."),

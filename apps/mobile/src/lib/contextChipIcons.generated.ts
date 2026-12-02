@@ -62,6 +62,11 @@ export const PROVIDER_CHIP_ICONS: Readonly<
     source: require("../../assets/context-chip-icons/provider-pi.png"),
     tintsIcon: true,
   },
+  zcode: {
+    source: require("../../assets/context-chip-icons/provider-zcode.png"),
+    tintsIcon: false,
+    accent: "#2563EB",
+  },
   antigravity: {
     source: require("../../assets/antigravity.png"),
     tintsIcon: false,
