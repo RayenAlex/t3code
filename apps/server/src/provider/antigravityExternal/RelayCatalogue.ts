@@ -36,7 +36,9 @@ export function relayTargetFingerprint(role: RelayRole, target: RelayTarget): st
   const key =
     target.source === "external"
       ? [role, target.source, target.baseUrl, target.model, target.wireApi]
-      : [role, target.source, target.model];
+      : target.source === "provider"
+        ? [role, target.source, target.instanceId, target.model]
+        : [role, target.source, target.model];
   return NodeCrypto.createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 20);
 }
 
@@ -62,7 +64,7 @@ function orderedCatalogueModelIds(upstream: Record<string, unknown>): ReadonlyAr
   return ordered;
 }
 
-function resolveOfficialModelId(
+export function resolveOfficialModelId(
   requested: string,
   upstream: Record<string, unknown>,
   officialModels: Record<string, unknown>,
@@ -135,7 +137,7 @@ export function makeRelayCatalogue(config: RelayConfig) {
     officialModels: Record<string, unknown>,
     resolved: Partial<Record<RelayRole, string>>,
   ): CatalogueEntryResult => {
-    if (target.source === "external") {
+    if (target.source === "external" || target.source === "provider") {
       return { ok: true, maxTokens: 128000, maxOutputTokens: 16000 };
     }
     const resolvedId = resolveOfficialModelId(target.model, upstream, officialModels);

@@ -9,9 +9,19 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { externalRequest, sseData, translateExternalStream } from "./OpenAiRelay.ts";
-import { makeRelayCatalogue } from "./RelayCatalogue.ts";
-import type { RelayConfig } from "./RelayConfig.ts";
+import { anthropicRequest, translateAnthropicStream } from "./AnthropicRelay.ts";
+import {
+  codexChatGptRequest,
+  externalRequest,
+  sseData,
+  translateExternalStream,
+} from "./OpenAiRelay.ts";
+import type {
+  ProviderRelayResolutionError,
+  ResolvedProviderBackend,
+} from "./ProviderRelayResolver.ts";
+import { makeRelayCatalogue, resolveOfficialModelId } from "./RelayCatalogue.ts";
+import type { RelayConfig, RelayTarget } from "./RelayConfig.ts";
 import {
   classifyCloudCodeRequest,
   containsGenerationRelayMarkers,
@@ -35,7 +45,16 @@ export class AntigravityRelayStartError extends Schema.TaggedError<
   { readonly brand: unique symbol }
 >()("AntigravityRelayStartError", { detail: Schema.String }) {}
 
+export interface AntigravityRelayOptions {
+  readonly resolveProviderTarget?: (
+    target: Extract<RelayTarget, { source: "provider" }>,
+  ) => Effect.Effect<ResolvedProviderBackend, ProviderRelayResolutionError>;
+}
+
 type RelayFetch = (url: string, init: RequestInit) => Promise<Response>;
+type ResolveProviderFn = (
+  target: Extract<RelayTarget, { source: "provider" }>,
+) => Promise<ResolvedProviderBackend>;
 
 function writeJson(response: NodeHttp.ServerResponse, status: number, value: unknown) {
   response.writeHead(status, {
@@ -121,10 +140,111 @@ async function writeSse(response: NodeHttp.ServerResponse, data: string, signal:
   }
 }
 
-async function start(config: RelayConfig, upstream: RelayFetch) {
+const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+
+function withContinueAfterText(
+  projectedRequest: {
+    readonly contents: ReadonlyArray<{
+      readonly role: string;
+      readonly parts: ReadonlyArray<unknown>;
+    }>;
+    readonly [key: string]: unknown;
+  },
+  route: "count" | "generate" | "stream",
+) {
+  const contents = projectedRequest.contents;
+  const last = contents.at(-1);
+  // Google rejects a final model-text turn. A fixed continuation preserves the handoff's role.
+  const continueAfterText =
+    route !== "count" &&
+    last?.role === "model" &&
+    last.parts.every((part) => typeof record(part)?.text === "string");
+  return continueAfterText
+    ? {
+        ...projectedRequest,
+        contents: [
+          ...contents,
+          {
+            role: "user",
+            parts: [
+              {
+                text: "Continue the original task under the same instructions and permissions.",
+              },
+            ],
+          },
+        ],
+      }
+    : projectedRequest;
+}
+
+interface RelayFrame {
+  readonly candidates: ReadonlyArray<{
+    readonly content: { readonly role: string; readonly parts: ReadonlyArray<unknown> };
+    readonly finishReason?: string;
+  }>;
+  readonly usageMetadata?: Record<string, unknown>;
+}
+
+async function respondFromFrames(
+  frames: AsyncGenerator<RelayFrame>,
+  route: "generate" | "stream",
+  response: NodeHttp.ServerResponse,
+  signal: AbortSignal,
+  observe: (part: unknown) => void,
+) {
+  if (route === "generate") {
+    const parts: unknown[] = [];
+    let bytes = 0;
+    let terminal: RelayFrame | undefined;
+    for await (const frame of frames) {
+      terminal = frame;
+      for (const candidate of frame.candidates) {
+        for (const part of candidate.content.parts) {
+          bytes += Buffer.byteLength(JSON.stringify(part));
+          if (bytes > maxControlBytes)
+            throw new Error("Relay response exceeds the configured limit.");
+          parts.push(part);
+          observe(part);
+        }
+      }
+    }
+    if (!terminal) throw new Error("Missing generation response.");
+    writeJson(response, 200, {
+      response: {
+        ...terminal,
+        candidates: terminal.candidates.map((candidate) => ({
+          ...candidate,
+          content: { role: "model", parts },
+        })),
+      },
+    });
+    return;
+  }
+  for await (const frame of frames) {
+    observeCalls(frame, observe);
+    await writeSse(response, JSON.stringify({ response: frame }), signal);
+  }
+  response.end();
+}
+
+async function start(
+  config: RelayConfig,
+  upstream: RelayFetch,
+  resolveProvider?: ResolveProviderFn,
+) {
   const capability = `/${NodeCrypto.randomBytes(24).toString("hex")}`;
   const catalogue = makeRelayCatalogue(config);
   const ledger = makeToolTraceLedger();
+  const dynamicForbidden = new Set<string>();
+  const forbidden = () => [...catalogue.forbidden(), ...dynamicForbidden];
+  const targetCloudCodeCache = new Map<
+    string,
+    {
+      readonly project?: string;
+      readonly upstream: Record<string, unknown>;
+      readonly models: Record<string, unknown>;
+    }
+  >();
   const sockets = new Set<NodeNet.Socket>();
   const track = (socket: NodeNet.Socket) => {
     sockets.add(socket);
@@ -180,12 +300,14 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
         authorization: string | undefined,
         stream: boolean,
         userAgent?: string,
+        extraHeaders?: Readonly<Record<string, string>>,
       ) =>
         upstream(target, {
           method: "POST",
           redirect: "error",
           signal,
           headers: {
+            ...extraHeaders,
             "content-type": "application/json",
             accept: stream ? "text/event-stream" : "application/json",
             ...(authorization ? { authorization } : {}),
@@ -193,27 +315,41 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
           },
           body: JSON.stringify(payload),
         });
-      const cloudCall = async (payload: unknown, stream: boolean, generation = false) => {
-        const agent = request.headers["user-agent"];
-        if (!bearer?.startsWith("Bearer ")) {
+      const cloudCall = async (
+        payload: unknown,
+        stream: boolean,
+        generation = false,
+        override?: {
+          readonly origin: string;
+          readonly authorization: string;
+          readonly userAgent?: string;
+          readonly path?: string;
+        },
+      ) => {
+        const agent = override?.userAgent ?? request.headers["user-agent"];
+        const authHeader = override?.authorization ?? bearer;
+        if (!authHeader?.startsWith("Bearer ")) {
           reject(response, 401, "Sign in with Google to use the relay.");
           return;
         }
+        const currentForbidden = forbidden();
         const hasPayloadMarkers = generation
-          ? containsGenerationRelayMarkers(
-              payload,
-              catalogue.forbidden(),
-              catalogue.officialSlots(),
-            )
-          : containsRelayMarkers(payload, catalogue.forbidden(), catalogue.officialSlots());
+          ? containsGenerationRelayMarkers(payload, currentForbidden, catalogue.officialSlots())
+          : containsRelayMarkers(payload, currentForbidden, catalogue.officialSlots());
         if (
           hasPayloadMarkers ||
-          containsRelayMarkers(agent, catalogue.forbidden(), catalogue.officialSlots())
+          containsRelayMarkers(agent, currentForbidden, catalogue.officialSlots())
         ) {
           reject(response, 400, "An external relay marker was blocked before the Google request.");
           return;
         }
-        return call(cloudCodeOrigin + path, payload, bearer, stream, agent);
+        return call(
+          (override?.origin ?? cloudCodeOrigin) + (override?.path ?? path),
+          payload,
+          authHeader,
+          stream,
+          agent,
+        );
       };
       const successful = async (incoming: Response | undefined) => {
         if (!incoming) return;
@@ -226,9 +362,10 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
       };
 
       if (route === "control" || route === "catalogue") {
+        const currentForbidden = forbidden();
         if (
           hasTranscript(body) ||
-          containsRelayMarkers(body, catalogue.forbidden(), catalogue.officialSlots())
+          containsRelayMarkers(body, currentForbidden, catalogue.officialSlots())
         ) {
           reject(response, 400, "Conversation data is not allowed in Cloud Code control requests.");
           return;
@@ -270,22 +407,31 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
         return;
       }
       const observe = (part: unknown) => ledger.record(projected.request.sessionId, owner, part);
-      if (route === "count" && target.source === "external") {
-        const translated = externalRequest(target, projected.request);
-        // This is an upper-bound UTF-8 estimate, not model usage or a provider tokenizer.
-        writeJson(response, 200, {
-          totalTokens: Buffer.byteLength(JSON.stringify(translated.body)),
-        });
-        return;
-      }
-      if (target.source === "external") {
-        const translated = externalRequest(target, projected.request);
+
+      const handleOpenAiBackend = async (backend: {
+        readonly baseUrl: string;
+        readonly apiKey: string;
+        readonly wireApi: "chat" | "responses";
+        readonly model: string;
+        readonly effort?: string;
+        readonly extraHeaders?: Readonly<Record<string, string>>;
+      }) => {
+        const translated = externalRequest(backend, projected.request);
+        if (route === "count") {
+          // This is an upper-bound UTF-8 estimate, not model usage or a provider tokenizer.
+          writeJson(response, 200, {
+            totalTokens: Buffer.byteLength(JSON.stringify(translated.body)),
+          });
+          return;
+        }
         const incoming = await successful(
           await call(
             translated.url,
             translated.body,
-            target.apiKey ? `Bearer ${target.apiKey}` : undefined,
+            backend.apiKey ? `Bearer ${backend.apiKey}` : undefined,
             true,
+            undefined,
+            backend.extraHeaders,
           ),
         );
         if (
@@ -296,76 +442,30 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
           if (!response.headersSent) reject(response, 502, "Expected an external event stream.");
           return;
         }
-        const frames = translateExternalStream(target.wireApi, incoming.body, translated.offered);
-        if (route === "generate") {
-          const parts: unknown[] = [];
-          let bytes = 0;
-          let terminal: Awaited<ReturnType<typeof frames.next>>["value"] = undefined;
-          for await (const frame of frames) {
-            terminal = frame;
-            for (const candidate of frame.candidates) {
-              for (const part of candidate.content.parts) {
-                bytes += Buffer.byteLength(JSON.stringify(part));
-                if (bytes > maxControlBytes)
-                  throw new Error("Relay response exceeds the configured limit.");
-                parts.push(part);
-                observe(part);
-              }
-            }
-          }
-          if (!terminal) throw new Error("Missing generation response.");
-          writeJson(response, 200, {
-            response: {
-              ...terminal,
-              candidates: terminal.candidates.map((candidate) => ({
-                ...candidate,
-                content: { role: "model", parts },
-              })),
-            },
-          });
-          return;
-        }
-        for await (const frame of frames) {
-          observeCalls(frame, observe);
-          await writeSse(response, JSON.stringify({ response: frame }), signal);
-        }
-      } else {
-        const upstreamModel = catalogue.upstreamModel(role);
-        if (!upstreamModel) {
-          reject(response, 400, "The Google model is not in this account's catalogue.");
-          return;
-        }
-        const contents = projected.request.contents;
-        const last = contents.at(-1);
-        // Google rejects a final model-text turn. A fixed continuation preserves the handoff's role.
-        const continueAfterText =
-          route !== "count" &&
-          last?.role === "model" &&
-          last.parts.every((part) => typeof record(part)?.text === "string");
+        const frames = translateExternalStream(backend.wireApi, incoming.body, translated.offered);
+        await respondFromFrames(frames, route, response, signal, observe);
+      };
+
+      const handleCloudCodeBackend = async (options: {
+        readonly upstreamModel: string;
+        readonly project?: string;
+        readonly override?: {
+          readonly origin: string;
+          readonly authorization: string;
+          readonly userAgent?: string;
+        };
+      }) => {
         const incoming = await successful(
           await cloudCall(
             {
               ...projected,
-              model: upstreamModel,
-              request: continueAfterText
-                ? {
-                    ...projected.request,
-                    contents: [
-                      ...contents,
-                      {
-                        role: "user",
-                        parts: [
-                          {
-                            text: "Continue the original task under the same instructions and permissions.",
-                          },
-                        ],
-                      },
-                    ],
-                  }
-                : projected.request,
+              ...(options.project !== undefined ? { project: options.project } : {}),
+              model: options.upstreamModel,
+              request: withContinueAfterText(projected.request, route),
             },
             route === "stream",
             true,
+            options.override,
           ),
         );
         if (route !== "stream") {
@@ -390,8 +490,260 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
           if (data !== "[DONE]") observeCalls(record(JSON.parse(data))?.response, observe);
           await writeSse(response, data, signal);
         }
+        response.end();
+      };
+
+      if (target.source === "external") {
+        await handleOpenAiBackend(target);
+        return;
       }
-      response.end();
+
+      if (target.source === "provider") {
+        if (!resolveProvider) {
+          reject(response, 502, "Connected T3 provider routing is not configured for this relay.");
+          return;
+        }
+        let resolved: ResolvedProviderBackend;
+        try {
+          resolved = await resolveProvider(target);
+        } catch (cause) {
+          const message =
+            cause instanceof Error && cause.message
+              ? cause.message
+              : "Could not resolve the configured T3 provider for this relay.";
+          reject(response, 502, message);
+          return;
+        }
+        for (const marker of resolved.forbiddenMarkers) dynamicForbidden.add(marker);
+
+        if (resolved.kind === "openai") {
+          await handleOpenAiBackend(resolved);
+          return;
+        }
+        if (resolved.kind === "codexChatGpt") {
+          const translated = codexChatGptRequest(resolved, projected.request);
+          if (route === "count") {
+            writeJson(response, 200, {
+              totalTokens: Buffer.byteLength(JSON.stringify(translated.body)),
+            });
+            return;
+          }
+          const incoming = await successful(
+            await call(
+              translated.url,
+              translated.body,
+              `Bearer ${resolved.accessToken}`,
+              true,
+              undefined,
+              {
+                originator: "codex_cli_rs",
+                ...(resolved.accountId ? { "chatgpt-account-id": resolved.accountId } : {}),
+              },
+            ),
+          );
+          if (
+            !incoming?.body ||
+            !incoming.headers.get("content-type")?.startsWith("text/event-stream")
+          ) {
+            await incoming?.body?.cancel().catch(() => undefined);
+            if (!response.headersSent) reject(response, 502, "Expected a Codex event stream.");
+            return;
+          }
+          const frames = translateExternalStream("responses", incoming.body, translated.offered);
+          await respondFromFrames(frames, route, response, signal, observe);
+          return;
+        }
+        if (resolved.kind === "anthropic") {
+          const translated = anthropicRequest(resolved, projected.request);
+          if (route === "count") {
+            writeJson(response, 200, {
+              totalTokens: Buffer.byteLength(JSON.stringify(translated.body)),
+            });
+            return;
+          }
+          const incoming = await successful(
+            await call(
+              translated.url,
+              translated.body,
+              undefined,
+              true,
+              undefined,
+              translated.headers,
+            ),
+          );
+          if (
+            !incoming?.body ||
+            !incoming.headers.get("content-type")?.startsWith("text/event-stream")
+          ) {
+            await incoming?.body?.cancel().catch(() => undefined);
+            if (!response.headersSent) reject(response, 502, "Expected an Anthropic event stream.");
+            return;
+          }
+          const frames = translateAnthropicStream(incoming.body, translated.offered);
+          await respondFromFrames(frames, route, response, signal, observe);
+          return;
+        }
+        if (resolved.kind === "geminiApi") {
+          const { sessionId: _sessionId, ...geminiBody } = withContinueAfterText(
+            projected.request,
+            route,
+          );
+          const modelSegment = encodeURIComponent(resolved.model);
+          const operation =
+            route === "count"
+              ? "countTokens"
+              : route === "generate"
+                ? "generateContent"
+                : "streamGenerateContent?alt=sse";
+          const payload =
+            route === "count"
+              ? Object.fromEntries(
+                  Object.entries({
+                    contents: geminiBody.contents,
+                    systemInstruction: geminiBody.systemInstruction,
+                    tools: geminiBody.tools,
+                  }).filter(([, value]) => value !== undefined),
+                )
+              : geminiBody;
+          const incoming = await successful(
+            await call(
+              `${GEMINI_API_BASE}/${modelSegment}:${operation}`,
+              payload,
+              undefined,
+              route === "stream",
+              undefined,
+              { "x-goog-api-key": resolved.apiKey },
+            ),
+          );
+          if (route !== "stream") {
+            if (!incoming?.body) {
+              if (!response.headersSent) reject(response, 502, "Empty Gemini API response.");
+              return;
+            }
+            const value = await readBounded(incoming.body, maxControlBytes);
+            if (route === "generate") {
+              observeCalls(value, observe);
+              writeJson(response, 200, { response: value });
+            } else {
+              writeJson(response, 200, value);
+            }
+            return;
+          }
+          if (
+            !incoming?.body ||
+            !incoming.headers.get("content-type")?.startsWith("text/event-stream")
+          ) {
+            await incoming?.body?.cancel().catch(() => undefined);
+            if (!response.headersSent) reject(response, 502, "Expected a Gemini API event stream.");
+            return;
+          }
+          for await (const data of sseData(incoming.body)) {
+            if (data === "[DONE]") {
+              await writeSse(response, data, signal);
+              continue;
+            }
+            const parsed = JSON.parse(data) as unknown;
+            observeCalls(parsed, observe);
+            await writeSse(response, JSON.stringify({ response: parsed }), signal);
+          }
+          response.end();
+          return;
+        }
+        if (resolved.kind === "cloudCode") {
+          const authHeader = `Bearer ${resolved.accessToken}`;
+          const cacheKey = `${resolved.origin}\0${resolved.accessToken}`;
+          let cached = targetCloudCodeCache.get(cacheKey);
+          if (!cached) {
+            let project = resolved.project;
+            if (!project) {
+              const loaded = await call(
+                `${resolved.origin}/v1internal:loadCodeAssist`,
+                { metadata: { ideType: "IDE_UNSPECIFIED" } },
+                authHeader,
+                false,
+                resolved.userAgent,
+              );
+              if (loaded.ok && loaded.body) {
+                const info = record(
+                  await readBounded(loaded.body, maxControlBytes).catch(() => ({})),
+                );
+                if (
+                  typeof info?.cloudaicompanionProject === "string" &&
+                  info.cloudaicompanionProject
+                ) {
+                  project = info.cloudaicompanionProject;
+                }
+              } else {
+                await loaded.body?.cancel().catch(() => undefined);
+              }
+            }
+            const fetched = await successful(
+              await call(
+                `${resolved.origin}/v1internal:fetchAvailableModels`,
+                project ? { project } : {},
+                authHeader,
+                false,
+                resolved.userAgent,
+              ),
+            );
+            if (!fetched?.body) {
+              if (!response.headersSent)
+                reject(response, 502, "Empty Google model catalogue for the connected account.");
+              return;
+            }
+            const upstreamCatalogue = record(await readBounded(fetched.body, maxControlBytes));
+            const officialModels = record(upstreamCatalogue?.models);
+            if (!upstreamCatalogue || !officialModels) {
+              reject(response, 502, "Invalid Google model catalogue for the connected account.");
+              return;
+            }
+            cached = {
+              ...(project ? { project } : {}),
+              upstream: upstreamCatalogue,
+              models: officialModels,
+            };
+            if (targetCloudCodeCache.size >= 16) targetCloudCodeCache.clear();
+            targetCloudCodeCache.set(cacheKey, cached);
+          }
+          const requestedModel =
+            resolved.effort && !resolved.model.endsWith(`-${resolved.effort}`)
+              ? (resolveOfficialModelId(
+                  `${resolved.model}-${resolved.effort}`,
+                  cached.upstream,
+                  cached.models,
+                ) ?? resolveOfficialModelId(resolved.model, cached.upstream, cached.models))
+              : resolveOfficialModelId(resolved.model, cached.upstream, cached.models);
+          if (!requestedModel) {
+            reject(response, 400, "The Google model is not in the connected account's catalogue.");
+            return;
+          }
+          const modelEntry = record(cached.models[requestedModel]);
+          if (
+            !modelEntry ||
+            record(record(modelEntry.modelExperiments)?.experiments)?.["plan-execute-config"]
+          ) {
+            reject(response, 400, "Choose a standalone Google model for the relay role.");
+            return;
+          }
+          await handleCloudCodeBackend({
+            upstreamModel: requestedModel,
+            ...(cached.project !== undefined ? { project: cached.project } : {}),
+            override: {
+              origin: resolved.origin,
+              authorization: authHeader,
+              userAgent: resolved.userAgent,
+            },
+          });
+          return;
+        }
+      }
+
+      const upstreamModel = catalogue.upstreamModel(role);
+      if (!upstreamModel) {
+        reject(response, 400, "The Google model is not in this account's catalogue.");
+        return;
+      }
+      await handleCloudCodeBackend({ upstreamModel });
     } catch {
       reject(response, 502, "Antigravity relay could not complete the upstream request.");
     } finally {
@@ -454,9 +806,13 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
 
 export const makeAntigravityRelay = Effect.fn("AntigravityRelay.make")(function* (
   config: RelayConfig,
+  options?: AntigravityRelayOptions,
 ) {
   const http = HttpClient.withScope(yield* HttpClient.HttpClient);
   const runPromise = Effect.runPromiseWith(yield* Effect.context<never>());
+  const resolveProvider: ResolveProviderFn | undefined = options?.resolveProviderTarget
+    ? (target) => runPromise(options.resolveProviderTarget!(target))
+    : undefined;
   const upstream: RelayFetch = (url, options) => {
     const requestScope = Scope.makeUnsafe();
     const signal = options.signal;
@@ -494,7 +850,7 @@ export const makeAntigravityRelay = Effect.fn("AntigravityRelay.make")(function*
   };
   return yield* Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => start(config, upstream),
+      try: () => start(config, upstream, resolveProvider),
       catch: () =>
         new AntigravityRelayStartError({ detail: "Could not start the local Antigravity relay." }),
     }),

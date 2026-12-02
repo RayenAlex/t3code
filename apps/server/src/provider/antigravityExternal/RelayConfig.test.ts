@@ -92,3 +92,80 @@ it("maps both role credentials through distinct provider secret slots", () => {
   });
   expect(JSON.stringify(redacted)).not.toContain("planner-test-key");
 });
+
+it("resolves a connected T3 provider executor in mixed and external-only modes and rejects self-targeting", () => {
+  const claudeId = ProviderInstanceId.make("claudeAgent");
+  const ownerId = ProviderInstanceId.make("antigravity_relay");
+
+  expect(
+    resolveRelayConfig(
+      decode({
+        relayMode: "mixed",
+        relayPlannerSource: "official",
+        relayPlannerModel: "gemini-4-neon-high",
+        relayExecutorSource: "provider",
+        relayExecutorInstanceId: claudeId,
+        relayExecutorModel: "claude-sonnet-4-6",
+        relayExecutorEffort: "high",
+      }),
+      { instanceId: ownerId },
+    ),
+  ).toEqual({
+    config: {
+      planner: { source: "official", model: "gemini-4-neon-high" },
+      executor: {
+        source: "provider",
+        instanceId: claudeId,
+        model: "claude-sonnet-4-6",
+        effort: "high",
+      },
+    },
+  });
+
+  expect(
+    resolveRelayConfig(
+      decode({
+        ...inputs,
+        relayMode: "external-only",
+        relayExecutorSource: "provider",
+        relayExecutorInstanceId: claudeId,
+        relayExecutorModel: "claude-sonnet-4-6",
+      }),
+      { instanceId: ownerId },
+    ),
+  ).toMatchObject({
+    config: {
+      planner: { source: "external" },
+      executor: { source: "provider", instanceId: claudeId, model: "claude-sonnet-4-6" },
+    },
+  });
+
+  expect(
+    resolveRelayConfig(
+      decode({
+        relayMode: "mixed",
+        relayPlannerSource: "official",
+        relayPlannerModel: "gemini-4-neon-high",
+        relayExecutorSource: "provider",
+        relayExecutorInstanceId: ownerId,
+        relayExecutorModel: "gemini-4-neon",
+      }),
+      { instanceId: ownerId },
+    ),
+  ).toEqual({
+    issue: "Choose a different T3 provider instance for the relay executor.",
+  });
+
+  expect(
+    resolveRelayConfig(
+      decode({
+        relayMode: "mixed",
+        relayPlannerSource: "official",
+        relayPlannerModel: "gemini-4-neon-high",
+        relayExecutorSource: "provider",
+        relayExecutorModel: "claude-sonnet-4-6",
+      }),
+      { instanceId: ownerId },
+    ),
+  ).toHaveProperty("issue");
+});

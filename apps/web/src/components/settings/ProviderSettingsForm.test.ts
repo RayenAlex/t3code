@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  DEFAULT_UNIFIED_SETTINGS,
   makeProviderSettingsSchema,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -10,9 +11,11 @@ import {
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
+import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { providerClients } from "./providerDriverMeta";
 import {
   deriveAntigravityOfficialRelayModelOptions,
+  deriveAntigravityRelayProviderPickerData,
   deriveProviderSettingsFields,
   nextProviderConfigWithFieldValue,
   reconcileRowsDraft,
@@ -103,12 +106,199 @@ describe("ProviderSettingsForm helpers", () => {
     const externalOnly = relay({ relayMode: "external-only" });
     expect(externalOnly.find((field) => field.key === "relayPlannerApiKey")?.secret).toBe(true);
     expect(externalOnly.find((field) => field.key === "relayExecutorApiKey")?.secret).toBe(true);
-    expect(externalOnly.some((field) => field.key.endsWith("Source"))).toBe(false);
+    expect(externalOnly.some((field) => field.key === "relayPlannerSource")).toBe(false);
+    expect(externalOnly.find((field) => field.key === "relayExecutorSource")?.options).toEqual([
+      { value: "external", label: "External API" },
+      { value: "provider", label: "Connected T3 agent" },
+    ]);
     const mixed = relay({ relayMode: "mixed", relayPlannerSource: "official" });
     expect(mixed.some((field) => field.key === "relayPlannerSource")).toBe(true);
     expect(mixed.some((field) => field.key === "relayPlannerModel")).toBe(true);
     expect(mixed.some((field) => field.key === "relayPlannerApiKey")).toBe(false);
     expect(mixed.some((field) => field.key === "relayExecutorApiKey")).toBe(true);
+    expect(mixed.find((field) => field.key === "relayExecutorSource")?.options).toEqual([
+      { value: "external", label: "External API" },
+      { value: "official", label: "Google account catalog" },
+      { value: "provider", label: "Connected T3 agent" },
+    ]);
+
+    const providerExecutor = deriveProviderSettingsFields(
+      antigravity,
+      {
+        relayMode: "mixed",
+        relayPlannerSource: "official",
+        relayExecutorSource: "provider",
+        relayExecutorInstanceId: "claudeAgent",
+        relayExecutorModel: "claude-sonnet-4-6",
+      },
+      undefined,
+      { hasRelayProviderPicker: true },
+    ).filter((field) => field.key.startsWith("relayExecutor"));
+    expect(providerExecutor.map((field) => field.key)).toEqual([
+      "relayExecutorSource",
+      "relayExecutorModel",
+      "relayExecutorEffort",
+    ]);
+    expect(providerExecutor.find((field) => field.key === "relayExecutorModel")?.label).toBe(
+      "Executor model",
+    );
+
+    const executorSourceField = providerExecutor.find(
+      (field) => field.key === "relayExecutorSource",
+    )!;
+    expect(
+      nextProviderConfigWithFieldValue(
+        {
+          relayMode: "mixed",
+          relayExecutorSource: "provider",
+          relayExecutorInstanceId: "claudeAgent",
+          relayExecutorModel: "claude-sonnet-4-6",
+        },
+        executorSourceField,
+        "external",
+      ),
+    ).toEqual({
+      relayMode: "mixed",
+      relayExecutorSource: "external",
+      relayExecutorModel: "claude-sonnet-4-6",
+    });
+  });
+
+  it("filters connected T3 agent picker entries and explains unsupported provider constraints", () => {
+    const makeProvider = (
+      instanceId: string,
+      driver: string,
+      overrides: Partial<ServerProvider> = {},
+    ): ServerProvider => ({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make(driver),
+      displayName: instanceId,
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-12-01T00:00:00.000Z",
+      models: [{ slug: "default-m", name: "Default M", isCustom: false, capabilities: null }],
+      slashCommands: [],
+      skills: [],
+      ...overrides,
+    });
+
+    const ownerId = ProviderInstanceId.make("antigravity_200");
+    const claudeCustomId = ProviderInstanceId.make("claude_custom");
+    const claudeOauthId = ProviderInstanceId.make("claude_oauth");
+    const rayenId = ProviderInstanceId.make("antigravity_rayen");
+    const otherRelayId = ProviderInstanceId.make("antigravity_other_relay");
+    const museId = ProviderInstanceId.make("muse");
+    const codexId = ProviderInstanceId.make("codex");
+
+    const providers = [
+      makeProvider(ownerId, "antigravity"),
+      makeProvider(claudeCustomId, "claudeAgent", {
+        auth: { status: "authenticated", type: "customEndpoint", label: "Custom API endpoint" },
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      }),
+      makeProvider(claudeOauthId, "claudeAgent", {
+        auth: { status: "authenticated", type: "max", label: "Claude Max Subscription" },
+        models: [
+          { slug: "claude-opus-4-6", name: "Claude Opus 4.6", isCustom: false, capabilities: null },
+        ],
+      }),
+      makeProvider(codexId, "codex", {
+        models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+      }),
+      makeProvider(rayenId, "antigravity", {
+        auth: { status: "authenticated", type: "oauth-personal" },
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thinking",
+                  type: "select",
+                  role: "reasoning",
+                  currentValue: "high",
+                  options: [{ id: "high", label: "High" }],
+                },
+              ],
+            },
+          },
+          {
+            slug: "gemini-pro-orchestrator-neon",
+            name: "Orchestrator (Neon)",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      }),
+      makeProvider(otherRelayId, "antigravity", {
+        models: [
+          {
+            slug: "t3-agy-relay-planner",
+            name: "Orchestrator (custom)",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      }),
+      makeProvider(museId, "muse"),
+    ];
+
+    const settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [otherRelayId]: {
+          driver: ProviderDriverKind.make("antigravity"),
+          enabled: true,
+          config: { relayMode: "mixed" },
+        },
+      },
+    };
+
+    const mixed = deriveAntigravityRelayProviderPickerData({
+      entries: deriveProviderInstanceEntries(providers),
+      settings,
+      relayMode: "mixed",
+      ownerInstanceId: ownerId,
+    });
+
+    expect(mixed.instanceEntries.map((entry) => entry.instanceId)).toEqual([
+      claudeCustomId,
+      claudeOauthId,
+      codexId,
+      rayenId,
+    ]);
+    expect(mixed.getModelDisabledReason(claudeCustomId, "claude-sonnet-4-6")).toBeNull();
+    expect(mixed.getModelDisabledReason(claudeOauthId, "claude-opus-4-6")).toContain(
+      "API key or custom API endpoint",
+    );
+    expect(mixed.getModelDisabledReason(codexId, "gpt-5.4")).toBeNull();
+    expect(mixed.getModelDisabledReason(rayenId, "gemini-4-neon-high")).toBeNull();
+    expect(mixed.modelOptionsByInstance.get(rayenId)?.map((model) => model.slug)).toEqual([
+      "gemini-4-neon-high",
+    ]);
+
+    const externalOnly = deriveAntigravityRelayProviderPickerData({
+      entries: deriveProviderInstanceEntries(providers),
+      settings,
+      relayMode: "external-only",
+      ownerInstanceId: ownerId,
+    });
+    expect(externalOnly.getModelDisabledReason(rayenId, "gemini-4-neon-high")).toContain(
+      "Google + external",
+    );
   });
 
   it("turns official relay model fields into selects when Google catalog models are loaded", () => {
