@@ -6,7 +6,7 @@ import {
   RotateCwIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useState, type ReactNode } from "react";
 
 import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons";
 import { Button } from "../../components/ui/button";
@@ -27,6 +27,8 @@ export function GitPanelHistory({
   viewingRef,
   selectionOid,
   canMerge,
+  hasStagedChanges,
+  mergeNotice,
   canFetch,
   canDelete,
   onRef,
@@ -43,29 +45,41 @@ export function GitPanelHistory({
   readonly viewingRef: string | undefined;
   readonly selectionOid: string | null;
   readonly canMerge: boolean;
+  readonly hasStagedChanges: boolean;
+  readonly mergeNotice: ReactNode;
   readonly canFetch: boolean;
   readonly canDelete: boolean;
   readonly onRef: (viewingRef: string | undefined) => void;
   readonly onCommit: (oid: string) => void;
   readonly onMerge: (viewingRef: string, oid: string) => void;
   readonly onFetch: (viewingRef: string) => void;
-  readonly onDelete: (branch: GitPanelRef) => void;
+  readonly onDelete: (branch: GitPanelRef, detachWorktreePath: string | undefined) => void;
 }) {
   const checkedOut = snapshot.branch === null ? null : `refs/heads/${snapshot.branch}`;
   const selected = viewingRef ?? checkedOut;
   const source = viewingRef ? snapshot.refs.find((branch) => branch.name === viewingRef) : null;
   const remote = viewingRef?.startsWith("refs/remotes/") ?? false;
-  const [deleteCandidate, setDeleteCandidate] = useState<GitPanelRef | null>(null);
+  const [deleteCandidate, setDeleteCandidate] = useState<{
+    branch: GitPanelRef;
+    detachWorktreePath: string | undefined;
+  } | null>(null);
   const deletePromptId = useId();
   const localBranch = source?.name.startsWith("refs/heads/") ? source : null;
-  const branchOccupied =
-    localBranch !== null &&
-    (localBranch.name === checkedOut ||
-      snapshot.worktrees.some((checkout) => checkout.branch === branchName(localBranch.name)));
+  const localName = localBranch === null ? null : branchName(localBranch.name);
+  const occupiedIndex =
+    localName === null
+      ? -1
+      : snapshot.worktrees.findIndex((checkout) => checkout.branch === localName);
+  const linkedCheckout = occupiedIndex > 0 ? snapshot.worktrees[occupiedIndex] : undefined;
+  const isCurrentBranch = localBranch !== null && localBranch.name === checkedOut;
+  const detachWorktreePath =
+    !isCurrentBranch && linkedCheckout?.changed === 0 ? linkedCheckout.path : undefined;
+  const deleteBlocked = isCurrentBranch || (occupiedIndex >= 0 && detachWorktreePath === undefined);
   const confirming =
     localBranch !== null &&
-    deleteCandidate?.name === localBranch.name &&
-    deleteCandidate.oid === localBranch.oid;
+    deleteCandidate?.branch.name === localBranch.name &&
+    deleteCandidate.branch.oid === localBranch.oid &&
+    deleteCandidate.detachWorktreePath === detachWorktreePath;
   function selectBranch(branch: string | undefined) {
     setDeleteCandidate(null);
     onRef(branch);
@@ -108,6 +122,7 @@ export function GitPanelHistory({
               size="sm-pill"
               disabled={
                 !canMerge ||
+                hasStagedChanges ||
                 pending ||
                 snapshot.head !== log.head ||
                 source?.oid !== target ||
@@ -123,10 +138,12 @@ export function GitPanelHistory({
             <Button
               variant="destructive-outline"
               size="sm-pill"
-              disabled={!canDelete || branchOccupied}
+              disabled={!canDelete || deleteBlocked}
               aria-expanded={confirming}
               aria-controls={deletePromptId}
-              onClick={() => setDeleteCandidate(confirming ? null : localBranch)}
+              onClick={() =>
+                setDeleteCandidate(confirming ? null : { branch: localBranch, detachWorktreePath })
+              }
             >
               <Trash2Icon />
               {copy.deleteBranch}
@@ -134,11 +151,16 @@ export function GitPanelHistory({
           )}
         </div>
       </div>
-      {viewingRef && snapshot.files.length > 0 && !snapshot.mergeHead && (
-        <p className="mt-2 text-xs text-muted-foreground">{copy.useClean}</p>
+      {mergeNotice && <div className="mt-2">{mergeNotice}</div>}
+      {viewingRef && hasStagedChanges && !snapshot.mergeHead && (
+        <p className="mt-2 text-xs text-muted-foreground">{copy.unstageBeforeMerge}</p>
       )}
-      {branchOccupied && (
-        <p className="mt-2 text-xs text-muted-foreground">{copy.branchOccupied}</p>
+      {deleteBlocked && (
+        <p className="mt-2 text-xs text-muted-foreground">
+          {linkedCheckout && !isCurrentBranch
+            ? copy.cleanWorktreeBeforeDelete
+            : copy.branchOccupied}
+        </p>
       )}
       {confirming && deleteCandidate !== null && (
         <div
@@ -146,9 +168,14 @@ export function GitPanelHistory({
           className="mt-3 rounded-xl border border-destructive/30 bg-destructive/5 p-2.5 text-xs wrap-anywhere"
         >
           <p className="font-medium">
-            {copy.deleteBranchQuestion(branchName(deleteCandidate.name))}
+            {copy.deleteBranchQuestion(branchName(deleteCandidate.branch.name))}
           </p>
           <p className="mt-1 text-muted-foreground">{copy.deleteBranchDescription}</p>
+          {deleteCandidate.detachWorktreePath !== undefined && (
+            <p className="mt-1 text-muted-foreground">
+              {copy.detachWorktreeDescription(deleteCandidate.detachWorktreePath)}
+            </p>
+          )}
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <Button size="xs" variant="outline" onClick={() => setDeleteCandidate(null)}>
               {copy.cancel}
@@ -156,10 +183,10 @@ export function GitPanelHistory({
             <Button
               size="xs"
               variant="destructive"
-              disabled={!canDelete || branchOccupied}
+              disabled={!canDelete || deleteBlocked}
               onClick={() => {
                 setDeleteCandidate(null);
-                onDelete(deleteCandidate);
+                onDelete(deleteCandidate.branch, deleteCandidate.detachWorktreePath);
               }}
             >
               {copy.confirmDeletion}

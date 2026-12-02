@@ -99,7 +99,12 @@ export const GitPanelApplyInput = Schema.Struct({
     }),
     Schema.Struct({ kind: Schema.Literal("fetchBranch"), ref: RemoteBranchRef }),
     Schema.Struct({ kind: Schema.Literal("merge"), ref: BranchRef, target: ObjectId }),
-    Schema.Struct({ kind: Schema.Literal("deleteBranch"), ref: LocalBranchRef, target: ObjectId }),
+    Schema.Struct({
+      kind: Schema.Literal("deleteBranch"),
+      ref: LocalBranchRef,
+      target: ObjectId,
+      detachWorktreePath: Schema.optional(FilePath),
+    }),
     Schema.Struct({ kind: Schema.Literal("abortMerge") }),
     Schema.Struct({ kind: Schema.Literal("push") }),
   ]),
@@ -108,6 +113,7 @@ export type GitPanelApplyInput = typeof GitPanelApplyInput.Type;
 
 export const GitPanelApplyResult = Schema.Struct({
   path: FilePath,
+  detachedWorktreePath: Schema.optional(FilePath),
   outcome: Schema.Literals([
     "updated",
     "committed",

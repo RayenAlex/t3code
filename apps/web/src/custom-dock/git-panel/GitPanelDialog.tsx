@@ -167,8 +167,15 @@ function GitPanelWorkspace({
   const canWrite = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const [previewedBranch, setPreviewedBranch] = useState<string>();
   const [selection, setSelection] = useState<DiffSelection | null>(null);
-  const [notified, setNotified] = useState<{ text: string; error: boolean } | null>(null);
-  const [working, setWorking] = useState(false);
+  const [notified, setNotified] = useState<{
+    kind: GitPanelApplyInput["action"]["kind"];
+    text: string;
+    error: boolean;
+  } | null>(null);
+  const [runningAction, setRunningAction] = useState<GitPanelApplyInput["action"]["kind"] | null>(
+    null,
+  );
+  const working = runningAction !== null;
   const [confirmAbort, setConfirmAbort] = useState(false);
   const workingRef = useRef(false);
   const applyCommand = useAtomCommand(gitEnvironment.panelApply, { reportFailure: false });
@@ -206,7 +213,7 @@ function GitPanelWorkspace({
   async function run(action: GitPanelApplyInput["action"]) {
     if (!snapshot || !writable || workingRef.current) return;
     workingRef.current = true;
-    setWorking(true);
+    setRunningAction(action.kind);
     setNotified(null);
     setConfirmAbort(false);
     try {
@@ -215,7 +222,11 @@ function GitPanelWorkspace({
         input: { ...target, indexVersion: snapshot.indexVersion, action },
       });
       if (AsyncResult.isFailure(result)) {
-        setNotified({ text: formatEnvironmentQueryError(result.cause), error: true });
+        setNotified({
+          kind: action.kind,
+          text: formatEnvironmentQueryError(result.cause),
+          error: true,
+        });
       } else if (AsyncResult.isSuccess(result)) {
         const { outcome } = result.value;
         if (outcome === "committed") {
@@ -228,6 +239,7 @@ function GitPanelWorkspace({
           setSelection(null);
         }
         setNotified({
+          kind: action.kind,
           text: action.kind === "abortMerge" ? copy.aborted : copy[outcome],
           error: false,
         });
@@ -235,7 +247,7 @@ function GitPanelWorkspace({
       refresh();
     } finally {
       workingRef.current = false;
-      setWorking(false);
+      setRunningAction(null);
     }
   }
 
@@ -276,6 +288,19 @@ function GitPanelWorkspace({
     message.trim().length > 0;
   const canPush =
     writable && snapshot.branch !== null && snapshot.head !== null && !merging && conflicts === 0;
+  const mergeNotice = (runningAction ?? notified?.kind) === "merge";
+  const operationNotice = (working || notified) && (
+    <p
+      role={!working && notified?.error ? "alert" : "status"}
+      className={
+        notified?.error
+          ? "rounded-lg border border-destructive/45 bg-card px-3 py-2 text-xs wrap-anywhere text-destructive-foreground"
+          : "rounded-lg border bg-card px-3 py-2 text-xs wrap-anywhere"
+      }
+    >
+      {working ? copy.pushing : notified?.text}
+    </p>
+  );
   return (
     <div
       data-git-panel-dots
@@ -368,18 +393,7 @@ function GitPanelWorkspace({
           {snapshotQuery.error}
         </p>
       )}
-      {(working || notified) && (
-        <p
-          role={!working && notified?.error ? "alert" : "status"}
-          className={
-            notified?.error
-              ? "rounded-lg border border-destructive/45 bg-card px-3 py-2 text-xs wrap-anywhere text-destructive-foreground"
-              : "rounded-lg border bg-card px-3 py-2 text-xs wrap-anywhere"
-          }
-        >
-          {working ? copy.pushing : notified?.text}
-        </p>
-      )}
+      {!mergeNotice && operationNotice}
       <div data-git-panel-workbench>
         <section className={nodeCard} aria-label={copy.changes}>
           <FileGroups
@@ -435,12 +449,10 @@ function GitPanelWorkspace({
             viewingRef={previewedBranch}
             selectionOid={selected?.kind === "commit" ? selected.oid : null}
             canMerge={
-              writable &&
-              !!snapshot.head &&
-              !!snapshot.branch &&
-              !merging &&
-              snapshot.files.length === 0
+              writable && !!snapshot.head && !!snapshot.branch && !merging && conflicts === 0
             }
+            hasStagedChanges={staged > 0}
+            mergeNotice={mergeNotice ? operationNotice : null}
             canFetch={writable}
             canDelete={writable && !merging}
             onRef={(branch) => {
@@ -450,7 +462,14 @@ function GitPanelWorkspace({
             onCommit={(oid) => setSelection({ kind: "commit", oid })}
             onFetch={(ref) => void run({ kind: "fetchBranch", ref })}
             onMerge={(ref, target) => void run({ kind: "merge", ref, target })}
-            onDelete={({ name, oid }) => void run({ kind: "deleteBranch", ref: name, target: oid })}
+            onDelete={({ name, oid }, detachWorktreePath) =>
+              void run({
+                kind: "deleteBranch",
+                ref: name,
+                target: oid,
+                ...(detachWorktreePath === undefined ? {} : { detachWorktreePath }),
+              })
+            }
           />
         </div>
       </div>

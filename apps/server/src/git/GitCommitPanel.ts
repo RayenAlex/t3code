@@ -461,11 +461,149 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const deleteBranch = Effect.fn("GitCommitPanel.deleteBranch")(function* (
+    cwd: string,
+    common: string,
+    linked: string | null,
+    current: Pick<GitPanelSnapshot, "branch" | "head" | "mergeHead">,
+    action: Extract<GitPanelApplyInput["action"], { kind: "deleteBranch" }>,
+  ) {
+    const prefix = "refs/heads/";
+    if (!action.ref.startsWith(prefix)) {
+      return yield* panelError(cwd, "Only local branches can be deleted here.");
+    }
+    if (current.mergeHead !== null) {
+      return yield* panelError(cwd, "Finish or abort the merge before deleting a branch.");
+    }
+    const refName = action.ref.slice(prefix.length);
+    if (refName === current.branch) {
+      return yield* panelError(cwd, "The current branch cannot be deleted.");
+    }
+    const hasReviewedTip = readRefs(cwd).pipe(
+      Effect.map((refs) =>
+        refs.some(({ name, oid }) => name === action.ref && oid === action.target),
+      ),
+    );
+    const staleBranch = panelError(
+      cwd,
+      "The selected branch changed or no longer exists. Refresh before deleting it.",
+    );
+    if (!(yield* hasReviewedTip)) return yield* staleBranch;
+    const remove = git
+      .deleteLocalBranch({ cwd, refName })
+      .pipe(
+        Effect.mapError((error) =>
+          error.detail === "git branch delete failed"
+            ? panelError(
+                cwd,
+                "Git refused to delete the branch. Check that it is merged and not checked out in any worktree.",
+              )
+            : error,
+        ),
+      );
+    if (linked === null) {
+      yield* remove;
+    } else {
+      if (!(yield* matchesRepository(linked, common))) {
+        return yield* panelError(linked, "The selected linked worktree is no longer available.");
+      }
+      const checkout = yield* readCheckout(linked);
+      if (checkout.branch !== refName || checkout.head !== action.target) {
+        return yield* staleBranch;
+      }
+      if (checkout.files.length > 0 || checkout.mergeHead || checkout.otherOperation) {
+        return yield* panelError(
+          linked,
+          "Detaching requires a clean linked worktree with no Git operation in progress.",
+        );
+      }
+      const mergedInto = (commit: string) =>
+        run(cwd, ["merge-base", "--is-ancestor", action.target, commit], {
+          allowNonZeroExit: true,
+        }).pipe(Effect.map(({ exitCode }) => exitCode === 0));
+      if (current.head === null || !(yield* mergedInto(current.head))) {
+        return yield* panelError(
+          cwd,
+          "The branch must be merged into this checkout before detaching it.",
+        );
+      }
+      // Git branch -d uses the upstream in preference to the current HEAD.
+      const upstream = yield* optionalStdout(linked, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "@{upstream}^{commit}",
+      ]);
+      if (upstream !== null && !(yield* mergedInto(upstream))) {
+        return yield* panelError(cwd, "The branch is not fully merged into its upstream.");
+      }
+      if (!(yield* hasReviewedTip)) return yield* staleBranch;
+      yield* Effect.gen(function* () {
+        yield* run(linked, ["switch", "--detach", "--no-recurse-submodules"]);
+        if (!(yield* hasReviewedTip)) return yield* staleBranch;
+        yield* remove;
+      }).pipe(
+        Effect.tapError((error) =>
+          Effect.gen(function* () {
+            if (!(yield* matchesRepository(linked, common))) return yield* error;
+            const after = yield* status(linked);
+            if (after.branch === refName) return;
+            if (
+              after.branch !== null ||
+              after.head !== action.target ||
+              after.files.length > 0 ||
+              !(yield* hasReviewedTip)
+            ) {
+              return yield* error;
+            }
+            // Restore the original checkout even if another worktree also holds the branch.
+            yield* run(linked, [
+              "switch",
+              "--ignore-other-worktrees",
+              "--no-guess",
+              "--no-recurse-submodules",
+              "--",
+              refName,
+            ]);
+          }).pipe(
+            Effect.mapError(() =>
+              panelError(
+                linked,
+                "Branch deletion failed after the linked worktree changed. Refresh to review both.",
+              ),
+            ),
+          ),
+        ),
+        Effect.uninterruptible,
+      );
+    }
+    return {
+      path: cwd,
+      outcome: "branch_deleted",
+      ...(linked === null ? {} : { detachedWorktreePath: linked }),
+    } as const;
+  });
+
   const apply: GitCommitPanel["Service"]["apply"] = Effect.fn("GitCommitPanel.apply")(
     function* (input) {
-      const { cwd, common } = yield* resolve(input);
-      return yield* withWorkspaceLease(
-        cwd,
+      const { cwd, common, paths } = yield* resolve(input);
+      const detachPath =
+        input.action.kind === "deleteBranch" ? input.action.detachWorktreePath : undefined;
+      const linked =
+        detachPath === undefined
+          ? null
+          : yield* fs.realPath(detachPath).pipe(Effect.orElseSucceed(() => null));
+      if (
+        detachPath !== undefined &&
+        (linked === null ||
+          path.relative(cwd, linked) === "" ||
+          !paths.slice(1).some((candidate) => path.relative(candidate, linked) === ""))
+      ) {
+        return yield* panelError(cwd, "Select a different linked worktree to detach.");
+      }
+      const workspaces = linked === null ? [cwd] : [cwd, linked].sort();
+      return yield* workspaces.reduceRight(
+        (operation, workspace) => withWorkspaceLease(workspace, operation),
         Effect.gen(function* () {
           if (!(yield* matchesRepository(cwd, common))) {
             return yield* panelError(cwd, "The selected worktree is no longer available.");
@@ -547,42 +685,8 @@ const make = Effect.gen(function* () {
               );
               return { path: cwd, outcome: "committed" } as const;
             }
-            case "deleteBranch": {
-              const prefix = "refs/heads/";
-              if (!action.ref.startsWith(prefix)) {
-                return yield* panelError(cwd, "Only local branches can be deleted here.");
-              }
-              if (current.mergeHead !== null) {
-                return yield* panelError(
-                  cwd,
-                  "Finish or abort the merge before deleting a branch.",
-                );
-              }
-              const refName = action.ref.slice(prefix.length);
-              if (refName === current.branch) {
-                return yield* panelError(cwd, "The current branch cannot be deleted.");
-              }
-              const ref = (yield* readRefs(cwd)).find((branch) => branch.name === action.ref);
-              if (ref?.oid !== action.target) {
-                return yield* panelError(
-                  cwd,
-                  "The selected branch changed or no longer exists. Refresh before deleting it.",
-                );
-              }
-              yield* git
-                .deleteLocalBranch({ cwd, refName })
-                .pipe(
-                  Effect.mapError((error) =>
-                    error.detail === "git branch delete failed"
-                      ? panelError(
-                          cwd,
-                          "Git refused to delete the branch. Check that it is merged and not checked out in any worktree.",
-                        )
-                      : error,
-                  ),
-                );
-              return { path: cwd, outcome: "branch_deleted" } as const;
-            }
+            case "deleteBranch":
+              return yield* deleteBranch(cwd, common, linked, current, action);
             case "push": {
               if (current.branch === null || current.head === null || current.mergeHead !== null) {
                 return yield* panelError(
@@ -616,15 +720,16 @@ const make = Effect.gen(function* () {
               return { path: cwd, outcome: "branch_fetched" } as const;
             }
             case "merge": {
-              if (
-                !current.head ||
-                !current.branch ||
-                current.mergeHead ||
-                current.files.length > 0
-              ) {
+              if (!current.head || !current.branch || current.mergeHead) {
                 return yield* panelError(
                   cwd,
-                  "Merging requires a clean checkout on a branch with no merge in progress.",
+                  "Switch to a branch with a commit and finish any in-progress merge first.",
+                );
+              }
+              if (current.files.some(({ group }) => group === "staged" || group === "conflict")) {
+                return yield* panelError(
+                  cwd,
+                  "Commit or unstage your staged changes before merging.",
                 );
               }
               const unchanged = () =>
@@ -638,10 +743,7 @@ const make = Effect.gen(function* () {
                 yield* fetchTrackingBranch(cwd, action.ref);
                 if (!(yield* unchanged())) return { path: cwd, outcome: "review_again" } as const;
                 const afterFetch = yield* readCheckout(cwd);
-                if (
-                  afterFetch.indexVersion !== current.indexVersion ||
-                  afterFetch.files.length > 0
-                ) {
+                if (afterFetch.indexVersion !== current.indexVersion) {
                   return yield* panelError(cwd, STALE_CHECKOUT);
                 }
               }
@@ -660,17 +762,24 @@ const make = Effect.gen(function* () {
                   "merge",
                   "--no-edit",
                   "--no-autostash",
+                  "--no-overwrite-ignore",
                   "--no-squash",
                   "--commit",
                   "--",
                   action.target,
                 ],
-                { allowNonZeroExit: true },
+                { allowNonZeroExit: true, env: { LANGUAGE: "C", LC_ALL: "C" } },
               );
               if (result.exitCode === 0) return { path: cwd, outcome: "merged" } as const;
               const after = yield* readCheckout(cwd);
               if (after.mergeHead && after.files.some((file) => file.group === "conflict")) {
                 return { path: cwd, outcome: "conflicts" } as const;
+              }
+              if (result.stderr.includes("would be overwritten by merge:")) {
+                return yield* panelError(
+                  cwd,
+                  "This merge would overwrite local files. Commit, stash, or move the affected files before merging.",
+                );
               }
               return yield* panelError(
                 cwd,

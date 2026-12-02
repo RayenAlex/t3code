@@ -21230,6 +21230,11 @@
   "499f5e0160bec5ab": "Current branch",
   "6508ad00aeac9b09": "This only deletes the local branch. The remote branch is not affected.",
   "f8aa4a910c5f632e": "A branch checked out in a worktree cannot be deleted.",
+  "5226e33316b9a081": "このブランチを削除する前に、リンクされたワークツリーの変更をコミットするか取り消してください。",
+  "2e405fd188dc3bec": [
+    ["path"],
+    " のリンクされたワークツリーは、HEAD が分離された状態で現在のコミットに留まります。ファイルは保持されます。"
+  ],
   "e12a0e83457bf9ca": "Confirm deletion",
   "dbe18657a4ed2e34": "Local branch deleted.",
   "00a445627122014e": "Commit history",
@@ -21244,7 +21249,7 @@
   "ce15ccbda505f083": "Fetch and merge",
   "d88dbb43e2dac36d": "Push current branch",
   "fb05cf42d9a7cd17": "Running Git operation…",
-  "cf1d5364407bf8ee": "Commit or clean up this worktree before merging.",
+  "9f60d476e93911d6": "マージする前に、ステージ済みの変更をコミットするかステージから外してください。",
   "1af470c5a031a50a": "Merge in progress",
   "0470591f0e10b7a5": "Resolve conflicts in your editor, then stage the files and commit. You can also abort the merge.",
   "2a8bddf82a69366c": "Review the index and enter a message to complete the merge.",

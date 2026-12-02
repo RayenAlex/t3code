@@ -100,6 +100,97 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
     }),
   );
 
+  it.effect("deletes a merged branch after detaching its clean linked worktree", () =>
+    Effect.gen(function* () {
+      const { cwd, parent, path, panel, git, put, fs } = yield* fixture;
+      const linked = path.join(parent, "linked checkout");
+      const ref = "refs/heads/cleanup/topic";
+      yield* git(["worktree", "add", "-b", "cleanup/topic", linked, "HEAD"]);
+      yield* git(["commit", "--allow-empty", "-m", "More on main"]);
+      yield* put("tracked.txt", "uncommitted on main\n");
+
+      const before = yield* panel.inspect({ cwd });
+      const target = before.refs.find(({ name }) => name === ref)!.oid;
+      const result = yield* panel.apply({
+        cwd,
+        indexVersion: before.indexVersion,
+        action: { kind: "deleteBranch", ref, target, detachWorktreePath: linked },
+      });
+      assert.strictEqual(result.outcome, "branch_deleted");
+
+      const after = yield* panel.inspect({ cwd });
+      assert.isFalse(after.refs.some(({ name }) => name === ref));
+      assert.strictEqual(after.head, before.head);
+      assert.deepEqual(after.files, before.files);
+      const detached = yield* panel.inspect({ cwd, worktreePath: linked });
+      assert.isNull(detached.branch);
+      assert.strictEqual(detached.head, target);
+      assert.strictEqual(yield* fs.readFileString(path.join(linked, "tracked.txt")), "base\n");
+    }),
+  );
+
+  it.effect("keeps worktree branches attached when the requested detach is unsafe", () =>
+    Effect.gen(function* () {
+      const { cwd, parent, path, panel, git, put } = yield* fixture;
+      const linked = path.join(parent, "linked");
+      const observer = path.join(parent, "observer");
+      yield* git(["worktree", "add", "-b", "topic", linked]);
+      yield* git(["worktree", "add", "-b", "observer", observer]);
+      const attempt = (view: string, occupied: string, ref: string) =>
+        Effect.gen(function* () {
+          const snapshot = yield* panel.inspect({ cwd, worktreePath: view });
+          const target = snapshot.refs.find(({ name }) => name === ref)!.oid;
+          const error = yield* Effect.flip(
+            panel.apply({
+              cwd,
+              worktreePath: view,
+              indexVersion: snapshot.indexVersion,
+              action: { kind: "deleteBranch", ref, target, detachWorktreePath: occupied },
+            }),
+          );
+          const checkout = yield* panel.inspect({ cwd, worktreePath: occupied });
+          assert.strictEqual(checkout.branch, ref.slice("refs/heads/".length));
+          assert.strictEqual(checkout.head, target);
+          return error;
+        });
+
+      assert.include((yield* attempt(observer, cwd, "refs/heads/main")).detail, "linked");
+      yield* put("tracked.txt", "uncommitted on topic\n", linked);
+      assert.include((yield* attempt(cwd, linked, "refs/heads/topic")).detail, "clean");
+      yield* git(["restore", "--", "tracked.txt"], linked);
+      yield* git(["commit", "--allow-empty", "-m", "Only on topic"], linked);
+      assert.include((yield* attempt(cwd, linked, "refs/heads/topic")).detail, "merged");
+
+      yield* git(["branch", "--set-upstream-to=main", "topic"]);
+      yield* git(["merge", "--ff-only", "topic"], observer);
+      assert.include((yield* attempt(observer, linked, "refs/heads/topic")).detail, "upstream");
+    }),
+  );
+
+  it.effect("restores the worktree branch when another checkout still holds the ref", () =>
+    Effect.gen(function* () {
+      const { cwd, parent, path, panel, git } = yield* fixture;
+      const linked = path.join(parent, "linked");
+      const duplicate = path.join(parent, "duplicate");
+      const ref = "refs/heads/topic";
+      yield* git(["worktree", "add", "-b", "topic", linked]);
+      yield* git(["worktree", "add", "--force", duplicate, "topic"]);
+
+      const before = yield* panel.inspect({ cwd });
+      const target = before.refs.find(({ name }) => name === ref)!.oid;
+      yield* Effect.flip(
+        panel.apply({
+          cwd,
+          indexVersion: before.indexVersion,
+          action: { kind: "deleteBranch", ref, target, detachWorktreePath: linked },
+        }),
+      );
+      const after = yield* panel.inspect({ cwd });
+      assert.deepEqual(after.refs, before.refs);
+      assert.deepEqual(after.worktrees, before.worktrees);
+    }),
+  );
+
   it.effect("does not delete a branch whose tip moved after confirmation", () =>
     Effect.gen(function* () {
       const { cwd, panel, git } = yield* fixture;
@@ -218,6 +309,84 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
   );
 
   it.effect(
+    "merges into a checkout with unrelated local edits without including them in the commit",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, panel, git, put, fs, path } = yield* fixture;
+        yield* git(["switch", "-c", "topic"]);
+        yield* put("incoming.txt", "from topic\n");
+        yield* git(["add", "incoming.txt"]);
+        yield* git(["commit", "-m", "Add incoming file"]);
+        yield* git(["switch", "main"]);
+        yield* git(["commit", "--allow-empty", "-m", "Diverge from topic"]);
+        yield* put("tracked.txt", "local edit\n");
+        yield* put("project.local.yml", "local config\n");
+
+        const ref = "refs/heads/topic";
+        const before = yield* panel.inspect({ cwd });
+        const target = (yield* panel.log({ cwd, ref })).target!;
+        const result = yield* panel.apply({
+          cwd,
+          indexVersion: before.indexVersion,
+          action: { kind: "merge", ref, target },
+        });
+
+        assert.strictEqual(result.outcome, "merged");
+        assert.deepEqual((yield* panel.inspect({ cwd })).files, before.files);
+        assert.strictEqual((yield* git(["show", "HEAD:tracked.txt"])).stdout, "base\n");
+        assert.strictEqual((yield* git(["show", "HEAD:incoming.txt"])).stdout, "from topic\n");
+        assert.strictEqual(yield* fs.readFileString(path.join(cwd, "tracked.txt")), "local edit\n");
+        assert.strictEqual(
+          yield* fs.readFileString(path.join(cwd, "project.local.yml")),
+          "local config\n",
+        );
+      }),
+  );
+
+  it.effect("refuses to merge over staged, tracked, or ignored local files", () =>
+    Effect.gen(function* () {
+      const { cwd, panel, git, put, fs, path } = yield* fixture;
+      yield* git(["switch", "-c", "topic"]);
+      yield* put("tracked.txt", "from topic\n");
+      yield* put("local.txt", "from topic\n");
+      yield* git(["add", "tracked.txt", "local.txt"]);
+      yield* git(["commit", "-m", "Incoming changes"]);
+      yield* git(["switch", "main"]);
+      yield* put("tracked.txt", "local edit\n");
+      yield* git(["add", "tracked.txt"]);
+      const ref = "refs/heads/topic";
+      const target = (yield* panel.log({ cwd, ref })).target!;
+      const attempt = Effect.gen(function* () {
+        const before = yield* panel.inspect({ cwd });
+        const error = yield* Effect.flip(
+          panel.apply({
+            cwd,
+            indexVersion: before.indexVersion,
+            action: { kind: "merge", ref, target },
+          }),
+        );
+        const after = yield* panel.inspect({ cwd });
+        assert.strictEqual(after.head, before.head);
+        assert.strictEqual(after.indexVersion, before.indexVersion);
+        assert.isNull(after.mergeHead);
+        assert.deepEqual(after.files, before.files);
+        return error.detail;
+      });
+
+      assert.include(yield* attempt, "staged");
+      yield* git(["restore", "--staged", "--", "tracked.txt"]);
+      assert.include(yield* attempt, "overwrite");
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "tracked.txt")), "local edit\n");
+      yield* git(["restore", "--", "tracked.txt"]);
+      yield* put("local.txt", "local config\n");
+      assert.include(yield* attempt, "overwrite");
+      yield* put(".git/info/exclude", "local.txt\n");
+      assert.include(yield* attempt, "overwrite");
+      assert.strictEqual(yield* fs.readFileString(path.join(cwd, "local.txt")), "local config\n");
+    }),
+  );
+
+  it.effect(
     "previews only incoming commits, reports conflicts, and can abort or finish a merge",
     () =>
       Effect.gen(function* () {
@@ -228,6 +397,7 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
         yield* git(["switch", "main"]);
         yield* put("tracked.txt", "ours\n");
         yield* git(["commit", "-am", "main change"]);
+        yield* put("local.txt", "unrelated change\n");
         const ref = "refs/heads/topic";
         const preview = yield* panel.log({ cwd, ref });
         assert.deepEqual(
@@ -251,7 +421,7 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
         const conflicted = yield* panel.inspect({ cwd });
         assert.strictEqual(conflicted.mergeHead, oid);
         assert.deepEqual(
-          conflicted.files.map((file) => file.group),
+          conflicted.files.filter(({ path }) => path === "tracked.txt").map((file) => file.group),
           ["conflict"],
         );
         const unresolved = yield* Effect.flip(
@@ -267,7 +437,12 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
           indexVersion: conflicted.indexVersion,
           action: { kind: "abortMerge" },
         });
-        assert.strictEqual((yield* panel.inspect({ cwd })).mergeHead, null);
+        const aborted = yield* panel.inspect({ cwd });
+        assert.strictEqual(aborted.mergeHead, null);
+        assert.deepEqual(
+          aborted.files.map(({ path }) => path),
+          ["local.txt"],
+        );
         assert.strictEqual((yield* merge).outcome, "conflicts");
         const conflict = yield* panel.inspect({ cwd });
         yield* put("tracked.txt", "ours and theirs\n");

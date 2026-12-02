@@ -57,6 +57,9 @@ export function useGitPanelCopy() {
     deleteBranchQuestion: (branch: string) => gt`Delete branch ${{ branch }}?`,
     deleteBranchDescription: gt`This only deletes the local branch. The remote branch is not affected.`,
     branchOccupied: gt`A branch checked out in a worktree cannot be deleted.`,
+    cleanWorktreeBeforeDelete: gt`Commit or clear changes in the linked worktree before deleting this branch.`,
+    detachWorktreeDescription: (path: string) =>
+      gt`The linked worktree at ${{ path }} will stay at its current commit in detached HEAD. Its files will be kept.`,
     confirmDeletion: gt`Confirm deletion`,
     branch_deleted: gt`Local branch deleted.`,
     log: gt`Commit history`,
@@ -71,7 +74,7 @@ export function useGitPanelCopy() {
     fetchMerge: gt`Fetch and merge`,
     push: gt`Push current branch`,
     pushing: gt`Running Git operation…`,
-    useClean: gt`Commit or clean up this worktree before merging.`,
+    unstageBeforeMerge: gt`Commit or unstage your staged changes before merging.`,
     activeMerge: gt`Merge in progress`,
     fixConflicts: gt`Resolve conflicts in your editor, then stage the files and commit. You can also abort the merge.`,
     mergeReady: gt`Review the index and enter a message to complete the merge.`,

@@ -3465,10 +3465,15 @@ export const layerWsRpc = (
           gitCommitPanel
             .apply(input)
             .pipe(
-              Effect.tap(({ path }) =>
-                vcsStatusBroadcaster
-                  .refreshStatus(path, { localOnly: input.action.kind !== "push" })
-                  .pipe(Effect.ignoreCause({ log: true }), Effect.forkDetach),
+              Effect.tap(({ path, detachedWorktreePath }) =>
+                Effect.forEach(
+                  detachedWorktreePath === undefined ? [path] : [path, detachedWorktreePath],
+                  (cwd) =>
+                    vcsStatusBroadcaster
+                      .refreshStatus(cwd, { localOnly: input.action.kind !== "push" })
+                      .pipe(Effect.ignoreCause({ log: true })),
+                  { concurrency: 2, discard: true },
+                ).pipe(Effect.forkDetach),
               ),
             ),
         [WS_METHODS.vcsPull]: (input) =>
