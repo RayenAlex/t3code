@@ -315,6 +315,16 @@ export const resolveZcodePaths = Effect.fn("ZcodeAcpSupport.resolveZcodePaths")(
   };
 });
 
+const PROXY_ENV_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] as const;
+
+// Node's global fetch ignores proxy env vars unless NODE_USE_ENV_PROXY is set, so the
+// bridge's Coding Plan token exchange fails with project_token_network_error on hosts
+// (e.g. WSL behind a local proxy) that can only reach bigmodel.cn / api.z.ai via the proxy.
+function needsNodeEnvProxy(environment: NodeJS.ProcessEnv | undefined): boolean {
+  if (environment === undefined || environment.NODE_USE_ENV_PROXY !== undefined) return false;
+  return PROXY_ENV_KEYS.some((key) => (environment[key]?.trim().length ?? 0) > 0);
+}
+
 export function buildZcodeAcpSpawnInput(
   resolved: ZcodeResolvedPaths,
   cwd: string,
@@ -322,6 +332,7 @@ export function buildZcodeAcpSpawnInput(
 ): AcpSessionRuntime.AcpSpawnInput {
   const mergedEnv: NodeJS.ProcessEnv = {
     ...environment,
+    ...(needsNodeEnvProxy(environment) ? { NODE_USE_ENV_PROXY: "1" } : {}),
     ...(resolved.cliBinaryPath && !environment?.ZCODE_BIN
       ? { ZCODE_BIN: resolved.cliBinaryPath }
       : {}),

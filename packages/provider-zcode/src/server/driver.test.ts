@@ -197,6 +197,27 @@ describe("ZCode ACP support", () => {
     );
     assert.equal(generic.class, "provider_error");
   });
+
+  it("makes the bridge's fetch honor proxy env vars", () => {
+    const resolved = {
+      bridgeCommand: "zcode-acp-server",
+      bridgeArgs: [],
+      cliBinaryPath: undefined,
+      builtinProviderConfigFile: undefined,
+      personalProviderConfigFile: undefined,
+    };
+    const proxied = buildZcodeAcpSpawnInput(resolved, "/work", {
+      https_proxy: "http://127.0.0.1:7893",
+    });
+    assert.equal(proxied.env?.NODE_USE_ENV_PROXY, "1");
+    const optedOut = buildZcodeAcpSpawnInput(resolved, "/work", {
+      HTTPS_PROXY: "http://127.0.0.1:7893",
+      NODE_USE_ENV_PROXY: "0",
+    });
+    assert.equal(optedOut.env?.NODE_USE_ENV_PROXY, "0");
+    const direct = buildZcodeAcpSpawnInput(resolved, "/work", { PATH: "/usr/bin" });
+    assert.equal(direct.env?.NODE_USE_ENV_PROXY, undefined);
+  });
 });
 
 const layerTest = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
