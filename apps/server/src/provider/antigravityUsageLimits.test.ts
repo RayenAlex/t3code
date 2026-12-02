@@ -74,6 +74,8 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
     keyringSecret?: string;
     /** Reads the OS keyring instead of `keyringSecret`. */
     nativeKeyring?: boolean;
+    codeAssist?: unknown;
+    codeAssistStatus?: number;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -117,6 +119,19 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
           options.userId
             ? Response.json({ id: options.userId, email: "someone@example.com" })
             : Response.json({}, { status: 403 }),
+        );
+      }
+      if (request.url.endsWith(":loadCodeAssist")) {
+        expect(JSON.parse(body)).toEqual({
+          metadata: {
+            ideType: "IDE_UNSPECIFIED",
+            platform: "PLATFORM_UNSPECIFIED",
+            pluginType: "GEMINI",
+          },
+        });
+        return HttpClientResponse.fromWeb(
+          request,
+          Response.json(options.codeAssist ?? {}, { status: options.codeAssistStatus ?? 200 }),
         );
       }
       expect(JSON.parse(body)).toEqual(options.missingToken ? {} : { project: "project-id" });
@@ -452,6 +467,32 @@ describe("Antigravity subscription limits", () => {
       expect(
         requests.filter((request) => request.url.endsWith(":retrieveUserQuotaSummary")),
       ).toHaveLength(4);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("reports the paid tier from loadCodeAssist", () =>
+    Effect.gen(function* () {
+      const { probe } = yield* fixture({
+        codeAssist: { paidTier: { id: "g1-ultra-tier", name: "Google AI Ultra" } },
+      });
+      expect((yield* probe).plan).toBe("Google AI Ultra");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("falls back to the paid tier id when its name is absent", () =>
+    Effect.gen(function* () {
+      const { probe } = yield* fixture({ codeAssist: { paidTier: { id: "g1-pro-tier" } } });
+      expect((yield* probe).plan).toBe("g1-pro-tier");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("keeps quota results available when the paid tier request fails", () =>
+    Effect.gen(function* () {
+      const { probe } = yield* fixture({ codeAssistStatus: 503 });
+      const limits = yield* probe;
+      expect(limits.unavailable).toBeUndefined();
+      expect(limits.plan).toBeUndefined();
+      expect(limits.windows).toHaveLength(4);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

@@ -1,4 +1,5 @@
 import {
+  isProviderModelsPending,
   type EnvironmentId,
   type ProviderInstanceId,
   type ServerProvider,
@@ -112,8 +113,11 @@ export function getProviderStatusMessage(
   ) {
     return status.compatibilityAdvisory.message;
   }
-  if (status.message) return status.message;
   const providerName = status.displayName?.trim() || formatProviderDriverKindLabel(status.driver);
+  if (isProviderModelsPending(status)) {
+    return resolve(msg("Loading models for {provider}...", { provider: providerName }));
+  }
+  if (status.message) return status.message;
   if (!status.installed && hasProviderSetup(status)) {
     return resolve(
       msg("Open provider setup to install {provider} on this environment.", {

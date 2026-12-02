@@ -1,22 +1,27 @@
 import { Fragment, useState, type ReactNode } from "react";
+import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   acceptsSecretReference,
   isSecretReference,
   isSecretSetting,
   type EnvironmentId,
+  type ProviderInstanceId,
   type ProviderSettingsFormAnnotation,
   type ProviderSettingsFormControl,
   type ProviderSettingsFormOption,
   type ProviderSettingsFormSchemaAnnotation,
   type SecretReference,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { AlertTriangleIcon, PlusIcon, XIcon } from "lucide-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
+import { providersIgnoringCheckedAtAtom } from "../../state/server";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
@@ -49,6 +54,91 @@ export interface ProviderSettingsFieldModel {
   readonly accepts?: ((value: string) => boolean) | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
+  /** Keep an empty value unset (showing placeholder) instead of defaulting to `options[0]`. */
+  readonly allowEmptyOption?: boolean | undefined;
+}
+
+export interface DeriveProviderSettingsFieldsOptions {
+  readonly antigravityOfficialModels?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
+}
+
+const ANTIGRAVITY_RELAY_MODEL_PREFIX = "t3-agy-relay-";
+const ANTIGRAVITY_ORCHESTRATOR_SLUG = /(?:^|-)orchestrator(?:$|-)/i;
+const ANTIGRAVITY_ORCHESTRATOR_NAME = /^orchestrator\b/i;
+
+function antigravityReasoningChoices(
+  model: ServerProvider["models"][number],
+): ReadonlyArray<{ readonly id: string; readonly label: string }> {
+  const reasoning = model.capabilities?.optionDescriptors?.find(
+    (descriptor) =>
+      descriptor.type === "select" &&
+      (descriptor.role === "reasoning" ||
+        descriptor.id === "thought_level" ||
+        descriptor.id === "thinking_level"),
+  );
+  if (reasoning?.type !== "select" || reasoning.options.length === 0) return [];
+  return reasoning.options
+    .filter((choice) => !choice.id.startsWith("_t3/"))
+    .map((choice) => ({ id: choice.id, label: choice.label }));
+}
+
+export function deriveAntigravityOfficialRelayModelOptions(
+  providers: ReadonlyArray<ServerProvider>,
+  preferredInstanceId?: ProviderInstanceId,
+): ReadonlyArray<ProviderSettingsFormOption> {
+  const matching = providers.filter(
+    (provider) =>
+      provider.driver === "antigravity" &&
+      (provider.auth.type === undefined || provider.auth.type === "oauth-personal"),
+  );
+  const ordered =
+    preferredInstanceId === undefined
+      ? matching
+      : [
+          ...matching.filter((provider) => provider.instanceId === preferredInstanceId),
+          ...matching.filter((provider) => provider.instanceId !== preferredInstanceId),
+        ];
+  const models = new Map<
+    string,
+    { name: string; choices: ReadonlyArray<{ readonly id: string; readonly label: string }> }
+  >();
+  for (const provider of ordered) {
+    for (const model of provider.models) {
+      if (
+        model.isCustom ||
+        model.slug === ANTIGRAVITY_DEFAULT_MODEL ||
+        model.slug.startsWith(ANTIGRAVITY_RELAY_MODEL_PREFIX) ||
+        ANTIGRAVITY_ORCHESTRATOR_SLUG.test(model.slug) ||
+        ANTIGRAVITY_ORCHESTRATOR_NAME.test(model.name)
+      ) {
+        continue;
+      }
+      const choices = antigravityReasoningChoices(model);
+      const existing = models.get(model.slug);
+      if (existing === undefined) {
+        models.set(model.slug, { name: model.name, choices });
+      } else if (existing.choices.length === 0 && choices.length > 0) {
+        models.set(model.slug, { name: existing.name, choices });
+      }
+    }
+  }
+  const seen = new Set<string>();
+  const options: ProviderSettingsFormOption[] = [];
+  for (const [slug, entry] of models) {
+    if (entry.choices.length === 0) {
+      if (seen.has(slug)) continue;
+      seen.add(slug);
+      options.push({ value: slug, label: entry.name });
+      continue;
+    }
+    for (const choice of entry.choices) {
+      const value = slug.endsWith(`-${choice.id}`) ? slug : `${slug}-${choice.id}`;
+      if (seen.has(value)) continue;
+      seen.add(value);
+      options.push({ value, label: `${entry.name} (${choice.label})` });
+    }
+  }
+  return options;
 }
 
 function titleizeFieldKey(key: string): string {
@@ -308,6 +398,7 @@ export function deriveProviderSettingsFields(
   definition: SettingsFormDefinition,
   value?: unknown,
   resolve: MessageResolver = m,
+  fieldOptions?: DeriveProviderSettingsFieldsOptions,
 ): ReadonlyArray<ProviderSettingsFieldModel> {
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
@@ -371,10 +462,35 @@ export function deriveProviderSettingsFields(
 
       const annotatedTitle = readFieldAnnotationString(fieldSchema, "title");
       const annotatedDescription = readFieldAnnotationString(fieldSchema, "description");
+      const isOfficialRelayModel =
+        definition.driverKind === "antigravity" &&
+        value !== undefined &&
+        readProviderConfigString(value, "relayMode") === "mixed" &&
+        ((key === "relayPlannerModel" &&
+          readProviderConfigString(value, "relayPlannerSource") === "official") ||
+          (key === "relayExecutorModel" &&
+            readProviderConfigString(value, "relayExecutorSource") === "official"));
+      const officialModelOptions =
+        isOfficialRelayModel && (fieldOptions?.antigravityOfficialModels?.length ?? 0) > 0
+          ? fieldOptions!.antigravityOfficialModels!
+          : undefined;
+      const currentOfficialModel =
+        officialModelOptions !== undefined ? readProviderConfigString(value, key) : "";
+      const resolvedOfficialOptions =
+        officialModelOptions !== undefined
+          ? currentOfficialModel.length > 0 &&
+            !officialModelOptions.some((option) => option.value === currentOfficialModel)
+            ? [
+                { value: currentOfficialModel, label: currentOfficialModel },
+                ...officialModelOptions,
+              ]
+            : officialModelOptions
+          : undefined;
       return [
         {
           key,
-          control: formAnnotation.control ?? "text",
+          control:
+            resolvedOfficialOptions !== undefined ? "select" : (formAnnotation.control ?? "text"),
           label:
             isLocalAcp && key === "commandPath"
               ? resolve(msg("Executable"))
@@ -386,11 +502,13 @@ export function deriveProviderSettingsFields(
             : annotatedDescription !== undefined
               ? { description: packageFieldText(annotatedDescription, resolve) }
               : {}),
-          ...(isLocalAcp && key === "commandPath"
-            ? { placeholder: resolve(msg("e.g. dsh")) }
-            : formAnnotation.placeholder !== undefined
-              ? { placeholder: packageFieldText(formAnnotation.placeholder, resolve) }
-              : {}),
+          ...(resolvedOfficialOptions !== undefined
+            ? { placeholder: resolve(msg("Choose a model")) }
+            : isLocalAcp && key === "commandPath"
+              ? { placeholder: resolve(msg("e.g. dsh")) }
+              : formAnnotation.placeholder !== undefined
+                ? { placeholder: packageFieldText(formAnnotation.placeholder, resolve) }
+                : {}),
           clearWhenEmpty: formAnnotation.clearWhenEmpty ?? "omit",
           ...(isSecretSetting(fieldSchema) ? { secret: true } : {}),
           ...(acceptsSecretReference(fieldSchema) ? { acceptsSecretReference: true } : {}),
@@ -398,14 +516,16 @@ export function deriveProviderSettingsFields(
             ? { defaultBooleanValue: readFieldBooleanDefault(fieldSchema) }
             : {}),
           accepts: fieldAcceptsString(fieldSchema),
-          ...(formAnnotation.control === "select" && formAnnotation.options
-            ? {
-                options: formAnnotation.options.map((option) => ({
-                  ...option,
-                  label: packageFieldText(option.label, resolve),
-                })),
-              }
-            : {}),
+          ...(resolvedOfficialOptions !== undefined
+            ? { options: resolvedOfficialOptions, allowEmptyOption: true }
+            : formAnnotation.control === "select" && formAnnotation.options
+              ? {
+                  options: formAnnotation.options.map((option) => ({
+                    ...option,
+                    label: packageFieldText(option.label, resolve),
+                  })),
+                }
+              : {}),
         } satisfies ProviderSettingsFieldModel,
       ];
     });
@@ -600,6 +720,8 @@ interface ProviderSettingsFormProps {
   readonly managed?: { readonly keys: ReadonlySet<string>; readonly reason: string } | undefined;
   /** Where the secret providers offered for `SettingsSecretValue` fields are configured. */
   readonly environmentId?: EnvironmentId | undefined;
+  /** Optional provider instance ID used to prefer its own loaded catalog when deriving options. */
+  readonly instanceId?: ProviderInstanceId | undefined;
 }
 
 function SecretSettingsControl({
@@ -673,6 +795,39 @@ function ProviderSettingsSelect({
   readonly onChange: ProviderSettingsFormProps["onChange"];
 }) {
   const options = field.options ?? [];
+  if (field.allowEmptyOption) {
+    const current = readProviderConfigString(value, field.key);
+    const selected = options.find((option) => option.value === current);
+    return (
+      <Select
+        value={current || null}
+        onValueChange={(next) => {
+          if (typeof next !== "string") return;
+          onChange(nextProviderConfigWithFieldValue(value, field, next));
+        }}
+      >
+        <SelectTrigger id={inputId} size={size} className={className} aria-label={field.label}>
+          <SelectValue placeholder={field.placeholder}>{selected?.label}</SelectValue>
+        </SelectTrigger>
+        <SelectPopup align="start" alignItemWithTrigger={false}>
+          {options.map((option) => (
+            <SelectItem key={option.value} value={option.value} label={option.label}>
+              {option.label !== option.value ? (
+                <div className="grid min-w-0 gap-0.5">
+                  <span className="truncate">{option.label}</span>
+                  <span className="truncate font-mono text-2xs text-muted-foreground">
+                    {option.value}
+                  </span>
+                </div>
+              ) : (
+                option.label
+              )}
+            </SelectItem>
+          ))}
+        </SelectPopup>
+      </Select>
+    );
+  }
   const fallback = options[0]?.value ?? "";
   const current = readSelectValue(value, field.key, options);
   const label = options.find((option) => option.value === current)?.label ?? current;
@@ -973,7 +1128,27 @@ function ProviderSettingsFieldRow({
   );
 }
 
-export function ProviderSettingsForm({
+function AntigravityProviderSettingsForm(
+  props: ProviderSettingsFormProps & { readonly environmentId: EnvironmentId },
+) {
+  const providers = useAtomValue(providersIgnoringCheckedAtAtom(props.environmentId));
+  const antigravityOfficialModels = deriveAntigravityOfficialRelayModelOptions(
+    providers,
+    props.instanceId,
+  );
+  return (
+    <ProviderSettingsFormBody {...props} antigravityOfficialModels={antigravityOfficialModels} />
+  );
+}
+
+export function ProviderSettingsForm(props: ProviderSettingsFormProps) {
+  if (props.definition.driverKind === "antigravity" && props.environmentId !== undefined) {
+    return <AntigravityProviderSettingsForm {...props} environmentId={props.environmentId} />;
+  }
+  return <ProviderSettingsFormBody {...props} />;
+}
+
+function ProviderSettingsFormBody({
   definition,
   value,
   idPrefix,
@@ -981,9 +1156,14 @@ export function ProviderSettingsForm({
   onChange,
   managed,
   environmentId,
-}: ProviderSettingsFormProps) {
+  antigravityOfficialModels,
+}: ProviderSettingsFormProps & {
+  readonly antigravityOfficialModels?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
+}) {
   const resolve = useMessages();
-  const fields = deriveProviderSettingsFields(definition, value ?? {}, resolve);
+  const fields = deriveProviderSettingsFields(definition, value ?? {}, resolve, {
+    antigravityOfficialModels,
+  });
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
     readProviderConfigString(value, "source") === "local";

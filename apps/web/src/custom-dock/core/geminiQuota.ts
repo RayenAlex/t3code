@@ -22,6 +22,8 @@ const ANTIGRAVITY_DEFAULT_COLOR = "#8c7bd1";
 
 export type GeminiQuotaTone = "normal" | "warning" | "error";
 
+export type GeminiQuotaTier = "pro" | "ultra";
+
 export interface GeminiQuotaWindowState {
   readonly window: ServerProviderUsageWindow;
   readonly remainingPercent: number;
@@ -38,6 +40,7 @@ export type GeminiQuotaCardState =
       readonly accountLabel: string;
       readonly email: string | null;
       readonly accentColor: string;
+      readonly tier: GeminiQuotaTier | null;
       readonly checkedAt: string | null;
       readonly fiveHour: GeminiQuotaWindowState | null;
       readonly weekly: GeminiQuotaWindowState | null;
@@ -48,10 +51,18 @@ export type GeminiQuotaCardState =
       readonly accountLabel: string;
       readonly email: string | null;
       readonly accentColor: string;
+      readonly tier: GeminiQuotaTier | null;
       readonly message: string | null;
     };
 
 type GeminiFamily = "default" | "argon" | "carbon";
+
+function geminiQuotaTier(label: string | undefined): GeminiQuotaTier | null {
+  const text = label?.toLowerCase() ?? "";
+  if (text.includes("ultra")) return "ultra";
+  if (text.includes("pro")) return "pro";
+  return null;
+}
 
 function modelGeminiFamily(model: string | null): GeminiFamily {
   const base = model?.slice(model.lastIndexOf("/") + 1).toLowerCase() ?? "";
@@ -154,6 +165,7 @@ export function resolveGeminiQuotaCard(input: {
   const email = provider.auth.email?.trim() || null;
   const accentColor =
     normalizeProviderAccentColor(provider.accentColor) ?? ANTIGRAVITY_DEFAULT_COLOR;
+  const tier = geminiQuotaTier(provider.usageLimits?.plan) ?? geminiQuotaTier(provider.auth.label);
   const preferredFamily = modelGeminiFamily(input.model);
 
   const resolved = resolveThreadDetailsLimits(
@@ -171,6 +183,7 @@ export function resolveGeminiQuotaCard(input: {
       accountLabel,
       email,
       accentColor,
+      tier,
       message: null,
     };
   }
@@ -197,6 +210,7 @@ export function resolveGeminiQuotaCard(input: {
         accountLabel,
         email,
         accentColor,
+        tier,
         message: null,
       };
     }
@@ -206,6 +220,7 @@ export function resolveGeminiQuotaCard(input: {
       accountLabel,
       email,
       accentColor,
+      tier,
       checkedAt: null,
       fiveHour: fiveHour ? toQuotaWindowState(fiveHour, input.now) : null,
       weekly: weekly ? toQuotaWindowState(weekly, input.now) : null,
@@ -220,6 +235,7 @@ export function resolveGeminiQuotaCard(input: {
       accountLabel,
       email,
       accentColor,
+      tier,
       message: notice,
     };
   }
@@ -236,6 +252,7 @@ export function resolveGeminiQuotaCard(input: {
       accountLabel,
       email,
       accentColor,
+      tier,
       message: null,
     };
   }
@@ -246,6 +263,7 @@ export function resolveGeminiQuotaCard(input: {
     accountLabel,
     email,
     accentColor,
+    tier,
     checkedAt: resolved.limits.checkedAt,
     fiveHour,
     weekly,

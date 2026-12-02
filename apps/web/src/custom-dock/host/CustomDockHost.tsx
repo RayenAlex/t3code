@@ -605,17 +605,19 @@ function DockSurfaces({
       {scope && <GitPanelSlot key={`git:${threadKey(scope)}`} scope={scope} />}
       {rightRail && scope && (
         <RightRailTaskPortal geometry={rightRail}>
-          <RightRailGlmQuotaSlot scope={scope} />
-          <RightRailGeminiQuotaSlot scope={scope} router={router} />
-          <RightRailJarRunnerSlot key={threadKey(scope)} scope={scope} />
           {taskSnapshot && (
             <section
               data-custom-dock-right-tasks="inline"
-              className="dropdown-glass pointer-events-auto flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border/75 bg-card/95 text-card-foreground shadow-sm"
+              className="dropdown-glass pointer-events-auto flex min-h-0 shrink flex-col overflow-hidden rounded-2xl border border-border/75 bg-card/95 text-card-foreground shadow-sm"
             >
               <RightRailTaskCard snapshot={taskSnapshot} open={openGlance} />
             </section>
           )}
+          <div className="flex min-h-0 shrink-[3] flex-col gap-3 overflow-y-auto overscroll-contain empty:hidden">
+            <RightRailGlmQuotaSlot scope={scope} />
+            <RightRailGeminiQuotaSlot scope={scope} router={router} />
+            <RightRailJarRunnerSlot key={threadKey(scope)} scope={scope} />
+          </div>
         </RightRailTaskPortal>
       )}
       {scope && <PrototypeStudio key={threadKey(scope)} scope={scope} />}

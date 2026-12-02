@@ -29,6 +29,7 @@ import * as ProviderHostLive from "./ProviderHostLive.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import type { ServerProvider } from "@t3tools/contracts";
+import { ProviderDriverError } from "./Errors.ts";
 import {
   buildAntigravityModelsFromSession,
   makeAntigravityProvider,
@@ -141,6 +142,8 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
     readonly enabled?: boolean;
     readonly safe?: boolean;
     readonly probeUsage?: Effect.Effect<ServerProviderUsageLimits>;
+    readonly canWarmUpCatalog?: Effect.Effect<boolean>;
+    readonly warmUpCatalog?: Effect.Effect<void, ProviderDriverError>;
     readonly rememberedRuntimeModes?: ReadonlyArray<RuntimeMode>;
   } = {},
 ) {
@@ -158,6 +161,8 @@ const makeHarness = Effect.fn("makeAntigravityProviderHarness")(function* (
       stampIdentity: (snapshot) => Effect.succeed({ ...snapshot, instanceId, driver }),
       ...(options.auth ? { auth: options.auth } : {}),
       ...(options.probeUsage ? { probeUsage: options.probeUsage } : {}),
+      ...(options.canWarmUpCatalog ? { canWarmUpCatalog: options.canWarmUpCatalog } : {}),
+      ...(options.warmUpCatalog ? { warmUpCatalog: options.warmUpCatalog } : {}),
       ...(options.rememberedRuntimeModes
         ? { rememberedRuntimeModes: options.rememberedRuntimeModes }
         : {}),
@@ -1176,6 +1181,178 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
       yield* harness.provider.onSessionStarted(started);
       expect((yield* republished)?.usageLimits).toEqual(failed);
+    }),
+  );
+
+  it.effect(
+    "warms the catalog once with modelsPending, deduplicates concurrent calls, and finishes without self-interrupting",
+    () =>
+      Effect.gen(function* () {
+        const calls = yield* Ref.make(0);
+        const warmupStarted = yield* Deferred.make<void>();
+        const releaseWarmup = yield* Deferred.make<void>();
+        const postSessionCompleted = yield* Deferred.make<void>();
+        let providerRef: Effect.Success<ReturnType<typeof makeAntigravityProvider>> | undefined;
+        const harness = yield* makeHarness({
+          canWarmUpCatalog: Effect.succeed(true),
+          warmUpCatalog: Effect.gen(function* () {
+            yield* Ref.update(calls, (count) => count + 1);
+            yield* Deferred.succeed(warmupStarted, undefined);
+            yield* Deferred.await(releaseWarmup);
+            if (!providerRef) return;
+            yield* providerRef.onSessionStarted(started);
+            // Mirrors publishCatalog probing thinking levels / commands after onSessionStarted.
+            yield* providerRef.onAvailableCommands(commands);
+            yield* Deferred.succeed(postSessionCompleted, undefined);
+          }),
+        });
+        providerRef = harness.provider;
+
+        // Before the first health check proves installation, warmup must not start.
+        yield* harness.provider.warmUpModels();
+        expect(yield* Ref.get(calls)).toBe(0);
+
+        const pendingPublished = yield* harness.nextPublish(
+          (snapshot) => snapshot.modelsPending === true,
+        );
+        const readyPublished = yield* harness.nextPublish(
+          (snapshot) =>
+            snapshot.status === "ready" &&
+            snapshot.modelsPending !== true &&
+            snapshot.models.length > 0 &&
+            snapshot.slashCommands.length > 0,
+        );
+        yield* harness.initialize;
+
+        // Concurrent triggers stay strictly single-flight.
+        yield* Effect.all([harness.provider.warmUpModels(), harness.provider.warmUpModels()], {
+          concurrency: "unbounded",
+        });
+        yield* Deferred.await(warmupStarted);
+        expect((yield* pendingPublished)?.modelsPending).toBe(true);
+        expect(yield* Ref.get(calls)).toBe(1);
+
+        yield* Deferred.succeed(releaseWarmup, undefined);
+        yield* Deferred.await(postSessionCompleted);
+        const ready = yield* readyPublished;
+        expect(ready).toMatchObject({
+          status: "ready",
+          auth: { status: "authenticated" },
+          slashCommands: expectedCommands,
+        });
+        expect(ready?.modelsPending).toBeUndefined();
+        expect(ready?.models.length).toBeGreaterThan(0);
+
+        // Subsequent triggers after models arrive are no-ops.
+        yield* harness.provider.warmUpModels();
+        expect(yield* Ref.get(calls)).toBe(1);
+      }),
+  );
+
+  it.effect(
+    "skips background warmup when disabled, unauthenticated, or lacking local credentials",
+    () =>
+      Effect.gen(function* () {
+        const calls = yield* Ref.make(0);
+        const disabled = yield* makeHarness({
+          enabled: false,
+          canWarmUpCatalog: Effect.succeed(true),
+          warmUpCatalog: Ref.update(calls, (count) => count + 1),
+        });
+        yield* disabled.provider.warmUpModels();
+        expect(yield* Ref.get(calls)).toBe(0);
+
+        const noCreds = yield* makeHarness({
+          canWarmUpCatalog: Effect.succeed(false),
+          warmUpCatalog: Ref.update(calls, (count) => count + 1),
+        });
+        yield* noCreds.initialize;
+        yield* noCreds.provider.warmUpModels();
+        expect(yield* Ref.get(calls)).toBe(0);
+        expect((yield* noCreds.provider.snapshot.getSnapshot).modelsPending).toBeUndefined();
+
+        const signedOut = yield* makeHarness({
+          canWarmUpCatalog: Effect.succeed(true),
+          warmUpCatalog: Ref.update(calls, (count) => count + 1),
+        });
+        yield* signedOut.initialize;
+        yield* signedOut.provider.onSignedOut;
+        yield* signedOut.provider.warmUpModels();
+        expect(yield* Ref.get(calls)).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "clears modelsPending on transient failure without faking ready or retrying every check",
+    () =>
+      Effect.gen(function* () {
+        const calls = yield* Ref.make(0);
+        const releaseFailure = yield* Deferred.make<void>();
+        const harness = yield* makeHarness({
+          canWarmUpCatalog: Effect.succeed(true),
+          warmUpCatalog: Ref.update(calls, (count) => count + 1).pipe(
+            Effect.andThen(Deferred.await(releaseFailure)),
+            Effect.andThen(
+              Effect.fail(
+                new ProviderDriverError({
+                  driver,
+                  instanceId,
+                  detail: "offline",
+                }),
+              ),
+            ),
+          ),
+        });
+        const pendingPublished = yield* harness.nextPublish(
+          (snapshot) => snapshot.modelsPending === true,
+        );
+        yield* harness.initialize;
+
+        const clearedAfterFailure = yield* harness.nextPublish(
+          (snapshot) => snapshot.installed && snapshot.modelsPending !== true,
+        );
+        yield* harness.provider.warmUpModels();
+        expect((yield* pendingPublished)?.modelsPending).toBe(true);
+        yield* Deferred.succeed(releaseFailure, undefined);
+        const afterFailure = yield* clearedAfterFailure;
+        expect(afterFailure).toMatchObject({
+          installed: true,
+          status: "warning",
+          auth: { status: "unknown" },
+          models: [],
+        });
+        expect(afterFailure?.modelsPending).toBeUndefined();
+
+        // Automatic warmup runs at most once per instance lifecycle after a transient failure.
+        yield* harness.provider.warmUpModels();
+        expect(yield* Ref.get(calls)).toBe(1);
+      }),
+  );
+
+  it.effect("interrupts an in-flight catalog warmup on sign-out and clears modelsPending", () =>
+    Effect.gen(function* () {
+      const warmupStarted = yield* Deferred.make<void>();
+      const warmupInterrupted = yield* Deferred.make<void>();
+      const harness = yield* makeHarness({
+        canWarmUpCatalog: Effect.succeed(true),
+        warmUpCatalog: Deferred.succeed(warmupStarted, undefined).pipe(
+          Effect.andThen(Effect.never),
+          Effect.onInterrupt(() => Deferred.succeed(warmupInterrupted, undefined)),
+        ),
+      });
+      const pendingPublished = yield* harness.nextPublish(
+        (snapshot) => snapshot.modelsPending === true,
+      );
+      yield* harness.initialize;
+      yield* harness.provider.warmUpModels();
+      yield* Deferred.await(warmupStarted);
+      expect((yield* pendingPublished)?.modelsPending).toBe(true);
+
+      yield* harness.provider.onSignedOut;
+      yield* Deferred.await(warmupInterrupted);
+      const afterSignOut = yield* harness.provider.snapshot.getSnapshot;
+      expect(afterSignOut.auth.status).toBe("unauthenticated");
+      expect(afterSignOut.modelsPending).toBeUndefined();
     }),
   );
 });

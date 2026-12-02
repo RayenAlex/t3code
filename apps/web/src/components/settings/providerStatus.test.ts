@@ -129,6 +129,18 @@ describe("Antigravity with unchecked sign-in", () => {
       expect.soft(getProviderStatusKey(candidate), name).toBe(status);
     }
   });
+
+  it("shows neutral loading status while models are warming in the background", () => {
+    const warming: ServerProvider = {
+      ...unchecked,
+      modelsPending: true,
+    };
+    expect(getProviderStatusKey(warming)).toBe("neutral");
+    expect(getProviderSummary(warming)).toEqual({
+      headline: "Loading models...",
+      detail: "Connecting to load available models.",
+    });
+  });
 });
 
 it("does not suggest copying a command that installs an incompatible latest version", () => {

@@ -1,5 +1,5 @@
 import { formatResetsIn } from "@t3tools/shared/usageLimitsCopy";
-import { ArrowUpRight, Gauge, RefreshCw } from "lucide-react";
+import { ArrowUpRight, RefreshCw } from "lucide-react";
 import { useGT, useMessages } from "gt-react";
 
 import { Button } from "../../components/ui/button";
@@ -11,7 +11,11 @@ import {
 } from "../../components/ui/tooltip";
 import { useClientSettings } from "../../hooks/useSettings";
 import { formatShortTimestamp } from "../../timestampFormat";
-import type { GeminiQuotaCardState, GeminiQuotaWindowState } from "../core/geminiQuota";
+import type {
+  GeminiQuotaCardState,
+  GeminiQuotaTier,
+  GeminiQuotaWindowState,
+} from "../core/geminiQuota";
 import { useDockCopy } from "./panelContext";
 
 // oxlint-disable-next-line t3code/no-em-dash-copy -- missing metric indicator matching Session Glance
@@ -37,13 +41,10 @@ type QuotaWindowProps = {
   readonly now: number;
 };
 
-function useQuotaWindowText(
-  { label, windowState, now }: QuotaWindowProps,
-  style: "full" | "refill",
-) {
+function useQuotaWindowText({ label, windowState, now }: QuotaWindowProps) {
   const copy = useDockCopy();
   const messages = useMessages();
-  const resetsIn = windowState ? formatResetsIn(windowState.window, now, messages, style) : null;
+  const resetsIn = windowState ? formatResetsIn(windowState.window, now, messages, "refill") : null;
   const remainingText = windowState
     ? copy.quotaRemaining.replace("{value}", String(windowState.remainingPercent))
     : DASH;
@@ -105,7 +106,7 @@ function QuotaProgressTrack({
 
 export function QuotaProgressRow(props: QuotaWindowProps) {
   const { label, windowState, accentColor } = props;
-  const { resetsIn, remainingText, tooltip } = useQuotaWindowText(props, "refill");
+  const { resetsIn, remainingText, tooltip } = useQuotaWindowText(props);
 
   return (
     <Tooltip>
@@ -140,81 +141,35 @@ export function QuotaProgressRow(props: QuotaWindowProps) {
   );
 }
 
-function GeminiQuotaWindow(props: QuotaWindowProps & { readonly primary?: boolean }) {
-  const { label, windowState, accentColor, primary = false } = props;
-  const { resetsIn, remainingText, tooltip } = useQuotaWindowText(props, "full");
-  const tone = windowState?.tone ?? null;
-  const nodeTone =
-    tone === "error"
-      ? "bg-destructive-foreground ring-3 ring-destructive-foreground/20"
-      : tone === "warning"
-        ? "bg-warning-foreground ring-3 ring-warning-foreground/20"
-        : tone === "normal"
-          ? "bg-success-foreground"
-          : "border border-muted-foreground/60 bg-card";
-  const track = (
-    <QuotaProgressTrack
-      label={label}
-      windowState={windowState}
-      accentColor={accentColor}
-      remainingText={remainingText}
-      className={`bg-muted-foreground/20 ${primary ? "h-1 w-full" : "h-0.75 min-w-8 flex-1"}`}
-    />
-  );
+const TIER_STYLE = {
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- Google AI product tier name
+  ultra: { color: "#e0b23c", label: "Google AI Ultra" },
+  // oxlint-disable-next-line t3code/no-untranslated-copy -- Google AI product tier name
+  pro: { color: "#a78bfa", label: "Google AI Pro" },
+} as const satisfies Record<GeminiQuotaTier, unknown>;
 
+function GeminiQuotaTierPill({ tier }: { readonly tier: GeminiQuotaTier }) {
+  const { color, label } = TIER_STYLE[tier];
   return (
     <Tooltip>
       <TooltipTrigger
         render={
-          <div className={`flex ${primary ? "items-center gap-2.5" : "items-start gap-2"}`} />
+          <span
+            aria-label={label}
+            className="inline-flex shrink-0 items-center gap-0.75 rounded-full border px-1.5 py-0.5 text-3xs leading-none font-bold tracking-wide uppercase"
+            style={{
+              color,
+              backgroundColor: `color-mix(in srgb, ${color} 12%, transparent)`,
+              borderColor: `color-mix(in srgb, ${color} 35%, transparent)`,
+            }}
+          />
         }
       >
-        {primary ? (
-          <>
-            <span className="grid size-8 shrink-0 place-items-center rounded-full border-2 border-border">
-              <Gauge className="size-4" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1 space-y-1">
-              <h3 className="text-sm leading-snug font-semibold">{label}</h3>
-              {track}
-              <div className="flex items-baseline gap-2 text-2xs text-muted-foreground tabular-nums">
-                {resetsIn && <span className="min-w-0">{resetsIn}</span>}
-                <strong
-                  className={`ml-auto shrink-0 font-mono font-semibold ${valueToneClass(tone)}`}
-                >
-                  {windowState ? `${windowState.remainingPercent}%` : DASH}
-                </strong>
-              </div>
-            </div>
-          </>
-        ) : (
-          <>
-            <span aria-hidden="true" className="grid size-4 shrink-0 place-items-center">
-              <span className={`size-2 rounded-full ${nodeTone}`} />
-            </span>
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-xs">
-                <h3 className="font-medium">{label}</h3>
-                <span
-                  className={`ml-auto font-mono text-2xs font-semibold tabular-nums ${valueToneClass(tone)}`}
-                >
-                  {remainingText}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                {track}
-                {resetsIn && (
-                  <span className="ml-auto max-w-full text-right text-2xs text-muted-foreground tabular-nums">
-                    {resetsIn}
-                  </span>
-                )}
-              </div>
-            </div>
-          </>
-        )}
+        <span aria-hidden="true" className="size-[5px] rounded-full bg-current" />
+        {label.replace("Google AI ", "")}
       </TooltipTrigger>
-      <TooltipPopup side="left" sideOffset={12}>
-        {tooltip}
+      <TooltipPopup side="left" sideOffset={8}>
+        {label}
       </TooltipPopup>
     </Tooltip>
   );
@@ -251,10 +206,11 @@ export function RightRailGeminiQuotaCard({
         <header className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1">
           <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-muted-foreground">
             <h2 className="min-w-0 truncate">{copy.geminiQuota}</h2>
+            {card.tier !== null && <GeminiQuotaTierPill tier={card.tier} />}
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <span className="inline-flex min-w-0 max-w-24 items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-2xs leading-none font-semibold" />
+                  <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-2xs leading-none font-semibold text-foreground" />
                 }
               >
                 <span
@@ -262,7 +218,7 @@ export function RightRailGeminiQuotaCard({
                   style={{ backgroundColor: card.accentColor }}
                   aria-hidden="true"
                 />
-                <span className="truncate">{card.accountLabel}</span>
+                <span>{card.accountLabel}</span>
               </TooltipTrigger>
               <TooltipPopup side="left" sideOffset={12}>
                 {card.email ?? card.accountLabel}
@@ -306,31 +262,28 @@ export function RightRailGeminiQuotaCard({
         <div className="px-3 pt-1 pb-3">
           {card.status === "ready" ? (
             <>
-              <GeminiQuotaWindow
-                primary
+              <QuotaProgressRow
                 label={copy.quotaFiveHour}
                 windowState={card.fiveHour}
                 accentColor={card.accentColor}
                 now={now}
               />
               <div className="mt-2.5">
-                <GeminiQuotaWindow
+                <QuotaProgressRow
                   label={copy.quotaWeekly}
                   windowState={card.weekly}
                   accentColor={card.accentColor}
                   now={now}
                 />
               </div>
-              {(hasPace || checkedTime) && (
-                <footer className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border/65 pt-2 text-3xs text-muted-foreground">
-                  {hasPace && <span>{gt("Vertical line: even usage pace")}</span>}
-                  {checkedAt && checkedTime && (
-                    <time className="ml-auto tabular-nums" dateTime={checkedAt}>
-                      {gt("Updated at {time}", { time: checkedTime })}
-                    </time>
-                  )}
-                </footer>
-              )}
+              <footer className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border/65 pt-2 text-3xs text-muted-foreground">
+                {hasPace && <span>{gt("Vertical line: even usage pace")}</span>}
+                {checkedAt && checkedTime && (
+                  <time className="ml-auto tabular-nums" dateTime={checkedAt}>
+                    {gt("Updated at {time}", { time: checkedTime })}
+                  </time>
+                )}
+              </footer>
             </>
           ) : (
             <p className="text-xs leading-snug text-muted-foreground">

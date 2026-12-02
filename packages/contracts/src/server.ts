@@ -312,6 +312,8 @@ export const ServerProvider = Schema.Struct({
   modelsRetained: Schema.optionalKey(Schema.Boolean),
   // Set by a ready check whose `models` may lack some the provider still offers, so they are kept.
   modelsIncomplete: Schema.optionalKey(Schema.Boolean),
+  // Set while background catalog discovery is running for an installed provider without models yet.
+  modelsPending: Schema.optionalKey(Schema.Boolean),
   // Kept apart from `models` so clients that predate it never offer them.
   updateRequiredModels: Schema.optionalKey(Schema.Array(ServerProviderUpdateRequiredModel)),
   slashCommands: Schema.Array(ServerProviderSlashCommand).pipe(
@@ -391,6 +393,18 @@ export type ServerProviders = typeof ServerProviders.Type;
 
 export const isProviderAvailable = (snapshot: ServerProvider): boolean =>
   snapshot.availability !== "unavailable";
+
+export function isProviderModelsPending(
+  provider: Pick<ServerProvider, "enabled" | "installed" | "status" | "models" | "modelsPending">,
+): boolean {
+  return (
+    provider.enabled &&
+    provider.installed &&
+    provider.status !== "error" &&
+    provider.models.length === 0 &&
+    provider.modelsPending === true
+  );
+}
 
 /** Legacy producers omit this field and support text generation. */
 export const isProviderTextGenerationCapable = (snapshot: ServerProvider): boolean =>

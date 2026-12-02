@@ -569,6 +569,119 @@ describe("EnvironmentProviderSettings instance removal", () => {
     expect(warning.element().textContent).toContain("handoff summaries");
   });
 
+  it("lets mixed relay choose a standalone Google account model from a dropdown", async () => {
+    await setup();
+    const relayId = ProviderInstanceId.make("antigravity_relay");
+    const officialId = ProviderInstanceId.make("antigravity");
+    const driver = ProviderDriverKind.make("antigravity");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [relayId]: {
+          driver,
+          enabled: true,
+          config: {
+            relayMode: "mixed",
+            relayPlannerSource: "official",
+            relayExecutorModel: "test-executor",
+          },
+        },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId: officialId,
+        driver,
+        auth: { status: "authenticated", type: "oauth-personal" },
+        models: [
+          {
+            slug: "gemini-4-neon",
+            name: "Gemini 4 Neon",
+            isCustom: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "thought_level",
+                  label: "Thinking",
+                  type: "select",
+                  role: "reasoning",
+                  currentValue: "high",
+                  options: [
+                    { id: "high", label: "High" },
+                    { id: "xhigh", label: "XHigh" },
+                  ],
+                },
+              ],
+            },
+          },
+          {
+            slug: "gemini-pro-orchestrator-neon",
+            name: "Orchestrator (Neon)",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: "claude-opus-5-5",
+            name: "Claude Opus 5.5",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      },
+      {
+        ...provider(),
+        instanceId: relayId,
+        driver,
+        auth: { status: "authenticated", type: "oauth-personal" },
+        models: [
+          {
+            slug: "t3-agy-relay-abc123-planner",
+            name: "Orchestrator (custom)",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      },
+    ]);
+    await using _screen = await render(panel({ targetInstanceId: relayId }));
+
+    const plannerSelect = page.getByRole("combobox", { name: "Planner model ID" });
+    await expect.element(plannerSelect).toBeVisible();
+    await expect.element(plannerSelect).toHaveTextContent("Choose a model");
+
+    await userEvent.click(plannerSelect);
+    await expect
+      .element(page.getByRole("option", { name: /Gemini 4 Neon \(High\)/ }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("option", { name: /Gemini 4 Neon \(XHigh\)/ }))
+      .toBeVisible();
+    await expect.element(page.getByRole("option", { name: /Claude Opus 5.5/ })).toBeVisible();
+    await expect
+      .element(page.getByRole("option", { name: /Orchestrator/ }))
+      .not.toBeInTheDocument();
+
+    // Picking the first option must persist its concrete variant slug rather than an unset default.
+    await userEvent.click(page.getByRole("option", { name: /Gemini 4 Neon \(High\)/ }));
+    await vi.waitFor(() =>
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: "upsert",
+          instanceId: relayId,
+          instance: expect.objectContaining({
+            config: expect.objectContaining({
+              relayMode: "mixed",
+              relayPlannerSource: "official",
+              relayPlannerModel: "gemini-4-neon-high",
+            }),
+          }),
+        }),
+        {},
+      ),
+    );
+  });
+
   it("warns that resetting an enabled default-off provider turns it off", async () => {
     await setup();
     const antigravityId = ProviderInstanceId.make("antigravity");

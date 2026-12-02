@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   classifyCloudCodeRequest,
+  containsGenerationRelayMarkers,
   containsRelayMarkers,
   makeToolTraceLedger,
   sanitizeMixedGeneration,
@@ -44,6 +45,198 @@ describe("Antigravity external relay boundary", () => {
       { body: { endpoint: "HTTPS://PROVIDER.EXAMPLE/v1" } },
     ]) {
       expect(containsRelayMarkers(value, forbidden)).toBe(true);
+    }
+  });
+
+  it("allows relay terms in plain text and verified tool data while still blocking protocol fields", () => {
+    const forbidden = ["MODEL_PLACEHOLDER_M1201", "provider.example"];
+    const official = new Set(["model_placeholder_m1537"]);
+    const basePayload = {
+      model: "gemini-4-neon-high",
+      project: "official-project",
+      requestId: "req-1",
+      requestType: "agent",
+      userAgent: "antigravity",
+      request: {
+        sessionId: "session-1",
+        systemInstruction: {
+          parts: [
+            {
+              text: "Discussing t3-agy-relay-planner, agy-ext-, https://provider.example/v1, and MODEL_PLACEHOLDER_M1201.",
+            },
+          ],
+        },
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: "Check skip_thought_signature_validator and MODEL_PLACEHOLDER_M1250 on provider.example.",
+              },
+            ],
+          },
+          {
+            role: "model",
+            parts: [
+              { text: "Seen t3-agy-relay-abc in source code." },
+              {
+                functionCall: {
+                  id: "g1",
+                  name: "read_file",
+                  args: { path: "RelayPolicy.ts", host: "https://provider.example/v1" },
+                },
+                thoughtSignature: "valid-google-signature",
+              },
+            ],
+          },
+          {
+            role: "user",
+            parts: [
+              {
+                functionResponse: {
+                  id: "g1",
+                  name: "read_file",
+                  response: {
+                    content:
+                      "t3-agy-relay-planner https://provider.example/v1 MODEL_PLACEHOLDER_M1201",
+                  },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    expect(containsGenerationRelayMarkers(basePayload, forbidden, official)).toBe(false);
+
+    for (const blocked of [
+      { ...basePayload, model: "t3-agy-relay-planner" },
+      { ...basePayload, project: "provider.example" },
+      { ...basePayload, requestId: "skip_thought_signature_validator" },
+      { ...basePayload, userAgent: "agy-ext-client" },
+      {
+        ...basePayload,
+        request: {
+          ...basePayload.request,
+          tools: [{ functionDeclarations: [{ name: "t3-agy-relay-tool" }] }],
+        },
+      },
+      {
+        ...basePayload,
+        request: {
+          ...basePayload.request,
+          contents: [
+            {
+              role: "model",
+              parts: [{ text: "ok", thoughtSignature: "skip_thought_signature_validator" }],
+            },
+          ],
+        },
+      },
+      {
+        ...basePayload,
+        request: {
+          ...basePayload.request,
+          contents: [
+            {
+              role: "model",
+              parts: [
+                {
+                  functionCall: {
+                    id: "g1",
+                    name: "read_file",
+                    args: {},
+                  },
+                  thoughtSignature: "skip_thought_signature_validator",
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        ...basePayload,
+        request: {
+          ...basePayload.request,
+          contents: [
+            {
+              role: "model",
+              parts: [
+                {
+                  functionCall: {
+                    id: "agy-ext-call",
+                    name: "read_file",
+                    args: {},
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        ...basePayload,
+        request: {
+          ...basePayload.request,
+          contents: [
+            {
+              role: "model",
+              parts: [
+                {
+                  functionCall: {
+                    id: "g1",
+                    name: "t3-agy-relay-tool",
+                    args: {},
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        ...basePayload,
+        request: {
+          ...basePayload.request,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  functionResponse: {
+                    id: "g1",
+                    name: "t3-agy-relay-tool",
+                    response: { ok: true },
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      },
+      {
+        ...basePayload,
+        request: {
+          ...basePayload.request,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  functionResponse: {
+                    id: "g1",
+                    name: "read_file",
+                    response: { ok: true },
+                  },
+                  extra: "provider.example",
+                },
+              ],
+            },
+          ],
+        },
+      },
+    ]) {
+      expect(containsGenerationRelayMarkers(blocked, forbidden, official)).toBe(true);
     }
   });
 

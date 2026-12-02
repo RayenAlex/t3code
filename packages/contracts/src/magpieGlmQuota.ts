@@ -27,6 +27,16 @@ export const MagpieQuotaBalancePart = Schema.Struct({
 });
 export type MagpieQuotaBalancePart = typeof MagpieQuotaBalancePart.Type;
 
+export const MagpieQuotaAccount = Schema.Struct({
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  checkedAt: IsoDateTime,
+  expiresAt: IsoDateTime,
+  windows: Schema.Array(ServerProviderUsageWindow),
+  balance: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
+  balanceParts: Schema.optionalKey(Schema.Array(MagpieQuotaBalancePart)),
+});
+export type MagpieQuotaAccount = typeof MagpieQuotaAccount.Type;
+
 export const MagpieGlmQuota = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("ready"),
@@ -35,6 +45,7 @@ export const MagpieGlmQuota = Schema.Union([
     windows: Schema.Array(ServerProviderUsageWindow),
     balance: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
     balanceParts: Schema.optionalKey(Schema.Array(MagpieQuotaBalancePart)),
+    accounts: Schema.optionalKey(Schema.Array(MagpieQuotaAccount)),
   }),
   Schema.Struct({
     status: Schema.Literals([

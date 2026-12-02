@@ -140,6 +140,29 @@ export function antigravityAuthConfigIssue(auth: AntigravityAuthConfig): string 
   }
 }
 
+export const hasAntigravityStoredCredentials = Effect.fn("hasAntigravityStoredCredentials")(
+  function* (input: {
+    readonly profileDirectory: string;
+    readonly auth: AntigravityAuthConfig;
+  }): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+    if (antigravityAuthConfigIssue(input.auth) !== null) return false;
+    if (input.auth.authMethod === "gemini-api-key" || input.auth.authMethod === "agent-platform") {
+      return true;
+    }
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
+    for (const fileName of ["antigravity-oauth-token", "acp_token.json"]) {
+      const hasNonEmptyFile = yield* fs.stat(path.join(acpDirectory, fileName)).pipe(
+        Effect.map((info) => info.type === "File" && info.size > 0n),
+        Effect.orElseSucceed(() => false),
+      );
+      if (hasNonEmptyFile) return true;
+    }
+    return false;
+  },
+);
+
 /**
  * `auth.type` names the selected method so a native logout clears only that method's credentials
  * instead of every stored token. Never holds a credential.

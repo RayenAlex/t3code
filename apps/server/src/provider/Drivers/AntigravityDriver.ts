@@ -1,10 +1,12 @@
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   AntigravitySettings,
   ProviderDriverKind,
   ProviderSetupError,
   RuntimeMode,
   settingsSecretLiteral,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -45,6 +47,7 @@ import {
   antigravityAuthLabel,
   antigravityAuthUsesBrowser,
   buildAntigravityAcpSpawnInput,
+  hasAntigravityStoredCredentials,
   isAntigravitySignInRequiredError,
   prepareAntigravityProfile,
   resolveAntigravityInstanceDirectories,
@@ -88,6 +91,13 @@ import {
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
 import { makeAntigravityRelay } from "../antigravityExternal/AntigravityRelay.ts";
+import {
+  ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID,
+  ANTIGRAVITY_RELAY_PLANNER_MODEL_ID,
+  canonicalizeAntigravityRelayModel,
+  isAntigravityRelayModel,
+  relayModelDisplayNames,
+} from "../antigravityExternal/RelayCatalogue.ts";
 import { resolveRelayConfig } from "../antigravityExternal/RelayConfig.ts";
 import { discoverAntigravitySkills, resolveAntigravityUserHome } from "./AntigravitySkills.ts";
 
@@ -229,10 +239,74 @@ export const AntigravityDriver: ProviderDriver<
       );
       yield* Effect.forkScoped(removeRetired);
     }
-    const continuationIdentity = defaultProviderContinuationIdentity({
+    const baseContinuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER,
       instanceId,
     });
+    // Relay and direct profiles use separate GEMINI_HOME storage, so native sessions cannot cross modes.
+    const continuationIdentity = relayEnabled
+      ? {
+          driverKind: DRIVER,
+          continuationKey: `${baseContinuationIdentity.continuationKey}:relay`,
+        }
+      : baseContinuationIdentity;
+    const statusCacheScope = relayEnabled ? "relay" : undefined;
+    const reconcileCachedSnapshot = (cached: ServerProvider): ServerProvider | undefined => {
+      if (!relayEnabled) {
+        const hasRelayModels = cached.models.some((model) => isAntigravityRelayModel(model.slug));
+        if (!hasRelayModels) return cached;
+        const directModels = cached.models.filter((model) => !isAntigravityRelayModel(model.slug));
+        return directModels.length > 0 ? { ...cached, models: directModels } : undefined;
+      }
+      if (cached.auth.status !== "authenticated") return cached;
+      if (!cached.models.some((model) => isAntigravityRelayModel(model.slug))) return undefined;
+      if (relayConfig.config === undefined) return cached;
+      const names = relayModelDisplayNames(relayConfig.config);
+      const plannerPrevious = cached.models.find(
+        (model) =>
+          canonicalizeAntigravityRelayModel(model.slug) === ANTIGRAVITY_RELAY_PLANNER_MODEL_ID,
+      );
+      const executorPrevious = cached.models.find(
+        (model) =>
+          canonicalizeAntigravityRelayModel(model.slug) === ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID,
+      );
+      const buildRelayModel = (
+        slug: string,
+        name: string,
+        previous: ServerProvider["models"][number] | undefined,
+        isDefault: boolean,
+      ): ServerProvider["models"][number] => {
+        const {
+          isDefault: _isDefault,
+          aliases: _aliases,
+          ...rest
+        } = previous ?? {
+          slug,
+          name,
+          isCustom: false,
+          capabilities: null,
+        };
+        return {
+          ...rest,
+          slug,
+          name,
+          isCustom: false,
+          ...(isDefault ? { isDefault: true, aliases: [ANTIGRAVITY_DEFAULT_MODEL] } : {}),
+        };
+      };
+      return {
+        ...cached,
+        models: [
+          buildRelayModel(ANTIGRAVITY_RELAY_PLANNER_MODEL_ID, names.planner, plannerPrevious, true),
+          buildRelayModel(
+            ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID,
+            names.executor,
+            executorPrevious,
+            false,
+          ),
+        ],
+      };
+    };
     const stampIdentity = withInstanceIdentity({
       instanceId,
       driverKind: DRIVER,
@@ -715,6 +789,16 @@ export const AntigravityDriver: ProviderDriver<
       probe,
       probeUsage: usage.probe,
       clearUsage: usage.clear,
+      canWarmUpCatalog:
+        authConfigIssue !== null
+          ? Effect.succeed(false)
+          : hasAntigravityStoredCredentials({ profileDirectory, auth }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+            ),
+      warmUpCatalog: Effect.suspend((): Effect.Effect<void, ProviderDriverError> =>
+        runRefreshModels(),
+      ),
       auth: { type: auth.authMethod, label: antigravityAuthLabel(auth.authMethod) },
       ...(rememberedRuntimeModes ? { rememberedRuntimeModes } : {}),
       rememberRuntimeModes: (modes) =>
@@ -786,7 +870,7 @@ export const AntigravityDriver: ProviderDriver<
         }),
     });
 
-    const refreshModels = Effect.fn("AntigravityDriver.refreshModels")(
+    const runRefreshModels = Effect.fn("AntigravityDriver.refreshModels")(
       function* () {
         const processScope = yield* Scope.make();
         yield* Effect.addFinalizer((exit) => Scope.close(processScope, exit));
@@ -838,6 +922,8 @@ export const AntigravityDriver: ProviderDriver<
             }),
       ),
     );
+    const refreshModels = () =>
+      provider.cancelCatalogWarmup.pipe(Effect.andThen(runRefreshModels()));
 
     return {
       instanceId,
@@ -846,6 +932,8 @@ export const AntigravityDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
+      statusCacheScope,
+      reconcileCachedSnapshot,
       snapshot: provider.snapshot,
       snapshotForCwd: (cwd) =>
         !enabled
@@ -868,6 +956,7 @@ export const AntigravityDriver: ProviderDriver<
       textGeneration,
       auth: authFlow.controller,
       refreshModels,
+      warmUpModels: provider.warmUpModels,
     } satisfies ProviderInstance;
   }),
 };

@@ -48,6 +48,13 @@ export interface ProviderInstance {
   readonly displayName: string | undefined;
   readonly accentColor?: string | undefined;
   readonly enabled: boolean;
+  /**
+   * Optional suffix scoping the persisted status cache when one instance ID can switch between
+   * isolated local profiles (e.g., Antigravity direct vs. Orchestrator relay).
+   */
+  readonly statusCacheScope?: string | undefined;
+  /** Reconciles or rejects a cached/carried snapshot against the current instance configuration. */
+  readonly reconcileCachedSnapshot?: (cached: ServerProvider) => ServerProvider | undefined;
   readonly snapshot: ManagedServerProvider;
   readonly snapshotForCwd?: (
     cwd: string,
@@ -65,6 +72,12 @@ export interface ProviderInstance {
    */
   readonly workspaceRescans?: Stream.Stream<string>;
   readonly refreshModels?: () => Effect.Effect<void, ProviderDriverError>;
+  /**
+   * Starts a best-effort background model catalog warmup when the registry observes an enabled,
+   * installed instance with no cached or discovered models yet. Implementations must deduplicate
+   * calls, skip when local credentials are absent, and cancel on sign-out or teardown.
+   */
+  readonly warmUpModels?: () => Effect.Effect<void>;
   readonly invalidateCaches?: Effect.Effect<void>;
   /** Moves a long-lived service onto a newly updated binary before its version is read back. */
   readonly afterUpdate?: Effect.Effect<void, ProviderDriverError>;

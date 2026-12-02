@@ -371,7 +371,60 @@ it.layer(NodeServices.layer)("Magpie GLM quota", (it) => {
           yield* settings.updateSettings({
             magpieGlmQuota: { ...saved, enabled: false, gpt: { ...gpt, user: "" } },
           });
-          expect(yield* read("gpt-6.1")).toEqual({ status: "ambiguous" });
+          expect(yield* read("gpt-6.1")).toEqual({
+            status: "ready",
+            checkedAt: READ_AT,
+            expiresAt: "2026-11-25T12:13:00.000Z",
+            windows: [],
+            accounts: [
+              {
+                label: "Work Codex",
+                checkedAt: READ_AT,
+                expiresAt: "2026-11-25T12:13:00.000Z",
+                windows: [
+                  {
+                    id: "gpt-5h",
+                    kind: "session",
+                    label: "5 hours",
+                    usedPercent: 38,
+                    windowDurationMins: 300,
+                    resetsAt: RESET,
+                  },
+                  {
+                    id: "gpt-weekly",
+                    kind: "weekly",
+                    label: "7 days",
+                    usedPercent: 72,
+                    windowDurationMins: 10_080,
+                    resetsAt: WEEKLY_RESET,
+                  },
+                ],
+              },
+              {
+                label: "Other Codex",
+                checkedAt: READ_AT,
+                expiresAt: "2026-11-25T12:13:00.000Z",
+                windows: [
+                  {
+                    id: "gpt-5h",
+                    kind: "session",
+                    label: "5 hours",
+                    usedPercent: 38,
+                    windowDurationMins: 300,
+                    resetsAt: RESET,
+                  },
+                  {
+                    id: "gpt-weekly",
+                    kind: "weekly",
+                    label: "7 days",
+                    usedPercent: 72,
+                    windowDurationMins: 10_080,
+                    resetsAt: WEEKLY_RESET,
+                  },
+                ],
+              },
+            ],
+          });
           cards = [CARD, codex];
           expect(yield* read("gpt-6.1")).toMatchObject(snapshot);
           cards = [{ ...codex, readAt: "2026-11-25T11:00:00Z" }];

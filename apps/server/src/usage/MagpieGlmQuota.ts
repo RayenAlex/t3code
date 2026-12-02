@@ -10,6 +10,7 @@ import {
   matchesMagpieGptRoute,
   MAGPIE_CPA_PROVIDER,
   MagpieQuotaBalancePart,
+  type MagpieQuotaAccount,
   type MagpieQuotaFamily,
   type MagpieGlmQuota as Quota,
   type MagpieGlmQuotaBinding,
@@ -218,6 +219,49 @@ function toQuota(card: unknown, now: number, family: MagpieQuotaFamily): Quota {
       };
 }
 
+function quotaAccountLabel(
+  alias: string | undefined,
+  user: string | undefined,
+  provider: string,
+): string {
+  return (alias?.trim() || user?.trim() || provider).slice(0, 128);
+}
+
+function aggregateGptQuotas(
+  matches: readonly {
+    readonly raw: unknown;
+    readonly user: string | undefined;
+    readonly alias: string | undefined;
+  }[],
+  now: number,
+): Quota {
+  const accounts: MagpieQuotaAccount[] = [];
+  for (const match of matches) {
+    const quota = toQuota(match.raw, now, "gpt");
+    if (quota.status !== "ready") continue;
+    accounts.push({
+      label: quotaAccountLabel(match.alias, match.user, "codex"),
+      checkedAt: quota.checkedAt,
+      expiresAt: quota.expiresAt,
+      windows: quota.windows,
+      ...(quota.balance !== undefined ? { balance: quota.balance } : {}),
+      ...(quota.balanceParts !== undefined ? { balanceParts: quota.balanceParts } : {}),
+    });
+  }
+  if (accounts.length === 0) return { status: "unconfirmed" };
+  const checkedAt = accounts.reduce(
+    (latest, account) =>
+      Date.parse(account.checkedAt) > Date.parse(latest) ? account.checkedAt : latest,
+    accounts[0]!.checkedAt,
+  );
+  const expiresAt = accounts.reduce(
+    (earliest, account) =>
+      Date.parse(account.expiresAt) < Date.parse(earliest) ? account.expiresAt : earliest,
+    accounts[0]!.expiresAt,
+  );
+  return { status: "ready", checkedAt, expiresAt, windows: [], accounts };
+}
+
 function readCards(response: HttpClientResponse.HttpClientResponse) {
   return response.stream.pipe(
     Stream.runFoldEffect(
@@ -336,7 +380,7 @@ const make = Effect.gen(function* () {
           cardKinds.includes(card.kind) &&
           ((card.user ?? "") === cardUser ||
             (family === "gpt" && (!cardUser || card.alias === cardUser)))
-          ? [{ raw, user: card.user }]
+          ? [{ raw, user: card.user, alias: card.alias }]
           : [];
       });
     const reply = yield* fetchCards(
@@ -364,12 +408,13 @@ const make = Effect.gen(function* () {
       matches = matchCards(refreshed.value.data).filter((card) => !user || card.user === user);
     }
     if (matches.length === 0) return { status: "noCard" };
-    if (matches.length > 1) return { status: "ambiguous" };
-    return toQuota(
-      matches[0]?.raw,
-      yield* DateTime.nowAsDate.pipe(Effect.map((date) => date.getTime())),
-      family,
-    );
+    const now = yield* DateTime.nowAsDate.pipe(Effect.map((date) => date.getTime()));
+    if (matches.length > 1) {
+      return family === "gpt" && !cardUser
+        ? aggregateGptQuotas(matches, now)
+        : { status: "ambiguous" };
+    }
+    return toQuota(matches[0]?.raw, now, family);
   });
   return MagpieGlmQuota.of({
     read,

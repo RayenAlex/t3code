@@ -2,6 +2,7 @@ import { T, useGT, useLocale, useMessages } from "gt-react";
 import { useLegendListRef } from "~/hooks/useLegendListRef";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  isProviderModelsPending,
   type ProviderInstanceId,
   type EnvironmentId,
   type ProviderDriverKind,
@@ -1245,9 +1246,11 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               emptyLabel={
                 selectedInstanceId === "favorites" && !isSearching
                   ? gt("No favorites yet")
-                  : workspaceModelsScanning
-                    ? gt("Searching project models...")
-                    : gt("No models found")
+                  : selectedEntry !== undefined && isProviderModelsPending(selectedEntry.snapshot)
+                    ? gt("Loading models...")
+                    : workspaceModelsScanning
+                      ? gt("Searching project models...")
+                      : gt("No models found")
               }
               onRequestClose={onRequestClose}
               onOpenProviderSetup={onOpenProviderSetup}

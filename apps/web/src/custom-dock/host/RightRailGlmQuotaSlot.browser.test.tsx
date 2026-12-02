@@ -177,25 +177,18 @@ it("shows remaining quota from Magpie usage percentages and keeps non-percent me
     </div>,
   );
   const card = screen.getByRole("region", { name: "GPT quota" });
-  await expect.element(card.getByText("60%", { exact: true })).toBeVisible();
+  await expect.element(card.getByText("60% left")).toBeVisible();
+  await expect.element(card.getByText("88% left")).toBeVisible();
   const element = card.element();
-  expect(
-    Array.from(element.querySelectorAll("dl > div"), (tile) => [
-      tile.querySelector("dt")?.textContent,
-      tile.querySelector("dd")?.textContent,
-    ]),
-  ).toEqual([
-    ["5h", "60%"],
-    ["周", "88.3%"],
-    ["账号", "3.00"],
-  ]);
+  expect(element.querySelector("dl")).toBeNull();
   expect(element.scrollWidth).toBeLessThanOrEqual(element.clientWidth);
   for (const [name, percent] of [
     ["5h", 60],
-    ["周", 88.3],
+    ["周", 88],
   ] as const) {
     const progress = card.getByRole("progressbar", { name });
     await expect.element(progress).toHaveAttribute("aria-valuenow", String(percent));
+    await expect.element(progress).toHaveAttribute("aria-valuetext", `${percent}% left`);
     const track = progress.element();
     const width = track.getBoundingClientRect().width;
     expect(width).toBeGreaterThan(0);
@@ -204,6 +197,51 @@ it("shows remaining quota from Magpie usage percentages and keeps non-percent me
     );
   }
   await expect.element(card.getByRole("progressbar", { name: "账号" })).not.toBeInTheDocument();
+  const footer = element.querySelector("footer");
+  expect(footer).not.toBeNull();
+  expect(footer!.textContent).toContain("账号");
+  expect(footer!.textContent).toContain("3.00");
+});
+
+it("shows every Codex account and hides each account's expired windows", async () => {
+  const read = vi.fn<Parameters<typeof GlmQuotaSelection>[0]["read"]>().mockResolvedValue({
+    ...snapshot,
+    windows: [],
+    accounts: [
+      {
+        label: "Work Codex",
+        checkedAt: snapshot.checkedAt,
+        expiresAt: snapshot.expiresAt,
+        windows: [
+          snapshot.windows[0]!,
+          { ...snapshot.windows[1]!, resetsAt: "2026-11-25T11:00:00Z" },
+        ],
+      },
+      {
+        label: "Other Codex",
+        checkedAt: snapshot.checkedAt,
+        expiresAt: snapshot.expiresAt,
+        windows: [snapshot.windows[1]!],
+      },
+    ],
+  });
+  await using screen = await render(
+    <GlmQuotaSelection
+      environmentId={environmentId}
+      binding={undefined}
+      gptBinding={binding}
+      model={{ instanceId, model: "gpt-6.1" }}
+      now={now}
+      read={read}
+    />,
+  );
+  const card = screen.getByRole("region", { name: "GPT quota" });
+  await expect.element(card.getByText("Work Codex")).toBeVisible();
+  await expect.element(card.getByText("Other Codex")).toBeVisible();
+  await expect.element(card.getByRole("progressbar", { name: "5-hour" })).toBeVisible();
+  await expect.element(card.getByRole("progressbar", { name: "7-day" })).toBeVisible();
+  expect(card.getByRole("progressbar", { name: "5-hour" }).element()).toBeTruthy();
+  expect(card.getByRole("progressbar", { name: "7-day" }).element()).toBeTruthy();
 });
 
 it("shows a separate GPT title and re-reads when changing from GLM to GPT", async () => {

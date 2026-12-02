@@ -185,21 +185,29 @@ it("names how the provider process exited and the stage it failed in, without it
   assert.notInclude(denied, "/Users/private");
 });
 
-it("tells the user to sign in only when an ACP agent answers auth_required", () => {
+it("tells the user to sign in when an ACP agent answers auth_required or openSession marks requiresSignIn", () => {
   const providerSessionId = ProviderSessionId.make("provider-session:private-id");
-  const sessionOpenFailure = (code: number) => ({
+  const sessionOpenFailure = (code: number, requiresSignIn?: true) => ({
     _tag: "ProviderSessionOpenError",
     cause: new ProviderAdapter.ProviderAdapterOpenSessionError({
       driver: ProviderDriverKind.make("acpRegistry"),
       providerSessionId,
+      ...(requiresSignIn ? { requiresSignIn } : {}),
       cause: Cause.fail({ _tag: "AcpRequestError", code, errorMessage: "Private agent text" }),
     }),
   });
 
+  const signInMessage =
+    "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.";
   assert.equal(
     makeProviderFailure({ cause: Cause.fail(sessionOpenFailure(-32000)) }).message,
-    "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
+    signInMessage,
   );
+  assert.equal(
+    makeProviderFailure({ cause: Cause.fail(sessionOpenFailure(-32603, true)) }).message,
+    signInMessage,
+  );
+  assert.equal(knownProviderFailureMessage(sessionOpenFailure(-32603, true)), signInMessage);
   assert.isUndefined(knownProviderFailureMessage(sessionOpenFailure(-32603)));
 });
 

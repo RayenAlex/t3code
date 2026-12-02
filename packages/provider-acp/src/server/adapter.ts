@@ -682,6 +682,7 @@ export interface AcpAdapterV2Flavor {
     ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
   };
   readonly runtimeHarness?: string;
+  readonly runtimeModelLabel?: (model: string) => string | undefined;
   readonly registerExtensions?: (
     context: AcpAdapterV2ExtensionContext,
   ) => Effect.Effect<void, EffectAcpErrors.AcpError>;
@@ -1294,6 +1295,34 @@ function makeProviderThread(input: {
     createdAt: input.now,
     updatedAt: input.now,
   };
+}
+
+/**
+ * The text an agent attached to an `error` stop. Agents often leave `message`
+ * generic and put the real reason in `data`; makeProviderFailure redacts and bounds it.
+ */
+export function acpStopErrorMessage(
+  error: EffectAcpSchema.PromptResponse["error"],
+): string | undefined {
+  if (error == null) return undefined;
+  if (error.message.trim() !== "") return error.message;
+  const data: unknown = error.data;
+  if (typeof data === "string") return data.trim() === "" ? undefined : data;
+  if (typeof data !== "object" || data === null) return undefined;
+  const record = data as Record<string, unknown>;
+  for (const key of ["message", "detail", "reason", "error"] as const) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim() !== "") return value;
+    if (
+      typeof value === "object" &&
+      value !== null &&
+      typeof (value as { message?: unknown }).message === "string"
+    ) {
+      const nested = (value as { message: string }).message;
+      if (nested.trim() !== "") return nested;
+    }
+  }
+  return undefined;
 }
 
 /** Stop reasons where the agent ended without finishing. ACP asks clients to show refusals. */
@@ -6491,12 +6520,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           flavor.promptFailure?.(
             new EffectAcpErrors.AcpRequestError({
               code: error?.code ?? -32603,
-              errorMessage: error?.message ?? "Provider turn failed.",
+              errorMessage: acpStopErrorMessage(error) ?? "Provider turn failed.",
               ...(error?.data === undefined ? {} : { data: error.data }),
             }),
           ) ??
           makeProviderFailure({
-            message: error?.message,
+            message: acpStopErrorMessage(error),
             code: error == null ? null : String(error.code),
             class: "provider_error",
           });
@@ -10039,7 +10068,10 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const runtimeInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
-            model: turnInput.modelSelection.model,
+            model:
+              flavor.runtimeModelLabel === undefined
+                ? turnInput.modelSelection.model
+                : flavor.runtimeModelLabel(turnInput.modelSelection.model),
             runtimePolicy: turnInput.runtimePolicy,
             pullRequestLinking:
               sessionSetup === null ||

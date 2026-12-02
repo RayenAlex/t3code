@@ -109,6 +109,23 @@ const overflowingEntries = [
     })),
   ),
 ];
+const warmingAntigravityEntries = [
+  ...entries,
+  ...deriveProviderInstanceEntries([
+    {
+      ...provider(
+        ProviderInstanceId.make("antigravity_3"),
+        ProviderDriverKind.make("antigravity"),
+        [],
+      ),
+      displayName: "Antigravity Relay",
+      status: "warning",
+      auth: { status: "unknown", type: "oauth-personal" },
+      message: "Antigravity is installed. Google account access is not checked yet.",
+      modelsPending: true,
+    },
+  ]),
+];
 const modelOptionsByInstance = new Map(
   entries.map((entry) => [
     entry.instanceId,
@@ -135,10 +152,12 @@ const keybindings = compileResolvedKeybindingsConfig([
 function Composer({
   locked = false,
   manyProviders = false,
+  warmingAntigravity = false,
   runtimeModeOptions = permissionOptions,
 }: {
   locked?: boolean;
   manyProviders?: boolean;
+  warmingAntigravity?: boolean;
   runtimeModeOptions?: typeof permissionOptions;
 }) {
   const draftId = DraftId.make(useId());
@@ -198,7 +217,13 @@ function Composer({
         selectedModelForPickerWithCustomFallback={selection.model}
         lockedProvider={locked ? codexDriver : null}
         lockedContinuationGroupKey={null}
-        providerInstanceEntries={manyProviders ? overflowingEntries : entries}
+        providerInstanceEntries={
+          manyProviders
+            ? overflowingEntries
+            : warmingAntigravity
+              ? warmingAntigravityEntries
+              : entries
+        }
         keybindings={keybindings}
         modelOptionsByInstance={modelOptionsByInstance}
         terminalOpen={false}
@@ -442,4 +467,15 @@ it("toggles a Standard/Fast service tier directly and persists the provider's ti
   await expect
     .element(selection)
     .toHaveAttribute("data-options", JSON.stringify([{ id: "serviceTier", value: "default" }]));
+});
+
+it("shows loading copy instead of an empty or unchecked notice while Antigravity warms models", async () => {
+  await using screen = await render(<Composer warmingAntigravity />);
+  await screen.getByRole("button", { name: /Test Astra/ }).click();
+  await page.getByRole("button", { name: "Antigravity Relay", exact: true }).click();
+  await expect.element(page.getByText("Loading models...", { exact: true })).toBeVisible();
+  await expect
+    .element(page.getByText("Loading models for Antigravity Relay...", { exact: true }))
+    .toBeVisible();
+  await expect.element(page.getByText("No models found")).not.toBeInTheDocument();
 });

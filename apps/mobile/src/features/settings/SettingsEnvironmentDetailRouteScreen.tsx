@@ -7,6 +7,7 @@ import { useNavigation, type StaticScreenProps } from "@react-navigation/native"
 import {
   AuthProvidersManageScope,
   AuthOrchestrationReadScope,
+  isProviderModelsPending,
   type EnvironmentId,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -412,9 +413,14 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
                               {provider.compatibilityAdvisory.message}
                             </Text>
                           ) : null}
-                          {provider.unavailableReason || provider.message ? (
+                          {provider.unavailableReason ||
+                          isProviderModelsPending(provider) ||
+                          provider.message ? (
                             <Text selectable className="text-sm text-foreground-muted">
-                              {provider.unavailableReason ?? provider.message}
+                              {provider.unavailableReason ??
+                                (isProviderModelsPending(provider)
+                                  ? gt("Loading models...")
+                                  : provider.message)}
                             </Text>
                           ) : null}
                           {provider.versionAdvisory?.status === "behind_latest" &&

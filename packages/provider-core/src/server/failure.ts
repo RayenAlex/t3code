@@ -42,6 +42,8 @@ export const MAX_PROVIDER_FAILURE_MESSAGE_LENGTH = 4_096;
 const MAX_PROVIDER_FAILURE_CODE_LENGTH = 128;
 
 const DEFAULT_PROVIDER_FAILURE_MESSAGE = "Provider turn failed.";
+const SIGN_IN_REQUIRED_MESSAGE =
+  "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.";
 
 // Gateways answer an oversized body with a 413 page; resending the same history fails identically.
 const REQUEST_TOO_LARGE_STATUS = /^\s*(?:(?:API Error|Error|HTTP|status)(?:\s*:)?\s*)?413\b/iu;
@@ -200,12 +202,19 @@ function curatedCauseMessages(cause: unknown): {
             category: categoryMessage(),
           };
         }
+        case "ProviderAdapterOpenSessionError":
+          if ((cause as Record<string, unknown>).requiresSignIn === true) {
+            return {
+              known: SIGN_IN_REQUIRED_MESSAGE,
+              category: categoryMessage(),
+            };
+          }
+          break;
         // ACP reserves -32000 for auth_required; the agent's own text is not shown.
         case "AcpRequestError":
           if ((cause as Record<string, unknown>).code !== -32000) break;
           return {
-            known:
-              "The provider needs you to sign in. Sign in from its provider settings or with its own CLI or app, then retry the turn.",
+            known: SIGN_IN_REQUIRED_MESSAGE,
             category: categoryMessage(),
           };
         case "ContextHandoffDeliveryUncertainError":

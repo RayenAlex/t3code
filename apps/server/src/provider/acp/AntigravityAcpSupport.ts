@@ -23,6 +23,7 @@ import {
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
 } from "../antigravityAuthSupport.ts";
+import { canonicalizeAntigravityRelayModel } from "../antigravityExternal/RelayCatalogue.ts";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
   acpPermissionDisposition,
@@ -306,26 +307,30 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
     const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
     if (resolved === undefined || (!explicit && resolved === current)) return current;
     const options = antigravityModelOptions(configOptions);
-    const legacyFamily = options.some((option) => option.value === resolved)
-      ? undefined
-      : legacyAntigravityFamily(configOptions, resolved);
+    const canonicalRelay = canonicalizeAntigravityRelayModel(resolved);
+    const selected = options.some((option) => option.value === resolved)
+      ? resolved
+      : canonicalRelay !== resolved && options.some((option) => option.value === canonicalRelay)
+        ? canonicalRelay
+        : undefined;
+    if (selected !== undefined) {
+      yield* input.runtime.setModel(selected).pipe(Effect.mapError(input.mapError));
+      return selected;
+    }
+    const legacyFamily = legacyAntigravityFamily(configOptions, resolved);
     if (legacyFamily !== undefined) {
       yield* input.runtime
         .setConfigOption("model", resolved, { allowUnlistedValue: true })
         .pipe(Effect.mapError(input.mapError));
       return legacyFamily;
     }
-    if (!options.some((option) => option.value === resolved)) {
-      return yield* Effect.fail(
-        input.mapError(
-          EffectAcpErrors.AcpRequestError.invalidParams(
-            `Antigravity model '${resolved}' is unavailable for this Google account. Select an available model.`,
-          ),
+    return yield* Effect.fail(
+      input.mapError(
+        EffectAcpErrors.AcpRequestError.invalidParams(
+          `Antigravity model '${resolved}' is unavailable for this Google account. Select an available model.`,
         ),
-      );
-    }
-    yield* input.runtime.setModel(resolved).pipe(Effect.mapError(input.mapError));
-    return resolved;
+      ),
+    );
   },
 );
 

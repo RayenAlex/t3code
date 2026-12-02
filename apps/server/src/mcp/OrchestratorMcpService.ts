@@ -318,6 +318,15 @@ function scheduledTaskSummary(task: ScheduledTask, mayRun: boolean): Orchestrato
  */
 const FULL_CATALOG_DRIVERS: ReadonlySet<string> = new Set(["codex", "claudeAgent", "muse", "grok"]);
 const LISTED_MODEL_LIMIT = 8;
+const ANTIGRAVITY_RELAY_MODEL_PREFIX = "t3-agy-relay-";
+
+const isInternalAntigravityRelayModel = (slug: string | undefined) =>
+  slug !== undefined && slug.startsWith(ANTIGRAVITY_RELAY_MODEL_PREFIX);
+
+// Antigravity relay switches to `-executor` internally via plan-execute-config; advertising it
+// as a delegation target misleads models into spawning recursive executor child threads.
+const isInternalAntigravityRelayExecutorModel = (driver: string, slug: string) =>
+  driver === "antigravity" && isInternalAntigravityRelayModel(slug) && slug.endsWith("-executor");
 
 /**
  * Lists visible models, keeping pinned models and limiting large catalogs by default.
@@ -333,7 +342,11 @@ function listCapabilityModels(input: {
 }) {
   const rank = new Map(input.preferences?.modelOrder.map((slug, index) => [slug, index]));
   const visible = input.provider.models
-    .filter((model) => model.isCustom || !input.preferences?.hiddenModels.includes(model.slug))
+    .filter(
+      (model) =>
+        !isInternalAntigravityRelayExecutorModel(input.provider.driver, model.slug) &&
+        (model.isCustom || !input.preferences?.hiddenModels.includes(model.slug)),
+    )
     .toSorted((a, b) => (rank.get(a.slug) ?? rank.size) - (rank.get(b.slug) ?? rank.size));
   const { instanceId, driver, displayName } = input.provider;
   const providerText = `${instanceId} ${driver} ${displayName ?? ""}`.toLowerCase();
@@ -2852,7 +2865,10 @@ const make = Effect.gen(function* () {
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
-        inheritedModel: inherited?.model ?? null,
+        inheritedModel:
+          inherited === undefined || isInternalAntigravityRelayModel(inherited.model)
+            ? null
+            : inherited.model,
         inheritedOptions:
           knownOptions(
             inherited?.options,

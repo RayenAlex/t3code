@@ -14,6 +14,7 @@ import { makeRelayCatalogue } from "./RelayCatalogue.ts";
 import type { RelayConfig } from "./RelayConfig.ts";
 import {
   classifyCloudCodeRequest,
+  containsGenerationRelayMarkers,
   containsRelayMarkers,
   hasTranscript,
   items,
@@ -192,14 +193,21 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
           },
           body: JSON.stringify(payload),
         });
-      const cloudCall = async (payload: unknown, stream: boolean) => {
+      const cloudCall = async (payload: unknown, stream: boolean, generation = false) => {
         const agent = request.headers["user-agent"];
         if (!bearer?.startsWith("Bearer ")) {
           reject(response, 401, "Sign in with Google to use the relay.");
           return;
         }
+        const hasPayloadMarkers = generation
+          ? containsGenerationRelayMarkers(
+              payload,
+              catalogue.forbidden(),
+              catalogue.officialSlots(),
+            )
+          : containsRelayMarkers(payload, catalogue.forbidden(), catalogue.officialSlots());
         if (
-          containsRelayMarkers(payload, catalogue.forbidden(), catalogue.officialSlots()) ||
+          hasPayloadMarkers ||
           containsRelayMarkers(agent, catalogue.forbidden(), catalogue.officialSlots())
         ) {
           reject(response, 400, "An external relay marker was blocked before the Google request.");
@@ -231,7 +239,16 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
           return;
         }
         const value = await readBounded(incoming.body, maxControlBytes);
-        writeJson(response, 200, route === "catalogue" ? catalogue.inject(value) : value);
+        if (route === "catalogue") {
+          const injected = catalogue.inject(value);
+          if (!injected.ok) {
+            reject(response, injected.status, injected.message);
+            return;
+          }
+          writeJson(response, 200, injected.catalogue);
+          return;
+        }
+        writeJson(response, 200, value);
         return;
       }
 
@@ -246,12 +263,13 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
       }
       const target = config[role];
       const peer = role === "planner" ? "executor" : "planner";
-      const projected = sanitizeMixedGeneration(body, role, ledger, peer);
+      const owner = catalogue.owner(role);
+      const projected = sanitizeMixedGeneration(body, owner, ledger, catalogue.owner(peer));
       if (!projected) {
         reject(response, 400, "Relay generation requires a transcript and a session ID.");
         return;
       }
-      const observe = (part: unknown) => ledger.record(projected.request.sessionId, role, part);
+      const observe = (part: unknown) => ledger.record(projected.request.sessionId, owner, part);
       if (route === "count" && target.source === "external") {
         const translated = externalRequest(target, projected.request);
         // This is an upper-bound UTF-8 estimate, not model usage or a provider tokenizer.
@@ -312,6 +330,11 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
           await writeSse(response, JSON.stringify({ response: frame }), signal);
         }
       } else {
+        const upstreamModel = catalogue.upstreamModel(role);
+        if (!upstreamModel) {
+          reject(response, 400, "The Google model is not in this account's catalogue.");
+          return;
+        }
         const contents = projected.request.contents;
         const last = contents.at(-1);
         // Google rejects a final model-text turn. A fixed continuation preserves the handoff's role.
@@ -323,7 +346,7 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
           await cloudCall(
             {
               ...projected,
-              model: target.model,
+              model: upstreamModel,
               request: continueAfterText
                 ? {
                     ...projected.request,
@@ -342,6 +365,7 @@ async function start(config: RelayConfig, upstream: RelayFetch) {
                 : projected.request,
             },
             route === "stream",
+            true,
           ),
         );
         if (route !== "stream") {
