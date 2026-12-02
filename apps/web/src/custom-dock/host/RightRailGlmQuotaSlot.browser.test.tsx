@@ -204,6 +204,10 @@ it("shows remaining quota from Magpie usage percentages and keeps non-percent me
 });
 
 it("shows every Codex account and hides each account's expired windows", async () => {
+  const style = document.createElement("style");
+  style.textContent = stylesheet;
+  document.head.append(style);
+  using _style = { [Symbol.dispose]: () => style.remove() };
   const read = vi.fn<Parameters<typeof GlmQuotaSelection>[0]["read"]>().mockResolvedValue({
     ...snapshot,
     windows: [],
