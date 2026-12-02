@@ -1417,7 +1417,7 @@ function AntigravityRelayExecutorModelField({
       ? hasSelectedEntry
         ? undefined
         : selectedModel
-      : gt("Choose a model");
+      : gt`Choose a model`;
 
   const handleSelect = (nextInstanceId: ProviderInstanceId, nextModel: string) => {
     const base: Record<string, unknown> =
