@@ -54,12 +54,17 @@ export const orderProviderSnapshots = (
       left.instanceId.localeCompare(right.instanceId),
   );
 
+const CACHE_SCOPE_SEGMENT = /[^a-zA-Z0-9_-]/g;
+
 export const isCachedProviderCorrelated = (input: {
   readonly cachedProvider: ServerProvider;
   readonly fallbackProvider: ServerProvider;
 }): boolean =>
   input.cachedProvider.instanceId === input.fallbackProvider.instanceId &&
-  input.cachedProvider.driver === input.fallbackProvider.driver;
+  input.cachedProvider.driver === input.fallbackProvider.driver &&
+  (input.cachedProvider.continuation?.groupKey === undefined ||
+    input.fallbackProvider.continuation?.groupKey === undefined ||
+    input.cachedProvider.continuation.groupKey === input.fallbackProvider.continuation.groupKey);
 
 export const hydrateCachedProvider = (input: {
   readonly cachedProvider: ServerProvider;
@@ -99,9 +104,12 @@ export const resolveProviderStatusCachePath = Effect.fn("resolveProviderStatusCa
   function* (input: {
     readonly cacheDir: string;
     readonly instanceId: ProviderInstanceId;
+    readonly scopeKey?: string | undefined;
   }): Effect.fn.Return<string, never, Path.Path> {
     const path = yield* Path.Path;
-    return path.join(input.cacheDir, `${input.instanceId}.json`);
+    const scope = input.scopeKey?.replaceAll(CACHE_SCOPE_SEGMENT, "_");
+    const fileName = scope ? `${input.instanceId}.${scope}.json` : `${input.instanceId}.json`;
+    return path.join(input.cacheDir, fileName);
   },
 );
 

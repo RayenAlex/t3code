@@ -15,22 +15,34 @@ import {
   type MagpieGlmQuotaInput,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
-import { Clock3, Gauge, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { Button } from "../../components/ui/button";
-import { TooltipProvider } from "../../components/ui/tooltip";
+import {
+  Tooltip,
+  TooltipPopup,
+  TooltipProvider,
+  TooltipTrigger,
+} from "../../components/ui/tooltip";
 import { useNowMinute } from "../../hooks/useNowMinute";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { toQuotaWindowState } from "../core/geminiQuota";
+import { toQuotaWindowState, type GeminiQuotaWindowState } from "../core/geminiQuota";
 import { QuotaProgressRow } from "./RightRailGeminiQuotaCard";
 import { composerQuotaSelections } from "./composerQuotaSelection";
 import { useDockCopy } from "./panelContext";
 
-const MAGPIE_QUOTA_ACCENT = "#5468db";
+const MAGPIE_QUOTA_ACCENT = {
+  glm: "#16a34a",
+  gpt: "#0ea5e9",
+} as const satisfies Record<MagpieQuotaFamily, string>;
+const MAGPIE_QUOTA_PILL = {
+  glm: "GLM Coding",
+  gpt: "Team",
+} as const satisfies Record<MagpieQuotaFamily, string>;
 
 type QuotaRead = (
   target: { readonly environmentId: EnvironmentId; readonly input: MagpieGlmQuotaInput },
@@ -196,51 +208,57 @@ function MagpieQuotaReading({
   );
 }
 
-function MagpieBalanceRows({ parts }: { readonly parts: readonly MagpieQuotaBalancePart[] }) {
-  const copy = useDockCopy();
-  const entries = new Map(
-    parts.map((part) => [JSON.stringify([part.label, part.text, part.percent]), part]),
-  );
+type MagpieMetric =
+  | { readonly kind: "window"; readonly id: string; readonly state: GeminiQuotaWindowState }
+  | { readonly kind: "text"; readonly id: string; readonly label: string; readonly text: string };
+
+function magpieMetrics(
+  parts: readonly MagpieQuotaBalancePart[],
+  now: number,
+  fallbackLabel: string,
+): readonly MagpieMetric[] {
+  // Magpie reports used percentages; every card in this rail shows remaining quota.
+  return parts.flatMap((part, index): readonly MagpieMetric[] => {
+    const label = part.label ?? fallbackLabel;
+    const id = `${label}-${index}`;
+    if (part.percent === undefined) return [{ kind: "text", id, label, text: part.text }];
+    const remaining = Math.round(100 - part.percent);
+    return [
+      {
+        kind: "window",
+        id,
+        state: toQuotaWindowState(
+          {
+            id: `magpie-balance-${id}`,
+            kind: "session",
+            label,
+            usedPercent: 100 - remaining,
+          },
+          now,
+        ),
+      },
+    ];
+  });
+}
+
+function MagpieTextMetrics({
+  items,
+}: {
+  readonly items: readonly Extract<MagpieMetric, { kind: "text" }>[];
+}) {
   return (
-    <dl className="space-y-2.5">
-      {Array.from(entries, ([key, { label, text, percent }]) => {
-        const name = label ?? copy.gptQuotaBalance;
-        // Magpie sends used percentages; this card always shows remaining quota.
-        const remaining = percent === undefined ? undefined : 100 - percent;
-        const display = remaining === undefined ? text : `${Number(remaining.toFixed(1))}%`;
-        return (
-          <div
-            key={key}
-            className="grid grid-cols-[minmax(0,1fr)_minmax(0,auto)] items-baseline gap-x-2 gap-y-1"
-          >
-            <dt className="text-xs font-medium text-muted-foreground [overflow-wrap:anywhere]">
-              {name}
-            </dt>
-            <dd className="text-right text-xs font-semibold tabular-nums [overflow-wrap:anywhere]">
-              {display}
-            </dd>
-            {remaining !== undefined ? (
-              <dd className="col-span-2">
-                <div
-                  role="progressbar"
-                  aria-label={name}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={remaining}
-                  aria-valuetext={display}
-                  className="h-1.5 overflow-hidden rounded-full bg-muted"
-                >
-                  <span
-                    className="block h-full rounded-full bg-foreground/70"
-                    style={{ width: `${remaining}%` }}
-                  />
-                </div>
-              </dd>
-            ) : null}
-          </div>
-        );
-      })}
-    </dl>
+    <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+      {items.map((item) => (
+        <span key={item.id} className="inline-flex min-w-0 items-baseline gap-1.5">
+          <span
+            aria-hidden="true"
+            className="size-[5px] shrink-0 -translate-y-px rounded-full border border-muted-foreground/70"
+          />
+          <span className="min-w-0 truncate">{item.label}</span>
+          <span className="shrink-0 font-medium text-foreground tabular-nums">{item.text}</span>
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -259,6 +277,7 @@ function MagpieQuotaCard({
 }) {
   const copy = useDockCopy();
   const title = family === "gpt" ? copy.gptQuota : copy.glmQuota;
+  const accent = MAGPIE_QUOTA_ACCENT[family];
   const fresh = quota?.status === "ready" && Date.parse(quota.expiresAt) > now ? quota : undefined;
   const windows = fresh?.windows.filter((window) => Date.parse(window.resetsAt ?? "") > now) ?? [];
   const parts = fresh?.balanceParts?.length
@@ -266,6 +285,33 @@ function MagpieQuotaCard({
     : fresh?.balance !== undefined
       ? [{ text: fresh.balance }]
       : [];
+  const accountLabelCounts = new Map<string, number>();
+  const accounts =
+    fresh?.accounts?.map((account) => {
+      const seen = (accountLabelCounts.get(account.label) ?? 0) + 1;
+      accountLabelCounts.set(account.label, seen);
+      const accountWindows = account.windows.filter(
+        (window) => Date.parse(window.resetsAt ?? "") > now,
+      );
+      const accountParts = account.balanceParts?.length
+        ? account.balanceParts
+        : account.balance !== undefined
+          ? [{ text: account.balance }]
+          : [];
+      const accountMetrics = magpieMetrics(accountParts, now, copy.gptQuotaBalance);
+      return {
+        ...account,
+        key: seen === 1 ? account.label : `${account.label}:${seen}`,
+        windows: accountWindows,
+        rows: accountMetrics.flatMap((metric) => (metric.kind === "window" ? [metric] : [])),
+        texts: accountMetrics.flatMap((metric) => (metric.kind === "text" ? [metric] : [])),
+      };
+    }) ?? [];
+  const metrics = magpieMetrics(parts, now, copy.gptQuotaBalance);
+  const rows = metrics.flatMap((metric) => (metric.kind === "window" ? [metric] : []));
+  const texts = metrics.flatMap((metric) => (metric.kind === "text" ? [metric] : []));
+  const hasBody =
+    fresh !== undefined && (accounts.length > 0 || windows.length > 0 || parts.length > 0);
   if (quota?.status === "notApplicable" || quota?.status === "notConfigured") return null;
   const actionLabel = canRefresh ? copy.cpaQuotaRefresh : copy.glmQuotaReadAgain;
   const message = (() => {
@@ -291,17 +337,29 @@ function MagpieQuotaCard({
         aria-busy={quota === undefined}
         className="dropdown-glass pointer-events-auto shrink-0 overflow-hidden rounded-2xl border border-border/75 bg-card/95 text-card-foreground shadow-sm"
       >
-        <header className="flex items-center justify-between gap-2 px-3 pt-3 pb-2">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted text-foreground/80">
-              <Gauge className="size-4" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 leading-tight">
-              <span className="block text-xs font-semibold">{title}</span>
-              <span className="mt-0.5 block text-2xs text-muted-foreground">
+        <header className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2.5 pb-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-medium text-muted-foreground">
+            <h2 className="min-w-0 truncate">{title}</h2>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <span
+                    aria-label={copy.glmQuotaAccount}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-muted px-1.5 py-0.5 text-2xs leading-none font-semibold text-foreground"
+                  />
+                }
+              >
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: accent }}
+                />
+                {MAGPIE_QUOTA_PILL[family]}
+              </TooltipTrigger>
+              <TooltipPopup side="left" sideOffset={8}>
                 {copy.glmQuotaAccount}
-              </span>
-            </div>
+              </TooltipPopup>
+            </Tooltip>
           </div>
           <Button
             variant="ghost"
@@ -314,28 +372,66 @@ function MagpieQuotaCard({
             <RefreshCw aria-hidden="true" />
           </Button>
         </header>
-        <div className="space-y-2.5 px-3 pt-1 pb-2.5">
-          {fresh && (windows.length > 0 || parts.length > 0) ? (
+        <div className="space-y-2.5 px-3 pt-1 pb-3">
+          {hasBody ? (
             <>
-              {parts.length > 0 ? <MagpieBalanceRows parts={parts} /> : null}
-              {windows.map((window) => (
-                <QuotaProgressRow
-                  key={window.id}
-                  label={window.kind === "session" ? copy.quotaFiveHour : copy.glmQuotaWeekly}
-                  windowState={toQuotaWindowState(window, now)}
-                  accentColor={MAGPIE_QUOTA_ACCENT}
-                  now={now}
-                />
-              ))}
-              <div className="flex items-center gap-1.5 border-t border-border/60 pt-2 text-2xs text-muted-foreground">
-                <Clock3 className="size-3 shrink-0" aria-hidden="true" />
-                <time dateTime={fresh.checkedAt} className="min-w-0 tabular-nums">
+              {accounts.length > 0
+                ? accounts.map((account) => (
+                    <div key={account.key} className="space-y-2.5">
+                      <h3 className="truncate text-xs font-medium text-foreground">
+                        {account.label}
+                      </h3>
+                      {account.rows.map((row) => (
+                        <QuotaProgressRow
+                          key={`${account.key}-${row.id}`}
+                          label={row.state.window.label}
+                          windowState={row.state}
+                          accentColor={accent}
+                          now={now}
+                        />
+                      ))}
+                      {account.windows.map((window) => (
+                        <QuotaProgressRow
+                          key={`${account.key}-${window.id}`}
+                          label={
+                            window.kind === "session" ? copy.quotaFiveHour : copy.glmQuotaWeekly
+                          }
+                          windowState={toQuotaWindowState(window, now)}
+                          accentColor={accent}
+                          now={now}
+                        />
+                      ))}
+                      <MagpieTextMetrics items={account.texts} />
+                    </div>
+                  ))
+                : rows.map((row) => (
+                    <QuotaProgressRow
+                      key={row.id}
+                      label={row.state.window.label}
+                      windowState={row.state}
+                      accentColor={accent}
+                      now={now}
+                    />
+                  ))}
+              {accounts.length === 0 &&
+                windows.map((window) => (
+                  <QuotaProgressRow
+                    key={window.id}
+                    label={window.kind === "session" ? copy.quotaFiveHour : copy.glmQuotaWeekly}
+                    windowState={toQuotaWindowState(window, now)}
+                    accentColor={accent}
+                    now={now}
+                  />
+                ))}
+              <footer className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border/65 pt-2 text-3xs text-muted-foreground">
+                {accounts.length === 0 && <MagpieTextMetrics items={texts} />}
+                <time dateTime={fresh.checkedAt} className="ml-auto shrink-0 tabular-nums">
                   {copy.glmQuotaReadAt.replace(
                     "{time}",
                     new Date(fresh.checkedAt).toLocaleString(),
                   )}
                 </time>
-              </div>
+              </footer>
             </>
           ) : (
             <p role="status" className="text-xs leading-snug text-muted-foreground">

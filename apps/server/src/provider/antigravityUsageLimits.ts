@@ -93,6 +93,14 @@ const Models = Schema.Struct({
     }),
   ),
 });
+const CodeAssist = Schema.Struct({
+  paidTier: Schema.optional(
+    Schema.Struct({
+      id: Schema.optional(Schema.String),
+      name: Schema.optional(Schema.String),
+    }),
+  ),
+});
 
 const decodeTokenFile = Schema.decodeEffect(Schema.fromJsonString(TokenFile));
 const decodeCliToken = Schema.decodeEffect(Schema.fromJsonString(CliToken));
@@ -100,6 +108,7 @@ const decodeTokenResponse = Schema.decodeUnknownEffect(TokenResponse);
 const decodeUserInfo = Schema.decodeUnknownEffect(UserInfo);
 const decodeSummary = Schema.decodeUnknownEffect(Summary);
 const decodeModels = Schema.decodeUnknownEffect(Models);
+const decodeCodeAssist = Schema.decodeUnknownEffect(CodeAssist);
 
 function iso(value: string | undefined): string | undefined {
   const parsed = value ? DateTime.make(value) : Option.none();
@@ -510,7 +519,44 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       }
       return [...windows.values()];
     });
-    const summary = yield* fetchWindows("retrieveUserQuotaSummary", antigravitySummaryWindows);
+    const fetchPlan = Effect.fn("AntigravityUsageProbe.fetchPlan")(function* () {
+      for (const endpoint of endpoints) {
+        const result = yield* request(
+          HttpClientRequest.post(`${endpoint}/v1internal:loadCodeAssist`).pipe(
+            HttpClientRequest.setHeaders({
+              Authorization: `Bearer ${accessToken}`,
+              "User-Agent": antigravityUserAgent(platform, architecture),
+            }),
+            HttpClientRequest.bodyJsonUnsafe({
+              metadata: {
+                ideType: "IDE_UNSPECIFIED",
+                platform: "PLATFORM_UNSPECIFIED",
+                pluginType: "GEMINI",
+              },
+            }),
+          ),
+        ).pipe(
+          Effect.flatMap(decodeCodeAssist),
+          Effect.tapError((error) =>
+            Effect.logDebug("Antigravity plan endpoint request failed", {
+              endpoint,
+              errorTag:
+                typeof error === "object" && error && "_tag" in error ? error._tag : undefined,
+            }),
+          ),
+          Effect.orElseSucceed(() => undefined),
+        );
+        const plan = result?.paidTier?.name?.trim() || result?.paidTier?.id?.trim();
+        if (plan) return plan;
+      }
+      return undefined;
+    });
+
+    const summaryAndPlan = yield* Effect.all(
+      [fetchWindows("retrieveUserQuotaSummary", antigravitySummaryWindows), fetchPlan()],
+      { concurrency: "unbounded" },
+    );
+    const [summary, plan] = summaryAndPlan;
     const windows = summary.length
       ? summary
       : yield* fetchWindows("fetchAvailableModels", (response) =>
@@ -523,7 +569,11 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         message: "Antigravity did not return usable quota information.",
       });
     }
-    return { ...makeUsageLimits({ checkedAt, windows }), credentialFingerprint: account };
+    return {
+      ...makeUsageLimits({ checkedAt, windows }),
+      credentialFingerprint: account,
+      ...(plan ? { plan } : {}),
+    };
   });
   const probe = withProbeProxy(read).pipe(
     Effect.provideService(Digest.Digest, crypto),

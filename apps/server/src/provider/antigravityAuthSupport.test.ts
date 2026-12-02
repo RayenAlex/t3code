@@ -27,6 +27,7 @@ import {
   type AntigravityAuthConfig,
   type AntigravityProfile,
   buildAntigravityAcpSpawnInput,
+  hasAntigravityStoredCredentials,
   isAntigravitySignInRequiredError,
   makeAntigravityStderrHandler,
   makeAntigravityStdoutTransform,
@@ -951,6 +952,72 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         expect(Result.isFailure(result)).toBe(true);
         expect(yield* fs.exists(profileDirectory)).toBe(false);
       }
+    }),
+  );
+
+  it.effect("detects stored Antigravity credentials per auth method without spawning ACP", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-antigravity-creds-",
+      });
+      const acpDirectory = path.join(profileDirectory, "antigravity-acp");
+      yield* fs.makeDirectory(acpDirectory, { recursive: true });
+
+      const oauthPersonal: AntigravityAuthConfig = {
+        authMethod: "oauth-personal",
+        apiKey: "",
+        gcpProject: "",
+        gcpLocation: "",
+      };
+      expect(
+        yield* hasAntigravityStoredCredentials({ profileDirectory, auth: oauthPersonal }),
+      ).toBe(false);
+
+      // An empty placeholder token file does not count as signed in.
+      const cliTokenPath = path.join(acpDirectory, "antigravity-oauth-token");
+      yield* fs.writeFileString(cliTokenPath, "");
+      expect(
+        yield* hasAntigravityStoredCredentials({ profileDirectory, auth: oauthPersonal }),
+      ).toBe(false);
+
+      yield* fs.writeFileString(cliTokenPath, '{"token":{"access_token":"fixture"}}');
+      expect(
+        yield* hasAntigravityStoredCredentials({ profileDirectory, auth: oauthPersonal }),
+      ).toBe(true);
+
+      yield* fs.remove(cliTokenPath);
+      const legacyTokenPath = path.join(acpDirectory, "acp_token.json");
+      yield* fs.writeFileString(legacyTokenPath, '{"refresh_token":"fixture"}');
+      expect(
+        yield* hasAntigravityStoredCredentials({ profileDirectory, auth: oauthPersonal }),
+      ).toBe(true);
+
+      // Configured API key and Agent Platform credentials do not depend on an OAuth token file.
+      expect(
+        yield* hasAntigravityStoredCredentials({
+          profileDirectory,
+          auth: { authMethod: "gemini-api-key", apiKey: "", gcpProject: "", gcpLocation: "" },
+        }),
+      ).toBe(false);
+      expect(
+        yield* hasAntigravityStoredCredentials({
+          profileDirectory,
+          auth: { authMethod: "gemini-api-key", apiKey: "secret", gcpProject: "", gcpLocation: "" },
+        }),
+      ).toBe(true);
+      expect(
+        yield* hasAntigravityStoredCredentials({
+          profileDirectory,
+          auth: {
+            authMethod: "agent-platform",
+            apiKey: "",
+            gcpProject: "my-project",
+            gcpLocation: "us-central1",
+          },
+        }),
+      ).toBe(true);
     }),
   );
 });

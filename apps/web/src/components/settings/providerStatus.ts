@@ -1,7 +1,8 @@
-import type {
-  ServerProvider,
-  ServerProviderVersionAdvisory,
-  ServerProviderCompatibilityAdvisory,
+import {
+  isProviderModelsPending,
+  type ServerProvider,
+  type ServerProviderVersionAdvisory,
+  type ServerProviderCompatibilityAdvisory,
 } from "@t3tools/contracts";
 import { msg } from "gt-react";
 
@@ -52,7 +53,9 @@ function isAntigravitySignInUnchecked(provider: ServerProvider): boolean {
 
 export function getProviderStatusKey(provider: ServerProvider | undefined): ProviderStatusKey {
   if (provider && !provider.enabled) return "disabled";
-  if (provider && isAntigravitySignInUnchecked(provider)) return "neutral";
+  if (provider && (isProviderModelsPending(provider) || isAntigravitySignInUnchecked(provider))) {
+    return "neutral";
+  }
   return provider?.status ?? "warning";
 }
 
@@ -89,6 +92,12 @@ export function getProviderSummary(
         ? resolve(msg("Not authenticated · {method}", { method: authLabel }))
         : resolve(msg("Not authenticated")),
       detail: provider.message ?? null,
+    };
+  }
+  if (isProviderModelsPending(provider)) {
+    return {
+      headline: resolve(msg("Loading models...")),
+      detail: resolve(msg("Connecting to load available models.")),
     };
   }
   if (isAntigravitySignInUnchecked(provider)) {

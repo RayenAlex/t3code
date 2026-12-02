@@ -339,6 +339,63 @@ const nativeSessionMissesKeptTurns = (
   );
 };
 
+// Instance-level faults survive a fresh native session, so rebuilding would only split the conversation.
+const INSTANCE_LEVEL_FAILURE = new RegExp(
+  [
+    "sign[- ]?in", // provider auth in progress or required
+    "unauthenticated|unauthorized|not logged in|no credentials|credentials? (?:have|has)? ?expired",
+    "429|rate.?limit|too many requests|quota",
+    "usage limit|billing|credit",
+    "model", // model missing/mismatch is config drift, not a poisoned session
+  ].join("|"),
+  "i",
+);
+
+const assistantProducedOutput = (history: ReadonlyArray<OrchestrationV2TurnItem>): boolean =>
+  history.some((item) => item.type === "assistant_message" && item.text.trim().length > 0);
+
+/**
+ * Whether the native session behind `previousOrdinal` has rejected consecutive turns without
+ * answering once. A single failure keeps the session (prompt cache, transient faults); only a
+ * repeated silent rejection means the persisted provider state itself is unusable.
+ */
+const poisonedNativeSession = Effect.fn("poisonedNativeSession")(function* (
+  projectionStore: ProjectionStore.ProjectionStoreV2Shape,
+  threadId: ThreadId,
+  acceptedRuns: ReadonlyArray<OrchestrationV2Run>,
+  previousOrdinal: number,
+  isOnCurrentNativeSession: (run: OrchestrationV2Run) => boolean,
+) {
+  const recent = acceptedRuns.filter((run) => run.ordinal <= previousOrdinal).slice(-2);
+  if (
+    recent.length < 2 ||
+    recent.some((run) => run.status !== "failed" || !isOnCurrentNativeSession(run))
+  )
+    return false;
+  const history = yield* projectionStore.getTurnStartHistory(
+    threadId,
+    recent.map((run) => run.id),
+  );
+  const historyByRun = new Map<RunId, OrchestrationV2TurnItem[]>();
+  for (const item of history) {
+    const runId = item.runId;
+    if (runId === null) continue;
+    const bucket = historyByRun.get(runId);
+    if (bucket === undefined) historyByRun.set(runId, [item]);
+    else bucket.push(item);
+  }
+  return recent.every((run) => {
+    const items = historyByRun.get(run.id) ?? [];
+    const failure = items.find((item) => item.type === "error" && item.nodeId === run.rootNodeId);
+    return (
+      failure?.type === "error" &&
+      failure.failure.class === "provider_error" &&
+      !INSTANCE_LEVEL_FAILURE.test(failure.failure.message) &&
+      !assistantProducedOutput(items)
+    );
+  });
+});
+
 /** Missing execution records cannot be repaired by retrying a start. */
 export class ProviderTurnStartRunStateMissingError extends Schema.TaggedError<ProviderTurnStartRunStateMissingError>()(
   "ProviderTurnStartRunStateMissingError",
@@ -1981,19 +2038,19 @@ export const layer: Layer.Layer<
             handoff.delivery?.status === "pending",
         );
         const rejectedHistory = yield* Effect.gen(function* () {
-          if (session.driver !== "codex") return false;
           const acceptedAttemptIds = new Set(
             projection.providerTurns
               .filter(isDeliveredProviderTurn)
               .map((turn) => turn.runAttemptId),
           );
-          const previous = projection.runs.findLast(
+          const acceptedRuns = projection.runs.filter(
             (source) =>
               source.providerThreadId === providerThread.id &&
               source.ordinal < run.ordinal &&
               source.activeAttemptId !== null &&
               acceptedAttemptIds.has(source.activeAttemptId),
           );
+          const previous = acceptedRuns.at(-1);
           if (
             previous === undefined ||
             (previous.status !== "failed" &&
@@ -2001,31 +2058,45 @@ export const layer: Layer.Layer<
               previous.status !== "cancelled")
           )
             return false;
-          const previousAttempt = projection.attempts.find(
-            (source) => source.id === previous.activeAttemptId,
-          );
-          if (previousAttempt === undefined) return false;
-          if (previousAttempt.nativeThreadId !== undefined) {
-            if (previousAttempt.nativeThreadId !== providerThread.nativeThreadRef?.nativeId)
-              return false;
-          } else if (
-            projection.contextHandoffs.some(
+          const isOnCurrentNativeSession = (candidate: OrchestrationV2Run): boolean => {
+            const attempt = projection.attempts.find(
+              (source) => source.id === candidate.activeAttemptId,
+            );
+            if (attempt === undefined) return false;
+            if (attempt.nativeThreadId !== undefined) {
+              return attempt.nativeThreadId === providerThread.nativeThreadRef?.nativeId;
+            }
+            return !projection.contextHandoffs.some(
               (handoff) =>
                 handoff.toProviderThreadId === providerThread.id &&
                 handoff.strategy === "full_thread_summary" &&
                 handoff.delivery?.nativeThreadId === providerThread.nativeThreadRef?.nativeId &&
-                handoff.coveredRunOrdinals.to >= previous.ordinal,
+                handoff.coveredRunOrdinals.to >= candidate.ordinal,
+            );
+          };
+          if (!isOnCurrentNativeSession(previous)) return false;
+          if (session.driver === "codex") {
+            const previousHistory = yield* projectionStore.getTurnStartHistory(input.threadId, [
+              previous.id,
+            ]);
+            const previousFailure = previousHistory.find(
+              (item) => item.type === "error" && item.nodeId === previous.rootNodeId,
+            );
+            // The native resume RPC can succeed while persisted input still rejects every turn.
+            if (
+              previousFailure?.type === "error" &&
+              (previousFailure.failure.code === "invalid_encrypted_content" ||
+                classifyCodexManagedError(previousFailure.failure.message)?.code ===
+                  "invalid_encrypted_content")
             )
-          )
-            return false;
-          // The native resume RPC can succeed while persisted input still rejects every turn.
-          return (yield* projectionStore.getTurnStartHistory(input.threadId, [previous.id])).some(
-            (item) =>
-              item.type === "error" &&
-              item.nodeId === previous.rootNodeId &&
-              (item.failure.code === "invalid_encrypted_content" ||
-                classifyCodexManagedError(item.failure.message)?.code ===
-                  "invalid_encrypted_content"),
+              return true;
+          }
+          return yield* poisonedNativeSession(
+            projectionStore,
+            input.threadId,
+            acceptedRuns,
+            previous.ordinal,
+            isOnCurrentNativeSession,
           );
         });
         const failForPendingWork = loadFromProvider(

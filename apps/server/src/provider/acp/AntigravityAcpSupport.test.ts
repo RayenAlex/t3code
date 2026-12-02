@@ -42,16 +42,17 @@ function makeModelRuntime(
     if (failure) return yield* failure;
     selections.push(model);
   });
-  const setConfigOption = Effect.fn("AntigravityAcpSupportTest.setConfigOption")(function* (
+  const setConfigOption = (
     configId: string,
     value: string | boolean,
     options?: { readonly allowUnlistedValue?: boolean },
-  ) {
-    selections.push(
-      `${configId}=${String(value)}${options?.allowUnlistedValue === true ? " (unlisted)" : ""}`,
-    );
-    return { configOptions };
-  });
+  ) =>
+    Effect.sync(() => {
+      selections.push(
+        `${configId}=${String(value)}${options?.allowUnlistedValue === true ? " (unlisted)" : ""}`,
+      );
+      return { configOptions };
+    });
   return {
     runtime: { getConfigOptions: Effect.succeed(configOptions), setModel, setConfigOption },
     selections,
@@ -319,6 +320,44 @@ describe("applyAntigravityAcpModelSelection", () => {
       expect(model).toBe("gemini-3.8-flash");
       expect(selections).toEqual(["model=gemini-3.8-flash-low (unlisted)"]);
     }),
+  );
+
+  it.effect(
+    "maps legacy config-hashed relay model IDs onto stable relay IDs only when the relay catalog offers them",
+    () =>
+      Effect.gen(function* () {
+        const legacyPlanner = "t3-agy-relay-a0d247eff99362e2bcc9-planner";
+        const relaySession = makeModelRuntime([
+          {
+            ...modelConfig,
+            currentValue: "t3-agy-relay-planner",
+            options: [
+              { value: "t3-agy-relay-planner", name: "Orchestrator (gemini-4-neon)" },
+              { value: "t3-agy-relay-executor", name: "Orchestrator executor (claude-sonnet)" },
+            ],
+          },
+        ]);
+        const mapped = yield* applyAntigravityAcpModelSelection({
+          runtime: relaySession.runtime,
+          model: legacyPlanner,
+          mapError: (cause) => cause,
+        });
+        expect(mapped).toBe("t3-agy-relay-planner");
+        expect(relaySession.selections).toEqual(["t3-agy-relay-planner"]);
+
+        // Direct mode must still reject relay IDs rather than falling back.
+        const directSession = makeModelRuntime();
+        const rejected = yield* applyAntigravityAcpModelSelection({
+          runtime: directSession.runtime,
+          model: legacyPlanner,
+          mapError: (cause) => cause,
+        }).pipe(Effect.flip);
+        expect(rejected).toMatchObject({
+          _tag: "AcpRequestError",
+          code: -32602,
+        });
+        expect(directSession.selections).toEqual([]);
+      }),
   );
 });
 

@@ -16,6 +16,7 @@ const readyCard: GeminiQuotaCardState = {
   accountLabel: "rayen",
   email: "rayen@example.com",
   accentColor: "#8c7bd1",
+  tier: null,
   checkedAt: CHECKED_AT,
   fiveHour: {
     window: {
@@ -103,6 +104,7 @@ it("shows an unavailable notice when the current Antigravity account cannot read
     accountLabel: "6200",
     email: null,
     accentColor: "#8c7bd1",
+    tier: null,
     message: "Sign in with Google to see Antigravity limits.",
   };
   await using screen = await render(
@@ -119,4 +121,40 @@ it("shows an unavailable notice when the current Antigravity account cannot read
   await expect
     .element(screen.getByText("Sign in with Google to see Antigravity limits."))
     .toBeVisible();
+});
+
+it("labels the account tier as Ultra or Pro and hides the pill when the tier is unknown", async () => {
+  await using ultra = await render(
+    <RightRailGeminiQuotaCard
+      card={{ ...readyCard, tier: "ultra" }}
+      now={NOW}
+      refreshing={false}
+      onRefresh={vi.fn()}
+      onOpenUsage={vi.fn()}
+    />,
+  );
+  await expect.element(ultra.getByLabelText("Google AI Ultra")).toHaveTextContent("Ultra");
+
+  await using pro = await render(
+    <RightRailGeminiQuotaCard
+      card={{ ...readyCard, tier: "pro" }}
+      now={NOW}
+      refreshing={false}
+      onRefresh={vi.fn()}
+      onOpenUsage={vi.fn()}
+    />,
+  );
+  await expect.element(pro.getByLabelText("Google AI Pro")).toHaveTextContent("Pro");
+
+  await using unknown = await render(
+    <RightRailGeminiQuotaCard
+      card={readyCard}
+      now={NOW}
+      refreshing={false}
+      onRefresh={vi.fn()}
+      onOpenUsage={vi.fn()}
+    />,
+  );
+  await expect.element(unknown.getByLabelText("Google AI Ultra")).not.toBeInTheDocument();
+  await expect.element(unknown.getByLabelText("Google AI Pro")).not.toBeInTheDocument();
 });

@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   makeProviderSettingsSchema,
   ProviderDriverKind,
+  ProviderInstanceId,
   SettingsSecretValue,
   TrimmedString,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 import { providerClients } from "./providerDriverMeta";
 import {
+  deriveAntigravityOfficialRelayModelOptions,
   deriveProviderSettingsFields,
   nextProviderConfigWithFieldValue,
   reconcileRowsDraft,
@@ -105,6 +109,177 @@ describe("ProviderSettingsForm helpers", () => {
     expect(mixed.some((field) => field.key === "relayPlannerModel")).toBe(true);
     expect(mixed.some((field) => field.key === "relayPlannerApiKey")).toBe(false);
     expect(mixed.some((field) => field.key === "relayExecutorApiKey")).toBe(true);
+  });
+
+  it("turns official relay model fields into selects when Google catalog models are loaded", () => {
+    const antigravity = providerClients.get(ProviderDriverKind.make("antigravity"))!;
+    const officialModels = [
+      { value: "gemini-4-neon", label: "Gemini 4 Neon" },
+      { value: "claude-opus-5-5", label: "Claude Opus 5.5" },
+    ];
+    const mixedPlanner = deriveProviderSettingsFields(
+      antigravity,
+      { relayMode: "mixed", relayPlannerSource: "official" },
+      undefined,
+      { antigravityOfficialModels: officialModels },
+    );
+    expect(mixedPlanner.find((field) => field.key === "relayPlannerModel")).toMatchObject({
+      control: "select",
+      allowEmptyOption: true,
+      placeholder: "Choose a model",
+      options: officialModels,
+    });
+    expect(mixedPlanner.find((field) => field.key === "relayExecutorModel")).toMatchObject({
+      control: "text",
+    });
+
+    const mixedExecutor = deriveProviderSettingsFields(
+      antigravity,
+      {
+        relayMode: "mixed",
+        relayExecutorSource: "official",
+        relayExecutorModel: "legacy-google-model",
+      },
+      undefined,
+      { antigravityOfficialModels: officialModels },
+    );
+    expect(mixedExecutor.find((field) => field.key === "relayExecutorModel")).toMatchObject({
+      control: "select",
+      allowEmptyOption: true,
+      options: [{ value: "legacy-google-model", label: "legacy-google-model" }, ...officialModels],
+    });
+
+    const fallbackWithoutCatalog = deriveProviderSettingsFields(
+      antigravity,
+      { relayMode: "mixed", relayPlannerSource: "official" },
+      undefined,
+      { antigravityOfficialModels: [] },
+    );
+    expect(fallbackWithoutCatalog.find((field) => field.key === "relayPlannerModel")?.control).toBe(
+      "text",
+    );
+  });
+
+  it("collects standalone Google account Antigravity models and excludes presets and relay slots", () => {
+    const makeProvider = (
+      instanceId: string,
+      overrides: Partial<ServerProvider>,
+    ): ServerProvider => ({
+      instanceId: ProviderInstanceId.make(instanceId),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: instanceId,
+      enabled: true,
+      installed: true,
+      version: "1.0.0",
+      status: "ready",
+      auth: { status: "authenticated", type: "oauth-personal" },
+      checkedAt: "2026-12-01T00:00:00.000Z",
+      models: [],
+      slashCommands: [],
+      skills: [],
+      ...overrides,
+    });
+
+    const options = deriveAntigravityOfficialRelayModelOptions(
+      [
+        makeProvider("codex", {
+          driver: ProviderDriverKind.make("codex"),
+          models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: null }],
+        }),
+        makeProvider("antigravity_api", {
+          auth: { status: "authenticated", type: "gemini-api-key" },
+          models: [
+            { slug: "gemini-api-only", name: "API Only", isCustom: false, capabilities: null },
+          ],
+        }),
+        makeProvider("antigravity_main", {
+          models: [
+            {
+              slug: "gemini-4-neon",
+              name: "Gemini 4 Neon",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "thought_level",
+                    label: "Thinking",
+                    type: "select",
+                    role: "reasoning",
+                    currentValue: "high",
+                    options: [
+                      { id: "low", label: "Low" },
+                      { id: "high", label: "High" },
+                      { id: "xhigh", label: "XHigh" },
+                    ],
+                  },
+                ],
+              },
+            },
+            {
+              slug: "gemini-pro-orchestrator-neon",
+              name: "Orchestrator (Neon)",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: "t3-agy-relay-abc123-planner",
+              name: "Orchestrator (custom)",
+              isCustom: false,
+              capabilities: null,
+            },
+            {
+              slug: ANTIGRAVITY_DEFAULT_MODEL,
+              name: "Default",
+              isCustom: false,
+              capabilities: null,
+            },
+            { slug: "my-custom", name: "My Custom", isCustom: true, capabilities: null },
+            {
+              slug: "claude-opus-5-5",
+              name: "Claude Opus 5.5",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        }),
+        makeProvider("antigravity_preferred", {
+          models: [
+            {
+              slug: "gemini-4-carbon",
+              name: "Gemini 4 Carbon",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "thought_level",
+                    label: "Thinking",
+                    type: "select",
+                    role: "reasoning",
+                    currentValue: "high",
+                    options: [
+                      { id: "medium", label: "Medium" },
+                      { id: "high", label: "High" },
+                    ],
+                  },
+                ],
+              },
+            },
+            // Preferred instance may not have probed thinking levels yet; inherit from another instance.
+            { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+          ],
+        }),
+      ],
+      ProviderInstanceId.make("antigravity_preferred"),
+    );
+
+    expect(options).toEqual([
+      { value: "gemini-4-carbon-medium", label: "Gemini 4 Carbon (Medium)" },
+      { value: "gemini-4-carbon-high", label: "Gemini 4 Carbon (High)" },
+      { value: "gemini-4-neon-low", label: "Gemini 4 Neon (Low)" },
+      { value: "gemini-4-neon-high", label: "Gemini 4 Neon (High)" },
+      { value: "gemini-4-neon-xhigh", label: "Gemini 4 Neon (XHigh)" },
+      { value: "claude-opus-5-5", label: "Claude Opus 5.5" },
+    ]);
   });
 
   it("does not store a text value its field's schema rejects", () => {

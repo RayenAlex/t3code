@@ -106,6 +106,7 @@ interface ProviderModelsSectionProps {
   readonly instanceId: ProviderInstanceId;
   readonly driverKind: ProviderDriverKind | null;
   readonly models: ReadonlyArray<ServerProviderModel>;
+  readonly modelsPending?: boolean;
   readonly customModels: ReadonlyArray<CustomModelDefinition>;
   readonly canManageCustomModels: boolean;
   readonly canWritePreferences?: boolean;
@@ -127,6 +128,7 @@ export function ProviderModelsSection({
   instanceId,
   driverKind,
   models,
+  modelsPending = false,
   customModels,
   canManageCustomModels,
   canWritePreferences = true,
@@ -420,7 +422,11 @@ export function ProviderModelsSection({
       >
         {visibleModels.length === 0 ? (
           <p className="px-2 py-2 text-xs text-muted-foreground">
-            {isFiltering ? gt("No models match.") : gt("No models reported for this provider yet.")}
+            {isFiltering
+              ? gt("No models match.")
+              : modelsPending
+                ? gt("Loading models...")
+                : gt("No models reported for this provider yet.")}
           </p>
         ) : null}
         {visibleModels.map((model, index) => {

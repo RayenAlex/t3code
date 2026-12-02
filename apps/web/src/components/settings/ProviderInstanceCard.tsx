@@ -20,6 +20,7 @@ import { Fragment, useState, type ReactElement, type ReactNode } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   isProviderDriverKind,
+  isProviderModelsPending,
   resolveProviderInstanceEnabled,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
@@ -1402,6 +1403,7 @@ export function ProviderInstanceCard({
       onChange={updateConfig}
       managed={instanceLocks && { keys: instanceLocks.configKeys, reason: instanceLocks.reason }}
       environmentId={environmentId}
+      instanceId={instanceId}
     />
   ) : (
     <SettingsRow
@@ -1577,6 +1579,9 @@ export function ProviderInstanceCard({
               instanceId={instanceId}
               driverKind={driverKind}
               models={modelsForDisplay}
+              modelsPending={
+                effectiveProvider !== undefined && isProviderModelsPending(effectiveProvider)
+              }
               customModels={customModels}
               hiddenModels={hiddenModels}
               favoriteModels={favoriteModels}

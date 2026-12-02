@@ -13317,5 +13317,8 @@
   "1139324727187ad6": "Executor API format",
   "808f0cf5c8d9c12c": "Executor reasoning effort",
   "676c16285c9bd2c0": "Mixed model routing is enabled",
-  "4411dea08f6ab0d6": "Google and the external provider can receive conversation text and handoff summaries. Tool traces do not cross providers, but summaries may still contain sensitive content."
+  "4411dea08f6ab0d6": "Google and the external provider can receive conversation text and handoff summaries. Tool traces do not cross providers, but summaries may still contain sensitive content.",
+  "387b06de86311369": "모델 불러오는 중...",
+  "f4b48b9e7110adb5": "{provider} 모델 불러오는 중...",
+  "7d05c272dcabe811": "사용 가능한 모델을 불러오기 위해 연결하는 중입니다."
 }

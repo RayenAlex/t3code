@@ -126,6 +126,8 @@ function makeTestAdapter(input: {
   readonly failure?: ReturnType<typeof makeProviderFailure>;
   readonly rejectedNativeThreads?: Ref.Ref<ReadonlySet<string>>;
   readonly failedRunOrdinals?: ReadonlySet<number>;
+  /** Failed runs whose assistant message stays empty, like a provider that rejects the prompt. */
+  readonly silentFailureRunOrdinals?: ReadonlySet<number>;
   readonly promptDroppedRunOrdinals?: ReadonlySet<number>;
   readonly nativeTurnKept?: (nativeTurnId: string) => boolean;
   readonly brokenRunOrdinals?: ReadonlySet<number>;
@@ -480,7 +482,10 @@ function makeTestAdapter(input: {
                     messageId: MessageId.make(
                       `message:${input.driver}:${turnInput.threadId}:${turnInput.runOrdinal}:assistant`,
                     ),
-                    text: rejectedHistory ? "" : response,
+                    text:
+                      rejectedHistory || input.silentFailureRunOrdinals?.has(turnInput.runOrdinal)
+                        ? ""
+                        : response,
                     streaming: false,
                   },
                 },
@@ -1915,6 +1920,174 @@ describe("orchestration v2 provider switching", () => {
             ProviderReplayHarness.layerWithRegistry(
               {
                 name: "codex-rejected-history",
+                runtimePolicyOverride: {
+                  cwd,
+                  approvalPolicy: "never",
+                  sandboxPolicy: { type: "readOnly" },
+                },
+              },
+              registry,
+            ),
+          ),
+        );
+      }),
+    ),
+  );
+
+  it.live.each([
+    "single-failure",
+    "poisoned",
+    "replacement-single-failure",
+    "sign-in",
+    "model-mismatch",
+    "answered-before-failure",
+  ] as const)("recovers a silently rejecting native session on the third prompt: %s", (scenario) =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const cwd = yield* checkpointWorkspace("poisoned-native-session");
+        const capturedTurns = yield* Ref.make<ReadonlyArray<CapturedTurn>>([]);
+        const injectedHistory = yield* Ref.make<ReadonlyArray<unknown>>([]);
+        const generation = yield* Ref.make(0);
+        const failedRunOrdinals = new Set(
+          scenario === "single-failure"
+            ? [2]
+            : scenario === "replacement-single-failure"
+              ? [2, 3, 4]
+              : [2, 3],
+        );
+        const silentRunOrdinals = new Set(
+          scenario === "answered-before-failure" ? [3] : [...failedRunOrdinals],
+        );
+        const failure =
+          scenario === "sign-in" || scenario === "model-mismatch"
+            ? makeProviderFailure({
+                code: "sign_in_required",
+                message:
+                  scenario === "sign-in"
+                    ? "Antigravity sign-in or sign-out is in progress. Try again after it finishes."
+                    : "The model `t3-agy-relay-gemini` does not exist.",
+                class: "provider_error",
+              })
+            : makeProviderFailure({
+                code: "simulated_failure",
+                message: "Simulated provider failure.",
+                class: "provider_error",
+              });
+        const registry = ProviderAdapterRegistry.layerFromAdapters([
+          makeTestAdapter({
+            instanceId: CLAUDE_MODEL_SELECTION.instanceId,
+            driver: CLAUDE_DRIVER,
+            capabilities: ClaudeProviderCapabilitiesV2,
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            capturedTurns,
+            injectedHistory,
+            nativeThreadGeneration: generation,
+            failedRunOrdinals,
+            silentFailureRunOrdinals: silentRunOrdinals,
+            subagentOnlyBackgroundWork: true,
+            failure,
+            responseByRunOrdinal: { 1: "BASELINE_OK", 4: "RECOVERY_OK" },
+          }),
+        ]);
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const worker = yield* EffectWorker.OrchestrationEffectWorkerV2;
+          const dispatch = Effect.fn("poisonedSession.dispatch")(function* (
+            ordinal: number,
+            text: string,
+          ) {
+            yield* orchestrator.dispatch({
+              type: "message.dispatch",
+              commandId: CommandId.make(`poisoned:${ordinal}`),
+              threadId,
+              messageId: MessageId.make(`poisoned:${ordinal}`),
+              createdBy: "user",
+              creationSource: "web",
+              text,
+              attachments: [],
+              modelSelection: CLAUDE_MODEL_SELECTION,
+              dispatchMode: { type: "start_immediately" },
+            });
+            yield* orchestrator.streamStoredEvents.pipe(
+              Stream.filter(
+                ({ event }) =>
+                  event.type === "run.updated" &&
+                  event.payload.ordinal === ordinal &&
+                  (event.payload.status === "completed" || event.payload.status === "failed"),
+              ),
+              Stream.runHead,
+            );
+            yield* worker.drain();
+            return yield* orchestrator.getThreadProjection(threadId);
+          });
+          yield* orchestrator.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("poisoned:create"),
+            threadId,
+            projectId,
+            createdBy: "user",
+            creationSource: "web",
+            title: "Poisoned native session",
+            modelSelection: CLAUDE_MODEL_SELECTION,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+          });
+          assert.equal(
+            (yield* dispatch(1, "Reply BASELINE_OK; remember the constraint")).runs.at(-1)?.status,
+            "completed",
+          );
+          const first = yield* dispatch(2, "Continue");
+          assert.equal(first.runs.at(-1)?.status, "failed");
+          if (scenario === "single-failure") {
+            const retried = yield* dispatch(3, "Continue again");
+            assert.equal(retried.runs.at(-1)?.status, "completed");
+            assert.equal(yield* Ref.get(generation), 1);
+            const turns = yield* Ref.get(capturedTurns);
+            assert.equal(turns[2]!.nativeThreadId, turns[1]!.nativeThreadId);
+            return;
+          }
+          const second = yield* dispatch(3, "Continue again");
+          assert.equal(second.runs.at(-1)?.status, "failed");
+          const recovered = yield* dispatch(4, "Continue a third time");
+          if (scenario === "replacement-single-failure") {
+            assert.equal(recovered.runs.at(-1)?.status, "failed");
+            assert.equal(yield* Ref.get(generation), 2);
+            const retried = yield* dispatch(5, "Retry on replacement session");
+            assert.equal(retried.runs.at(-1)?.status, "completed");
+            assert.equal(yield* Ref.get(generation), 2);
+            const turns = yield* Ref.get(capturedTurns);
+            assert.notEqual(turns[3]!.nativeThreadId, turns[2]!.nativeThreadId);
+            assert.equal(turns[4]!.nativeThreadId, turns[3]!.nativeThreadId);
+            return;
+          }
+          if (scenario !== "poisoned") {
+            assert.equal(recovered.runs.at(-1)?.status, "completed");
+            assert.equal(yield* Ref.get(generation), 1);
+            const turns = yield* Ref.get(capturedTurns);
+            assert.equal(turns[3]!.nativeThreadId, turns[2]!.nativeThreadId);
+            assert.lengthOf(yield* Ref.get(injectedHistory), 0);
+            return;
+          }
+          assert.equal(recovered.runs.at(-1)?.status, "completed");
+          assert.equal(yield* Ref.get(generation), 2);
+          const turns = yield* Ref.get(capturedTurns);
+          assert.notEqual(turns[3]!.nativeThreadId, turns[2]!.nativeThreadId);
+          assert.equal(turns[3]!.providerThreadId, turns[2]!.providerThreadId);
+          const history = yield* encodeJson(yield* Ref.get(injectedHistory));
+          assert.include(history, "remember the constraint");
+          assert.include(history, "BASELINE_OK");
+          assert.isTrue(
+            recovered.turnItems.some(
+              (item) => item.type === "assistant_message" && item.text === "RECOVERY_OK",
+            ),
+          );
+        }).pipe(
+          Effect.provide(
+            ProviderReplayHarness.layerWithRegistry(
+              {
+                name: "poisoned-native-session",
                 runtimePolicyOverride: {
                   cwd,
                   approvalPolicy: "never",

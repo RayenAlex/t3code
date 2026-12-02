@@ -107,6 +107,25 @@ describe("compatibility banners", () => {
       broken.message,
     );
   });
+
+  it("reports background model loading while keeping unchecked Antigravity banner hidden", () => {
+    const { compatibilityAdvisory: _advisory, ...base } = provider;
+    const loadingAntigravity: ServerProvider = {
+      ...base,
+      instanceId: ProviderInstanceId.make("antigravity_3"),
+      driver: ProviderDriverKind.make("antigravity"),
+      displayName: "Antigravity Relay",
+      status: "warning",
+      auth: { status: "unknown", type: "oauth-personal" },
+      message: "Antigravity is installed. Google account access is not checked yet.",
+      models: [],
+      modelsPending: true,
+    };
+    expect(getProviderStatusBannerKey(loadingAntigravity)).toBeNull();
+    expect(getProviderStatusMessage(loadingAntigravity)).toBe(
+      "Loading models for Antigravity Relay...",
+    );
+  });
 });
 
 describe("banner dismissal", () => {

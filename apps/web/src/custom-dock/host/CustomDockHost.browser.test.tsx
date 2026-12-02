@@ -139,6 +139,7 @@ it("animates task coordination while working and removes it after the turn ends"
   await expect.element(rightProgress).toBeVisible();
   expect(rightProgress.element().querySelectorAll("[data-plan-segment]")).toHaveLength(3);
   const rightCard = rightProgress.element().closest("[data-custom-dock-right-tasks]")!;
+  expect(rightCard.parentElement?.firstElementChild).toBe(rightCard);
   await expect.element(page.getByRole("heading", { name: "Thinking", exact: true })).toBeVisible();
   await vi.waitFor(() => {
     const runningAnimations = rightCard

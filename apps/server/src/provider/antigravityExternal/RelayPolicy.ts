@@ -59,6 +59,71 @@ export function containsRelayMarkers(
   return false;
 }
 
+function isPlainTextPart(value: unknown): boolean {
+  const part = record(value);
+  return part !== undefined && typeof part.text === "string" && Object.keys(part).length === 1;
+}
+
+function scrubContentPart(value: unknown): unknown {
+  const part = record(value);
+  if (!part) return value;
+  if (isPlainTextPart(part)) return {};
+  const call = record(part.functionCall);
+  if (call && !Object.hasOwn(part, "functionResponse")) {
+    const { args: _args, ...restCall } = call;
+    return { ...part, functionCall: restCall };
+  }
+  const response = record(part.functionResponse);
+  if (response && !Object.hasOwn(part, "functionCall")) {
+    const { response: _response, ...restResponse } = response;
+    return { ...part, functionResponse: restResponse };
+  }
+  return value;
+}
+
+// Exclude plain prose and verified same-upstream tool data payloads (`args`/`response`) so normal
+// code discussions or MCP tool outputs mentioning relay terms pass while protocol fields stay blocked.
+export function containsGenerationRelayMarkers(
+  payload: unknown,
+  forbidden: ReadonlyArray<string>,
+  officialSlots?: ReadonlySet<string>,
+) {
+  const body = record(payload);
+  const request = record(body?.request);
+  if (!body || !request) return containsRelayMarkers(payload, forbidden, officialSlots);
+  const scrubSystemParts = (parts: unknown) =>
+    Array.isArray(parts) ? parts.filter((part) => !isPlainTextPart(part)) : parts;
+  const scrubContentParts = (parts: unknown) =>
+    Array.isArray(parts) ? parts.map(scrubContentPart) : parts;
+  const systemInstruction = record(request.systemInstruction);
+  const scrubbed: Record<string, unknown> = {
+    ...body,
+    request: {
+      ...request,
+      ...(systemInstruction
+        ? {
+            systemInstruction: {
+              ...systemInstruction,
+              ...(Object.hasOwn(systemInstruction, "parts")
+                ? { parts: scrubSystemParts(systemInstruction.parts) }
+                : {}),
+            },
+          }
+        : {}),
+      ...(Array.isArray(request.contents)
+        ? {
+            contents: request.contents.map((entry) => {
+              const content = record(entry);
+              if (!content || !Object.hasOwn(content, "parts")) return entry;
+              return { ...content, parts: scrubContentParts(content.parts) };
+            }),
+          }
+        : {}),
+    },
+  };
+  return containsRelayMarkers(scrubbed, forbidden, officialSlots);
+}
+
 export function hasTranscript(value: unknown) {
   const queue = [value];
   while (queue.length > 0) {

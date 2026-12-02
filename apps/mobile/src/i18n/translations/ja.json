@@ -5796,5 +5796,7 @@
   "f1fe5ff1f4c8bef4": "項目を長押しして別の行にドラッグするか、「非表示」にドラッグして隠します。タイトル、ブランチ、環境をタップすると表示方法を変更できます。",
   "0d42104c6921fb4a": "1行",
   "c799f2ecb8c6429a": "2行まで折り返す",
-  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop."
+  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop.",
+  "387b06de86311369": "モデルを読み込んでいます…",
+  "f4b48b9e7110adb5": "{provider} のモデルを読み込んでいます…"
 }

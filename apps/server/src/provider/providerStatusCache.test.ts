@@ -8,7 +8,12 @@ import {
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { assert, it } from "@effect/vitest";
 
-import { hydrateCachedProvider, isCachedProviderCorrelated } from "./providerStatusCache.ts";
+import {
+  hydrateCachedProvider,
+  isCachedProviderCorrelated,
+  resolveProviderStatusCachePath,
+} from "./providerStatusCache.ts";
+import * as Effect from "effect/Effect";
 
 const emptyCapabilities = createModelCapabilities({ optionDescriptors: [] });
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
@@ -208,4 +213,45 @@ it.layer(NodeServices.layer)("providerStatusCache", (it) => {
       fallbackCodex,
     );
   });
+
+  it.effect("separates cache paths by scopeKey and rejects mismatched continuation groups", () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("antigravity_3");
+      const directPath = yield* resolveProviderStatusCachePath({
+        cacheDir: "/cache",
+        instanceId,
+      });
+      const relayPath = yield* resolveProviderStatusCachePath({
+        cacheDir: "/cache",
+        instanceId,
+        scopeKey: "relay",
+      });
+      assert.strictEqual(directPath, "/cache/antigravity_3.json");
+      assert.strictEqual(relayPath, "/cache/antigravity_3.relay.json");
+
+      const antigravity = ProviderDriverKind.make("antigravity");
+      const cachedRelay = makeProvider(antigravity, {
+        instanceId,
+        continuation: { groupKey: "antigravity:instance:antigravity_3:relay" },
+      });
+      const fallbackDirect = makeProvider(antigravity, {
+        instanceId,
+        continuation: { groupKey: "antigravity:instance:antigravity_3" },
+      });
+      assert.strictEqual(
+        isCachedProviderCorrelated({
+          cachedProvider: cachedRelay,
+          fallbackProvider: fallbackDirect,
+        }),
+        false,
+      );
+      assert.deepStrictEqual(
+        hydrateCachedProvider({
+          cachedProvider: cachedRelay,
+          fallbackProvider: fallbackDirect,
+        }),
+        fallbackDirect,
+      );
+    }),
+  );
 });

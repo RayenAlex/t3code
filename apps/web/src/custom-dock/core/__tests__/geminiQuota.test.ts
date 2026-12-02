@@ -16,6 +16,8 @@ function makeProvider(input: {
   readonly displayName?: string;
   readonly email?: string;
   readonly accentColor?: string;
+  readonly authLabel?: string;
+  readonly plan?: string;
   readonly usageLimits?: ServerProviderUsageLimits;
 }): ServerProvider {
   return {
@@ -27,6 +29,7 @@ function makeProvider(input: {
     status: "ready",
     auth: {
       status: "authenticated",
+      ...(input.authLabel ? { label: input.authLabel } : {}),
       ...(input.email ? { email: input.email } : {}),
     },
     checkedAt: "2026-11-24T11:55:00.000Z",
@@ -35,7 +38,9 @@ function makeProvider(input: {
     skills: [],
     ...(input.displayName ? { displayName: input.displayName } : {}),
     ...(input.accentColor ? { accentColor: input.accentColor } : {}),
-    ...(input.usageLimits ? { usageLimits: input.usageLimits } : {}),
+    ...(input.usageLimits
+      ? { usageLimits: { ...input.usageLimits, ...(input.plan ? { plan: input.plan } : {}) } }
+      : {}),
   };
 }
 
@@ -238,5 +243,50 @@ describe("resolveGeminiQuotaCard", () => {
         now: NOW,
       }),
     ).toBeNull();
+  });
+
+  it("prefers the usage limits plan when auth has no tier label", () => {
+    const resolve = (plan: string) =>
+      resolveGeminiQuotaCard({
+        providerInstanceId: ProviderInstanceId.make("antigravity_2"),
+        model: "gemini-4-neon",
+        providers: [
+          makeProvider({
+            instanceId: "antigravity_2",
+            usageLimits: {
+              checkedAt: "2026-11-24T11:55:00.000Z",
+              windows: [],
+            },
+            plan,
+          }),
+        ],
+        sources: [],
+        now: NOW,
+      })?.tier;
+
+    expect(resolve("Google AI Ultra")).toBe("ultra");
+    expect(resolve("Google AI Pro")).toBe("pro");
+  });
+
+  it("falls back to the auth label when the usage limits plan is absent", () => {
+    const resolve = (authLabel?: string) =>
+      resolveGeminiQuotaCard({
+        providerInstanceId: ProviderInstanceId.make("antigravity_2"),
+        model: "gemini-4-neon",
+        providers: [
+          makeProvider({
+            instanceId: "antigravity_2",
+            displayName: "rayen",
+            ...(authLabel ? { authLabel } : {}),
+          }),
+        ],
+        sources: [],
+        now: NOW,
+      })?.tier;
+
+    expect(resolve("Google AI Ultra")).toBe("ultra");
+    expect(resolve("Google AI Pro")).toBe("pro");
+    expect(resolve("Free tier")).toBeNull();
+    expect(resolve()).toBeNull();
   });
 });

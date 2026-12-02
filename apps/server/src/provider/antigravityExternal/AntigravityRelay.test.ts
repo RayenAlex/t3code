@@ -4,6 +4,11 @@ import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { describe, expect, it } from "@effect/vitest";
 import { makeAntigravityRelay } from "./AntigravityRelay.ts";
+import {
+  ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID,
+  ANTIGRAVITY_RELAY_PLANNER_MODEL_ID,
+  relayTargetFingerprint,
+} from "./RelayCatalogue.ts";
 import type { RelayConfig, RelayTarget } from "./RelayConfig.ts";
 
 const planner = {
@@ -16,11 +21,47 @@ const planner = {
 const externalExecutor = { ...planner, model: "remote-executor", wireApi: "responses" } as const;
 const officialExecutor = { source: "official", model: "google-executor" } as const;
 const officialModels = {
+  defaultAgentModelId: "gemini-4-neon-high",
   models: {
     "google-executor": {
       model: "MODEL_PLACEHOLDER_M1200",
       maxTokens: 128000,
       maxOutputTokens: 16000,
+    },
+    "gemini-4-neon-low": {
+      model: "MODEL_PLACEHOLDER_M534",
+      maxTokens: 1048576,
+      maxOutputTokens: 262144,
+    },
+    "gemini-4-neon-high": {
+      model: "MODEL_PLACEHOLDER_M532",
+      maxTokens: 1048576,
+      maxOutputTokens: 262144,
+    },
+    "gemini-4-neon-xhigh": {
+      model: "MODEL_PLACEHOLDER_M535",
+      maxTokens: 1048576,
+      maxOutputTokens: 262144,
+    },
+    "gemini-pro-orchestrator-neon": {
+      model: "MODEL_PLACEHOLDER_M537",
+      maxTokens: 1048576,
+      maxOutputTokens: 262144,
+      modelExperiments: {
+        experiments: {
+          "plan-execute-config": { stringValue: '{"executionModel":"MODEL_PLACEHOLDER_M532"}' },
+        },
+      },
+    },
+  },
+  groupedModels: {
+    "gemini-4-neon": {
+      displayName: "Gemini 4 Neon",
+      supportedThinkingLevels: [
+        { thinkingSuffix: "low", thinkingDisplayName: "Low" },
+        { thinkingSuffix: "high", thinkingDisplayName: "High" },
+        { thinkingSuffix: "xhigh", thinkingDisplayName: "Extra High" },
+      ],
     },
   },
 };
@@ -59,6 +100,28 @@ function mockFetch(calls: Array<{ url: string; headers: Headers; body: unknown }
         { type: "response.output_text.delta", delta: "external executor" },
         { type: "response.completed", response: {} },
       );
+    if (url.endsWith(":generateContent"))
+      return Response.json({
+        response: {
+          candidates: [
+            {
+              content: {
+                role: "model",
+                parts: [
+                  {
+                    functionCall: {
+                      id: "google-tool-1",
+                      name: "orchestrator_capabilities",
+                      args: { query: "https://models.example/v1" },
+                    },
+                  },
+                ],
+              },
+              finishReason: "STOP",
+            },
+          ],
+        },
+      });
     return sse({
       response: {
         candidates: [
@@ -164,11 +227,16 @@ describe("isolated Cloud Code relay", () => {
             string,
             {
               model: string;
+              displayName: string;
               modelExperiments: { experiments: Record<string, { stringValue: string }> };
             }
           >;
         };
         const [plannerId, executorId] = Object.keys(catalogue.models);
+        expect(catalogue.models[plannerId!]!.displayName).toBe("Orchestrator (remote-planner)");
+        expect(catalogue.models[executorId!]!.displayName).toBe(
+          "Orchestrator executor (remote-executor)",
+        );
         expect(catalogue.models[plannerId!]!.model).not.toBe("MODEL_PLACEHOLDER_M1200");
         expect(
           JSON.parse(
@@ -305,15 +373,194 @@ describe("isolated Cloud Code relay", () => {
         expect(JSON.stringify(sent?.body)).not.toMatch(
           /PRIVATE TOOL TRACE|native-handoff|functionResponse|t3-agy-relay-/,
         );
-        const blocked = await post(
+        const proseWithRelayTerms = await post(
           endpoint,
           "/v1internal:streamGenerateContent?alt=sse",
           request(executorId!, [
-            { role: "model", parts: [{ text: "skip_thought_signature_validator" }] },
+            {
+              role: "user",
+              parts: [
+                {
+                  text: "Inspect https://models.example/v1, t3-agy-relay-planner, and MODEL_PLACEHOLDER_M1201.",
+                },
+              ],
+            },
           ]),
         );
-        expect(blocked.status).toBe(400);
-        expect(calls).toHaveLength(3);
+        expect(proseWithRelayTerms.status).toBe(200);
+        expect(await proseWithRelayTerms.text()).toContain("official executor");
+        expect(calls).toHaveLength(4);
+        const toolCallTurn = await post(
+          endpoint,
+          "/v1internal:generateContent",
+          request(executorId!),
+        );
+        expect(toolCallTurn.status).toBe(200);
+        const toolExchangeWithRelayData = await post(
+          endpoint,
+          "/v1internal:streamGenerateContent?alt=sse",
+          request(executorId!, [
+            {
+              role: "model",
+              parts: [
+                {
+                  functionCall: {
+                    id: "google-tool-1",
+                    name: "orchestrator_capabilities",
+                    args: { query: "https://models.example/v1" },
+                  },
+                },
+              ],
+            },
+            {
+              role: "user",
+              parts: [
+                {
+                  functionResponse: {
+                    id: "google-tool-1",
+                    name: "orchestrator_capabilities",
+                    response: {
+                      providers: [{ models: [{ id: plannerId }, { host: "models.example" }] }],
+                    },
+                  },
+                },
+              ],
+            },
+          ]),
+        );
+        expect(toolExchangeWithRelayData.status).toBe(200);
+        expect(await toolExchangeWithRelayData.text()).toContain("official executor");
+        expect(calls).toHaveLength(6);
+        const blockedMetadata = await post(endpoint, "/v1internal:streamGenerateContent?alt=sse", {
+          ...request(executorId!),
+          requestId: "skip_thought_signature_validator",
+        });
+        expect(blockedMetadata.status).toBe(400);
+        const blockedTool = await post(endpoint, "/v1internal:streamGenerateContent?alt=sse", {
+          ...request(executorId!),
+          request: {
+            ...request(executorId!).request,
+            tools: [
+              {
+                functionDeclarations: [
+                  { name: "t3-agy-relay-tool", parameters: { type: "OBJECT" } },
+                ],
+              },
+            ],
+          },
+        });
+        expect(blockedTool.status).toBe(400);
+        expect(calls).toHaveLength(6);
+      }),
+  );
+
+  it.live(
+    "resolves a grouped Google family slug to a concrete thinking variant for catalogue and generation",
+    () =>
+      withRelay({ source: "official", model: "gemini-4-neon" }, async (endpoint, calls) => {
+        const catalogueResponse = await post(endpoint, "/v1internal:fetchAvailableModels", {});
+        expect(catalogueResponse.status).toBe(200);
+        const catalogue = (await catalogueResponse.json()) as {
+          models: Record<string, { maxTokens: number; maxOutputTokens: number }>;
+        };
+        const executorId = Object.keys(catalogue.models)[1]!;
+        expect(catalogue.models[executorId]).toMatchObject({
+          maxTokens: 1048576,
+          maxOutputTokens: 262144,
+        });
+        const generated = await post(
+          endpoint,
+          "/v1internal:streamGenerateContent?alt=sse",
+          request(executorId),
+        );
+        expect(generated.status).toBe(200);
+        expect(await generated.text()).toContain("official executor");
+        expect(calls.at(-1)?.body).toMatchObject({ model: "gemini-4-neon-high" });
+      }),
+  );
+
+  it.live(
+    "keeps an explicit Google thinking-level variant and reports catalogue mismatches as 400",
+    () =>
+      Effect.gen(function* () {
+        yield* withRelay(
+          { source: "official", model: "gemini-4-neon-xhigh" },
+          async (endpoint, calls) => {
+            const catalogueResponse = await post(endpoint, "/v1internal:fetchAvailableModels", {});
+            expect(catalogueResponse.status).toBe(200);
+            const catalogue = (await catalogueResponse.json()) as {
+              models: Record<string, unknown>;
+            };
+            const executorId = Object.keys(catalogue.models)[1]!;
+            const generated = await post(
+              endpoint,
+              "/v1internal:streamGenerateContent?alt=sse",
+              request(executorId),
+            );
+            expect(generated.status).toBe(200);
+            expect(calls.at(-1)?.body).toMatchObject({ model: "gemini-4-neon-xhigh" });
+          },
+        );
+        yield* withRelay(
+          { source: "official", model: "missing-google-model" },
+          async (endpoint) => {
+            const response = await post(endpoint, "/v1internal:fetchAvailableModels", {});
+            expect(response.status).toBe(400);
+            expect(await response.json()).toEqual({
+              error: {
+                code: 400,
+                message: "The Google model is not in this account's catalogue.",
+              },
+            });
+          },
+        );
+        yield* withRelay(
+          { source: "official", model: "gemini-pro-orchestrator-neon" },
+          async (endpoint) => {
+            const response = await post(endpoint, "/v1internal:fetchAvailableModels", {});
+            expect(response.status).toBe(400);
+            expect(await response.json()).toEqual({
+              error: {
+                code: 400,
+                message: "Choose a standalone Google model for the relay role.",
+              },
+            });
+          },
+        );
+      }),
+  );
+
+  it.live(
+    "publishes stable relay model IDs, accepts legacy hashed IDs, and fingerprints tool-trace owners by upstream target",
+    () =>
+      withRelay(externalExecutor, async (endpoint) => {
+        const catalogue = (await (
+          await post(endpoint, "/v1internal:fetchAvailableModels", { project: "mock" })
+        ).json()) as {
+          defaultAgentModelId: string;
+          models: Record<string, unknown>;
+        };
+        expect(catalogue.defaultAgentModelId).toBe(ANTIGRAVITY_RELAY_PLANNER_MODEL_ID);
+        expect(Object.keys(catalogue.models)).toEqual([
+          ANTIGRAVITY_RELAY_PLANNER_MODEL_ID,
+          ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID,
+        ]);
+        const legacyRes = await post(
+          endpoint,
+          "/v1internal:streamGenerateContent?alt=sse",
+          request("t3-agy-relay-0123456789abcdef0123-planner"),
+        );
+        expect(legacyRes.status).toBe(200);
+        expect(await legacyRes.text()).toContain("native-handoff");
+
+        const fpA = relayTargetFingerprint("executor", externalExecutor);
+        const fpDifferentModel = relayTargetFingerprint("executor", {
+          ...externalExecutor,
+          model: "claude-sonnet-5-5-high",
+        });
+        const fpDifferentSource = relayTargetFingerprint("executor", officialExecutor);
+        expect(fpA).not.toBe(fpDifferentModel);
+        expect(fpA).not.toBe(fpDifferentSource);
       }),
   );
 });

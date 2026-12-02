@@ -9,6 +9,7 @@ import {
 } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
+  isProviderModelsPending,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   type ProviderInstanceId,
 } from "@t3tools/contracts";
@@ -343,6 +344,11 @@ export function ModelCatalog(props: {
   const shortcut = shortcutLabelForCommand(keybindings, "modelPicker.toggle");
   const searchLabel = gt("Search models...");
   const focusedEntry = tab.kind === "provider" && canBrowse(tab.entry) ? tab.entry : undefined;
+  const modelsLoading = focusedEntry
+    ? isProviderModelsPending(focusedEntry.snapshot)
+    : tab.kind === "all" &&
+      !searching &&
+      availableEntries.some((entry) => isProviderModelsPending(entry.snapshot));
   const notices = searching
     ? availableEntries.filter((entry) => entry.snapshot.updateRequiredModels?.length)
     : focusedEntry
@@ -456,9 +462,11 @@ export function ModelCatalog(props: {
           <p role="status" className={styles.modelEmpty}>
             {tab.kind === "favorites" && !searching
               ? gt("No favorites yet")
-              : scanning
-                ? gt("Searching project models...")
-                : gt("No models found")}
+              : modelsLoading
+                ? gt("Loading models...")
+                : scanning
+                  ? gt("Searching project models...")
+                  : gt("No models found")}
           </p>
         ) : (
           <BaseCombobox.List className={styles.modelList}>

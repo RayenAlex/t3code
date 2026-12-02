@@ -238,6 +238,8 @@ export function makeAntigravityAcpAdapterFlavor(
   return {
     driver: ANTIGRAVITY_PROVIDER,
     runtimeHarness: "Antigravity",
+    // Synthetic relay slot IDs are private to the local relay and must not enter `<runtime_info>`.
+    runtimeModelLabel: (model) => (model.startsWith("t3-agy-relay-") ? undefined : model),
     capabilities: AntigravityProviderCapabilitiesV2,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.

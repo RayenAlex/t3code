@@ -5819,5 +5819,7 @@
   "f1fe5ff1f4c8bef4": "Maintenez un élément pour le faire glisser vers une autre ligne, ou vers Masqué pour le masquer. Touchez le titre, Branche ou Environnement pour changer son affichage.",
   "0d42104c6921fb4a": "Une ligne",
   "c799f2ecb8c6429a": "Sur deux lignes",
-  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop."
+  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop.",
+  "387b06de86311369": "Chargement des modèles...",
+  "f4b48b9e7110adb5": "Chargement des modèles pour {provider}..."
 }

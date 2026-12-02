@@ -6,7 +6,11 @@ import { T, useGT, useLocale, useMessages } from "gt-react-native";
 import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
-import { DEFAULT_SERVER_SETTINGS, ProviderInstanceId } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  isProviderModelsPending,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import {
   modelPreferencesMigrationPatch,
   resolveModelPreferences,
@@ -1122,7 +1126,27 @@ function ThreadSettingsMainContent(props: {
   const reducedMotion = useReducedMotion();
   const reduceMotionEnabled = useReduceMotionEnabled();
   const animationsReady = listLoaded && !reducedMotion && !reduceMotionEnabled;
-  const catalogItems = buildThreadSettingsCatalogItems(session, m, locale);
+  const configs = useAtomValue(environmentServerConfigsAtom);
+  const loadingProviders = session.environmentId
+    ? (configs
+        .get(session.environmentId)
+        ?.providers.filter(
+          (provider) =>
+            isProviderModelsPending(provider) &&
+            (session.providerFilter === null || provider.instanceId === session.providerFilter),
+        ) ?? [])
+    : [];
+  const loadingNotices: ReadonlyArray<ThreadSettingsCatalogItem> =
+    !session.favoritesOnly && session.searchQuery.trim().length === 0
+      ? loadingProviders.map((provider) => ({
+          kind: "notice" as const,
+          key: `loading:${provider.instanceId}`,
+          text: gt("Loading models for {provider}...", {
+            provider: provider.displayName?.trim() || provider.driver,
+          }),
+        }))
+      : [];
+  const catalogItems = [...buildThreadSettingsCatalogItems(session, m, locale), ...loadingNotices];
   const hasActiveCatalogFilter =
     session.favoritesOnly ||
     session.providerFilter !== null ||

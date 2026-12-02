@@ -2542,6 +2542,78 @@ describe("OrchestratorMcpService provider resolution", () => {
         assert.deepEqual(favorites, [["gpt-4"], ["oc/m10"]]);
       }),
     );
+
+    it.effect(
+      "hides internal Antigravity relay executor slots and redacts relay inheritedModel",
+      () =>
+        Effect.gen(function* () {
+          const antigravityInstanceId = ProviderInstanceId.make("antigravity");
+          const plannerSlug = "t3-agy-relay-922eb1268d4e32cb856d-planner";
+          const executorSlug = "t3-agy-relay-922eb1268d4e32cb856d-executor";
+          const relayCatalog: ReadonlyArray<ServerProvider> = [
+            {
+              ...providerSnapshot({
+                instanceId: antigravityInstanceId,
+                driver: ProviderDriverKind.make("antigravity"),
+              }),
+              models: [
+                model(plannerSlug, { name: "Orchestrator (custom)" }),
+                model(executorSlug, { name: "Orchestrator executor (custom)" }),
+              ],
+            },
+          ];
+          const runCapabilities = (search?: string) =>
+            Effect.gen(function* () {
+              const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+              return yield* service.capabilities(scope, search === undefined ? {} : { search });
+            }).pipe(
+              Effect.provide(
+                layerOrchestratorService.pipe(
+                  Layer.provide(
+                    Layer.mergeAll(
+                      NodeServices.layer,
+                      NodeCrypto.layer,
+                      Layer.mock(ThreadManagementService.ThreadManagementService)({
+                        getThreadRecords: () =>
+                          Effect.succeed(
+                            parentProjection([], {
+                              instanceId: antigravityInstanceId,
+                              model: plannerSlug,
+                            }),
+                          ),
+                      }),
+                      ServerSettings.layerTest({
+                        favorites: [{ provider: antigravityInstanceId, model: executorSlug }],
+                      }),
+                      providerRegistryLayer(relayCatalog),
+                      adapterRegistryLayer([antigravityInstanceId]),
+                      Layer.mock(ProjectService.ProjectService)({
+                        getById: () => Effect.succeedNone,
+                      }),
+                      Layer.mock(SecretRequests.SecretRequests)({}),
+                      Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+                      Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+                    ),
+                  ),
+                ),
+              ),
+            );
+
+          const result = yield* runCapabilities();
+          assert.equal(result.inheritedProviderInstanceId, antigravityInstanceId);
+          assert.isNull(result.inheritedModel);
+          assert.deepEqual(
+            result.providers[0]?.models.map((entry) => entry.id),
+            [plannerSlug],
+          );
+
+          const searched = yield* runCapabilities("executor");
+          assert.deepEqual(
+            searched.providers[0]?.models.map((entry) => entry.id),
+            [],
+          );
+        }),
+    );
   });
 
   it.effect.each(["already advertised", "newly advertised", "still unavailable"] as const)(

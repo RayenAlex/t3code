@@ -339,7 +339,7 @@ const mergeProviderModels = (
 const carrySavedAntigravityAccount = (
   previousProvider: ServerProvider,
   nextProvider: ServerProvider,
-): Pick<ServerProvider, "auth" | "status"> | undefined => {
+): Pick<ServerProvider, "auth" | "status" | "slashCommands" | "skills" | "version"> | undefined => {
   const antigravity = ProviderDriverKind.make("antigravity");
   if (
     nextProvider.driver !== antigravity ||
@@ -355,7 +355,16 @@ const carrySavedAntigravityAccount = (
   }
   const status =
     nextProvider.installed && nextProvider.status === "warning" ? "ready" : nextProvider.status;
-  return { auth: previousProvider.auth, status };
+  return {
+    auth: previousProvider.auth,
+    status,
+    slashCommands:
+      nextProvider.slashCommands.length === 0
+        ? previousProvider.slashCommands
+        : nextProvider.slashCommands,
+    skills: nextProvider.skills.length === 0 ? previousProvider.skills : nextProvider.skills,
+    version: nextProvider.version ?? previousProvider.version,
+  };
 };
 
 /** One failed check after a ready one is often transient, so its retained catalog stays offered. */
@@ -379,7 +388,12 @@ export const mergeProviderSnapshot = (
   previousProvider: ServerProvider | undefined,
   nextProvider: ServerProvider,
 ): ServerProvider => {
-  if (!previousProvider) {
+  if (
+    !previousProvider ||
+    (previousProvider.continuation?.groupKey !== undefined &&
+      nextProvider.continuation?.groupKey !== undefined &&
+      previousProvider.continuation.groupKey !== nextProvider.continuation.groupKey)
+  ) {
     return nextProvider;
   }
   const savedAccount = carrySavedAntigravityAccount(previousProvider, nextProvider);
@@ -512,44 +526,57 @@ export const layer = Layer.effect(
       }
     }
 
+    const readScopedCachedProvider = Effect.fn("ProviderRegistry.readScopedCachedProvider")(
+      function* (instance: ProviderInstance, fallbackProvider: ServerProvider) {
+        const filePath = yield* resolveProviderStatusCachePath({
+          cacheDir: config.providerStatusCacheDir,
+          instanceId: instance.instanceId,
+          scopeKey: instance.statusCacheScope,
+        }).pipe(Effect.provideService(Path.Path, path));
+        return yield* readProviderStatusCache(filePath).pipe(
+          Effect.provideService(FileSystem.FileSystem, fileSystem),
+          Effect.flatMap((rawCached) => {
+            if (rawCached === undefined) {
+              return Effect.undefined;
+            }
+            const cachedProvider =
+              instance.reconcileCachedSnapshot === undefined
+                ? rawCached
+                : instance.reconcileCachedSnapshot(rawCached);
+            if (cachedProvider === undefined) {
+              return Effect.undefined;
+            }
+            const correlation = {
+              cachedProvider,
+              fallbackProvider,
+            } as const;
+            if (!isCachedProviderCorrelated(correlation)) {
+              return Effect.logWarning("provider status cache identity mismatch, ignoring", {
+                path: filePath,
+                instanceId: instance.instanceId,
+                cachedInstanceId: cachedProvider.instanceId ?? null,
+                driver: instance.driverKind,
+                cachedDriver: cachedProvider.driver ?? null,
+              }).pipe(Effect.as(undefined));
+            }
+            return Effect.succeed(hydrateCachedProvider(correlation));
+          }),
+        );
+      },
+    );
+
     const bootProviders = yield* Effect.forEach(
       bootSources,
       (source, index) =>
         Effect.gen(function* () {
-          const filePath = yield* resolveProviderStatusCachePath({
-            cacheDir: config.providerStatusCacheDir,
-            instanceId: source.instanceId,
-          }).pipe(Effect.provideService(Path.Path, path));
+          const instance = bootInstances[index];
           const fallbackProvider = fallbackByInstance.get(source.instanceId);
-          if (fallbackProvider === undefined) {
+          if (instance === undefined || fallbackProvider === undefined) {
             return undefined;
           }
           // A completed check is seeded by the boot upsert instead, which persists it.
-          const placeholder = awaitingBootInstances.has(bootInstances[index]!)
-            ? fallbackProvider
-            : undefined;
-          return yield* readProviderStatusCache(filePath).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.flatMap((cachedProvider) => {
-              if (cachedProvider === undefined) {
-                return Effect.succeed(placeholder);
-              }
-              const correlation = {
-                cachedProvider,
-                fallbackProvider,
-              } as const;
-              if (!isCachedProviderCorrelated(correlation)) {
-                return Effect.logWarning("provider status cache identity mismatch, ignoring", {
-                  path: filePath,
-                  instanceId: source.instanceId,
-                  cachedInstanceId: cachedProvider.instanceId ?? null,
-                  driver: source.driverKind,
-                  cachedDriver: cachedProvider.driver ?? null,
-                }).pipe(Effect.as(placeholder));
-              }
-              return Effect.succeed(hydrateCachedProvider(correlation));
-            }),
-          );
+          const placeholder = awaitingBootInstances.has(instance) ? fallbackProvider : undefined;
+          return (yield* readScopedCachedProvider(instance, fallbackProvider)) ?? placeholder;
         }),
       { concurrency: "unbounded" },
     ).pipe(
@@ -595,13 +622,23 @@ export const layer = Layer.effect(
       provider: ServerProvider,
     ) {
       const key = snapshotInstanceKey(provider);
+      const currentInstance = yield* instanceRegistry.getInstance(key);
+      if (
+        currentInstance !== undefined &&
+        provider.continuation?.groupKey !== undefined &&
+        currentInstance.continuationIdentity.continuationKey !== provider.continuation.groupKey
+      ) {
+        return;
+      }
       const filePath = yield* resolveProviderStatusCachePath({
         cacheDir: config.providerStatusCacheDir,
         instanceId: key,
+        scopeKey: currentInstance?.statusCacheScope,
       }).pipe(Effect.provideService(Path.Path, path));
       const {
         workspaceSnapshots: _workspaceSnapshots,
         workspaceRescannedAt: _workspaceRescannedAt,
+        modelsPending: _modelsPending,
         ...machineProvider
       } = provider;
       yield* writeProviderStatusCache({ filePath, provider: machineProvider }).pipe(
@@ -701,10 +738,37 @@ export const layer = Layer.effect(
         );
       }
     });
+    const isCurrentInstance = (instance: ProviderInstance) =>
+      instanceRegistry
+        .getInstance(instance.instanceId)
+        .pipe(Effect.map((current) => current === instance));
+
+    const maybeWarmUpModels = Effect.fn("ProviderRegistry.maybeWarmUpModels")(function* (
+      instance: ProviderInstance | undefined,
+      providers: ReadonlyArray<ServerProvider>,
+    ) {
+      if (instance?.warmUpModels === undefined || !instance.enabled) return;
+      if (!(yield* isCurrentInstance(instance))) return;
+      const merged = providers.find((candidate) => candidate.instanceId === instance.instanceId);
+      if (
+        merged === undefined ||
+        !merged.enabled ||
+        !merged.installed ||
+        merged.status === "error" ||
+        merged.auth.status === "unauthenticated" ||
+        merged.models.length > 0 ||
+        merged.modelsPending === true
+      ) {
+        return;
+      }
+      yield* instance.warmUpModels().pipe(Effect.ignoreCause({ log: true }));
+    });
+
     const syncProvider = Effect.fn("syncProvider")(function* (
       provider: ServerProvider,
       options?: {
         readonly publish?: boolean;
+        readonly instance?: ProviderInstance;
       },
     ) {
       // Latest-version status cannot resolve a failed recommended-version install.
@@ -724,6 +788,7 @@ export const layer = Layer.effect(
       }
       const providers = yield* upsertProviders([provider], options);
       yield* refreshCompatibility;
+      yield* maybeWarmUpModels(options?.instance, providers);
       return providers;
     });
 
@@ -759,11 +824,6 @@ export const layer = Layer.effect(
       },
     );
 
-    const isCurrentInstance = (instance: ProviderInstance) =>
-      instanceRegistry
-        .getInstance(instance.instanceId)
-        .pipe(Effect.map((current) => current === instance));
-
     const refreshOneSource = Effect.fn("refreshOneSource")(function* (instance: ProviderInstance) {
       const providerSource = buildSnapshotSource(instance);
       // Enrichment can publish a newer snapshot before refresh returns its pre-enrichment probe.
@@ -777,7 +837,7 @@ export const layer = Layer.effect(
       }
       const nextProvider = yield* probe;
       return yield* correlateSnapshotWithSource(providerSource, nextProvider).pipe(
-        Effect.flatMap(syncProvider),
+        Effect.flatMap((provider) => syncProvider(provider, { instance })),
       );
     });
 
@@ -1060,23 +1120,62 @@ export const layer = Layer.effect(
           newlyAdded.push([instanceId, instance] as const);
         }
 
-        const rebuiltInstanceIds = new Set(
-          newlyAdded
-            .map(([instanceId]) => instanceId)
-            .filter((instanceId) => previousSubs.has(instanceId)),
-        );
-        if (rebuiltInstanceIds.size > 0) {
-          const [previousProviders, providers] = yield* Ref.modify(
+        const rebuiltInstances = newlyAdded.filter(([instanceId]) => previousSubs.has(instanceId));
+        if (rebuiltInstances.length > 0) {
+          const rebuiltById = new Map(rebuiltInstances);
+          const switchedHydrated = new Map<ProviderInstanceId, ServerProvider | undefined>();
+          for (const [instanceId, nextInstance] of rebuiltInstances) {
+            const previousInstance = previousSubs.get(instanceId);
+            const scopeChanged =
+              previousInstance !== undefined &&
+              (previousInstance.statusCacheScope !== nextInstance.statusCacheScope ||
+                previousInstance.continuationIdentity.continuationKey !==
+                  nextInstance.continuationIdentity.continuationKey);
+            if (!scopeChanged) continue;
+            const fallbackProvider = yield* nextInstance.snapshot.getSnapshot.pipe(
+              Effect.catchCause(() => Effect.undefined),
+            );
+            const hydrated =
+              fallbackProvider === undefined
+                ? undefined
+                : yield* readScopedCachedProvider(nextInstance, fallbackProvider).pipe(
+                    Effect.catchCause(() => Effect.undefined),
+                  );
+            switchedHydrated.set(instanceId, hydrated);
+          }
+          const manifest = yield* manifestService.current;
+          const [previousProviders, providers, reconciledToPersist] = yield* Ref.modify(
             providersRef,
             (previousProviders) => {
-              const providers = previousProviders.map((provider) => {
-                if (!rebuiltInstanceIds.has(provider.instanceId)) return provider;
+              const reconciledToPersist: Array<ServerProvider> = [];
+              const providers = previousProviders.flatMap((provider) => {
+                const nextInstance = rebuiltById.get(provider.instanceId);
+                if (nextInstance === undefined) return [provider];
+                if (switchedHydrated.has(provider.instanceId)) {
+                  const hydrated = switchedHydrated.get(provider.instanceId);
+                  return hydrated === undefined ? [] : [classifyCompatibility(hydrated, manifest)];
+                }
                 const { workspaceSnapshots: _workspaceSnapshots, ...machineSnapshot } = provider;
-                return machineSnapshot;
+                if (nextInstance.reconcileCachedSnapshot === undefined) {
+                  return [machineSnapshot];
+                }
+                const reconciled = nextInstance.reconcileCachedSnapshot(machineSnapshot);
+                if (reconciled === undefined) return [];
+                const classified = classifyCompatibility(reconciled, manifest);
+                if (!Equal.equals(reconciled, machineSnapshot)) {
+                  reconciledToPersist.push(classified);
+                }
+                return [classified];
               });
-              return [[previousProviders, providers] as const, providers];
+              return [[previousProviders, providers, reconciledToPersist] as const, providers];
             },
           );
+          if (reconciledToPersist.length > 0) {
+            yield* Effect.forEach(reconciledToPersist, persistProvider, {
+              concurrency: "unbounded",
+              discard: true,
+            });
+          }
           if (haveProvidersChanged(previousProviders, providers)) {
             yield* PubSub.publish(changesPubSub, providers);
           }
@@ -1086,7 +1185,9 @@ export const layer = Layer.effect(
         for (const [, instance] of newlyAdded) {
           const source = buildSnapshotSource(instance);
           yield* Stream.runForEach(source.streamChanges, (provider) =>
-            correlateSnapshotWithSource(source, provider).pipe(Effect.flatMap(syncProvider)),
+            correlateSnapshotWithSource(source, provider).pipe(
+              Effect.flatMap((correlated) => syncProvider(correlated, { instance })),
+            ),
           ).pipe(Effect.forkScoped);
           if (instance.workspaceRescans) {
             yield* Stream.runForEach(instance.workspaceRescans, (cwd) =>
@@ -1110,7 +1211,7 @@ export const layer = Layer.effect(
                 return yield* refreshCompatibility;
               }
               yield* correlateSnapshotWithSource(source, provider).pipe(
-                Effect.flatMap(syncProvider),
+                Effect.flatMap((correlated) => syncProvider(correlated, { instance })),
               );
             }).pipe(Effect.ignoreCause({ log: true })),
           { concurrency: "unbounded", discard: true },
@@ -1131,7 +1232,7 @@ export const layer = Layer.effect(
                 previous?.displayName !== provider.displayName ||
                 previous?.accentColor !== provider.accentColor
               ) {
-                yield* syncProvider(provider);
+                yield* syncProvider(provider, { instance });
               }
             }).pipe(Effect.ignoreCause({ log: true })),
           { concurrency: "unbounded", discard: true },

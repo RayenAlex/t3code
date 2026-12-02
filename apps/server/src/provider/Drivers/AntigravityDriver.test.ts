@@ -18,6 +18,7 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -895,6 +896,144 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           }),
         );
         expect(levelOf(yield* h.instance.snapshot.getSnapshot, "gemini-test-low")).toBe("high");
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect(
+    "isolates continuation identity, status cache scope, and cached snapshot reconciliation between direct and relay modes",
+    () =>
+      Effect.gen(function* () {
+        const direct = yield* makeHarness({ config: { relayMode: "off" } });
+        const relay = yield* makeHarness({
+          config: {
+            relayMode: "mixed",
+            relayPlannerSource: "official",
+            relayPlannerModel: "gemini-4-neon",
+            relayExecutorSource: "external",
+            relayExecutorModel: "claude-sonnet-5-5-high",
+            relayExecutorBaseUrl: "https://models.example/v1",
+            relayExecutorWireApi: "responses",
+          },
+        });
+
+        expect(direct.instance.statusCacheScope).toBeUndefined();
+        expect(relay.instance.statusCacheScope).toBe("relay");
+        expect(direct.instance.continuationIdentity.continuationKey).not.toBe(
+          relay.instance.continuationIdentity.continuationKey,
+        );
+        expect(relay.instance.continuationIdentity.continuationKey).toMatch(/:relay$/);
+
+        const baseSnapshot = yield* direct.instance.snapshot.getSnapshot;
+        const legacyRelaySnapshot = {
+          ...baseSnapshot,
+          status: "ready" as const,
+          installed: true,
+          auth: {
+            status: "authenticated" as const,
+            type: "oauth-personal",
+            label: "Google account",
+          },
+          models: [
+            {
+              slug: "t3-agy-relay-0123456789abcdef0123-planner",
+              name: "Orchestrator (old-model)",
+              isCustom: false,
+              isDefault: true,
+              aliases: [ANTIGRAVITY_DEFAULT_MODEL],
+              capabilities: null,
+            },
+            {
+              slug: "t3-agy-relay-0123456789abcdef0123-executor",
+              name: "Orchestrator executor (old-exec)",
+              isCustom: false,
+              capabilities: null,
+            },
+          ],
+        };
+        // Direct mode drops polluted relay-only cache snapshots.
+        expect(direct.instance.reconcileCachedSnapshot?.(legacyRelaySnapshot)).toBeUndefined();
+
+        // Relay mode migrates legacy hashed slugs to stable IDs and updates display names immediately.
+        const reconciledRelay = relay.instance.reconcileCachedSnapshot?.(legacyRelaySnapshot);
+        expect(
+          reconciledRelay?.models.map((model) => ({ slug: model.slug, name: model.name })),
+        ).toEqual([
+          { slug: "t3-agy-relay-planner", name: "Orchestrator (gemini-4-neon)" },
+          { slug: "t3-agy-relay-executor", name: "Orchestrator executor (claude-sonnet-5-5-high)" },
+        ]);
+        expect(reconciledRelay?.models[0]?.isDefault).toBe(true);
+        expect(reconciledRelay?.models[0]?.aliases).toContain(ANTIGRAVITY_DEFAULT_MODEL);
+
+        // Relay mode drops direct-only official models rather than carrying them into relay mode.
+        const directModelsSnapshot = {
+          ...legacyRelaySnapshot,
+          models: [
+            { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
+          ],
+        };
+        expect(relay.instance.reconcileCachedSnapshot?.(directModelsSnapshot)).toBeUndefined();
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "warms models in the background only once local Antigravity credentials exist",
+    () =>
+      Effect.gen(function* () {
+        const baseFs = yield* FileSystem.FileSystem;
+        const setupWorkspaceRemoved = yield* Deferred.make<void>();
+        const observedFs = FileSystem.makeNoop({
+          ...baseFs,
+          // Register before makeTempDirectoryScoped so LIFO finalizer order fires after removal.
+          makeTempDirectoryScoped: (opts) =>
+            Effect.addFinalizer(() =>
+              opts?.prefix === "t3-antigravity-setup-"
+                ? Deferred.succeed(setupWorkspaceRemoved, undefined).pipe(Effect.asVoid)
+                : Effect.void,
+            ).pipe(Effect.andThen(baseFs.makeTempDirectoryScoped(opts))),
+        });
+        const h = yield* makeHarness().pipe(
+          Effect.provideService(FileSystem.FileSystem, observedFs),
+        );
+        const warmUp = h.instance.warmUpModels;
+        if (!warmUp) return yield* Effect.die("Antigravity does not expose model warmup.");
+
+        // Complete the local binary probe first.
+        expect((yield* h.instance.snapshot.refresh).installed).toBe(true);
+
+        // Without a stored token file, warmUpModels must skip without spawning ACP.
+        yield* warmUp();
+        expect(h.launches.filter((launch) => launch.tempDirectory !== undefined)).toHaveLength(0);
+
+        // Once the CLI's OAuth token file exists, warmUpModels loads models in the background.
+        const readyPull = yield* Stream.toPull(
+          h.instance.snapshot.streamChanges.pipe(
+            Stream.filter(
+              (snapshot) =>
+                snapshot.status === "ready" &&
+                snapshot.models.length > 0 &&
+                snapshot.slashCommands.length > 0,
+            ),
+          ),
+        );
+        const acpDir = h.path.join(h.profileDirectory, "antigravity-acp");
+        yield* h.fs.makeDirectory(acpDir, { recursive: true });
+        yield* h.fs.writeFileString(
+          h.path.join(acpDir, "antigravity-oauth-token"),
+          '{"token":{"access_token":"fixture"}}',
+        );
+
+        yield* warmUp();
+        const [ready] = yield* readyPull;
+        yield* Deferred.await(setupWorkspaceRemoved);
+        expect(ready?.status).toBe("ready");
+        expect(ready?.auth.status).toBe("authenticated");
+        expect(ready?.modelsPending).toBeUndefined();
+        expect(ready?.models.map((model) => model.slug)).toEqual([
+          "gemini-test-low",
+          "gemini-test-high",
+        ]);
+        expect(h.launches.filter((launch) => launch.tempDirectory !== undefined)).toHaveLength(1);
         yield* h.assertClosed;
       }),
   );
