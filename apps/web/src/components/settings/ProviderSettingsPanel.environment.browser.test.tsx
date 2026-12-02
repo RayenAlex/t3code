@@ -682,6 +682,83 @@ describe("EnvironmentProviderSettings instance removal", () => {
     );
   });
 
+  it("lets relay executor choose a connected T3 agent model from the provider model picker", async () => {
+    await setup();
+    const relayId = ProviderInstanceId.make("antigravity_relay");
+    const claudeId = ProviderInstanceId.make("claude_custom");
+    const agyDriver = ProviderDriverKind.make("antigravity");
+    const claudeDriver = ProviderDriverKind.make("claudeAgent");
+    state.settings = {
+      ...DEFAULT_UNIFIED_SETTINGS,
+      providerInstances: {
+        [relayId]: {
+          driver: agyDriver,
+          enabled: true,
+          config: {
+            relayMode: "mixed",
+            relayPlannerSource: "official",
+            relayPlannerModel: "gemini-4-neon-high",
+            relayExecutorSource: "provider",
+          },
+        },
+        [claudeId]: {
+          driver: claudeDriver,
+          displayName: "Claude Gateway",
+          enabled: true,
+          config: {},
+        },
+      },
+    };
+    await setProviders([
+      {
+        ...provider(),
+        instanceId: claudeId,
+        driver: claudeDriver,
+        displayName: "Claude Gateway",
+        auth: { status: "authenticated", type: "customEndpoint", label: "Custom API endpoint" },
+        models: [
+          {
+            slug: "claude-sonnet-4-6",
+            name: "Claude Sonnet 4.6",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      },
+      {
+        ...provider(),
+        instanceId: relayId,
+        driver: agyDriver,
+        auth: { status: "authenticated", type: "oauth-personal" },
+        models: [],
+      },
+    ]);
+    await using _screen = await render(panel({ targetInstanceId: relayId }));
+
+    const executorPicker = page.getByRole("button", { name: "Executor model" });
+    await expect.element(executorPicker).toBeVisible();
+    await userEvent.click(executorPicker);
+    await userEvent.click(page.getByText("Claude Sonnet 4.6"));
+
+    await vi.waitFor(() =>
+      expect(state.mutateProviderInstance).toHaveBeenCalledWith(
+        expect.objectContaining({
+          operation: "upsert",
+          instanceId: relayId,
+          instance: expect.objectContaining({
+            config: expect.objectContaining({
+              relayMode: "mixed",
+              relayExecutorSource: "provider",
+              relayExecutorInstanceId: claudeId,
+              relayExecutorModel: "claude-sonnet-4-6",
+            }),
+          }),
+        }),
+        {},
+      ),
+    );
+  });
+
   it("warns that resetting an enabled default-off provider turns it off", async () => {
     await setup();
     const antigravityId = ProviderInstanceId.make("antigravity");

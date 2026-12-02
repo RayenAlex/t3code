@@ -1,5 +1,5 @@
 import { expect, it } from "vite-plus/test";
-import { externalRequest, translateExternalStream } from "./OpenAiRelay.ts";
+import { codexChatGptRequest, externalRequest, translateExternalStream } from "./OpenAiRelay.ts";
 
 const target = {
   source: "external",
@@ -243,4 +243,25 @@ it("rejects unoffered tools, malformed arguments, and streams without a finish e
       Array.fromAsync(translateExternalStream("chat", stream(frames), new Set(["read_file"]))),
     ).rejects.toThrow();
   }
+});
+
+it("formats Codex ChatGPT responses requests with top-level instructions and no max_output_tokens", () => {
+  const translated = codexChatGptRequest(
+    { baseUrl: "https://chatgpt.com/backend-api/codex", model: "gpt-5.4", effort: "high" },
+    { ...request, generationConfig: { maxOutputTokens: 8192 } },
+  );
+  expect(translated.url).toBe("https://chatgpt.com/backend-api/codex/responses");
+  expect(translated.body).toMatchObject({
+    model: "gpt-5.4",
+    instructions: "System",
+    store: false,
+    stream: true,
+    reasoning: { effort: "high" },
+    input: [
+      { role: "user", content: "Read the fixture" },
+      { type: "function_call", call_id: "call-example" },
+      { type: "function_call_output", call_id: "call-example" },
+    ],
+  });
+  expect(translated.body).not.toHaveProperty("max_output_tokens");
 });

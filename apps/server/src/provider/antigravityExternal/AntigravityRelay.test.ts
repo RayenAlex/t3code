@@ -1,9 +1,14 @@
 // @effect-diagnostics globalFetch:off nodeBuiltinImport:off -- Exercise the loopback HTTP and CONNECT listeners.
 import * as NodeHttp from "node:http";
+import { ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import { describe, expect, it } from "@effect/vitest";
 import { makeAntigravityRelay } from "./AntigravityRelay.ts";
+import {
+  ProviderRelayResolutionError,
+  type ResolvedProviderBackend,
+} from "./ProviderRelayResolver.ts";
 import {
   ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID,
   ANTIGRAVITY_RELAY_PLANNER_MODEL_ID,
@@ -561,6 +566,198 @@ describe("isolated Cloud Code relay", () => {
         const fpDifferentSource = relayTargetFingerprint("executor", officialExecutor);
         expect(fpA).not.toBe(fpDifferentModel);
         expect(fpA).not.toBe(fpDifferentSource);
+      }),
+  );
+
+  it.live(
+    "routes connected T3 provider executors across Anthropic, Codex ChatGPT, Gemini API, and Cloud Code",
+    () =>
+      Effect.gen(function* () {
+        const providerTarget = {
+          source: "provider",
+          instanceId: ProviderInstanceId.make("claude_custom"),
+          model: "claude-sonnet-4-6",
+        } as const;
+
+        const runWithBackend = (
+          backend: Effect.Effect<ResolvedProviderBackend, ProviderRelayResolutionError>,
+          fetchHandler: (url: string, init: RequestInit) => Promise<Response>,
+          verify: (endpoint: string) => Promise<void>,
+        ) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const relay = yield* makeAntigravityRelay(
+                { planner, executor: providerTarget },
+                { resolveProviderTarget: () => backend },
+              ).pipe(
+                Effect.provide(FetchHttpClient.layer),
+                Effect.provideService(FetchHttpClient.Fetch, (url, init) =>
+                  fetchHandler(String(url), init ?? {}),
+                ),
+              );
+              yield* Effect.promise(() => verify(relay.cloudEndpoint));
+            }),
+          );
+
+        // 1. Anthropic custom endpoint
+        const anthropicCalls: Array<{ url: string; headers: Headers; body: unknown }> = [];
+        yield* runWithBackend(
+          Effect.succeed({
+            kind: "anthropic",
+            baseUrl: "https://claude-gw.example",
+            authToken: "claude-gw-token",
+            model: "claude-sonnet-4-6",
+            forbiddenMarkers: ["https://claude-gw.example", "claude-gw.example"],
+          }),
+          async (url, init) => {
+            anthropicCalls.push({
+              url,
+              headers: new Headers(init.headers),
+              body: JSON.parse(String(init.body)),
+            });
+            if (url.endsWith(":fetchAvailableModels")) return Response.json(officialModels);
+            if (url.endsWith("/v1/messages")) {
+              return sse(
+                { type: "message_start", message: { usage: { input_tokens: 10 } } },
+                {
+                  type: "content_block_start",
+                  index: 0,
+                  content_block: { type: "text", text: "from anthropic" },
+                },
+                {
+                  type: "message_delta",
+                  delta: { stop_reason: "end_turn" },
+                  usage: { output_tokens: 4 },
+                },
+                { type: "message_stop" },
+              );
+            }
+            return Response.json({});
+          },
+          async (endpoint) => {
+            await post(endpoint, "/v1internal:fetchAvailableModels", {});
+            const res = await post(
+              endpoint,
+              "/v1internal:streamGenerateContent?alt=sse",
+              request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+            );
+            expect(res.status).toBe(200);
+            expect(await res.text()).toContain("from anthropic");
+            const apiCall = anthropicCalls.find((c) => c.url.endsWith("/v1/messages"));
+            expect(apiCall?.headers.get("authorization")).toBe("Bearer claude-gw-token");
+            expect(apiCall?.headers.get("anthropic-version")).toBe("2023-06-01");
+          },
+        );
+
+        // 2. Codex ChatGPT OAuth backend
+        const codexCalls: Array<{ url: string; headers: Headers; body: unknown }> = [];
+        yield* runWithBackend(
+          Effect.succeed({
+            kind: "codexChatGpt",
+            baseUrl: "https://chatgpt.com/backend-api/codex",
+            accessToken: "chatgpt-token",
+            accountId: "acct_99",
+            model: "gpt-5.4",
+            forbiddenMarkers: ["https://chatgpt.com", "chatgpt.com"],
+          }),
+          async (url, init) => {
+            codexCalls.push({
+              url,
+              headers: new Headers(init.headers),
+              body: JSON.parse(String(init.body)),
+            });
+            if (url.endsWith(":fetchAvailableModels")) return Response.json(officialModels);
+            return sse(
+              { type: "response.output_text.delta", delta: "from codex" },
+              { type: "response.completed", response: {} },
+            );
+          },
+          async (endpoint) => {
+            await post(endpoint, "/v1internal:fetchAvailableModels", {});
+            const res = await post(
+              endpoint,
+              "/v1internal:streamGenerateContent?alt=sse",
+              request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+            );
+            expect(res.status).toBe(200);
+            expect(await res.text()).toContain("from codex");
+            const apiCall = codexCalls.find((c) => c.url.endsWith("/responses"));
+            expect(apiCall?.headers.get("authorization")).toBe("Bearer chatgpt-token");
+            expect(apiCall?.headers.get("chatgpt-account-id")).toBe("acct_99");
+          },
+        );
+
+        // 3. Another Antigravity Google account (Cloud Code)
+        const cloudCalls: Array<{ url: string; headers: Headers; body: unknown }> = [];
+        yield* runWithBackend(
+          Effect.succeed({
+            kind: "cloudCode",
+            origin: "https://daily-cloudcode-pa.googleapis.com",
+            accessToken: "other-account-token",
+            model: "gemini-4-neon",
+            effort: "xhigh",
+            userAgent: "antigravity/test",
+            forbiddenMarkers: [],
+          }),
+          async (url, init) => {
+            cloudCalls.push({
+              url,
+              headers: new Headers(init.headers),
+              body: JSON.parse(String(init.body)),
+            });
+            if (url.endsWith(":loadCodeAssist")) {
+              return Response.json({ cloudaicompanionProject: "other-project" });
+            }
+            if (url.endsWith(":fetchAvailableModels")) return Response.json(officialModels);
+            return sse({
+              response: {
+                candidates: [
+                  {
+                    content: { role: "model", parts: [{ text: "from other google account" }] },
+                    finishReason: "STOP",
+                  },
+                ],
+              },
+            });
+          },
+          async (endpoint) => {
+            await post(endpoint, "/v1internal:fetchAvailableModels", {});
+            const res = await post(
+              endpoint,
+              "/v1internal:streamGenerateContent?alt=sse",
+              request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+            );
+            expect(res.status).toBe(200);
+            expect(await res.text()).toContain("from other google account");
+            const genCall = cloudCalls.at(-1);
+            expect(genCall?.headers.get("authorization")).toBe("Bearer other-account-token");
+            expect(genCall?.body).toMatchObject({
+              project: "other-project",
+              model: "gemini-4-neon-xhigh",
+            });
+          },
+        );
+
+        // 4. Resolution failure returns readable 502
+        yield* runWithBackend(
+          Effect.fail(new ProviderRelayResolutionError({ detail: "Target provider is disabled." })),
+          async (url) => {
+            if (url.endsWith(":fetchAvailableModels")) return Response.json(officialModels);
+            return Response.json({});
+          },
+          async (endpoint) => {
+            await post(endpoint, "/v1internal:fetchAvailableModels", {});
+            const res = await post(
+              endpoint,
+              "/v1internal:streamGenerateContent?alt=sse",
+              request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+            );
+            expect(res.status).toBe(502);
+            expect(await res.json()).toEqual({
+              error: { code: 502, message: "Target provider is disabled." },
+            });
+          },
+        );
       }),
   );
 });

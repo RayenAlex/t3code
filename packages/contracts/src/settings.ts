@@ -893,11 +893,16 @@ const antigravityGcpFieldVisibility = {
 
 const AntigravityRelayMode = Schema.Literals(["off", "external-only", "mixed"]);
 const AntigravityRelaySource = Schema.Literals(["external", "official"]);
+const AntigravityRelayExecutorSource = Schema.Literals(["external", "official", "provider"]);
 const AntigravityRelayWireApi = Schema.Literals(["chat", "responses"]);
 
 const relaySourceOptions = [
   { value: "external", label: "External API" },
   { value: "official", label: "Google account catalog" },
+] as const;
+const relayExecutorSourceOptions = [
+  ...relaySourceOptions,
+  { value: "provider", label: "Connected T3 agent" },
 ] as const;
 const relayWireApiOptions = [
   { value: "chat", label: "Chat Completions" },
@@ -965,7 +970,18 @@ const antigravityRelaySettingsFields = {
   relayPlannerApiKey: plannerRelayFields.apiKey,
   relayPlannerWireApi: plannerRelayFields.wireApi,
   relayPlannerEffort: plannerRelayFields.effort,
-  relayExecutorSource: executorRelayFields.source,
+  relayExecutorSource: Schema.optionalKey(AntigravityRelayExecutorSource).pipe(
+    Schema.annotateKey({
+      title: "Executor source",
+      providerSettingsForm: { control: "select", options: relayExecutorSourceOptions },
+    }),
+  ),
+  relayExecutorInstanceId: Schema.optionalKey(ProviderInstanceId).pipe(
+    Schema.annotateKey({
+      title: "Executor agent",
+      providerSettingsForm: { clearWhenEmpty: "omit" },
+    }),
+  ),
   relayExecutorModel: executorRelayFields.model,
   relayExecutorBaseUrl: executorRelayFields.baseUrl,
   relayExecutorApiKey: executorRelayFields.apiKey,

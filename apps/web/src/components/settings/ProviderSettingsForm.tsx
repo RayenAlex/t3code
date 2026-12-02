@@ -8,20 +8,27 @@ import {
   isSecretReference,
   isSecretSetting,
   type EnvironmentId,
-  type ProviderInstanceId,
+  ProviderInstanceId,
   type ProviderSettingsFormAnnotation,
   type ProviderSettingsFormControl,
   type ProviderSettingsFormOption,
   type ProviderSettingsFormSchemaAnnotation,
   type SecretReference,
   type ServerProvider,
+  type UnifiedSettings,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { AlertTriangleIcon, PlusIcon, XIcon } from "lucide-react";
 
+import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
+import { getAppModelOptionsForInstance } from "../../modelSelection";
+import { NO_PROVIDER_MODEL_SELECTION, type ProviderInstanceEntry } from "../../providerInstances";
 import { providersIgnoringCheckedAtAtom } from "../../state/server";
+import { useTextGenerationTargets } from "../../textGenerators";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import type { ModelEsque } from "../chat/providerIconUtils";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
@@ -36,7 +43,7 @@ import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
 export type SettingsFormDefinition = Pick<ProviderClientDefinition, "settingsSchema"> & {
   readonly driverKind?: ProviderClientDefinition["driverKind"];
 };
-import { SettingsRow } from "./settingsLayout";
+import { SETTINGS_PICKER_TRIGGER_CLASSNAME, SettingsRow } from "./settingsLayout";
 
 export interface ProviderSettingsFieldModel {
   readonly key: string;
@@ -60,11 +67,173 @@ export interface ProviderSettingsFieldModel {
 
 export interface DeriveProviderSettingsFieldsOptions {
   readonly antigravityOfficialModels?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
+  readonly hasRelayProviderPicker?: boolean | undefined;
 }
 
 const ANTIGRAVITY_RELAY_MODEL_PREFIX = "t3-agy-relay-";
 const ANTIGRAVITY_ORCHESTRATOR_SLUG = /(?:^|-)orchestrator(?:$|-)/i;
 const ANTIGRAVITY_ORCHESTRATOR_NAME = /^orchestrator\b/i;
+const RELAY_SUPPORTED_AGENT_DRIVERS = new Set(["claudeAgent", "codex", "antigravity", "grok"]);
+
+function isAntigravityRelayInstance(
+  entry: ProviderInstanceEntry,
+  settings: Pick<UnifiedSettings, "providerInstances">,
+): boolean {
+  if (entry.driverKind !== "antigravity") return false;
+  const config = settings.providerInstances?.[entry.instanceId]?.config;
+  const mode = readProviderConfigString(config, "relayMode");
+  if (mode === "external-only" || mode === "mixed") return true;
+  return (
+    entry.models.length > 0 &&
+    entry.models.every((model) => model.slug.startsWith(ANTIGRAVITY_RELAY_MODEL_PREFIX))
+  );
+}
+
+function hasClaudeDirectEndpointEnv(
+  instanceId: ProviderInstanceId,
+  settings: Pick<UnifiedSettings, "providerInstances">,
+): boolean {
+  const variables = settings.providerInstances?.[instanceId]?.environment;
+  if (!variables) return false;
+  return variables.some(
+    (variable) =>
+      (variable.name === "ANTHROPIC_BASE_URL" ||
+        variable.name === "ANTHROPIC_API_KEY" ||
+        variable.name === "ANTHROPIC_AUTH_TOKEN") &&
+      (typeof variable.value !== "string" || variable.value.trim().length > 0),
+  );
+}
+
+function antigravityStandalonePickerModels(
+  entry: ProviderInstanceEntry,
+  selectedModel: string | null | undefined,
+): ReadonlyArray<ModelEsque> {
+  const seen = new Set<string>();
+  const models: ModelEsque[] = [];
+  for (const model of entry.models) {
+    if (
+      model.isCustom ||
+      model.slug === ANTIGRAVITY_DEFAULT_MODEL ||
+      model.slug.startsWith(ANTIGRAVITY_RELAY_MODEL_PREFIX) ||
+      ANTIGRAVITY_ORCHESTRATOR_SLUG.test(model.slug) ||
+      ANTIGRAVITY_ORCHESTRATOR_NAME.test(model.name)
+    ) {
+      continue;
+    }
+    const choices = antigravityReasoningChoices(model);
+    if (choices.length === 0) {
+      if (seen.has(model.slug)) continue;
+      seen.add(model.slug);
+      models.push({ slug: model.slug, name: model.name });
+      continue;
+    }
+    for (const choice of choices) {
+      const slug = model.slug.endsWith(`-${choice.id}`) ? model.slug : `${model.slug}-${choice.id}`;
+      if (seen.has(slug)) continue;
+      seen.add(slug);
+      models.push({ slug, name: `${model.name} (${choice.label})` });
+    }
+  }
+  const trimmedSelected = selectedModel?.trim();
+  if (trimmedSelected && !seen.has(trimmedSelected)) {
+    models.unshift({
+      slug: trimmedSelected,
+      name: trimmedSelected,
+      isUnavailable: true,
+    });
+  }
+  return models;
+}
+
+export function deriveAntigravityRelayProviderPickerData(input: {
+  readonly entries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly settings: UnifiedSettings;
+  readonly relayMode: string;
+  readonly ownerInstanceId?: ProviderInstanceId | undefined;
+  readonly selectedInstanceId?: ProviderInstanceId | undefined;
+  readonly selectedModel?: string | undefined;
+  readonly resolve?: MessageResolver | undefined;
+}): {
+  readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
+  readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
+  readonly getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
+} {
+  const resolve = input.resolve ?? m;
+  const isTextGenerator = (instanceId: ProviderInstanceId) =>
+    Object.hasOwn(input.settings.textGenerators ?? {}, instanceId);
+  const instanceEntries = input.entries.filter((entry) => {
+    if (input.ownerInstanceId !== undefined && entry.instanceId === input.ownerInstanceId) {
+      return false;
+    }
+    if (isAntigravityRelayInstance(entry, input.settings)) {
+      return false;
+    }
+    const isSelected = entry.instanceId === input.selectedInstanceId;
+    if (!entry.enabled && !isSelected) return false;
+    if (isTextGenerator(entry.instanceId)) return true;
+    if (RELAY_SUPPORTED_AGENT_DRIVERS.has(entry.driverKind)) return true;
+    return isSelected;
+  });
+
+  const entriesById = new Map(instanceEntries.map((entry) => [entry.instanceId, entry] as const));
+  const modelOptionsByInstance = new Map<ProviderInstanceId, ReadonlyArray<ModelEsque>>();
+  for (const entry of instanceEntries) {
+    const selectedForEntry =
+      entry.instanceId === input.selectedInstanceId ? input.selectedModel : null;
+    if (entry.driverKind === "antigravity" && !isTextGenerator(entry.instanceId)) {
+      modelOptionsByInstance.set(
+        entry.instanceId,
+        antigravityStandalonePickerModels(entry, selectedForEntry),
+      );
+      continue;
+    }
+    modelOptionsByInstance.set(
+      entry.instanceId,
+      getAppModelOptionsForInstance(input.settings, entry, selectedForEntry),
+    );
+  }
+
+  const getModelDisabledReason = (
+    instanceId: ProviderInstanceId,
+    _model: string,
+  ): string | null => {
+    const entry = entriesById.get(instanceId);
+    if (!entry) return null;
+    if (!entry.enabled) {
+      return resolve(msg("Enable this provider instance in Settings to use it."));
+    }
+    if (isTextGenerator(instanceId)) return null;
+    if (!RELAY_SUPPORTED_AGENT_DRIVERS.has(entry.driverKind)) {
+      return resolve(
+        msg("This provider does not expose a direct model API for Orchestrator relay."),
+      );
+    }
+    if (
+      entry.driverKind === "claudeAgent" &&
+      entry.snapshot.auth.status === "authenticated" &&
+      entry.snapshot.auth.type !== "customEndpoint" &&
+      entry.snapshot.auth.type !== "apiKey" &&
+      !hasClaudeDirectEndpointEnv(instanceId, input.settings)
+    ) {
+      return resolve(msg("Requires a Claude API key or custom API endpoint."));
+    }
+    if (entry.driverKind === "antigravity") {
+      if (entry.snapshot.auth.type === "agent-platform") {
+        return resolve(msg("Use a Google account or Gemini API key Antigravity instance."));
+      }
+      if (input.relayMode === "external-only" && entry.snapshot.auth.type !== "gemini-api-key") {
+        return resolve(
+          msg(
+            "Switch Orchestrator relay to Google + external to use a Google account Antigravity instance.",
+          ),
+        );
+      }
+    }
+    return null;
+  };
+
+  return { instanceEntries, modelOptionsByInstance, getModelDisabledReason };
+}
 
 function antigravityReasoningChoices(
   model: ServerProvider["models"][number],
@@ -203,6 +372,7 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
   ["Google + external (advanced)", msg("Google + external (advanced)")],
   ["External API", msg("External API")],
   ["Google account catalog", msg("Google account catalog")],
+  ["Connected T3 agent", msg("Connected T3 agent")],
   ["Chat Completions", msg("Chat Completions")],
   ["Responses", msg("Responses")],
   ["Planner source", msg("Planner source")],
@@ -212,6 +382,7 @@ const PACKAGE_FIELD_TEXT: ReadonlyMap<string, string> = new Map([
   ["Planner API format", msg("Planner API format")],
   ["Planner reasoning effort", msg("Planner reasoning effort")],
   ["Executor source", msg("Executor source")],
+  ["Executor agent", msg("Executor agent")],
   ["Executor model ID", msg("Executor model ID")],
   ["Executor API base URL", msg("Executor API base URL")],
   ["Executor API key", msg("Executor API key")],
@@ -447,25 +618,49 @@ export function deriveProviderSettingsFields(
       ) {
         const mode = readProviderConfigString(value, "relayMode");
         if (mode !== "external-only" && mode !== "mixed") return [];
-        if (key.endsWith("Source") && mode !== "mixed") return [];
-        const roleSource = key.startsWith("relayPlanner")
-          ? "relayPlannerSource"
-          : "relayExecutorSource";
+        if (key === "relayPlannerSource" && mode !== "mixed") return [];
+        const isPlanner = key.startsWith("relayPlanner");
+        const roleSource = isPlanner ? "relayPlannerSource" : "relayExecutorSource";
+        const sourceValue = readProviderConfigString(value, roleSource);
+        if (key === "relayExecutorInstanceId") {
+          if (sourceValue !== "provider" || fieldOptions?.hasRelayProviderPicker === true) {
+            return [];
+          }
+        }
         if (
           mode === "mixed" &&
-          readProviderConfigString(value, roleSource) === "official" &&
+          sourceValue === "official" &&
           !key.endsWith("Model") &&
           !key.endsWith("Source")
+        )
+          return [];
+        if (
+          !isPlanner &&
+          sourceValue === "provider" &&
+          key !== "relayExecutorSource" &&
+          key !== "relayExecutorInstanceId" &&
+          key !== "relayExecutorModel" &&
+          key !== "relayExecutorEffort"
         )
           return [];
       }
 
       const annotatedTitle = readFieldAnnotationString(fieldSchema, "title");
       const annotatedDescription = readFieldAnnotationString(fieldSchema, "description");
+      const relayMode =
+        definition.driverKind === "antigravity" && value !== undefined
+          ? readProviderConfigString(value, "relayMode")
+          : "";
+      const isProviderRelayExecutorModel =
+        definition.driverKind === "antigravity" &&
+        value !== undefined &&
+        (relayMode === "mixed" || relayMode === "external-only") &&
+        key === "relayExecutorModel" &&
+        readProviderConfigString(value, "relayExecutorSource") === "provider";
       const isOfficialRelayModel =
         definition.driverKind === "antigravity" &&
         value !== undefined &&
-        readProviderConfigString(value, "relayMode") === "mixed" &&
+        relayMode === "mixed" &&
         ((key === "relayPlannerModel" &&
           readProviderConfigString(value, "relayPlannerSource") === "official") ||
           (key === "relayExecutorModel" &&
@@ -486,6 +681,23 @@ export function deriveProviderSettingsFields(
               ]
             : officialModelOptions
           : undefined;
+      const selectOptions =
+        formAnnotation.control === "select" && formAnnotation.options
+          ? formAnnotation.options
+              .filter(
+                (option) =>
+                  !(
+                    definition.driverKind === "antigravity" &&
+                    key === "relayExecutorSource" &&
+                    relayMode === "external-only" &&
+                    option.value === "official"
+                  ),
+              )
+              .map((option) => ({
+                ...option,
+                label: packageFieldText(option.label, resolve),
+              }))
+          : undefined;
       return [
         {
           key,
@@ -494,14 +706,24 @@ export function deriveProviderSettingsFields(
           label:
             isLocalAcp && key === "commandPath"
               ? resolve(msg("Executable"))
-              : annotatedTitle !== undefined
-                ? packageFieldText(annotatedTitle, resolve)
-                : titleizeFieldKey(key),
+              : isProviderRelayExecutorModel
+                ? resolve(msg("Executor model"))
+                : annotatedTitle !== undefined
+                  ? packageFieldText(annotatedTitle, resolve)
+                  : titleizeFieldKey(key),
           ...(isLocalAcp && key === "commandPath"
             ? { description: resolve(msg("Executable name or path on this environment.")) }
-            : annotatedDescription !== undefined
-              ? { description: packageFieldText(annotatedDescription, resolve) }
-              : {}),
+            : isProviderRelayExecutorModel
+              ? {
+                  description: resolve(
+                    msg(
+                      "Choose a model from a connected Claude (API key or custom endpoint), Codex, Antigravity, Grok, or model API provider.",
+                    ),
+                  ),
+                }
+              : annotatedDescription !== undefined
+                ? { description: packageFieldText(annotatedDescription, resolve) }
+                : {}),
           ...(resolvedOfficialOptions !== undefined
             ? { placeholder: resolve(msg("Choose a model")) }
             : isLocalAcp && key === "commandPath"
@@ -518,13 +740,8 @@ export function deriveProviderSettingsFields(
           accepts: fieldAcceptsString(fieldSchema),
           ...(resolvedOfficialOptions !== undefined
             ? { options: resolvedOfficialOptions, allowEmptyOption: true }
-            : formAnnotation.control === "select" && formAnnotation.options
-              ? {
-                  options: formAnnotation.options.map((option) => ({
-                    ...option,
-                    label: packageFieldText(option.label, resolve),
-                  })),
-                }
+            : selectOptions !== undefined
+              ? { options: selectOptions }
               : {}),
         } satisfies ProviderSettingsFieldModel,
       ];
@@ -706,6 +923,9 @@ export function nextProviderConfigWithFieldValue(
     delete base[field.key];
   } else if (field.accepts?.(value) !== false) {
     base[field.key] = value;
+  }
+  if (field.key === "relayExecutorSource" && value !== "provider") {
+    delete base.relayExecutorInstanceId;
   }
   return Object.keys(base).length > 0 ? base : undefined;
 }
@@ -1128,6 +1348,131 @@ function ProviderSettingsFieldRow({
   );
 }
 
+function AntigravityRelayExecutorModelField({
+  field,
+  value,
+  idPrefix,
+  variant,
+  onChange,
+  managedReason,
+  environmentId,
+  instanceId,
+  providers,
+}: {
+  readonly field: ProviderSettingsFieldModel;
+  readonly value: unknown;
+  readonly idPrefix: string;
+  readonly variant: ProviderSettingsFormProps["variant"];
+  readonly onChange: ProviderSettingsFormProps["onChange"];
+  readonly managedReason?: string | undefined;
+  readonly environmentId: EnvironmentId;
+  readonly instanceId?: ProviderInstanceId | undefined;
+  readonly providers: ReadonlyArray<ServerProvider>;
+}) {
+  const gt = useGT();
+  const resolve = useMessages();
+  const settings = useEnvironmentSettings(environmentId);
+  const relayMode = readProviderConfigString(value, "relayMode");
+  const rawInstanceId = readProviderConfigString(value, "relayExecutorInstanceId");
+  const selectedInstanceId = rawInstanceId ? ProviderInstanceId.make(rawInstanceId) : undefined;
+  const selectedModel = readProviderConfigString(value, "relayExecutorModel");
+  const targets = useTextGenerationTargets({
+    environmentId,
+    settings,
+    providers,
+    projectId: null,
+    selections:
+      selectedInstanceId && selectedModel
+        ? [{ instanceId: selectedInstanceId, model: selectedModel }]
+        : [],
+  });
+  const pickerData = deriveAntigravityRelayProviderPickerData({
+    entries: targets.entries,
+    settings,
+    relayMode,
+    ownerInstanceId: instanceId,
+    selectedInstanceId,
+    selectedModel,
+    resolve,
+  });
+  const hasSelectedEntry =
+    selectedInstanceId !== undefined &&
+    pickerData.instanceEntries.some((entry) => entry.instanceId === selectedInstanceId);
+  const triggerLabel =
+    selectedInstanceId && selectedModel
+      ? hasSelectedEntry
+        ? undefined
+        : selectedModel
+      : gt("Choose a model");
+
+  const handleSelect = (nextInstanceId: ProviderInstanceId, nextModel: string) => {
+    const base: Record<string, unknown> =
+      value !== null && typeof value === "object" ? { ...(value as Record<string, unknown>) } : {};
+    onChange({
+      ...base,
+      relayExecutorSource: "provider",
+      relayExecutorInstanceId: nextInstanceId,
+      relayExecutorModel: nextModel,
+    });
+  };
+
+  const picker = (
+    <ProviderModelPicker
+      environmentId={environmentId}
+      activeInstanceId={selectedInstanceId ?? NO_PROVIDER_MODEL_SELECTION.instanceId}
+      model={selectedModel}
+      lockedProvider={null}
+      instanceEntries={pickerData.instanceEntries}
+      modelOptionsByInstance={pickerData.modelOptionsByInstance}
+      getModelDisabledReason={pickerData.getModelDisabledReason}
+      triggerClassName={cn(
+        SETTINGS_PICKER_TRIGGER_CLASSNAME,
+        variant === "settings"
+          ? "w-full justify-between @min-[32rem]/settings-row:w-56"
+          : cn("w-full justify-between", variant === "card" && "mt-1.5"),
+      )}
+      {...(triggerLabel !== undefined ? { triggerLabel } : {})}
+      triggerAriaLabel={field.label}
+      onInstanceModelChange={handleSelect}
+    />
+  );
+
+  const inputId = `${idPrefix}-${field.key}`;
+  if (variant === "settings") {
+    const descriptionId = field.description ? `${inputId}-description` : undefined;
+    return (
+      <SettingsRow
+        title={field.label}
+        description={
+          field.description ? <span id={descriptionId}>{field.description}</span> : undefined
+        }
+        control={picker}
+        managed={managedReason}
+      />
+    );
+  }
+
+  return (
+    <FieldFrame variant={variant}>
+      <div className={cn(variant === "card" && "block")}>
+        <span className="text-xs font-medium text-foreground">{field.label}</span>
+        {picker}
+        {field.description ? (
+          <span
+            className={
+              variant === "dialog"
+                ? "text-2xs text-muted-foreground"
+                : "mt-1 block text-xs text-muted-foreground"
+            }
+          >
+            {field.description}
+          </span>
+        ) : null}
+      </div>
+    </FieldFrame>
+  );
+}
+
 function AntigravityProviderSettingsForm(
   props: ProviderSettingsFormProps & { readonly environmentId: EnvironmentId },
 ) {
@@ -1137,7 +1482,11 @@ function AntigravityProviderSettingsForm(
     props.instanceId,
   );
   return (
-    <ProviderSettingsFormBody {...props} antigravityOfficialModels={antigravityOfficialModels} />
+    <ProviderSettingsFormBody
+      {...props}
+      antigravityOfficialModels={antigravityOfficialModels}
+      antigravityProviders={providers}
+    />
   );
 }
 
@@ -1156,13 +1505,21 @@ function ProviderSettingsFormBody({
   onChange,
   managed,
   environmentId,
+  instanceId,
   antigravityOfficialModels,
+  antigravityProviders,
 }: ProviderSettingsFormProps & {
   readonly antigravityOfficialModels?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
+  readonly antigravityProviders?: ReadonlyArray<ServerProvider> | undefined;
 }) {
   const resolve = useMessages();
+  const hasRelayProviderPicker =
+    definition.driverKind === "antigravity" &&
+    environmentId !== undefined &&
+    antigravityProviders !== undefined;
   const fields = deriveProviderSettingsFields(definition, value ?? {}, resolve, {
     antigravityOfficialModels,
+    hasRelayProviderPicker,
   });
   const isLocalAcp =
     definition.driverKind === "acpRegistry" &&
@@ -1174,38 +1531,65 @@ function ProviderSettingsFormBody({
 
   return (
     <>
-      {fields.map((field) => (
-        <Fragment key={field.key}>
-          <ProviderSettingsFieldRow
-            field={field}
-            value={value}
-            idPrefix={idPrefix}
-            variant={variant}
-            onChange={onChange}
-            managedReason={managed?.keys.has(field.key) ? managed.reason : undefined}
-            environmentId={environmentId}
-          />
-          {definition.driverKind === "antigravity" &&
-          field.key === "relayMode" &&
-          readProviderConfigString(value, "relayMode") === "mixed" ? (
-            <div className="px-4 pb-3">
-              <Alert variant="error">
-                <AlertTriangleIcon />
-                <AlertTitle>
-                  <T>Mixed model routing is enabled</T>
-                </AlertTitle>
-                <AlertDescription>
-                  <T>
-                    Google and the external provider can receive conversation text and handoff
-                    summaries. Tool traces do not cross providers, but summaries may still contain
-                    sensitive content.
-                  </T>
-                </AlertDescription>
-              </Alert>
-            </div>
-          ) : null}
-        </Fragment>
-      ))}
+      {fields.map((field) => {
+        const useRelayProviderPicker =
+          hasRelayProviderPicker &&
+          field.key === "relayExecutorModel" &&
+          readProviderConfigString(value, "relayExecutorSource") === "provider";
+        const fieldManagedReason = useRelayProviderPicker
+          ? managed?.keys.has("relayExecutorModel") || managed?.keys.has("relayExecutorInstanceId")
+            ? managed.reason
+            : undefined
+          : managed?.keys.has(field.key)
+            ? managed.reason
+            : undefined;
+        return (
+          <Fragment key={field.key}>
+            {useRelayProviderPicker ? (
+              <AntigravityRelayExecutorModelField
+                field={field}
+                value={value}
+                idPrefix={idPrefix}
+                variant={variant}
+                onChange={onChange}
+                managedReason={fieldManagedReason}
+                environmentId={environmentId}
+                instanceId={instanceId}
+                providers={antigravityProviders}
+              />
+            ) : (
+              <ProviderSettingsFieldRow
+                field={field}
+                value={value}
+                idPrefix={idPrefix}
+                variant={variant}
+                onChange={onChange}
+                managedReason={fieldManagedReason}
+                environmentId={environmentId}
+              />
+            )}
+            {definition.driverKind === "antigravity" &&
+            field.key === "relayMode" &&
+            readProviderConfigString(value, "relayMode") === "mixed" ? (
+              <div className="px-4 pb-3">
+                <Alert variant="error">
+                  <AlertTriangleIcon />
+                  <AlertTitle>
+                    <T>Mixed model routing is enabled</T>
+                  </AlertTitle>
+                  <AlertDescription>
+                    <T>
+                      Google and the external provider can receive conversation text and handoff
+                      summaries. Tool traces do not cross providers, but summaries may still contain
+                      sensitive content.
+                    </T>
+                  </AlertDescription>
+                </Alert>
+              </div>
+            ) : null}
+          </Fragment>
+        );
+      })}
       {isLocalAcp ? (
         <ProviderCommandArguments
           value={value}

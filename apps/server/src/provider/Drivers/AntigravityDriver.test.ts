@@ -1037,4 +1037,61 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         yield* h.assertClosed;
       }),
   );
+
+  it.effect(
+    "validates connected T3 agent relay executors during probe against live ServerSettings",
+    () =>
+      Effect.gen(function* () {
+        const settingsService = yield* ServerSettings.ServerSettingsService;
+        const claudeId = ProviderInstanceId.make("claude_relay_probe_test");
+        const h = yield* makeHarness({
+          config: {
+            relayMode: "external-only",
+            relayPlannerSource: "external",
+            relayPlannerModel: "planner-model",
+            relayPlannerBaseUrl: "https://planner.example/v1",
+            relayPlannerWireApi: "chat",
+            relayExecutorSource: "provider",
+            relayExecutorInstanceId: claudeId,
+            relayExecutorModel: "claude-sonnet-4-6",
+          },
+        });
+
+        const before = yield* h.instance.snapshot.refresh;
+        expect(before.status).toBe("error");
+        expect(before.message).toContain(claudeId);
+
+        yield* settingsService.updateProviderInstance({
+          operation: "upsert",
+          instanceId: claudeId,
+          instance: {
+            driver: ProviderDriverKind.make("claudeAgent"),
+            enabled: true,
+            environment: [
+              {
+                name: "CLAUDE_CONFIG_DIR",
+                value: h.path.join(h.profileDirectory, "claude-config"),
+                sensitive: false,
+              },
+              {
+                name: "ANTHROPIC_BASE_URL",
+                value: "https://claude-proxy.example/anthropic",
+                sensitive: false,
+              },
+              { name: "ANTHROPIC_API_KEY", value: "sk-ant-test", sensitive: true },
+            ],
+          },
+        });
+
+        const after = yield* h.instance.snapshot.refresh;
+        expect(after.installed).toBe(true);
+        expect(after.status).toBe("warning");
+        expect(after.message).not.toContain(claudeId);
+
+        yield* settingsService.updateProviderInstance({
+          operation: "remove",
+          instanceId: claudeId,
+        });
+      }),
+  );
 });

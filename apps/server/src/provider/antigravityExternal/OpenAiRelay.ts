@@ -138,14 +138,16 @@ function chatMessages(request: Record<string, unknown>) {
   return messages;
 }
 
-export function externalRequest(
-  target: Extract<RelayTarget, { source: "external" }>,
-  request: Record<string, unknown>,
-) {
-  const messages = chatMessages(request);
+export interface RelayFunctionDeclaration {
+  readonly name: string;
+  readonly description?: string;
+  readonly parameters: unknown;
+}
+
+export function parseRelayGenerationInputs(request: Record<string, unknown>) {
   const calling = record(record(request.toolConfig)?.functionCallingConfig);
   const permitted = new Set(items(calling?.allowedFunctionNames));
-  const tools = items(request.tools)
+  const tools: Array<RelayFunctionDeclaration> = items(request.tools)
     .flatMap((entry) => items(record(entry)?.functionDeclarations))
     .flatMap((entry) => {
       const tool = record(entry);
@@ -167,9 +169,8 @@ export function externalRequest(
   }
   if (calling?.mode === "ANY" && !tools.length)
     throw new Error("No allowed tools in relay request.");
-  const offered = new Set(calling?.mode === "NONE" ? [] : tools.map((tool) => tool.name));
-  const toolChoice =
-    calling?.mode === "NONE" ? "none" : calling?.mode === "ANY" ? "required" : "auto";
+  const callingMode = (calling?.mode ?? "AUTO") as "AUTO" | "ANY" | "NONE" | "VALIDATED";
+  const offered = new Set(callingMode === "NONE" ? [] : tools.map((tool) => tool.name));
   const generation = record(request.generationConfig);
   const limit = generation?.maxOutputTokens;
   const maxTokens =
@@ -177,6 +178,42 @@ export function externalRequest(
   if (generation?.responseMimeType !== undefined && generation.responseMimeType !== "text/plain") {
     throw new Error("This response format is not supported by the relay.");
   }
+  return { tools, callingMode, offered, maxTokens };
+}
+
+function responsesInput(
+  messages: ReturnType<typeof chatMessages>,
+  options?: { readonly excludeSystem?: boolean },
+) {
+  return messages.flatMap((message): ReadonlyArray<Record<string, unknown>> => {
+    if (options?.excludeSystem && message.role === "system") return [];
+    if (message.role === "tool")
+      return [
+        { type: "function_call_output", call_id: message.tool_call_id, output: message.content },
+      ];
+    const content = message.content ? [{ role: message.role, content: message.content }] : [];
+    if (!("tool_calls" in message)) return content;
+    return [
+      ...content,
+      ...message.tool_calls.map((call) => ({
+        type: "function_call",
+        call_id: call.id,
+        ...call.function,
+      })),
+    ];
+  });
+}
+
+export function externalRequest(
+  target: Pick<
+    Extract<RelayTarget, { source: "external" }>,
+    "model" | "baseUrl" | "wireApi" | "effort"
+  >,
+  request: Record<string, unknown>,
+) {
+  const messages = chatMessages(request);
+  const { tools, callingMode, offered, maxTokens } = parseRelayGenerationInputs(request);
+  const toolChoice = callingMode === "NONE" ? "none" : callingMode === "ANY" ? "required" : "auto";
   const header = {
     model: target.model,
     stream: true,
@@ -200,22 +237,7 @@ export function externalRequest(
         ...(target.effort ? { reasoning_effort: target.effort } : {}),
       },
     };
-  const input = messages.flatMap((message): ReadonlyArray<Record<string, unknown>> => {
-    if (message.role === "tool")
-      return [
-        { type: "function_call_output", call_id: message.tool_call_id, output: message.content },
-      ];
-    const content = message.content ? [{ role: message.role, content: message.content }] : [];
-    if (!("tool_calls" in message)) return content;
-    return [
-      ...content,
-      ...message.tool_calls.map((call) => ({
-        type: "function_call",
-        call_id: call.id,
-        ...call.function,
-      })),
-    ];
-  });
+  const input = responsesInput(messages);
   return {
     url: `${target.baseUrl}/responses`,
     offered,
@@ -230,6 +252,40 @@ export function externalRequest(
           }
         : {}),
       ...(maxTokens ? { max_output_tokens: maxTokens } : {}),
+      ...(target.effort ? { reasoning: { effort: target.effort } } : {}),
+    },
+  };
+}
+
+export function codexChatGptRequest(
+  target: { readonly baseUrl: string; readonly model: string; readonly effort?: string },
+  request: Record<string, unknown>,
+) {
+  const messages = chatMessages(request);
+  const { tools, callingMode, offered } = parseRelayGenerationInputs(request);
+  const toolChoice = callingMode === "NONE" ? "none" : callingMode === "ANY" ? "required" : "auto";
+  const instructions =
+    messages
+      .filter((message) => message.role === "system")
+      .map((message) => message.content)
+      .join("\n\n") || "You are a helpful coding assistant.";
+  const input = responsesInput(messages, { excludeSystem: true });
+  return {
+    url: `${target.baseUrl}/responses`,
+    offered,
+    body: {
+      model: target.model,
+      instructions,
+      input,
+      stream: true,
+      store: false,
+      ...(tools.length
+        ? {
+            tools: tools.map((fn) => ({ type: "function", strict: false, ...fn })),
+            tool_choice: toolChoice,
+            parallel_tool_calls: false,
+          }
+        : {}),
       ...(target.effort ? { reasoning: { effort: target.effort } } : {}),
     },
   };

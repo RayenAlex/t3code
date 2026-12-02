@@ -17,6 +17,7 @@ import {
 } from "@t3tools/shared/nodeRuntime";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Signature from "effect/crypto/Signature";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
@@ -90,7 +91,12 @@ import {
 } from "@t3tools/provider-core/server/driver";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
+import * as ServerEnvironment from "../../environment/ServerEnvironment.ts";
+import { makeCodexChatGptAuth } from "../CodexChatGptAuth.ts";
 import { makeAntigravityRelay } from "../antigravityExternal/AntigravityRelay.ts";
+import { makeProviderRelayResolver } from "../antigravityExternal/ProviderRelayResolver.ts";
 import {
   ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID,
   ANTIGRAVITY_RELAY_PLANNER_MODEL_ID,
@@ -180,25 +186,85 @@ export const AntigravityDriver: ProviderDriver<
       gcpProject: settings.gcpProject,
       gcpLocation: settings.gcpLocation,
     };
-    const relayConfig = resolveRelayConfig(settings);
+    const relayConfig = resolveRelayConfig(settings, { instanceId });
     const relayEnabled = settings.relayMode !== undefined && settings.relayMode !== "off";
     const authConfigIssue = relayConfig.issue ?? antigravityAuthConfigIssue(auth);
+    const hostEnvironment = yield* HostProcess.Environment;
+    const homeDirectory = yield* HostProcess.HomeDirectory;
+    const platform = yield* HostProcess.Platform;
+    const architecture = yield* HostProcess.Architecture;
+    const secretResolver = Option.getOrUndefined(
+      yield* Effect.serviceOption(SecretResolver.SecretResolver),
+    );
+    const serverSecretStore = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerSecretStore.ServerSecretStore),
+    );
+    const serverEnvironmentIdentity = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity),
+    );
+    const signature = Option.getOrUndefined(yield* Effect.serviceOption(Signature.Signature));
+    const readManagedCodexToken =
+      serverSecretStore && serverEnvironmentIdentity && signature
+        ? (targetInstanceId: typeof instanceId) =>
+            makeCodexChatGptAuth({ instanceId: targetInstanceId }).pipe(
+              Effect.flatMap((codexAuth) => codexAuth.access),
+              Effect.map((credentials) => credentials.accessToken),
+              Effect.scoped,
+              Effect.provideService(HttpClient.HttpClient, httpClient),
+              Effect.provideService(ServerSecretStore.ServerSecretStore, serverSecretStore),
+              Effect.provideService(SecureRandom.SecureRandom, random),
+              Effect.provideService(Digest.Digest, digest),
+              Effect.provideService(Signature.Signature, signature),
+              Effect.provideService(
+                ServerEnvironment.ServerEnvironmentIdentity,
+                serverEnvironmentIdentity,
+              ),
+            )
+        : undefined;
+    const providerRelayExecutor =
+      relayConfig.config?.executor.source === "provider" ? relayConfig.config.executor : undefined;
+    const providerRelayResolver =
+      providerRelayExecutor === undefined ||
+      settings.relayMode === undefined ||
+      settings.relayMode === "off"
+        ? undefined
+        : makeProviderRelayResolver({
+            ownerInstanceId: instanceId,
+            relayMode: settings.relayMode,
+            stateDir: host.paths.stateDir,
+            getSettings: host.settings.get,
+            hostEnvironment,
+            homeDirectory,
+            platform,
+            architecture,
+            fileSystem,
+            path,
+            digest,
+            httpClient,
+            secretResolver,
+            readManagedCodexToken,
+          });
+    const validateRelayProviderTarget = () =>
+      providerRelayResolver && providerRelayExecutor
+        ? providerRelayResolver.validate(providerRelayExecutor)
+        : Effect.succeed<string | null>(null);
     const instanceScope = yield* Effect.scope;
     const startRelay =
       relayConfig.config === undefined
         ? undefined
         : yield* Effect.cached(
-            makeAntigravityRelay(relayConfig.config).pipe(
+            makeAntigravityRelay(
+              relayConfig.config,
+              providerRelayResolver
+                ? { resolveProviderTarget: providerRelayResolver.resolve }
+                : undefined,
+            ).pipe(
               Scope.provide(instanceScope),
               Effect.provideService(HttpClient.HttpClient, httpClient),
             ),
           );
     const processEnvironment = yield* mergeProviderInstanceEnvironment(environment);
-    const userHome = resolveAntigravityUserHome(
-      yield* HostProcess.Platform,
-      processEnvironment,
-      yield* HostProcess.HomeDirectory,
-    );
+    const userHome = resolveAntigravityUserHome(platform, processEnvironment, homeDirectory);
     const directories = yield* resolveAntigravityInstanceDirectories(
       host.paths.stateDir,
       instanceId,
@@ -335,6 +401,14 @@ export const AntigravityDriver: ProviderDriver<
           instanceId,
           operation: "configure",
           detail: authConfigIssue,
+        });
+      }
+      const relayProviderIssue = yield* validateRelayProviderTarget();
+      if (relayProviderIssue !== null) {
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "configure",
+          detail: relayProviderIssue,
         });
       }
       // Thread variables affect the child environment, while health and startup select the same provider executable.
@@ -711,6 +785,14 @@ export const AntigravityDriver: ProviderDriver<
           detail: authConfigIssue,
         });
       }
+      const relayProviderIssue = yield* validateRelayProviderTarget();
+      if (relayProviderIssue !== null) {
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "configure",
+          detail: relayProviderIssue,
+        });
+      }
       const executable = yield* installation.resolve(settings.binaryPath, processEnvironment).pipe(
         Effect.mapError(
           (cause) =>
@@ -792,9 +874,15 @@ export const AntigravityDriver: ProviderDriver<
       canWarmUpCatalog:
         authConfigIssue !== null
           ? Effect.succeed(false)
-          : hasAntigravityStoredCredentials({ profileDirectory, auth }).pipe(
-              Effect.provideService(FileSystem.FileSystem, fileSystem),
-              Effect.provideService(Path.Path, path),
+          : validateRelayProviderTarget().pipe(
+              Effect.flatMap((issue) =>
+                issue !== null
+                  ? Effect.succeed(false)
+                  : hasAntigravityStoredCredentials({ profileDirectory, auth }).pipe(
+                      Effect.provideService(FileSystem.FileSystem, fileSystem),
+                      Effect.provideService(Path.Path, path),
+                    ),
+              ),
             ),
       warmUpCatalog: Effect.suspend((): Effect.Effect<void, ProviderDriverError> =>
         runRefreshModels(),
