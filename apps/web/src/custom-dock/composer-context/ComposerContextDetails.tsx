@@ -2,7 +2,7 @@ import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/contex
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { OrchestrationV2Subagent, ScopedThreadRef } from "@t3tools/contracts";
-import { msg, useGT, useLocale, useMessages } from "gt-react";
+import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react";
 import { ArrowUpRight, Bot } from "lucide-react";
 
 import { Button } from "~/components/ui/button";
@@ -90,7 +90,7 @@ function UsageRow({
   readonly format: ReturnType<typeof numberFormats>;
 }) {
   const gt = useGT();
-  const unavailable = value === null ? gt("Not reported") : undefined;
+  const unavailable = value === null ? gt`Not reported` : undefined;
   return (
     <div
       className={`grid grid-cols-[minmax(0,1fr)_auto_minmax(3rem,auto)] items-center gap-x-2 ${muted || value === null || value === 0 ? "text-muted-foreground" : ""}`}
@@ -163,7 +163,7 @@ function SubagentCard({
   const rate = telemetry?.turnAvgOutputTps ?? null;
   const percent = usage?.usedPercentage ?? null;
   const model = agent.executedModel ?? agent.model ?? agent.modelSelection?.model;
-  const title = agent.title ?? gt("Subagent");
+  const title = agent.title ?? gt`Subagent`;
   const start = timestampMs(agent.startedAt);
   const end = timestampMs(agent.completedAt);
   const elapsed = start !== null && end !== null && end >= start ? end - start : null;
@@ -198,7 +198,7 @@ function SubagentCard({
           </span>
         </div>
       ) : (
-        <p className="text-2xs text-muted-foreground">{gt("Context usage not reported")}</p>
+        <p className="text-2xs text-muted-foreground">{gt`Context usage not reported`}</p>
       )}
       {elapsed !== null ||
       processed !== null ||
@@ -208,21 +208,15 @@ function SubagentCard({
       childScope !== null ? (
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-2xs text-muted-foreground tabular-nums">
           {elapsed === null ? null : (
-            <span>{gt("{seconds} s", { seconds: format.decimal(elapsed / 1000) })}</span>
+            <span>{gt`${{ seconds: format.decimal(elapsed / 1000) }} s`}</span>
           )}
           {processed === null ? null : (
-            <span>{gt("Total {tokens}", { tokens: format.tokens(processed) })}</span>
+            <span>{gt`Total ${{ tokens: format.tokens(processed) }}`}</span>
           )}
           {cacheHitRate === null ? null : (
-            <span>
-              {gt("Cache hit {percentage}", {
-                percentage: format.percent(cacheHitRate * 100),
-              })}
-            </span>
+            <span>{gt`Cache hit ${{ percentage: format.percent(cacheHitRate * 100) }}`}</span>
           )}
-          {rate === null ? null : (
-            <span>{gt("{value} tok/s", { value: format.decimal(rate) })}</span>
-          )}
+          {rate === null ? null : <span>{gt`${{ value: format.decimal(rate) }} tok/s`}</span>}
           {cost === null ? null : <span>{cost}</span>}
           {childScope !== null ? (
             <div className="ms-auto">
@@ -230,7 +224,7 @@ function SubagentCard({
                 type="button"
                 size="micro"
                 variant="ghost-muted"
-                aria-label={gt("Open subagent thread: {title}", { title })}
+                aria-label={gt`Open subagent thread: ${{ title }}`}
                 onClick={() => {
                   onClose();
                   if (agent.childThreadId) {
@@ -244,7 +238,7 @@ function SubagentCard({
                   }
                 }}
               >
-                {gt("View")} <ArrowUpRight />
+                {gt`View`} <ArrowUpRight />
               </Button>
             </div>
           ) : null}
@@ -293,21 +287,22 @@ export function ComposerContextDetails({
       <section className="space-y-2.5 px-4 pt-3 pb-3">
         <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <div className="flex items-center gap-1.5">
-            <PopoverTitle>{gt("Context window")}</PopoverTitle>
+            <PopoverTitle>{gt`Context window`}</PopoverTitle>
             {details === null ? null : (
               <span className="rounded-full bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground">
-                {gt("Classification estimate")}
+                {gt`Classification estimate`}
               </span>
             )}
           </div>
           {details && details.compactions > 0 ? (
             <span
               className="rounded-full bg-muted px-1.5 py-0.5 text-2xs text-muted-foreground"
-              aria-description={gt("Completed compactions in loaded history")}
+              aria-description={gt`Completed compactions in loaded history`}
             >
-              {gt("Compacted {count, plural, one {once} other {{count} times}}", {
-                count: details.compactions,
-              })}
+              {gt`Compacted ${plural(
+                { count: details.compactions },
+                { one: "once", other: part`${{ count: details.compactions }} times` },
+              )}`}
             </span>
           ) : null}
         </header>
@@ -316,8 +311,8 @@ export function ComposerContextDetails({
             <div className="flex items-baseline justify-between gap-2 tabular-nums">
               <span className={`font-semibold ${occupancyTone(percent)}`}>
                 {percent === null
-                  ? gt("Capacity not reported")
-                  : gt("{percentage} used", { percentage: format.percent(percent) })}
+                  ? gt`Capacity not reported`
+                  : gt`${{ percentage: format.percent(percent) }} used`}
               </span>
               <span className="text-muted-foreground">
                 {format.tokens(usage.usedTokens)} / {max === null ? "–" : format.tokens(max)}
@@ -360,36 +355,32 @@ export function ComposerContextDetails({
               ))}
             </dl>
             <p className="text-2xs text-muted-foreground">
-              {gt(
-                "Estimated from visible records. Other overhead includes unattributed tokens; a dash means no data.",
-              )}
+              {gt`Estimated from visible records. Other overhead includes unattributed tokens; a dash means no data.`}
             </p>
           </>
         ) : (
           <p className="text-muted-foreground">
-            {gt("The provider has not reported context usage yet.")}
+            {gt`The provider has not reported context usage yet.`}
           </p>
         )}
       </section>
       <section className="space-y-2 border-t border-border/70 px-4 py-2.5">
         {turnAverage === null ? null : (
           <p className="text-muted-foreground tabular-nums">
-            {gt("Turn average: {rate}", {
-              rate: gt("{value} tok/s", { value: format.decimal(turnAverage) }),
-            })}
+            {gt`Turn average: ${{ rate: gt`${{ value: format.decimal(turnAverage) }} tok/s` }}`}
           </p>
         )}
         {cache ? (
           <dl className="space-y-1.5 border-b border-border/60 pb-2">
             <UsageRow
-              label={gt("Cached input")}
+              label={gt`Cached input`}
               color="bg-primary"
               value={cache.cached}
               denominator={cache.cached + cache.uncached}
               format={format}
             />
             <UsageRow
-              label={gt("Uncached input")}
+              label={gt`Uncached input`}
               color="bg-success-foreground"
               value={cache.uncached}
               denominator={cache.cached + cache.uncached}
@@ -400,15 +391,10 @@ export function ComposerContextDetails({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-2xs text-muted-foreground">
             {threshold === null
-              ? gt("Auto-compaction threshold not reported")
+              ? gt`Auto-compaction threshold not reported`
               : thresholdPercent === null
-                ? gt("Auto-compaction threshold: {tokens} tokens", {
-                    tokens: format.tokens(threshold),
-                  })
-                : gt("Auto-compaction threshold: {tokens} ({percentage})", {
-                    tokens: format.tokens(threshold),
-                    percentage: format.percent(thresholdPercent),
-                  })}
+                ? gt`Auto-compaction threshold: ${{ tokens: format.tokens(threshold) }} tokens`
+                : gt`Auto-compaction threshold: ${{ tokens: format.tokens(threshold) }} (${{ percentage: format.percent(thresholdPercent) }})`}
           </span>
           <div className="ms-auto">
             <Button
@@ -418,7 +404,7 @@ export function ComposerContextDetails({
               disabled={!canCompact}
               onClick={onCompact}
             >
-              {gt("Compact context")}
+              {gt`Compact context`}
             </Button>
           </div>
         </div>
@@ -427,7 +413,7 @@ export function ComposerContextDetails({
         <section className="space-y-2 border-t border-border/70 px-4 py-3">
           <h3 className="flex items-center gap-1.5 text-xs text-muted-foreground">
             <Bot aria-hidden="true" className="size-3.5" />
-            {gt("Recent subagent context")}
+            {gt`Recent subagent context`}
             <span className="rounded-full bg-muted px-1.5 text-2xs tabular-nums">
               {agents.length}
             </span>

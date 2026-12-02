@@ -55,7 +55,7 @@ export function ProviderPillRail({
       <div
         ref={railRef}
         role="group"
-        aria-label={gt("Providers")}
+        aria-label={gt`Providers`}
         className={styles.providerViewport}
         onScroll={refresh}
       >

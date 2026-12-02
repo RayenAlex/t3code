@@ -47,10 +47,10 @@ export function ComposerContextMeter({
         }).format(percent / 100);
   const label =
     usage === null
-      ? gt("Context window: no usage reported")
+      ? gt`Context window: no usage reported`
       : percentText === null
-        ? gt("Context window: {tokens} tokens used", { tokens })
-        : gt("Context window: {percentage} used", { percentage: percentText });
+        ? gt`Context window: ${{ tokens }} tokens used`
+        : gt`Context window: ${{ percentage: percentText }} used`;
 
   return (
     <>
@@ -60,11 +60,7 @@ export function ComposerContextMeter({
           side="top"
           label={
             usage?.maxTokens
-              ? gt("{usageLabel} · {used} / {max} tokens", {
-                  usageLabel: label,
-                  used: tokens,
-                  max: new Intl.NumberFormat(locale).format(usage.maxTokens),
-                })
+              ? gt`${{ usageLabel: label }} · ${{ used: tokens }} / ${{ max: new Intl.NumberFormat(locale).format(usage.maxTokens) }} tokens`
               : label
           }
           render={

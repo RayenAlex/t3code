@@ -124,7 +124,7 @@ function ProviderNotice({
       {setup && (
         <>
           <p>{getProviderStatusMessage(entry.snapshot, messages)}</p>
-          <InlineButton onClick={onSetup}>{gt("Open provider setup")}</InlineButton>
+          <InlineButton onClick={onSetup}>{gt`Open provider setup`}</InlineButton>
         </>
       )}
       {update && (
@@ -263,13 +263,13 @@ export function ModelCatalog(props: {
   const rowKeys = filtered.map((row) => row.key);
   const reason = (row: ModelRow) =>
     disabled
-      ? gt("Model picker is disabled")
+      ? gt`Model picker is disabled`
       : (picker.getModelDisabledReason?.(row.instanceId, row.slug) ??
         row.entry.snapshot.subProviders?.find(
           (provider) => provider.name === row.option.subProvider,
         )?.unavailableReason ??
         (row.option.isUnavailable && !selectedKeys.has(row.key)
-          ? gt("Unavailable", { $context: "backend cannot be used right now" })
+          ? gt({ context: "backend cannot be used right now" })`Unavailable`
           : null));
   const pick = (key: string, additive: boolean) => {
     const row = rowByKey.get(key);
@@ -331,7 +331,7 @@ export function ModelCatalog(props: {
     event.stopPropagation();
     const row = filtered.filter((candidate) => !reason(candidate))[jump];
     if (row && pick(row.key, false))
-      announce(gt("Model: {name}", { name: row.option.name }), "model-picker");
+      announce(gt`Model: ${{ name: row.option.name }}`, "model-picker");
   });
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the global shortcut resolver reads picker visibility during capture
   useLayoutEffect(() => (open ? registerModelPickerContent() : undefined), [open]);
@@ -342,7 +342,7 @@ export function ModelCatalog(props: {
     return () => window.removeEventListener("keydown", onWindowKey, true);
   }, [open]);
   const shortcut = shortcutLabelForCommand(keybindings, "modelPicker.toggle");
-  const searchLabel = gt("Search models...");
+  const searchLabel = gt`Search models...`;
   const focusedEntry = tab.kind === "provider" && canBrowse(tab.entry) ? tab.entry : undefined;
   const modelsLoading = focusedEntry
     ? isProviderModelsPending(focusedEntry.snapshot)
@@ -461,12 +461,12 @@ export function ModelCatalog(props: {
         {filtered.length === 0 ? (
           <p role="status" className={styles.modelEmpty}>
             {tab.kind === "favorites" && !searching
-              ? gt("No favorites yet")
+              ? gt`No favorites yet`
               : modelsLoading
-                ? gt("Loading models...")
+                ? gt`Loading models...`
                 : scanning
-                  ? gt("Searching project models...")
-                  : gt("No models found")}
+                  ? gt`Searching project models...`
+                  : gt`No models found`}
           </p>
         ) : (
           <BaseCombobox.List className={styles.modelList}>
@@ -521,7 +521,7 @@ export function ModelCatalog(props: {
                       className={styles.modelStar}
                       data-favorite={favorite || undefined}
                       disabled={Boolean(unavailable)}
-                      aria-label={favorite ? gt("Remove from favorites") : gt("Add to favorites")}
+                      aria-label={favorite ? gt`Remove from favorites` : gt`Add to favorites`}
                       onKeyDown={(event) => event.stopPropagation()}
                       onClick={(event) => {
                         event.stopPropagation();

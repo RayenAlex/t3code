@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
-import { useGT } from "gt-react";
+import { part, plural, useGT } from "gt-react";
 import { memo, use, useEffect, useEffectEvent, useRef, type ComponentProps } from "react";
 import { useStore } from "zustand";
 
@@ -164,10 +164,10 @@ const CustomDockModelPicker = memo(function CustomDockModelPicker(props: Props) 
   const activeName = selectedModel
     ? getTriggerDisplayModelName(selectedModel, activeEntry?.driverKind)
     : !props.model || props.model === ANTIGRAVITY_DEFAULT_MODEL
-      ? gt("Choose model")
+      ? gt`Choose model`
       : props.model;
   const unavailableLabel = (model: string, unavailable?: boolean) =>
-    unavailable ? gt("{model} (Unavailable)", { model }) : model;
+    unavailable ? gt`${{ model }} (Unavailable)` : model;
   const selections = multiple?.map(({ instanceId, model }) => {
     const entry = entryFor(instanceId);
     const option = modelFor(instanceId, model);
@@ -186,16 +186,19 @@ const CustomDockModelPicker = memo(function CustomDockModelPicker(props: Props) 
     .join(", ");
   const triggerText = selections
     ? selections.length === 0
-      ? gt("Choose models")
+      ? gt`Choose models`
       : selections.length <= 2
         ? multipleNames
-        : gt("{count, plural, one {{models}, {count} more} other {{models}, {count} more}}", {
-            models: multipleNames ?? "",
-            count: selections.length - 2,
-          })
+        : gt`${plural(
+            { count: selections.length - 2 },
+            {
+              one: part`${{ models: multipleNames ?? "" }}, ${{ count: selections.length - 2 }} more`,
+              other: part`${{ models: multipleNames ?? "" }}, ${{ count: selections.length - 2 }} more`,
+            },
+          )}`
     : activeName;
   const accessibleName = selections
-    ? selections.map(({ fullName }) => fullName).join(", ") || gt("Choose models")
+    ? selections.map(({ fullName }) => fullName).join(", ") || gt`Choose models`
     : selectedModel
       ? unavailableLabel(getDisplayModelName(selectedModel), selectedModel.isUnavailable)
       : activeName;

@@ -36,16 +36,13 @@ function RateChip({ rate, source }: { readonly rate: number; readonly source: Ra
     minimumFractionDigits: 1,
     maximumFractionDigits: 1,
   });
-  const formatted = gt("{value} tok/s", { value: number.format(rate) });
+  const formatted = gt`${{ value: number.format(rate) }} tok/s`;
   const label =
     source === "request"
-      ? gt("Response rate after first text: {rate}", { rate: formatted })
+      ? gt`Response rate after first text: ${{ rate: formatted }}`
       : source === "estimate"
-        ? gt("Estimated output rate: {rate}", { rate: formatted })
-        : gt(
-            "Turn average output rate (tools and waits excluded, first-token wait included): {rate}",
-            { rate: formatted },
-          );
+        ? gt`Estimated output rate: ${{ rate: formatted }}`
+        : gt`Turn average output rate (tools and waits excluded, first-token wait included): ${{ rate: formatted }}`;
   const tone =
     source !== "request"
       ? "text-muted-foreground"

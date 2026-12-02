@@ -22,7 +22,7 @@ interface Props {
 export function MagpieGlmQuotaSettings({ environmentId, config, readOnly }: Props) {
   const gt = useGT();
   return (
-    <SettingsSection title={gt("Magpie quota")}>
+    <SettingsSection title={gt`Magpie quota`}>
       <MagpieGlmQuotaForm
         key={`${environmentId}:${config?.revision ?? "new"}`}
         {...{ environmentId, config, readOnly }}
@@ -192,7 +192,7 @@ function MagpieGlmQuotaForm({ environmentId, config, readOnly }: Props) {
               setKey(event.target.value);
               setRemoveKey(false);
             }}
-            placeholder={keepKey && config.gatewayKey ? gt("Key saved") : undefined}
+            placeholder={keepKey && config.gatewayKey ? gt`Key saved` : undefined}
           />
         </Label>
         {keepKey && config.gatewayKey && !key ? (

@@ -277,10 +277,10 @@ export function RightRailGeminiQuotaCard({
                 />
               </div>
               <footer className="mt-2.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border/65 pt-2 text-3xs text-muted-foreground">
-                {hasPace && <span>{gt("Vertical line: even usage pace")}</span>}
+                {hasPace && <span>{gt`Vertical line: even usage pace`}</span>}
                 {checkedAt && checkedTime && (
                   <time className="ml-auto tabular-nums" dateTime={checkedAt}>
-                    {gt("Updated at {time}", { time: checkedTime })}
+                    {gt`Updated at ${{ time: checkedTime }}`}
                   </time>
                 )}
               </footer>
