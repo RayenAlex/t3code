@@ -17,11 +17,11 @@ import {
   deriveResponseRate,
   latestRunReasoning,
   latestRunResponse,
+  liveOutputTps,
   sampleReasoningRate,
   sampleResponseRate,
-} from "../core/responseOutputRate";
+} from "../core/outputRate";
 import { isTerminalRun, latestDockRun } from "../core/runStructure";
-import { liveOutputTps } from "../core/streamRate";
 import { deriveTurnOutputProgress } from "../core/threadObserver";
 
 const SLOW_TPS = 20;

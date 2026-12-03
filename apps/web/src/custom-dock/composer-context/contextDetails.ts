@@ -1,8 +1,4 @@
-import {
-  deriveLatestContextWindowSnapshot,
-  latestProviderTurnTokenUsage,
-  type ContextWindowSnapshot,
-} from "@t3tools/client-runtime/state/context-window";
+import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import type { ThreadStructure, ThreadStructureTurnItem } from "@t3tools/client-runtime/state/shell";
 import type { ProviderThreadId } from "@t3tools/contracts";
 
@@ -12,6 +8,7 @@ import {
   isToolItem,
   timestampMs,
 } from "../core/runStructure";
+import { deriveContextWindowSnapshot } from "../core/telemetry";
 
 export const CONTEXT_CATEGORIES = [
   "messages",
@@ -28,29 +25,7 @@ export const CONTEXT_CATEGORIES = [
 
 type ContextCategory = (typeof CONTEXT_CATEGORIES)[number];
 
-export function deriveComposerContextWindow(
-  projection: ThreadStructure | null,
-  providerId = projection?.thread.activeProviderThreadId ?? null,
-) {
-  if (projection === null) return null;
-  if (providerId === null) {
-    return deriveLatestContextWindowSnapshot([], latestProviderTurnTokenUsage([], projection));
-  }
-  const provider = projection.providerThreads.find((candidate) => candidate.id === providerId);
-  if (!provider) return null;
-  const isMainProvider = providerId === projection.thread.activeProviderThreadId;
-  const usage = latestProviderTurnTokenUsage(
-    projection.providerTurns,
-    isMainProvider ? projection : null,
-    provider,
-  );
-  const entries = isMainProvider
-    ? projection.visibleTurnItems
-    : projection.turnItems
-        .filter((item) => item.type === "compaction" && item.providerThreadId === providerId)
-        .map((item) => ({ item }));
-  return deriveLatestContextWindowSnapshot(entries, usage, provider);
-}
+export const deriveComposerContextWindow = deriveContextWindowSnapshot;
 
 export function inputCacheBreakdown(
   usage: Pick<

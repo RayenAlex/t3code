@@ -1,19 +1,13 @@
 import type { ThreadStructure, ThreadStructureTurnItem } from "@t3tools/client-runtime/state/shell";
-import type {
-  OrchestrationV2PlanArtifact,
-  OrchestrationV2RemoteTaskChild,
-  OrchestrationV2Run,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import type { OrchestrationV2PlanArtifact } from "@t3tools/contracts";
 
-import type { ActivitySnapshot, PlanSnapshot, PlanStep } from "../host/types";
+import type { PlanSnapshot, PlanStep } from "../host/types";
+import { classifyCommandRole, isCompletedVerifySuccess, isVerifyFailure } from "./activity";
 import {
+  collectRunTimingIntervals,
   intervalUnionMs,
-  isHumanRequest,
   isTerminalRun,
-  isToolItem,
   latestDockRun,
-  mergeIntervals,
   subtractIntervals,
   timestampMs,
   type TimeInterval,
@@ -21,7 +15,7 @@ import {
 
 type PlanTodoScope = "current" | "none";
 
-export type StepArchetype = "explore" | "implement" | "verify" | "general";
+type StepArchetype = "explore" | "implement" | "verify" | "general";
 
 type RawTodoStep = {
   readonly id: string;
@@ -51,15 +45,65 @@ const VERIFY_STEP =
 const IMPLEMENT_STEP =
   /(?:实现|开发|重构|编写|修改|改造|修复|集成|迁移|重写|新增|添加|补齐|优化|\b(?:implement|develop|refactor|rewrite|write|edit|modify|fix|patch|integrate|migrate|add|wire|optimize)\b)/iu;
 
-const VERIFY_COMMAND =
-  /^(?:(?:(?:npm|pnpm|bun|yarn|vp|npx)\s+(?:run\s+)?)?(?:test(?:\s|:|$)|check(?::\S+)?(?:\s|$)|typecheck(?:\s|:|$)|lint(?:\s|:|$)|build(?:\s|:|$)|vitest\b|jest\b|tsc\b|oxlint\b|eslint\b|pytest\b)|(?:go|cargo|dotnet|mvn|gradle)\s+(?:test|check|verify|compile|package)\b)/iu;
-const READ_ONLY_COMMAND =
-  /^(?:rg|grep|egrep|fgrep|fd|find|ls|tree|cat|head|tail|sed\s+-n|awk|wc|stat|file|which|pwd|echo|git\s+(?:status|diff|log|show|branch|rev-parse|ls-files))\b/iu;
 const READ_ONLY_DYNAMIC_TOOL =
   /^(?:read|view|cat|grep|rg|glob|find|search|list|inspect|status|get_|list_|read_|t3_.*_(?:read|list|status|search)|preview_(?:status|snapshot))\b/iu;
 
 const MIN_SINGLE_STEP_UNIT_MS = 5_000;
 const MAX_SINGLE_STEP_UNIT_MS = 180_000;
+
+const STEP_PROGRESS_TUNING = {
+  subagent: {
+    base: 10,
+    span: 72,
+    runningWeight: 0.22,
+    postSynthesisBonus: 6,
+    min: 12,
+    max: 88,
+  },
+  implement: {
+    runningWeight: 0.45,
+    reasoningCap: 0.6,
+    reasoningDoneWeight: 0.3,
+    reasoningRunningWeight: 0.25,
+    replyOnlyPercent: 8,
+    readOnly: { ceiling: 32, halfSaturation: 1.6, min: 6, max: 32 },
+    verifyFailed: { running: 68, editedAfterFail: 56, idle: 44 },
+    verified: { single: 84, multi: 88 },
+    verifyRunning: 76,
+    prep: { ceiling: 24, halfSaturation: 1.5, floor: 20 },
+    edit: { ceiling: 50, halfSaturation: 1.15, min: 36, max: 74 },
+  },
+  verify: {
+    runningWeight: 0.45,
+    reasoningCap: 0.5,
+    reasoningDoneWeight: 0.25,
+    reasoningRunningWeight: 0.2,
+    verifyFailed: { running: 66, editedAfterFail: 52, idle: 35 },
+    verifyPassed: { running: 80, single: 72, multi: 88 },
+    verifyRunning: 36,
+    prep: { ceiling: 24, halfSaturation: 1.4, min: 6, max: 24 },
+  },
+  default: {
+    runningWeight: 0.45,
+    editWeight: 1.5,
+    verifyPassWeight: 1.6,
+    reasoningCap: 0.7,
+    reasoningDoneWeight: 0.35,
+    reasoningRunningWeight: 0.25,
+    replyWeight: 0.25,
+    verifyFailed: { editedAfterFail: 54, idle: 42 },
+    verified: 84,
+    curve: { ceiling: 82, halfSaturation: 2, min: 8, max: 80 },
+  },
+} as const;
+
+function clampPercent(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, Math.round(value)));
+}
+
+function saturatingCurve(units: number, ceiling: number, halfSaturation: number): number {
+  return (ceiling * units) / (units + halfSaturation);
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
@@ -162,49 +206,6 @@ function mapArtifactSteps(
   }));
 }
 
-function splitShellSegments(command: string): string[] {
-  return command
-    .split(/&&|\|\||;/u)
-    .map((segment) =>
-      segment
-        .trim()
-        .replace(/^cd\s+\S+\s*$/iu, "")
-        .trim(),
-    )
-    .filter((segment) => segment.length > 0);
-}
-
-function classifyCommandRole(command: string): "verify" | "read" | "mutate" {
-  const segments = splitShellSegments(command);
-  if (segments.length === 0) return "read";
-  if (segments.some((segment) => VERIFY_COMMAND.test(segment))) return "verify";
-  const allReadOnly = segments.every((segment) => {
-    const primary = segment.split("|")[0]?.trim() ?? segment;
-    return READ_ONLY_COMMAND.test(primary);
-  });
-  return allReadOnly ? "read" : "mutate";
-}
-
-function isCompletedVerifySuccess(
-  item: Extract<ThreadStructureTurnItem, { type: "command_execution" }>,
-): boolean {
-  return (
-    item.status === "completed" &&
-    item.outputIndicatesFailure !== true &&
-    (item.exitCode == null || item.exitCode === 0)
-  );
-}
-
-function isVerifyFailure(
-  item: Extract<ThreadStructureTurnItem, { type: "command_execution" }>,
-): boolean {
-  return (
-    item.status === "failed" ||
-    item.outputIndicatesFailure === true ||
-    (item.exitCode != null && item.exitCode !== 0)
-  );
-}
-
 function deriveActiveStepProgress(input: {
   readonly archetype: StepArchetype;
   readonly items: readonly ThreadStructureTurnItem[];
@@ -212,7 +213,7 @@ function deriveActiveStepProgress(input: {
 }): number {
   const { archetype, items, explicitProgress = null } = input;
   if (explicitProgress !== null) {
-    return Math.min(99, Math.max(0, Math.round(explicitProgress)));
+    return clampPercent(explicitProgress, 0, 99);
   }
 
   let subagentsTotal = 0;
@@ -334,77 +335,120 @@ function deriveActiveStepProgress(input: {
   const verifiedCurrentEdits = lastVerifyPassed && lastVerifyOrdinal > lastEditOrdinal;
 
   if (subagentsTotal > 0) {
+    const cfg = STEP_PROGRESS_TUNING.subagent;
     const completedShare = subagentsDone / subagentsTotal;
-    const runningShare = (subagentsRunning / subagentsTotal) * 0.22;
+    const runningShare = (subagentsRunning / subagentsTotal) * cfg.runningWeight;
     const postSynthesis =
-      subagentsDone === subagentsTotal && (editsDone > 0 || verifiedCurrentEdits) ? 6 : 0;
-    return Math.min(
-      88,
-      Math.max(12, Math.round(10 + (completedShare + runningShare) * 72 + postSynthesis)),
+      subagentsDone === subagentsTotal && (editsDone > 0 || verifiedCurrentEdits)
+        ? cfg.postSynthesisBonus
+        : 0;
+    return clampPercent(
+      cfg.base + (completedShare + runningShare) * cfg.span + postSynthesis,
+      cfg.min,
+      cfg.max,
     );
   }
 
   if (archetype === "implement") {
+    const cfg = STEP_PROGRESS_TUNING.implement;
     const readUnits =
       readsDone +
-      readsRunning * 0.45 +
-      Math.min(0.6, reasoningDone * 0.3 + (reasoningRunning ? 0.25 : 0));
+      readsRunning * cfg.runningWeight +
+      Math.min(
+        cfg.reasoningCap,
+        reasoningDone * cfg.reasoningDoneWeight +
+          (reasoningRunning ? cfg.reasoningRunningWeight : 0),
+      );
     if (editsDone === 0 && editsRunning === 0 && verifyPassedCount === 0 && verifyRunning === 0) {
-      if (readUnits <= 0) return replyActive || replyDone ? 8 : 0;
-      return Math.min(32, Math.max(6, Math.round((32 * readUnits) / (readUnits + 1.6))));
+      if (readUnits <= 0) return replyActive || replyDone ? cfg.replyOnlyPercent : 0;
+      return clampPercent(
+        saturatingCurve(readUnits, cfg.readOnly.ceiling, cfg.readOnly.halfSaturation),
+        cfg.readOnly.min,
+        cfg.readOnly.max,
+      );
     }
     if (lastVerifyFailed) {
-      if (verifyRunning > 0) return 68;
-      return lastEditOrdinal > lastVerifyOrdinal ? 56 : 44;
+      if (verifyRunning > 0) return cfg.verifyFailed.running;
+      return lastEditOrdinal > lastVerifyOrdinal
+        ? cfg.verifyFailed.editedAfterFail
+        : cfg.verifyFailed.idle;
     }
     if (verifiedCurrentEdits) {
-      return verifyPassedCount >= 2 ? 88 : 84;
+      return verifyPassedCount >= 2 ? cfg.verified.multi : cfg.verified.single;
     }
     if (verifyRunning > 0) {
-      return 76;
+      return cfg.verifyRunning;
     }
-    const prepCredit = Math.min(24, (24 * readUnits) / (readUnits + 1.5));
-    const editUnits = editsDone + editsRunning * 0.45;
-    const editCredit = (50 * editUnits) / (editUnits + 1.15);
-    return Math.min(74, Math.max(36, Math.round(Math.max(20, prepCredit) + editCredit)));
+    const prepCredit = Math.min(
+      cfg.prep.ceiling,
+      saturatingCurve(readUnits, cfg.prep.ceiling, cfg.prep.halfSaturation),
+    );
+    const editUnits = editsDone + editsRunning * cfg.runningWeight;
+    const editCredit = saturatingCurve(editUnits, cfg.edit.ceiling, cfg.edit.halfSaturation);
+    return clampPercent(
+      Math.max(cfg.prep.floor, prepCredit) + editCredit,
+      cfg.edit.min,
+      cfg.edit.max,
+    );
   }
 
   if (archetype === "verify") {
+    const cfg = STEP_PROGRESS_TUNING.verify;
     if (lastVerifyFailed) {
-      if (verifyRunning > 0) return 66;
-      return lastEditOrdinal > lastVerifyOrdinal ? 52 : 35;
+      if (verifyRunning > 0) return cfg.verifyFailed.running;
+      return lastEditOrdinal > lastVerifyOrdinal
+        ? cfg.verifyFailed.editedAfterFail
+        : cfg.verifyFailed.idle;
     }
     if (verifyPassedCount > 0) {
-      if (verifyRunning > 0) return 80;
-      return verifyPassedCount >= 2 ? 88 : 72;
+      if (verifyRunning > 0) return cfg.verifyPassed.running;
+      return verifyPassedCount >= 2 ? cfg.verifyPassed.multi : cfg.verifyPassed.single;
     }
     if (verifyRunning > 0) {
-      return 36;
+      return cfg.verifyRunning;
     }
     const prepUnits =
       readsDone +
       editsDone +
-      (readsRunning + editsRunning) * 0.45 +
-      Math.min(0.5, reasoningDone * 0.25 + (reasoningRunning ? 0.2 : 0));
+      (readsRunning + editsRunning) * cfg.runningWeight +
+      Math.min(
+        cfg.reasoningCap,
+        reasoningDone * cfg.reasoningDoneWeight +
+          (reasoningRunning ? cfg.reasoningRunningWeight : 0),
+      );
     if (prepUnits <= 0) return 0;
-    return Math.min(24, Math.max(6, Math.round((24 * prepUnits) / (prepUnits + 1.4))));
+    return clampPercent(
+      saturatingCurve(prepUnits, cfg.prep.ceiling, cfg.prep.halfSaturation),
+      cfg.prep.min,
+      cfg.prep.max,
+    );
   }
 
+  const cfg = STEP_PROGRESS_TUNING.default;
   if (lastVerifyFailed && verifyRunning === 0) {
-    return lastEditOrdinal > lastVerifyOrdinal ? 54 : 42;
+    return lastEditOrdinal > lastVerifyOrdinal
+      ? cfg.verifyFailed.editedAfterFail
+      : cfg.verifyFailed.idle;
   }
   if (verifiedCurrentEdits) {
-    return 84;
+    return cfg.verified;
   }
   const units =
     readsDone +
-    editsDone * 1.5 +
-    verifyPassedCount * 1.6 +
-    (readsRunning + editsRunning + verifyRunning) * 0.45 +
-    Math.min(0.7, reasoningDone * 0.35 + (reasoningRunning ? 0.25 : 0)) +
-    (replyActive || replyDone ? 0.25 : 0);
+    editsDone * cfg.editWeight +
+    verifyPassedCount * cfg.verifyPassWeight +
+    (readsRunning + editsRunning + verifyRunning) * cfg.runningWeight +
+    Math.min(
+      cfg.reasoningCap,
+      reasoningDone * cfg.reasoningDoneWeight + (reasoningRunning ? cfg.reasoningRunningWeight : 0),
+    ) +
+    (replyActive || replyDone ? cfg.replyWeight : 0);
   if (units <= 0) return 0;
-  return Math.min(80, Math.max(8, Math.round((82 * units) / (units + 2))));
+  return clampPercent(
+    saturatingCurve(units, cfg.curve.ceiling, cfg.curve.halfSaturation),
+    cfg.curve.min,
+    cfg.curve.max,
+  );
 }
 
 function computePlanProgress(input: {
@@ -434,7 +478,7 @@ function computePlanProgress(input: {
       stepPercents.set(step.id, 100);
       completedWeight += weight;
     } else if (step.stage === "Now") {
-      const pct = Math.min(99, Math.max(0, Math.round(step.progressPercent ?? 0)));
+      const pct = clampPercent(step.progressPercent ?? 0, 0, 99);
       stepPercents.set(step.id, pct);
       completedWeight += weight * (pct / 100);
     } else {
@@ -595,47 +639,6 @@ export function estimatePlanTiming(input: {
   };
 }
 
-function collectHumanWaitIntervals(
-  projection: ThreadStructure,
-  run: OrchestrationV2Run,
-  windowEndMs: number | null,
-): { readonly intervals: TimeInterval[]; readonly hasPendingWait: boolean } {
-  const attempts = (projection.attempts ?? []).filter((attempt) => attempt.runId === run.id);
-  const attemptIds = new Set(attempts.map((attempt) => attempt.id));
-  const turnIds = new Set(
-    (projection.providerTurns ?? [])
-      .filter((turn) => turn.runAttemptId !== null && attemptIds.has(turn.runAttemptId))
-      .map((turn) => turn.id),
-  );
-  const otherRunTurnIds = new Set(
-    (projection.providerTurns ?? [])
-      .filter((turn) => turn.runAttemptId !== null && !attemptIds.has(turn.runAttemptId))
-      .map((turn) => turn.id),
-  );
-  const nodeIds = new Set(attempts.map((attempt) => attempt.rootNodeId));
-  if (run.rootNodeId != null) nodeIds.add(run.rootNodeId);
-  for (const node of projection.nodes ?? []) if (node.runId === run.id) nodeIds.add(node.id);
-
-  const raw: TimeInterval[] = [];
-  let hasPendingWait = false;
-  for (const request of projection.runtimeRequests ?? []) {
-    const owned =
-      request.providerTurnId != null
-        ? turnIds.has(request.providerTurnId) ||
-          (!otherRunTurnIds.has(request.providerTurnId) && nodeIds.has(request.nodeId))
-        : nodeIds.has(request.nodeId);
-    if (!owned || !isHumanRequest(request)) continue;
-    if (request.status === "pending") hasPendingWait = true;
-    const from = timestampMs(request.createdAt);
-    const to =
-      timestampMs(request.resolvedAt) ?? (request.status === "pending" ? windowEndMs : null);
-    if (from !== null && to !== null && to > from) {
-      raw.push([from, to]);
-    }
-  }
-  return { intervals: mergeIntervals(raw), hasPendingWait };
-}
-
 function activeDurationExcludingWaits(
   startMs: number,
   endMs: number,
@@ -653,62 +656,6 @@ function stepKeysForList(steps: readonly RawTodoStep[]): readonly string[] {
     seen.set(base, count + 1);
     return `${base}#${count}`;
   });
-}
-
-export type LiveActivityAction = {
-  readonly kind:
-    | "queued"
-    | "starting"
-    | "thinking"
-    | "replying"
-    | "command"
-    | "file_change"
-    | "search"
-    | "tool"
-    | "subagent"
-    | "needs_you";
-  readonly detail: string | null;
-};
-
-const MAX_ACTION_DETAIL = 48;
-
-function compactDetail(value: string | null | undefined): string | null {
-  if (value == null) return null;
-  const collapsed = value.replaceAll(/\s+/g, " ").trim();
-  if (collapsed.length === 0) return null;
-  if (collapsed.length <= MAX_ACTION_DETAIL) return collapsed;
-  return `${collapsed.slice(0, MAX_ACTION_DETAIL - 1).trimEnd()}…`;
-}
-
-function fileBasename(filePath: string): string {
-  const normalized = filePath.replaceAll("\\", "/").replace(/\/+$/u, "");
-  const index = normalized.lastIndexOf("/");
-  return index === -1 ? normalized : normalized.slice(index + 1);
-}
-
-function liveToolAction(item: ThreadStructureTurnItem): LiveActivityAction | null {
-  switch (item.type) {
-    case "command_execution": {
-      const title = compactDetail(item.title);
-      return {
-        kind: "command",
-        detail:
-          title === "Ran command"
-            ? compactDetail(item.input)
-            : (title ?? compactDetail(item.input)),
-      };
-    }
-    case "file_change":
-      return { kind: "file_change", detail: compactDetail(fileBasename(item.fileName)) };
-    case "file_search":
-      return { kind: "search", detail: compactDetail(item.title ?? item.pattern ?? null) };
-    case "web_search":
-      return { kind: "search", detail: compactDetail(item.title ?? item.patterns?.[0] ?? null) };
-    case "dynamic_tool":
-      return { kind: "tool", detail: compactDetail(item.title ?? item.toolName ?? null) };
-    default:
-      return null;
-  }
 }
 
 export function derivePlanSnapshot(projection: ThreadStructure, nowMs: number | null = null) {
@@ -764,11 +711,13 @@ export function derivePlanSnapshot(projection: ThreadStructure, nowMs: number | 
   const runItems = (projection.turnItems ?? [])
     .filter((item) => item.runId === liveRun.id)
     .toSorted((a, b) => a.ordinal - b.ordinal);
-  const { intervals: humanWaits, hasPendingWait } = collectHumanWaitIntervals(
+  const { waits: humanWaits, hasPendingWait } = collectRunTimingIntervals({
     projection,
-    liveRun,
-    nowMs,
-  );
+    runId: liveRun.id,
+    rootNodeId: liveRun.rootNodeId,
+    windowStart: null,
+    windowEnd: nowMs,
+  });
 
   type PlanUpdateEvent = {
     readonly ordinal: number;
@@ -1063,166 +1012,4 @@ export function derivePlanSnapshot(projection: ThreadStructure, nowMs: number | 
     readonly todoScope: PlanTodoScope;
     readonly todoRunOrdinal: number | null;
   };
-}
-
-type DockFile = { path: string; additions?: number; deletions?: number };
-
-type DockSubagent = {
-  id: string;
-  name: string | null;
-  childThreadId: ScopedThreadRef["threadId"] | null;
-  remoteChild?: OrchestrationV2RemoteTaskChild;
-};
-
-export function deriveActivitySnapshot(projection: ThreadStructure, nowMs: number) {
-  const run = latestDockRun(projection);
-  const active =
-    run !== null && !isTerminalRun(run) && (run.status !== "queued" || run.startedAt != null);
-  const items = (projection.turnItems ?? []).filter(
-    (item) => run !== null && item.runId === run.id,
-  );
-  const ordered = items.toSorted((a, b) => a.ordinal - b.ordinal);
-  const activeTool = ordered.findLast(
-    (item) => isToolItem(item) && (item.status === "running" || item.status === "waiting"),
-  );
-  const activeSubagent = ordered.findLast(
-    (item): item is Extract<typeof item, { type: "subagent" }> =>
-      item.type === "subagent" &&
-      (item.status === "pending" || item.status === "running" || item.status === "waiting"),
-  );
-  const toolCount = ordered.filter((item) => isToolItem(item) && !item.toolNonExecutionKind).length;
-  const pending = (projection.runtimeRequests ?? []).some(
-    (request) => request.status === "pending" && isHumanRequest(request),
-  );
-  const workers = projection.subagents ?? [];
-  const background =
-    workers.some(
-      (worker) =>
-        worker.status === "pending" || worker.status === "running" || worker.status === "waiting",
-    ) ||
-    (projection.providerThreads ?? []).some(
-      (thread) => (thread.pendingBackgroundTasks?.length ?? 0) > 0,
-    );
-  let lastUpdate =
-    timestampMs(run?.workStartedAt) ??
-    timestampMs(run?.startedAt) ??
-    timestampMs(run?.requestedAt) ??
-    nowMs;
-  for (const item of items) {
-    if ("updatedAt" in item)
-      lastUpdate = Math.max(lastUpdate, timestampMs(item.updatedAt) ?? lastUpdate);
-  }
-  const phase = pending
-    ? "needs_you"
-    : !active && run?.status === "failed"
-      ? "error"
-      : active
-        ? nowMs - lastUpdate > 180_000
-          ? "stuck"
-          : "working"
-        : background
-          ? "background"
-          : run?.status === "completed"
-            ? "done"
-            : "idle";
-  const liveAction: LiveActivityAction | null = pending
-    ? { kind: "needs_you", detail: null }
-    : !active
-      ? run?.status === "queued"
-        ? { kind: "queued", detail: null }
-        : null
-      : activeTool !== undefined
-        ? liveToolAction(activeTool)
-        : activeSubagent !== undefined
-          ? { kind: "subagent", detail: compactDetail(activeSubagent.title) }
-          : ordered.some(
-                (item) =>
-                  item.type === "assistant_message" &&
-                  (item.streaming || item.status === "running"),
-              )
-            ? { kind: "replying", detail: null }
-            : ordered.some(
-                  (item) =>
-                    item.type === "reasoning" && (item.streaming || item.status === "running"),
-                )
-              ? { kind: "thinking", detail: null }
-              : run?.status === "preparing" || run?.status === "starting"
-                ? { kind: "starting", detail: null }
-                : { kind: "thinking", detail: null };
-  const files = new Map<string, DockFile>();
-  let lastChange = -Infinity;
-  for (const item of ordered) {
-    if (item.type !== "file_change" || item.toolNonExecutionKind) continue;
-    const { fileName, additions, deletions } = item;
-    files.set(fileName, {
-      path: fileName,
-      ...(additions === undefined ? {} : { additions }),
-      ...(deletions === undefined ? {} : { deletions }),
-    });
-    lastChange = item.ordinal;
-  }
-  if (run)
-    for (const checkpoint of projection.checkpoints ?? []) {
-      if (checkpoint.runId !== run.id || checkpoint.status !== "ready") continue;
-      for (const { path, additions, deletions } of checkpoint.files)
-        files.set(path, { path, additions, deletions });
-    }
-  const verificationCommand =
-    lastChange === -Infinity
-      ? undefined
-      : ordered.findLast(
-          (item): item is Extract<typeof item, { type: "command_execution" }> =>
-            item.type === "command_execution" &&
-            !item.toolNonExecutionKind &&
-            item.ordinal > lastChange &&
-            classifyCommandRole(item.input) === "verify",
-        );
-  const verification =
-    files.size === 0
-      ? "unknown"
-      : !verificationCommand
-        ? "unchecked"
-        : isVerifyFailure(verificationCommand)
-          ? "failed"
-          : isCompletedVerifySuccess(verificationCommand)
-            ? "passed"
-            : "unknown";
-  const subagents = new Map<string, DockSubagent>();
-  for (const item of items)
-    if (item.type === "subagent") {
-      subagents.set(item.subagentId, {
-        id: item.subagentId,
-        name: item.title,
-        childThreadId: item.childThreadId,
-        ...(item.remoteChild ? { remoteChild: item.remoteChild } : {}),
-      });
-    }
-  for (const worker of workers)
-    if (run != null && worker.runId === run.id) {
-      subagents.set(worker.id, {
-        id: worker.id,
-        name: worker.title,
-        childThreadId: worker.childThreadId,
-        ...(worker.remoteChild ? { remoteChild: worker.remoteChild } : {}),
-      });
-    }
-  const snapshot = {
-    phase,
-    changedPaths: [...files.keys()],
-    files: [...files.values()],
-    subagents: [...subagents.values()],
-    childLinks: [...subagents.values()].flatMap((worker) =>
-      worker.remoteChild ? [worker.remoteChild] : [],
-    ),
-    verification,
-    activeTool: activeTool?.title ?? null,
-    liveAction,
-    toolCount,
-  } satisfies ActivitySnapshot & {
-    files: readonly DockFile[];
-    activeTool: string | null;
-    liveAction: LiveActivityAction | null;
-    toolCount: number;
-  };
-  return snapshot;
 }

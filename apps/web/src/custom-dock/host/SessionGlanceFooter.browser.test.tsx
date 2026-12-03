@@ -4,8 +4,14 @@ import { expect, it, vi } from "vite-plus/test";
 import stylesheet from "~/index.css?inline";
 
 import { act, fakeTimers, render } from "../../../test/render";
+import * as plansCore from "../core/plans";
 import { DockRuntime, type DockSnapshot } from "./panelContext";
 import { ComposerTaskPlan, panelDefinition } from "../panels/session-glance";
+
+vi.mock("../core/plans", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../core/plans")>();
+  return { ...actual, estimatePlanTiming: vi.fn(actual.estimatePlanTiming) };
+});
 
 const snapshot: DockSnapshot = {
   threadMeta: { environmentId: EnvironmentId.make("local"), threadId: ThreadId.make("thread") },
@@ -455,4 +461,93 @@ it("renders weighted plan segments and keeps them event-driven while step timers
   await expect.element(screen.getByText("0.4s", { exact: true })).toBeVisible();
   await expect.element(activeStep).not.toBeInTheDocument();
   await expect.element(screen.getByRole("heading", { name: "All steps complete" })).toBeVisible();
+});
+
+it("hoists estimatePlanTiming to a single computation per second tick across many steps", async () => {
+  const estimateSpy = vi.mocked(plansCore.estimatePlanTiming);
+  const manySteps = [
+    {
+      id: "step-done",
+      label: "Done step",
+      stage: "Done" as const,
+      durationMs: 10_000,
+      durationAnchorAt: null,
+      activeElapsedMs: null,
+      progressPercent: 100,
+      weight: 1,
+      estimatedDurationMs: 10_000,
+    },
+    {
+      id: "step-now",
+      label: "Active step",
+      stage: "Now" as const,
+      durationMs: null,
+      durationAnchorAt: new Date(10_000).toISOString(),
+      activeElapsedMs: 2_000,
+      progressPercent: 20,
+      weight: 1,
+      estimatedDurationMs: 10_000,
+    },
+    ...Array.from({ length: 8 }, (_, index) => ({
+      id: `step-next-${index}`,
+      label: `Pending step ${index + 1}`,
+      stage: "Next" as const,
+      durationMs: null,
+      durationAnchorAt: null,
+      activeElapsedMs: null,
+      progressPercent: 0,
+      weight: 1,
+      estimatedDurationMs: 10_000,
+    })),
+  ];
+  const multiStepSnapshot: DockSnapshot = {
+    ...snapshot,
+    plans: {
+      todoStatus: "provided",
+      todoScope: "current",
+      todoRunOrdinal: 17,
+      overallPercent: 12,
+      referenceEtaMs: 88_000,
+      proposedPlan: null,
+      steps: manySteps,
+    },
+  };
+
+  using _timers = fakeTimers({ now: 12_000 });
+  await using screen = await render(
+    <DockRuntime
+      value={{
+        snapshot: multiStepSnapshot,
+        runOrdinal: 17,
+        runStartedAtMs: 0,
+        cwd: undefined,
+      }}
+    >
+      <ComposerTaskPlan snapshot={multiStepSnapshot} />
+    </DockRuntime>,
+  );
+
+  await expect.element(screen.getByText(/Pending step 8/)).toBeVisible();
+  estimateSpy.mockClear();
+
+  await act(() => vi.advanceTimersByTime(3_000));
+  expect(estimateSpy).toHaveBeenCalledTimes(3);
+
+  await screen.rerender(
+    <DockRuntime
+      value={{
+        snapshot: multiStepSnapshot,
+        runOrdinal: 17,
+        runStartedAtMs: 0,
+        cwd: undefined,
+      }}
+    >
+      {panelDefinition.renderPanel(multiStepSnapshot)}
+    </DockRuntime>,
+  );
+  await expect.element(screen.getByText(/Pending step 8/)).toBeVisible();
+  estimateSpy.mockClear();
+
+  await act(() => vi.advanceTimersByTime(3_000));
+  expect(estimateSpy).toHaveBeenCalledTimes(3);
 });

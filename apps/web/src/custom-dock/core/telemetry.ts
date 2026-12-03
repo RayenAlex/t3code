@@ -1,9 +1,10 @@
 import {
   deriveLatestContextWindowSnapshot,
   latestProviderTurnTokenUsage,
+  type ContextWindowSnapshot,
 } from "@t3tools/client-runtime/state/context-window";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import type { OrchestrationV2Run, TurnTokenUsage } from "@t3tools/contracts";
+import type { OrchestrationV2Run, ProviderThreadId, TurnTokenUsage } from "@t3tools/contracts";
 
 import type { ContextWindowMetrics, RunSummary, RunTelemetry } from "../host/types";
 import {
@@ -15,29 +16,40 @@ import {
   timestampMs,
 } from "./runStructure";
 
-export { deriveActivitySnapshot } from "./plans";
+export function deriveContextWindowSnapshot(
+  projection: ThreadStructure | null,
+  providerId: ProviderThreadId | null = projection?.thread.activeProviderThreadId ?? null,
+): ContextWindowSnapshot | null {
+  if (projection === null) return null;
+  if (providerId === null) {
+    return deriveLatestContextWindowSnapshot([], latestProviderTurnTokenUsage([], projection));
+  }
+  const provider = projection.providerThreads.find(({ id }) => id === providerId);
+  if (!provider) return null;
+  const isMainProvider = providerId === projection.thread.activeProviderThreadId;
+  const usage = latestProviderTurnTokenUsage(
+    projection.providerTurns,
+    isMainProvider ? projection : null,
+    provider,
+  );
+  const entries =
+    isMainProvider && projection.visibleTurnItems.length > 0
+      ? projection.visibleTurnItems
+      : projection.turnItems
+          .filter(
+            (item) =>
+              item.type === "compaction" &&
+              item.status === "completed" &&
+              (item.providerThreadId == null || item.providerThreadId === providerId),
+          )
+          .map((item) => ({ item }));
+  return deriveLatestContextWindowSnapshot(entries, usage, provider);
+}
 
 export function deriveContextWindowMetrics(
   projection: ThreadStructure,
 ): ContextWindowMetrics | null {
-  const activeId = projection.thread.activeProviderThreadId;
-  const provider = projection.providerThreads.find(({ id }) => id === activeId);
-  const turns =
-    activeId === null
-      ? projection.providerTurns
-      : projection.providerTurns.filter((turn) => turn.providerThreadId === activeId);
-  const usage = latestProviderTurnTokenUsage(turns, projection, provider);
-  const compactions = projection.turnItems.filter(
-    (item) =>
-      item.type === "compaction" &&
-      item.status === "completed" &&
-      (activeId === null || item.providerThreadId == null || item.providerThreadId === activeId),
-  );
-  const snapshot = deriveLatestContextWindowSnapshot(
-    compactions.map((item) => ({ item })),
-    usage,
-    provider,
-  );
+  const snapshot = deriveContextWindowSnapshot(projection);
   if (!snapshot) return null;
   const maxTokens = snapshot.maxTokens && snapshot.maxTokens > 0 ? snapshot.maxTokens : null;
   return {

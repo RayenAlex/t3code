@@ -20,7 +20,7 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
 import { getRouter } from "~/router";
 
-import * as responseRate from "../core/responseOutputRate";
+import * as responseRate from "../core/outputRate";
 import {
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
@@ -46,8 +46,8 @@ vi.mock(
 );
 
 // Counts reads of the live thread; the real function still runs.
-vi.mock("../core/responseOutputRate", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../core/responseOutputRate")>();
+vi.mock("../core/outputRate", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../core/outputRate")>();
   return { ...actual, sampleResponseRate: vi.fn(actual.sampleResponseRate) };
 });
 

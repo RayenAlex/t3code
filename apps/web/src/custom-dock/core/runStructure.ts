@@ -204,26 +204,29 @@ export function collectRunTimingIntervals(input: {
   >;
   readonly runId: OrchestrationV2Run["id"];
   readonly rootNodeId: OrchestrationV2Run["rootNodeId"];
-  readonly windowStart: number;
-  readonly windowEnd: number;
+  readonly windowStart?: number | null;
+  readonly windowEnd: number | null;
 }): {
   readonly waits: TimeInterval[];
+  readonly hasPendingWait: boolean;
   readonly tools: TimeInterval[];
   readonly blockingToolAndWait: TimeInterval[];
   readonly blockingNonModel: TimeInterval[];
   readonly streaming: TimeInterval[];
   readonly effectiveNonModel: TimeInterval[];
 } {
-  const { projection, runId, rootNodeId, windowStart, windowEnd } = input;
+  const { projection, runId, rootNodeId, windowStart = null, windowEnd } = input;
   const waits: TimeInterval[] = [];
   const tools: TimeInterval[] = [];
   const blockingToolAndWait: TimeInterval[] = [];
   const blockingNonModel: TimeInterval[] = [];
   const streaming: TimeInterval[] = [];
+  let hasPendingWait = false;
 
-  if (windowEnd <= windowStart) {
+  if (windowStart != null && windowEnd != null && windowEnd <= windowStart) {
     return {
       waits,
+      hasPendingWait,
       tools,
       blockingToolAndWait,
       blockingNonModel,
@@ -234,28 +237,32 @@ export function collectRunTimingIntervals(input: {
 
   const attempts = (projection.attempts ?? []).filter((attempt) => attempt.runId === runId);
   const attemptIds = new Set(attempts.map((attempt) => attempt.id));
-  const turnIds = new Set(
-    (projection.providerTurns ?? [])
-      .filter((turn) => turn.runAttemptId !== null && attemptIds.has(turn.runAttemptId))
-      .map((turn) => turn.id),
-  );
+  const turnIds = new Set<string>();
+  const otherRunTurnIds = new Set<string>();
+  for (const turn of projection.providerTurns ?? []) {
+    if (turn.runAttemptId === null) continue;
+    if (attemptIds.has(turn.runAttemptId)) turnIds.add(turn.id);
+    else otherRunTurnIds.add(turn.id);
+  }
   const nodeIds = new Set(attempts.map((attempt) => attempt.rootNodeId));
   if (rootNodeId != null) nodeIds.add(rootNodeId);
   for (const node of projection.nodes ?? []) if (node.runId === runId) nodeIds.add(node.id);
 
   function pushClipped(target: TimeInterval[], from: number | null, to: number | null) {
     if (from == null || to == null) return;
-    const start = Math.max(from, windowStart);
-    const finish = Math.min(to, windowEnd);
+    const start = windowStart == null ? from : Math.max(from, windowStart);
+    const finish = windowEnd == null ? to : Math.min(to, windowEnd);
     if (finish > start) target.push([start, finish]);
   }
 
   for (const request of projection.runtimeRequests ?? []) {
     const owned =
       request.providerTurnId != null
-        ? turnIds.has(request.providerTurnId)
+        ? turnIds.has(request.providerTurnId) ||
+          (!otherRunTurnIds.has(request.providerTurnId) && nodeIds.has(request.nodeId))
         : nodeIds.has(request.nodeId);
     if (owned && isHumanRequest(request)) {
+      if (request.status === "pending") hasPendingWait = true;
       const from = timestampMs(request.createdAt);
       const to =
         timestampMs(request.resolvedAt) ?? (request.status === "pending" ? windowEnd : null);
@@ -302,5 +309,13 @@ export function collectRunTimingIntervals(input: {
 
   // Keep any interval where the main model was actively streaming (e.g. alongside a background task).
   const effectiveNonModel = subtractIntervals(blockingNonModel, streaming);
-  return { waits, tools, blockingToolAndWait, blockingNonModel, streaming, effectiveNonModel };
+  return {
+    waits: mergeIntervals(waits),
+    hasPendingWait,
+    tools,
+    blockingToolAndWait,
+    blockingNonModel,
+    streaming,
+    effectiveNonModel,
+  };
 }

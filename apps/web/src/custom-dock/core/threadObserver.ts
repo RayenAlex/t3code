@@ -3,9 +3,9 @@ import type { OrchestrationV2Run } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 
 import type { CustomDockThreadSnapshot, RunHistory, RunSummary, ThreadMeta } from "../host/types";
+import { deriveActivitySnapshot } from "./activity";
 import { derivePlanSnapshot } from "./plans";
 import {
-  deriveActivitySnapshot,
   deriveContextWindowMetrics,
   deriveRunTelemetry,
   deriveRecentRunsTelemetry,

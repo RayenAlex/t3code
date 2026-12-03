@@ -7,9 +7,10 @@ import {
   deriveResponseRate,
   latestRunReasoning,
   latestRunResponse,
+  liveOutputTps,
   sampleReasoningRate,
   sampleResponseRate,
-} from "./responseOutputRate";
+} from "./outputRate";
 
 const { thread } = makeThreadProjectionFixture();
 const at = DateTime.makeUnsafe;
@@ -198,4 +199,14 @@ it("estimates active thinking, holds completed thinking during an active run, an
     sampleReasoningRate([completedFirst, activeSecond], run.id, activeSecond.id, working),
   ).toBe(80);
   expect(sampleReasoningRate([completedFirst], run.id, completedFirst.id, run)).toBeNull();
+});
+
+it("computes liveOutputTps only when active model time meets the noise floor", () => {
+  expect(liveOutputTps(null)).toBeNull();
+  expect(
+    liveOutputTps({ outputTokens: 100, activeMs: 199, startedAtMs: 0, reportedAtMs: 199 }),
+  ).toBeNull();
+  expect(
+    liveOutputTps({ outputTokens: 100, activeMs: 2_000, startedAtMs: 0, reportedAtMs: 2_000 }),
+  ).toBe(50);
 });

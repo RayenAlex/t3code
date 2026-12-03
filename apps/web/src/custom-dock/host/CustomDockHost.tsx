@@ -40,7 +40,7 @@ import { resolveThreadRouteRef } from "../../threadRoutes";
 import { resolveGeminiQuotaCard } from "../core/geminiQuota";
 import { createRunHistory } from "../core/historyDb";
 import { latestDockRun, isTerminalRun, timestampMs } from "../core/runStructure";
-import { deriveLiveStreamTps } from "../core/streamRate";
+import { deriveLiveStreamTps } from "../core/outputRate";
 import { deriveDockSnapshot, rememberDockRuns } from "../core/threadObserver";
 import { ExternalPanelFrame, ExternalWebSettings } from "../panels/external-web";
 import { ComposerTaskPlan } from "../panels/session-glance";

@@ -20,14 +20,11 @@ import * as DateTime from "effect/DateTime";
 import { expect, it, vi } from "vite-plus/test";
 
 import { makeThreadProjectionFixture } from "../../../test-fixtures";
+import { deriveActivitySnapshot } from "../activity";
+import { deriveLiveStreamTps, estimateTextTokens } from "../outputRate";
 import { derivePlanSnapshot, estimatePlanTiming } from "../plans";
-import { deriveLiveStreamTps, estimateTextTokens } from "../streamRate";
+import { deriveRecentRunsTelemetry, deriveRunTelemetry } from "../telemetry";
 import { deriveDockSnapshot, deriveTurnOutputProgress, rememberDockRuns } from "../threadObserver";
-import {
-  deriveActivitySnapshot,
-  deriveRecentRunsTelemetry,
-  deriveRunTelemetry,
-} from "../telemetry";
 
 const at = (ms: number) => DateTime.makeUnsafe(ms);
 
