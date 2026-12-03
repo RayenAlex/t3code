@@ -284,31 +284,73 @@
   color: var(--muted-foreground);
 }
 
+@property --dock-energy {
+  syntax: "<color>";
+  inherits: true;
+  initial-value: #74b2ff;
+}
+
 .effortCard {
-  --dock-energy: #818cf8;
-  --dock-energy-ink: var(--foreground);
+  --dock-energy: #74b2ff;
+  --dock-energy-ink: light-dark(#1d4ed8, #93c5fd);
   position: relative;
   isolation: isolate;
   margin-top: 0.5rem;
   padding: 0.75rem 0.8125rem 0.8125rem;
-  border: 1px solid var(--border);
+  border: 1px solid color-mix(in oklab, var(--border) 88%, transparent);
   border-radius: 0.875rem;
-  background: color-mix(in oklab, var(--foreground) 3%, var(--popover));
+  background: color-mix(in oklab, var(--foreground) 2.2%, var(--popover));
+  transition:
+    --dock-energy 320ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 280ms ease,
+    box-shadow 280ms ease;
 }
 
+.effortCard[data-tier="none"] {
+  --dock-energy: #7a8aa6;
+  --dock-energy-ink: light-dark(#475569, #cbd5e1);
+}
+
+.effortCard[data-tier="minimal"] {
+  --dock-energy: #34d3c6;
+  --dock-energy-ink: light-dark(#0f766e, #5eead4);
+}
+
+.effortCard[data-tier="low"] {
+  --dock-energy: #38d3f0;
+  --dock-energy-ink: light-dark(#0369a1, #7dd3fc);
+}
+
+.effortCard[data-tier="medium"] {
+  --dock-energy: #74b2ff;
+  --dock-energy-ink: light-dark(#1d4ed8, #93c5fd);
+}
+
+.effortCard[data-tier="high"] {
+  --dock-energy: #b080ff;
+  --dock-energy-ink: light-dark(#6d28d9, #d8b4fe);
+}
+
+.effortCard[data-tier="xhigh"] {
+  --dock-energy: #ec76c2;
+  --dock-energy-ink: light-dark(#86198f, #f5d0fe);
+}
+
+.effortCard[data-tier="max"],
 .effortCard[data-energy="max"] {
-  --dock-energy: #a855f7;
-  --dock-energy-ink: light-dark(#6b21a8, #e9d5ff);
+  --dock-energy: #fb7694;
+  --dock-energy-ink: light-dark(#be123c, #fecdd3);
 }
 
+.effortCard[data-tier="ultra"],
 .effortCard[data-energy="ultra"] {
-  --dock-energy: #f59e0b;
-  --dock-energy-ink: light-dark(#92400e, #fde68a);
+  --dock-energy: #fac43e;
+  --dock-energy-ink: light-dark(#b45309, #fde68a);
 }
 
 .effortCard[data-energy] {
-  border-color: color-mix(in srgb, var(--dock-energy) 65%, var(--border));
-  box-shadow: 0 0 0.75rem color-mix(in srgb, var(--dock-energy) 22%, transparent);
+  border-color: color-mix(in srgb, var(--dock-energy) 46%, var(--border));
+  box-shadow: 0 0 0.75rem color-mix(in srgb, var(--dock-energy) 18%, transparent);
 }
 
 .effortHeading,
@@ -324,7 +366,7 @@
   justify-content: space-between;
   gap: 0.5rem;
   min-height: 1.5rem;
-  margin-bottom: 0.6875rem;
+  margin-bottom: 0.625rem;
 }
 
 .effortTitle {
@@ -332,12 +374,15 @@
 }
 
 .effortDot {
-  width: 0.5rem;
-  height: 0.5rem;
+  width: 0.4375rem;
+  height: 0.4375rem;
   flex: none;
   border-radius: 50%;
   background: var(--dock-energy);
-  box-shadow: 0 0 0.625rem color-mix(in srgb, var(--dock-energy) 55%, transparent);
+  box-shadow: 0 0 0.5rem color-mix(in srgb, var(--dock-energy) 65%, transparent);
+  transition:
+    background-color 280ms ease,
+    box-shadow 280ms ease;
 }
 
 .effortSeparator,
@@ -353,29 +398,37 @@
 .effortLabel {
   min-width: 0;
   overflow: hidden;
-  padding: 0.125rem 0.3125rem;
+  padding: 0.125rem 0.25rem;
   border: 1px solid transparent;
   border-radius: 999px;
-  color: var(--muted-foreground);
+  color: var(--dock-energy-ink);
+  font-weight: 500;
   line-height: 1;
   text-overflow: ellipsis;
   white-space: nowrap;
   transition:
-    border-color 160ms,
-    scale 300ms cubic-bezier(0.22, 0.88, 0.32, 1.18);
+    border-color 220ms ease,
+    background-color 220ms ease,
+    color 240ms ease,
+    box-shadow 220ms ease,
+    scale 280ms cubic-bezier(0.22, 0.88, 0.32, 1.18);
+}
+
+.effortCard[data-tier="none"] .effortLabel {
+  color: var(--muted-foreground);
 }
 
 .effortCard[data-energy] .effortLabel {
   padding-inline: 0.5rem;
-  border-color: var(--dock-energy);
+  border-color: color-mix(in srgb, var(--dock-energy) 68%, transparent);
   color: var(--dock-energy-ink);
   background: color-mix(in oklab, var(--dock-energy) 10%, var(--popover));
-  box-shadow: 0 0 0.5rem color-mix(in srgb, var(--dock-energy) 25%, transparent);
-  scale: 1.08;
+  box-shadow: 0 0 0.45rem color-mix(in srgb, var(--dock-energy) 20%, transparent);
+  scale: 1.06;
 }
 
 .effortCard[data-energy="ultra"] .effortLabel {
-  scale: 1.15;
+  scale: 1.12;
 }
 
 .traitChip,
@@ -440,16 +493,23 @@
 .effortOrbit {
   isolation: isolate;
   display: block;
-  height: 2.875rem;
+  height: 2.625rem;
   overflow: clip;
-  border: 1px solid transparent;
   border-radius: 999px;
-  background:
-    radial-gradient(ellipse at 70% 59%, #6e43b9 0%, transparent 70%) padding-box,
-    linear-gradient(103deg, #151226, #34205a 49%, #200f39) padding-box,
-    linear-gradient(100deg, #6865e8, var(--dock-energy) 92%) border-box;
-  box-shadow: 0 0 0.65rem color-mix(in srgb, var(--dock-energy) 34%, transparent);
+  background: #090b14;
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 0.75),
+    inset 0 0 0 1px rgb(255 255 255 / 0.09),
+    0 2px 8px rgb(0 0 0 / 0.14);
   cursor: ew-resize;
+  transition: box-shadow 240ms ease;
+}
+
+.effortOrbit:hover:not([aria-disabled="true"]) {
+  box-shadow:
+    inset 0 1px 2px rgb(0 0 0 / 0.7),
+    inset 0 0 0 1px color-mix(in srgb, var(--dock-energy) 36%, rgb(255 255 255 / 0.12)),
+    0 2px 12px color-mix(in srgb, var(--dock-energy) 24%, rgb(0 0 0 / 0.16));
 }
 
 .effortOrbit[aria-disabled="true"] {
@@ -457,64 +517,28 @@
   opacity: 0.65;
 }
 
+.effortCanvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
 .effortTick {
   position: absolute;
   top: 50%;
-  z-index: 1;
-  width: 0.1875rem;
-  height: 0.1875rem;
+  z-index: 2;
+  width: 0.25rem;
+  height: 0.25rem;
   translate: -50% -50%;
   pointer-events: none;
-  border-radius: 100%;
-  background: #e3d6ff;
-  opacity: 0.44;
-}
-
-.effortTick[data-current] {
-  opacity: 0.9;
-}
-
-.orbitThumb {
-  display: grid;
-  place-items: center;
-  z-index: 2;
-  width: 2.25rem;
-  height: 2.25rem;
-  border: 1px solid #fffbebd9;
-  border-radius: 50%;
-  background: radial-gradient(circle at 42% 39%, #fffefa, #fff4c6 47%, #ccb5ff 86%);
-  box-shadow:
-    0 0 1.125rem color-mix(in srgb, var(--dock-energy) 60%, #fbf0c6),
-    inset 0 0 0.3125rem #fff;
-  color: white;
-}
-
-.orbitThumb::before,
-.orbitThumb::after {
-  position: absolute;
-  inset: 0.1875rem -1.625rem;
-  border: 1px solid color-mix(in srgb, #f3e8ff 52%, transparent);
-  border-radius: 50%;
-  content: "";
-  transform: rotate(-15deg);
-}
-
-.orbitThumb::after {
-  inset: 0.4375rem -1.1875rem;
-  border-color: color-mix(in srgb, var(--dock-energy) 64%, transparent);
-  transform: rotate(15deg);
-}
-
-.orbitStar {
-  width: 1.125rem;
-  height: 1.125rem;
-  background: #fff;
-  clip-path: polygon(50% 0%, 61% 39%, 100% 50%, 61% 61%, 50% 100%, 39% 61%, 0% 50%, 39% 39%);
+  opacity: 0;
 }
 
 .effortParticles {
   position: absolute;
   inset: 0;
+  z-index: 2;
   pointer-events: none;
 }
 
@@ -534,7 +558,7 @@
 }
 
 .effortOrbit .effortParticles > span {
-  background: color-mix(in srgb, var(--dock-energy) 38%, #fff);
+  background: color-mix(in srgb, var(--dock-energy) 48%, #fff);
 }
 
 .effortEdge > .effortComet {
@@ -687,6 +711,9 @@
     display: none;
   }
 
+  .effortCard,
+  .effortDot,
+  .effortOrbit,
   .detentTrack .detentThumb,
   .effortLabel {
     transition: none;

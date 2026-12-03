@@ -265,12 +265,23 @@ it("uses the real per-model effort choices and saves the Max, Ultra and Fast val
   await using screen = await render(<Composer />);
   await screen.getByRole("button", { name: /Test Astra/ }).click();
   const slider = page.getByRole("slider", { name: "Reasoning effort" });
+  expect(slider.element().querySelector("canvas")).not.toBeNull();
   await expect.element(slider).toHaveAttribute("aria-valuetext", "High");
+  await expect.element(slider).toHaveAttribute("data-tier", "high");
+  await expect.element(page.getByTestId("dock-effort-tick-0")).not.toHaveAttribute("data-passed");
   (slider.element() as HTMLElement).focus();
   await userEvent.keyboard("{ArrowRight}");
   await expect.element(slider).toHaveAttribute("aria-valuetext", "Extra High");
+  await expect.element(slider).toHaveAttribute("data-tier", "xhigh");
+  await expect
+    .element(page.getByTestId("dock-effort-tick-0"))
+    .toHaveAttribute("data-passed", "true");
   await userEvent.keyboard("{ArrowRight}");
   await expect.element(slider).toHaveAttribute("aria-valuetext", "Maximum");
+  await expect.element(slider).toHaveAttribute("data-tier", "max");
+  await expect
+    .element(page.getByTestId("dock-effort-tick-1"))
+    .toHaveAttribute("data-passed", "true");
   await expect
     .element(page.getByRole("dialog").getByText("Maximum", { exact: true }))
     .toHaveLength(1);
@@ -278,6 +289,10 @@ it("uses the real per-model effort choices and saves the Max, Ultra and Fast val
   await expect.element(particles).toHaveLength(2);
   await userEvent.keyboard("{End}");
   await expect.element(slider).toHaveAttribute("aria-valuetext", "Ultra");
+  await expect.element(slider).toHaveAttribute("data-tier", "ultra");
+  await expect
+    .element(page.getByTestId("dock-effort-tick-2"))
+    .toHaveAttribute("data-passed", "true");
   await expect.element(particles).toHaveLength(2);
   await page.getByRole("button", { name: "Fast", exact: true }).click();
   const selection = screen.getByTestId("composer-selection");

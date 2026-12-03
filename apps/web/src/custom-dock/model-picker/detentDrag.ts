@@ -32,11 +32,13 @@ export function useDetentDrag({
   inset,
   enabled,
   onCommit,
+  onDragPosition,
 }: {
   count: number;
   inset: number;
   enabled: (index: number) => boolean;
   onCommit: (index: number) => void;
+  onDragPosition?: (position: number | null) => void;
 }) {
   const drag = useRef<{ id: number; left: number; width: number } | null>(null);
   const [preview, setPreview] = useState<number | null>(null);
@@ -57,6 +59,7 @@ export function useDetentDrag({
     const next = read(event);
     if (!next) return;
     event.currentTarget.style.setProperty("--dock-detent-drag", `${next.position * 100}%`);
+    onDragPosition?.(next.position);
     setPreview(enabled(next.index) ? next.index : null);
   };
   const finish = (event: PointerEvent<HTMLElement>) => {
@@ -64,6 +67,7 @@ export function useDetentDrag({
     drag.current = null;
     event.currentTarget.style.removeProperty("--dock-detent-drag");
     delete event.currentTarget.dataset.dragging;
+    onDragPosition?.(null);
     setPreview(null);
   };
   return {

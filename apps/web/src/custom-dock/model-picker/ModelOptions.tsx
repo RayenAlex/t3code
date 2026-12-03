@@ -7,7 +7,7 @@ import type { ProviderOptionDescriptor } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { useMessages } from "gt-react";
 import { WorkflowIcon, ZapIcon } from "lucide-react";
-import type { CSSProperties } from "react";
+import { useRef, type CSSProperties } from "react";
 
 import type { ComposerControlSize } from "../../components/chat/ComposerControl";
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "../../components/chat/EffortGlyph";
@@ -17,8 +17,9 @@ import {
   useTraitsSelection,
 } from "../../components/chat/TraitsPicker";
 import { useModelPickerCopy } from "./copy";
-import styles from "./modelPicker.module.css";
 import { detentKeyIndex, detentPosition, useDetentDrag } from "./detentDrag";
+import { EffortOrbitCanvas, resolveEffortTier } from "./EffortOrbitCanvas";
+import styles from "./modelPicker.module.css";
 
 type Traits = ReturnType<typeof useTraitsSelection>;
 type Reasoning = Extract<ProviderOptionDescriptor, { type: "select" }>;
@@ -256,6 +257,7 @@ function ReasoningOrbit({
 }) {
   const copy = useModelPickerCopy();
   const messages = useMessages();
+  const dragPositionRef = useRef<number | null>(null);
   const choices = orbitChoices(descriptor);
   const value = traits.selectValue(descriptor);
   const index = choices.findIndex((choice) => choice.id === value);
@@ -271,14 +273,21 @@ function ReasoningOrbit({
     inset: ORBIT_INSET,
     enabled,
     onCommit: select,
+    onDragPosition: (pos) => {
+      dragPositionRef.current = pos;
+    },
   });
+  const activeStep = Math.max(0, preview ?? index);
   const shownChoice = choices[preview ?? index];
   const shownId = shownChoice?.id ?? value;
   const label = copy.level(shownId, shownChoice?.label ?? traits.currentLabel(descriptor) ?? value);
+  const tiers = choices.map((choice, step) => resolveEffortTier(choice.id, step, choices.length));
+  const tier = tiers[activeStep] ?? resolveEffortTier(shownId, activeStep, choices.length);
   const energy = shownId === "max" || shownId === "ultra" ? shownId : undefined;
+  const animateOrbit = open && !locked && !disabled;
   const position = (step: number) => `${detentPosition(step, choices.length, ORBIT_INSET) * 100}%`;
   return (
-    <div className={styles.effortCard} data-energy={energy}>
+    <div className={styles.effortCard} data-tier={tier} data-energy={energy}>
       {open && energy && <Particles key={`edge-${energy}`} edge />}
       <div className={styles.effortHeading}>
         <span className={styles.effortTitle}>
@@ -308,6 +317,7 @@ function ReasoningOrbit({
         aria-disabled={locked || disabled || undefined}
         aria-description={choices[index]?.description}
         data-dock-trait-focus
+        data-tier={tier}
         dir="ltr"
         className={`${styles.effortOrbit} ${styles.detentTrack}`}
         style={{ "--dock-detent-stop": position(Math.max(0, index)) } as CSSProperties}
@@ -330,20 +340,27 @@ function ReasoningOrbit({
           if (next !== null) select(next);
         }}
       >
+        <EffortOrbitCanvas
+          tiers={tiers}
+          activeStep={activeStep}
+          count={choices.length}
+          inset={ORBIT_INSET}
+          animate={animateOrbit}
+          dragPositionRef={dragPositionRef}
+          className={styles.effortCanvas}
+        />
         {open && energy && <Particles key={`track-${energy}`} />}
         {choices.map((choice, step) => (
           <span
             key={choice.id}
             className={styles.effortTick}
             data-testid={`dock-effort-tick-${step}`}
+            data-passed={step < activeStep || undefined}
             data-current={step === (preview ?? index) || undefined}
             aria-hidden="true"
             style={{ left: position(step) }}
           />
         ))}
-        <span className={`${styles.orbitThumb} ${styles.detentThumb}`} aria-hidden="true">
-          <span className={styles.orbitStar} />
-        </span>
       </div>
       {locked && (
         <p className="mt-1 text-xs text-muted-foreground">{messages(ULTRATHINK_IN_BODY_NOTE)}</p>
