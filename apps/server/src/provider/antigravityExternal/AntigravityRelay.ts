@@ -10,12 +10,7 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { anthropicRequest, translateAnthropicStream } from "./AnthropicRelay.ts";
-import {
-  codexChatGptRequest,
-  externalRequest,
-  sseData,
-  translateExternalStream,
-} from "./OpenAiRelay.ts";
+import { codexChatGptRequest, externalRequest, translateExternalStream } from "./OpenAiRelay.ts";
 import type {
   ProviderRelayResolutionError,
   ResolvedProviderBackend,
@@ -32,6 +27,7 @@ import {
   record,
   sanitizeMixedGeneration,
 } from "./RelayPolicy.ts";
+import { sseData, type RelayFrame } from "./RelayWire.ts";
 
 const cloudCodeOrigin = "https://daily-cloudcode-pa.googleapis.com";
 const authTunnelHosts = new Set(["oauth2.googleapis.com:443", "accounts.google.com:443"]);
@@ -252,14 +248,6 @@ function withContinueAfterText(
         ],
       }
     : projectedRequest;
-}
-
-interface RelayFrame {
-  readonly candidates: ReadonlyArray<{
-    readonly content: { readonly role: string; readonly parts: ReadonlyArray<unknown> };
-    readonly finishReason?: string;
-  }>;
-  readonly usageMetadata?: Record<string, unknown>;
 }
 
 async function respondFromFrames(
@@ -486,30 +474,35 @@ async function start(
       }
       const observe = (part: unknown) => ledger.record(projected.request.sessionId, owner, part);
 
-      const handleOpenAiBackend = async (backend: {
-        readonly baseUrl: string;
-        readonly apiKey: string;
-        readonly wireApi: "chat" | "responses";
-        readonly model: string;
-        readonly effort?: string;
-        readonly extraHeaders?: Readonly<Record<string, string>>;
+      const dispatchTranslatedSseBackend = async (options: {
+        readonly translated: {
+          readonly url: string;
+          readonly body: unknown;
+          readonly offered: ReadonlySet<string>;
+        };
+        readonly authorization?: string | undefined;
+        readonly extraHeaders?: Readonly<Record<string, string>> | undefined;
+        readonly expectedStreamError: string;
+        readonly translateStream: (
+          streamBody: ReadableStream<Uint8Array>,
+          offered: ReadonlySet<string>,
+        ) => AsyncGenerator<RelayFrame>;
       }) => {
-        const translated = externalRequest(backend, projected.request);
         if (route === "count") {
           // This is an upper-bound UTF-8 estimate, not model usage or a provider tokenizer.
           writeJson(response, 200, {
-            totalTokens: Buffer.byteLength(JSON.stringify(translated.body)),
+            totalTokens: Buffer.byteLength(JSON.stringify(options.translated.body)),
           });
           return;
         }
         const incoming = await successful(
           await call(
-            translated.url,
-            translated.body,
-            backend.apiKey ? `Bearer ${backend.apiKey}` : undefined,
+            options.translated.url,
+            options.translated.body,
+            options.authorization,
             true,
             undefined,
-            backend.extraHeaders,
+            options.extraHeaders,
           ),
         );
         if (
@@ -517,12 +510,29 @@ async function start(
           !incoming.headers.get("content-type")?.startsWith("text/event-stream")
         ) {
           await incoming?.body?.cancel().catch(() => undefined);
-          if (!response.headersSent) reject(response, 502, "Expected an external event stream.");
+          if (!response.headersSent) reject(response, 502, options.expectedStreamError);
           return;
         }
-        const frames = translateExternalStream(backend.wireApi, incoming.body, translated.offered);
+        const frames = options.translateStream(incoming.body, options.translated.offered);
         await respondFromFrames(frames, route, response, signal, observe);
       };
+
+      const handleOpenAiBackend = (backend: {
+        readonly baseUrl: string;
+        readonly apiKey: string;
+        readonly wireApi: "chat" | "responses";
+        readonly model: string;
+        readonly effort?: string;
+        readonly extraHeaders?: Readonly<Record<string, string>>;
+      }) =>
+        dispatchTranslatedSseBackend({
+          translated: externalRequest(backend, projected.request),
+          authorization: backend.apiKey ? `Bearer ${backend.apiKey}` : undefined,
+          extraHeaders: backend.extraHeaders,
+          expectedStreamError: "Expected an external event stream.",
+          translateStream: (streamBody, offered) =>
+            translateExternalStream(backend.wireApi, streamBody, offered),
+        });
 
       const handleCloudCodeBackend = async (options: {
         readonly upstreamModel: string;
@@ -599,66 +609,27 @@ async function start(
           return;
         }
         if (resolved.kind === "codexChatGpt") {
-          const translated = codexChatGptRequest(resolved, projected.request);
-          if (route === "count") {
-            writeJson(response, 200, {
-              totalTokens: Buffer.byteLength(JSON.stringify(translated.body)),
-            });
-            return;
-          }
-          const incoming = await successful(
-            await call(
-              translated.url,
-              translated.body,
-              `Bearer ${resolved.accessToken}`,
-              true,
-              undefined,
-              {
-                originator: "codex_cli_rs",
-                ...(resolved.accountId ? { "chatgpt-account-id": resolved.accountId } : {}),
-              },
-            ),
-          );
-          if (
-            !incoming?.body ||
-            !incoming.headers.get("content-type")?.startsWith("text/event-stream")
-          ) {
-            await incoming?.body?.cancel().catch(() => undefined);
-            if (!response.headersSent) reject(response, 502, "Expected a Codex event stream.");
-            return;
-          }
-          const frames = translateExternalStream("responses", incoming.body, translated.offered);
-          await respondFromFrames(frames, route, response, signal, observe);
+          await dispatchTranslatedSseBackend({
+            translated: codexChatGptRequest(resolved, projected.request),
+            authorization: `Bearer ${resolved.accessToken}`,
+            extraHeaders: {
+              originator: "codex_cli_rs",
+              ...(resolved.accountId ? { "chatgpt-account-id": resolved.accountId } : {}),
+            },
+            expectedStreamError: "Expected a Codex event stream.",
+            translateStream: (streamBody, offered) =>
+              translateExternalStream("responses", streamBody, offered),
+          });
           return;
         }
         if (resolved.kind === "anthropic") {
           const translated = anthropicRequest(resolved, projected.request);
-          if (route === "count") {
-            writeJson(response, 200, {
-              totalTokens: Buffer.byteLength(JSON.stringify(translated.body)),
-            });
-            return;
-          }
-          const incoming = await successful(
-            await call(
-              translated.url,
-              translated.body,
-              undefined,
-              true,
-              undefined,
-              translated.headers,
-            ),
-          );
-          if (
-            !incoming?.body ||
-            !incoming.headers.get("content-type")?.startsWith("text/event-stream")
-          ) {
-            await incoming?.body?.cancel().catch(() => undefined);
-            if (!response.headersSent) reject(response, 502, "Expected an Anthropic event stream.");
-            return;
-          }
-          const frames = translateAnthropicStream(incoming.body, translated.offered);
-          await respondFromFrames(frames, route, response, signal, observe);
+          await dispatchTranslatedSseBackend({
+            translated,
+            extraHeaders: translated.headers,
+            expectedStreamError: "Expected an Anthropic event stream.",
+            translateStream: translateAnthropicStream,
+          });
           return;
         }
         if (resolved.kind === "geminiApi") {

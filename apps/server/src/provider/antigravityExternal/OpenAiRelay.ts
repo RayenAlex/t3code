@@ -1,90 +1,19 @@
-import { items, record } from "./RelayPolicy.ts";
 import type { RelayTarget } from "./RelayConfig.ts";
-
-const maxFrame = 4 * 1024 * 1024;
-const maxToolCalls = 64;
-const objectSchema = { type: "object", properties: {} };
-const schemaArrays = new Set(["required", "enum", "anyOf", "allOf", "oneOf", "prefixItems"]);
-const schemaNodes = new Set(["items", "additionalProperties", "not"]);
-const schemaIntegerLimits = new Set([
-  "minLength",
-  "maxLength",
-  "minItems",
-  "maxItems",
-  "minProperties",
-  "maxProperties",
-]);
-const schemaValues = new Set([
-  "description",
-  "title",
-  "format",
-  "default",
-  "const",
-  "pattern",
-  "minimum",
-  "maximum",
-  "exclusiveMinimum",
-  "exclusiveMaximum",
-]);
-
-function toolSchema(value: unknown, depth = 0): unknown {
-  if (depth > 24) throw new Error("Tool schema nesting exceeds the relay limit.");
-  const schema = record(value);
-  if (!schema) return objectSchema;
-  return Object.fromEntries(
-    Object.entries(schema).flatMap(([key, entry]): Array<[string, unknown]> => {
-      if (key === "type" && typeof entry === "string") return [[key, entry.toLowerCase()]];
-      if (key === "properties")
-        return [
-          [
-            key,
-            Object.fromEntries(
-              Object.entries(record(entry) ?? {}).map(([name, child]) => [
-                name,
-                toolSchema(child, depth + 1),
-              ]),
-            ),
-          ],
-        ];
-      if (schemaNodes.has(key))
-        return [[key, typeof entry === "boolean" ? entry : toolSchema(entry, depth + 1)]];
-      if (schemaArrays.has(key) && Array.isArray(entry)) {
-        return [
-          [
-            key,
-            key === "required" || key === "enum"
-              ? entry
-              : entry.map((child: unknown) => toolSchema(child, depth + 1)),
-          ],
-        ];
-      }
-      if (schemaIntegerLimits.has(key)) {
-        // Gemini's protobuf JSON serializes int64 limits as strings.
-        const limit = typeof entry === "string" && /^\d+$/.test(entry) ? Number(entry) : entry;
-        if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0) {
-          throw new Error("Invalid tool schema limit.");
-        }
-        return [[key, limit]];
-      }
-      if (schemaValues.has(key)) return [[key, entry]];
-      return [];
-    }),
-  );
-}
+import { items, record } from "./RelayPolicy.ts";
+import {
+  assertRelayToolCallIndex,
+  extractTextParts,
+  finalizeToolCalls,
+  geminiContentFrame,
+  MAX_RELAY_FRAME_BYTES,
+  parseRelayGenerationInputs,
+  sseData,
+} from "./RelayWire.ts";
 
 interface Call {
   id: string;
   name: string;
   arguments: string;
-}
-
-function textOf(parts: ReadonlyArray<unknown>) {
-  return parts
-    .map((p) => {
-      const text = record(p)?.text;
-      return typeof text === "string" ? text : "";
-    })
-    .join("");
 }
 
 function chatMessages(request: Record<string, unknown>) {
@@ -101,12 +30,12 @@ function chatMessages(request: Record<string, unknown>) {
       }
     | { role: "tool"; tool_call_id: string; content: string }
   > = [];
-  const system = textOf(items(record(request.systemInstruction)?.parts));
+  const system = extractTextParts(items(record(request.systemInstruction)?.parts));
   if (system) messages.push({ role: "system", content: system });
   for (const raw of items(request.contents)) {
     const content = record(raw);
     const parts = items(content?.parts);
-    const text = textOf(parts);
+    const text = extractTextParts(parts);
     const calls = parts.flatMap((value) => {
       const call = record(record(value)?.functionCall);
       if (typeof call?.id !== "string" || typeof call.name !== "string") return [];
@@ -136,49 +65,6 @@ function chatMessages(request: Record<string, unknown>) {
     throw new Error("The relay request has no user text.");
   }
   return messages;
-}
-
-export interface RelayFunctionDeclaration {
-  readonly name: string;
-  readonly description?: string;
-  readonly parameters: unknown;
-}
-
-export function parseRelayGenerationInputs(request: Record<string, unknown>) {
-  const calling = record(record(request.toolConfig)?.functionCallingConfig);
-  const permitted = new Set(items(calling?.allowedFunctionNames));
-  const tools: Array<RelayFunctionDeclaration> = items(request.tools)
-    .flatMap((entry) => items(record(entry)?.functionDeclarations))
-    .flatMap((entry) => {
-      const tool = record(entry);
-      if (typeof tool?.name !== "string" || (permitted.size && !permitted.has(tool.name)))
-        return [];
-      return [
-        {
-          name: tool.name,
-          ...(typeof tool.description === "string" ? { description: tool.description } : {}),
-          parameters: toolSchema(tool.parametersJsonSchema ?? tool.parameters),
-        },
-      ];
-    });
-  if (
-    calling?.mode !== undefined &&
-    !["AUTO", "ANY", "NONE", "VALIDATED"].includes(String(calling.mode))
-  ) {
-    throw new Error("Unsupported tool selection mode.");
-  }
-  if (calling?.mode === "ANY" && !tools.length)
-    throw new Error("No allowed tools in relay request.");
-  const callingMode = (calling?.mode ?? "AUTO") as "AUTO" | "ANY" | "NONE" | "VALIDATED";
-  const offered = new Set(callingMode === "NONE" ? [] : tools.map((tool) => tool.name));
-  const generation = record(request.generationConfig);
-  const limit = generation?.maxOutputTokens;
-  const maxTokens =
-    typeof limit === "number" && Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
-  if (generation?.responseMimeType !== undefined && generation.responseMimeType !== "text/plain") {
-    throw new Error("This response format is not supported by the relay.");
-  }
-  return { tools, callingMode, offered, maxTokens };
 }
 
 function responsesInput(
@@ -291,47 +177,6 @@ export function codexChatGptRequest(
   };
 }
 
-export async function* sseData(body: ReadableStream<Uint8Array>) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder("utf-8", { fatal: true });
-  let pending = "";
-  let parts: string[] = [];
-  let eventLength = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      pending += decoder.decode(value, { stream: !done });
-      if (done && pending !== "") pending += "\n\n";
-      let start = 0;
-      for (let index = pending.indexOf("\n"); index >= 0; index = pending.indexOf("\n", start)) {
-        const line = pending.slice(start, index).replace(/\r$/, "");
-        start = index + 1;
-        if (line === "" && parts.length) {
-          yield parts.join("\n");
-          parts = [];
-          eventLength = 0;
-        } else if (line.startsWith("data:")) {
-          eventLength += line.length;
-          if (eventLength > maxFrame) throw new Error("Relay event exceeds the stream limit.");
-          parts.push(line.slice(5).replace(/^ /, ""));
-        }
-      }
-      pending = pending.slice(start);
-      if (pending.length > maxFrame) throw new Error("Relay event exceeds the stream limit.");
-      if (done) return;
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
-}
-
-function content(parts: ReadonlyArray<unknown>, finishReason?: string) {
-  return {
-    candidates: [{ content: { role: "model", parts }, ...(finishReason ? { finishReason } : {}) }],
-  };
-}
-
 function usageMetadata(value: unknown) {
   const usage = record(value);
   if (!usage) return;
@@ -368,16 +213,9 @@ export async function* translateExternalStream(
   let finish: string | undefined;
   let usage: ReturnType<typeof usageMetadata>;
   const callAt = (index: unknown) => {
-    if (
-      typeof index !== "number" ||
-      !Number.isInteger(index) ||
-      index < 0 ||
-      index >= maxToolCalls
-    ) {
-      throw new Error("Invalid relay tool call index.");
-    }
-    const prior = calls.get(index) ?? { id: "", name: "", arguments: "" };
-    calls.set(index, prior);
+    const slot = assertRelayToolCallIndex(index);
+    const prior = calls.get(slot) ?? { id: "", name: "", arguments: "" };
+    calls.set(slot, prior);
     return prior;
   };
   for await (const data of sseData(body)) {
@@ -389,9 +227,9 @@ export async function* translateExternalStream(
       const delta = record(choice?.delta);
       const reasoning = delta?.reasoning_content ?? delta?.reasoning;
       if (typeof reasoning === "string" && reasoning)
-        yield content([{ text: reasoning, thought: true }]);
+        yield geminiContentFrame([{ text: reasoning, thought: true }]);
       if (typeof delta?.content === "string" && delta.content)
-        yield content([{ text: delta.content }]);
+        yield geminiContentFrame([{ text: delta.content }]);
       for (const raw of items(delta?.tool_calls)) {
         const tool = record(raw);
         const call = callAt(tool?.index);
@@ -399,7 +237,7 @@ export async function* translateExternalStream(
         if (typeof tool?.id === "string") call.id = tool.id;
         if (typeof fn?.name === "string") call.name += fn.name;
         if (typeof fn?.arguments === "string") call.arguments += fn.arguments;
-        if (call.arguments.length > maxFrame)
+        if (call.arguments.length > MAX_RELAY_FRAME_BYTES)
           throw new Error("Relay tool arguments exceed the stream limit.");
       }
       const reason = choice?.finish_reason;
@@ -412,9 +250,9 @@ export async function* translateExternalStream(
       continue;
     }
     if (event.type === "response.output_text.delta" && typeof event.delta === "string")
-      yield content([{ text: event.delta }]);
+      yield geminiContentFrame([{ text: event.delta }]);
     if (event.type === "response.reasoning_summary_text.delta" && typeof event.delta === "string")
-      yield content([{ text: event.delta, thought: true }]);
+      yield geminiContentFrame([{ text: event.delta, thought: true }]);
     const response = record(event.response);
     function acceptItem(value: unknown, index: unknown) {
       const item = record(value);
@@ -435,19 +273,6 @@ export async function* translateExternalStream(
     }
   }
   if (!finish) throw new Error("External stream ended without a completion event.");
-  const seen = new Set<string>();
-  const tools =
-    finish !== "STOP"
-      ? []
-      : [...calls]
-          .sort(([a], [b]) => a - b)
-          .map(([, call]) => {
-            if (!offered.has(call.name) || !/^[\w-]{1,192}$/.test(call.id) || seen.has(call.id))
-              throw new Error("External API returned an unoffered or ambiguous tool call.");
-            seen.add(call.id);
-            const args = record(JSON.parse(call.arguments || "{}"));
-            if (!args) throw new Error("External API returned non-object tool arguments.");
-            return { functionCall: { id: call.id, name: call.name, args } };
-          });
-  yield { ...content(tools, finish), ...(usage ? { usageMetadata: usage } : {}) };
+  const tools = finalizeToolCalls(calls, offered, finish);
+  yield { ...geminiContentFrame(tools, finish), ...(usage ? { usageMetadata: usage } : {}) };
 }

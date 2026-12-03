@@ -1,10 +1,16 @@
-import { parseRelayGenerationInputs, sseData } from "./OpenAiRelay.ts";
 import { items, record } from "./RelayPolicy.ts";
+import {
+  assertRelayToolCallIndex,
+  extractTextParts,
+  finalizeToolCalls,
+  geminiContentFrame,
+  MAX_RELAY_FRAME_BYTES,
+  parseRelayGenerationInputs,
+  sseData,
+} from "./RelayWire.ts";
 
 const ANTHROPIC_VERSION = "2023-06-01";
 const DEFAULT_MAX_TOKENS = 16_384;
-const maxFrame = 4 * 1024 * 1024;
-const maxToolCalls = 64;
 const ANTHROPIC_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
 
 type AnthropicContentBlock =
@@ -33,15 +39,6 @@ interface PendingToolUse {
   initialInput?: Record<string, unknown> | undefined;
 }
 
-function textOf(parts: ReadonlyArray<unknown>) {
-  return parts
-    .map((part) => {
-      const text = record(part)?.text;
-      return typeof text === "string" ? text : "";
-    })
-    .join("");
-}
-
 function pushMessage(
   messages: Array<AnthropicMessage>,
   role: "user" | "assistant",
@@ -57,12 +54,12 @@ function pushMessage(
 }
 
 function anthropicMessages(request: Record<string, unknown>) {
-  const system = textOf(items(record(request.systemInstruction)?.parts));
+  const system = extractTextParts(items(record(request.systemInstruction)?.parts));
   const messages: Array<AnthropicMessage> = [];
   for (const raw of items(request.contents)) {
     const content = record(raw);
     const parts = items(content?.parts);
-    const text = textOf(parts);
+    const text = extractTextParts(parts);
     const calls = parts.flatMap((value): ReadonlyArray<AnthropicContentBlock> => {
       const call = record(record(value)?.functionCall);
       if (typeof call?.id !== "string" || typeof call.name !== "string") return [];
@@ -172,12 +169,6 @@ export function anthropicRequest(target: AnthropicRelayTarget, request: Record<s
   };
 }
 
-function content(parts: ReadonlyArray<unknown>, finishReason?: string) {
-  return {
-    candidates: [{ content: { role: "model", parts }, ...(finishReason ? { finishReason } : {}) }],
-  };
-}
-
 function nonNegativeInt(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
@@ -191,18 +182,6 @@ export async function* translateAnthropicStream(
   let promptTokens: number | undefined;
   let cachedTokens: number | undefined;
   let outputTokens: number | undefined;
-
-  const setCall = (index: unknown, next: PendingToolUse) => {
-    if (
-      typeof index !== "number" ||
-      !Number.isInteger(index) ||
-      index < 0 ||
-      index >= maxToolCalls
-    ) {
-      throw new Error("Invalid relay tool call index.");
-    }
-    calls.set(index, next);
-  };
 
   for await (const data of sseData(body)) {
     if (data === "[DONE]") break;
@@ -224,11 +203,11 @@ export async function* translateAnthropicStream(
     if (event.type === "content_block_start") {
       const block = record(event.content_block);
       if (block?.type === "thinking" && typeof block.thinking === "string" && block.thinking) {
-        yield content([{ text: block.thinking, thought: true }]);
+        yield geminiContentFrame([{ text: block.thinking, thought: true }]);
       } else if (block?.type === "text" && typeof block.text === "string" && block.text) {
-        yield content([{ text: block.text }]);
+        yield geminiContentFrame([{ text: block.text }]);
       } else if (block?.type === "tool_use") {
-        setCall(event.index, {
+        calls.set(assertRelayToolCallIndex(event.index), {
           id: typeof block.id === "string" ? block.id : "",
           name: typeof block.name === "string" ? block.name : "",
           arguments: "",
@@ -244,17 +223,16 @@ export async function* translateAnthropicStream(
         typeof delta.thinking === "string" &&
         delta.thinking
       ) {
-        yield content([{ text: delta.thinking, thought: true }]);
+        yield geminiContentFrame([{ text: delta.thinking, thought: true }]);
       } else if (delta?.type === "text_delta" && typeof delta.text === "string" && delta.text) {
-        yield content([{ text: delta.text }]);
+        yield geminiContentFrame([{ text: delta.text }]);
       } else if (delta?.type === "input_json_delta" && typeof delta.partial_json === "string") {
-        const index = event.index;
-        if (typeof index !== "number" || !calls.has(index)) {
+        const call = typeof event.index === "number" ? calls.get(event.index) : undefined;
+        if (!call) {
           throw new Error("Invalid relay tool call index.");
         }
-        const call = calls.get(index)!;
         call.arguments += delta.partial_json;
-        if (call.arguments.length > maxFrame) {
+        if (call.arguments.length > MAX_RELAY_FRAME_BYTES) {
           throw new Error("Relay tool arguments exceed the stream limit.");
         }
       }
@@ -287,24 +265,7 @@ export async function* translateAnthropicStream(
   }
 
   if (!finish) throw new Error("External stream ended without a completion event.");
-  const seen = new Set<string>();
-  const tools =
-    finish !== "STOP"
-      ? []
-      : [...calls]
-          .sort(([a], [b]) => a - b)
-          .map(([, call]) => {
-            if (!offered.has(call.name) || !/^[\w-]{1,192}$/.test(call.id) || seen.has(call.id)) {
-              throw new Error("External API returned an unoffered or ambiguous tool call.");
-            }
-            seen.add(call.id);
-            const parsed =
-              call.arguments.trim().length > 0
-                ? record(JSON.parse(call.arguments))
-                : (call.initialInput ?? {});
-            if (!parsed) throw new Error("External API returned non-object tool arguments.");
-            return { functionCall: { id: call.id, name: call.name, args: parsed } };
-          });
+  const tools = finalizeToolCalls(calls, offered, finish);
   const totalTokens =
     promptTokens !== undefined && outputTokens !== undefined
       ? promptTokens + outputTokens
@@ -318,7 +279,7 @@ export async function* translateAnthropicStream(
     }).filter(([, value]) => value !== undefined),
   );
   yield {
-    ...content(tools, finish),
+    ...geminiContentFrame(tools, finish),
     ...(Object.keys(usageMetadata).length > 0 ? { usageMetadata } : {}),
   };
 }

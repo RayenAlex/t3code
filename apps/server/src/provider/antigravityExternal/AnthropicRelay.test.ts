@@ -203,3 +203,65 @@ it("rejects unoffered Anthropic tool calls", async () => {
   };
   await expect(iterate()).rejects.toThrow("unoffered");
 });
+
+it("falls back to initial tool_use input when no partial JSON deltas arrive and rejects duplicate IDs", async () => {
+  const frames = await Array.fromAsync(
+    translateAnthropicStream(
+      sse([
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: {
+            type: "tool_use",
+            id: "toolu_init",
+            name: "read_file",
+            input: { path: "init.ts" },
+          },
+        },
+        {
+          type: "message_delta",
+          delta: { stop_reason: "tool_use" },
+          usage: { output_tokens: 3 },
+        },
+      ]),
+      new Set(["read_file"]),
+    ),
+  );
+  expect(frames).toEqual([
+    {
+      candidates: [
+        {
+          content: {
+            role: "model",
+            parts: [
+              { functionCall: { id: "toolu_init", name: "read_file", args: { path: "init.ts" } } },
+            ],
+          },
+          finishReason: "STOP",
+        },
+      ],
+      usageMetadata: { candidatesTokenCount: 3 },
+    },
+  ]);
+
+  await expect(
+    Array.fromAsync(
+      translateAnthropicStream(
+        sse([
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "tool_use", id: "toolu_dup", name: "read_file", input: {} },
+          },
+          {
+            type: "content_block_start",
+            index: 1,
+            content_block: { type: "tool_use", id: "toolu_dup", name: "read_file", input: {} },
+          },
+          { type: "message_delta", delta: { stop_reason: "tool_use" } },
+        ]),
+        new Set(["read_file"]),
+      ),
+    ),
+  ).rejects.toThrow("unoffered or ambiguous");
+});

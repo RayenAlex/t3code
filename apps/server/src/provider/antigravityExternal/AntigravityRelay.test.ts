@@ -1015,4 +1015,83 @@ describe("isolated Cloud Code relay", () => {
       expect(serialized).not.toContain("external-key");
     }),
   );
+
+  it.live(
+    "estimates countTokens locally and reports backend-specific 502 on non-SSE Anthropic/Codex streams",
+    () =>
+      Effect.gen(function* () {
+        const providerTarget = {
+          source: "provider",
+          instanceId: ProviderInstanceId.make("sse_dispatch_check"),
+          model: "test-model",
+        } as const;
+        const cases: ReadonlyArray<{
+          readonly backend: ResolvedProviderBackend;
+          readonly expectedError: string;
+        }> = [
+          {
+            backend: {
+              kind: "anthropic",
+              baseUrl: "https://claude-gw.example",
+              authToken: "token",
+              model: "claude-sonnet-4-6",
+              forbiddenMarkers: [],
+            },
+            expectedError: "Expected an Anthropic event stream.",
+          },
+          {
+            backend: {
+              kind: "codexChatGpt",
+              baseUrl: "https://chatgpt.com/backend-api/codex",
+              accessToken: "token",
+              model: "gpt-5.4",
+              forbiddenMarkers: [],
+            },
+            expectedError: "Expected a Codex event stream.",
+          },
+        ];
+
+        for (const { backend, expectedError } of cases) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const upstreamUrls: Array<string> = [];
+              const relay = yield* makeAntigravityRelay(
+                { planner, executor: providerTarget },
+                { resolveProviderTarget: () => Effect.succeed(backend) },
+              ).pipe(
+                Effect.provide(FetchHttpClient.layer),
+                Effect.provideService(FetchHttpClient.Fetch, async (url) => {
+                  const urlString = String(url);
+                  upstreamUrls.push(urlString);
+                  if (urlString.endsWith(":fetchAvailableModels"))
+                    return Response.json(officialModels);
+                  return Response.json({ not: "sse" });
+                }),
+              );
+              yield* Effect.promise(async () => {
+                await post(relay.cloudEndpoint, "/v1internal:fetchAvailableModels", {});
+                const countRes = await post(
+                  relay.cloudEndpoint,
+                  "/v1internal:countTokens",
+                  request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+                );
+                expect(countRes.status).toBe(200);
+                expect(await countRes.json()).toMatchObject({ totalTokens: expect.any(Number) });
+                expect(upstreamUrls).toHaveLength(1);
+
+                const streamRes = await post(
+                  relay.cloudEndpoint,
+                  "/v1internal:streamGenerateContent?alt=sse",
+                  request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+                );
+                expect(streamRes.status).toBe(502);
+                expect(await streamRes.json()).toEqual({
+                  error: { code: 502, message: expectedError },
+                });
+              });
+            }),
+          );
+        }
+      }),
+  );
 });

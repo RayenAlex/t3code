@@ -1,5 +1,6 @@
 import { expect, it } from "vite-plus/test";
 import { codexChatGptRequest, externalRequest, translateExternalStream } from "./OpenAiRelay.ts";
+import { MAX_RELAY_TOOL_CALLS } from "./RelayWire.ts";
 
 const target = {
   source: "external",
@@ -237,6 +238,24 @@ it("rejects unoffered tools, malformed arguments, and streams without a finish e
   for (const frames of [
     [event("write_file", "{}")],
     [event("read_file", "[]")],
+    [
+      {
+        choices: [
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: MAX_RELAY_TOOL_CALLS,
+                  id: "call-oob",
+                  function: { name: "read_file", arguments: "{}" },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ],
+      },
+    ],
     [{ choices: [{ delta: { content: "unfinished" } }] }],
   ]) {
     await expect(
