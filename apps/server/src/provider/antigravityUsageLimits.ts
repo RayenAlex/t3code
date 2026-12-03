@@ -1,5 +1,3 @@
-import * as NodeModule from "node:module";
-
 import type { AntigravitySettings, ServerProviderUsageWindow } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
@@ -9,6 +7,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
@@ -22,6 +21,8 @@ import {
   readWindowsSystemProxy,
   resolveEnvHttpProxy,
 } from "../outboundHttp.ts";
+import { makeAntigravityOAuthCredentialLoader } from "./antigravityCredentials.ts";
+import type { AntigravityKeyringError } from "./antigravityKeyring.ts";
 
 export function antigravityUserAgent(platform: NodeJS.Platform, architecture: NodeJS.Architecture) {
   return `antigravity/hub/2.24.0 (aidev_client; os_type=${platform}; arch=${architecture}; cl=963137146)`;
@@ -40,25 +41,6 @@ const SUMMARY_WINDOW_MINS = new Map([
   ["weekly", 7 * 24 * 60],
 ]);
 const MANUAL_REDIRECT: RequestInit = { redirect: "manual" };
-const TokenFile = Schema.Struct({
-  client_id: Schema.NonEmptyString,
-  client_secret: Schema.NonEmptyString,
-  refresh_token: Schema.NonEmptyString,
-  project_id: Schema.optional(Schema.String),
-});
-// The 1.5.x CLI never writes acp_token.json: it keeps its sign-in in the OS keyring, or in
-// antigravity-oauth-token without one or when T3 bypasses the keyring. It stores no OAuth client, so T3 cannot refresh it.
-const CliToken = Schema.Struct({
-  token: Schema.Struct({
-    access_token: Schema.NonEmptyString,
-    refresh_token: Schema.optional(Schema.String),
-    expiry: Schema.optional(Schema.String),
-  }),
-});
-const TokenResponse = Schema.Struct({
-  access_token: Schema.NonEmptyString,
-  expires_in: Schema.Number.check(Schema.isGreaterThan(0)),
-});
 const UserInfo = Schema.Struct({ id: Schema.NonEmptyString });
 const Quota = Schema.Struct({
   remainingFraction: Schema.optional(Schema.Number),
@@ -102,9 +84,6 @@ const CodeAssist = Schema.Struct({
   ),
 });
 
-const decodeTokenFile = Schema.decodeEffect(Schema.fromJsonString(TokenFile));
-const decodeCliToken = Schema.decodeEffect(Schema.fromJsonString(CliToken));
-const decodeTokenResponse = Schema.decodeUnknownEffect(TokenResponse);
 const decodeUserInfo = Schema.decodeUnknownEffect(UserInfo);
 const decodeSummary = Schema.decodeUnknownEffect(Summary);
 const decodeModels = Schema.decodeUnknownEffect(Models);
@@ -158,104 +137,6 @@ const sha256 = Effect.fnUntraced(function* (text: string) {
   );
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 });
-
-/** go-keyring stores UTF-8, which it prefixes and encodes on macOS. */
-export function decodeGoKeyringSecret(secret: ArrayLike<number>): string {
-  // The binding resolves a plain number array at runtime despite its Uint8Array type.
-  const text = new TextDecoder().decode(Uint8Array.from(secret));
-  if (text.startsWith("go-keyring-base64:")) {
-    return Buffer.from(text.slice("go-keyring-base64:".length), "base64").toString("utf8");
-  }
-  if (text.startsWith("go-keyring-encoded:")) {
-    return Buffer.from(text.slice("go-keyring-encoded:".length), "hex").toString("utf8");
-  }
-  return text;
-}
-
-class AntigravityKeyringError extends Schema.TaggedError<AntigravityKeyringError>()(
-  "AntigravityKeyringError",
-  { cause: Schema.Defect() },
-) {
-  override get message(): string {
-    return "Could not read the Antigravity sign-in from the system keyring.";
-  }
-}
-
-// A single-executable server resolves packages on disk only through `require`.
-const requireExternal = NodeModule.createRequire(import.meta.url);
-
-/**
- * go-keyring's Windows target is `gemini:antigravity`; @napi-rs/keyring reads `antigravity.gemini`,
- * and its `withTarget` overwrites the target with an empty secret before reading.
- */
-export function readWindowsCliCredential(
-  architecture: NodeJS.Architecture,
-): Uint8Array | undefined {
-  // CREDENTIALW offsets and the pointers below are 64-bit.
-  if (architecture !== "x64" && architecture !== "arm64") {
-    throw new Error(`no credential access on ${architecture}`);
-  }
-  const { DataType, load, open } = requireExternal("ffi-rs") as typeof import("ffi-rs");
-  open({ library: "t3-advapi32", path: "advapi32.dll" });
-  open({ library: "t3-kernel32", path: "kernel32.dll" });
-  const copy = (into: Buffer, from: bigint) =>
-    load({
-      library: "t3-kernel32",
-      funcName: "RtlMoveMemory",
-      retType: DataType.Void,
-      paramsType: [DataType.U8Array, DataType.BigInt, DataType.BigInt],
-      paramsValue: [into, from, BigInt(into.length)],
-    });
-  const out = Buffer.alloc(8);
-  const read = load({
-    library: "t3-advapi32",
-    funcName: "CredReadW",
-    retType: DataType.I32,
-    // CRED_TYPE_GENERIC
-    paramsType: [DataType.WString, DataType.U32, DataType.U32, DataType.U8Array],
-    paramsValue: ["gemini:antigravity", 1, 0, out],
-    errno: true as const,
-  });
-  if (read.value === 0) {
-    // ERROR_NOT_FOUND
-    if (read.errnoCode === 1168) return undefined;
-    throw new Error(`CredReadW failed with Windows error ${read.errnoCode}`);
-  }
-  const credential = out.readBigUInt64LE();
-  try {
-    // CredentialBlobSize is a DWORD at 32 and CredentialBlob a pointer at 40.
-    const header = Buffer.alloc(48);
-    copy(header, credential);
-    const size = header.readUInt32LE(32);
-    if (size === 0) return undefined;
-    const blob = Buffer.alloc(size);
-    copy(blob, header.readBigUInt64LE(40));
-    return blob;
-  } finally {
-    load({
-      library: "t3-advapi32",
-      funcName: "CredFree",
-      retType: DataType.Void,
-      paramsType: [DataType.BigInt],
-      paramsValue: [credential],
-    });
-  }
-}
-
-// Loaded lazily: a native binding that fails to load must not take the provider down.
-const readCliKeyringSecret = (platform: NodeJS.Platform, architecture: NodeJS.Architecture) =>
-  Effect.tryPromise({
-    try: async () => {
-      const secret =
-        platform === "win32"
-          ? readWindowsCliCredential(architecture)
-          : await new (
-              requireExternal("@napi-rs/keyring") as typeof import("@napi-rs/keyring")
-            ).AsyncEntry("gemini", "antigravity").getSecret();
-      return secret ? decodeGoKeyringSecret(secret) : undefined;
-    },
-    catch: (cause) => new AntigravityKeyringError({ cause }),
-  });
 
 /** Keys an account by its Google ID, which matches across machines and hubs; refresh tokens do not. */
 export const antigravityAccountFingerprint = (userInfo: unknown) =>
@@ -349,20 +230,14 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
   const hostEnvironment = yield* HostProcess.Environment;
-  const tokenPath = path.join(input.profileDirectory, "antigravity-acp", "acp_token.json");
-  const cliTokenPath = path.join(
-    input.profileDirectory,
-    "antigravity-acp",
-    "antigravity-oauth-token",
-  );
-  const readKeyringSecret = input.readKeyringSecret ?? readCliKeyringSecret(platform, architecture);
+  const oauthCredentials = makeAntigravityOAuthCredentialLoader();
   const readSystemProxy =
     input.readSystemProxy ??
     (platform === "win32"
       ? Effect.promise(() => readWindowsSystemProxy(platform))
       : Effect.undefined);
-  let cached:
-    | { fingerprint: string; account: string; accessToken: string; expiresAt: number }
+  let cachedAccount:
+    | { readonly tokenFingerprint: string; readonly accessToken: string; readonly account: string }
     | undefined;
   let generation = 0;
 
@@ -397,27 +272,30 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
-    const now = yield* Clock.currentTimeMillis;
-    let accessToken: string;
-    let account: string;
-    let projectId: string | undefined;
-    if (!(yield* fs.exists(tokenPath))) {
-      cached = undefined;
-      // Google account instances bypass the keyring, whose one entry every profile shares.
-      const stored = (yield* fs.exists(cliTokenPath))
-        ? yield* fs.readFileString(cliTokenPath)
-        : input.authMethod === "oauth-business"
-          ? yield* readKeyringSecret
-          : undefined;
-      if (stored === undefined) {
+    const credentialResult = yield* oauthCredentials
+      .resolve({
+        profileDirectory: input.profileDirectory,
+        authMethod: input.authMethod,
+        platform,
+        architecture,
+        ...(input.readKeyringSecret ? { readKeyringSecret: input.readKeyringSecret } : {}),
+      })
+      .pipe(
+        Effect.provideService(FileSystem.FileSystem, fs),
+        Effect.provideService(Path.Path, path),
+        Effect.provideService(HttpClient.HttpClient, client),
+        Effect.result,
+      );
+    if (Result.isFailure(credentialResult)) {
+      cachedAccount = undefined;
+      if (credentialResult.failure.reason === "missing") {
         return makeUnavailableUsageLimits({
           checkedAt,
           reason: "unsupported",
           message: "Sign in with Google to see Antigravity limits.",
         });
       }
-      const { token } = yield* decodeCliToken(stored);
-      if (!(Date.parse(token.expiry ?? "") > now + 60_000)) {
+      if (credentialResult.failure.reason === "expired") {
         return makeUnavailableUsageLimits({
           checkedAt,
           reason: "probeFailed",
@@ -425,56 +303,49 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
             "Antigravity's saved sign-in has expired. Start an Antigravity turn to renew it, then refresh limits.",
         });
       }
-      accessToken = token.access_token;
+      return yield* credentialResult.failure;
+    }
+
+    const credential = credentialResult.success;
+    const accessToken = credential.accessToken;
+    const projectId = credential.source === "tokenFile" ? credential.projectId : undefined;
+    let account: string;
+    if (credential.source === "cliToken") {
+      cachedAccount = undefined;
       account = yield* request(
         HttpClientRequest.get("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
           HttpClientRequest.setHeaders({ Authorization: `Bearer ${accessToken}` }),
         ),
       ).pipe(
         Effect.flatMap(antigravityAccountFingerprint),
-        Effect.catch(() => sha256(`antigravity-cli\0${token.refresh_token || accessToken}`)),
+        Effect.catch(() => sha256(`antigravity-cli\0${credential.refreshToken || accessToken}`)),
       );
+    } else if (
+      cachedAccount?.tokenFingerprint === credential.tokenFingerprint &&
+      cachedAccount.accessToken === accessToken
+    ) {
+      account = cachedAccount.account;
     } else {
-      const token = yield* fs.readFileString(tokenPath).pipe(Effect.flatMap(decodeTokenFile));
-      projectId = token.project_id;
-      const fingerprint = yield* sha256(
-        `${token.client_id}\0${token.refresh_token}\0${token.project_id ?? ""}`,
+      cachedAccount = undefined;
+      const fallbackFingerprint = yield* sha256(credential.tokenFingerprint);
+      // Use Google account IDs to merge accounts across environments; refresh tokens differ per machine.
+      account = yield* request(
+        HttpClientRequest.get("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
+          HttpClientRequest.setHeaders({ Authorization: `Bearer ${accessToken}` }),
+        ),
+      ).pipe(
+        Effect.flatMap(antigravityAccountFingerprint),
+        Effect.orElseSucceed(() => fallbackFingerprint),
       );
-      if (cached?.fingerprint !== fingerprint || cached.expiresAt <= now + 60_000) {
-        cached = undefined;
-        const refreshed = yield* request(
-          HttpClientRequest.post("https://oauth2.googleapis.com/token").pipe(
-            HttpClientRequest.bodyUrlParams({
-              client_id: token.client_id,
-              client_secret: token.client_secret,
-              refresh_token: token.refresh_token,
-              grant_type: "refresh_token",
-            }),
-          ),
-        ).pipe(Effect.flatMap(decodeTokenResponse));
-        accessToken = refreshed.access_token;
-        // Use Google account IDs to merge accounts across environments; refresh tokens differ per machine.
-        account = yield* request(
-          HttpClientRequest.get("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
-            HttpClientRequest.setHeaders({ Authorization: `Bearer ${accessToken}` }),
-          ),
-        ).pipe(
-          Effect.flatMap(antigravityAccountFingerprint),
-          Effect.orElseSucceed(() => fingerprint),
-        );
-        if (generation === startedGeneration) {
-          cached = {
-            fingerprint,
-            account,
-            accessToken,
-            expiresAt: now + refreshed.expires_in * 1000,
-          };
-        }
-      } else {
-        accessToken = cached.accessToken;
-        account = cached.account;
+      if (generation === startedGeneration) {
+        cachedAccount = {
+          tokenFingerprint: credential.tokenFingerprint,
+          accessToken,
+          account,
+        };
       }
     }
+
     const endpoints = ENDPOINTS[input.authMethod];
     // Merge endpoints because quota groups differ; the metered host's reading of a bucket wins.
     const fetchWindows = Effect.fn("AntigravityUsageProbe.fetchWindows")(function* <E>(
@@ -590,9 +461,13 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
   );
   return {
     probe,
-    clear: Effect.sync(() => {
-      cached = undefined;
-      generation++;
-    }),
+    clear: oauthCredentials.clear.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          cachedAccount = undefined;
+          generation++;
+        }),
+      ),
+    ),
   };
 });

@@ -11,11 +11,8 @@ import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
 
-import {
-  decodeGoKeyringSecret,
-  makeAntigravityUsageProbe,
-  readWindowsCliCredential,
-} from "./antigravityUsageLimits.ts";
+import { decodeGoKeyringSecret, readWindowsCliCredential } from "./antigravityKeyring.ts";
+import { makeAntigravityUsageProbe } from "./antigravityUsageLimits.ts";
 
 const summary = {
   groups: [

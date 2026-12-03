@@ -23,6 +23,7 @@ import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
+import { hasAntigravityOAuthTokenFiles } from "./antigravityCredentials.ts";
 
 export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
   "Open the following link to authenticate the ACP server: ";
@@ -148,17 +149,7 @@ export const hasAntigravityStoredCredentials = Effect.fn("hasAntigravityStoredCr
     if (input.auth.authMethod === "gemini-api-key" || input.auth.authMethod === "agent-platform") {
       return true;
     }
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const acpDirectory = path.join(input.profileDirectory, "antigravity-acp");
-    for (const fileName of ["antigravity-oauth-token", "acp_token.json"]) {
-      const hasNonEmptyFile = yield* fs.stat(path.join(acpDirectory, fileName)).pipe(
-        Effect.map((info) => info.type === "File" && info.size > 0n),
-        Effect.orElseSucceed(() => false),
-      );
-      if (hasNonEmptyFile) return true;
-    }
-    return false;
+    return yield* hasAntigravityOAuthTokenFiles(input.profileDirectory);
   },
 );
 

@@ -18,24 +18,29 @@ import {
 } from "@t3tools/contracts";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import type * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
-import { tokenizeCliArgs } from "@t3tools/shared/cliArgs";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import { HttpClient } from "effect/http";
 
 import { SECRET_REDACTED } from "../../settingsSecrets.ts";
 import { resolveAntigravityInstanceDirectories } from "../antigravityAuthSupport.ts";
+import {
+  type AntigravityCredentialError,
+  makeAntigravityOAuthCredentialLoader,
+  validateAntigravityOAuthCredentials,
+} from "../antigravityCredentials.ts";
+import type { AntigravityKeyringError } from "../antigravityKeyring.ts";
 import { antigravityUserAgent } from "../antigravityUsageLimits.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG, resolveClaudeCatalogModel } from "../ClaudeModelCatalog.ts";
 import { mergeClaudeProcessEnvironment } from "../Drivers/ClaudeHome.ts";
 import { readClaudeSettingsEnv } from "../Drivers/ClaudeSkills.ts";
 import { resolveCodexHomeLayout } from "../Drivers/CodexHomeLayout.ts";
+import { codexLaunchArgModelProvider, parseCodexConfigToml } from "./codexConfigToml.ts";
 import { type RelayTarget, validateRelayEndpoint } from "./RelayConfig.ts";
 
 export class ProviderRelayResolutionError extends Schema.TaggedError<
@@ -114,7 +119,18 @@ export interface ProviderRelayResolverDeps {
   readonly readManagedCodexToken?:
     | ((instanceId: ProviderInstanceId) => Effect.Effect<string, { readonly detail: string }>)
     | undefined;
+  readonly readAntigravityKeyringSecret?:
+    | Effect.Effect<string | undefined, AntigravityKeyringError>
+    | undefined;
 }
+
+type ResolutionMode = "validate" | "resolve";
+
+type ResolutionOutcome =
+  | { readonly kind: "validated" }
+  | { readonly kind: "resolved"; readonly backend: ResolvedProviderBackend };
+
+const VALIDATED: ResolutionOutcome = { kind: "validated" };
 
 const DAILY_CLOUD_CODE_ORIGIN = "https://daily-cloudcode-pa.googleapis.com";
 const PROD_CLOUD_CODE_ORIGIN = "https://cloudcode-pa.googleapis.com";
@@ -141,28 +157,6 @@ const CodexAuthFile = Schema.Struct({
 });
 const decodeCodexAuthFile = Schema.decodeUnknownOption(Schema.fromJsonString(CodexAuthFile));
 
-const AntigravityTokenFile = Schema.Struct({
-  client_id: Schema.NonEmptyString,
-  client_secret: Schema.NonEmptyString,
-  refresh_token: Schema.NonEmptyString,
-  project_id: Schema.optional(Schema.String),
-});
-const AntigravityCliTokenFile = Schema.Struct({
-  token: Schema.Struct({
-    access_token: Schema.NonEmptyString,
-    expiry: Schema.optional(Schema.String),
-  }),
-});
-const GoogleTokenResponse = Schema.Struct({
-  access_token: Schema.NonEmptyString,
-  expires_in: Schema.Number.check(Schema.isGreaterThan(0)),
-});
-const decodeAntigravityTokenFile = Schema.decodeEffect(Schema.fromJsonString(AntigravityTokenFile));
-const decodeAntigravityCliTokenFile = Schema.decodeEffect(
-  Schema.fromJsonString(AntigravityCliTokenFile),
-);
-const decodeGoogleTokenResponse = Schema.decodeUnknownEffect(GoogleTokenResponse);
-
 const decodeClaudeSettings = Schema.decodeUnknownEffect(ClaudeSettings);
 const decodeCodexSettings = Schema.decodeUnknownEffect(CodexSettings);
 const decodeAntigravitySettings = Schema.decodeUnknownEffect(AntigravitySettings);
@@ -187,240 +181,6 @@ function endpointMarkers(baseUrl: string): ReadonlyArray<string> {
   }
 }
 
-export interface ParsedCodexConfigToml {
-  readonly modelProvider?: string;
-  readonly openaiBaseUrl?: string;
-  readonly modelProviders: Readonly<
-    Record<
-      string,
-      {
-        readonly baseUrl?: string;
-        readonly wireApi?: string;
-        readonly envKey?: string;
-        readonly experimentalBearerToken?: string;
-        readonly httpHeaders?: Readonly<Record<string, string>>;
-      }
-    >
-  >;
-}
-
-function stripTomlComment(line: string): string {
-  let quote: '"' | "'" | undefined;
-  let escaped = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i]!;
-    if (quote === '"') {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === "\\") {
-        escaped = true;
-      } else if (ch === '"') {
-        quote = undefined;
-      }
-      continue;
-    }
-    if (quote === "'") {
-      if (ch === "'") quote = undefined;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-    } else if (ch === "#") {
-      return line.slice(0, i);
-    }
-  }
-  return line;
-}
-
-function parseTomlStringValue(raw: string): string | undefined {
-  const value = raw.trim();
-  if (value.startsWith('"') && value.endsWith('"') && value.length >= 2) {
-    try {
-      const parsed: unknown = JSON.parse(value);
-      return typeof parsed === "string" ? parsed : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  if (value.startsWith("'") && value.endsWith("'") && value.length >= 2) {
-    return value.slice(1, -1);
-  }
-  return undefined;
-}
-
-function parseTomlKeySegment(segment: string): string {
-  return parseTomlStringValue(segment) ?? segment.trim();
-}
-
-function splitTomlPath(raw: string): ReadonlyArray<string> {
-  const parts: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | undefined;
-  let escaped = false;
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i]!;
-    if (quote === '"') {
-      current += ch;
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') quote = undefined;
-      continue;
-    }
-    if (quote === "'") {
-      current += ch;
-      if (ch === "'") quote = undefined;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      current += ch;
-    } else if (ch === ".") {
-      if (current.trim()) parts.push(parseTomlKeySegment(current));
-      current = "";
-    } else {
-      current += ch;
-    }
-  }
-  if (current.trim()) parts.push(parseTomlKeySegment(current));
-  return parts;
-}
-
-function parseInlineStringTable(raw: string): Record<string, string> | undefined {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return undefined;
-  const inner = trimmed.slice(1, -1).trim();
-  if (!inner) return {};
-  const entries: string[] = [];
-  let current = "";
-  let quote: '"' | "'" | undefined;
-  let escaped = false;
-  for (let i = 0; i < inner.length; i++) {
-    const ch = inner[i]!;
-    if (quote === '"') {
-      current += ch;
-      if (escaped) escaped = false;
-      else if (ch === "\\") escaped = true;
-      else if (ch === '"') quote = undefined;
-      continue;
-    }
-    if (quote === "'") {
-      current += ch;
-      if (ch === "'") quote = undefined;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      current += ch;
-    } else if (ch === ",") {
-      entries.push(current);
-      current = "";
-    } else {
-      current += ch;
-    }
-  }
-  if (current.trim()) entries.push(current);
-  const out: Record<string, string> = {};
-  for (const entry of entries) {
-    const eq = entry.indexOf("=");
-    if (eq === -1) continue;
-    const key = parseTomlKeySegment(entry.slice(0, eq));
-    const val = parseTomlStringValue(entry.slice(eq + 1));
-    if (key && val !== undefined) out[key] = val;
-  }
-  return out;
-}
-
-/** Parses the subset of Codex `config.toml` needed to route custom `model_providers`. */
-export function parseCodexConfigToml(text: string): ParsedCodexConfigToml {
-  let modelProvider: string | undefined;
-  let openaiBaseUrl: string | undefined;
-  const modelProviders: Record<
-    string,
-    {
-      baseUrl?: string;
-      wireApi?: string;
-      envKey?: string;
-      experimentalBearerToken?: string;
-      httpHeaders?: Record<string, string>;
-    }
-  > = {};
-  let section: ReadonlyArray<string> = [];
-
-  for (const rawLine of text.split(/\r?\n/)) {
-    const line = stripTomlComment(rawLine).trim();
-    if (!line) continue;
-    if (line.startsWith("[") && line.endsWith("]") && !line.startsWith("[[")) {
-      section = splitTomlPath(line.slice(1, -1));
-      continue;
-    }
-    const eq = line.indexOf("=");
-    if (eq === -1) continue;
-    const keyPath = splitTomlPath(line.slice(0, eq));
-    if (keyPath.length === 0) continue;
-    const fullPath = [...section, ...keyPath];
-    const rhs = line.slice(eq + 1).trim();
-
-    if (fullPath.length === 1) {
-      const str = parseTomlStringValue(rhs);
-      if (fullPath[0] === "model_provider" && str !== undefined) modelProvider = str;
-      else if (fullPath[0] === "openai_base_url" && str !== undefined) openaiBaseUrl = str;
-      continue;
-    }
-    if (fullPath[0] !== "model_providers" || fullPath.length < 3) continue;
-    const providerId = fullPath[1]!;
-    const entry = (modelProviders[providerId] ??= {});
-    const field = fullPath[2]!;
-    if (fullPath.length === 3) {
-      if (field === "http_headers") {
-        const inline = parseInlineStringTable(rhs);
-        if (inline) entry.httpHeaders = { ...entry.httpHeaders, ...inline };
-        continue;
-      }
-      const str = parseTomlStringValue(rhs);
-      if (str === undefined) continue;
-      if (field === "base_url") entry.baseUrl = str;
-      else if (field === "wire_api") entry.wireApi = str;
-      else if (field === "env_key") entry.envKey = str;
-      else if (field === "experimental_bearer_token") entry.experimentalBearerToken = str;
-    } else if (fullPath.length === 4 && field === "http_headers") {
-      const str = parseTomlStringValue(rhs);
-      if (str !== undefined) {
-        entry.httpHeaders = { ...entry.httpHeaders, [fullPath[3]!]: str };
-      }
-    }
-  }
-
-  return {
-    ...(modelProvider !== undefined ? { modelProvider } : {}),
-    ...(openaiBaseUrl !== undefined ? { openaiBaseUrl } : {}),
-    modelProviders,
-  };
-}
-
-function codexLaunchArgModelProvider(launchArgs: string | undefined): string | undefined {
-  const tokens = tokenizeCliArgs(launchArgs);
-  let override: string | undefined;
-  for (let i = 0; i < tokens.length && tokens[i] !== "--"; i++) {
-    const token = tokens[i]!;
-    let expr: string | undefined;
-    if (token === "-c" || token === "--config") {
-      expr = tokens[++i];
-    } else if (token.startsWith("-c=")) {
-      expr = token.slice(3);
-    } else if (token.startsWith("--config=")) {
-      expr = token.slice("--config=".length);
-    }
-    if (!expr) continue;
-    const eq = expr.indexOf("=");
-    if (eq === -1) continue;
-    if (expr.slice(0, eq).trim() === "model_provider") {
-      const raw = expr.slice(eq + 1).trim();
-      override = parseTomlStringValue(raw) ?? raw;
-    }
-  }
-  return override;
-}
-
 function resolveClaudeApiModelId(slug: string): string {
   const stripped = slug.replace(/\[[^\]]+\]$/, "").trim();
   const entry = resolveClaudeCatalogModel(BUNDLED_CLAUDE_MODEL_CATALOG, stripped);
@@ -429,6 +189,32 @@ function resolveClaudeApiModelId(slug: string): string {
 
 function fail(detail: string, cause?: unknown) {
   return Effect.fail(new ProviderRelayResolutionError({ detail, ...(cause ? { cause } : {}) }));
+}
+
+function mapAntigravityCredentialError(
+  error: AntigravityCredentialError,
+): ProviderRelayResolutionError {
+  switch (error.reason) {
+    case "missing":
+      return new ProviderRelayResolutionError({
+        detail: "Sign in to the selected Antigravity instance before using it as a relay executor.",
+      });
+    case "expired":
+      return new ProviderRelayResolutionError({
+        detail:
+          "The selected Antigravity instance's Google sign-in has expired. Refresh models or start a turn on that instance to renew it.",
+      });
+    case "refreshFailed":
+      return new ProviderRelayResolutionError({
+        detail: "Could not refresh Google sign-in for the selected Antigravity relay executor.",
+        cause: error,
+      });
+    case "readFailed":
+      return new ProviderRelayResolutionError({
+        detail: "Could not read sign-in credentials for the selected Antigravity instance.",
+        cause: error,
+      });
+  }
 }
 
 function findConfiguredTarget(
@@ -454,6 +240,18 @@ function findConfiguredTarget(
   return undefined;
 }
 
+function stripSecretRefKeys(
+  env: NodeJS.ProcessEnv,
+  secretRefNames: ReadonlySet<string>,
+): NodeJS.ProcessEnv {
+  if (secretRefNames.size === 0) return env;
+  const filtered: NodeJS.ProcessEnv = { ...env };
+  for (const name of secretRefNames) {
+    Reflect.deleteProperty(filtered, name);
+  }
+  return filtered;
+}
+
 export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
   const hostLayer = {
     provide: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -469,13 +267,23 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
       ),
   };
 
-  let cachedGoogleToken:
-    | { readonly fingerprint: string; readonly accessToken: string; readonly expiresAt: number }
-    | undefined;
+  const antigravityOAuth = makeAntigravityOAuthCredentialLoader();
+
+  const validateSecretValue = Effect.fn("ProviderRelayResolver.validateSecretValue")(function* (
+    value: SettingsSecretValue | undefined,
+  ): Effect.fn.Return<boolean, ProviderRelayResolutionError> {
+    if (value === undefined) return false;
+    if (typeof value === "string") {
+      if (value === SECRET_REDACTED) {
+        return yield* fail("A saved secret for the selected relay executor could not be read.");
+      }
+      return value.trim().length > 0;
+    }
+    return true;
+  });
 
   const resolveSecretValue = Effect.fn("ProviderRelayResolver.resolveSecretValue")(function* (
     value: SettingsSecretValue | undefined,
-    validateOnly: boolean,
   ): Effect.fn.Return<string, ProviderRelayResolutionError> {
     if (value === undefined) return "";
     if (typeof value === "string") {
@@ -484,7 +292,6 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
       }
       return value.trim();
     }
-    if (validateOnly) return "__secret_reference__";
     if (!deps.secretResolver) {
       return yield* fail("Secret provider is unavailable for the selected relay executor.");
     }
@@ -496,9 +303,37 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
     return trimmed;
   });
 
+  const validateEnvironment = Effect.fn("ProviderRelayResolver.validateEnvironment")(function* (
+    variables: ProviderInstanceEnvironment | undefined,
+  ): Effect.fn.Return<
+    {
+      readonly environment: ResolvedProviderInstanceEnvironment;
+      readonly secretRefNames: ReadonlySet<string>;
+    },
+    ProviderRelayResolutionError
+  > {
+    if (!variables || variables.length === 0) {
+      return { environment: [], secretRefNames: new Set() };
+    }
+    const environment: Array<ResolvedProviderInstanceEnvironment[number]> = [];
+    const secretRefNames = new Set<string>();
+    for (const variable of variables) {
+      if (typeof variable.value === "string") {
+        if (variable.value === SECRET_REDACTED) {
+          return yield* fail(
+            `Could not read ${variable.name} for the selected relay executor provider.`,
+          );
+        }
+        environment.push({ ...variable, value: variable.value });
+      } else {
+        secretRefNames.add(variable.name);
+      }
+    }
+    return { environment, secretRefNames };
+  });
+
   const resolveEnvironment = Effect.fn("ProviderRelayResolver.resolveEnvironment")(function* (
     variables: ProviderInstanceEnvironment | undefined,
-    validateOnly: boolean,
   ): Effect.fn.Return<ResolvedProviderInstanceEnvironment, ProviderRelayResolutionError> {
     if (!variables || variables.length === 0) return [];
     const references: Array<SecretReference> = [];
@@ -516,12 +351,6 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
       return variables.map((variable) => ({
         ...variable,
         value: variable.value as string,
-      }));
-    }
-    if (validateOnly) {
-      return variables.map((variable) => ({
-        ...variable,
-        value: typeof variable.value === "string" ? variable.value : "__secret_reference__",
       }));
     }
     if (!deps.secretResolver) {
@@ -551,10 +380,29 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
     return out;
   });
 
+  const prepareEnvironment = Effect.fn("ProviderRelayResolver.prepareEnvironment")(function* (
+    variables: ProviderInstanceEnvironment | undefined,
+    mode: ResolutionMode,
+  ): Effect.fn.Return<
+    {
+      readonly environment: ResolvedProviderInstanceEnvironment;
+      readonly secretRefNames: ReadonlySet<string>;
+    },
+    ProviderRelayResolutionError
+  > {
+    if (mode === "validate") {
+      return yield* validateEnvironment(variables);
+    }
+    return {
+      environment: yield* resolveEnvironment(variables),
+      secretRefNames: new Set(),
+    };
+  });
+
   const resolveInternal = Effect.fn("ProviderRelayResolver.resolveInternal")(function* (
     target: Extract<RelayTarget, { source: "provider" }>,
-    validateOnly: boolean,
-  ): Effect.fn.Return<ResolvedProviderBackend, ProviderRelayResolutionError> {
+    mode: ResolutionMode,
+  ): Effect.fn.Return<ResolutionOutcome, ProviderRelayResolutionError> {
     if (target.instanceId === deps.ownerInstanceId) {
       return yield* fail("Choose a different T3 provider instance for the relay executor.");
     }
@@ -585,26 +433,36 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
           "The selected model API URL is not allowed for Orchestrator relay (use HTTPS, or HTTP on loopback).",
         );
       }
-      const apiKey = yield* resolveSecretValue(generator.apiKey, validateOnly);
+      if (mode === "validate") {
+        yield* validateSecretValue(generator.apiKey);
+        return VALIDATED;
+      }
+      const apiKey = yield* resolveSecretValue(generator.apiKey);
       const markers = endpointMarkers(baseUrl);
       if (generator.kind === "anthropic") {
         return {
-          kind: "anthropic",
-          baseUrl,
-          ...(apiKey ? { apiKey } : {}),
-          model: target.model,
-          ...(target.effort ? { effort: target.effort } : {}),
-          forbiddenMarkers: markers,
+          kind: "resolved",
+          backend: {
+            kind: "anthropic",
+            baseUrl,
+            ...(apiKey ? { apiKey } : {}),
+            model: target.model,
+            ...(target.effort ? { effort: target.effort } : {}),
+            forbiddenMarkers: markers,
+          },
         };
       }
       return {
-        kind: "openai",
-        baseUrl,
-        apiKey,
-        wireApi: "chat",
-        model: target.model,
-        ...(target.effort ? { effort: target.effort } : {}),
-        forbiddenMarkers: markers,
+        kind: "resolved",
+        backend: {
+          kind: "openai",
+          baseUrl,
+          apiKey,
+          wireApi: "chat",
+          model: target.model,
+          ...(target.effort ? { effort: target.effort } : {}),
+          forbiddenMarkers: markers,
+        },
       };
     }
 
@@ -623,9 +481,12 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
             }),
         ),
       );
-      const resolvedEnv = yield* resolveEnvironment(entry.environment, validateOnly);
-      const processEnv = yield* hostLayer.provide(
-        mergeClaudeProcessEnvironment(claudeConfig, resolvedEnv, deps.hostEnvironment),
+      const { environment, secretRefNames } = yield* prepareEnvironment(entry.environment, mode);
+      const processEnv = stripSecretRefKeys(
+        yield* hostLayer.provide(
+          mergeClaudeProcessEnvironment(claudeConfig, environment, deps.hostEnvironment),
+        ),
+        secretRefNames,
       );
       const settingsEnv = yield* hostLayer.provide(
         readClaudeSettingsEnv(claudeConfig, undefined, processEnv),
@@ -637,6 +498,8 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
         trimNonEmpty(processEnv.ANTHROPIC_AUTH_TOKEN);
       const apiKey =
         trimNonEmpty(settingsEnv.ANTHROPIC_API_KEY) ?? trimNonEmpty(processEnv.ANTHROPIC_API_KEY);
+      const hasAuthToken = authToken !== undefined || secretRefNames.has("ANTHROPIC_AUTH_TOKEN");
+      const hasApiKey = apiKey !== undefined || secretRefNames.has("ANTHROPIC_API_KEY");
       if (rawBaseUrl !== undefined) {
         const baseUrl = validateRelayEndpoint(rawBaseUrl);
         if (!baseUrl) {
@@ -645,29 +508,37 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
           );
         }
         const host = new URL(baseUrl).hostname;
-        if (!apiKey && !authToken && !isLoopbackHost(host)) {
+        if (!hasApiKey && !hasAuthToken && !isLoopbackHost(host)) {
           return yield* fail(
             "The selected Claude instance has a custom ANTHROPIC_BASE_URL without ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY.",
           );
         }
+        if (mode === "validate") return VALIDATED;
         return {
-          kind: "anthropic",
-          baseUrl,
-          ...(apiKey ? { apiKey } : {}),
-          ...(authToken ? { authToken } : {}),
-          model: resolveClaudeApiModelId(target.model),
-          ...(target.effort ? { effort: target.effort } : {}),
-          forbiddenMarkers: endpointMarkers(baseUrl),
+          kind: "resolved",
+          backend: {
+            kind: "anthropic",
+            baseUrl,
+            ...(apiKey ? { apiKey } : {}),
+            ...(authToken ? { authToken } : {}),
+            model: resolveClaudeApiModelId(target.model),
+            ...(target.effort ? { effort: target.effort } : {}),
+            forbiddenMarkers: endpointMarkers(baseUrl),
+          },
         };
       }
-      if (apiKey !== undefined) {
+      if (hasApiKey) {
+        if (mode === "validate") return VALIDATED;
         return {
-          kind: "anthropic",
-          baseUrl: ANTHROPIC_DEFAULT_BASE_URL,
-          apiKey,
-          model: resolveClaudeApiModelId(target.model),
-          ...(target.effort ? { effort: target.effort } : {}),
-          forbiddenMarkers: endpointMarkers(ANTHROPIC_DEFAULT_BASE_URL),
+          kind: "resolved",
+          backend: {
+            kind: "anthropic",
+            baseUrl: ANTHROPIC_DEFAULT_BASE_URL,
+            ...(apiKey ? { apiKey } : {}),
+            model: resolveClaudeApiModelId(target.model),
+            ...(target.effort ? { effort: target.effort } : {}),
+            forbiddenMarkers: endpointMarkers(ANTHROPIC_DEFAULT_BASE_URL),
+          },
         };
       }
       return yield* fail(
@@ -686,17 +557,7 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
         ),
       );
       if (codexConfig.setupMode === "managed") {
-        if (validateOnly) {
-          return {
-            kind: "openai",
-            baseUrl: OPENAI_DEFAULT_BASE_URL,
-            apiKey: "__managed_codex__",
-            wireApi: "responses",
-            model: target.model,
-            ...(target.effort ? { effort: target.effort } : {}),
-            forbiddenMarkers: endpointMarkers(OPENAI_DEFAULT_BASE_URL),
-          };
-        }
+        if (mode === "validate") return VALIDATED;
         if (!deps.readManagedCodexToken) {
           return yield* fail("Managed Codex token access is unavailable in this environment.");
         }
@@ -708,19 +569,25 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
             ),
           );
         return {
-          kind: "openai",
-          baseUrl: OPENAI_DEFAULT_BASE_URL,
-          apiKey: accessToken,
-          wireApi: "responses",
-          model: target.model,
-          ...(target.effort ? { effort: target.effort } : {}),
-          forbiddenMarkers: endpointMarkers(OPENAI_DEFAULT_BASE_URL),
+          kind: "resolved",
+          backend: {
+            kind: "openai",
+            baseUrl: OPENAI_DEFAULT_BASE_URL,
+            apiKey: accessToken,
+            wireApi: "responses",
+            model: target.model,
+            ...(target.effort ? { effort: target.effort } : {}),
+            forbiddenMarkers: endpointMarkers(OPENAI_DEFAULT_BASE_URL),
+          },
         };
       }
 
-      const resolvedEnv = yield* resolveEnvironment(entry.environment, validateOnly);
-      const processEnv = yield* hostLayer.provide(
-        mergeProviderInstanceEnvironment(resolvedEnv, deps.hostEnvironment),
+      const { environment, secretRefNames } = yield* prepareEnvironment(entry.environment, mode);
+      const processEnv = stripSecretRefKeys(
+        yield* hostLayer.provide(
+          mergeProviderInstanceEnvironment(environment, deps.hostEnvironment),
+        ),
+        secretRefNames,
       );
       const homeConfig =
         !codexConfig.homePath.trim() && processEnv.CODEX_HOME?.trim()
@@ -747,6 +614,7 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
             `The selected Codex model_provider '${providerId}' does not have a valid HTTPS (or loopback HTTP) base_url.`,
           );
         }
+        if (mode === "validate") return VALIDATED;
         const apiKey =
           trimNonEmpty(provider.experimentalBearerToken) ??
           (provider.envKey ? trimNonEmpty(processEnv[provider.envKey]) : undefined) ??
@@ -754,20 +622,23 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
           trimNonEmpty(authFile?.OPENAI_API_KEY) ??
           "";
         return {
-          kind: "openai",
-          baseUrl,
-          apiKey,
-          wireApi: provider.wireApi === "chat" ? "chat" : "responses",
-          model: target.model,
-          ...(target.effort ? { effort: target.effort } : {}),
-          ...(provider.httpHeaders ? { extraHeaders: provider.httpHeaders } : {}),
-          forbiddenMarkers: endpointMarkers(baseUrl),
+          kind: "resolved",
+          backend: {
+            kind: "openai",
+            baseUrl,
+            apiKey,
+            wireApi: provider.wireApi === "chat" ? "chat" : "responses",
+            model: target.model,
+            ...(target.effort ? { effort: target.effort } : {}),
+            ...(provider.httpHeaders ? { extraHeaders: provider.httpHeaders } : {}),
+            forbiddenMarkers: endpointMarkers(baseUrl),
+          },
         };
       }
 
       const openAiKey =
         trimNonEmpty(processEnv.OPENAI_API_KEY) ?? trimNonEmpty(authFile?.OPENAI_API_KEY);
-      if (openAiKey !== undefined) {
+      if (openAiKey !== undefined || secretRefNames.has("OPENAI_API_KEY")) {
         const baseUrl = validateRelayEndpoint(
           trimNonEmpty(processEnv.OPENAI_BASE_URL) ??
             trimNonEmpty(configToml.openaiBaseUrl) ??
@@ -778,28 +649,36 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
             "The selected Codex instance uses an unsupported OPENAI_BASE_URL for Orchestrator relay (use HTTPS, or HTTP on loopback).",
           );
         }
+        if (mode === "validate") return VALIDATED;
         return {
-          kind: "openai",
-          baseUrl,
-          apiKey: openAiKey,
-          wireApi: "responses",
-          model: target.model,
-          ...(target.effort ? { effort: target.effort } : {}),
-          forbiddenMarkers: endpointMarkers(baseUrl),
+          kind: "resolved",
+          backend: {
+            kind: "openai",
+            baseUrl,
+            apiKey: openAiKey ?? "",
+            wireApi: "responses",
+            model: target.model,
+            ...(target.effort ? { effort: target.effort } : {}),
+            forbiddenMarkers: endpointMarkers(baseUrl),
+          },
         };
       }
 
       const chatGptToken = trimNonEmpty(authFile?.tokens?.access_token);
       if (chatGptToken !== undefined) {
+        if (mode === "validate") return VALIDATED;
         const accountId = trimNonEmpty(authFile?.tokens?.account_id);
         return {
-          kind: "codexChatGpt",
-          baseUrl: CODEX_CHATGPT_BASE_URL,
-          accessToken: chatGptToken,
-          ...(accountId ? { accountId } : {}),
-          model: target.model,
-          ...(target.effort ? { effort: target.effort } : {}),
-          forbiddenMarkers: endpointMarkers(CODEX_CHATGPT_BASE_URL),
+          kind: "resolved",
+          backend: {
+            kind: "codexChatGpt",
+            baseUrl: CODEX_CHATGPT_BASE_URL,
+            accessToken: chatGptToken,
+            ...(accountId ? { accountId } : {}),
+            model: target.model,
+            ...(target.effort ? { effort: target.effort } : {}),
+            forbiddenMarkers: endpointMarkers(CODEX_CHATGPT_BASE_URL),
+          },
         };
       }
 
@@ -824,18 +703,29 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
         );
       }
       if (targetSettings.authMethod === "gemini-api-key") {
-        const apiKey = yield* resolveSecretValue(targetSettings.apiKey, validateOnly);
+        if (mode === "validate") {
+          if (!(yield* validateSecretValue(targetSettings.apiKey))) {
+            return yield* fail(
+              "The selected Antigravity instance needs a Gemini API key before it can run as a relay executor.",
+            );
+          }
+          return VALIDATED;
+        }
+        const apiKey = yield* resolveSecretValue(targetSettings.apiKey);
         if (!apiKey) {
           return yield* fail(
             "The selected Antigravity instance needs a Gemini API key before it can run as a relay executor.",
           );
         }
         return {
-          kind: "geminiApi",
-          apiKey,
-          model: target.model,
-          ...(target.effort ? { effort: target.effort } : {}),
-          forbiddenMarkers: [],
+          kind: "resolved",
+          backend: {
+            kind: "geminiApi",
+            apiKey,
+            model: target.model,
+            ...(target.effort ? { effort: target.effort } : {}),
+            forbiddenMarkers: [],
+          },
         };
       }
       if (
@@ -862,144 +752,72 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
               }),
           ),
         );
-      const acpDir = deps.path.join(directories.profile, "antigravity-acp");
-      const tokenPath = deps.path.join(acpDir, "acp_token.json");
-      const cliTokenPath = deps.path.join(acpDir, "antigravity-oauth-token");
+      const credentialInput = {
+        profileDirectory: directories.profile,
+        authMethod: targetSettings.authMethod,
+        platform: deps.platform,
+        architecture: deps.architecture,
+        ...(deps.readAntigravityKeyringSecret
+          ? { readKeyringSecret: deps.readAntigravityKeyringSecret }
+          : {}),
+      };
+      if (mode === "validate") {
+        yield* hostLayer
+          .provide(validateAntigravityOAuthCredentials(credentialInput))
+          .pipe(Effect.mapError(mapAntigravityCredentialError));
+        return VALIDATED;
+      }
+      const credential = yield* hostLayer
+        .provide(antigravityOAuth.resolve(credentialInput))
+        .pipe(Effect.mapError(mapAntigravityCredentialError));
       const origin =
         targetSettings.authMethod === "oauth-business"
           ? PROD_CLOUD_CODE_ORIGIN
           : DAILY_CLOUD_CODE_ORIGIN;
       const userAgent = antigravityUserAgent(deps.platform, deps.architecture);
-      const now = yield* Clock.currentTimeMillis;
-
-      if (yield* deps.fileSystem.exists(tokenPath).pipe(Effect.orElseSucceed(() => false))) {
-        const token = yield* deps.fileSystem.readFileString(tokenPath).pipe(
-          Effect.flatMap(decodeAntigravityTokenFile),
-          Effect.mapError(
-            (cause) =>
-              new ProviderRelayResolutionError({
-                detail: "Could not read credentials for the selected Antigravity instance.",
-                cause,
-              }),
-          ),
-        );
-        if (validateOnly) {
-          return {
-            kind: "cloudCode",
-            origin,
-            accessToken: "__google_oauth__",
-            ...(token.project_id ? { project: token.project_id } : {}),
-            model: target.model,
-            ...(target.effort ? { effort: target.effort } : {}),
-            userAgent,
-            forbiddenMarkers: [],
-          };
-        }
-        const fingerprint = `${token.client_id}\0${token.refresh_token}\0${token.project_id ?? ""}`;
-        let accessToken: string;
-        if (
-          cachedGoogleToken?.fingerprint === fingerprint &&
-          cachedGoogleToken.expiresAt > now + 60_000
-        ) {
-          accessToken = cachedGoogleToken.accessToken;
-        } else {
-          const refreshed = yield* deps.httpClient
-            .execute(
-              HttpClientRequest.post("https://oauth2.googleapis.com/token").pipe(
-                HttpClientRequest.bodyUrlParams({
-                  client_id: token.client_id,
-                  client_secret: token.client_secret,
-                  refresh_token: token.refresh_token,
-                  grant_type: "refresh_token",
-                }),
-              ),
-            )
-            .pipe(
-              Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
-              Effect.flatMap(HttpClientResponse.filterStatusOk),
-              Effect.flatMap((response) => response.json),
-              Effect.flatMap(decodeGoogleTokenResponse),
-              Effect.timeout("15 seconds"),
-              Effect.mapError(
-                (cause) =>
-                  new ProviderRelayResolutionError({
-                    detail:
-                      "Could not refresh Google sign-in for the selected Antigravity relay executor.",
-                    cause,
-                  }),
-              ),
-            );
-          accessToken = refreshed.access_token;
-          cachedGoogleToken = {
-            fingerprint,
-            accessToken,
-            expiresAt: now + refreshed.expires_in * 1000,
-          };
-        }
-        return {
+      return {
+        kind: "resolved",
+        backend: {
           kind: "cloudCode",
           origin,
-          accessToken,
-          ...(token.project_id ? { project: token.project_id } : {}),
+          accessToken: credential.accessToken,
+          ...(credential.source === "tokenFile" && credential.projectId
+            ? { project: credential.projectId }
+            : {}),
           model: target.model,
           ...(target.effort ? { effort: target.effort } : {}),
           userAgent,
           forbiddenMarkers: [],
-        };
-      }
-
-      if (yield* deps.fileSystem.exists(cliTokenPath).pipe(Effect.orElseSucceed(() => false))) {
-        const stored = yield* deps.fileSystem.readFileString(cliTokenPath).pipe(
-          Effect.flatMap(decodeAntigravityCliTokenFile),
-          Effect.mapError(
-            (cause) =>
-              new ProviderRelayResolutionError({
-                detail: "Could not read sign-in credentials for the selected Antigravity instance.",
-                cause,
-              }),
-          ),
-        );
-        const expiryMs = stored.token.expiry ? Date.parse(stored.token.expiry) : Number.NaN;
-        if (Number.isFinite(expiryMs) && expiryMs <= now + 30_000) {
-          return yield* fail(
-            "The selected Antigravity instance's Google sign-in has expired. Refresh models or start a turn on that instance to renew it.",
-          );
-        }
-        return {
-          kind: "cloudCode",
-          origin,
-          accessToken: stored.token.access_token,
-          model: target.model,
-          ...(target.effort ? { effort: target.effort } : {}),
-          userAgent,
-          forbiddenMarkers: [],
-        };
-      }
-
-      return yield* fail(
-        "Sign in to the selected Antigravity instance before using it as a relay executor.",
-      );
+        },
+      };
     }
 
     if (entry.driver === "grok") {
-      const resolvedEnv = yield* resolveEnvironment(entry.environment, validateOnly);
-      const processEnv = yield* hostLayer.provide(
-        mergeProviderInstanceEnvironment(resolvedEnv, deps.hostEnvironment),
+      const { environment, secretRefNames } = yield* prepareEnvironment(entry.environment, mode);
+      const processEnv = stripSecretRefKeys(
+        yield* hostLayer.provide(
+          mergeProviderInstanceEnvironment(environment, deps.hostEnvironment),
+        ),
+        secretRefNames,
       );
       const apiKey = trimNonEmpty(processEnv.XAI_API_KEY);
-      if (!apiKey) {
+      if (!apiKey && !secretRefNames.has("XAI_API_KEY")) {
         return yield* fail(
           "The selected Grok instance needs XAI_API_KEY before it can run as an Antigravity relay executor.",
         );
       }
+      if (mode === "validate") return VALIDATED;
       return {
-        kind: "openai",
-        baseUrl: XAI_BASE_URL,
-        apiKey,
-        wireApi: "chat",
-        model: target.model,
-        ...(target.effort ? { effort: target.effort } : {}),
-        forbiddenMarkers: endpointMarkers(XAI_BASE_URL),
+        kind: "resolved",
+        backend: {
+          kind: "openai",
+          baseUrl: XAI_BASE_URL,
+          apiKey: apiKey ?? "",
+          wireApi: "chat",
+          model: target.model,
+          ...(target.effort ? { effort: target.effort } : {}),
+          forbiddenMarkers: endpointMarkers(XAI_BASE_URL),
+        },
       };
     }
 
@@ -1010,11 +828,17 @@ export function makeProviderRelayResolver(deps: ProviderRelayResolverDeps) {
 
   return {
     validate: (target: Extract<RelayTarget, { source: "provider" }>) =>
-      resolveInternal(target, true).pipe(
+      resolveInternal(target, "validate").pipe(
         Effect.as<string | null>(null),
         Effect.catch((error) => Effect.succeed<string | null>(error.detail)),
       ),
     resolve: (target: Extract<RelayTarget, { source: "provider" }>) =>
-      resolveInternal(target, false),
+      resolveInternal(target, "resolve").pipe(
+        Effect.flatMap((outcome) =>
+          outcome.kind === "resolved"
+            ? Effect.succeed(outcome.backend)
+            : fail("Could not resolve the selected relay executor."),
+        ),
+      ),
   };
 }
