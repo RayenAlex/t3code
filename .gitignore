@@ -27,6 +27,7 @@ squashfs-root/
 .vercel
 .gstack/
 .plans/
+.archify/
 /audits/
 dist-electron/
 .electron-runtime/
