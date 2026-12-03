@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
-  T3_CODE_ORCHESTRATION_SECTIONS,
+  t3CodeOrchestrationSections,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
@@ -12,7 +12,7 @@ describe("UI prototype instructions", () => {
   it("ride every path that delivers the orchestration sections", () => {
     // The prompt paths trim the joined text, and Codex sends the sections one entry each.
     const text = T3_PROTOTYPE_INSTRUCTIONS.trim();
-    assert.include(T3_CODE_ORCHESTRATION_SECTIONS, T3_PROTOTYPE_INSTRUCTIONS);
+    assert.include(t3CodeOrchestrationSections(), T3_PROTOTYPE_INSTRUCTIONS);
     assert.include(t3OrchestrationSystemPrompt(true, false), text);
     assert.include(
       t3OrchestrationPrompt({

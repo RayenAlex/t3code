@@ -2,6 +2,10 @@ import * as Schema from "effect/Schema";
 
 import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 
+export const GIT_PANEL_MAX_PATHS = 2000;
+export const GIT_PANEL_MAX_COMMIT_MESSAGE_LENGTH = 10_000;
+export const GIT_PANEL_LOG_LIMIT = 80;
+
 const FilePath = Schema.String.check(Schema.isNonEmpty(), Schema.isMaxLength(16_384));
 const ObjectId = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
 const BranchRef = Schema.String.check(Schema.isPattern(/^refs\/(?:heads|remotes)\/[^\0]+$/));
@@ -46,6 +50,7 @@ export const GitPanelSnapshot = Schema.Struct({
       branch: Schema.NullOr(Schema.String),
       changed: Schema.NullOr(NonNegativeInt),
       conflicts: NonNegativeInt,
+      isMain: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 });
@@ -86,7 +91,10 @@ export type GitPanelDiffInput = typeof GitPanelDiffInput.Type;
 export const GitPanelDiff = Schema.Struct({ patch: Schema.String, truncated: Schema.Boolean });
 export type GitPanelDiff = typeof GitPanelDiff.Type;
 
-const FilePaths = Schema.Array(FilePath).check(Schema.isMinLength(1), Schema.isMaxLength(2000));
+const FilePaths = Schema.Array(FilePath).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(GIT_PANEL_MAX_PATHS),
+);
 export const GitPanelApplyInput = Schema.Struct({
   ...GitPanelTarget.fields,
   indexVersion: IndexVersion,
@@ -95,7 +103,7 @@ export const GitPanelApplyInput = Schema.Struct({
     Schema.Struct({ kind: Schema.Literal("unstage"), paths: FilePaths }),
     Schema.Struct({
       kind: Schema.Literal("commit"),
-      message: TrimmedNonEmptyString.check(Schema.isMaxLength(10_000)),
+      message: TrimmedNonEmptyString.check(Schema.isMaxLength(GIT_PANEL_MAX_COMMIT_MESSAGE_LENGTH)),
     }),
     Schema.Struct({ kind: Schema.Literal("fetchBranch"), ref: RemoteBranchRef }),
     Schema.Struct({ kind: Schema.Literal("merge"), ref: BranchRef, target: ObjectId }),

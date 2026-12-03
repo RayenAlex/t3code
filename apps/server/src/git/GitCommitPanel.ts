@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off - FileSystem does not expose O_NOFOLLOW/O_NONBLOCK open flags needed for symlink-safe untracked stats.
+import * as NodeFS from "node:fs";
+import * as NodeFSP from "node:fs/promises";
+
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -7,16 +11,16 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import {
+  GIT_PANEL_LOG_LIMIT,
+  GIT_PANEL_MAX_COMMIT_MESSAGE_LENGTH,
+  GIT_PANEL_MAX_PATHS,
   GitCommandError,
   type GitPanelApplyInput,
   type GitPanelApplyResult,
-  type GitPanelCommit,
   type GitPanelDiff,
   type GitPanelDiffInput,
-  type GitPanelFile,
   type GitPanelLog,
   type GitPanelLogInput,
-  type GitPanelRef,
   type GitPanelSnapshot,
   type GitPanelTarget,
 } from "@t3tools/contracts";
@@ -24,6 +28,16 @@ import {
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
 import { withWorkspaceLease } from "../workspace/workspaceLease.ts";
+import { deleteGitPanelBranch } from "./gitPanelDeleteBranch.ts";
+import {
+  REMOTE_REFS,
+  countUntrackedLines,
+  isObjectId,
+  parseLog,
+  parseRefs,
+  parseStats,
+  parseStatus,
+} from "./gitPanelParsing.ts";
 
 export class GitCommitPanel extends Context.Service<
   GitCommitPanel,
@@ -38,76 +52,14 @@ export class GitCommitPanel extends Context.Service<
 >()("t3/git/GitCommitPanel") {}
 
 const PATCH_BYTES = 96 * 1024;
-const LOG_LIMIT = 80;
-const REMOTE_REFS = "refs/remotes/";
 const MAX_UNTRACKED_STATS = 24;
 const SAFE_DIFF = ["--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
 const STALE_CHECKOUT =
   "The branch or index changed. Refresh and review the new state before retrying.";
-const objectId = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value);
 const literal = (name: string) => `:(top,literal)${name}`;
 
 function panelError(cwd: string, detail: string) {
   return new GitCommandError({ operation: "GitCommitPanel", command: "git", cwd, detail });
-}
-
-function parseStatus(stdout: string) {
-  let head: string | null = null;
-  let branch: string | null = null;
-  let upstream: string | null = null;
-  let ahead = 0;
-  let behind = 0;
-  const files: Array<Pick<GitPanelFile, "path" | "group" | "change">> = [];
-  const index: Array<readonly string[]> = [];
-  for (const record of stdout.split("\0")) {
-    if (record.startsWith("# branch.oid ")) {
-      const value = record.slice(13);
-      head = objectId(value) ? value : null;
-    } else if (record.startsWith("# branch.head ")) {
-      const value = record.slice(14);
-      branch = value === "(detached)" ? null : value;
-    } else if (record.startsWith("# branch.upstream ")) {
-      upstream = record.slice(18);
-    } else if (record.startsWith("# branch.ab ")) {
-      const counts = /^\+(\d+) -(\d+)$/.exec(record.slice(12));
-      ahead = Number(counts?.[1] ?? 0);
-      behind = Number(counts?.[2] ?? 0);
-    } else if (record.startsWith("? ")) {
-      files.push({ path: record.slice(2), group: "untracked", change: "?" });
-    } else if (record.startsWith("1 ")) {
-      const fields = record.split(" ", 8);
-      const name = record.slice(fields.join(" ").length + 1);
-      const [x, y] = fields[1] ?? "..";
-      if (x && x !== ".") {
-        files.push({ path: name, group: "staged", change: x });
-        index.push([name, x, fields[4] ?? "", fields[7] ?? ""]);
-      }
-      if (y && y !== ".") files.push({ path: name, group: "unstaged", change: y });
-    } else if (record.startsWith("u ")) {
-      const fields = record.split(" ", 10);
-      const name = record.slice(fields.join(" ").length + 1);
-      files.push({ path: name, group: "conflict", change: fields[1] ?? "U" });
-      index.push([name, ...fields.slice(1, 6), ...fields.slice(7)]);
-    }
-  }
-  return { branch, head, upstream, ahead, behind, files, index };
-}
-
-function parseStats(stdout: string) {
-  const stats = new Map<string, { added: number | null; removed: number | null }>();
-  for (const record of stdout.split("\0")) {
-    const [added, removed] = record.split("\t", 2);
-    if (added === undefined || removed === undefined) continue;
-    const name = record.slice(added.length + removed.length + 2);
-    // An unmerged entry can emit an empty counters row before its worktree diff.
-    if (/^(?:\d+|-)\t(?:\d+|-)\t/.test(record)) {
-      stats.set(name, {
-        added: added === "-" ? null : Number(added),
-        removed: removed === "-" ? null : Number(removed),
-      });
-    }
-  }
-  return stats;
 }
 
 const make = Effect.gen(function* () {
@@ -211,7 +163,7 @@ const make = Effect.gen(function* () {
     ).pipe(
       Effect.mapError(() => panelError(cwd, "Could not check for an in-progress Git operation.")),
     )).some(Boolean);
-    const mergeHead = merge !== null && objectId(merge) ? merge : null;
+    const mergeHead = merge !== null && isObjectId(merge) ? merge : null;
     const { index, ...rest } = current;
     const indexMaterial = [
       current.head ?? "",
@@ -236,17 +188,7 @@ const make = Effect.gen(function* () {
       "refs/heads/",
       REMOTE_REFS,
     ]);
-    const refs: GitPanelRef[] = [];
-    const defaultRefs = new Set<string>();
-    for (const line of stdout.split(/\r?\n/)) {
-      const [name, oid, symref] = line.split("\0");
-      if (!name || !oid || !objectId(oid)) continue;
-      if (!symref) refs.push({ name, oid });
-      else if (name.startsWith(REMOTE_REFS) && name.endsWith("/HEAD")) defaultRefs.add(symref);
-    }
-    return defaultRefs.size === 0
-      ? refs
-      : refs.toSorted((a, b) => Number(defaultRefs.has(b.name)) - Number(defaultRefs.has(a.name)));
+    return parseRefs(stdout);
   });
 
   const fetchTrackingBranch = Effect.fn("GitCommitPanel.fetchTrackingBranch")(function* (
@@ -267,10 +209,83 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const readUntrackedStats = Effect.fn("GitCommitPanel.readUntrackedStats")(function* (
+    cwd: string,
+    file: string,
+  ) {
+    if (file.endsWith("/")) return undefined;
+    const parent = yield* fs
+      .realPath(path.dirname(path.join(cwd, file)))
+      .pipe(Effect.orElseSucceed(() => null));
+    if (parent === null || !KnownWorkspaces.isWithinRoot(path, parent, cwd)) {
+      return undefined;
+    }
+    const fullPath = path.join(parent, path.basename(file));
+    return yield* Effect.scoped(
+      Effect.gen(function* () {
+        const opened = yield* Effect.acquireRelease(
+          Effect.tryPromise({
+            try: async () => {
+              const before = await NodeFSP.lstat(fullPath, { bigint: true });
+              if (!before.isFile()) return null;
+              // Windows lacks O_NOFOLLOW/O_NONBLOCK; lstat and descriptor identity checks still apply.
+              const handle = await NodeFSP.open(
+                fullPath,
+                NodeFS.constants.O_RDONLY |
+                  (NodeFS.constants.O_NOFOLLOW ?? 0) |
+                  (NodeFS.constants.O_NONBLOCK ?? 0),
+              );
+              let accepted = false;
+              try {
+                const info = await handle.stat({ bigint: true });
+                if (
+                  !info.isFile() ||
+                  info.dev !== before.dev ||
+                  info.ino !== before.ino ||
+                  info.size > BigInt(PATCH_BYTES)
+                ) {
+                  return null;
+                }
+                accepted = true;
+                return { handle, size: Number(info.size) };
+              } finally {
+                if (!accepted) await handle.close();
+              }
+            },
+            catch: () => panelError(cwd, "Could not inspect the untracked file."),
+          }),
+          (resource) =>
+            resource
+              ? Effect.promise(() => resource.handle.close().catch(() => undefined))
+              : Effect.void,
+        );
+        if (opened === null) return undefined;
+        return yield* Effect.tryPromise({
+          try: async () => {
+            const buffer = new Uint8Array(Math.min(opened.size + 1, PATCH_BYTES + 1));
+            let offset = 0;
+            while (offset < buffer.length) {
+              const { bytesRead } = await opened.handle.read(
+                buffer,
+                offset,
+                buffer.length - offset,
+                null,
+              );
+              if (bytesRead === 0) break;
+              offset += bytesRead;
+            }
+            if (offset > PATCH_BYTES) return undefined;
+            return countUntrackedLines(buffer.subarray(0, offset));
+          },
+          catch: () => panelError(cwd, "Could not read the untracked file."),
+        });
+      }),
+    ).pipe(Effect.orElseSucceed(() => undefined));
+  });
+
   const untrackedDiff = Effect.fn("GitCommitPanel.untrackedDiff")(function* (
     cwd: string,
     file: string,
-    mode: "patch" | "numstat",
   ) {
     if (file.endsWith("/"))
       return yield* panelError(cwd, "Nested repositories are not previewable as files.");
@@ -286,19 +301,11 @@ const make = Effect.gen(function* () {
     if (entry.type !== "File" && entry.type !== "SymbolicLink") {
       return yield* panelError(cwd, "Only regular files and symbolic links can be previewed.");
     }
-    const result = yield* run(
-      cwd,
-      [
-        "diff",
-        "--no-index",
-        ...SAFE_DIFF,
-        ...(mode === "numstat" ? ["--numstat", "-z"] : []),
-        "--",
-        "/dev/null",
-        file,
-      ],
-      { maxOutputBytes: PATCH_BYTES, appendTruncationMarker: true, allowNonZeroExit: true },
-    );
+    const result = yield* run(cwd, ["diff", "--no-index", ...SAFE_DIFF, "--", "/dev/null", file], {
+      maxOutputBytes: PATCH_BYTES,
+      appendTruncationMarker: true,
+      allowNonZeroExit: true,
+    });
     if (result.exitCode !== 0 && result.exitCode !== 1) {
       return yield* panelError(cwd, "Could not read the untracked file.");
     }
@@ -323,18 +330,15 @@ const make = Effect.gen(function* () {
         yield* Effect.forEach(
           current.files.filter((file) => file.group === "untracked").slice(0, MAX_UNTRACKED_STATS),
           (file) =>
-            untrackedDiff(cwd, file.path, "numstat").pipe(
-              Effect.map(
-                ({ stdout }) => [file.path, parseStats(stdout).values().next().value] as const,
-              ),
-              Effect.orElseSucceed(() => [file.path, undefined] as const),
+            readUntrackedStats(cwd, file.path).pipe(
+              Effect.map((stats) => [file.path, stats] as const),
             ),
-          { concurrency: 3 },
+          { concurrency: 4 },
         ),
       );
       const worktrees = yield* Effect.forEach(
         paths,
-        (candidate) =>
+        (candidate, index) =>
           Effect.gen(function* () {
             const item =
               path.relative(candidate, cwd) === ""
@@ -347,6 +351,7 @@ const make = Effect.gen(function* () {
               branch: item?.branch ?? null,
               changed: item ? new Set(item.files.map((file) => file.path)).size : null,
               conflicts: item?.files.filter((file) => file.group === "conflict").length ?? 0,
+              isMain: index === 0,
             };
           }).pipe(
             Effect.orElseSucceed(() => ({
@@ -354,6 +359,7 @@ const make = Effect.gen(function* () {
               branch: null,
               changed: null,
               conflicts: 0,
+              isMain: index === 0,
             })),
           ),
         { concurrency: 3 },
@@ -392,20 +398,13 @@ const make = Effect.gen(function* () {
       "log",
       "--topo-order",
       "-z",
-      `--max-count=${LOG_LIMIT + 1}`,
+      `--max-count=${GIT_PANEL_LOG_LIMIT + 1}`,
       "--no-show-signature",
       "--format=%H%x00%P%x00%an%x00%aI%x00%s",
       range,
       "--",
     ]);
-    const fields = stdout.split("\0");
-    const commits: GitPanelCommit[] = [];
-    for (let i = 0; i + 4 < fields.length; i += 5) {
-      const [oid = "", parents = "", author = "", date = "", subject = ""] = fields.slice(i, i + 5);
-      if (objectId(oid))
-        commits.push({ oid, parents: parents.split(" ").filter(objectId), author, date, subject });
-    }
-    return { head, target, commits: commits.slice(0, LOG_LIMIT), more: commits.length > LOG_LIMIT };
+    return { head, target, ...parseLog(stdout, GIT_PANEL_LOG_LIMIT) };
   });
 
   const diff: GitCommitPanel["Service"]["diff"] = Effect.fn("GitCommitPanel.diff")(
@@ -441,7 +440,7 @@ const make = Effect.gen(function* () {
       }
       const result =
         selection.group === "untracked"
-          ? yield* untrackedDiff(cwd, selection.path, "patch")
+          ? yield* untrackedDiff(cwd, selection.path)
           : yield* run(
               cwd,
               [
@@ -461,128 +460,16 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const deleteBranch = Effect.fn("GitCommitPanel.deleteBranch")(function* (
-    cwd: string,
-    common: string,
-    linked: string | null,
-    current: Pick<GitPanelSnapshot, "branch" | "head" | "mergeHead">,
-    action: Extract<GitPanelApplyInput["action"], { kind: "deleteBranch" }>,
-  ) {
-    const prefix = "refs/heads/";
-    if (!action.ref.startsWith(prefix)) {
-      return yield* panelError(cwd, "Only local branches can be deleted here.");
-    }
-    if (current.mergeHead !== null) {
-      return yield* panelError(cwd, "Finish or abort the merge before deleting a branch.");
-    }
-    const refName = action.ref.slice(prefix.length);
-    if (refName === current.branch) {
-      return yield* panelError(cwd, "The current branch cannot be deleted.");
-    }
-    const hasReviewedTip = readRefs(cwd).pipe(
-      Effect.map((refs) =>
-        refs.some(({ name, oid }) => name === action.ref && oid === action.target),
-      ),
-    );
-    const staleBranch = panelError(
-      cwd,
-      "The selected branch changed or no longer exists. Refresh before deleting it.",
-    );
-    if (!(yield* hasReviewedTip)) return yield* staleBranch;
-    const remove = git
-      .deleteLocalBranch({ cwd, refName })
-      .pipe(
-        Effect.mapError((error) =>
-          error.detail === "git branch delete failed"
-            ? panelError(
-                cwd,
-                "Git refused to delete the branch. Check that it is merged and not checked out in any worktree.",
-              )
-            : error,
-        ),
-      );
-    if (linked === null) {
-      yield* remove;
-    } else {
-      if (!(yield* matchesRepository(linked, common))) {
-        return yield* panelError(linked, "The selected linked worktree is no longer available.");
-      }
-      const checkout = yield* readCheckout(linked);
-      if (checkout.branch !== refName || checkout.head !== action.target) {
-        return yield* staleBranch;
-      }
-      if (checkout.files.length > 0 || checkout.mergeHead || checkout.otherOperation) {
-        return yield* panelError(
-          linked,
-          "Detaching requires a clean linked worktree with no Git operation in progress.",
-        );
-      }
-      const mergedInto = (commit: string) =>
-        run(cwd, ["merge-base", "--is-ancestor", action.target, commit], {
-          allowNonZeroExit: true,
-        }).pipe(Effect.map(({ exitCode }) => exitCode === 0));
-      if (current.head === null || !(yield* mergedInto(current.head))) {
-        return yield* panelError(
-          cwd,
-          "The branch must be merged into this checkout before detaching it.",
-        );
-      }
-      // Git branch -d uses the upstream in preference to the current HEAD.
-      const upstream = yield* optionalStdout(linked, [
-        "rev-parse",
-        "--verify",
-        "--quiet",
-        "@{upstream}^{commit}",
-      ]);
-      if (upstream !== null && !(yield* mergedInto(upstream))) {
-        return yield* panelError(cwd, "The branch is not fully merged into its upstream.");
-      }
-      if (!(yield* hasReviewedTip)) return yield* staleBranch;
-      yield* Effect.gen(function* () {
-        yield* run(linked, ["switch", "--detach", "--no-recurse-submodules"]);
-        if (!(yield* hasReviewedTip)) return yield* staleBranch;
-        yield* remove;
-      }).pipe(
-        Effect.tapError((error) =>
-          Effect.gen(function* () {
-            if (!(yield* matchesRepository(linked, common))) return yield* error;
-            const after = yield* status(linked);
-            if (after.branch === refName) return;
-            if (
-              after.branch !== null ||
-              after.head !== action.target ||
-              after.files.length > 0 ||
-              !(yield* hasReviewedTip)
-            ) {
-              return yield* error;
-            }
-            // Restore the original checkout even if another worktree also holds the branch.
-            yield* run(linked, [
-              "switch",
-              "--ignore-other-worktrees",
-              "--no-guess",
-              "--no-recurse-submodules",
-              "--",
-              refName,
-            ]);
-          }).pipe(
-            Effect.mapError(() =>
-              panelError(
-                linked,
-                "Branch deletion failed after the linked worktree changed. Refresh to review both.",
-              ),
-            ),
-          ),
-        ),
-        Effect.uninterruptible,
-      );
-    }
-    return {
-      path: cwd,
-      outcome: "branch_deleted",
-      ...(linked === null ? {} : { detachedWorktreePath: linked }),
-    } as const;
-  });
+  const deleteBranchDeps = {
+    run,
+    optionalStdout,
+    readRefs,
+    matchesRepository,
+    readCheckout,
+    status,
+    deleteLocalBranch: git.deleteLocalBranch,
+    panelError,
+  };
 
   const apply: GitCommitPanel["Service"]["apply"] = Effect.fn("GitCommitPanel.apply")(
     function* (input) {
@@ -620,6 +507,13 @@ const make = Effect.gen(function* () {
           switch (action.kind) {
             case "stage":
             case "unstage": {
+              const files = [...new Set(action.paths)];
+              if (files.length === 0 || files.length > GIT_PANEL_MAX_PATHS) {
+                return yield* panelError(
+                  cwd,
+                  `Select between 1 and ${GIT_PANEL_MAX_PATHS} files at a time.`,
+                );
+              }
               const eligible = new Set(
                 current.files
                   .filter((file) =>
@@ -629,7 +523,6 @@ const make = Effect.gen(function* () {
                   )
                   .map((file) => file.path),
               );
-              const files = [...new Set(action.paths)];
               if (files.some((file) => !eligible.has(file)))
                 return yield* panelError(cwd, STALE_CHECKOUT);
               const conflicts = new Set(
@@ -677,7 +570,14 @@ const make = Effect.gen(function* () {
                   "A branch and staged changes are required to commit.",
                 );
               }
-              const [subject = "", ...body] = action.message.trim().split(/\r?\n/);
+              const message = action.message.trim();
+              if (message.length === 0 || message.length > GIT_PANEL_MAX_COMMIT_MESSAGE_LENGTH) {
+                return yield* panelError(
+                  cwd,
+                  `Commit messages must be between 1 and ${GIT_PANEL_MAX_COMMIT_MESSAGE_LENGTH} characters.`,
+                );
+              }
+              const [subject = "", ...body] = message.split(/\r?\n/);
               yield* git.commit(cwd, subject, body.join("\n")).pipe(
                 Effect.catchTags({
                   GitNothingToCommitError: (cause) => Effect.fail(panelError(cwd, cause.detail)),
@@ -686,7 +586,14 @@ const make = Effect.gen(function* () {
               return { path: cwd, outcome: "committed" } as const;
             }
             case "deleteBranch":
-              return yield* deleteBranch(cwd, common, linked, current, action);
+              return yield* deleteGitPanelBranch(
+                deleteBranchDeps,
+                cwd,
+                common,
+                linked,
+                current,
+                action,
+              );
             case "push": {
               if (current.branch === null || current.head === null || current.mergeHead !== null) {
                 return yield* panelError(

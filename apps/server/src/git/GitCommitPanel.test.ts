@@ -231,10 +231,10 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
         const topic = yield* panel.inspect(target);
         assert.strictEqual(topic.branch, "topic");
         assert.deepEqual(
-          topic.worktrees.map(({ branch, changed }) => [branch, changed]),
+          topic.worktrees.map(({ branch, changed, isMain }) => [branch, changed, isMain]),
           [
-            ["main", 0],
-            ["topic", 2],
+            ["main", 0, true],
+            ["topic", 2, false],
           ],
         );
         assert.deepEqual(
@@ -577,5 +577,79 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
       );
       assert.strictEqual((yield* panel.inspect({ cwd })).ahead, 0);
     }),
+  );
+
+  it.effect(
+    "counts untracked lines in-process, skips binary/oversized/symlink files, and avoids git diff --no-index during inspect",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, parent, path, put, fs } = yield* fixture;
+        const outsideSecret = path.join(parent, "outside.txt");
+        yield* fs.writeFileString(outsideSecret, "secret1\nsecret2\nsecret3\nsecret4\n");
+        yield* put("empty.txt", "");
+        yield* put("one-line.txt", "no trailing newline");
+        yield* put("multi.txt", "alpha\nbeta\ngamma\n");
+        yield* fs.writeFile(
+          path.join(cwd, "binary.bin"),
+          new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x0a, 0x41]),
+        );
+        yield* put("oversized.txt", "x\n".repeat(60_000));
+        yield* fs.symlink(outsideSecret, path.join(cwd, "escape-link.txt"));
+        yield* fs.symlink(path.join(cwd, "multi.txt"), path.join(cwd, "local-link.txt"));
+
+        const executedArgs: Array<ReadonlyArray<string>> = [];
+        const trackingPanelLayer = Layer.fresh(GitCommitPanel.layer).pipe(
+          Layer.provide(
+            Layer.effect(
+              GitVcsDriver.GitVcsDriver,
+              Effect.map(GitVcsDriver.GitVcsDriver, (real) =>
+                GitVcsDriver.GitVcsDriver.of({
+                  ...real,
+                  execute: (input) => {
+                    executedArgs.push(input.args);
+                    return real.execute(input);
+                  },
+                }),
+              ),
+            ),
+          ),
+          Layer.provide(
+            Layer.mock(KnownWorkspaces.KnownWorkspaces)({ assertContains: () => Effect.void }),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const trackedPanel = yield* GitCommitPanel.GitCommitPanel;
+          const snapshot = yield* trackedPanel.inspect({ cwd });
+          const byPath = new Map(
+            snapshot.files.map((file) => [file.path, { added: file.added, removed: file.removed }]),
+          );
+
+          assert.deepEqual(byPath.get("empty.txt"), { added: 0, removed: 0 });
+          assert.deepEqual(byPath.get("one-line.txt"), { added: 1, removed: 0 });
+          assert.deepEqual(byPath.get("multi.txt"), { added: 3, removed: 0 });
+          assert.deepEqual(byPath.get("binary.bin"), { added: null, removed: null });
+          assert.deepEqual(byPath.get("oversized.txt"), { added: null, removed: null });
+          assert.deepEqual(byPath.get("escape-link.txt"), { added: null, removed: null });
+          assert.deepEqual(byPath.get("local-link.txt"), { added: null, removed: null });
+          assert.isTrue(snapshot.worktrees[0]?.isMain);
+
+          assert.isAbove(executedArgs.length, 0);
+          const noIndexDuringInspect = executedArgs.filter(
+            (args) => args[0] === "diff" && args.includes("--no-index"),
+          );
+          assert.strictEqual(noIndexDuringInspect.length, 0);
+
+          const patch = yield* trackedPanel.diff({
+            cwd,
+            selection: { kind: "file", group: "untracked", path: "multi.txt" },
+          });
+          assert.include(patch.patch, "+gamma");
+          const noIndexAfterDiff = executedArgs.filter(
+            (args) => args[0] === "diff" && args.includes("--no-index"),
+          );
+          assert.strictEqual(noIndexAfterDiff.length, 1);
+        }).pipe(Effect.provide(trackingPanelLayer));
+      }),
   );
 });
