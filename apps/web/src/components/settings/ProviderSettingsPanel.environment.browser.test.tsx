@@ -738,7 +738,7 @@ describe("EnvironmentProviderSettings instance removal", () => {
     const executorPicker = page.getByRole("button", { name: "Executor model" });
     await expect.element(executorPicker).toBeVisible();
     await userEvent.click(executorPicker);
-    await userEvent.click(page.getByText("Claude Sonnet 4.6"));
+    await userEvent.click(page.getByRole("option", { name: /Claude Sonnet 4\.6/ }));
 
     await vi.waitFor(() =>
       expect(state.mutateProviderInstance).toHaveBeenCalledWith(

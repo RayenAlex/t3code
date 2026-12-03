@@ -485,6 +485,9 @@ function AntigravityRelayExecutorModelField({
   const hasSelectedEntry =
     selectedInstanceId !== undefined &&
     pickerData.instanceEntries.some((entry) => entry.instanceId === selectedInstanceId);
+  const activeInstanceId = hasSelectedEntry
+    ? selectedInstanceId
+    : (pickerData.instanceEntries[0]?.instanceId ?? NO_PROVIDER_MODEL_SELECTION.instanceId);
   const triggerLabel =
     selectedInstanceId && selectedModel
       ? hasSelectedEntry
@@ -506,7 +509,7 @@ function AntigravityRelayExecutorModelField({
   const picker = (
     <ProviderModelPicker
       environmentId={environmentId}
-      activeInstanceId={selectedInstanceId ?? NO_PROVIDER_MODEL_SELECTION.instanceId}
+      activeInstanceId={activeInstanceId}
       model={selectedModel}
       lockedProvider={null}
       instanceEntries={pickerData.instanceEntries}
