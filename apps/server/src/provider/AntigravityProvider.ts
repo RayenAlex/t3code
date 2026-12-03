@@ -12,7 +12,6 @@ import {
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
-import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -54,14 +53,6 @@ const HEALTH_CHECK_TIMEOUT_MS = 90_000;
 const SIGN_IN_MESSAGE = "Sign in with Google to use Antigravity.";
 const AUTH_UNCHECKED_MESSAGE =
   "Antigravity is installed. Google account access is not checked yet.";
-// Set while a finished quota read republishes, so that health check does not read again.
-const PublishingUsage = Context.Reference<boolean>("t3/provider/AntigravityPublishingUsage", {
-  defaultValue: () => false,
-});
-// Set while background catalog warmup runs so its own session/auth callbacks do not cancel it.
-const WarmingCatalog = Context.Reference<boolean>("t3/provider/AntigravityWarmingCatalog", {
-  defaultValue: () => false,
-});
 
 type SessionSetupResult = Pick<
   AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
@@ -335,8 +326,24 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
   const usageRead = yield* FiberHandle.make();
   const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
   const scope = yield* Effect.scope;
+  // Fibers republishing a usage change through `managed.refresh`; their health check must not
+  // start another quota read.
+  const usageRepublishFiberIds = new Set<number>();
+  const republishSnapshot = Effect.fn("AntigravityProvider.republishSnapshot")(function* () {
+    const fiberId = yield* Effect.withFiber((fiber) => Effect.succeed(fiber.id));
+    return yield* Effect.acquireUseRelease(
+      Effect.sync(() => {
+        usageRepublishFiberIds.add(fiberId);
+      }),
+      () => Deferred.await(republish).pipe(Effect.flatten),
+      () =>
+        Effect.sync(() => {
+          usageRepublishFiberIds.delete(fiberId);
+        }),
+    );
+  });
   const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* () {
-    if (!options.probeUsage || (yield* PublishingUsage)) return;
+    if (!options.probeUsage) return;
     yield* FiberHandle.run(
       usageRead,
       options.probeUsage.pipe(
@@ -354,12 +361,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         ),
         // Enrichment cannot change published limits; a health check publishes them.
         Effect.andThen(
-          Deferred.await(republish).pipe(
-            Effect.flatten,
-            Effect.provideService(PublishingUsage, true),
-            Effect.ignoreCause({ log: true }),
-            Effect.forkIn(scope),
-          ),
+          republishSnapshot().pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope)),
         ),
       ),
       // Store the fiber before it runs, so a sign-out during the read can interrupt it.
@@ -373,6 +375,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
 
   const catalogWarmup = yield* FiberHandle.make();
   let catalogWarmupAttempted = false;
+  let catalogWarmupFiberId: number | undefined;
   const setModelsPending = (pending: boolean) =>
     SubscriptionRef.updateSome(metadata, (state) => {
       const current = state.draft.modelsPending === true;
@@ -405,7 +408,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       } else if (stopOptions?.markAttempted) {
         catalogWarmupAttempted = true;
       }
-      if (!(yield* WarmingCatalog)) {
+      const currentFiberId = yield* Effect.withFiber((fiber) => Effect.succeed(fiber.id));
+      if (currentFiberId !== catalogWarmupFiberId) {
         yield* FiberHandle.clear(catalogWarmup);
       }
     },
@@ -426,31 +430,41 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     const warmUpCatalog = options.warmUpCatalog;
     yield* FiberHandle.run(
       catalogWarmup,
-      Effect.uninterruptibleMask((restore) =>
-        setModelsPending(true).pipe(
-          Effect.andThen(
-            restore(
-              warmUpCatalog.pipe(
-                Effect.provideService(WarmingCatalog, true),
-                Effect.catchCause((cause) =>
-                  Cause.hasInterruptsOnly(cause)
-                    ? Effect.interrupt
-                    : Effect.logDebug("Antigravity background model warmup did not complete", {
-                        cause: Cause.pretty(cause),
-                      }),
+      Effect.withFiber((fiber) =>
+        Effect.uninterruptibleMask((restore) => {
+          catalogWarmupFiberId = fiber.id;
+          return setModelsPending(true).pipe(
+            Effect.andThen(
+              restore(
+                warmUpCatalog.pipe(
+                  Effect.catchCause((cause) =>
+                    Cause.hasInterruptsOnly(cause)
+                      ? Effect.interrupt
+                      : Effect.logDebug("Antigravity background model warmup did not complete", {
+                          cause: Cause.pretty(cause),
+                        }),
+                  ),
                 ),
               ),
             ),
-          ),
-          Effect.ensuring(setModelsPending(false)),
-        ),
+            Effect.ensuring(
+              Effect.sync(() => {
+                if (catalogWarmupFiberId === fiber.id) {
+                  catalogWarmupFiberId = undefined;
+                }
+              }).pipe(Effect.andThen(setModelsPending(false))),
+            ),
+          );
+        }),
       ),
       // Store the fiber before it runs so sign-out or teardown interrupts it immediately.
       { onlyIfMissing: true, startImmediately: false },
     ).pipe(Effect.ignore);
   });
 
-  const checkProvider = Effect.fn("checkAntigravityProvider")(function* () {
+  const checkProvider = Effect.fn("checkAntigravityProvider")(function* (checkOptions?: {
+    readonly refreshUsage?: boolean;
+  }) {
     if (!settings.enabled) return yield* getSnapshot;
     const before = yield* SubscriptionRef.get(metadata);
     const timeoutMs = resolveProviderProbeTimeoutMs(
@@ -539,7 +553,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
     if (missingInstallation) yield* stopCatalogWarmup({ resetAttempt: true });
-    if (initialized !== undefined) yield* refreshUsage();
+    if (initialized !== undefined && checkOptions?.refreshUsage !== false) {
+      yield* refreshUsage();
+    }
     return yield* options.stampIdentity(next.draft);
   });
 
@@ -557,7 +573,9 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     streamSettings: Stream.empty,
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
-    checkProvider: checkProvider(),
+    checkProvider: Effect.withFiber((fiber) =>
+      checkProvider({ refreshUsage: !usageRepublishFiberIds.has(fiber.id) }),
+    ),
     enrichSnapshot: ({ publishSnapshot }) =>
       Stream.merge(
         SubscriptionRef.changes(metadata),
@@ -638,7 +656,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return [draft.supportedRuntimeModes, next] as const;
     });
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
-    yield* stopCatalogWarmup();
+    // Catalog probes (`cwd === undefined`) can run on a child fiber inside `warmUpCatalog`; only a
+    // workspace session cancels background warmup.
+    if (cwd !== undefined) {
+      yield* stopCatalogWarmup();
+    }
     if (!before.draft.usageLimits || before.draft.usageLimits.unavailable) yield* refreshUsage();
   });
 
@@ -698,43 +720,55 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     });
   });
 
-  const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(function* () {
-    yield* resetUsage;
-    yield* stopCatalogWarmup({ resetAttempt: true });
-    if (!settings.enabled) return;
-    const updatedAt = DateTime.formatIso(yield* DateTime.now);
-    const previousModes = yield* SubscriptionRef.modify(metadata, (state) => {
-      const { modelsPending: _modelsPending, ...draft } = state.draft;
-      return [
-        draft.supportedRuntimeModes,
-        {
-          authRevision: state.authRevision + 1,
-          draft: {
-            ...draft,
-            auth: {
-              status: "unauthenticated",
-              ...(usesCredentials ? options.auth : {}),
-            },
-            status: "warning",
-            message: signInMessage,
-            checkedAt: updatedAt,
-            models: [],
-            slashCommands: [],
-            skills: [],
-            workspaceSnapshots: [],
-            supportedRuntimeModes: RUNTIME_MODES_WITHOUT_AUTO,
-            supportsTextGeneration: false,
-            usageLimits: undefined,
-          },
-        } satisfies AntigravityProviderState,
-      ];
-    });
-    yield* rememberRuntimeModes(previousModes, RUNTIME_MODES_WITHOUT_AUTO);
-    discoveredSkills.clear();
-    workspaceCommands.clear();
-    thinkingLevels.clear();
-    defaultModelSlug = undefined;
-  });
+  const clearAccountMetadata = Effect.fn("AntigravityProvider.clearAccountMetadata")(
+    function* (clearOptions?: { readonly stopWarmupBeforeClear?: boolean }) {
+      yield* resetUsage;
+      if (clearOptions?.stopWarmupBeforeClear) {
+        yield* stopCatalogWarmup({ resetAttempt: true });
+      }
+      if (settings.enabled) {
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const updatedAt = DateTime.formatIso(yield* DateTime.now);
+            const previousModes = yield* SubscriptionRef.modify(metadata, (state) => {
+              const { modelsPending: _modelsPending, ...draft } = state.draft;
+              return [
+                draft.supportedRuntimeModes,
+                {
+                  authRevision: state.authRevision + 1,
+                  draft: {
+                    ...draft,
+                    auth: {
+                      status: "unauthenticated",
+                      ...(usesCredentials ? options.auth : {}),
+                    },
+                    status: "warning",
+                    message: signInMessage,
+                    checkedAt: updatedAt,
+                    models: [],
+                    slashCommands: [],
+                    skills: [],
+                    workspaceSnapshots: [],
+                    supportedRuntimeModes: RUNTIME_MODES_WITHOUT_AUTO,
+                    supportsTextGeneration: false,
+                    usageLimits: undefined,
+                  },
+                } satisfies AntigravityProviderState,
+              ];
+            });
+            discoveredSkills.clear();
+            workspaceCommands.clear();
+            thinkingLevels.clear();
+            defaultModelSlug = undefined;
+            yield* rememberRuntimeModes(previousModes, RUNTIME_MODES_WITHOUT_AUTO);
+          }),
+        );
+      }
+      if (!clearOptions?.stopWarmupBeforeClear) {
+        yield* stopCatalogWarmup({ resetAttempt: true });
+      }
+    },
+  );
 
   const snapshotForCwd = Effect.fn("AntigravityProvider.snapshotForCwd")(function* (
     cwd: string,
@@ -788,16 +822,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           return { ...state, draft };
         }),
       ),
-      Effect.andThen(
-        Deferred.await(republish).pipe(
-          Effect.flatten,
-          Effect.provideService(PublishingUsage, true),
-        ),
-      ),
+      Effect.andThen(republishSnapshot()),
       Effect.asVoid,
     ),
-    onSignedOut: clearAccountMetadata(),
-    onAuthRequired: clearAccountMetadata(),
+    onSignedOut: clearAccountMetadata({ stopWarmupBeforeClear: true }),
+    // Auth failures can fire from a child fiber inside `warmUpCatalog`; clear state before stopping warmup.
+    onAuthRequired: clearAccountMetadata({ stopWarmupBeforeClear: false }),
     snapshotForCwd,
   };
 });

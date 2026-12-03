@@ -4500,33 +4500,95 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }
         });
 
-        const responseTextItem = new WeakMap<ActiveCodexTurnContext, string | null>();
-        const pendingResponseText = new WeakMap<
-          ActiveCodexTurnContext,
-          {
-            readonly nativeItemId: string;
-            readonly itemId: OrchestrationV2TurnItem["id"];
-            readonly lastDeltaAtMs: number;
-          }
-        >();
-        const responseCompletions = new WeakMap<
-          ActiveCodexTurnContext,
-          NonNullable<OrchestrationV2ProviderTurn["tokenUsage"]>["responseCompletion"]
-        >();
-        function discardPendingResponse(context: ActiveCodexTurnContext, nativeItemId: string) {
-          if (pendingResponseText.get(context)?.nativeItemId !== nativeItemId) {
-            pendingResponseText.delete(context);
-          }
+        type CodexResponseCompletion = NonNullable<
+          OrchestrationV2ProviderTurn["tokenUsage"]
+        >["responseCompletion"];
+        interface CodexTurnResponseTimingState {
+          textItemId: string | null | undefined;
+          pending:
+            | {
+                readonly nativeItemId: string;
+                readonly itemId: OrchestrationV2TurnItem["id"];
+                readonly lastDeltaAtMs: number;
+              }
+            | undefined;
+          completion: CodexResponseCompletion | undefined;
         }
-
-        function observeResponseText(context: ActiveCodexTurnContext, nativeItemId: string) {
-          discardPendingResponse(context, nativeItemId);
-          const previous = responseTextItem.get(context);
-          responseTextItem.set(
-            context,
-            previous === undefined || previous === nativeItemId ? nativeItemId : null,
-          );
-        }
+        const responseTimingByTurn = new WeakMap<
+          ActiveCodexTurnContext,
+          CodexTurnResponseTimingState
+        >();
+        const getOrCreateResponseTiming = (
+          context: ActiveCodexTurnContext,
+        ): CodexTurnResponseTimingState => {
+          let state = responseTimingByTurn.get(context);
+          if (state === undefined) {
+            state = { textItemId: undefined, pending: undefined, completion: undefined };
+            responseTimingByTurn.set(context, state);
+          }
+          return state;
+        };
+        const responseTiming = {
+          discardPending(context: ActiveCodexTurnContext, nativeItemId: string) {
+            const state = responseTimingByTurn.get(context);
+            if (state !== undefined && state.pending?.nativeItemId !== nativeItemId) {
+              state.pending = undefined;
+            }
+          },
+          observeText(context: ActiveCodexTurnContext, nativeItemId: string) {
+            const state = getOrCreateResponseTiming(context);
+            if (state.pending?.nativeItemId !== nativeItemId) {
+              state.pending = undefined;
+            }
+            state.textItemId =
+              state.textItemId === undefined || state.textItemId === nativeItemId
+                ? nativeItemId
+                : null;
+          },
+          stageCompletion(
+            context: ActiveCodexTurnContext,
+            input: {
+              readonly nativeItemId: string;
+              readonly itemId: OrchestrationV2TurnItem["id"];
+              readonly lastDeltaAtMs: number;
+            },
+          ) {
+            const state = responseTimingByTurn.get(context);
+            if (
+              state?.textItemId === input.nativeItemId &&
+              !context.asyncMessageIds.has(input.nativeItemId)
+            ) {
+              state.pending = input;
+            }
+          },
+          completeOnUsage(
+            context: ActiveCodexTurnContext,
+            input: {
+              readonly outputAdvanced: boolean;
+              readonly completedAtMs: number;
+              readonly outputTokens: number;
+            },
+          ): CodexResponseCompletion | undefined {
+            const state = responseTimingByTurn.get(context);
+            if (state === undefined) return undefined;
+            if (input.outputAdvanced) {
+              const pending = state.pending;
+              state.textItemId = undefined;
+              state.pending = undefined;
+              state.completion =
+                pending !== undefined &&
+                input.completedAtMs >= pending.lastDeltaAtMs &&
+                input.outputTokens > 0
+                  ? {
+                      itemId: pending.itemId,
+                      completedAtMs: input.completedAtMs,
+                      outputTokens: input.outputTokens,
+                    }
+                  : undefined;
+            }
+            return state.completion;
+          },
+        };
 
         const agentMessageDeltas = yield* makeProviderTextDeltaCoalescer({
           flushIntervalMs: CODEX_ASSISTANT_DELTA_FLUSH_INTERVAL_MS,
@@ -4591,12 +4653,8 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 turnItem: artifacts.turnItem,
               });
               if (finalAnswerItem && update.completed && !update.discarded) {
-                if (
-                  update.outputTiming !== undefined &&
-                  responseTextItem.get(context) === update.itemId &&
-                  !context.asyncMessageIds.has(update.itemId)
-                ) {
-                  pendingResponseText.set(context, {
+                if (update.outputTiming !== undefined) {
+                  responseTiming.stageCompletion(context, {
                     nativeItemId: update.itemId,
                     itemId: artifacts.turnItem.id,
                     lastDeltaAtMs: update.outputTiming.lastDeltaAtMs,
@@ -5524,7 +5582,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
               if (payload.delta.length > 0 && !context.asyncMessageIds.has(payload.itemId)) {
-                observeResponseText(context, payload.itemId);
+                responseTiming.observeText(context, payload.itemId);
               }
               yield* completeProviderRetry(context, yield* DateTime.now);
             }
@@ -5686,34 +5744,20 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const context = yield* awaitActiveTurn(payload.turnId);
               if (context === undefined) return;
               const now = yield* DateTime.now;
-              if (outputAdvanced) {
-                const pending = pendingResponseText.get(context);
-                responseTextItem.delete(context);
-                pendingResponseText.delete(context);
-                responseCompletions.delete(context);
-                const stamp = notification.emittedAtMs;
-                const completedAtMs =
-                  typeof stamp === "number" && Number.isSafeInteger(stamp) && stamp >= 0
-                    ? stamp
-                    : DateTime.toEpochMillis(now);
-                // This snapshot closes the latest model response, not the enclosing turn.
-                // Hidden reasoning was not timed by the first visible text delta.
-                const outputTokens =
+              const stamp = notification.emittedAtMs;
+              const completedAtMs =
+                typeof stamp === "number" && Number.isSafeInteger(stamp) && stamp >= 0
+                  ? stamp
+                  : DateTime.toEpochMillis(now);
+              // This snapshot closes the latest model response, not the enclosing turn.
+              // Hidden reasoning was not timed by the first visible text delta.
+              const responseCompletion = responseTiming.completeOnUsage(context, {
+                outputAdvanced,
+                completedAtMs,
+                outputTokens:
                   payload.tokenUsage.last.outputTokens -
-                  payload.tokenUsage.last.reasoningOutputTokens;
-                if (
-                  pending !== undefined &&
-                  completedAtMs >= pending.lastDeltaAtMs &&
-                  outputTokens > 0
-                ) {
-                  responseCompletions.set(context, {
-                    itemId: pending.itemId,
-                    completedAtMs,
-                    outputTokens,
-                  });
-                }
-              }
-              const responseCompletion = responseCompletions.get(context);
+                  payload.tokenUsage.last.reasoningOutputTokens,
+              });
               yield* emitProviderEvent({
                 type: "provider_turn.updated",
                 driver: CODEX_PROVIDER,
@@ -6132,7 +6176,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
 
             if (!(payload.item.type === "agentMessage" && payload.item.delivery === "async")) {
-              discardPendingResponse(context, payload.item.id);
+              responseTiming.discardPending(context, payload.item.id);
             }
 
             if (payload.item.type === "contextCompaction") {
@@ -6313,9 +6357,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             }
             const { context, settled } = resolved;
             if (payload.item.type !== "agentMessage") {
-              discardPendingResponse(context, payload.item.id);
+              responseTiming.discardPending(context, payload.item.id);
             } else if (payload.item.delivery !== "async" && payload.item.text.length > 0) {
-              observeResponseText(context, payload.item.id);
+              responseTiming.observeText(context, payload.item.id);
             }
 
             if (payload.item.type === "reasoning") {

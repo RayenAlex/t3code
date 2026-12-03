@@ -57,6 +57,7 @@ import {
   normalizeAntigravityToolCall,
 } from "../../provider/acp/AntigravityProtocol.ts";
 import { isAntigravitySignInRequiredError } from "../../provider/antigravityAuthSupport.ts";
+import { ANTIGRAVITY_RELAY_MODEL_PREFIX } from "../../provider/antigravityExternal/RelayCatalogue.ts";
 import {
   AcpProviderCapabilitiesV2,
   makeAcpAdapterV2,
@@ -240,7 +241,8 @@ export function makeAntigravityAcpAdapterFlavor(
     driver: ANTIGRAVITY_PROVIDER,
     runtimeHarness: "Antigravity",
     // Synthetic relay slot IDs are private to the local relay and must not enter `<runtime_info>`.
-    runtimeModelLabel: (model) => (model.startsWith("t3-agy-relay-") ? undefined : model),
+    runtimeModelLabel: (model) =>
+      model.startsWith(ANTIGRAVITY_RELAY_MODEL_PREFIX) ? undefined : model,
     capabilities: AntigravityProviderCapabilitiesV2,
     supportsNativeGoals: options.supportsNativeGoals ?? Effect.succeed(false),
     // Agents that advertise HTTP MCP skip the stdio bridge process; others keep stdio.

@@ -6,7 +6,7 @@ import { items, record } from "./RelayPolicy.ts";
 const roles = ["planner", "executor"] as const;
 const preferredThinkingSuffixes = ["high", "medium", "xhigh", "low", "max"] as const;
 
-const ANTIGRAVITY_RELAY_MODEL_PREFIX = "t3-agy-relay-";
+export const ANTIGRAVITY_RELAY_MODEL_PREFIX = "t3-agy-relay-";
 export const ANTIGRAVITY_RELAY_PLANNER_MODEL_ID = "t3-agy-relay-planner";
 export const ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID = "t3-agy-relay-executor";
 const LEGACY_RELAY_MODEL_PATTERN = /^t3-agy-relay-[0-9a-f]{20}-(planner|executor)$/;

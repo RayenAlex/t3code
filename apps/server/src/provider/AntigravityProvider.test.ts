@@ -1355,6 +1355,160 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       expect(afterSignOut.modelsPending).toBeUndefined();
     }),
   );
+
+  it.effect(
+    "republishes usage and sign-in changes without re-entering probeUsage, while explicit refreshes still probe usage",
+    () =>
+      Effect.gen(function* () {
+        const usageReads = yield* Ref.make(0);
+        const secondUsageRead = yield* Deferred.make<void>();
+        const limits = (checkedAt: string): ServerProviderUsageLimits => ({
+          checkedAt,
+          windows: [
+            { id: "gemini-5h", kind: "session", label: "Gemini · 5-hour", usedPercent: 20 },
+          ],
+        });
+        const harness = yield* makeHarness({
+          probeUsage: Ref.updateAndGet(usageReads, (count) => count + 1).pipe(
+            Effect.tap((count) =>
+              count === 2 ? Deferred.succeed(secondUsageRead, undefined) : Effect.void,
+            ),
+            Effect.map((count) => limits(`2026-10-09T12:0${count}:00.000Z`)),
+          ),
+        });
+        const firstPublished = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
+        yield* harness.initialize;
+        expect((yield* firstPublished)?.usageLimits?.checkedAt).toBe("2026-10-09T12:01:00.000Z");
+        // Initial health check + one republish check, with only one usage probe (no recursion).
+        expect(yield* Ref.get(harness.probeCalls)).toBe(2);
+        expect(yield* Ref.get(usageReads)).toBe(1);
+
+        // Signing in clears limits via republishSnapshot without starting a new usage probe.
+        yield* harness.provider.onSignedIn;
+        expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        expect(yield* Ref.get(harness.probeCalls)).toBe(3);
+        expect(yield* Ref.get(usageReads)).toBe(1);
+
+        // An explicit health check still triggers a fresh usage probe and republishes once.
+        const secondPublished = yield* harness.nextPublish(
+          (snapshot) => snapshot.usageLimits?.checkedAt === "2026-10-09T12:02:00.000Z",
+        );
+        yield* harness.provider.snapshot.refresh;
+        yield* Deferred.await(secondUsageRead);
+        expect((yield* secondPublished)?.usageLimits?.checkedAt).toBe("2026-10-09T12:02:00.000Z");
+        expect(yield* Ref.get(usageReads)).toBe(2);
+      }),
+  );
+
+  it.effect(
+    "protects warmup from self-interruption across timeout child fibers and onAuthRequired, while interrupting on external workspace sessions",
+    () =>
+      Effect.gen(function* () {
+        // 1. Warmup calling onSessionStarted from a timeout child fiber completes post-session work.
+        const childFinished = yield* Deferred.make<void>();
+        let childProvider: Effect.Success<ReturnType<typeof makeAntigravityProvider>> | undefined;
+        const timedWarmup = yield* makeHarness({
+          canWarmUpCatalog: Effect.succeed(true),
+          warmUpCatalog: Effect.gen(function* () {
+            if (!childProvider) return;
+            yield* childProvider.onSessionStarted(started);
+            yield* childProvider.onAvailableCommands(commands);
+            yield* Deferred.succeed(childFinished, undefined);
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: "90 seconds",
+              orElse: () =>
+                Effect.fail(
+                  new ProviderDriverError({
+                    driver,
+                    instanceId,
+                    detail: "timed out",
+                  }),
+                ),
+            }),
+          ),
+        });
+        childProvider = timedWarmup.provider;
+        const childReady = yield* timedWarmup.nextPublish(
+          (snapshot) =>
+            snapshot.status === "ready" &&
+            snapshot.models.length > 0 &&
+            snapshot.slashCommands.length > 0,
+        );
+        yield* timedWarmup.initialize;
+        yield* timedWarmup.provider.warmUpModels();
+        yield* Deferred.await(childFinished);
+        expect((yield* childReady)?.slashCommands).toEqual(expectedCommands);
+
+        // 2. Warmup calling onAuthRequired on its own fiber clears auth without self-interrupting.
+        const authCleared = yield* Deferred.make<void>();
+        let authProvider: Effect.Success<ReturnType<typeof makeAntigravityProvider>> | undefined;
+        const authWarmup = yield* makeHarness({
+          canWarmUpCatalog: Effect.succeed(true),
+          warmUpCatalog: Effect.gen(function* () {
+            if (!authProvider) return;
+            yield* authProvider.onAuthRequired;
+            yield* Deferred.succeed(authCleared, undefined);
+          }),
+        });
+        authProvider = authWarmup.provider;
+        yield* authWarmup.initialize;
+        yield* authWarmup.provider.warmUpModels();
+        yield* Deferred.await(authCleared);
+        const afterAuth = yield* authWarmup.provider.snapshot.getSnapshot;
+        expect(afterAuth.auth.status).toBe("unauthenticated");
+        expect(afterAuth.modelsPending).toBeUndefined();
+
+        // 3. Warmup calling onAuthRequired from a timeout child fiber still clears auth and modelsPending.
+        let childAuthProvider:
+          | Effect.Success<ReturnType<typeof makeAntigravityProvider>>
+          | undefined;
+        const childAuthWarmup = yield* makeHarness({
+          canWarmUpCatalog: Effect.succeed(true),
+          warmUpCatalog: Effect.gen(function* () {
+            if (!childAuthProvider) return;
+            yield* childAuthProvider.onAuthRequired;
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: "90 seconds",
+              orElse: () =>
+                Effect.fail(
+                  new ProviderDriverError({
+                    driver,
+                    instanceId,
+                    detail: "timed out",
+                  }),
+                ),
+            }),
+          ),
+        });
+        childAuthProvider = childAuthWarmup.provider;
+        const childAuthPublished = yield* childAuthWarmup.nextPublish(
+          (snapshot) => snapshot.auth.status === "unauthenticated",
+        );
+        yield* childAuthWarmup.initialize;
+        yield* childAuthWarmup.provider.warmUpModels();
+        const afterChildAuth = yield* childAuthPublished;
+        expect(afterChildAuth?.auth.status).toBe("unauthenticated");
+        expect(afterChildAuth?.modelsPending).toBeUndefined();
+
+        // 4. An external workspace session cancels an in-flight background warmup.
+        const externalStarted = yield* Deferred.make<void>();
+        const externalInterrupted = yield* Deferred.make<void>();
+        const externalWarmup = yield* makeHarness({
+          canWarmUpCatalog: Effect.succeed(true),
+          warmUpCatalog: Deferred.succeed(externalStarted, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() => Deferred.succeed(externalInterrupted, undefined)),
+          ),
+        });
+        yield* externalWarmup.initialize;
+        yield* externalWarmup.provider.warmUpModels();
+        yield* Deferred.await(externalStarted);
+        yield* externalWarmup.provider.onSessionStarted(started, "/workspace");
+        yield* Deferred.await(externalInterrupted);
+      }),
+  );
 });
 
 it.layer(makeLayerTest(true))("Antigravity periodic health checks", (it) => {
