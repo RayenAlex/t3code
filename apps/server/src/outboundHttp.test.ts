@@ -11,7 +11,7 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { FetchHttpClient, HttpClient } from "effect/http";
 import * as Undici from "undici";
-import { afterAll, afterEach, beforeAll, describe, expect } from "vite-plus/test";
+import { afterAll, afterEach, beforeAll, describe, expect, vi } from "vite-plus/test";
 
 import {
   builtinFetchUsesHttp2,
@@ -121,6 +121,66 @@ describe("outbound proxy configuration", () => {
         NODE_USE_ENV_PROXY: "0",
       }),
     ).toBeUndefined();
+
+    // Empty, whitespace, or unsupported lowercase proxy env vars must not shadow uppercase ones.
+    expect(
+      resolveEnvHttpProxy({
+        http_proxy: "",
+        HTTP_PROXY: "http://127.0.0.1:7893",
+        https_proxy: "   ",
+        HTTPS_PROXY: "http://127.0.0.1:8443",
+        no_proxy: "",
+        NO_PROXY: "192.168.100.100",
+      }),
+    ).toEqual({
+      httpProxy: "http://127.0.0.1:7893/",
+      httpsProxy: "http://127.0.0.1:8443/",
+      noProxy: "192.168.100.100,localhost,127.0.0.1,::1",
+    });
+
+    expect(
+      resolveEnvHttpProxy({
+        http_proxy: "socks5h://127.0.0.1:7893",
+        HTTP_PROXY: "http://127.0.0.1:7893",
+      }),
+    ).toEqual({
+      httpProxy: "http://127.0.0.1:7893/",
+      noProxy: "localhost,127.0.0.1,::1",
+    });
+  });
+
+  it("reuses unchanged proxy dispatchers and switches back to a direct HTTP/1 agent when cleared", async () => {
+    configureOutboundFetch({ HTTP_PROXY: "http://127.0.0.1:7893" });
+    const firstProxy = Undici.getGlobalDispatcher();
+    expect(firstProxy).toBeInstanceOf(Undici.EnvHttpProxyAgent);
+    const firstClose = vi.spyOn(firstProxy, "close");
+
+    // Identical effective proxy configuration is a no-op.
+    configureOutboundFetch({ http_proxy: "", HTTP_PROXY: "http://127.0.0.1:7893/" });
+    expect(Undici.getGlobalDispatcher()).toBe(firstProxy);
+    expect(firstClose).not.toHaveBeenCalled();
+
+    // Changing the proxy URL replaces and closes the previous dispatcher.
+    configureOutboundFetch({ HTTP_PROXY: "http://127.0.0.1:7894" });
+    const secondProxy = Undici.getGlobalDispatcher();
+    expect(secondProxy).toBeInstanceOf(Undici.EnvHttpProxyAgent);
+    expect(secondProxy).not.toBe(firstProxy);
+    expect(firstClose).toHaveBeenCalled();
+    const secondClose = vi.spyOn(secondProxy, "close");
+
+    // Removing proxy env vars switches back to a direct HTTP/1 Agent and closes the proxy dispatcher.
+    configureOutboundFetch({});
+    const directAgent = Undici.getGlobalDispatcher();
+    expect(directAgent).toBeInstanceOf(Undici.Agent);
+    expect(directAgent).not.toBeInstanceOf(Undici.EnvHttpProxyAgent);
+    expect(secondClose).toHaveBeenCalled();
+    expect(await versionViaGlobalDispatcher()).toBe("1.1");
+
+    // Repeated direct configuration is a no-op.
+    const directClose = vi.spyOn(directAgent, "close");
+    configureOutboundFetch({});
+    expect(Undici.getGlobalDispatcher()).toBe(directAgent);
+    expect(directClose).not.toHaveBeenCalled();
   });
 
   it("parses Windows Internet Settings registry proxy entries", () => {

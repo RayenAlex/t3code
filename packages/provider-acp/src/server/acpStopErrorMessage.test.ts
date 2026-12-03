@@ -64,4 +64,48 @@ describe("acpStopErrorMessage", () => {
   it("returns undefined for object data without a known key", () => {
     expect(acpStopErrorMessage({ code: 1, message: "", data: { foo: "bar" } })).toBeUndefined();
   });
+
+  it("preserves a specific message instead of leaking raw stack traces from data", () => {
+    expect(
+      acpStopErrorMessage({
+        code: -32603,
+        message: "Rate limit exceeded",
+        data: "Error: 429\n    at internalHandler (/app/server.js:42:11)",
+      }),
+    ).toBe("Rate limit exceeded");
+  });
+
+  it.each(["Internal error", "Request failed", "Unknown error", "Server error."] as const)(
+    "extracts the real reason from data when message is generic (%s)",
+    (message) => {
+      expect(
+        acpStopErrorMessage({
+          code: -32603,
+          message,
+          data: { detail: "Model quota exhausted" },
+        }),
+      ).toBe("Model quota exhausted");
+      expect(
+        acpStopErrorMessage({
+          code: -32603,
+          message,
+          data: "Upstream 503 service unavailable",
+        }),
+      ).toBe("Upstream 503 service unavailable");
+      expect(
+        acpStopErrorMessage({
+          code: -32603,
+          message,
+          data: { error: { message: "Auth token expired" } },
+        }),
+      ).toBe("Auth token expired");
+    },
+  );
+
+  it("keeps the generic message when data carries no usable reason", () => {
+    expect(acpStopErrorMessage({ code: -32603, message: "Internal error" })).toBe("Internal error");
+    expect(
+      acpStopErrorMessage({ code: -32603, message: "Internal error", data: { foo: "bar" } }),
+    ).toBe("Internal error");
+  });
 });

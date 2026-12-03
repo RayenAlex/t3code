@@ -348,13 +348,15 @@ const nativeSessionMissesKeptTurns = (
 };
 
 // Instance-level faults survive a fresh native session, so rebuilding would only split the conversation.
-const INSTANCE_LEVEL_FAILURE = new RegExp(
+export const INSTANCE_LEVEL_FAILURE = new RegExp(
   [
     "sign[- ]?in", // provider auth in progress or required
     "unauthenticated|unauthorized|not logged in|no credentials|credentials? (?:have|has)? ?expired",
-    "429|rate.?limit|too many requests|quota",
+    "\\b429\\b|rate.?limit|too many requests|quota",
     "usage limit|billing|credit",
-    "model", // model missing/mismatch is config drift, not a poisoned session
+    "(?:unknown|invalid|unsupported|unavailable|no such)\\s+model\\b",
+    "\\bmodel\\b(?:\\s+[`'\"]?[^\\s`'\"]+[`'\"]?)?\\s+(?:not found|does not exist|is not available|not available|is not supported|not supported|is unavailable|unavailable)",
+    "\\b(?:econnreset|etimedout|econnrefused|502|503|504)\\b",
   ].join("|"),
   "i",
 );
@@ -362,28 +364,9 @@ const INSTANCE_LEVEL_FAILURE = new RegExp(
 const assistantProducedOutput = (history: ReadonlyArray<OrchestrationV2TurnItem>): boolean =>
   history.some((item) => item.type === "assistant_message" && item.text.trim().length > 0);
 
-/**
- * Whether the native session behind `previousOrdinal` has rejected consecutive turns without
- * answering once. A single failure keeps the session (prompt cache, transient faults); only a
- * repeated silent rejection means the persisted provider state itself is unusable.
- */
-const poisonedNativeSession = Effect.fn("poisonedNativeSession")(function* (
-  projectionStore: ProjectionStore.ProjectionStoreV2Shape,
-  threadId: ThreadId,
-  acceptedRuns: ReadonlyArray<OrchestrationV2Run>,
-  previousOrdinal: number,
-  isOnCurrentNativeSession: (run: OrchestrationV2Run) => boolean,
-) {
-  const recent = acceptedRuns.filter((run) => run.ordinal <= previousOrdinal).slice(-2);
-  if (
-    recent.length < 2 ||
-    recent.some((run) => run.status !== "failed" || !isOnCurrentNativeSession(run))
-  )
-    return false;
-  const history = yield* projectionStore.getTurnStartHistory(
-    threadId,
-    recent.map((run) => run.id),
-  );
+const groupTurnStartHistoryByRun = (
+  history: ReadonlyArray<OrchestrationV2TurnItem>,
+): Map<RunId, OrchestrationV2TurnItem[]> => {
   const historyByRun = new Map<RunId, OrchestrationV2TurnItem[]>();
   for (const item of history) {
     const runId = item.runId;
@@ -392,7 +375,19 @@ const poisonedNativeSession = Effect.fn("poisonedNativeSession")(function* (
     if (bucket === undefined) historyByRun.set(runId, [item]);
     else bucket.push(item);
   }
-  return recent.every((run) => {
+  return historyByRun;
+};
+
+/**
+ * Whether consecutive runs on the same native session rejected turns without answering once.
+ * A single failure keeps the session (prompt cache, transient faults); only a repeated silent
+ * rejection means the persisted provider state itself is unusable.
+ */
+const isPoisonedNativeSessionHistory = (
+  recent: ReadonlyArray<OrchestrationV2Run>,
+  historyByRun: ReadonlyMap<RunId, ReadonlyArray<OrchestrationV2TurnItem>>,
+): boolean =>
+  recent.every((run) => {
     const items = historyByRun.get(run.id) ?? [];
     const failure = items.find((item) => item.type === "error" && item.nodeId === run.rootNodeId);
     return (
@@ -402,7 +397,6 @@ const poisonedNativeSession = Effect.fn("poisonedNativeSession")(function* (
       !assistantProducedOutput(items)
     );
   });
-});
 
 /** Missing execution records cannot be repaired by retrying a start. */
 export class ProviderTurnStartRunStateMissingError extends Schema.TaggedError<ProviderTurnStartRunStateMissingError>()(
@@ -2117,11 +2111,24 @@ export const layer: Layer.Layer<
             );
           };
           if (!isOnCurrentNativeSession(previous)) return false;
-          if (session.driver === "codex") {
-            const previousHistory = yield* projectionStore.getTurnStartHistory(input.threadId, [
-              previous.id,
-            ]);
-            const previousFailure = previousHistory.find(
+          const recent = acceptedRuns
+            .filter((candidate) => candidate.ordinal <= previous.ordinal)
+            .slice(-2);
+          const canCheckPoisoned =
+            recent.length >= 2 &&
+            recent.every(
+              (candidate) => candidate.status === "failed" && isOnCurrentNativeSession(candidate),
+            );
+          const checkCodexEncrypted = session.driver === "codex";
+          if (!checkCodexEncrypted && !canCheckPoisoned) return false;
+          const historyRunIds = canCheckPoisoned
+            ? recent.map((candidate) => candidate.id)
+            : [previous.id];
+          const historyByRun = groupTurnStartHistoryByRun(
+            yield* projectionStore.getTurnStartHistory(input.threadId, historyRunIds),
+          );
+          if (checkCodexEncrypted) {
+            const previousFailure = (historyByRun.get(previous.id) ?? []).find(
               (item) => item.type === "error" && item.nodeId === previous.rootNodeId,
             );
             // The native resume RPC can succeed while persisted input still rejects every turn.
@@ -2133,13 +2140,7 @@ export const layer: Layer.Layer<
             )
               return true;
           }
-          return yield* poisonedNativeSession(
-            projectionStore,
-            input.threadId,
-            acceptedRuns,
-            previous.ordinal,
-            isOnCurrentNativeSession,
-          );
+          return canCheckPoisoned && isPoisonedNativeSessionHistory(recent, historyByRun);
         });
         const failForPendingWork = loadFromProvider(
           Effect.fail(

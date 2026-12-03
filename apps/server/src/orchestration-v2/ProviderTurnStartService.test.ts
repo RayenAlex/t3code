@@ -184,7 +184,9 @@ function startWithMissingWorktree(
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({}),
         Layer.mock(EventSink.EventSinkV2)({ writeIfRunCurrent }),
         IdAllocator.layer,
-        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+          allocate: () => Effect.succeed(1),
+        }),
         Layer.succeed(FileSystem.FileSystem, {
           exists: () => Effect.succeed(worktreeExists),
           realPath: (target: string) =>
@@ -505,6 +507,7 @@ function makeLocalCommandHarness(input: {
   readonly failReadsAfterRunning?: boolean;
   readonly missingProviderSession?: boolean;
   readonly recoveryReadFailure?: string;
+  readonly turnStartHistory?: ReadonlyArray<OrchestrationV2TurnItem>;
   readonly previousTurn?: {
     readonly runStatus: "failed" | "completed" | "interrupted";
     readonly turnStatus: "running" | "completed" | "interrupted";
@@ -1195,6 +1198,27 @@ function makeLocalCommandHarness(input: {
       : (input: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
           startTurn(ProviderAdapter.resumeTurnInput(input)),
   };
+  const previousTurnEnsureThread = vi.fn(() => Effect.succeed(providerThread));
+  const previousTurnResumeThread = vi.fn(() => Effect.succeed(projection.providerThreads[0]));
+  const getTurnStartHistory = vi.fn((_threadId: ThreadId, runIds?: ReadonlyArray<RunId>) => {
+    if (input.turnStartHistory !== undefined) {
+      return Effect.succeed(
+        runIds === undefined
+          ? [...input.turnStartHistory]
+          : input.turnStartHistory.filter(
+              (item) => item.runId !== null && runIds.includes(item.runId),
+            ),
+      );
+    }
+    return input.sideChat !== undefined || input.previousTurn !== undefined
+      ? Effect.succeed([])
+      : Effect.fail(
+          new ProjectionStore.ProjectionStoreReadError({
+            threadId,
+            cause: input.historyReadFailureAfterFallback,
+          }),
+        );
+  });
   const open = vi.fn(() =>
     input.sideChat !== undefined
       ? Effect.succeed(sideChatSession as never)
@@ -1222,8 +1246,8 @@ function makeLocalCommandHarness(input: {
                 ? Effect.succeed({
                     driver: providerThread.driver,
                     providerSession,
-                    ensureThread: () => Effect.succeed(providerThread),
-                    resumeThread: () => Effect.succeed(projection.providerThreads[0]),
+                    ensureThread: previousTurnEnsureThread,
+                    resumeThread: previousTurnResumeThread,
                   } as never)
                 : Effect.die("A local command must not open a native session."),
   );
@@ -1306,7 +1330,7 @@ function makeLocalCommandHarness(input: {
   const prepareProviderHandoff = vi.fn<
     ContextHandoffService.ContextHandoffServiceV2["Service"]["prepareProviderHandoff"]
   >((handoff) =>
-    input.sideChat?.nativeForkFrom === undefined
+    input.sideChat?.nativeForkFrom === undefined && input.turnStartHistory === undefined
       ? Effect.die("history read must fail first")
       : Effect.succeed({
           ...handoff,
@@ -1372,7 +1396,9 @@ function makeLocalCommandHarness(input: {
             }),
         }),
         IdAllocator.layer,
-        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+        Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+          allocate: () => Effect.succeed(1),
+        }),
         Layer.mock(ProjectSetupScriptRunner.ProjectSetupScriptRunner)({
           runForThread: input.runSetup ?? (() => Effect.succeed({ status: "no-script" })),
         }),
@@ -1414,18 +1440,11 @@ function makeLocalCommandHarness(input: {
           getTurnItem: () => Effect.succeed(null),
           getRuntimeRecoveryProjection,
           getRun,
-          getTurnStartHistory: () =>
-            input.sideChat !== undefined || input.previousTurn !== undefined
-              ? Effect.succeed([])
-              : Effect.fail(
-                  new ProjectionStore.ProjectionStoreReadError({
-                    threadId,
-                    cause: input.historyReadFailureAfterFallback,
-                  }),
-                ),
+          getTurnStartHistory,
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
+          forgetLoadedProviderThread: () => Effect.void,
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
@@ -1461,6 +1480,9 @@ function makeLocalCommandHarness(input: {
     getTurnStartContext,
     getRuntimeRecoveryProjection,
     getRun,
+    getTurnStartHistory,
+    previousTurnEnsureThread,
+    previousTurnResumeThread,
     setProjection: (next: OrchestrationV2ThreadProjection) => {
       projection = next;
     },
@@ -1815,7 +1837,9 @@ effectIt.effect("preserves a replacement committed before exhausted start settle
           McpAppModelContext.layerEmpty,
           PreviewAgentActivity.layer,
           Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
-          Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
+          Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({
+            allocate: () => Effect.succeed(1),
+          }),
           Layer.mock(EventSink.EventSinkV2)({
             consumeProviderEvents: (source, process, after) =>
               source.pipe(
@@ -3686,4 +3710,190 @@ effectIt.effect("rejects citation expansion before opening a provider session", 
     ]);
     expect(harness.projection().messages[0]?.text).toBe(text);
   }),
+);
+
+it("matches only instance-level faults in INSTANCE_LEVEL_FAILURE", () => {
+  for (const message of [
+    "The model `t3-agy-relay-gemini` does not exist.",
+    "unknown model: gpt-99",
+    "model not found",
+    "invalid model",
+    "unsupported model",
+    "model is not available",
+    "HTTP 429 Too Many Requests",
+    "read ECONNRESET",
+    "connect ETIMEDOUT 1.2.3.4:443",
+    "connect ECONNREFUSED 127.0.0.1:8080",
+    "502 Bad Gateway",
+    "503 Service Unavailable",
+    "504 Gateway Timeout",
+  ]) {
+    expect(ProviderTurnStart.INSTANCE_LEVEL_FAILURE.test(message), message).toBe(true);
+  }
+
+  for (const message of [
+    "HTTP 500 Internal Server Error",
+    "Corrupted model output item in persisted thread history",
+    "Unexpected model role in conversation state",
+    "Connection failed on port 4290",
+    "Provider returned error code 5031",
+  ]) {
+    expect(ProviderTurnStart.INSTANCE_LEVEL_FAILURE.test(message), message).toBe(false);
+  }
+});
+
+effectIt.effect(
+  "queries turn start history only once during Codex failure recovery and respects instance-level failures",
+  () =>
+    Effect.gen(function* () {
+      const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
+      const threadId = ThreadId.make("thread-native-account-command");
+      const firstFailedRunId = RunId.make("codex-failed-run-1");
+      const secondFailedRunId = RunId.make("codex-failed-run-2");
+      const firstRootNodeId = NodeId.make("codex-failed-root-1");
+      const secondRootNodeId = NodeId.make("codex-failed-root-2");
+      const firstAttemptId = RunAttemptId.make("codex-failed-attempt-1");
+      const secondAttemptId = RunAttemptId.make("codex-failed-attempt-2");
+
+      const makeFailedHistory = (message: string): ReadonlyArray<OrchestrationV2TurnItem> => [
+        {
+          id: TurnItemId.make("err-1"),
+          threadId,
+          runId: firstFailedRunId,
+          nodeId: firstRootNodeId,
+          sequence: 1,
+          type: "error",
+          status: "failed",
+          title: "Provider error",
+          failure: { class: "provider_error", code: "http_error", message },
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as OrchestrationV2TurnItem,
+        {
+          id: TurnItemId.make("err-2"),
+          threadId,
+          runId: secondFailedRunId,
+          nodeId: secondRootNodeId,
+          sequence: 2,
+          type: "error",
+          status: "failed",
+          title: "Provider error",
+          failure: { class: "provider_error", code: "http_error", message },
+          createdAt: now,
+          updatedAt: now,
+        } as unknown as OrchestrationV2TurnItem,
+      ];
+
+      const runWithTwoFailedCodexRuns = (message: string) => {
+        const harness = makeLocalCommandHarness({
+          text: "Continue",
+          previousTurn: { runStatus: "failed", turnStatus: "completed" },
+          turnStartHistory: makeFailedHistory(message),
+        });
+        const initial = harness.projection();
+        const activeRun = initial.runs.at(-1)!;
+        const activeProviderThread = initial.providerThreads[0]!;
+        const nativeThreadId = activeProviderThread.nativeThreadRef!.nativeId ?? undefined;
+        harness.setProjection({
+          ...initial,
+          runs: [
+            {
+              ...activeRun,
+              id: firstFailedRunId,
+              ordinal: 1,
+              rootNodeId: firstRootNodeId,
+              activeAttemptId: firstAttemptId,
+              status: "failed",
+              completedAt: now,
+            },
+            {
+              ...activeRun,
+              id: secondFailedRunId,
+              ordinal: 2,
+              rootNodeId: secondRootNodeId,
+              activeAttemptId: secondAttemptId,
+              status: "failed",
+              completedAt: now,
+            },
+            { ...activeRun, ordinal: 3 },
+          ],
+          attempts: [
+            {
+              id: firstAttemptId,
+              runId: firstFailedRunId,
+              attemptOrdinal: 1,
+              rootNodeId: firstRootNodeId,
+              providerInstanceId: harness.newInstanceId,
+              providerThreadId: activeProviderThread.id,
+              providerTurnId: null,
+              nativeThreadId,
+              reason: "initial",
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+            },
+            {
+              id: secondAttemptId,
+              runId: secondFailedRunId,
+              attemptOrdinal: 1,
+              rootNodeId: secondRootNodeId,
+              providerInstanceId: harness.newInstanceId,
+              providerThreadId: activeProviderThread.id,
+              providerTurnId: null,
+              nativeThreadId,
+              reason: "initial",
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+            },
+            initial.attempts.at(-1)!,
+          ],
+          providerTurns: [
+            {
+              id: ProviderTurnId.make("codex-failed-turn-1"),
+              providerThreadId: activeProviderThread.id,
+              nodeId: firstRootNodeId,
+              runAttemptId: firstAttemptId,
+              ordinal: 1,
+              nativeTurnRef: null,
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+            },
+            {
+              id: ProviderTurnId.make("codex-failed-turn-2"),
+              providerThreadId: activeProviderThread.id,
+              nodeId: secondRootNodeId,
+              runAttemptId: secondAttemptId,
+              ordinal: 2,
+              nativeTurnRef: null,
+              status: "failed",
+              startedAt: now,
+              completedAt: now,
+            },
+          ],
+        });
+        return harness;
+      };
+
+      // Two consecutive HTTP 500 failures trigger poisoned-session rebuild with a single history query
+      // for the rejection check (plus one full-thread read for context handoff preparation).
+      const poisonedHarness = runWithTwoFailedCodexRuns("HTTP 500 Internal Server Error");
+      yield* poisonedHarness.start;
+      const scopedPoisonedReads = poisonedHarness.getTurnStartHistory.mock.calls.filter(
+        ([, runIds]) => runIds !== undefined,
+      );
+      expect(scopedPoisonedReads).toEqual([[threadId, [firstFailedRunId, secondFailedRunId]]]);
+      expect(poisonedHarness.previousTurnResumeThread).not.toHaveBeenCalled();
+      expect(poisonedHarness.previousTurnEnsureThread).toHaveBeenCalledOnce();
+
+      // Two consecutive transient 503 failures keep the native session and still query history once.
+      const transientHarness = runWithTwoFailedCodexRuns("503 Service Unavailable");
+      yield* transientHarness.start;
+      expect(transientHarness.getTurnStartHistory.mock.calls).toEqual([
+        [threadId, [firstFailedRunId, secondFailedRunId]],
+      ]);
+      expect(transientHarness.previousTurnResumeThread).toHaveBeenCalledOnce();
+      expect(transientHarness.previousTurnEnsureThread).not.toHaveBeenCalled();
+    }),
 );

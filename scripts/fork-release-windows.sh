@@ -19,13 +19,47 @@ if [[ -z "${FORK_RELEASE_COPY:-}" ]]; then
   FORK_RELEASE_COPY=$copy FORK_RELEASE_ROOT=$ROOT exec bash "$copy" "$@"
 fi
 trap 'rm -f -- "$FORK_RELEASE_COPY"' EXIT
-BRANCH=custom-dock-base
-UPSTREAM_URL=https://github.com/pingdotgg/t3code.git
-UPDATE_REPOSITORY=RayenAlex/t3code
-NODE_BIN="$HOME/.local/share/vite-plus/js_runtime/node/26.13.1/bin"
+BRANCH=${BRANCH:-custom-dock-base}
+UPSTREAM_URL=${UPSTREAM_URL:-https://github.com/pingdotgg/t3code.git}
+UPDATE_REPOSITORY=${UPDATE_REPOSITORY:-RayenAlex/t3code}
 # ~/.npmrc points at npmmirror, which lacks some prereleases the lockfile pins.
-REGISTRY=https://registry.npmjs.org/
+REGISTRY=${REGISTRY:-https://registry.npmjs.org/}
 CATALOG_RE='^apps/[^/]+/src/i18n/translations/[^/]+\.json$'
+
+resolve_node_bin() {
+  if [[ -n "${NODE_BIN:-}" ]]; then
+    if [[ -d "$NODE_BIN" ]]; then
+      printf '%s\n' "$NODE_BIN"
+      return 0
+    elif [[ -x "$NODE_BIN" ]]; then
+      dirname "$NODE_BIN"
+      return 0
+    fi
+  fi
+  local found
+  if found=$(command -v node 2>/dev/null); then
+    dirname "$found"
+    return 0
+  fi
+  local vp_root="$HOME/.local/share/vite-plus/js_runtime/node"
+  if [[ -d "$vp_root" ]]; then
+    local required=""
+    if [[ -f "$ROOT/package.json" ]]; then
+      required=$(sed -nE 's/.*"node"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$ROOT/package.json" | head -1)
+    fi
+    if [[ -n "$required" && -x "$vp_root/$required/bin/node" ]]; then
+      printf '%s\n' "$vp_root/$required/bin"
+      return 0
+    fi
+    local candidate
+    candidate=$(find "$vp_root" -mindepth 2 -maxdepth 3 -path '*/bin/node' -type f 2>/dev/null | sort -V | tail -1 || true)
+    if [[ -n "$candidate" ]]; then
+      dirname "$candidate"
+      return 0
+    fi
+  fi
+  return 1
+}
 
 pull_origin=1 merge_upstream=0 run_checks=1 build=1 app_version="" markers=()
 while [[ $# -gt 0 ]]; do
@@ -43,7 +77,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 cd "$ROOT"
-export PATH="$NODE_BIN:$HOME/.local/share/vite-plus/bin:$PATH"
+NODE_BIN=$(resolve_node_bin || true)
+export PATH="${NODE_BIN:+$NODE_BIN:}$HOME/.local/share/vite-plus/bin:$PATH"
 export TMPDIR=${TMPDIR:-/tmp}
 # Mobile-only native downloads in this postinstall hang without GitHub access.
 export ENRICHED_MARKDOWN_ENABLE_CODE_HIGHLIGHT=0 ENRICHED_MARKDOWN_ENABLE_MATH=0
@@ -66,6 +101,7 @@ for marker in MERGE_HEAD REBASE_HEAD CHERRY_PICK_HEAD; do
   [[ ! -e "$(git rev-parse --git-path "$marker")" ]] || die "a $marker operation is in progress"
 done
 [[ -z "$(git diff --name-only --diff-filter=U)" ]] || die "unresolved conflicts in the checkout"
+command -v node >/dev/null 2>&1 || die "node not found; set NODE_BIN or add node to PATH"
 [[ "$(node -p 'process.versions.node')" == "$(node -p 'require("./package.json").engines.node')" ]] \
   || die "node $(node -p 'require("./package.json").engines.node') is required"
 start_head=$(git rev-parse HEAD)

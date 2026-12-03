@@ -41,17 +41,22 @@ function buildNoProxy(value: string | undefined): string {
   return entries.join(",");
 }
 
+function nonEmptyEnvValue(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
 export function resolveEnvHttpProxy(
   env: NodeJS.ProcessEnv = process.env,
 ): HttpProxySettings | undefined {
   if (env.NODE_USE_ENV_PROXY?.trim() === "0") return undefined;
-  const httpProxy = parseHttpProxyUrl(env.http_proxy ?? env.HTTP_PROXY);
-  const httpsProxy = parseHttpProxyUrl(env.https_proxy ?? env.HTTPS_PROXY);
+  const httpProxy = parseHttpProxyUrl(env.http_proxy) ?? parseHttpProxyUrl(env.HTTP_PROXY);
+  const httpsProxy = parseHttpProxyUrl(env.https_proxy) ?? parseHttpProxyUrl(env.HTTPS_PROXY);
   if (!httpProxy && !httpsProxy) return undefined;
   return {
     ...(httpProxy ? { httpProxy } : {}),
     ...(httpsProxy ? { httpsProxy } : {}),
-    noProxy: buildNoProxy(env.no_proxy ?? env.NO_PROXY),
+    noProxy: buildNoProxy(nonEmptyEnvValue(env.no_proxy) ?? nonEmptyEnvValue(env.NO_PROXY)),
   };
 }
 
@@ -189,15 +194,71 @@ export function installHttp1FetchDispatcher(): void {
   );
 }
 
+interface ActiveOutboundDispatcher {
+  readonly kind: "proxy" | "direct" | "builtin-env-proxy";
+  readonly fingerprint: string;
+  readonly dispatcher: Undici.Dispatcher;
+}
+
+let activeOutboundDispatcher: ActiveOutboundDispatcher | undefined;
+
+function proxyConfigFingerprint(proxy: HttpProxySettings): string {
+  return JSON.stringify([proxy.httpProxy ?? "", proxy.httpsProxy ?? "", proxy.noProxy ?? ""]);
+}
+
+function closeDispatcherSafely(dispatcher: Undici.Dispatcher | undefined): void {
+  if (!dispatcher) return;
+  void dispatcher.close().catch(() => undefined);
+}
+
 /** Honors HTTP_PROXY/HTTPS_PROXY across Node/Electron versions while keeping fetch on HTTP/1.1. */
 export function configureOutboundFetch(env: NodeJS.ProcessEnv = process.env): void {
+  const undici = requireUndici("undici") as typeof Undici;
   const proxy = resolveEnvHttpProxy(env);
+  const current = undici.getGlobalDispatcher();
+  const previousManaged =
+    activeOutboundDispatcher && current === activeOutboundDispatcher.dispatcher
+      ? activeOutboundDispatcher
+      : undefined;
+
   if (proxy) {
-    const undici = requireUndici("undici") as typeof Undici;
-    undici.setGlobalDispatcher(createHttp1ProxyDispatcher(proxy));
+    const fingerprint = proxyConfigFingerprint(proxy);
+    if (previousManaged?.kind === "proxy" && previousManaged.fingerprint === fingerprint) {
+      return;
+    }
+    const nextDispatcher = createHttp1ProxyDispatcher(proxy);
+    undici.setGlobalDispatcher(nextDispatcher);
+    activeOutboundDispatcher = { kind: "proxy", fingerprint, dispatcher: nextDispatcher };
+    closeDispatcherSafely(previousManaged?.dispatcher);
     return;
   }
-  if (builtinFetchUsesHttp2(process.versions.undici)) installHttp1FetchDispatcher();
+
+  if (previousManaged?.kind === "direct" || previousManaged?.kind === "builtin-env-proxy") {
+    return;
+  }
+  if (previousManaged?.kind === "proxy") {
+    const nextDispatcher = new undici.Agent({ allowH2: false });
+    undici.setGlobalDispatcher(nextDispatcher);
+    activeOutboundDispatcher = {
+      kind: "direct",
+      fingerprint: "direct",
+      dispatcher: nextDispatcher,
+    };
+    closeDispatcherSafely(previousManaged.dispatcher);
+    return;
+  }
+
+  activeOutboundDispatcher = undefined;
+  if (builtinFetchUsesHttp2(process.versions.undici)) {
+    installHttp1FetchDispatcher();
+    const installed = undici.getGlobalDispatcher();
+    const isBuiltinEnvProxy = installed.constructor.name === "EnvHttpProxyAgent";
+    activeOutboundDispatcher = {
+      kind: isBuiltinEnvProxy ? "builtin-env-proxy" : "direct",
+      fingerprint: isBuiltinEnvProxy ? "builtin-env-proxy" : "direct",
+      dispatcher: installed,
+    };
+  }
 }
 
 /** Avoids uncaught idle-timeout errors on h2 streams (https://github.com/nodejs/undici/issues/5936). */

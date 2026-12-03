@@ -7,6 +7,7 @@ import {
 import type { ZcodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
+import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import {
   acpProviderOptionDescriptors,
   flattenSelectChoices,
@@ -30,6 +31,8 @@ import * as Result from "effect/Result";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
+  configuredZcodeBridgePath,
+  isZcodeNodeScriptPath,
   makeZcodeAcpRuntime,
   resolveZcodePaths,
   ZCODE_DEFAULT_MODEL_SLUG,
@@ -253,12 +256,29 @@ export const checkZcodeProviderStatus = Effect.fn("checkZcodeProviderStatus")(fu
   const homeDirectory = yield* HostProcess.HomeDirectory;
   const platform = yield* HostProcess.Platform;
   const probeEnvironment = providerProbeEnvironment(environment);
+  const configuredBridge = configuredZcodeBridgePath(settings, probeEnvironment);
+  let nodeExecutable: string | undefined;
+  if (isZcodeNodeScriptPath(configuredBridge)) {
+    const resolvedNode = yield* resolveNodeExecutable("ZCode", probeEnvironment).pipe(
+      Effect.result,
+    );
+    if (Result.isFailure(resolvedNode)) {
+      return snapshot(settings, checkedAt, {
+        installed: false,
+        version: null,
+        status: "error",
+        auth: { status: "unknown" },
+        message: resolvedNode.failure.message,
+      });
+    }
+    nodeExecutable = resolvedNode.success;
+  }
   const resolved = yield* resolveZcodePaths({
     settings,
     environment: probeEnvironment,
     homeDirectory,
     platform,
-    nodeExecutable: process.execPath,
+    nodeExecutable,
   });
   const timeoutMs = resolveProviderProbeTimeoutMs("zcode", ZCODE_PROBE_TIMEOUT_MS, environment);
   const probeResult = yield* probeZcodeBridge(resolved, probeEnvironment, timeoutMs).pipe(

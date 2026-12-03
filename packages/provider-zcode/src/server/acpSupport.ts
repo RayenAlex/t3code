@@ -146,7 +146,14 @@ const pickNewestBuiltinTable = Effect.fnUntraced(function* (
   return bestPath;
 });
 
-const isNodeScriptPath = (target: string): boolean => /\.(?:c|m)?js$/i.test(target);
+const ZCODE_BRIDGE_PATH_ENV = "T3CODE_ZCODE_BRIDGE_PATH";
+
+export const isZcodeNodeScriptPath = (target: string): boolean => /\.(?:c|m)?js$/i.test(target);
+
+export const configuredZcodeBridgePath = (
+  settings: Pick<ZcodeSettings, "bridgePath"> | null | undefined,
+  environment: NodeJS.ProcessEnv,
+): string => settings?.bridgePath?.trim() || environment[ZCODE_BRIDGE_PATH_ENV]?.trim() || "";
 
 export interface ZcodeResolvedPaths {
   readonly bridgeCommand: string;
@@ -161,7 +168,7 @@ export interface ZcodeResolvePathsInput {
   readonly environment: NodeJS.ProcessEnv;
   readonly homeDirectory: string;
   readonly platform: NodeJS.Platform;
-  readonly nodeExecutable: string;
+  readonly nodeExecutable?: string | undefined;
 }
 
 const fileExists = (fs: FileSystem.FileSystem, target: string) =>
@@ -193,50 +200,26 @@ const resolveZcodeServerCliPath = Effect.fnUntraced(function* (
 
 /**
  * Resolves the ZCode ACP backend command and paired CLI provider-config env paths.
- * Priority: explicit `bridgePath` > local patched WSL/Linux install > `zcode-acp-server` on PATH.
+ * Priority: explicit `bridgePath` > `T3CODE_ZCODE_BRIDGE_PATH` > `zcode-acp-server` on PATH.
  */
 export const resolveZcodePaths = Effect.fn("ZcodeAcpSupport.resolveZcodePaths")(function* (
   input: ZcodeResolvePathsInput,
 ): Effect.fn.Return<ZcodeResolvedPaths, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const explicitBridge = input.settings?.bridgePath?.trim() ?? "";
+  const configuredBridge = configuredZcodeBridgePath(input.settings, input.environment);
 
   let bridgeCommand: string;
   let bridgeArgs: ReadonlyArray<string> = [];
-  if (explicitBridge.length > 0) {
-    if (isNodeScriptPath(explicitBridge)) {
-      bridgeCommand = input.nodeExecutable;
-      bridgeArgs = [explicitBridge];
+  if (configuredBridge.length > 0) {
+    if (isZcodeNodeScriptPath(configuredBridge)) {
+      bridgeCommand = input.nodeExecutable ?? "node";
+      bridgeArgs = [configuredBridge];
     } else {
-      bridgeCommand = explicitBridge;
+      bridgeCommand = configuredBridge;
     }
   } else {
-    const localWrapper = path.join(
-      input.homeDirectory,
-      ".local",
-      "share",
-      "zcode-acp-0.95.1",
-      "zcode-acp-wsl.sh",
-    );
-    const localBridgeJs = path.join(
-      input.homeDirectory,
-      ".local",
-      "share",
-      "zcode-acp-0.95.1",
-      "node_modules",
-      "zcode-acp-server",
-      "dist",
-      "cli.js",
-    );
-    if (input.platform !== "win32" && (yield* fileExists(fs, localWrapper))) {
-      bridgeCommand = localWrapper;
-    } else if (yield* fileExists(fs, localBridgeJs)) {
-      bridgeCommand = input.nodeExecutable;
-      bridgeArgs = [localBridgeJs];
-    } else {
-      bridgeCommand = "zcode-acp-server";
-    }
+    bridgeCommand = "zcode-acp-server";
   }
 
   const explicitCli = input.settings?.binaryPath?.trim() || input.environment.ZCODE_BIN?.trim();

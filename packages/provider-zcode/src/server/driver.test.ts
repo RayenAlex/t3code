@@ -22,9 +22,13 @@ import {
   zcodeModeValue,
   zcodePermissionDisposition,
 } from "./acpSupport.ts";
-import { zcodePromptFailure } from "./adapter.ts";
+import { makeZcodeAdapterV2Driver, zcodePromptFailure } from "./adapter.ts";
 import { ZcodeDriver } from "./driver.ts";
-import { isIncompatibleZcodeBridgeVersion, zcodeModelsFromConfigOptions } from "./status.ts";
+import {
+  checkZcodeProviderStatus,
+  isIncompatibleZcodeBridgeVersion,
+  zcodeModelsFromConfigOptions,
+} from "./status.ts";
 
 const decodeSettings = Schema.decodeUnknownSync(ZcodeSettings);
 
@@ -179,23 +183,48 @@ describe("ZCode ACP support", () => {
     assert.deepEqual(descriptorIds, ["thought"]);
   });
 
-  it("classifies quota errors as usage_limit", () => {
-    const quota = zcodePromptFailure(
+  it("classifies quota errors as usage_limit without matching arbitrary 1005 numbers", () => {
+    for (const errorMessage of [
+      "1005 exceed quota limit",
+      "Error code: 1005",
+      '{"code": 1005, "msg": "quota"}',
+      "status=1005",
+      "rate limit exceeded",
+    ]) {
+      const quota = zcodePromptFailure(
+        new EffectAcpErrors.AcpRequestError({
+          code: -32603,
+          method: "session/prompt",
+          errorMessage,
+        }),
+      );
+      assert.equal(quota.class, "usage_limit", `expected usage_limit for: ${errorMessage}`);
+    }
+
+    const code1005 = zcodePromptFailure(
       new EffectAcpErrors.AcpRequestError({
-        code: -32603,
+        code: 1005,
         method: "session/prompt",
-        errorMessage: "1005 exceed quota limit",
+        errorMessage: "upstream rejected request",
       }),
     );
-    assert.equal(quota.class, "usage_limit");
-    const generic = zcodePromptFailure(
-      new EffectAcpErrors.AcpRequestError({
-        code: -32603,
-        method: "session/prompt",
-        errorMessage: "connection reset",
-      }),
-    );
-    assert.equal(generic.class, "provider_error");
+    assert.equal(code1005.class, "usage_limit");
+
+    for (const errorMessage of [
+      "connection reset",
+      "ECONNREFUSED 127.0.0.1:1005",
+      "SyntaxError at /app/src/index.ts:1005:12",
+      "Failed to bind port 1005",
+    ]) {
+      const generic = zcodePromptFailure(
+        new EffectAcpErrors.AcpRequestError({
+          code: -32603,
+          method: "session/prompt",
+          errorMessage,
+        }),
+      );
+      assert.equal(generic.class, "provider_error", `expected provider_error for: ${errorMessage}`);
+    }
   });
 
   it("makes the bridge's fetch honor proxy env vars", () => {
@@ -233,7 +262,7 @@ const layerTest = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
 );
 
 it.layer(layerTest)("ZCode path resolution and driver", (it) => {
-  it.effect("auto-detects local patched bridge and picks highest-revision builtin table", () =>
+  it.effect("falls back to PATH zcode-acp-server and picks highest-revision builtin table", () =>
     Effect.gen(function* () {
       const home = "/home/tester";
       const releaseDir = `${home}/.zcode/server/releases/4.0.0-linux-x64`;
@@ -254,14 +283,31 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
         nodeExecutable: "/usr/local/bin/node",
       }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provide(Path.layer));
 
-      assert.equal(
-        resolved.bridgeCommand,
-        `${home}/.local/share/zcode-acp-0.95.1/zcode-acp-wsl.sh`,
-      );
+      assert.equal(resolved.bridgeCommand, "zcode-acp-server");
       assert.deepEqual(resolved.bridgeArgs, []);
       assert.equal(resolved.cliBinaryPath, `${releaseDir}/runtime/zcode.cjs`);
       assert.equal(resolved.builtinProviderConfigFile, activeTable);
       assert.equal(resolved.personalProviderConfigFile, `${home}/.zcode/v2/provider_config.json`);
+
+      const envOverride = yield* resolveZcodePaths({
+        settings: decodeSettings({}),
+        environment: { T3CODE_ZCODE_BRIDGE_PATH: "/opt/zcode/custom-bridge.js" },
+        homeDirectory: home,
+        platform: "linux",
+        nodeExecutable: "/usr/local/bin/node",
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provide(Path.layer));
+      assert.equal(envOverride.bridgeCommand, "/usr/local/bin/node");
+      assert.deepEqual(envOverride.bridgeArgs, ["/opt/zcode/custom-bridge.js"]);
+
+      const settingsWin = yield* resolveZcodePaths({
+        settings: decodeSettings({ bridgePath: "/usr/local/bin/custom-zcode-acp" }),
+        environment: { T3CODE_ZCODE_BRIDGE_PATH: "/opt/zcode/custom-bridge.js" },
+        homeDirectory: home,
+        platform: "linux",
+        nodeExecutable: "/usr/local/bin/node",
+      }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provide(Path.layer));
+      assert.equal(settingsWin.bridgeCommand, "/usr/local/bin/custom-zcode-acp");
+      assert.deepEqual(settingsWin.bridgeArgs, []);
 
       const spawn = buildZcodeAcpSpawnInput(resolved, "/work", { PATH: "/usr/bin" });
       assert.equal(spawn.env?.ZCODE_BIN, `${releaseDir}/runtime/zcode.cjs`);
@@ -271,6 +317,43 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
         `${home}/.zcode/v2/provider_config.json`,
       );
     }),
+  );
+
+  it.effect(
+    "uses resolveNodeExecutable rather than process.execPath for JS bridges in packaged mode",
+    () =>
+      Effect.gen(function* () {
+        const settings = decodeSettings({
+          enabled: true,
+          bridgePath: "/opt/zcode-acp/dist/cli.js",
+        });
+
+        const status = yield* checkZcodeProviderStatus(settings, { PATH: "" }).pipe(
+          Effect.provideService(HostProcess.IsExecutable, true),
+          Effect.provideService(HostProcess.ExecutablePath, "/opt/T3Code/t3"),
+          Effect.provideService(HostProcess.HomeDirectory, "/home/tester"),
+        );
+        assert.equal(status.status, "error");
+        assert.isFalse(status.installed);
+        assert.include(status.message ?? "", "ZCode requires Node.js");
+
+        const createError = yield* makeZcodeAdapterV2Driver()
+          .create({
+            instanceId: ProviderInstanceId.make("zcode-sea"),
+            displayName: undefined,
+            enabled: true,
+            config: settings,
+            environment: [],
+          })
+          .pipe(
+            Effect.provideService(HostProcess.IsExecutable, true),
+            Effect.provideService(HostProcess.ExecutablePath, "/opt/T3Code/t3"),
+            Effect.provideService(HostProcess.Environment, { PATH: "" }),
+            Effect.provideService(HostProcess.HomeDirectory, "/home/tester"),
+            Effect.flip,
+          );
+        assert.include(createError.detail, "ZCode requires Node.js");
+      }),
   );
 
   it.effect("runs JS bridge paths via node and keeps disabled driver passive", () =>

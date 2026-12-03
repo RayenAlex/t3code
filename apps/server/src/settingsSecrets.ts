@@ -305,22 +305,6 @@ export function withoutRemovedSecretProviderReferences(
   };
 }
 
-export function withoutRedirectedMagpieKey(
-  current: ServerSettings,
-  next: ServerSettings,
-): ServerSettings {
-  const previous = current.magpieGlmQuota;
-  const config = next.magpieGlmQuota;
-  if (
-    !previous ||
-    !config ||
-    config.gatewayKey !== SECRET_REDACTED ||
-    magpieGatewayOrigin(previous.url) === magpieGatewayOrigin(config.url)
-  )
-    return next;
-  return { ...next, magpieGlmQuota: { ...config, gatewayKey: "" } };
-}
-
 /** A URL in the form two spellings of one address share: `URL` normalization, no trailing slash on the path. */
 const destination = (url: unknown) => {
   if (typeof url !== "string" || !URL.canParse(url)) return url;
@@ -328,6 +312,9 @@ const destination = (url: unknown) => {
   parsed.pathname = parsed.pathname.replace(/\/+$/, "");
   return parsed.href;
 };
+
+const magpieDestination = (url: unknown) =>
+  typeof url === "string" ? magpieGatewayOrigin(url) : url;
 
 /** Per provider driver, the config field holding a secret and the one naming where it is sent. */
 const providerSecretDestinations = new Map<string, readonly [secret: string, url: string]>([
@@ -353,11 +340,12 @@ export function withoutRedirectedSecrets(
     previous: object | null | undefined,
     secret: string,
     url: string,
+    normalizeDestination: (value: unknown) => unknown = destination,
   ): T => {
     if (previous === null || previous === undefined) return entry;
     const fields = entry as Readonly<Record<string, unknown>>;
     const saved = previous as Readonly<Record<string, unknown>>;
-    return destination(saved[url]) !== destination(fields[url]) &&
+    return normalizeDestination(saved[url]) !== normalizeDestination(fields[url]) &&
       kept(fields[secret], saved[secret])
       ? { ...entry, [secret]: "" }
       : entry;
@@ -391,6 +379,9 @@ export function withoutRedirectedSecrets(
         ),
       ]),
     ) as ServerSettings["usageLimitSources"],
+    magpieGlmQuota: next.magpieGlmQuota
+      ? rebound(next.magpieGlmQuota, current.magpieGlmQuota, "gatewayKey", "url", magpieDestination)
+      : null,
     textGenerators: Object.fromEntries(
       Object.entries(next.textGenerators).map(([id, generator]) => [
         id,

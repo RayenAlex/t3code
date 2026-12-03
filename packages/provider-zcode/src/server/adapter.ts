@@ -1,5 +1,10 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { resolveSelfInvocation, type SelfInvocation } from "@t3tools/shared/nodeRuntime";
+import {
+  NodeRuntimeUnavailableError,
+  resolveNodeExecutable,
+  resolveSelfInvocation,
+  type SelfInvocation,
+} from "@t3tools/shared/nodeRuntime";
 import { type ModelSelection, type OrchestrationV2ProviderCapabilities } from "@t3tools/contracts";
 import { ZcodeSettings } from "../settings.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
@@ -31,6 +36,8 @@ import type * as McpProviderSessions from "@t3tools/provider-core/server/McpProv
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import {
+  configuredZcodeBridgePath,
+  isZcodeNodeScriptPath,
   makeZcodeAcpRuntime,
   resolveZcodePaths,
   ZCODE_DEFAULT_MODEL_SLUG,
@@ -57,13 +64,16 @@ const ZcodeProviderCapabilitiesV2 = {
 } satisfies OrchestrationV2ProviderCapabilities;
 
 const isAcpRequestError = Schema.is(EffectAcpErrors.AcpRequestError);
+const isNodeRuntimeUnavailableError = Schema.is(NodeRuntimeUnavailableError);
 
 const USAGE_LIMIT_PATTERN =
-  /exceed quota limit|\b1005\b|rate.?limit|quota.?exceeded|insufficient.?quota/i;
+  /exceed quota limit|(?:error|code|status)["']?\s*[:=#]?\s*["']?1005\b|rate.?limit|quota.?exceeded|insufficient.?quota/i;
 
 export function zcodePromptFailure(cause: unknown) {
   const message = isAcpRequestError(cause) ? cause.errorMessage : undefined;
-  const isUsageLimit = message !== undefined && USAGE_LIMIT_PATTERN.test(message);
+  const isUsageLimit =
+    (isAcpRequestError(cause) && cause.code === 1005) ||
+    (message !== undefined && USAGE_LIMIT_PATTERN.test(message));
   return makeProviderFailure({
     cause,
     ...(isAcpRequestError(cause) ? { message: cause.errorMessage, code: String(cause.code) } : {}),
@@ -172,12 +182,16 @@ export const makeZcodeAdapterV2Driver = (): ProviderAdapterDriver<
         input.environment,
         hostEnvironment,
       );
+      const configuredBridge = configuredZcodeBridgePath(input.config, environment);
+      const nodeExecutable = isZcodeNodeScriptPath(configuredBridge)
+        ? yield* resolveNodeExecutable("ZCode", environment)
+        : undefined;
       const resolved = yield* resolveZcodePaths({
         settings: input.config,
         environment,
         homeDirectory,
         platform,
-        nodeExecutable: process.execPath,
+        nodeExecutable,
       });
       return yield* makeZcodeAdapterV2({
         instanceId: input.instanceId,
@@ -199,7 +213,9 @@ export const makeZcodeAdapterV2Driver = (): ProviderAdapterDriver<
             new ProviderAdapterDriverCreateError({
               driver: ZCODE_DRIVER_KIND,
               instanceId: input.instanceId,
-              detail: "Failed to create ZCode ACP adapter.",
+              detail: isNodeRuntimeUnavailableError(cause)
+                ? cause.message
+                : "Failed to create ZCode ACP adapter.",
               cause,
             }),
         ),

@@ -41,7 +41,7 @@ import * as ServerConfig from "./config.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerSettingsModule from "./serverSettings.ts";
-import { SECRET_REDACTED } from "./settingsSecrets.ts";
+import { SECRET_REDACTED, withoutRedirectedSecrets } from "./settingsSecrets.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import { resolveProviderInstanceTerminalEnvironment } from "./terminal/Manager.ts";
 
@@ -1775,6 +1775,58 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.isTrue(Option.isNone(yield* store.get("magpie-glm-quota-gateway-key")));
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
   );
+
+  it("clears a kept Magpie SecretReference when the gateway origin changes", () => {
+    const ref = {
+      provider: SecretProviderId.make("personal"),
+      reference: "op://Private/Magpie/key",
+    };
+    const nextRef = {
+      provider: SecretProviderId.make("personal"),
+      reference: "op://Private/OtherMagpie/key",
+    };
+    const base = {
+      enabled: true,
+      url: "https://magpie.example.test",
+      provider: "zhipu",
+      user: "",
+      kind: "plan" as const,
+      modelAliases: [],
+      gatewayKey: ref as unknown as string,
+      revision: "first",
+    };
+    const current = { ...DEFAULT_SERVER_SETTINGS, magpieGlmQuota: base };
+
+    const sameOriginNormalized = withoutRedirectedSecrets(current, {
+      ...current,
+      magpieGlmQuota: {
+        ...base,
+        url: "https://MAGPIE.example.test:443/",
+        gatewayKey: ref as unknown as string,
+      },
+    });
+    assert.deepEqual<unknown>(sameOriginNormalized.magpieGlmQuota?.gatewayKey, ref);
+
+    const redirectedSameRef = withoutRedirectedSecrets(current, {
+      ...current,
+      magpieGlmQuota: {
+        ...base,
+        url: "https://other.example.test",
+        gatewayKey: ref as unknown as string,
+      },
+    });
+    assert.equal(redirectedSameRef.magpieGlmQuota?.gatewayKey, "");
+
+    const redirectedNewRef = withoutRedirectedSecrets(current, {
+      ...current,
+      magpieGlmQuota: {
+        ...base,
+        url: "https://other.example.test",
+        gatewayKey: nextRef as unknown as string,
+      },
+    });
+    assert.deepEqual<unknown>(redirectedNewRef.magpieGlmQuota?.gatewayKey, nextRef);
+  });
 
   it.effect("moves saved provider credentials to the secret store when settings load", () =>
     Effect.gen(function* () {

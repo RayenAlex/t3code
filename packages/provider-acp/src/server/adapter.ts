@@ -1371,16 +1371,22 @@ function makeProviderThread(input: {
   };
 }
 
-/**
- * The text an agent attached to an `error` stop. Agents often leave `message`
- * generic and put the real reason in `data`; makeProviderFailure redacts and bounds it.
- */
-export function acpStopErrorMessage(
-  error: EffectAcpSchema.PromptResponse["error"],
-): string | undefined {
-  if (error == null) return undefined;
-  if (error.message.trim() !== "") return error.message;
-  const data: unknown = error.data;
+const GENERIC_ACP_ERROR_MESSAGES = new Set([
+  "error",
+  "internal error",
+  "server error",
+  "request failed",
+  "unknown error",
+  "unexpected error",
+  "an error occurred",
+]);
+
+function isGenericAcpErrorMessage(message: string): boolean {
+  const normalized = message.trim().replace(/\.+$/, "").toLowerCase();
+  return normalized === "" || GENERIC_ACP_ERROR_MESSAGES.has(normalized);
+}
+
+function extractAcpErrorDataMessage(data: unknown): string | undefined {
   if (typeof data === "string") return data.trim() === "" ? undefined : data;
   if (typeof data !== "object" || data === null) return undefined;
   const record = data as Record<string, unknown>;
@@ -1397,6 +1403,21 @@ export function acpStopErrorMessage(
     }
   }
   return undefined;
+}
+
+/**
+ * The text an agent attached to an `error` stop. Agents often leave `message`
+ * generic and put the real reason in `data`; makeProviderFailure redacts and bounds it.
+ */
+export function acpStopErrorMessage(
+  error: EffectAcpSchema.PromptResponse["error"],
+): string | undefined {
+  if (error == null) return undefined;
+  const trimmed = error.message.trim();
+  if (trimmed !== "" && !isGenericAcpErrorMessage(trimmed)) return error.message;
+  const fromData = extractAcpErrorDataMessage(error.data);
+  if (fromData !== undefined) return fromData;
+  return trimmed === "" ? undefined : error.message;
 }
 
 /** Stop reasons where the agent ended without finishing. ACP asks clients to show refusals. */

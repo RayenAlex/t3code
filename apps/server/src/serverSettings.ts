@@ -78,7 +78,6 @@ import {
   mapSettingsSecrets,
   mapSettingsSecretValues,
   withoutRemovedSecretProviderReferences,
-  withoutRedirectedMagpieKey,
   withoutRedirectedSecrets,
   SECRET_REDACTED,
   type SettingsSecret,
@@ -1464,10 +1463,7 @@ const make = Effect.gen(function* () {
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
           current,
-          withoutRedirectedMagpieKey(
-            current,
-            withEchoedSecretReferences(current, yield* update(current)),
-          ),
+          withEchoedSecretReferences(current, yield* update(current)),
         );
         // Vet before secrets: a variable the policy hides from clients is not one they removed.
         const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
