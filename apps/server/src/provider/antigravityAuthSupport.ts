@@ -583,6 +583,7 @@ export function buildAntigravityAcpSpawnInput(input: {
         Reflect.deleteProperty(env, key);
       }
     }
+    const relayNoProxy = "localhost,127.0.0.1,::1,192.168.100.100:3425";
     Object.assign(env, {
       HTTP_PROXY: input.relay.egressProxy,
       http_proxy: input.relay.egressProxy,
@@ -591,9 +592,9 @@ export function buildAntigravityAcpSpawnInput(input: {
       ALL_PROXY: input.relay.egressProxy,
       all_proxy: input.relay.egressProxy,
       grpc_proxy: input.relay.egressProxy,
-      NO_PROXY: "localhost,127.0.0.1,::1",
-      no_proxy: "localhost,127.0.0.1,::1",
-      no_grpc_proxy: "localhost,127.0.0.1,::1",
+      NO_PROXY: relayNoProxy,
+      no_proxy: relayNoProxy,
+      no_grpc_proxy: relayNoProxy,
     });
   }
   return {

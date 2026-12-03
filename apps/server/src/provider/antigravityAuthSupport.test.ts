@@ -136,7 +136,9 @@ describe("Antigravity process environment", () => {
       HTTPS_PROXY: relay.egressProxy,
       https_proxy: relay.egressProxy,
       ALL_PROXY: relay.egressProxy,
-      no_proxy: "localhost,127.0.0.1,::1",
+      NO_PROXY: "localhost,127.0.0.1,::1,192.168.100.100:3425",
+      no_proxy: "localhost,127.0.0.1,::1,192.168.100.100:3425",
+      no_grpc_proxy: "localhost,127.0.0.1,::1,192.168.100.100:3425",
       KeepMe: "present",
     });
     expect(baseline.no_proxy).toBe("*");
