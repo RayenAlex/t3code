@@ -375,3 +375,27 @@ it("rebuilds a proven native handoff as plain text, never its raw tool arguments
     },
   ]);
 });
+
+it("evicts the oldest tool trace ledger entries after 4,096 records instead of saturating permanently", () => {
+  const ledger = makeToolTraceLedger();
+  const makeCall = (index: number) => ({
+    functionCall: { id: `call-${index}`, name: "read_file", args: { index } },
+  });
+
+  for (let index = 0; index < 4096; index++) {
+    ledger.record("session-1", "planner", makeCall(index));
+  }
+
+  const call4096 = makeCall(4096);
+  ledger.record("session-1", "planner", call4096);
+  expect(ledger.owns("session-1", "planner", makeCall(0))).toBeUndefined();
+  expect(ledger.owns("session-1", "planner", call4096)?.id).toBe("call-4096");
+
+  // Accessing call-1 refreshes its recency, so call-2 is evicted next while call-1 and call-4097 survive.
+  expect(ledger.owns("session-1", "planner", makeCall(1))?.id).toBe("call-1");
+  const call4097 = makeCall(4097);
+  ledger.record("session-1", "planner", call4097);
+  expect(ledger.owns("session-1", "planner", makeCall(2))).toBeUndefined();
+  expect(ledger.owns("session-1", "planner", makeCall(1))?.id).toBe("call-1");
+  expect(ledger.owns("session-1", "planner", call4097)?.id).toBe("call-4097");
+});

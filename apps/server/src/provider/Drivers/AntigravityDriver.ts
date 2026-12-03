@@ -136,6 +136,53 @@ const INSTALLING_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
   "verifying",
 ]);
 
+const GOOGLE_DOMAIN_PATTERN =
+  /(^|\.)(?:google\.com|googleapis\.com|googleusercontent\.com|gstatic\.com)$/;
+const LOCAL_DOMAIN_SUFFIX_PATTERN = /\.(?:local|lan|home|home\.arpa|internal|localdomain|ts\.net)$/;
+
+function isPrivateOrLanIp(hostname: string): boolean {
+  const bare =
+    hostname.startsWith("[") && hostname.endsWith("]") ? hostname.slice(1, -1) : hostname;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(bare);
+  if (ipv4) {
+    const [a, b, c, d] = [Number(ipv4[1]), Number(ipv4[2]), Number(ipv4[3]), Number(ipv4[4])];
+    if (a > 255 || b > 255 || c > 255 || d > 255) return false;
+    if (a === 169 && b === 254 && c === 169 && d === 254) return false;
+    return (
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254)
+    );
+  }
+  return /^(?:f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/i.test(bare);
+}
+
+function isLocalOrLanNonGoogleHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1") {
+    return false;
+  }
+  if (GOOGLE_DOMAIN_PATTERN.test(host)) return false;
+  if (isPrivateOrLanIp(host)) return true;
+  if (LOCAL_DOMAIN_SUFFIX_PATTERN.test(host)) return true;
+  return !host.includes(".") && !host.includes(":");
+}
+
+function extractLocalNoProxyHost(rawUrl: string | undefined): string | undefined {
+  if (!rawUrl) return undefined;
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    return undefined;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
+  if (!isLocalOrLanNonGoogleHost(url.hostname)) return undefined;
+  return url.host;
+}
+
 /**
  * The managed runtime can only move to the release the installation offers, so any other
  * version is behind it, the same rule as the setup section's update button.
@@ -350,10 +397,12 @@ export const AntigravityDriver: ProviderDriver<
       ),
       Effect.orElseSucceed(() => undefined),
     );
+    const statusCacheScope = relayEnabled ? "relay" : undefined;
     // The health check does not run a PATH agy, so start from the version and commands last saved.
     const cachedStatus = yield* resolveProviderStatusCachePath({
       cacheDir: host.paths.providerStatusCacheDir,
       instanceId,
+      scopeKey: statusCacheScope,
     }).pipe(
       Effect.flatMap(readProviderStatusCache),
       Effect.provideService(FileSystem.FileSystem, fileSystem),
@@ -386,7 +435,6 @@ export const AntigravityDriver: ProviderDriver<
           continuationKey: `${baseContinuationIdentity.continuationKey}:relay`,
         }
       : baseContinuationIdentity;
-    const statusCacheScope = relayEnabled ? "relay" : undefined;
     const reconcileCachedSnapshot = (cached: ServerProvider): ServerProvider | undefined => {
       if (!relayEnabled) {
         const hasRelayModels = cached.models.some((model) => isAntigravityRelayModel(model.slug));
@@ -500,9 +548,56 @@ export const AntigravityDriver: ProviderDriver<
         ),
       );
 
+    const collectRelayNoProxyHosts = Effect.fn("AntigravityDriver.collectRelayNoProxyHosts")(
+      function* (mcpServers?: AntigravityAdapterV2RuntimeInput["mcpServers"]) {
+        const currentSettings = yield* host.settings.get.pipe(
+          Effect.orElseSucceed(() => undefined),
+        );
+        const candidates: Array<string | undefined> = [];
+        if (relayConfig.config?.planner.source === "external") {
+          candidates.push(relayConfig.config.planner.baseUrl);
+        }
+        if (relayConfig.config?.executor.source === "external") {
+          candidates.push(relayConfig.config.executor.baseUrl);
+        }
+        if (currentSettings?.magpieGlmQuota) {
+          candidates.push(
+            currentSettings.magpieGlmQuota.url,
+            currentSettings.magpieGlmQuota.gpt?.routeOrigin,
+          );
+        }
+        for (const server of Object.values(currentSettings?.mcpServers ?? {})) {
+          if (server.enabled && server.transport.type === "http") {
+            candidates.push(server.transport.url);
+          }
+        }
+        for (const server of mcpServers ?? []) {
+          if (
+            "type" in server &&
+            (server.type === "http" || server.type === "sse") &&
+            typeof server.url === "string"
+          ) {
+            candidates.push(server.url);
+          }
+        }
+        const hosts: string[] = [];
+        const seen = new Set<string>();
+        for (const candidate of candidates) {
+          const hostEntry = extractLocalNoProxyHost(candidate);
+          if (!hostEntry) continue;
+          const key = hostEntry.toLowerCase();
+          if (seen.has(key)) continue;
+          seen.add(key);
+          hosts.push(hostEntry);
+        }
+        return hosts;
+      },
+    );
+
     const prepareSpawn = Effect.fn("AntigravityDriver.prepareSpawn")(function* (
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
+      mcpServers?: AntigravityAdapterV2RuntimeInput["mcpServers"],
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -555,6 +650,8 @@ export const AntigravityDriver: ProviderDriver<
                   new ProviderSetupError({ instanceId, operation: "start", detail: cause.detail }),
               ),
             );
+      const extraNoProxyHosts =
+        relay === undefined ? undefined : yield* collectRelayNoProxyHosts(mcpServers);
       const profile = yield* prepareAntigravityProfile({
         profileDirectory,
         baseEnv: processEnvironment,
@@ -583,7 +680,15 @@ export const AntigravityDriver: ProviderDriver<
           cwd,
           baseEnv,
           auth,
-          relay,
+          relay:
+            relay === undefined
+              ? undefined
+              : {
+                  ...relay,
+                  ...(extraNoProxyHosts && extraNoProxyHosts.length > 0
+                    ? { extraNoProxyHosts }
+                    : {}),
+                },
         }),
       };
     });
@@ -654,6 +759,7 @@ export const AntigravityDriver: ProviderDriver<
         threadEnvironment === undefined
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
+        runtimeInput.mcpServers,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,

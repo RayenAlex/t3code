@@ -136,12 +136,48 @@ describe("Antigravity process environment", () => {
       HTTPS_PROXY: relay.egressProxy,
       https_proxy: relay.egressProxy,
       ALL_PROXY: relay.egressProxy,
-      NO_PROXY: "localhost,127.0.0.1,::1,192.168.100.100:3425",
-      no_proxy: "localhost,127.0.0.1,::1,192.168.100.100:3425",
-      no_grpc_proxy: "localhost,127.0.0.1,::1,192.168.100.100:3425",
+      NO_PROXY: "localhost,127.0.0.1,::1",
+      no_proxy: "localhost,127.0.0.1,::1",
+      no_grpc_proxy: "localhost,127.0.0.1,::1",
       KeepMe: "present",
     });
+    expect(spawn.env?.NO_PROXY).not.toContain("192.168.100.100");
     expect(baseline.no_proxy).toBe("*");
+  });
+
+  it("preserves non-Google baseEnv NO_PROXY entries and merges dynamic extraNoProxyHosts", () => {
+    const baseline = {
+      NO_PROXY: "10.0.0.5:8080, *.googleapis.com, .internal.local, LOCALHOST, *",
+      no_proxy: "192.168.1.2, accounts.google.com",
+      no_grpc_proxy: "10.0.0.5:8080, 172.16.0.9:3000, *.googleusercontent.com",
+    };
+    const original = { ...baseline };
+    const spawn = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/usr/bin/agy" },
+      profile,
+      cwd: "/project",
+      baseEnv: baseline,
+      relay: {
+        cloudEndpoint: "http://127.0.0.1:61234/capability",
+        egressProxy: "http://127.0.0.1:61234",
+        extraNoProxyHosts: [
+          "192.168.100.100:3425",
+          "gateway.local:8443",
+          "192.168.100.100:3425",
+          "daily-cloudcode-pa.googleapis.com:443",
+          "*.gstatic.com",
+          "*",
+        ],
+      },
+    });
+    const expectedNoProxy =
+      "localhost,127.0.0.1,::1,10.0.0.5:8080,.internal.local,192.168.1.2,172.16.0.9:3000,192.168.100.100:3425,gateway.local:8443";
+    expect(spawn.env).toMatchObject({
+      NO_PROXY: expectedNoProxy,
+      no_proxy: expectedNoProxy,
+      no_grpc_proxy: expectedNoProxy,
+    });
+    expect(baseline).toEqual(original);
   });
 
   it("passes only the configured method's credential and keeps the GCP pair out of the environment", () => {

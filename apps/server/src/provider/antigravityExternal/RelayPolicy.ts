@@ -164,6 +164,8 @@ function toolPart(value: unknown) {
   return { id, name, digest };
 }
 
+const MAX_TOOL_TRACE_ENTRIES = 4096;
+
 export function makeToolTraceLedger() {
   const calls = new Map<string, { readonly owner: string; readonly digest: string } | null>();
   const key = (session: string, id: string) => JSON.stringify([session, id]);
@@ -174,16 +176,27 @@ export function makeToolTraceLedger() {
       const scope = key(session, part.id);
       const previous = calls.get(scope);
       if (previous !== undefined) {
-        if (previous?.owner !== owner || previous.digest !== part.digest) calls.set(scope, null);
-      } else if (calls.size < 4096) {
-        calls.set(scope, { owner, digest: part.digest });
+        const next = previous?.owner !== owner || previous.digest !== part.digest ? null : previous;
+        calls.delete(scope);
+        calls.set(scope, next);
+        return;
       }
+      if (calls.size >= MAX_TOOL_TRACE_ENTRIES) {
+        const oldest = calls.keys().next().value;
+        if (oldest !== undefined) calls.delete(oldest);
+      }
+      calls.set(scope, { owner, digest: part.digest });
     },
     owns(session: string, owner: string, value: unknown) {
       const part = toolPart(value);
       if (!part) return;
-      const saved = calls.get(key(session, part.id));
-      if (saved?.owner === owner && saved.digest === part.digest) return part;
+      const scope = key(session, part.id);
+      const saved = calls.get(scope);
+      if (saved?.owner === owner && saved.digest === part.digest) {
+        calls.delete(scope);
+        calls.set(scope, saved);
+        return part;
+      }
     },
   };
 }

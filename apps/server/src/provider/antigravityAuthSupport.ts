@@ -564,13 +564,69 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   return profile;
 });
 
+const GOOGLE_PROXY_CONFINED_HOST =
+  /(^|\.)(?:google\.com|googleapis\.com|googleusercontent\.com|gstatic\.com)$/;
+
+function normalizeNoProxyHost(entry: string): string {
+  const withoutWildcard = entry.replace(/^\*+/, "").replace(/^\.+/, "");
+  const withoutPort = withoutWildcard.startsWith("[")
+    ? withoutWildcard.slice(
+        1,
+        withoutWildcard.indexOf("]") === -1 ? undefined : withoutWildcard.indexOf("]"),
+      )
+    : withoutWildcard.indexOf(":") !== -1 &&
+        withoutWildcard.indexOf(":") === withoutWildcard.lastIndexOf(":")
+      ? withoutWildcard.slice(0, withoutWildcard.indexOf(":"))
+      : withoutWildcard;
+  return withoutPort.toLowerCase().replace(/\.$/, "");
+}
+
+function isAllowedRelayNoProxyEntry(entry: string): boolean {
+  if (!entry || /[\s,]/.test(entry)) return false;
+  if (entry === "*" || entry === "." || entry === ".*") return false;
+  const host = normalizeNoProxyHost(entry);
+  if (!host || host === "*" || host === "com" || host.includes("*")) return false;
+  return !GOOGLE_PROXY_CONFINED_HOST.test(host);
+}
+
+function mergeRelayNoProxy(
+  existingValues: ReadonlyArray<string | undefined>,
+  extraHosts: ReadonlyArray<string> | undefined,
+): string {
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string) => {
+    const entry = raw.trim();
+    if (!isAllowedRelayNoProxyEntry(entry)) return;
+    const key = entry.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    merged.push(entry);
+  };
+  for (const loopback of ["localhost", "127.0.0.1", "::1"]) add(loopback);
+  for (const value of existingValues) {
+    if (!value) continue;
+    for (const part of value.split(",")) add(part);
+  }
+  for (const host of extraHosts ?? []) {
+    for (const part of host.split(",")) add(part);
+  }
+  return merged.join(",");
+}
+
 export function buildAntigravityAcpSpawnInput(input: {
   readonly installation: { readonly executablePath: string };
   readonly profile: AntigravityProfile;
   readonly cwd: string;
   readonly baseEnv?: NodeJS.ProcessEnv;
   readonly auth?: AntigravityAuthConfig;
-  readonly relay?: { readonly cloudEndpoint: string; readonly egressProxy: string } | undefined;
+  readonly relay?:
+    | {
+        readonly cloudEndpoint: string;
+        readonly egressProxy: string;
+        readonly extraNoProxyHosts?: ReadonlyArray<string>;
+      }
+    | undefined;
 }): AcpSessionRuntime.AcpSpawnInput {
   const env = antigravityEnvironment(
     input.profile,
@@ -578,12 +634,18 @@ export function buildAntigravityAcpSpawnInput(input: {
     input.auth ?? ANTIGRAVITY_PERSONAL_AUTH,
   );
   if (input.relay) {
+    const existingNoProxy: Array<string | undefined> = [];
+    for (const [key, value] of Object.entries(env)) {
+      if (/^(?:no_proxy|no_grpc_proxy)$/i.test(key)) {
+        existingNoProxy.push(value);
+      }
+    }
     for (const key of Object.keys(env)) {
       if (/^(?:http_proxy|https_proxy|all_proxy|no_proxy|grpc_proxy|no_grpc_proxy)$/i.test(key)) {
         Reflect.deleteProperty(env, key);
       }
     }
-    const relayNoProxy = "localhost,127.0.0.1,::1,192.168.100.100:3425";
+    const relayNoProxy = mergeRelayNoProxy(existingNoProxy, input.relay.extraNoProxyHosts);
     Object.assign(env, {
       HTTP_PROXY: input.relay.egressProxy,
       http_proxy: input.relay.egressProxy,

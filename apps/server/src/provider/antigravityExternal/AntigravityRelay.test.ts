@@ -1,10 +1,12 @@
 // @effect-diagnostics globalFetch:off nodeBuiltinImport:off -- Exercise the loopback HTTP and CONNECT listeners.
+import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import { ProviderInstanceId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as Logger from "effect/Logger";
 import { describe, expect, it } from "@effect/vitest";
-import { makeAntigravityRelay } from "./AntigravityRelay.ts";
+import { cloudCodeCacheKey, makeAntigravityRelay } from "./AntigravityRelay.ts";
 import {
   ProviderRelayResolutionError,
   type ResolvedProviderBackend,
@@ -759,5 +761,258 @@ describe("isolated Cloud Code relay", () => {
           },
         );
       }),
+  );
+
+  it.live(
+    "applies configured effort to Gemini API thinkingConfig and omits it for countTokens",
+    () =>
+      Effect.gen(function* () {
+        const providerTarget = {
+          source: "provider",
+          instanceId: ProviderInstanceId.make("gemini_api_executor"),
+          model: "gemini-3-pro",
+        } as const;
+
+        const runGeminiCase = (
+          effort: string | undefined,
+          routePath: string,
+          incomingGenerationConfig?: Record<string, unknown>,
+        ) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const calls: Array<{ url: string; headers: Headers; body: unknown }> = [];
+              const relay = yield* makeAntigravityRelay(
+                { planner, executor: providerTarget },
+                {
+                  resolveProviderTarget: () =>
+                    Effect.succeed({
+                      kind: "geminiApi",
+                      apiKey: "gemini-secret-key",
+                      model: "gemini-3-pro",
+                      ...(effort !== undefined ? { effort } : {}),
+                      forbiddenMarkers: [],
+                    }),
+                },
+              ).pipe(
+                Effect.provide(FetchHttpClient.layer),
+                Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+                  const urlString = String(url);
+                  calls.push({
+                    url: urlString,
+                    headers: new Headers(init?.headers),
+                    body: JSON.parse(String(init?.body)),
+                  });
+                  if (urlString.endsWith(":fetchAvailableModels"))
+                    return Response.json(officialModels);
+                  if (urlString.endsWith(":countTokens")) return Response.json({ totalTokens: 42 });
+                  return sse({
+                    candidates: [
+                      {
+                        content: { role: "model", parts: [{ text: "from gemini" }] },
+                        finishReason: "STOP",
+                      },
+                    ],
+                  });
+                }),
+              );
+              const payload = request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID);
+              const fullRequest =
+                incomingGenerationConfig === undefined
+                  ? payload
+                  : {
+                      ...payload,
+                      request: { ...payload.request, generationConfig: incomingGenerationConfig },
+                    };
+              const response = yield* Effect.promise(async () => {
+                await post(relay.cloudEndpoint, "/v1internal:fetchAvailableModels", {});
+                return post(relay.cloudEndpoint, routePath, fullRequest);
+              });
+              expect(response.status).toBe(200);
+              yield* Effect.promise(() => response.text());
+              return calls.at(-1);
+            }),
+          );
+
+        const highCall = yield* runGeminiCase("high", "/v1internal:streamGenerateContent?alt=sse", {
+          temperature: 0.2,
+          thinkingConfig: { includeThoughts: true, thinkingBudget: 1024 },
+        });
+        expect(highCall?.headers.get("x-goog-api-key")).toBe("gemini-secret-key");
+        expect(highCall?.body).toMatchObject({
+          generationConfig: {
+            temperature: 0.2,
+            thinkingConfig: { includeThoughts: true, thinkingLevel: "HIGH" },
+          },
+        });
+        expect(
+          (highCall?.body as { generationConfig?: { thinkingConfig?: Record<string, unknown> } })
+            ?.generationConfig?.thinkingConfig,
+        ).not.toHaveProperty("thinkingBudget");
+
+        const xhighCall = yield* runGeminiCase(
+          "xhigh",
+          "/v1internal:streamGenerateContent?alt=sse",
+        );
+        expect(xhighCall?.body).toMatchObject({
+          generationConfig: { thinkingConfig: { thinkingLevel: "HIGH" } },
+        });
+
+        const noneCall = yield* runGeminiCase("none", "/v1internal:streamGenerateContent?alt=sse", {
+          thinkingConfig: { thinkingLevel: "HIGH" },
+        });
+        expect(noneCall?.body).toMatchObject({
+          generationConfig: { thinkingConfig: { thinkingBudget: 0 } },
+        });
+        expect(
+          (noneCall?.body as { generationConfig?: { thinkingConfig?: Record<string, unknown> } })
+            ?.generationConfig?.thinkingConfig,
+        ).not.toHaveProperty("thinkingLevel");
+
+        const countCall = yield* runGeminiCase("high", "/v1internal:countTokens");
+        expect(countCall?.body).not.toHaveProperty("generationConfig");
+      }),
+  );
+
+  it.live(
+    "hashes access tokens for the target Cloud Code cache key and reuses cached catalogues",
+    () =>
+      Effect.gen(function* () {
+        const tokenA = "ya29.secret-token-alpha";
+        const tokenB = "ya29.secret-token-beta";
+        const origin = "https://daily-cloudcode-pa.googleapis.com";
+        const keyA = cloudCodeCacheKey(origin, tokenA);
+        const expectedDigestA = NodeCrypto.createHash("sha256").update(tokenA).digest("hex");
+        expect(keyA).toBe(`${origin}\0${expectedDigestA}`);
+        expect(keyA).not.toContain(tokenA);
+        expect(cloudCodeCacheKey(origin, tokenB)).not.toBe(keyA);
+
+        let activeToken = tokenA;
+        const calls: Array<{ url: string; auth: string | null }> = [];
+        const providerTarget = {
+          source: "provider",
+          instanceId: ProviderInstanceId.make("other_ag"),
+          model: "gemini-4-neon",
+        } as const;
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const relay = yield* makeAntigravityRelay(
+              { planner, executor: providerTarget },
+              {
+                resolveProviderTarget: () =>
+                  Effect.succeed({
+                    kind: "cloudCode",
+                    origin,
+                    accessToken: activeToken,
+                    model: "gemini-4-neon",
+                    userAgent: "antigravity/test",
+                    forbiddenMarkers: [],
+                  }),
+              },
+            ).pipe(
+              Effect.provide(FetchHttpClient.layer),
+              Effect.provideService(FetchHttpClient.Fetch, async (url, init) => {
+                const urlString = String(url);
+                calls.push({
+                  url: urlString,
+                  auth: new Headers(init?.headers).get("authorization"),
+                });
+                if (urlString.endsWith(":loadCodeAssist")) {
+                  return Response.json({ cloudaicompanionProject: "cached-project" });
+                }
+                if (urlString.endsWith(":fetchAvailableModels"))
+                  return Response.json(officialModels);
+                return sse({
+                  response: {
+                    candidates: [
+                      { content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" },
+                    ],
+                  },
+                });
+              }),
+            );
+            yield* Effect.promise(async () => {
+              await post(relay.cloudEndpoint, "/v1internal:fetchAvailableModels", {});
+              for (let attempt = 0; attempt < 2; attempt++) {
+                const res = await post(
+                  relay.cloudEndpoint,
+                  "/v1internal:streamGenerateContent?alt=sse",
+                  request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+                );
+                expect(res.status).toBe(200);
+                await res.text();
+              }
+              activeToken = tokenB;
+              const rotated = await post(
+                relay.cloudEndpoint,
+                "/v1internal:streamGenerateContent?alt=sse",
+                request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+              );
+              expect(rotated.status).toBe(200);
+              await rotated.text();
+            });
+          }),
+        );
+        const tokenALookups = calls.filter(
+          (entry) =>
+            entry.auth === `Bearer ${tokenA}` && entry.url.endsWith(":fetchAvailableModels"),
+        );
+        const tokenBLookups = calls.filter(
+          (entry) =>
+            entry.auth === `Bearer ${tokenB}` && entry.url.endsWith(":fetchAvailableModels"),
+        );
+        expect(tokenALookups).toHaveLength(1);
+        expect(tokenBLookups).toHaveLength(1);
+      }),
+  );
+
+  it.live("logs a sanitized warning on 502 without leaking tokens, headers, or bodies", () =>
+    Effect.gen(function* () {
+      const logged: Array<{ readonly logLevel: string; readonly message: unknown }> = [];
+      const captureLogger = Logger.make(({ logLevel, message }) => {
+        logged.push({ logLevel, message });
+      });
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const relay = yield* makeAntigravityRelay({ planner, executor: externalExecutor }).pipe(
+            Effect.provide(FetchHttpClient.layer),
+            Effect.provideService(FetchHttpClient.Fetch, async (url) => {
+              const urlString = String(url);
+              if (urlString.endsWith(":fetchAvailableModels")) return Response.json(officialModels);
+              throw new Error(
+                "Upstream failed with Bearer super-secret-token and sk-secret1234567890 at https://models.example/v1?key=api-secret-key",
+              );
+            }),
+          );
+          yield* Effect.promise(async () => {
+            await post(relay.cloudEndpoint, "/v1internal:fetchAvailableModels", {});
+            const res = await post(
+              relay.cloudEndpoint,
+              "/v1internal:streamGenerateContent?alt=sse",
+              request(ANTIGRAVITY_RELAY_EXECUTOR_MODEL_ID),
+            );
+            expect(res.status).toBe(502);
+            expect(await res.json()).toEqual({
+              error: {
+                code: 502,
+                message: "Antigravity relay could not complete the upstream request.",
+              },
+            });
+          });
+          // Allow the fire-and-forget log fiber to flush before exiting the scope.
+          yield* Effect.yieldNow;
+        }),
+      ).pipe(Effect.provide(Logger.layer([captureLogger], { mergeWithExisting: false })));
+
+      const serialized = JSON.stringify(logged);
+      expect(logged.some((entry) => entry.logLevel === "Warn")).toBe(true);
+      expect(serialized).toContain("Antigravity relay could not complete the upstream request.");
+      expect(serialized).toContain('"route":"stream"');
+      expect(serialized).not.toContain("super-secret-token");
+      expect(serialized).not.toContain("sk-secret1234567890");
+      expect(serialized).not.toContain("api-secret-key");
+      expect(serialized).not.toContain(googleKey);
+      expect(serialized).not.toContain("external-key");
+    }),
   );
 });

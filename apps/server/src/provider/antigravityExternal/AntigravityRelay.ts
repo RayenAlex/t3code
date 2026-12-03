@@ -55,6 +55,83 @@ type RelayFetch = (url: string, init: RequestInit) => Promise<Response>;
 type ResolveProviderFn = (
   target: Extract<RelayTarget, { source: "provider" }>,
 ) => Promise<ResolvedProviderBackend>;
+type RelayLogWarning = (
+  message: string,
+  details: {
+    readonly route: string;
+    readonly errorName: string;
+    readonly status?: number;
+    readonly errorMessage?: string;
+  },
+) => void;
+
+const GEMINI_THINKING_LEVELS: Readonly<Record<string, "MINIMAL" | "LOW" | "MEDIUM" | "HIGH">> = {
+  minimal: "MINIMAL",
+  low: "LOW",
+  medium: "MEDIUM",
+  high: "HIGH",
+  xhigh: "HIGH",
+  max: "HIGH",
+};
+
+export function cloudCodeCacheKey(origin: string, accessToken: string): string {
+  const tokenHash = NodeCrypto.createHash("sha256").update(accessToken).digest("hex");
+  return `${origin}\0${tokenHash}`;
+}
+
+function applyGeminiEffort(
+  geminiBody: Record<string, unknown>,
+  effort: string | undefined,
+): Record<string, unknown> {
+  if (!effort) return geminiBody;
+  const normalized = effort.toLowerCase();
+  const disableThinking = normalized === "none" || normalized === "off";
+  const thinkingLevel = GEMINI_THINKING_LEVELS[normalized];
+  if (!disableThinking && thinkingLevel === undefined) return geminiBody;
+  const generationConfig = record(geminiBody.generationConfig) ?? {};
+  const {
+    thinkingLevel: _existingLevel,
+    thinkingBudget: _existingBudget,
+    ...restThinking
+  } = record(generationConfig.thinkingConfig) ?? {};
+  return {
+    ...geminiBody,
+    generationConfig: {
+      ...generationConfig,
+      thinkingConfig: {
+        ...restThinking,
+        ...(disableThinking ? { thinkingBudget: 0 } : { thinkingLevel }),
+      },
+    },
+  };
+}
+
+function sanitizeRelayError(cause: unknown, route: string) {
+  const object = record(cause);
+  const response = record(object?.response);
+  const status =
+    typeof object?.status === "number"
+      ? object.status
+      : typeof response?.status === "number"
+        ? response.status
+        : undefined;
+  const rawMessage = cause instanceof Error ? cause.message : undefined;
+  const errorMessage = rawMessage
+    ? rawMessage
+        .replace(/Bearer\s+\S+/gi, "Bearer [redacted]")
+        .replace(/([?&](?:key|api_?key|token|access_token|auth)=)[^&\s]+/gi, "$1[redacted]")
+        .replace(/\bsk-[a-zA-Z0-9_-]{8,}\b/g, "[redacted]")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 256)
+    : undefined;
+  return {
+    route,
+    errorName: cause instanceof Error ? cause.name : typeof cause,
+    ...(status !== undefined ? { status } : {}),
+    ...(errorMessage ? { errorMessage } : {}),
+  };
+}
 
 function writeJson(response: NodeHttp.ServerResponse, status: number, value: unknown) {
   response.writeHead(status, {
@@ -231,6 +308,7 @@ async function start(
   config: RelayConfig,
   upstream: RelayFetch,
   resolveProvider?: ResolveProviderFn,
+  logWarning?: RelayLogWarning,
 ) {
   const capability = `/${NodeCrypto.randomBytes(24).toString("hex")}`;
   const catalogue = makeRelayCatalogue(config);
@@ -604,7 +682,7 @@ async function start(
                     tools: geminiBody.tools,
                   }).filter(([, value]) => value !== undefined),
                 )
-              : geminiBody;
+              : applyGeminiEffort(geminiBody, resolved.effort);
           const incoming = await successful(
             await call(
               `${GEMINI_API_BASE}/${modelSegment}:${operation}`,
@@ -651,7 +729,7 @@ async function start(
         }
         if (resolved.kind === "cloudCode") {
           const authHeader = `Bearer ${resolved.accessToken}`;
-          const cacheKey = `${resolved.origin}\0${resolved.accessToken}`;
+          const cacheKey = cloudCodeCacheKey(resolved.origin, resolved.accessToken);
           let cached = targetCloudCodeCache.get(cacheKey);
           if (!cached) {
             let project = resolved.project;
@@ -744,7 +822,11 @@ async function start(
         return;
       }
       await handleCloudCodeBackend({ upstreamModel });
-    } catch {
+    } catch (cause) {
+      logWarning?.(
+        "Antigravity relay could not complete the upstream request.",
+        sanitizeRelayError(cause, route),
+      );
       reject(response, 502, "Antigravity relay could not complete the upstream request.");
     } finally {
       disconnect.abort();
@@ -753,7 +835,13 @@ async function start(
   }
 
   const server = NodeHttp.createServer((request, response) => {
-    void handle(request, response).catch(() => reject(response, 502, "Antigravity relay failed."));
+    void handle(request, response).catch((cause) => {
+      logWarning?.(
+        "Antigravity relay request handler failed.",
+        sanitizeRelayError(cause, "unknown"),
+      );
+      reject(response, 502, "Antigravity relay failed.");
+    });
   });
   server.maxConnections = 96;
   server.on("connection", track);
@@ -848,9 +936,12 @@ export const makeAntigravityRelay = Effect.fn("AntigravityRelay.make")(function*
       { signal: signal ?? undefined },
     );
   };
+  const logWarning: RelayLogWarning = (message, details) => {
+    void runPromise(Effect.logWarning(message, details)).catch(() => undefined);
+  };
   return yield* Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => start(config, upstream, resolveProvider),
+      try: () => start(config, upstream, resolveProvider, logWarning),
       catch: () =>
         new AntigravityRelayStartError({ detail: "Could not start the local Antigravity relay." }),
     }),

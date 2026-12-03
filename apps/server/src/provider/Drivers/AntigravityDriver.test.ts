@@ -103,6 +103,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
     /** Provider status saved by an earlier server run. */
     readonly statusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
+    /** Relay-scoped provider status saved by an earlier server run. */
+    readonly relayStatusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
     readonly pathRuntime?: boolean;
     readonly installState?: ProviderInstallState;
     /** The states an install started by `start` passes through, the first one included. */
@@ -284,6 +286,12 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     yield* writeProviderStatusCache({
       filePath: path.join(config.providerStatusCacheDir, `${instanceId}.json`),
       provider: options.statusCache(instanceId),
+    });
+  }
+  if (options.relayStatusCache) {
+    yield* writeProviderStatusCache({
+      filePath: path.join(config.providerStatusCacheDir, `${instanceId}.relay.json`),
+      provider: options.relayStatusCache(instanceId),
     });
   }
   const instance = yield* AntigravityDriver.create({
@@ -1210,6 +1218,179 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           ],
         };
         expect(relay.instance.reconcileCachedSnapshot?.(directModelsSnapshot)).toBeUndefined();
+      }),
+  );
+
+  it.effect(
+    "reads relay-scoped status cache instead of direct-mode cache when relay mode is enabled",
+    () =>
+      Effect.gen(function* () {
+        const makeCached = (
+          instanceId: ProviderInstanceId,
+          commandName: string,
+        ): ServerProvider => ({
+          instanceId,
+          driver: ProviderDriverKind.make("antigravity"),
+          status: "ready",
+          enabled: true,
+          installed: true,
+          auth: { status: "authenticated", type: "oauth-personal" },
+          checkedAt: "2026-11-30T00:00:00.000Z",
+          version: "1.5.20",
+          models: [],
+          slashCommands: [{ name: commandName }],
+          skills: [],
+        });
+
+        const relayConfig = {
+          relayMode: "external-only" as const,
+          relayPlannerSource: "external" as const,
+          relayPlannerModel: "planner-model",
+          relayPlannerBaseUrl: "https://models.example/v1",
+          relayPlannerWireApi: "chat" as const,
+          relayExecutorSource: "external" as const,
+          relayExecutorModel: "executor-model",
+          relayExecutorBaseUrl: "https://models.example/v1",
+          relayExecutorWireApi: "responses" as const,
+        };
+
+        const relayWithoutRelayCache = yield* makeHarness({
+          config: relayConfig,
+          statusCache: (instanceId) => makeCached(instanceId, "direct-only"),
+        });
+        expect(yield* relayWithoutRelayCache.instance.snapshot.refresh).toMatchObject({
+          slashCommands: [],
+        });
+
+        const relayWithBothCaches = yield* makeHarness({
+          config: relayConfig,
+          statusCache: (instanceId) => makeCached(instanceId, "direct-only"),
+          relayStatusCache: (instanceId) => makeCached(instanceId, "relay-only"),
+        });
+        expect(yield* relayWithBothCaches.instance.snapshot.refresh).toMatchObject({
+          slashCommands: [{ name: "relay-only" }],
+        });
+
+        const directWithBothCaches = yield* makeHarness({
+          config: { relayMode: "off" },
+          statusCache: (instanceId) => makeCached(instanceId, "direct-only"),
+          relayStatusCache: (instanceId) => makeCached(instanceId, "relay-only"),
+        });
+        expect(yield* directWithBothCaches.instance.snapshot.refresh).toMatchObject({
+          slashCommands: [{ name: "direct-only" }],
+        });
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "derives relay NO_PROXY dynamically from configured local/LAN non-Google hosts",
+    () =>
+      Effect.gen(function* () {
+        const host = yield* ProviderHost.ProviderHost;
+        const baseSettings = yield* host.settings.get;
+        const settingsWithLocalHosts = {
+          ...baseSettings,
+          magpieGlmQuota: {
+            url: "http://192.168.100.100:3425",
+            provider: "cpa",
+            enabled: true,
+            user: "dev",
+            kind: "plan" as const,
+            modelAliases: ["glm-5"],
+            gpt: {
+              enabled: true,
+              user: "dev",
+              modelAliases: ["gpt-5"],
+              routeOrigin: "http://192.168.100.100:3426",
+            },
+            gatewayKey: "gw-key",
+            revision: "1",
+          },
+          mcpServers: {
+            "lan-mcp": {
+              enabled: true,
+              transport: { type: "http" as const, url: "http://10.0.0.25:9000/mcp", headers: [] },
+            },
+            "mdns-mcp": {
+              enabled: true,
+              transport: {
+                type: "http" as const,
+                url: "https://tools.local:8443/mcp",
+                headers: [],
+              },
+            },
+            "disabled-lan-mcp": {
+              enabled: false,
+              transport: { type: "http" as const, url: "http://10.0.0.99:9000/mcp", headers: [] },
+            },
+            "google-mcp": {
+              enabled: true,
+              transport: {
+                type: "http" as const,
+                url: "https://mcp.googleapis.com/mcp",
+                headers: [],
+              },
+            },
+            "public-mcp": {
+              enabled: true,
+              transport: {
+                type: "http" as const,
+                url: "https://public-mcp.example.com/mcp",
+                headers: [],
+              },
+            },
+          },
+        };
+        const settingsRef = yield* SubscriptionRef.make(settingsWithLocalHosts);
+        const h = yield* makeHarness({
+          config: {
+            relayMode: "external-only",
+            relayPlannerSource: "external",
+            relayPlannerModel: "planner-model",
+            relayPlannerBaseUrl: "https://192.168.100.50:8443/v1",
+            relayPlannerWireApi: "chat",
+            relayExecutorSource: "external",
+            relayExecutorModel: "executor-model",
+            relayExecutorBaseUrl: "https://models.example/v1",
+            relayExecutorWireApi: "responses",
+          },
+          environment: [{ name: "NO_PROXY", value: "172.16.0.5:4000,*.googleapis.com" }],
+        }).pipe(
+          Effect.provideService(ProviderHost.ProviderHost, {
+            ...host,
+            settings: {
+              ...host.settings,
+              get: SubscriptionRef.get(settingsRef),
+              changes: SubscriptionRef.changes(settingsRef),
+            },
+          }),
+        );
+
+        yield* h.refresh();
+        const agentLaunch = h.launches.find((launch) => launch.agent);
+        expect(agentLaunch).toBeDefined();
+        const noProxy = agentLaunch?.environment.NO_PROXY ?? "";
+        const entries = noProxy.split(",");
+        expect(entries).toEqual(
+          expect.arrayContaining([
+            "localhost",
+            "127.0.0.1",
+            "::1",
+            "172.16.0.5:4000",
+            "192.168.100.50:8443",
+            "192.168.100.100:3425",
+            "192.168.100.100:3426",
+            "10.0.0.25:9000",
+            "tools.local:8443",
+          ]),
+        );
+        expect(agentLaunch?.environment.no_proxy).toBe(noProxy);
+        expect(agentLaunch?.environment.no_grpc_proxy).toBe(noProxy);
+        expect(noProxy).not.toContain("10.0.0.99:9000");
+        expect(noProxy).not.toContain("googleapis.com");
+        expect(noProxy).not.toContain("public-mcp.example.com");
+        expect(noProxy).not.toContain("models.example");
+        yield* h.assertClosed;
       }),
   );
 
