@@ -7,7 +7,7 @@ import type { ProviderOptionDescriptor } from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { useMessages } from "gt-react";
 import { WorkflowIcon, ZapIcon } from "lucide-react";
-import { useRef, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 
 import type { ComposerControlSize } from "../../components/chat/ComposerControl";
 import { EffortGlyph, FastBolt, resolveEffortGlyph } from "../../components/chat/EffortGlyph";
@@ -194,7 +194,7 @@ function TraitControl({
 const particleSeeds = Array.from({ length: 22 }, (_, i) => ({
   x: ((i * 43 + 11) % 101) / 100,
   y: ((i * 31 + 7) % 83) / 82,
-  delay: (i * 71) % 540,
+  delay: (i * 71) % 260,
   side: i % 4,
   size: 1.5 + (i % 4) * 0.55,
 }));
@@ -258,6 +258,7 @@ function ReasoningOrbit({
   const copy = useModelPickerCopy();
   const messages = useMessages();
   const dragPositionRef = useRef<number | null>(null);
+  const [dragging, setDragging] = useState(false);
   const choices = orbitChoices(descriptor);
   const value = traits.selectValue(descriptor);
   const index = choices.findIndex((choice) => choice.id === value);
@@ -275,6 +276,7 @@ function ReasoningOrbit({
     onCommit: select,
     onDragPosition: (pos) => {
       dragPositionRef.current = pos;
+      setDragging(pos !== null);
     },
   });
   const activeStep = Math.max(0, preview ?? index);
@@ -320,7 +322,6 @@ function ReasoningOrbit({
         data-tier={tier}
         dir="ltr"
         className={`${styles.effortOrbit} ${styles.detentTrack}`}
-        style={{ "--dock-detent-stop": position(Math.max(0, index)) } as CSSProperties}
         {...handlers}
         onPointerDown={(event) => {
           if (!enabled()) return;
@@ -346,6 +347,7 @@ function ReasoningOrbit({
           count={choices.length}
           inset={ORBIT_INSET}
           animate={animateOrbit}
+          dragging={dragging}
           dragPositionRef={dragPositionRef}
           className={styles.effortCanvas}
         />

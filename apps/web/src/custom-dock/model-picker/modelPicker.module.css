@@ -477,19 +477,6 @@
   user-select: none;
 }
 
-.detentThumb {
-  position: absolute;
-  left: var(--dock-detent-drag, var(--dock-detent-stop));
-  top: 50%;
-  translate: -50% -50%;
-  pointer-events: none;
-  transition: left 320ms cubic-bezier(0.22, 0.88, 0.32, 1.14);
-}
-
-.detentTrack[data-dragging] .detentThumb {
-  transition: left 85ms ease-out;
-}
-
 .effortOrbit {
   isolation: isolate;
   display: block;
@@ -554,7 +541,7 @@
   border-radius: 50%;
   background: color-mix(in srgb, var(--dock-energy) 75%, #fff);
   opacity: 0;
-  animation: dock-picker-particle 1120ms var(--particle-delay) ease-out both;
+  animation: dock-picker-particle 760ms var(--particle-delay) ease-out 1 both;
 }
 
 .effortOrbit .effortParticles > span {
@@ -566,7 +553,7 @@
   height: 0.5rem;
   box-shadow: 0 0 0.75rem 0.1875rem var(--dock-energy);
   offset-path: inset(0.5rem round 0.875rem);
-  animation: dock-picker-comet 1320ms ease-out both;
+  animation: dock-picker-comet 880ms ease-out 1 both;
 }
 
 @keyframes dock-picker-particle {
@@ -632,6 +619,7 @@
 }
 
 .permissionSegments {
+  position: relative;
   display: flex;
   min-width: 0;
   width: min(100%, var(--dock-permission-width));
@@ -645,11 +633,16 @@
 }
 
 .permissionThumb {
-  width: calc(var(--dock-detent-width) - 0.3125rem);
-  height: calc(100% - 0.4375rem);
+  position: absolute;
+  top: 0.21875rem;
+  bottom: 0.21875rem;
+  left: calc((var(--dock-permission-index) / var(--dock-permission-count)) * 100% + 0.15625rem);
+  width: calc(100% / var(--dock-permission-count) - 0.3125rem);
   border-radius: 999px;
   background: var(--popover);
   box-shadow: 0 1px 4px #0003;
+  pointer-events: none;
+  transition: left 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .permissionSegments button {
@@ -714,7 +707,7 @@
   .effortCard,
   .effortDot,
   .effortOrbit,
-  .detentTrack .detentThumb,
+  .permissionThumb,
   .effortLabel {
     transition: none;
   }

@@ -305,7 +305,7 @@ it("uses the real per-model effort choices and saves the Max, Ultra and Fast val
   );
 });
 
-it("does not commit a permissions drag before release or choose a disabled segment", async () => {
+it("selects enabled permission segments by click and keyboard while skipping disabled segments", async () => {
   await using screen = await render(<Composer />);
   await screen.getByRole("button", { name: /Test Astra/ }).click();
   const group = page.getByRole("radiogroup", { name: "Access permissions" });
@@ -314,18 +314,9 @@ it("does not commit a permissions drag before release or choose a disabled segme
   const supervised = group.getByRole("radio", { name: "Supervised" });
   await expect.element(auto).toHaveAccessibleDescription("Blocked in this folder");
   await expect.element(auto).toHaveAttribute("aria-disabled", "true");
-  await full.hover();
-  await commands.pointerDown();
-  try {
-    await supervised.hover({ force: true });
-    await expect.element(full).toHaveAttribute("aria-checked", "true");
-  } finally {
-    await commands.pointerUp();
-  }
+  await supervised.click();
   await expect.element(supervised).toHaveAttribute("aria-checked", "true");
-  await auto.hover();
-  await commands.pointerDown();
-  await commands.pointerUp();
+  await auto.click({ force: true });
   await expect.element(supervised).toHaveAttribute("aria-checked", "true");
   (supervised.element() as HTMLElement).focus();
   await userEvent.keyboard("{ArrowLeft}");
