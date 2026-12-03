@@ -16,13 +16,38 @@ import {
   ULTRATHINK_IN_BODY_NOTE,
   useTraitsSelection,
 } from "../../components/chat/TraitsPicker";
-import { useModelPickerCopy } from "./copy";
+import { useDockCopy } from "../host/panelContext";
 import { detentKeyIndex, detentPosition, useDetentDrag } from "./detentDrag";
 import { EffortOrbitCanvas, resolveEffortTier } from "./EffortOrbitCanvas";
 import styles from "./modelPicker.module.css";
 
 type Traits = ReturnType<typeof useTraitsSelection>;
 type Reasoning = Extract<ProviderOptionDescriptor, { type: "select" }>;
+
+function effortLevelLabel(
+  copy: ReturnType<typeof useDockCopy>,
+  id: string,
+  fallback: string,
+): string {
+  switch (id) {
+    case "none":
+      return copy.modelPickerEffortNone;
+    case "minimal":
+      return copy.modelPickerEffortMinimal;
+    case "low":
+      return copy.modelPickerEffortLow;
+    case "medium":
+      return copy.modelPickerEffortMedium;
+    case "high":
+      return copy.modelPickerEffortHigh;
+    case "xhigh":
+      return copy.modelPickerEffortXhigh;
+    case "max":
+      return copy.modelPickerEffortMax;
+    default:
+      return fallback;
+  }
+}
 
 export function ModelTraitSummary(props: {
   input: TraitsSelectionInput;
@@ -31,12 +56,12 @@ export function ModelTraitSummary(props: {
 }) {
   const traits = useTraitsSelection(props.input);
   const messages = useMessages();
-  const copy = useModelPickerCopy();
+  const copy = useDockCopy();
   const reasoning = traits.selectDescriptors.find(isReasoningSelect);
   const value = reasoning ? traits.selectValue(reasoning) : "";
   const glyph = reasoning ? resolveEffortGlyph(reasoning, value) : null;
   const label = reasoning
-    ? copy.level(value, (glyph?.label ?? traits.currentLabel(reasoning)) || value)
+    ? effortLevelLabel(copy, value, (glyph?.label ?? traits.currentLabel(reasoning)) || value)
     : traits.thinkingDescriptor
       ? traits.currentLabel(traits.thinkingDescriptor)
       : null;
@@ -255,7 +280,7 @@ function ReasoningOrbit({
   open: boolean;
   disabled: boolean;
 }) {
-  const copy = useModelPickerCopy();
+  const copy = useDockCopy();
   const messages = useMessages();
   const dragPositionRef = useRef<number | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -282,7 +307,11 @@ function ReasoningOrbit({
   const activeStep = Math.max(0, preview ?? index);
   const shownChoice = choices[preview ?? index];
   const shownId = shownChoice?.id ?? value;
-  const label = copy.level(shownId, shownChoice?.label ?? traits.currentLabel(descriptor) ?? value);
+  const label = effortLevelLabel(
+    copy,
+    shownId,
+    shownChoice?.label ?? traits.currentLabel(descriptor) ?? value,
+  );
   const tiers = choices.map((choice, step) => resolveEffortTier(choice.id, step, choices.length));
   const tier = tiers[activeStep] ?? resolveEffortTier(shownId, activeStep, choices.length);
   const energy = shownId === "max" || shownId === "ultra" ? shownId : undefined;
@@ -294,7 +323,7 @@ function ReasoningOrbit({
       <div className={styles.effortHeading}>
         <span className={styles.effortTitle}>
           <span aria-hidden="true" className={styles.effortDot} />
-          {copy.effort}
+          {copy.modelPickerEffort}
           <span aria-hidden="true" className={styles.effortSeparator}>
             ·
           </span>
@@ -302,17 +331,18 @@ function ReasoningOrbit({
         </span>
         <span className={styles.effortMeta}>
           {speed && <TraitControl descriptor={speed} traits={traits} disabled={disabled} />}
-          <span>{copy.levels(choices.length)}</span>
+          <span>{copy.modelPickerLevels.replace("{count}", String(choices.length))}</span>
         </span>
       </div>
       <div
         role="slider"
         tabIndex={0}
-        aria-label={copy.effort}
+        aria-label={copy.modelPickerEffort}
         aria-valuemin={0}
         aria-valuemax={choices.length - 1}
         aria-valuenow={Math.max(0, index)}
-        aria-valuetext={copy.level(
+        aria-valuetext={effortLevelLabel(
+          copy,
           value,
           choices[index]?.label ?? traits.currentLabel(descriptor) ?? value,
         )}

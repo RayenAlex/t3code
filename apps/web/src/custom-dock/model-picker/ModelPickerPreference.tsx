@@ -1,12 +1,11 @@
 import { useStore } from "zustand";
 
 import { Checkbox } from "../../components/ui/checkbox";
-import { dockPreferences } from "../host/panelContext";
-import { useModelPickerCopy } from "./copy";
+import { dockPreferences, useDockCopy } from "../host/panelContext";
 
 export function ModelPickerPreference() {
   const enabled = useStore(dockPreferences, (state) => state.composerModelPickerEnabled);
-  const copy = useModelPickerCopy();
+  const copy = useDockCopy();
   return (
     <label className="flex items-center gap-2">
       <Checkbox
@@ -15,7 +14,7 @@ export function ModelPickerPreference() {
           dockPreferences.getState().setComposerModelPickerEnabled(checked)
         }
       />
-      {copy.preference}
+      {copy.modelPickerPreference}
     </label>
   );
 }

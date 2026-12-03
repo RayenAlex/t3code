@@ -8,7 +8,7 @@ import {
   RuntimeModeLimitsTargetContext,
   useProviderRuntimeModeLimits,
 } from "../../state/runtimeModeLimits";
-import { useModelPickerCopy } from "./copy";
+import { useDockCopy } from "../host/panelContext";
 import styles from "./modelPicker.module.css";
 
 const order: readonly RuntimeMode[] = [
@@ -47,7 +47,7 @@ export function ModelPermissions(props: {
   onRuntimeModeChange: (mode: RuntimeMode) => void;
   disabled: boolean;
 }) {
-  const copy = useModelPickerCopy();
+  const copy = useDockCopy();
   const [expanded, setExpanded] = useState(true);
   const id = useId();
   const groupRef = useRef<HTMLDivElement>(null);
@@ -81,13 +81,13 @@ export function ModelPermissions(props: {
         onClick={() => setExpanded(!expanded)}
       >
         <ChevronDownIcon aria-hidden="true" />
-        {copy.permissions}
+        {copy.modelPickerPermissions}
       </button>
       <div
         id={id}
         ref={groupRef}
         role="radiogroup"
-        aria-label={copy.permissions}
+        aria-label={copy.modelPickerPermissions}
         data-composer-permissions
         className={styles.permissionSegments}
         hidden={!expanded}

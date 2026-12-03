@@ -45,23 +45,67 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
   const url = parseExternalPanelUrl(config.url);
   const ref = useRef<HTMLIFrameElement>(null);
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
-  const lastSend = useRef(-Infinity);
+  const lastSendRef = useRef(-Infinity);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingRef = useRef<{
+    readonly snapshot: CustomDockThreadSnapshot;
+    readonly origin: string;
+  } | null>(null);
   const origin = url?.origin;
   const href = url?.href;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending throttled postMessage when the frame unmounts
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      pendingRef.current = null;
+    },
+    [],
+  );
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends opted-in numeric metrics to the loaded frame at its configured origin
   useEffect(() => {
-    if (!config.sendReadonlySnapshot || !snapshot || !origin || !href || loadedUrl !== href) return;
-    const delay = Math.max(0, 500 - (performance.now() - lastSend.current));
-    const timer = setTimeout(() => {
+    if (!config.sendReadonlySnapshot || !snapshot || !origin || !href || loadedUrl !== href) {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      pendingRef.current = null;
+      return;
+    }
+    const send = (targetSnapshot: CustomDockThreadSnapshot, targetOrigin: string) => {
       const recipient = ref.current?.contentWindow;
       if (!recipient) return;
       recipient.postMessage(
-        { protocol: "t3-custom-dock/1", type: "snapshot", payload: readonlyMetrics(snapshot) },
-        origin,
+        {
+          protocol: "t3-custom-dock/1",
+          type: "snapshot",
+          payload: readonlyMetrics(targetSnapshot),
+        },
+        targetOrigin,
       );
-      lastSend.current = performance.now();
-    }, delay);
-    return () => clearTimeout(timer);
+      lastSendRef.current = performance.now();
+    };
+    const remaining = 500 - (performance.now() - lastSendRef.current);
+    if (remaining <= 0) {
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current);
+        timerRef.current = null;
+      }
+      pendingRef.current = null;
+      send(snapshot, origin);
+      return;
+    }
+    pendingRef.current = { snapshot, origin };
+    if (timerRef.current === null) {
+      timerRef.current = setTimeout(() => {
+        timerRef.current = null;
+        const pending = pendingRef.current;
+        pendingRef.current = null;
+        if (pending) send(pending.snapshot, pending.origin);
+      }, remaining);
+    }
   }, [config.sendReadonlySnapshot, href, loadedUrl, origin, snapshot]);
   if (!url) return <p className="p-3 text-xs text-destructive-foreground">{copy.invalidUrl}</p>;
   return (

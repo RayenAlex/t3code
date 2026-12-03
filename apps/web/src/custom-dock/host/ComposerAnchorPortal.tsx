@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
-import type { ComposerPlacement } from "./uiContract";
+export type ComposerPlacement = "hidden" | "anchored" | "floating";
 
 const COMPOSER = '[data-chat-composer-stack="true"]';
 const SURFACE = '[data-chat-composer-main-surface="true"]';

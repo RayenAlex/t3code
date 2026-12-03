@@ -9,17 +9,7 @@ import type {
   ServerProvider,
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
-import {
-  Activity,
-  ChevronDown,
-  ChevronUp,
-  Gauge,
-  Globe,
-  ListTodo,
-  PanelRight,
-  PencilRuler,
-  X,
-} from "lucide-react";
+import { Activity, ChevronDown, ChevronUp, Globe, PanelRight, PencilRuler, X } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useStore } from "zustand";
 
@@ -42,13 +32,19 @@ import { createRunHistory } from "../core/historyDb";
 import { latestDockRun, isTerminalRun, timestampMs } from "../core/runStructure";
 import { deriveLiveStreamTps } from "../core/outputRate";
 import { deriveDockSnapshot, rememberDockRuns } from "../core/threadObserver";
-import { ExternalPanelFrame, ExternalWebSettings } from "../panels/external-web";
-import { ComposerTaskPlan } from "../panels/session-glance";
+import {
+  ExternalPanelFrame,
+  ExternalWebSettings,
+  panelDefinition as externalWebPanel,
+} from "../panels/external-web";
+import { panelDefinition as prototypeStudioPanel } from "../panels/prototype-studio";
+import { ComposerTaskPlan, panelDefinition as sessionGlancePanel } from "../panels/session-glance";
 import { PrototypePolicyCapsule } from "../prototype/PrototypePolicyCapsule";
 import { PrototypeStudio } from "../prototype/PrototypeStudio";
 import { ComposerAnchorPortal } from "./ComposerAnchorPortal";
 import { DockTab, DockTabList } from "./DockTabs";
 import { composerMetricKeys } from "./dockStore";
+import { parseExternalPanelUrl } from "./externalUrl";
 import { DockRuntime, dockPreferences, useDockCopy, useDockRuntime } from "./panelContext";
 import { ModelPickerPreference } from "../model-picker/ModelPickerPreference";
 import { RightRailGeminiQuotaCard } from "./RightRailGeminiQuotaCard";
@@ -56,16 +52,18 @@ import { RightRailGlmQuotaSlot } from "./RightRailGlmQuotaSlot";
 import { RightRailJarRunnerSlot } from "./RightRailJarRunnerSlot";
 import { RightRailTaskPortal, useRightRailGeometry } from "./RightRailTaskSlot";
 import { GitPanelSlot } from "../git-panel/GitPanelLauncher";
-import { resolveDockPanels } from "./registry";
 import type { CustomDockPanelDefinition, ExternalWebPanelConfig, RunSummary } from "./types";
 
 const icons = {
   activity: Activity,
   globe: Globe,
-  "list-todo": ListTodo,
-  gauge: Gauge,
   prototype: PencilRuler,
 };
+const BUILT_IN_PANELS: readonly CustomDockPanelDefinition[] = [
+  sessionGlancePanel,
+  prototypeStudioPanel,
+  externalWebPanel,
+];
 const noRef = () => null;
 const history = createRunHistory();
 const EMPTY_PROVIDERS: readonly ServerProvider[] = [];
@@ -91,8 +89,23 @@ function threadRoute(router: AppRouter) {
   };
 }
 
-function renderExternal(config: ExternalWebPanelConfig) {
-  return <ExternalPanelFrame config={config} />;
+function dockPanels(
+  external: readonly ExternalWebPanelConfig[],
+): readonly CustomDockPanelDefinition[] {
+  if (external.length === 0) return BUILT_IN_PANELS;
+  const seen = new Set(BUILT_IN_PANELS.map((panel) => panel.id));
+  const panels: CustomDockPanelDefinition[] = [...BUILT_IN_PANELS];
+  for (const config of external) {
+    if (!config.id || seen.has(config.id) || !parseExternalPanelUrl(config.url)) continue;
+    seen.add(config.id);
+    panels.push({
+      id: config.id,
+      title: config.title,
+      icon: "globe",
+      renderPanel: () => <ExternalPanelFrame config={config} />,
+    });
+  }
+  return panels;
 }
 
 function panelTitle(panel: CustomDockPanelDefinition, copy: ReturnType<typeof useDockCopy>) {
@@ -243,13 +256,7 @@ function subscribeDrawerLayout(notify: () => void) {
   };
 }
 
-function DockDrawer({
-  scope,
-  registry,
-}: {
-  readonly scope: ScopedThreadRef | null;
-  readonly registry: readonly CustomDockPanelDefinition[];
-}) {
+function DockDrawer({ scope }: { readonly scope: ScopedThreadRef | null }) {
   const copy = useDockCopy();
   const width = useStore(dockPreferences, (state) => state.drawerWidth);
   const bottom = useSyncExternalStore(
@@ -259,8 +266,7 @@ function DockDrawer({
   );
   const selected = useStore(dockPreferences, (state) => state.activePanelId);
   const external = useStore(dockPreferences, (state) => state.externalPanels);
-  const panels =
-    external.length > 0 ? resolveDockPanels(external, renderExternal, registry) : registry;
+  const panels = dockPanels(external);
   const active = panels.find((panel) => panel.id === selected) ?? panels[0];
   const runtime = useDockRuntime();
   return (
@@ -588,7 +594,6 @@ function DockSurfaces({
   drawer,
   collapsed,
   rightRail,
-  registry,
 }: {
   readonly router: AppRouter;
   readonly scope: ScopedThreadRef | null;
@@ -596,12 +601,10 @@ function DockSurfaces({
   readonly drawer: boolean;
   readonly collapsed: boolean;
   readonly rightRail: ReturnType<typeof useRightRailGeometry>;
-  readonly registry: readonly CustomDockPanelDefinition[];
 }) {
   const copy = useDockCopy();
   const { snapshot } = useDockRuntime();
   const taskSnapshot = snapshot?.plans.todoStatus === "provided" ? snapshot : null;
-  const glance = registry.find((panel) => panel.id === GLANCE);
   function restore() {
     const dock = dockPreferences.getState();
     dock.setComposerBarEnabled(true);
@@ -657,7 +660,7 @@ function DockSurfaces({
               tools={scope ? <PrototypePolicyCapsule scope={scope} /> : undefined}
             >
               {snapshot ? (
-                glance?.renderComposerBar?.(snapshot)
+                sessionGlancePanel.renderComposerBar?.(snapshot)
               ) : (
                 <span className="py-1 text-xs text-muted-foreground">{copy.loading}</span>
               )}
@@ -670,7 +673,7 @@ function DockSurfaces({
           <Launcher restore={scope !== null} onRestore={restore} />
         </div>
       )}
-      {drawer && <DockDrawer scope={scope} registry={registry} />}
+      {drawer && <DockDrawer scope={scope} />}
     </>
   );
 }
@@ -777,7 +780,6 @@ function DockThread({
 
 function DockHostView({ router }: { readonly router: AppRouter }) {
   const [route] = useState(() => threadRoute(router));
-  const [registry] = useState(() => resolveDockPanels([], renderExternal));
   const scope = useSyncExternalStore(route.subscribe, route.read, noRef);
   const drawer = useStore(dockPreferences, (state) => state.drawerOpen);
   const composer = useStore(dockPreferences, (state) => state.composerBarEnabled);
@@ -796,7 +798,6 @@ function DockHostView({ router }: { readonly router: AppRouter }) {
         composer={composer}
         collapsed={collapsed}
         rightRail={rightRail}
-        registry={registry}
       />
     </DockThread>
   );

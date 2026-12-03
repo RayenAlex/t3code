@@ -58,7 +58,7 @@ import {
 } from "../../providerInstances";
 import { hasRuntimeModelCatalog } from "../../providerModels";
 import { primaryServerKeybindingsAtom } from "../../state/server";
-import { useModelPickerCopy } from "./copy";
+import { useDockCopy } from "../host/panelContext";
 import { ProviderPillRail } from "./ProviderPillRail";
 import styles from "./modelPicker.module.css";
 
@@ -157,7 +157,7 @@ export function ModelCatalog(props: {
 }) {
   const { picker, disabled, open, searchRef } = props;
   const gt = useGT();
-  const copy = useModelPickerCopy();
+  const copy = useDockCopy();
   const { favorites } = useEnvironmentModelPreferences(picker.environmentId);
   const toggleFavorite = useToggleEnvironmentModelFavorite(picker.environmentId);
   const defaultKeybindings = useAtomValue(primaryServerKeybindingsAtom);
@@ -290,8 +290,8 @@ export function ModelCatalog(props: {
     target.kind === "provider"
       ? target.entry.displayName
       : target.kind === "all"
-        ? copy.all
-        : copy.favorites;
+        ? copy.modelPickerAll
+        : copy.modelPickerFavorites;
   const onWindowKey = useEffectEvent((event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||

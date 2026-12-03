@@ -1,4 +1,3 @@
-import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, OrchestrationV2Run, ThreadId } from "@t3tools/contracts";
 import type { ReactNode } from "react";
 
@@ -74,7 +73,7 @@ export type CustomDockThreadSnapshot = {
 export type CustomDockPanelDefinition = {
   id: string;
   title: string;
-  icon: "activity" | "globe" | "list-todo" | "gauge" | "prototype";
+  icon: "activity" | "globe" | "prototype";
   order?: number;
   renderPanel: (snapshot: CustomDockThreadSnapshot) => ReactNode;
   renderComposerBar?: (snapshot: CustomDockThreadSnapshot) => ReactNode;
@@ -89,4 +88,3 @@ export interface RunHistory {
   list(scope: ThreadMeta): Promise<readonly RunSummary[]>;
   put(scope: ThreadMeta, summary: RunSummary): Promise<void>;
 }
-export type ReadThreadStructure = (scope: ThreadMeta) => ThreadStructure | null;

@@ -1,7 +1,6 @@
 import { expect, test } from "vite-plus/test";
 
-import { resolveComposerPlacement } from "./ComposerAnchorPortal";
-import type { ComposerPlacement } from "./uiContract";
+import { resolveComposerPlacement, type ComposerPlacement } from "./ComposerAnchorPortal";
 
 function placement(anchorPresent: boolean, maximizedAway: boolean): ComposerPlacement {
   return resolveComposerPlacement(true, anchorPresent, maximizedAway);

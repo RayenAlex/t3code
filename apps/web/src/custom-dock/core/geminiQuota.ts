@@ -6,32 +6,16 @@ import type {
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/provider-instance-display";
-import {
-  type LimitPace,
-  paceOf,
-  paceRemainingPercent,
-  remainingPercent,
-} from "@t3tools/shared/usageLimits";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
 import { resolveThreadDetailsLimits } from "../../components/chat/ThreadDetailsUsage.logic";
+import { toQuotaWindowState, type QuotaWindowState } from "./quotaWindow";
 
 const FIVE_HOUR_MINS = 5 * 60;
 const WEEKLY_MINS = 7 * 24 * 60;
 const ANTIGRAVITY_DEFAULT_COLOR = "#8c7bd1";
 
-export type GeminiQuotaTone = "normal" | "warning" | "error";
-
 export type GeminiQuotaTier = "pro" | "ultra";
-
-export interface GeminiQuotaWindowState {
-  readonly window: ServerProviderUsageWindow;
-  readonly remainingPercent: number;
-  readonly usedPercent: number;
-  readonly paceRemainingPercent: number | null;
-  readonly pace: LimitPace | null;
-  readonly tone: GeminiQuotaTone;
-}
 
 export type GeminiQuotaCardState =
   | {
@@ -42,8 +26,8 @@ export type GeminiQuotaCardState =
       readonly accentColor: string;
       readonly tier: GeminiQuotaTier | null;
       readonly checkedAt: string | null;
-      readonly fiveHour: GeminiQuotaWindowState | null;
-      readonly weekly: GeminiQuotaWindowState | null;
+      readonly fiveHour: QuotaWindowState | null;
+      readonly weekly: QuotaWindowState | null;
     }
   | {
       readonly status: "unavailable";
@@ -113,29 +97,13 @@ function pickGeminiWindow(
   );
 }
 
-export function toQuotaWindowState(
-  window: ServerProviderUsageWindow,
-  now: number,
-): GeminiQuotaWindowState {
-  const remaining = remainingPercent(window);
-  const used = Math.round(Math.max(0, Math.min(100, window.usedPercent)));
-  return {
-    window,
-    remainingPercent: remaining,
-    usedPercent: used,
-    paceRemainingPercent: paceRemainingPercent(window, now),
-    pace: paceOf(window, now),
-    tone: remaining <= 10 ? "error" : remaining <= 20 ? "warning" : "normal",
-  };
-}
-
 function resolveWindowsFromLimits(
   limits: ServerProviderUsageLimits,
   preferredFamily: GeminiFamily,
   now: number,
 ): {
-  readonly fiveHour: GeminiQuotaWindowState | null;
-  readonly weekly: GeminiQuotaWindowState | null;
+  readonly fiveHour: QuotaWindowState | null;
+  readonly weekly: QuotaWindowState | null;
 } {
   const fiveHour = pickGeminiWindow(limits.windows, preferredFamily, isFiveHourWindow);
   const weekly = pickGeminiWindow(limits.windows, preferredFamily, isWeeklyWindow);

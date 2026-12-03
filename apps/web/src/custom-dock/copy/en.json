@@ -265,5 +265,20 @@
   "npmBackendPortShort": "Backend",
   "npmProxyTargetLabel": "Backend URL / port (PROXY_TARGET)",
   "npmProxyTargetPlaceholder": "e.g. 10.0.0.1:9021, 9021, or https://...",
-  "npmInvalidProxyTarget": "Enter a port, host:port, or http(s) URL"
+  "npmInvalidProxyTarget": "Enter a port, host:port, or http(s) URL",
+  "modelPickerAll": "All",
+  "modelPickerFavorites": "Favorites",
+  "modelPickerScrollProvidersLeft": "Scroll providers left",
+  "modelPickerScrollProvidersRight": "Scroll providers right",
+  "modelPickerPermissions": "Access permissions",
+  "modelPickerPreference": "Use the Custom Dock model picker",
+  "modelPickerEffort": "Reasoning effort",
+  "modelPickerLevels": "{count} levels",
+  "modelPickerEffortNone": "None",
+  "modelPickerEffortMinimal": "Minimal",
+  "modelPickerEffortLow": "Low",
+  "modelPickerEffortMedium": "Medium",
+  "modelPickerEffortHigh": "High",
+  "modelPickerEffortXhigh": "Extra High",
+  "modelPickerEffortMax": "Maximum"
 }

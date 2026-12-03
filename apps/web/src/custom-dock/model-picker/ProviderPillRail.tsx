@@ -4,7 +4,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } fro
 
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
-import { useModelPickerCopy } from "./copy";
+import { useDockCopy } from "../host/panelContext";
 import styles from "./modelPicker.module.css";
 
 export function ProviderPillRail({
@@ -15,7 +15,7 @@ export function ProviderPillRail({
   children: ReactNode;
 }) {
   const gt = useGT();
-  const copy = useModelPickerCopy();
+  const copy = useDockCopy();
   const rowRef = useRef<HTMLDivElement>(null);
   const pillsRef = useRef<HTMLDivElement>(null);
   const [edges, setEdges] = useState({ overflow: false, left: false, right: false });
@@ -67,7 +67,7 @@ export function ProviderPillRail({
         <div className={styles.providerScrollControls}>
           <button
             type="button"
-            aria-label={copy.scrollProvidersLeft}
+            aria-label={copy.modelPickerScrollProvidersLeft}
             aria-disabled={!edges.left}
             onClick={() => scroll(-1)}
           >
@@ -75,7 +75,7 @@ export function ProviderPillRail({
           </button>
           <button
             type="button"
-            aria-label={copy.scrollProvidersRight}
+            aria-label={copy.modelPickerScrollProvidersRight}
             aria-disabled={!edges.right}
             onClick={() => scroll(1)}
           >

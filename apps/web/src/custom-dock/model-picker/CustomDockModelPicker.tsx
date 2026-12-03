@@ -31,8 +31,7 @@ import { cn } from "../../lib/utils";
 import { shouldShowInstanceBadge, type ProviderInstanceEntry } from "../../providerInstances";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { dockPreferences } from "../host/panelContext";
-import { useModelPickerCopy } from "./copy";
+import { dockPreferences, useDockCopy } from "../host/panelContext";
 import { ModelCatalog } from "./ModelCatalog";
 import { ModelOptions, ModelTraitSummary } from "./ModelOptions";
 import { ModelPermissions } from "./ModelPermissions";
@@ -87,7 +86,7 @@ function InstanceGlyph({
 
 const CustomDockModelPicker = memo(function CustomDockModelPicker(props: Props) {
   const gt = useGT();
-  const copy = useModelPickerCopy();
+  const copy = useDockCopy();
   const floating = useComposerMenuProps();
   const coarse = useMediaQuery({ pointer: "coarse" });
   const disabled = props.disabled ?? false;
@@ -204,7 +203,7 @@ const CustomDockModelPicker = memo(function CustomDockModelPicker(props: Props) 
       : activeName;
   const effortDetail = props.triggerDetail
     ?.split(" · ")
-    .map((term) => (term === "Max" ? copy.level("max", term) : term))
+    .map((term) => (term === "Max" ? copy.modelPickerEffortMax : term))
     .join(" · ");
   const triggerLabel = [accessibleName, effortDetail].filter(Boolean).join(", ");
   const select = (instanceId: ProviderInstanceId, model: string, additive: boolean) => {

@@ -14,6 +14,7 @@ import {
   type MagpieGlmQuotaBinding,
   type MagpieGlmQuotaInput,
   type ScopedThreadRef,
+  type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
 import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -30,10 +31,10 @@ import { useNowMinute } from "../../hooks/useNowMinute";
 import { useStableCallback } from "../../hooks/useStableCallback";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { toQuotaWindowState, type GeminiQuotaWindowState } from "../core/geminiQuota";
-import { QuotaProgressRow } from "./RightRailGeminiQuotaCard";
+import { toQuotaWindowState, type QuotaWindowState } from "../core/quotaWindow";
 import { composerQuotaSelections } from "./composerQuotaSelection";
 import { useDockCopy } from "./panelContext";
+import { QuotaProgressRow } from "./QuotaProgressRow";
 
 const MAGPIE_QUOTA_ACCENT = {
   glm: "#16a34a",
@@ -49,12 +50,89 @@ type QuotaRead = (
   signal: AbortSignal,
 ) => Promise<MagpieGlmQuota>;
 
+type MagpieMetric =
+  | { readonly kind: "window"; readonly id: string; readonly state: QuotaWindowState }
+  | { readonly kind: "text"; readonly id: string; readonly label: string; readonly text: string };
+
+type MagpieMetricSource = {
+  readonly windows: readonly ServerProviderUsageWindow[];
+  readonly balance?: string | undefined;
+  readonly balanceParts?: readonly MagpieQuotaBalancePart[] | undefined;
+};
+
+function magpieMetrics(
+  parts: readonly MagpieQuotaBalancePart[],
+  now: number,
+  fallbackLabel: string,
+): readonly MagpieMetric[] {
+  // Magpie reports used percentages; every card in this rail shows remaining quota.
+  return parts.flatMap((part, index): readonly MagpieMetric[] => {
+    const label = part.label ?? fallbackLabel;
+    const id = `${label}-${index}`;
+    if (part.percent === undefined) return [{ kind: "text", id, label, text: part.text }];
+    const remaining = Math.round(100 - part.percent);
+    return [
+      {
+        kind: "window",
+        id,
+        state: toQuotaWindowState(
+          {
+            id: `magpie-balance-${id}`,
+            kind: "session",
+            label,
+            usedPercent: 100 - remaining,
+          },
+          now,
+        ),
+      },
+    ];
+  });
+}
+
+function resolveQuotaEntry(source: MagpieMetricSource, now: number, fallbackLabel: string) {
+  const windows = source.windows.filter((window) => Date.parse(window.resetsAt ?? "") > now);
+  const parts = source.balanceParts?.length
+    ? source.balanceParts
+    : source.balance !== undefined
+      ? [{ text: source.balance }]
+      : [];
+  const metrics = magpieMetrics(parts, now, fallbackLabel);
+  return {
+    windows,
+    parts,
+    rows: metrics.flatMap((metric) => (metric.kind === "window" ? [metric] : [])),
+    texts: metrics.flatMap((metric) => (metric.kind === "text" ? [metric] : [])),
+  };
+}
+
+function magpieStatusMessage(
+  status: MagpieGlmQuota["status"] | undefined,
+  canRefresh: boolean,
+  copy: ReturnType<typeof useDockCopy>,
+): string {
+  switch (status) {
+    case "noCard":
+      return copy.glmQuotaNoCard;
+    case "ambiguous":
+      return copy.glmQuotaAmbiguous;
+    case "unreachable":
+      return copy.glmQuotaUnreachable;
+    case "refreshFailed":
+      return copy.cpaQuotaRefreshFailed;
+    case undefined:
+      return copy.glmQuotaReading;
+    default:
+      return canRefresh ? copy.cpaQuotaUnconfirmed : copy.glmQuotaUnconfirmed;
+  }
+}
+
 export function RightRailGlmQuotaSlot({ scope }: { readonly scope: ScopedThreadRef }) {
   const config = useAtomValue(serverEnvironment.configValueAtom(scope.environmentId));
   const canRead = useAtomValue(
     serverEnvironment.readMagpieGlmQuota.permissionAtom(scope.environmentId),
   );
   const model = useStore(composerQuotaSelections, (selections) => selections.get(threadKey(scope)));
+  const minute = useNowMinute();
   const command = useAtomCommand(serverEnvironment.readMagpieGlmQuota, { reportFailure: false });
   const read = useStableCallback(async (...[target, signal]: Parameters<QuotaRead>) => {
     const result = await command(target, { signal });
@@ -63,7 +141,7 @@ export function RightRailGlmQuotaSlot({ scope }: { readonly scope: ScopedThreadR
   if (!canRead || !model) return null;
   const saved = config?.settings.magpieGlmQuota;
   const provider = config?.providers.find(
-    (provider) => provider.enabled && provider.instanceId === model.instanceId,
+    (entry) => entry.enabled && entry.instanceId === model.instanceId,
   );
   const origin = saved && magpieGatewayOrigin(saved.url);
   const gateway =
@@ -85,8 +163,9 @@ export function RightRailGlmQuotaSlot({ scope }: { readonly scope: ScopedThreadR
       : undefined;
   if (!binding && !gptBinding) return null;
   const modelName = provider?.models.find((entry) => entry.slug === model.model)?.name;
+  const now = toServerClock(scope.environmentId, Date.parse(`${minute}:00Z`));
   return (
-    <LiveGlmQuotaSelection
+    <GlmQuotaSelection
       key={saved?.revision}
       environmentId={scope.environmentId}
       binding={binding}
@@ -97,24 +176,9 @@ export function RightRailGlmQuotaSlot({ scope }: { readonly scope: ScopedThreadR
       model={model}
       modelName={modelName}
       read={read}
+      now={now}
     />
   );
-}
-
-type GlmQuotaSelectionProps = {
-  readonly environmentId: EnvironmentId;
-  readonly binding: MagpieGlmQuotaBinding | undefined;
-  readonly gptBinding?: MagpieGlmQuotaBinding | undefined;
-  readonly canRefreshCpa?: boolean;
-  readonly model: MagpieGlmQuotaInput | undefined;
-  readonly modelName?: string | undefined;
-  readonly read: QuotaRead;
-};
-
-function LiveGlmQuotaSelection(props: GlmQuotaSelectionProps) {
-  const minute = useNowMinute();
-  const now = toServerClock(props.environmentId, Date.parse(`${minute}:00Z`));
-  return <GlmQuotaSelection {...props} now={now} />;
 }
 
 export function GlmQuotaSelection({
@@ -126,7 +190,16 @@ export function GlmQuotaSelection({
   modelName,
   read,
   now,
-}: GlmQuotaSelectionProps & { readonly now: number }) {
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly binding: MagpieGlmQuotaBinding | undefined;
+  readonly gptBinding?: MagpieGlmQuotaBinding | undefined;
+  readonly canRefreshCpa?: boolean;
+  readonly model: MagpieGlmQuotaInput | undefined;
+  readonly modelName?: string | undefined;
+  readonly read: QuotaRead;
+  readonly now: number;
+}) {
   if (!model) return null;
   const family = magpieQuotaFamily(
     model.model,
@@ -136,7 +209,7 @@ export function GlmQuotaSelection({
   );
   if (!family) return null;
   return (
-    <MagpieQuotaReading
+    <MagpieQuotaCard
       key={JSON.stringify([environmentId, model.instanceId, model.model, family])}
       family={family}
       environmentId={environmentId}
@@ -148,7 +221,28 @@ export function GlmQuotaSelection({
   );
 }
 
-function MagpieQuotaReading({
+function MagpieTextMetrics({
+  items,
+}: {
+  readonly items: readonly Extract<MagpieMetric, { kind: "text" }>[];
+}) {
+  return (
+    <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
+      {items.map((item) => (
+        <span key={item.id} className="inline-flex min-w-0 items-baseline gap-1.5">
+          <span
+            aria-hidden="true"
+            className="size-[5px] shrink-0 -translate-y-px rounded-full border border-muted-foreground/70"
+          />
+          <span className="min-w-0 truncate">{item.label}</span>
+          <span className="shrink-0 font-medium text-foreground tabular-nums">{item.text}</span>
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function MagpieQuotaCard({
   family,
   environmentId,
   input,
@@ -163,6 +257,7 @@ function MagpieQuotaReading({
   readonly canRefresh: boolean;
   readonly now: number;
 }) {
+  const copy = useDockCopy();
   const [quota, setQuota] = useState<MagpieGlmQuota>();
   const controller = useRef<AbortController | null>(null);
   const { instanceId, model } = input;
@@ -197,139 +292,32 @@ function MagpieQuotaReading({
     setQuota(undefined);
     load(signal, canRefresh);
   }
-  return (
-    <MagpieQuotaCard
-      family={family}
-      quota={quota}
-      now={now}
-      canRefresh={canRefresh}
-      readAgain={readAgain}
-    />
-  );
-}
 
-type MagpieMetric =
-  | { readonly kind: "window"; readonly id: string; readonly state: GeminiQuotaWindowState }
-  | { readonly kind: "text"; readonly id: string; readonly label: string; readonly text: string };
+  if (quota?.status === "notApplicable" || quota?.status === "notConfigured") return null;
 
-function magpieMetrics(
-  parts: readonly MagpieQuotaBalancePart[],
-  now: number,
-  fallbackLabel: string,
-): readonly MagpieMetric[] {
-  // Magpie reports used percentages; every card in this rail shows remaining quota.
-  return parts.flatMap((part, index): readonly MagpieMetric[] => {
-    const label = part.label ?? fallbackLabel;
-    const id = `${label}-${index}`;
-    if (part.percent === undefined) return [{ kind: "text", id, label, text: part.text }];
-    const remaining = Math.round(100 - part.percent);
-    return [
-      {
-        kind: "window",
-        id,
-        state: toQuotaWindowState(
-          {
-            id: `magpie-balance-${id}`,
-            kind: "session",
-            label,
-            usedPercent: 100 - remaining,
-          },
-          now,
-        ),
-      },
-    ];
-  });
-}
-
-function MagpieTextMetrics({
-  items,
-}: {
-  readonly items: readonly Extract<MagpieMetric, { kind: "text" }>[];
-}) {
-  return (
-    <span className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-0.5">
-      {items.map((item) => (
-        <span key={item.id} className="inline-flex min-w-0 items-baseline gap-1.5">
-          <span
-            aria-hidden="true"
-            className="size-[5px] shrink-0 -translate-y-px rounded-full border border-muted-foreground/70"
-          />
-          <span className="min-w-0 truncate">{item.label}</span>
-          <span className="shrink-0 font-medium text-foreground tabular-nums">{item.text}</span>
-        </span>
-      ))}
-    </span>
-  );
-}
-
-function MagpieQuotaCard({
-  family,
-  quota,
-  now,
-  canRefresh,
-  readAgain,
-}: {
-  readonly family: MagpieQuotaFamily;
-  readonly quota: MagpieGlmQuota | undefined;
-  readonly now: number;
-  readonly canRefresh: boolean;
-  readonly readAgain: () => void;
-}) {
-  const copy = useDockCopy();
   const title = family === "gpt" ? copy.gptQuota : copy.glmQuota;
   const accent = MAGPIE_QUOTA_ACCENT[family];
   const fresh = quota?.status === "ready" && Date.parse(quota.expiresAt) > now ? quota : undefined;
-  const windows = fresh?.windows.filter((window) => Date.parse(window.resetsAt ?? "") > now) ?? [];
-  const parts = fresh?.balanceParts?.length
-    ? fresh.balanceParts
-    : fresh?.balance !== undefined
-      ? [{ text: fresh.balance }]
-      : [];
+  const topLevel = fresh
+    ? resolveQuotaEntry(fresh, now, copy.gptQuotaBalance)
+    : { windows: [], parts: [], rows: [], texts: [] };
   const accountLabelCounts = new Map<string, number>();
   const accounts =
     fresh?.accounts?.map((account) => {
       const seen = (accountLabelCounts.get(account.label) ?? 0) + 1;
       accountLabelCounts.set(account.label, seen);
-      const accountWindows = account.windows.filter(
-        (window) => Date.parse(window.resetsAt ?? "") > now,
-      );
-      const accountParts = account.balanceParts?.length
-        ? account.balanceParts
-        : account.balance !== undefined
-          ? [{ text: account.balance }]
-          : [];
-      const accountMetrics = magpieMetrics(accountParts, now, copy.gptQuotaBalance);
       return {
         ...account,
         key: seen === 1 ? account.label : `${account.label}:${seen}`,
-        windows: accountWindows,
-        rows: accountMetrics.flatMap((metric) => (metric.kind === "window" ? [metric] : [])),
-        texts: accountMetrics.flatMap((metric) => (metric.kind === "text" ? [metric] : [])),
+        ...resolveQuotaEntry(account, now, copy.gptQuotaBalance),
       };
     }) ?? [];
-  const metrics = magpieMetrics(parts, now, copy.gptQuotaBalance);
-  const rows = metrics.flatMap((metric) => (metric.kind === "window" ? [metric] : []));
-  const texts = metrics.flatMap((metric) => (metric.kind === "text" ? [metric] : []));
   const hasBody =
-    fresh !== undefined && (accounts.length > 0 || windows.length > 0 || parts.length > 0);
-  if (quota?.status === "notApplicable" || quota?.status === "notConfigured") return null;
+    fresh !== undefined &&
+    (accounts.length > 0 || topLevel.windows.length > 0 || topLevel.parts.length > 0);
   const actionLabel = canRefresh ? copy.cpaQuotaRefresh : copy.glmQuotaReadAgain;
-  const message = (() => {
-    switch (quota?.status) {
-      case "noCard":
-        return copy.glmQuotaNoCard;
-      case "ambiguous":
-        return copy.glmQuotaAmbiguous;
-      case "unreachable":
-        return copy.glmQuotaUnreachable;
-      case "refreshFailed":
-        return copy.cpaQuotaRefreshFailed;
-      case undefined:
-        return copy.glmQuotaReading;
-      default:
-        return canRefresh ? copy.cpaQuotaUnconfirmed : copy.glmQuotaUnconfirmed;
-    }
-  })();
+  const message = magpieStatusMessage(quota?.status, canRefresh, copy);
+
   return (
     <TooltipProvider>
       <section
@@ -404,7 +392,7 @@ function MagpieQuotaCard({
                       <MagpieTextMetrics items={account.texts} />
                     </div>
                   ))
-                : rows.map((row) => (
+                : topLevel.rows.map((row) => (
                     <QuotaProgressRow
                       key={row.id}
                       label={row.state.window.label}
@@ -414,7 +402,7 @@ function MagpieQuotaCard({
                     />
                   ))}
               {accounts.length === 0 &&
-                windows.map((window) => (
+                topLevel.windows.map((window) => (
                   <QuotaProgressRow
                     key={window.id}
                     label={window.kind === "session" ? copy.quotaFiveHour : copy.glmQuotaWeekly}
@@ -424,7 +412,7 @@ function MagpieQuotaCard({
                   />
                 ))}
               <footer className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1 border-t border-border/65 pt-2 text-3xs text-muted-foreground">
-                {accounts.length === 0 && <MagpieTextMetrics items={texts} />}
+                {accounts.length === 0 && <MagpieTextMetrics items={topLevel.texts} />}
                 <time dateTime={fresh.checkedAt} className="ml-auto shrink-0 tabular-nums">
                   {copy.glmQuotaReadAt.replace(
                     "{time}",
