@@ -15,11 +15,13 @@ import { afterAll, afterEach, beforeAll, describe, expect, vi } from "vite-plus/
 
 import {
   builtinFetchUsesHttp2,
+  clearWindowsSystemProxyCache,
   configureOutboundFetch,
   ignoreMacosTypeOfServiceEinval,
   installHttp1FetchDispatcher,
   makeProxyFetch,
   parseWindowsSystemProxy,
+  readWindowsSystemProxy,
   resolveEnvHttpProxy,
 } from "./outboundHttp.ts";
 
@@ -60,6 +62,7 @@ beforeAll(async () => {
 });
 
 afterEach(() => {
+  clearWindowsSystemProxyCache();
   Undici.setGlobalDispatcher(defaultDispatcher);
   NodeNet.setDefaultAutoSelectFamilyAttemptTimeout(defaultAttemptTimeout);
 });
@@ -215,6 +218,62 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
       httpsProxy: "http://127.0.0.1:8443/",
       noProxy: "localhost,127.0.0.1,::1",
     });
+  });
+
+  it("caches Windows system proxy reads for 30 seconds and coalesces concurrent lookups", async () => {
+    let now = 1_000;
+    let registryOutput = `
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    127.0.0.1:7893
+`;
+    const queryRegistry = vi.fn(async () => registryOutput);
+
+    // Non-Windows platforms bypass the registry query and cache entirely.
+    expect(
+      await readWindowsSystemProxy("darwin", { now: () => now, queryRegistry }),
+    ).toBeUndefined();
+    expect(queryRegistry).not.toHaveBeenCalled();
+
+    // Concurrent calls share a single in-flight lookup.
+    const [first, concurrent] = await Promise.all([
+      readWindowsSystemProxy("win32", { now: () => now, queryRegistry }),
+      readWindowsSystemProxy("win32", { now: () => now, queryRegistry }),
+    ]);
+    expect(first).toEqual({
+      httpProxy: "http://127.0.0.1:7893/",
+      httpsProxy: "http://127.0.0.1:7893/",
+      noProxy: "localhost,127.0.0.1,::1",
+    });
+    expect(concurrent).toEqual(first);
+    expect(queryRegistry).toHaveBeenCalledTimes(1);
+
+    // Subsequent calls within the 30-second TTL return the cached value without re-querying.
+    registryOutput = `
+    ProxyEnable    REG_DWORD    0x1
+    ProxyServer    REG_SZ    127.0.0.1:7894
+`;
+    now += 29_999;
+    expect(await readWindowsSystemProxy("win32", { now: () => now, queryRegistry })).toEqual(first);
+    expect(queryRegistry).toHaveBeenCalledTimes(1);
+
+    // Once the TTL expires, the next call refreshes from the registry.
+    now += 1;
+    expect(await readWindowsSystemProxy("win32", { now: () => now, queryRegistry })).toEqual({
+      httpProxy: "http://127.0.0.1:7894/",
+      httpsProxy: "http://127.0.0.1:7894/",
+      noProxy: "localhost,127.0.0.1,::1",
+    });
+    expect(queryRegistry).toHaveBeenCalledTimes(2);
+
+    // Clearing the cache forces an immediate re-read.
+    clearWindowsSystemProxyCache();
+    registryOutput = `
+    ProxyEnable    REG_DWORD    0x0
+`;
+    expect(
+      await readWindowsSystemProxy("win32", { now: () => now, queryRegistry }),
+    ).toBeUndefined();
+    expect(queryRegistry).toHaveBeenCalledTimes(3);
   });
 
   it.effect(

@@ -2483,16 +2483,15 @@ export function claudeQueryEnvironment(
       ? subagentPromptCacheTtl
       : undefined;
   const blockingMcpConnect = resume && environment.MCP_CONNECTION_NONBLOCKING === undefined;
-  // Claude Code 2.1+ hides TodoWrite/Task* tools for non-allowlisted/gateway models unless set.
-  const enableTodoTools = environment.CLAUDE_CODE_ENABLE_TODO_TOOLS === undefined;
-  if (promptCacheTtl === undefined && !blockingMcpConnect && !enableTodoTools) {
+  const { enableTodoToolsEnv } = resolveClaudeTaskProgressMode(environment);
+  if (promptCacheTtl === undefined && !blockingMcpConnect && !enableTodoToolsEnv) {
     return environment;
   }
   return {
     ...environment,
     ...(promptCacheTtl === undefined ? {} : { CLAUDE_CODE_PROMPT_CACHE_TTL: promptCacheTtl }),
     ...(blockingMcpConnect ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}),
-    ...(enableTodoTools ? { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" } : {}),
+    ...(enableTodoToolsEnv ? { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1" } : {}),
   };
 }
 
@@ -2623,11 +2622,27 @@ const CLAUDE_TODO_WRITE_INSTRUCTIONS = `
 T3 Code's Task Coordination panel shows your live progress from \`TodoWrite\`, which is deferred behind ToolSearch. Whenever a request involves more than a trivial one-step reply (including multi-file or multi-repo research, analysis, planning, or implementation with 3+ steps), call ToolSearch with \`select:TodoWrite\` before your main work, record 3-8 concise steps (marking the first \`in_progress\`), and update statuses as you advance (mark all \`completed\` before your final reply). Skip only for simple one-step questions or trivial single edits.
 `;
 
+export type ClaudeTaskProgressMode = "disabled" | "todo_write" | "tasks";
+
 function isClaudeEnvDisabled(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase();
   return (
     normalized === "0" || normalized === "false" || normalized === "off" || normalized === "no"
   );
+}
+
+export function resolveClaudeTaskProgressMode(environment: NodeJS.ProcessEnv | undefined): {
+  readonly mode: ClaudeTaskProgressMode;
+  readonly enableTodoToolsEnv: boolean;
+} {
+  if (isClaudeEnvDisabled(environment?.CLAUDE_CODE_ENABLE_TODO_TOOLS)) {
+    return { mode: "disabled", enableTodoToolsEnv: false };
+  }
+  return {
+    mode: isClaudeEnvDisabled(environment?.CLAUDE_CODE_ENABLE_TASKS) ? "todo_write" : "tasks",
+    // Claude Code 2.1+ hides TodoWrite/Task* tools for non-allowlisted/gateway models unless set.
+    enableTodoToolsEnv: environment?.CLAUDE_CODE_ENABLE_TODO_TOOLS === undefined,
+  };
 }
 
 const CLAUDE_TASK_PROGRESS_PROMPT_HOOK_TEXT =
@@ -2636,27 +2651,27 @@ const CLAUDE_TASK_PROGRESS_PROMPT_HOOK_TEXT =
 const CLAUDE_TODO_WRITE_PROMPT_HOOK_TEXT =
   "Task progress reporting: for any multi-step task (including multi-file or multi-repo research, analysis, planning, or 3+ step implementation), load TodoWrite via ToolSearch (`select:TodoWrite`) before reading files or running commands, record 3-8 concise steps (marking the first `in_progress`), and update statuses as you advance (all `completed` before finishing). Skip only for trivial one-step questions or single-line edits.";
 
-function claudeTaskProgressInstructions(environment: NodeJS.ProcessEnv | undefined): string {
-  if (isClaudeEnvDisabled(environment?.CLAUDE_CODE_ENABLE_TODO_TOOLS)) {
-    return "";
+function claudeTaskProgressInstructions(mode: ClaudeTaskProgressMode): string {
+  switch (mode) {
+    case "disabled":
+      return "";
+    case "todo_write":
+      return CLAUDE_TODO_WRITE_INSTRUCTIONS;
+    case "tasks":
+      return CLAUDE_TASK_PROGRESS_INSTRUCTIONS;
   }
-  if (isClaudeEnvDisabled(environment?.CLAUDE_CODE_ENABLE_TASKS)) {
-    return CLAUDE_TODO_WRITE_INSTRUCTIONS;
-  }
-  return CLAUDE_TASK_PROGRESS_INSTRUCTIONS;
 }
 
 // Claude Code 2.1+ freezes systemPromptSnapshot on --resume until compaction, so a
 // UserPromptSubmit hook ensures resumed threads and gateway models still receive it.
-function claudeTaskProgressPromptHook(
-  environment: NodeJS.ProcessEnv | undefined,
-): HookCallback | undefined {
-  if (isClaudeEnvDisabled(environment?.CLAUDE_CODE_ENABLE_TODO_TOOLS)) {
+function claudeTaskProgressPromptHook(mode: ClaudeTaskProgressMode): HookCallback | undefined {
+  if (mode === "disabled") {
     return undefined;
   }
-  const additionalContext = isClaudeEnvDisabled(environment?.CLAUDE_CODE_ENABLE_TASKS)
-    ? CLAUDE_TODO_WRITE_PROMPT_HOOK_TEXT
-    : CLAUDE_TASK_PROGRESS_PROMPT_HOOK_TEXT;
+  const additionalContext =
+    mode === "todo_write"
+      ? CLAUDE_TODO_WRITE_PROMPT_HOOK_TEXT
+      : CLAUDE_TASK_PROGRESS_PROMPT_HOOK_TEXT;
   return () =>
     Promise.resolve({
       hookSpecificOutput: {
@@ -2797,7 +2812,8 @@ export function makeClaudeQueryOptions(input: {
           },
         } as ClaudeSdkSettings);
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
-  const taskProgressPromptHook = claudeTaskProgressPromptHook(input.environment);
+  const taskProgressMode = resolveClaudeTaskProgressMode(input.environment).mode;
+  const taskProgressPromptHook = claudeTaskProgressPromptHook(taskProgressMode);
   const agentFeedback = input.mcpServers === undefined ? "off" : (input.agentFeedback ?? "off");
   const options: ClaudeAgentSdkQueryOptions = {
     model: compiledSelection.apiModelId,
@@ -2857,7 +2873,7 @@ export function makeClaudeQueryOptions(input: {
           agentFeedback,
           runtimePolicy: { cwd: input.cwd, workspace: input.workspace },
         }) +
-          claudeTaskProgressInstructions(input.environment) +
+          claudeTaskProgressInstructions(taskProgressMode) +
           (input.mcpServers?.[CLAUDE_T3_MCP_SERVER] === undefined
             ? ""
             : T3_CODE_ORCHESTRATION_INSTRUCTIONS +

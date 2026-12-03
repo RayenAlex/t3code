@@ -91,8 +91,12 @@ export function matchesMagpieGptRoute(
   );
 }
 
-export function isMagpieGlmDriver(driver: string): boolean {
+export function supportsMagpieQuotaDriver(driver: string): boolean {
   return driver === "claudeAgent" || driver === "codex";
+}
+
+export function isMagpieGlmDriver(driver: string): boolean {
+  return supportsMagpieQuotaDriver(driver);
 }
 
 const GLM_MODEL_PATTERN = /(?:^|[-_/\s])glm(?=[-_.0-9\s]|$)/i;
@@ -124,4 +128,50 @@ export function magpieQuotaFamily(
     return "gpt";
   }
   return undefined;
+}
+
+export interface MagpieQuotaRouteInput {
+  readonly model: string;
+  readonly modelName?: string | undefined;
+  readonly endpoint?: string | undefined;
+  readonly gatewayOrigin: string;
+  readonly glmAliases?: readonly string[] | undefined;
+  readonly gpt?:
+    | {
+        readonly enabled: boolean;
+        readonly provider?: string | undefined;
+        readonly routeOrigin?: string | undefined;
+        readonly modelAliases: readonly string[];
+      }
+    | undefined;
+}
+
+export type MagpieQuotaSelection =
+  | { readonly family: "glm"; readonly canRefresh: false }
+  | { readonly family: "gpt"; readonly provider: string; readonly canRefresh: boolean };
+
+export function resolveMagpieQuotaSelection(
+  input: MagpieQuotaRouteInput,
+): MagpieQuotaSelection | undefined {
+  const gpt =
+    input.gpt?.enabled &&
+    matchesMagpieGptRoute(input.endpoint, input.gatewayOrigin, input.gpt.routeOrigin)
+      ? input.gpt
+      : undefined;
+  const family = magpieQuotaFamily(
+    input.model,
+    input.modelName,
+    input.glmAliases,
+    gpt?.modelAliases,
+  );
+  if (!family) return undefined;
+  if (family === "glm") {
+    return { family: "glm", canRefresh: false };
+  }
+  const provider = gpt?.provider ?? "codex";
+  return {
+    family: "gpt",
+    provider,
+    canRefresh: provider === MAGPIE_CPA_PROVIDER,
+  };
 }

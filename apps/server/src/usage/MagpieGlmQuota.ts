@@ -1,13 +1,14 @@
 import {
   ClaudeSettings,
+  type MagpieGlmQuotaSettings,
   type ProviderInstanceConfig,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ServerProvider,
   TrimmedNonEmptyString,
-  isMagpieGlmDriver,
   magpieGatewayOrigin,
-  magpieQuotaFamily,
-  matchesMagpieGptRoute,
+  resolveMagpieQuotaSelection,
+  supportsMagpieQuotaDriver,
   MAGPIE_CPA_PROVIDER,
   MagpieQuotaBalancePart,
   type MagpieQuotaAccount,
@@ -57,6 +58,7 @@ const Config = Schema.fromJsonString(
     modelAliases: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   }),
 );
+type LegacyQuotaConfig = typeof Config.Type;
 const CardIdentity = Schema.Struct({
   provider: Schema.String,
   user: Schema.optional(Schema.String),
@@ -285,6 +287,149 @@ function readCards(response: HttpClientResponse.HttpClientResponse) {
   );
 }
 
+interface ResolvedQuotaConfig {
+  readonly saved: MagpieGlmQuotaSettings | undefined;
+  readonly config: MagpieGlmQuotaSettings | LegacyQuotaConfig;
+  readonly origin: string;
+}
+
+interface ResolvedQuotaTarget {
+  readonly origin: string;
+  readonly family: MagpieQuotaFamily;
+  readonly cardProvider: string;
+  readonly cardKinds: readonly string[];
+  readonly cardUser: string | undefined;
+}
+
+interface MatchedQuotaCard {
+  readonly raw: unknown;
+  readonly user: string | undefined;
+  readonly alias: string | undefined;
+}
+
+type QuotaStep<A> =
+  | { readonly _tag: "ok"; readonly value: A }
+  | { readonly _tag: "status"; readonly quota: Quota };
+
+function resolveQuotaConfig(
+  saved: MagpieGlmQuotaSettings | undefined,
+  legacy: LegacyQuotaConfig | undefined,
+  legacyOrigin: string | undefined,
+  instanceId: ProviderInstanceId,
+): QuotaStep<ResolvedQuotaConfig> {
+  if (saved && !saved.enabled && !saved.gpt?.enabled) {
+    return { _tag: "status", quota: { status: "notConfigured" } };
+  }
+  const config = saved ?? legacy;
+  const origin = saved ? magpieGatewayOrigin(saved.url) : legacyOrigin;
+  if (!origin || !config) {
+    return { _tag: "status", quota: { status: "notConfigured" } };
+  }
+  if (!saved && legacy?.instanceId !== instanceId) {
+    return { _tag: "status", quota: { status: "notApplicable" } };
+  }
+  return { _tag: "ok", value: { saved, config, origin } };
+}
+
+function resolveQuotaTarget(
+  resolvedConfig: ResolvedQuotaConfig,
+  providers: readonly ServerProvider[],
+  input: MagpieGlmQuotaInput,
+): QuotaStep<ResolvedQuotaTarget> {
+  const { saved, config, origin } = resolvedConfig;
+  const provider = providers.find(
+    (entry) => entry.enabled && entry.instanceId === input.instanceId,
+  );
+  if (
+    !provider ||
+    (saved ? !supportsMagpieQuotaDriver(provider.driver) : provider.auth.endpoint !== origin)
+  ) {
+    return { _tag: "status", quota: { status: "notApplicable" } };
+  }
+  const modelName = provider.models?.find((entry) => entry.slug === input.model)?.name;
+  const selection = resolveMagpieQuotaSelection({
+    model: input.model,
+    modelName,
+    endpoint: provider.auth.endpoint,
+    gatewayOrigin: origin,
+    glmAliases: !saved || saved.enabled ? (config.modelAliases ?? []) : undefined,
+    gpt: saved?.gpt,
+  });
+  if (!selection || (input.refresh && !selection.canRefresh)) {
+    return { _tag: "status", quota: { status: "notApplicable" } };
+  }
+  if (selection.family === "gpt") {
+    return {
+      _tag: "ok",
+      value: {
+        origin,
+        family: "gpt",
+        cardProvider: selection.provider,
+        cardKinds:
+          selection.provider !== "codex" ? ["subscription", "plan", "balance"] : ["subscription"],
+        cardUser: saved?.gpt?.user,
+      },
+    };
+  }
+  return {
+    _tag: "ok",
+    value: {
+      origin,
+      family: "glm",
+      cardProvider: config.provider,
+      cardKinds: [config.kind ?? "plan"],
+      cardUser: config.user ?? "",
+    },
+  };
+}
+
+function matchQuotaCards(
+  data: readonly unknown[],
+  target: ResolvedQuotaTarget,
+): MatchedQuotaCard[] {
+  return data.flatMap((raw) => {
+    const card = Option.getOrUndefined(decodeCardIdentity(raw));
+    if (
+      !card ||
+      card.from ||
+      card.provider !== target.cardProvider ||
+      !target.cardKinds.includes(card.kind)
+    ) {
+      return [];
+    }
+    const matchesUser =
+      (card.user ?? "") === target.cardUser ||
+      (target.family === "gpt" && (!target.cardUser || card.alias === target.cardUser));
+    return matchesUser ? [{ raw, user: card.user, alias: card.alias }] : [];
+  });
+}
+
+function assembleQuotaResult(
+  matches: readonly MatchedQuotaCard[],
+  target: Pick<ResolvedQuotaTarget, "family" | "cardUser">,
+  now: number,
+): Quota {
+  if (matches.length === 0) return { status: "noCard" };
+  if (matches.length > 1) {
+    return target.family === "gpt" && !target.cardUser
+      ? aggregateGptQuotas(matches, now)
+      : { status: "ambiguous" };
+  }
+  return toQuota(matches[0]?.raw, now, target.family);
+}
+
+const resolveGatewayHeaders = Effect.fn("MagpieGlmQuota.resolveGatewayHeaders")(function* (
+  saved: MagpieGlmQuotaSettings | undefined,
+  instance: ProviderInstanceConfig | undefined,
+): Effect.fn.Return<Readonly<Record<string, string>>, never, FileSystem.FileSystem | Path.Path> {
+  if (!saved) {
+    return yield* gatewayHeaders(instance);
+  }
+  return saved.gatewayKey && saved.gatewayKey !== SECRET_REDACTED
+    ? { authorization: `Bearer ${saved.gatewayKey}` }
+    : {};
+});
+
 export class MagpieGlmQuota extends Context.Service<
   MagpieGlmQuota,
   {
@@ -318,103 +463,77 @@ const make = Effect.gen(function* () {
         Effect.timeout(timeoutMs),
         Effect.option,
       );
+  const loadMatchingCards = Effect.fn("MagpieGlmQuota.loadMatchingCards")(function* (
+    target: ResolvedQuotaTarget,
+    headers: Readonly<Record<string, string>>,
+    refresh: boolean,
+  ): Effect.fn.Return<QuotaStep<MatchedQuotaCard[]>> {
+    const reply = yield* fetchCards(
+      HttpClientRequest.get(`${target.origin}${CARDS_PATH}`),
+      headers,
+      CARDS_TIMEOUT_MS,
+    );
+    if (Option.isNone(reply)) {
+      return { _tag: "status", quota: { status: "unreachable" } };
+    }
+    const matches = matchQuotaCards(reply.value.data, target);
+    if (!refresh) {
+      return { _tag: "ok", value: matches };
+    }
+    if (matches.length > 1) {
+      return { _tag: "status", quota: { status: "ambiguous" } };
+    }
+    const user = matches[0]?.user;
+    // Magpie's refresh uses the account's user, not its display alias.
+    if (target.cardUser && !user) {
+      return { _tag: "status", quota: { status: "noCard" } };
+    }
+    const query = new URLSearchParams({
+      provider: MAGPIE_CPA_PROVIDER,
+      ...(user ? { user } : {}),
+    });
+    const refreshed = yield* fetchCards(
+      HttpClientRequest.post(`${target.origin}${REFRESH_PATH}?${query}`),
+      headers,
+      REFRESH_TIMEOUT_MS,
+    );
+    if (Option.isNone(refreshed)) {
+      return { _tag: "status", quota: { status: "refreshFailed" } };
+    }
+    return {
+      _tag: "ok",
+      value: matchQuotaCards(refreshed.value.data, target).filter(
+        (card) => !user || card.user === user,
+      ),
+    };
+  });
   const read = Effect.fn("MagpieGlmQuota.read")(function* (
     input: MagpieGlmQuotaInput,
   ): Effect.fn.Return<Quota, never, FileSystem.FileSystem | Path.Path> {
     const settings = yield* getSettings.pipe(Effect.option);
     if (Option.isNone(settings)) return { status: "unreachable" };
-    const saved = settings.value.magpieGlmQuota;
-    if (saved && !saved.enabled && !saved.gpt?.enabled) return { status: "notConfigured" };
-    const config = saved ?? legacy;
-    const origin = saved ? magpieGatewayOrigin(saved.url) : legacyOrigin;
-    if (!origin || !config) return { status: "notConfigured" };
-    if (!saved && legacy?.instanceId !== input.instanceId) {
-      return { status: "notApplicable" };
-    }
+
+    const resolvedConfig = resolveQuotaConfig(
+      settings.value.magpieGlmQuota ?? undefined,
+      legacy,
+      legacyOrigin,
+      input.instanceId,
+    );
+    if (resolvedConfig._tag === "status") return resolvedConfig.quota;
+
     const providers = yield* getProviders;
-    const provider = providers.find(
-      (entry) => entry.enabled && entry.instanceId === input.instanceId,
+    const resolvedTarget = resolveQuotaTarget(resolvedConfig.value, providers, input);
+    if (resolvedTarget._tag === "status") return resolvedTarget.quota;
+
+    const headers = yield* resolveGatewayHeaders(
+      resolvedConfig.value.saved,
+      settings.value.providerInstances[input.instanceId],
     );
-    if (
-      !provider ||
-      (saved ? !isMagpieGlmDriver(provider.driver) : provider.auth.endpoint !== origin)
-    ) {
-      return { status: "notApplicable" };
-    }
-    const modelName = provider.models?.find((entry) => entry.slug === input.model)?.name;
-    const gpt =
-      saved?.gpt?.enabled &&
-      matchesMagpieGptRoute(provider.auth.endpoint, origin, saved.gpt.routeOrigin)
-        ? saved.gpt
-        : undefined;
-    const family = magpieQuotaFamily(
-      input.model,
-      modelName,
-      !saved || saved.enabled ? (config.modelAliases ?? []) : undefined,
-      gpt?.modelAliases,
-    );
-    if (!family) return { status: "notApplicable" };
-    const gptProvider = gpt?.provider;
-    if (input.refresh && (family !== "gpt" || gptProvider !== MAGPIE_CPA_PROVIDER)) {
-      return { status: "notApplicable" };
-    }
-    const cardProvider = family === "gpt" ? (gptProvider ?? "codex") : config.provider;
-    const cardKinds =
-      family === "gpt"
-        ? gptProvider && gptProvider !== "codex"
-          ? ["subscription", "plan", "balance"]
-          : ["subscription"]
-        : [config.kind ?? "plan"];
-    const cardUser = family === "gpt" ? gpt?.user : (config.user ?? "");
-    const headers = saved
-      ? saved.gatewayKey && saved.gatewayKey !== SECRET_REDACTED
-        ? { authorization: `Bearer ${saved.gatewayKey}` }
-        : {}
-      : yield* gatewayHeaders(settings.value.providerInstances[input.instanceId]);
-    const matchCards = (data: readonly unknown[]) =>
-      data.flatMap((raw) => {
-        const card = Option.getOrUndefined(decodeCardIdentity(raw));
-        return card &&
-          !card.from &&
-          card.provider === cardProvider &&
-          cardKinds.includes(card.kind) &&
-          ((card.user ?? "") === cardUser ||
-            (family === "gpt" && (!cardUser || card.alias === cardUser)))
-          ? [{ raw, user: card.user, alias: card.alias }]
-          : [];
-      });
-    const reply = yield* fetchCards(
-      HttpClientRequest.get(`${origin}${CARDS_PATH}`),
-      headers,
-      CARDS_TIMEOUT_MS,
-    );
-    if (Option.isNone(reply)) return { status: "unreachable" };
-    let matches = matchCards(reply.value.data);
-    if (input.refresh) {
-      if (matches.length > 1) return { status: "ambiguous" };
-      const user = matches[0]?.user;
-      // Magpie's refresh uses the account's user, not its display alias.
-      if (cardUser && !user) return { status: "noCard" };
-      const query = new URLSearchParams({
-        provider: MAGPIE_CPA_PROVIDER,
-        ...(user ? { user } : {}),
-      });
-      const refreshed = yield* fetchCards(
-        HttpClientRequest.post(`${origin}${REFRESH_PATH}?${query}`),
-        headers,
-        REFRESH_TIMEOUT_MS,
-      );
-      if (Option.isNone(refreshed)) return { status: "refreshFailed" };
-      matches = matchCards(refreshed.value.data).filter((card) => !user || card.user === user);
-    }
-    if (matches.length === 0) return { status: "noCard" };
+    const loaded = yield* loadMatchingCards(resolvedTarget.value, headers, input.refresh === true);
+    if (loaded._tag === "status") return loaded.quota;
+
     const now = yield* DateTime.nowAsDate.pipe(Effect.map((date) => date.getTime()));
-    if (matches.length > 1) {
-      return family === "gpt" && !cardUser
-        ? aggregateGptQuotas(matches, now)
-        : { status: "ambiguous" };
-    }
-    return toQuota(matches[0]?.raw, now, family);
+    return assembleQuotaResult(loaded.value, resolvedTarget.value, now);
   });
   return MagpieGlmQuota.of({
     read,

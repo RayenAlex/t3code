@@ -11,6 +11,20 @@ const requireUndici = NodeModule.createRequire(import.meta.url);
 const LOOPBACK_NO_PROXY = ["localhost", "127.0.0.1", "::1"] as const;
 const WINDOWS_PROXY_REGISTRY_KEY =
   "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+const WINDOWS_PROXY_CACHE_TTL_MS = 30_000;
+
+interface WindowsSystemProxyCacheEntry {
+  readonly expiresAt: number;
+  readonly value: HttpProxySettings | undefined;
+}
+
+let windowsSystemProxyCache: WindowsSystemProxyCacheEntry | undefined;
+let windowsSystemProxyInFlight: Promise<HttpProxySettings | undefined> | undefined;
+
+export function clearWindowsSystemProxyCache(): void {
+  windowsSystemProxyCache = undefined;
+  windowsSystemProxyInFlight = undefined;
+}
 
 export interface HttpProxySettings {
   readonly httpProxy?: string;
@@ -120,11 +134,7 @@ export function parseWindowsSystemProxy(registryOutput: string): HttpProxySettin
   };
 }
 
-export function readWindowsSystemProxy(
-  // oxlint-disable-next-line t3code/no-global-process-runtime -- Defaults to current host platform when called outside Effect.
-  platform: NodeJS.Platform = process.platform,
-): Promise<HttpProxySettings | undefined> {
-  if (platform !== "win32") return Promise.resolve(undefined);
+function queryWindowsProxyRegistry(): Promise<string | undefined> {
   return new Promise((resolve) => {
     try {
       NodeChildProcess.execFile(
@@ -132,7 +142,7 @@ export function readWindowsSystemProxy(
         ["query", WINDOWS_PROXY_REGISTRY_KEY],
         { encoding: "utf8", timeout: 2_000, windowsHide: true },
         (error, stdout) => {
-          resolve(error ? undefined : parseWindowsSystemProxy(stdout));
+          resolve(error ? undefined : stdout);
         },
       );
     } catch {
@@ -141,17 +151,62 @@ export function readWindowsSystemProxy(
   });
 }
 
-export function createHttp1ProxyDispatcher(proxy: HttpProxySettings): Undici.Dispatcher {
-  const undici = requireUndici("undici") as typeof Undici;
+export function readWindowsSystemProxy(
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- Defaults to current host platform when called outside Effect.
+  platform: NodeJS.Platform = process.platform,
+  options?: {
+    readonly now?: () => number;
+    readonly queryRegistry?: () => Promise<string | undefined>;
+  },
+): Promise<HttpProxySettings | undefined> {
+  if (platform !== "win32") return Promise.resolve(undefined);
+  const now = options?.now ?? Date.now;
+  if (windowsSystemProxyCache && now() < windowsSystemProxyCache.expiresAt) {
+    return Promise.resolve(windowsSystemProxyCache.value);
+  }
+  if (windowsSystemProxyInFlight) {
+    return windowsSystemProxyInFlight;
+  }
+  const queryRegistry = options?.queryRegistry ?? queryWindowsProxyRegistry;
+  const pending = queryRegistry()
+    .then((stdout) => (stdout === undefined ? undefined : parseWindowsSystemProxy(stdout)))
+    .catch(() => undefined)
+    .then((value) => {
+      if (windowsSystemProxyInFlight === pending) {
+        windowsSystemProxyCache = {
+          expiresAt: now() + WINDOWS_PROXY_CACHE_TTL_MS,
+          value,
+        };
+        windowsSystemProxyInFlight = undefined;
+      }
+      return value;
+    });
+  windowsSystemProxyInFlight = pending;
+  return pending;
+}
+
+function makeHttp1EnvProxyAgent(
+  undici: typeof Undici,
+  proxy?: HttpProxySettings,
+): Undici.Dispatcher {
   return new undici.EnvHttpProxyAgent({
-    // Pass empty strings for absent sides so EnvHttpProxyAgent never falls back to an invalid process.env value.
-    httpProxy: proxy.httpProxy ?? "",
-    httpsProxy: proxy.httpsProxy ?? "",
-    noProxy: proxy.noProxy ?? LOOPBACK_NO_PROXY.join(","),
+    ...(proxy
+      ? {
+          // Pass empty strings for absent sides so EnvHttpProxyAgent never falls back to an invalid process.env value.
+          httpProxy: proxy.httpProxy ?? "",
+          httpsProxy: proxy.httpsProxy ?? "",
+          noProxy: buildNoProxy(proxy.noProxy),
+        }
+      : {}),
     allowH2: false,
     // ProxyAgent's connector forces h2 and ignores allowH2; replace it for HTTPS proxies.
     clientFactory: (origin) => new undici.Pool(origin, { allowH2: false }),
   });
+}
+
+export function createHttp1ProxyDispatcher(proxy: HttpProxySettings): Undici.Dispatcher {
+  const undici = requireUndici("undici") as typeof Undici;
+  return makeHttp1EnvProxyAgent(undici, proxy);
 }
 
 export function makeProxyFetch(proxy: HttpProxySettings): {
@@ -184,13 +239,7 @@ export function installHttp1FetchDispatcher(): void {
   // Node's agent comes from its internal undici copy, so `instanceof` against the npm class is false.
   const usesEnvProxy = undici.getGlobalDispatcher().constructor.name === "EnvHttpProxyAgent";
   undici.setGlobalDispatcher(
-    usesEnvProxy
-      ? new undici.EnvHttpProxyAgent({
-          allowH2: false,
-          // ProxyAgent's connector forces h2 and ignores allowH2; replace it for HTTPS proxies.
-          clientFactory: (origin) => new undici.Pool(origin, { allowH2: false }),
-        })
-      : new undici.Agent({ allowH2: false }),
+    usesEnvProxy ? makeHttp1EnvProxyAgent(undici) : new undici.Agent({ allowH2: false }),
   );
 }
 
@@ -211,7 +260,10 @@ function closeDispatcherSafely(dispatcher: Undici.Dispatcher | undefined): void 
   void dispatcher.close().catch(() => undefined);
 }
 
-/** Honors HTTP_PROXY/HTTPS_PROXY across Node/Electron versions while keeping fetch on HTTP/1.1. */
+/**
+ * Honors HTTP_PROXY/HTTPS_PROXY across Node/Electron versions while keeping fetch on HTTP/1.1
+ * to avoid uncaught idle-timeout errors on h2 streams (https://github.com/nodejs/undici/issues/5936).
+ */
 export function configureOutboundFetch(env: NodeJS.ProcessEnv = process.env): void {
   const undici = requireUndici("undici") as typeof Undici;
   const proxy = resolveEnvHttpProxy(env);
@@ -259,11 +311,6 @@ export function configureOutboundFetch(env: NodeJS.ProcessEnv = process.env): vo
       dispatcher: installed,
     };
   }
-}
-
-/** Avoids uncaught idle-timeout errors on h2 streams (https://github.com/nodejs/undici/issues/5936). */
-export function keepOutboundFetchOnHttp1(): void {
-  configureOutboundFetch();
 }
 
 // @types/node does not declare setTypeOfService yet.
