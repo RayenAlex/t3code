@@ -1,7 +1,9 @@
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
+import { htmlRenderFileName, htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
 import { useState } from "react";
 
+import { useLongLivedAssetUrl } from "../../assets/longLivedAssetUrls";
+import { HtmlRenderDocument } from "../../components/files/BrowserDocumentFrame";
 import { cn } from "../../lib/utils";
 import { observeResize } from "../../lib/observeResize";
 import {
@@ -15,11 +17,12 @@ import {
 } from "../core/prototypes";
 import { useDockCopy } from "../host/panelContext";
 import { AnnotationLayer } from "./AnnotationLayer";
-import { PrototypeFrame } from "./PrototypeFrame";
 import { type PrototypeMode, usePrototypeStore } from "./prototypeStore";
 
-/** The frame's border and padding on both sides of the page: 1px and 10px each. */
-const STAGE_CHROME_PX = 22;
+/** Horizontal frame border and padding around the page: 1px and 10px on each side. */
+export const STAGE_CHROME_PX = 22;
+/** Vertical chrome of the stage frame: 24px caption bar, border, and vertical padding. */
+export const STAGE_VERTICAL_CHROME_PX = 48;
 const STAGE_PAGE_WIDTHS = {
   desktop: PROTOTYPE_DESKTOP_MIN_WIDTH,
   tablet: PROTOTYPE_VIEWPORT_WIDTHS.tablet ?? PROTOTYPE_DESKTOP_MIN_WIDTH,
@@ -76,6 +79,13 @@ export function PrototypeStage(props: {
     setContentHeight(height);
     props.onContentHeight?.(height);
   };
+  const assetUrl = useLongLivedAssetUrl(props.environmentId, {
+    _tag: "attachment",
+    attachmentId: variant.htmlRender.attachmentId,
+    fileName: htmlRenderFileName(variant.htmlRender.title),
+    mimeType: "text/html",
+    disposition: "inline",
+  });
   // Until the column is measured, the page shows at its own width.
   const inner =
     columnWidth === null ? STAGE_PAGE_WIDTHS[viewport] : Math.max(columnWidth - STAGE_CHROME_PX, 1);
@@ -132,12 +142,20 @@ export function PrototypeStage(props: {
                 transformOrigin: "top left",
               }}
             >
-              <PrototypeFrame
-                environmentId={props.environmentId}
-                threadRef={props.threadRef}
-                htmlRender={variant.htmlRender}
-                onContentHeight={handleContentHeight}
-              />
+              {assetUrl._tag === "Success" ? (
+                <HtmlRenderDocument
+                  src={assetUrl.url}
+                  title={variant.htmlRender.title}
+                  threadRef={props.threadRef}
+                  className="block size-full"
+                  containScroll
+                  onContentHeight={handleContentHeight}
+                />
+              ) : assetUrl._tag === "Failure" ? (
+                <p className="flex size-full items-center justify-center p-4 text-center text-xs text-muted-foreground">
+                  {copy.protoLoadFailed}
+                </p>
+              ) : null}
               {props.annotate ? (
                 <AnnotationLayer
                   active={props.mode === "annotate"}

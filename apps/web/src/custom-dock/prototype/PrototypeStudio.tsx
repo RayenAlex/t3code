@@ -10,16 +10,7 @@ import {
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import {
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type CSSProperties,
-  type ReactNode,
-} from "react";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -28,7 +19,7 @@ import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isElectron } from "../../env";
 import { observeResize } from "../../lib/observeResize";
-import { cn, isMacPlatform } from "../../lib/utils";
+import { cn } from "../../lib/utils";
 import { useThreadVisibleTurnItems } from "../../state/entities";
 import {
   STUDIO_ZOOM_STEP,
@@ -38,63 +29,22 @@ import {
   isPrototypeViewport,
   type PrototypeGroup,
   type PrototypeVariant,
-  type PrototypeViewport,
 } from "../core/prototypes";
 import { useDockCopy } from "../host/panelContext";
 import { AnnotationRail } from "./AnnotationRail";
-import { PrototypeDecisions } from "./PrototypeDecisions";
-import { PrototypeStage } from "./PrototypeStage";
-import { PrototypeVariantPills } from "./PrototypeVariantPills";
-import { prototypeViewportLabel, stagePrototypeMessage } from "./prototypeMessages";
 import {
-  readPrototypeView,
-  usePrototypeStore,
-  type PrototypeOriginRect,
-  type PrototypeStudioState,
-} from "./prototypeStore";
+  PROTOTYPE_VIEWPORTS,
+  PrototypeDecisions,
+  PrototypeVariantPills,
+  handleVariantShortcutKey,
+  isEditableKeyTarget,
+} from "./PrototypeControls";
+import { PrototypeStage, STAGE_CHROME_PX, STAGE_VERTICAL_CHROME_PX } from "./PrototypeStage";
+import { prototypeViewportLabel, stagePrototypeMessage } from "./prototypeMessages";
+import { readPrototypeView, usePrototypeStore, type PrototypeStudioState } from "./prototypeStore";
+import { useMacosWindowTrafficLightInset } from "./useMacosWindowFullscreen";
 
-const STUDIO_VIEWPORTS: readonly PrototypeViewport[] = ["desktop", "tablet", "mobile"];
-const MACOS_TRAFFIC_LIGHTS_LEFT_INSET = "var(--desktop-window-controls-inset, 90px)";
 const NARROW_STUDIO_BREAKPOINT_PX = 768;
-const STAGE_FRAME_HORIZONTAL_CHROME_PX = 22;
-const STAGE_FRAME_VERTICAL_CHROME_PX = 48;
-const ENTER_DURATION_MS = 260;
-const EXIT_DURATION_MS = 200;
-
-let windowFullscreenSnapshot: boolean | null = null;
-
-function macosDesktopBridge() {
-  if (!isElectron || !isMacPlatform(navigator.platform)) return null;
-  return window.desktopBridge ?? null;
-}
-
-function subscribeToWindowFullscreen(onChange: () => void): () => void {
-  const bridge = macosDesktopBridge();
-  if (
-    typeof bridge?.getWindowFullscreenState !== "function" ||
-    typeof bridge.onWindowFullscreenStateChange !== "function"
-  ) {
-    return () => {};
-  }
-  const unsubscribe = bridge.onWindowFullscreenStateChange((fullscreen) => {
-    windowFullscreenSnapshot = fullscreen;
-    onChange();
-  });
-  windowFullscreenSnapshot = bridge.getWindowFullscreenState();
-  return () => {
-    unsubscribe();
-    windowFullscreenSnapshot = null;
-  };
-}
-
-function readWindowFullscreen(): boolean {
-  if (windowFullscreenSnapshot === null) {
-    const getWindowFullscreenState = macosDesktopBridge()?.getWindowFullscreenState;
-    windowFullscreenSnapshot =
-      typeof getWindowFullscreenState === "function" ? getWindowFullscreenState() : false;
-  }
-  return windowFullscreenSnapshot;
-}
 
 function subscribeToNarrowViewport(onChange: () => void): () => void {
   window.addEventListener("resize", onChange);
@@ -103,48 +53,6 @@ function subscribeToNarrowViewport(onChange: () => void): () => void {
 
 function readNarrowViewport(): boolean {
   return typeof window !== "undefined" && window.innerWidth < NARROW_STUDIO_BREAKPOINT_PX;
-}
-
-function studioMotionAllowed(): boolean {
-  if (typeof window === "undefined") return false;
-  if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return false;
-  if (document.querySelector('[data-panel-animations="false"]') !== null) return false;
-  return true;
-}
-
-function liveCardRect(groupId: string): PrototypeOriginRect | null {
-  for (const candidate of document.querySelectorAll<HTMLElement>("[data-prototype-card]")) {
-    if (candidate.dataset.prototypeCard !== groupId) continue;
-    const rect = candidate.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-    }
-  }
-  return null;
-}
-
-function flipFrameForRect(rect: PrototypeOriginRect | null): Keyframe {
-  if (rect === null || window.innerWidth <= 0 || window.innerHeight <= 0) {
-    return {
-      transform: "translate3d(0, 10px, 0) scale(0.965)",
-      borderRadius: "14px",
-      opacity: 0,
-    };
-  }
-  const sx = Math.max(0.12, Math.min(1, rect.width / window.innerWidth));
-  const sy = Math.max(0.12, Math.min(1, rect.height / window.innerHeight));
-  return {
-    transform: `translate3d(${rect.left}px, ${rect.top}px, 0) scale(${sx}, ${sy})`,
-    borderRadius: "16px",
-    opacity: 0.9,
-  };
-}
-
-function cancelAnimations(animations: Animation[]): void {
-  for (const anim of animations) {
-    anim.cancel();
-  }
-  animations.length = 0;
 }
 
 function Pane({
@@ -172,6 +80,67 @@ function Pane({
         />
       </div>
       {children}
+    </div>
+  );
+}
+
+function StudioZoomDock({ activeScale }: { readonly activeScale: number }) {
+  const copy = useDockCopy();
+  const zoomMode = usePrototypeStore((state) => state.studioZoomMode);
+  const manualZoom = usePrototypeStore((state) => state.studioManualZoom);
+  const setStudioZoomFit = usePrototypeStore((state) => state.setStudioZoomFit);
+  const setStudioManualZoom = usePrototypeStore((state) => state.setStudioManualZoom);
+  const stepStudioZoom = usePrototypeStore((state) => state.stepStudioZoom);
+  const isActualZoom = zoomMode === "manual" && Math.abs(manualZoom - 1) < 0.01;
+  return (
+    <div className="pointer-events-none sticky bottom-3 z-30 flex justify-center px-3">
+      <div
+        role="group"
+        aria-label={copy.protoStudioZoomLabel}
+        data-prototype-zoom-dock
+        className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-border bg-card/92 px-2 py-1 shadow-md backdrop-blur-md"
+      >
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={copy.protoStudioZoomOut}
+          onClick={() => stepStudioZoom(-STUDIO_ZOOM_STEP, activeScale)}
+        >
+          <MinusIcon className="size-3.5" />
+        </Button>
+        <span
+          data-prototype-zoom-value
+          className="min-w-11 text-center font-mono text-xs text-muted-foreground tabular-nums"
+        >
+          {Math.round(activeScale * 100)}%
+        </span>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={copy.protoStudioZoomIn}
+          onClick={() => stepStudioZoom(STUDIO_ZOOM_STEP, activeScale)}
+        >
+          <PlusIcon className="size-3.5" />
+        </Button>
+        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
+        <Button
+          size="xs"
+          variant={zoomMode === "fit" ? "secondary" : "ghost"}
+          aria-pressed={zoomMode === "fit"}
+          onClick={setStudioZoomFit}
+        >
+          <Maximize2Icon className="size-3" />
+          {copy.protoStudioZoomFit}
+        </Button>
+        <Button
+          size="xs"
+          variant={isActualZoom ? "secondary" : "ghost"}
+          aria-pressed={isActualZoom}
+          onClick={() => setStudioManualZoom(1)}
+        >
+          {copy.protoStudioZoomActual}
+        </Button>
+      </div>
     </div>
   );
 }
@@ -204,7 +173,6 @@ function PrototypeStudioSession({
   const setStudioCompare = usePrototypeStore((state) => state.setStudioCompare);
   const setStudioViewport = usePrototypeStore((state) => state.setStudioViewport);
   const setStudioZoomFit = usePrototypeStore((state) => state.setStudioZoomFit);
-  const setStudioManualZoom = usePrototypeStore((state) => state.setStudioManualZoom);
   const stepStudioZoom = usePrototypeStore((state) => state.stepStudioZoom);
   const toggleStudioRail = usePrototypeStore((state) => state.toggleStudioRail);
   const setStudioRightId = usePrototypeStore((state) => state.setStudioRightId);
@@ -212,19 +180,8 @@ function PrototypeStudioSession({
   const selectVariant = usePrototypeStore((state) => state.selectVariant);
 
   const isNarrow = useSyncExternalStore(subscribeToNarrowViewport, readNarrowViewport);
-  const isWindowFullscreen = useSyncExternalStore(
-    subscribeToWindowFullscreen,
-    readWindowFullscreen,
-  );
-  const isMacosDesktop = isElectron && isMacPlatform(navigator.platform);
-  const needsMacTrafficLightInset = isMacosDesktop && !isWindowFullscreen;
+  const topbarStyle = useMacosWindowTrafficLightInset();
 
-  const backdropRef = useRef<HTMLDivElement>(null);
-  const shellRef = useRef<HTMLDivElement>(null);
-  const closingRef = useRef(false);
-  const sessionGenerationRef = useRef(0);
-  const exitAnimationsRef = useRef<Animation[]>([]);
-  const lastStudioRef = useRef(studio);
   const [stageSize, setStageSize] = useState<{
     readonly width: number;
     readonly height: number;
@@ -240,48 +197,6 @@ function PrototypeStudioSession({
       }
     });
   };
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates pending exit animations on unmount so a stale completion cannot close a reopened studio
-  useEffect(
-    () => () => {
-      sessionGenerationRef.current += 1;
-      cancelAnimations(exitAnimationsRef.current);
-    },
-    [],
-  );
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets an in-flight exit if the same group's studio is reopened before the exit animation finishes
-  useLayoutEffect(() => {
-    if (lastStudioRef.current === studio) return;
-    lastStudioRef.current = studio;
-    if (!closingRef.current) return;
-    sessionGenerationRef.current += 1;
-    closingRef.current = false;
-    cancelAnimations(exitAnimationsRef.current);
-  }, [studio]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives the imperative Web Animations FLIP mount transition on the studio DOM nodes
-  useLayoutEffect(() => {
-    const shell = shellRef.current;
-    const backdrop = backdropRef.current;
-    if (shell === null || !studioMotionAllowed() || typeof shell.animate !== "function") return;
-    const origin = studio.originRect ?? liveCardRect(group.id);
-    const enterAnim = shell.animate(
-      [
-        flipFrameForRect(origin),
-        { transform: "translate3d(0, 0, 0) scale(1, 1)", borderRadius: "0px", opacity: 1 },
-      ],
-      { duration: ENTER_DURATION_MS, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-    );
-    const backdropAnim = backdrop?.animate([{ opacity: 0 }, { opacity: 1 }], {
-      duration: 200,
-      easing: "ease-out",
-    });
-    return () => {
-      enterAnim.cancel();
-      backdropAnim?.cancel();
-    };
-  }, [group.id, studio.originRect]);
 
   const left = group.variants.find((variant) => variant.id === selectedId) ?? group.variants[0];
   const right =
@@ -313,14 +228,16 @@ function PrototypeStudioSession({
   const rawAvailHeight = stageSize === null ? 640 : Math.max(stageSize.height - stagePadY, 1);
 
   const layoutFor = (variant: PrototypeVariant) => {
-    const heightKey = `${variant.id}:${viewport}`;
-    const reportedHeight = measuredHeights[heightKey];
-    const approxWidth = Math.max(rawAvailWidth - STAGE_FRAME_HORIZONTAL_CHROME_PX, 1);
-    const estimatedHeight = htmlRenderFrameHeight(variant.htmlRender, approxWidth, reportedHeight);
+    const availableWidth = Math.max(rawAvailWidth - STAGE_CHROME_PX, 1);
+    const estimatedHeight = htmlRenderFrameHeight(
+      variant.htmlRender,
+      availableWidth,
+      measuredHeights[`${variant.id}:${viewport}`],
+    );
     return fitStudioPage({
       viewport,
-      availableWidth: Math.max(rawAvailWidth - STAGE_FRAME_HORIZONTAL_CHROME_PX, 1),
-      availableHeight: Math.max(rawAvailHeight - STAGE_FRAME_VERTICAL_CHROME_PX, 1),
+      availableWidth,
+      availableHeight: Math.max(rawAvailHeight - STAGE_VERTICAL_CHROME_PX, 1),
       pageHeight: estimatedHeight,
       zoomMode,
       manualZoom,
@@ -330,48 +247,14 @@ function PrototypeStudioSession({
   const leftLayout = left === undefined ? null : layoutFor(left);
   const rightLayout = side !== null ? layoutFor(side) : null;
   const activeScale = leftLayout?.scale ?? 1;
-  const zoomPercent = Math.round(activeScale * 100);
   const leftNotes = left === undefined ? [] : annotationsFor(notes, group.id, left.id, viewport);
 
-  const requestClose = () => {
-    if (closingRef.current) return;
-    closingRef.current = true;
-    const generation = sessionGenerationRef.current;
-    const shell = shellRef.current;
-    const backdrop = backdropRef.current;
-    if (shell === null || !studioMotionAllowed() || typeof shell.animate !== "function") {
-      closeStudio();
-      return;
-    }
-    const target = liveCardRect(group.id) ?? studio.originRect;
-    const exitAnim = shell.animate(
-      [
-        { transform: "translate3d(0, 0, 0) scale(1, 1)", borderRadius: "0px", opacity: 1 },
-        { ...flipFrameForRect(target), opacity: 0 },
-      ],
-      { duration: EXIT_DURATION_MS, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" },
-    );
-    const backdropAnim = backdrop?.animate([{ opacity: 1 }, { opacity: 0 }], {
-      duration: EXIT_DURATION_MS,
-      easing: "ease-in",
-      fill: "forwards",
-    });
-    exitAnimationsRef.current = backdropAnim ? [exitAnim, backdropAnim] : [exitAnim];
-    const finish = () => {
-      if (sessionGenerationRef.current !== generation) return;
-      exitAnimationsRef.current = [];
-      closeStudio();
-    };
-    void exitAnim.finished.then(finish, finish);
-  };
-
   const handleWindowKeyDown = useEffectEvent((event: globalThis.KeyboardEvent) => {
-    if (left === undefined || event.defaultPrevented || event.isComposing) return;
     if (
-      event.target instanceof HTMLElement &&
-      event.target.closest(
-        "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
-      )
+      left === undefined ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      isEditableKeyTarget(event.target)
     ) {
       return;
     }
@@ -381,7 +264,7 @@ function PrototypeStudioSession({
         setMobileSheetOpen(false);
         return;
       }
-      requestClose();
+      closeStudio();
       return;
     }
     if (event.metaKey || event.ctrlKey) {
@@ -401,11 +284,10 @@ function PrototypeStudioSession({
         return;
       }
     }
-    if (side !== null || !multi) return;
-    const candidate = /^[1-9]$/.test(event.key) ? group.variants[Number(event.key) - 1] : undefined;
-    if (candidate === undefined) return;
-    event.preventDefault();
-    selectVariant(group.id, candidate.id);
+    if (side !== null) return;
+    handleVariantShortcutKey(event, group.variants, (variantId) =>
+      selectVariant(group.id, variantId),
+    );
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens on window so Escape, zoom, and variant shortcuts keep working after clicking inside the iframe
@@ -420,7 +302,7 @@ function PrototypeStudioSession({
     if (message === "") return;
     stagePrototypeMessage(scope, message);
     toastManager.add({ type: "success", title: copy.protoFilledToast });
-    requestClose();
+    closeStudio();
   };
 
   const renderStage = (
@@ -432,7 +314,7 @@ function PrototypeStudioSession({
     const caption = multi && variant.key !== null ? `${variant.key} · ${variant.name}` : title;
     return (
       <PrototypeStage
-        key={`${variant.id}:${viewport}`}
+        key={heightKey}
         environmentId={scope.environmentId}
         threadRef={scope}
         group={group}
@@ -452,27 +334,21 @@ function PrototypeStudioSession({
     );
   };
 
-  const topbarStyle: CSSProperties | undefined = needsMacTrafficLightInset
-    ? { paddingLeft: MACOS_TRAFFIC_LIGHTS_LEFT_INSET }
-    : undefined;
-
   return (
     <div className="fixed inset-0 z-100">
       <div
-        ref={backdropRef}
         aria-hidden="true"
         data-prototype-studio-backdrop
         className="absolute inset-0 bg-foreground/20 backdrop-blur-xs"
       />
       <div
-        ref={shellRef}
         role="dialog"
         aria-modal="true"
         aria-label={copy.protoStudioTitle}
         autoFocus
         tabIndex={-1}
         data-prototype-studio={group.id}
-        className="relative flex size-full origin-top-left flex-col overflow-hidden bg-background outline-none"
+        className="relative flex size-full flex-col overflow-hidden bg-background outline-none"
       >
         <header
           data-prototype-studio-header
@@ -520,7 +396,7 @@ function PrototypeStudioSession({
                 if (isPrototypeViewport(nextViewport)) setStudioViewport(nextViewport);
               }}
             >
-              {STUDIO_VIEWPORTS.map((candidate) => (
+              {PROTOTYPE_VIEWPORTS.map((candidate) => (
                 <Toggle key={candidate} value={candidate}>
                   {prototypeViewportLabel(copy, candidate)}
                 </Toggle>
@@ -579,7 +455,7 @@ function PrototypeStudioSession({
               size="icon-sm"
               variant="ghost"
               aria-label={copy.protoStudioClose}
-              onClick={requestClose}
+              onClick={closeStudio}
             >
               <XIcon />
             </Button>
@@ -619,14 +495,7 @@ function PrototypeStudioSession({
                       variants={group.variants}
                       selectedId={left.id}
                       lettered
-                      counts={
-                        new Map(
-                          group.variants.map((variant) => [
-                            variant.id,
-                            notes.filter((note) => note.variantId === variant.id).length,
-                          ]),
-                        )
-                      }
+                      notes={notes}
                       onSelect={(variantId) => selectVariant(group.id, variantId)}
                     />
                   ) : null}
@@ -635,57 +504,7 @@ function PrototypeStudioSession({
               )}
             </div>
 
-            <div className="pointer-events-none sticky bottom-3 z-30 flex justify-center px-3">
-              <div
-                role="group"
-                aria-label={copy.protoStudioZoomLabel}
-                data-prototype-zoom-dock
-                className="pointer-events-auto inline-flex items-center gap-1 rounded-full border border-border bg-card/92 px-2 py-1 shadow-md backdrop-blur-md"
-              >
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={copy.protoStudioZoomOut}
-                  onClick={() => stepStudioZoom(-STUDIO_ZOOM_STEP, activeScale)}
-                >
-                  <MinusIcon className="size-3.5" />
-                </Button>
-                <span
-                  data-prototype-zoom-value
-                  className="min-w-11 text-center font-mono text-xs text-muted-foreground tabular-nums"
-                >
-                  {zoomPercent}%
-                </span>
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  aria-label={copy.protoStudioZoomIn}
-                  onClick={() => stepStudioZoom(STUDIO_ZOOM_STEP, activeScale)}
-                >
-                  <PlusIcon className="size-3.5" />
-                </Button>
-                <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-border" />
-                <Button
-                  size="xs"
-                  variant={zoomMode === "fit" ? "secondary" : "ghost"}
-                  aria-pressed={zoomMode === "fit"}
-                  onClick={setStudioZoomFit}
-                >
-                  <Maximize2Icon className="size-3" />
-                  {copy.protoStudioZoomFit}
-                </Button>
-                <Button
-                  size="xs"
-                  variant={
-                    zoomMode === "manual" && Math.abs(manualZoom - 1) < 0.01 ? "secondary" : "ghost"
-                  }
-                  aria-pressed={zoomMode === "manual" && Math.abs(manualZoom - 1) < 0.01}
-                  onClick={() => setStudioManualZoom(1)}
-                >
-                  {copy.protoStudioZoomActual}
-                </Button>
-              </div>
-            </div>
+            <StudioZoomDock activeScale={activeScale} />
           </div>
 
           {desktopRailVisible ? (
@@ -747,7 +566,7 @@ function PrototypeStudioSession({
 
 /**
  * A full-window workbench for one prototype set: enlarged adaptive canvas, optional side-by-side
- * compare, live annotation rail, and FLIP transition back to its card.
+ * compare, and live annotation rail.
  */
 export function PrototypeStudio({ scope }: { readonly scope: ScopedThreadRef }) {
   const items = useThreadVisibleTurnItems(scope);

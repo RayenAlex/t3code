@@ -231,7 +231,6 @@ it("supports zoom controls, collapsible notes rail, and live annotation inside t
   await screen.getByRole("button", { name: "Open in prototype studio" }).click();
   const studio = screen.getByRole("dialog", { name: "Prototype studio" });
   await expect.element(studio).toBeVisible();
-  expect(store.getState().studio?.originRect).not.toBeNull();
 
   // Manual zoom enlarges above 100% and resets back to 100% / Fit.
   await studio.getByRole("button", { name: "100%" }).click();
@@ -342,26 +341,9 @@ it("keeps studio window shortcuts working when focus leaves the dialog and ignor
   expect(store.getState().studio).toBeNull();
 });
 
-it("does not let a stale exit animation completion close a newly reopened studio", async () => {
-  mocks.items = renders("run-1", [["single", "[Prototype] Exit race"]]);
+it("closes and reopens the studio synchronously without animation races", async () => {
+  mocks.items = renders("run-1", [["single", "[Prototype] Rapid toggle"]]);
   const store = createPrototypeStore();
-
-  const animations: Array<{ resolve: () => void; cancel: ReturnType<typeof vi.fn> }> = [];
-  const originalAnimate = Element.prototype.animate;
-  Element.prototype.animate = vi.fn(() => {
-    let resolve!: () => void;
-    const finished = new Promise<void>((res) => {
-      resolve = res;
-    });
-    const cancel = vi.fn();
-    animations.push({ resolve, cancel });
-    return { finished, cancel } as unknown as Animation;
-  });
-  using _restoreAnimate = {
-    [Symbol.dispose]: () => {
-      Element.prototype.animate = originalAnimate;
-    },
-  };
 
   await using screen = await render(
     <PrototypeStoreProvider store={store}>
@@ -375,33 +357,69 @@ it("does not let a stale exit animation completion close a newly reopened studio
   const studio = screen.getByRole("dialog", { name: "Prototype studio" });
   await expect.element(studio).toBeVisible();
 
-  const beforeCloseCount = animations.length;
+  // Close and immediately reopen in the same flow; closing must not linger or race reopen.
   await studio.getByRole("button", { name: "Close prototype studio" }).click();
-  expect(animations.length).toBeGreaterThan(beforeCloseCount);
-  const staleExit = animations[beforeCloseCount]!;
-
-  // Reopen the studio before the 200ms exit animation finishes.
+  expect(store.getState().studio).toBeNull();
   await act(() => {
-    store.getState().openStudio("run-1:Exit race", { left: 10, top: 10, width: 300, height: 200 });
+    store.getState().openStudio("run-1:Rapid toggle");
   });
-  expect(staleExit.cancel).toHaveBeenCalled();
-
-  // Resolving the stale exit animation must not close the reopened studio.
-  await act(async () => {
-    staleExit.resolve();
-    await Promise.resolve();
-  });
-  expect(store.getState().studio).not.toBeNull();
+  expect(store.getState().studio?.groupId).toBe("run-1:Rapid toggle");
   await expect.element(studio).toBeVisible();
 
-  // A subsequent close still works because closing state was reset on reopen.
-  const secondCloseStart = animations.length;
   await studio.getByRole("button", { name: "Close prototype studio" }).click();
-  expect(animations.length).toBeGreaterThan(secondCloseStart);
-  await act(async () => {
-    animations[secondCloseStart]!.resolve();
-    await Promise.resolve();
-  });
   await expect.element(studio).not.toBeInTheDocument();
   expect(store.getState().studio).toBeNull();
+});
+
+it("normalizes annotation drag threshold by zoom scale across 50% and 160% zoom", async () => {
+  await page.viewport(1280, 800);
+  mocks.items = renders("run-1", [["single", "[Prototype] Zoom sensitivity"]]);
+  const store = createPrototypeStore();
+
+  await using screen = await render(
+    <PrototypeStoreProvider store={store}>
+      {timeline(mocks.items)}
+      <PrototypeStudio scope={SCOPE} />
+    </PrototypeStoreProvider>,
+    { router: false },
+  );
+
+  await screen.getByRole("button", { name: "Open in prototype studio" }).click();
+  const studio = screen.getByRole("dialog", { name: "Prototype studio" });
+  await expect.element(studio).toBeVisible();
+  await studio.getByRole("button", { name: "Annotate" }).click();
+
+  const layer = studio
+    .element()
+    .querySelector<HTMLElement>('[data-prototype-annotation-layer="active"]')!;
+  using _capture = vi.spyOn(layer, "setPointerCapture").mockImplementation(() => {});
+
+  const dragByScreenPx = async (dx: number, dy: number) => {
+    const bounds = layer.getBoundingClientRect();
+    const start = {
+      clientX: bounds.left + bounds.width * 0.3,
+      clientY: bounds.top + bounds.height * 0.3,
+    };
+    const end = { clientX: start.clientX + dx, clientY: start.clientY + dy };
+    await act(() => pointer(layer, "pointerdown", start));
+    await act(() => pointer(layer, "pointermove", end));
+    await act(() => pointer(layer, "pointerup", end));
+  };
+
+  // At 50% zoom: 10 screen px = 20 logical px (> 14px threshold) => box; 6 screen px = 12 logical px => point.
+  await act(() => store.getState().setStudioManualZoom(0.5));
+  await dragByScreenPx(10, 0);
+  expect(store.getState().draft?.shape).toBe("box");
+  await act(() => store.getState().cancelDraft());
+  await dragByScreenPx(6, 0);
+  expect(store.getState().draft?.shape).toBe("point");
+  await act(() => store.getState().cancelDraft());
+
+  // At 160% zoom: 16 screen px = 10 logical px (<= 14px threshold) => point; 26 screen px = 16.25 logical px => box.
+  await act(() => store.getState().setStudioManualZoom(1.6));
+  await dragByScreenPx(16, 0);
+  expect(store.getState().draft?.shape).toBe("point");
+  await act(() => store.getState().cancelDraft());
+  await dragByScreenPx(26, 0);
+  expect(store.getState().draft?.shape).toBe("box");
 });

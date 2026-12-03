@@ -1,6 +1,6 @@
 import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
 import { Maximize2Icon, PencilRulerIcon } from "lucide-react";
-import { useRef, type KeyboardEvent, type ReactNode } from "react";
+import type { KeyboardEvent, ReactNode } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -16,13 +16,16 @@ import {
   parsePrototypeTitle,
   prototypeGroupForRow,
   type PrototypeGroup,
-  type PrototypeViewport,
 } from "../core/prototypes";
 import { useDockCopy } from "../host/panelContext";
 import { AnnotationRail } from "./AnnotationRail";
-import { PrototypeDecisions } from "./PrototypeDecisions";
+import {
+  PROTOTYPE_VIEWPORTS,
+  PrototypeDecisions,
+  PrototypeVariantPills,
+  handleVariantShortcutKey,
+} from "./PrototypeControls";
 import { PrototypeStage } from "./PrototypeStage";
-import { PrototypeVariantPills } from "./PrototypeVariantPills";
 import { prototypeViewportLabel, stagePrototypeMessage } from "./prototypeMessages";
 import { readPrototypeView, usePrototypeStore } from "./prototypeStore";
 
@@ -62,8 +65,6 @@ function PrototypeRow({
   return <PrototypeCard group={group} environmentId={environmentId} threadRef={threadRef} />;
 }
 
-const CARD_VIEWPORTS: readonly PrototypeViewport[] = ["desktop", "tablet", "mobile"];
-
 function PrototypeCard({
   group,
   environmentId,
@@ -74,7 +75,6 @@ function PrototypeCard({
   readonly threadRef: ScopedThreadRef | undefined;
 }) {
   const copy = useDockCopy();
-  const cardRef = useRef<HTMLElement>(null);
   const view = usePrototypeStore((state) => readPrototypeView(state.views, group.id));
   const selectedVariantId = usePrototypeStore(
     (state) => state.selectedVariants[group.id] ?? group.variants[0]?.id ?? "",
@@ -90,12 +90,6 @@ function PrototypeCard({
   if (variant === undefined) return null;
   const multi = group.variants.length > 1;
   const title = group.topic || copy.protoUntitled;
-  const counts = new Map(
-    group.variants.map((candidate) => [
-      candidate.id,
-      notes.filter((note) => note.variantId === candidate.id).length,
-    ]),
-  );
   const caption = multi && variant.key !== null ? `${variant.key} · ${variant.name}` : title;
   const decide = (message: string) => {
     if (threadRef === undefined || message === "") return;
@@ -103,20 +97,12 @@ function PrototypeCard({
     toastManager.add({ type: "success", title: copy.protoFilledToast });
   };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (!multi || event.defaultPrevented || event.nativeEvent.isComposing) return;
-    if (
-      event.target instanceof HTMLElement &&
-      event.target.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")
-    )
-      return;
-    const candidate = /^[1-9]$/.test(event.key) ? group.variants[Number(event.key) - 1] : undefined;
-    if (candidate === undefined) return;
-    event.preventDefault();
-    selectVariant(group.id, candidate.id);
+    handleVariantShortcutKey(event, group.variants, (variantId) =>
+      selectVariant(group.id, variantId),
+    );
   };
   return (
     <section
-      ref={cardRef}
       data-prototype-card={group.id}
       aria-label={title}
       onKeyDown={onKeyDown}
@@ -154,7 +140,7 @@ function PrototypeCard({
               if (isPrototypeViewport(viewport)) setView(group.id, { viewport });
             }}
           >
-            {CARD_VIEWPORTS.map((viewport) => (
+            {PROTOTYPE_VIEWPORTS.map((viewport) => (
               <Toggle key={viewport} value={viewport}>
                 {prototypeViewportLabel(copy, viewport)}
               </Toggle>
@@ -167,20 +153,7 @@ function PrototypeCard({
                   size="icon-xs"
                   variant="outline"
                   aria-label={copy.protoOpenStudio}
-                  onClick={() => {
-                    const rect = cardRef.current?.getBoundingClientRect();
-                    openStudio(
-                      group.id,
-                      rect !== undefined && rect.width > 0 && rect.height > 0
-                        ? {
-                            left: rect.left,
-                            top: rect.top,
-                            width: rect.width,
-                            height: rect.height,
-                          }
-                        : null,
-                    );
-                  }}
+                  onClick={() => openStudio(group.id)}
                 />
               }
             >
@@ -196,7 +169,7 @@ function PrototypeCard({
             variants={group.variants}
             selectedId={variant.id}
             lettered
-            counts={counts}
+            notes={notes}
             onSelect={(variantId) => selectVariant(group.id, variantId)}
           />
           <span className="text-2xs text-muted-foreground">

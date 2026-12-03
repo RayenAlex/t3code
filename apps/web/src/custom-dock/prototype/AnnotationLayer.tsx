@@ -1,24 +1,56 @@
-import type { PointerEvent } from "react";
+import type { ComponentProps, PointerEvent } from "react";
 import { Fragment, useRef, useState } from "react";
 
+import type { Badge } from "../../components/ui/badge";
 import { cn } from "../../lib/utils";
 import {
   ANNOTATION_DRAG_THRESHOLD_PX,
   annotationGeometry,
+  type AnnotationBox,
   type AnnotationKind,
   type AnnotationMark,
   type PrototypeAnnotation,
   type StagePoint,
 } from "../core/prototypes";
 import { useDockCopy } from "../host/panelContext";
-import {
-  ANNOTATION_BOX,
-  ANNOTATION_PIN,
-  annotationBoxStyle,
-  annotationPinStyle,
-} from "./annotationStyles";
 import { annotationKindLabel } from "./prototypeMessages";
 import type { AnnotationDraft } from "./prototypeStore";
+
+export const ANNOTATION_PIN = {
+  inaccurate: "bg-warning text-background",
+  replace: "bg-destructive text-destructive-foreground",
+  layout: "bg-accent text-accent-foreground",
+} as const satisfies Record<AnnotationKind, string>;
+
+export const ANNOTATION_BADGE = {
+  inaccurate: "warning",
+  replace: "error",
+  layout: "secondary",
+} as const satisfies Record<AnnotationKind, NonNullable<ComponentProps<typeof Badge>["variant"]>>;
+
+const ANNOTATION_BOX = {
+  inaccurate: "border-dashed border-warning bg-warning/10",
+  replace: "border-dashed border-destructive bg-destructive/10",
+  layout: "border-accent bg-accent/10",
+} as const satisfies Record<AnnotationKind, string>;
+
+function annotationBoxStyle(box: AnnotationBox) {
+  return {
+    left: `${box.x}%`,
+    top: `${box.y}%`,
+    width: `${box.w}%`,
+    height: `${box.h}%`,
+  };
+}
+
+function annotationPinStyle(pin: { readonly x: number; readonly y: number }, scale: number) {
+  return {
+    left: `${pin.x}%`,
+    top: `${pin.y}%`,
+    // Pins sit inside the scaled page, so they undo the scale to stay one size.
+    transform: `translate(-50%, -50%) scale(${1 / scale})`,
+  };
+}
 
 type Mark = AnnotationMark & { readonly kind: AnnotationKind };
 
@@ -65,9 +97,11 @@ export function AnnotationLayer(props: {
   const copy = useDockCopy();
   const [drag, setDrag] = useState<Drag | null>(null);
   const draggingPointer = useRef<number | null>(null);
+  const safeScale = props.scale > 0 ? props.scale : 1;
+  // Convert screen deltas back to logical page pixels so drag sensitivity stays uniform across zoom levels.
   const offset = (event: PointerEvent<HTMLDivElement>, rect: DOMRect): StagePoint => ({
-    x: event.clientX - rect.left,
-    y: event.clientY - rect.top,
+    x: (event.clientX - rect.left) / safeScale,
+    y: (event.clientY - rect.top) / safeScale,
   });
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!props.active || event.button !== 0 || draggingPointer.current !== null) return;
@@ -77,7 +111,12 @@ export function AnnotationLayer(props: {
     event.currentTarget.setPointerCapture(event.pointerId);
     draggingPointer.current = event.pointerId;
     const at = offset(event, rect);
-    setDrag({ start: at, current: at, width: rect.width, height: rect.height });
+    setDrag({
+      start: at,
+      current: at,
+      width: rect.width / safeScale,
+      height: rect.height / safeScale,
+    });
   };
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (drag === null) return;

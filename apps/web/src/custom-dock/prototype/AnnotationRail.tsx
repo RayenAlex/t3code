@@ -14,7 +14,7 @@ import {
   type PrototypeViewport,
 } from "../core/prototypes";
 import { useDockCopy } from "../host/panelContext";
-import { ANNOTATION_BADGE, ANNOTATION_PIN } from "./annotationStyles";
+import { ANNOTATION_BADGE, ANNOTATION_PIN } from "./AnnotationLayer";
 import { annotationKindLabel } from "./prototypeMessages";
 import { type AnnotationDraft, type PrototypeMode, usePrototypeStore } from "./prototypeStore";
 

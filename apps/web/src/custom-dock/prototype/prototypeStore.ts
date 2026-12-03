@@ -14,13 +14,6 @@ import {
 
 export type PrototypeMode = "annotate" | "browse";
 
-export interface PrototypeOriginRect {
-  readonly left: number;
-  readonly top: number;
-  readonly width: number;
-  readonly height: number;
-}
-
 export interface AnnotationDraft extends AnnotationMark {
   readonly groupId: string;
   readonly variantId: string;
@@ -37,7 +30,6 @@ export interface PrototypeView {
 export interface PrototypeStudioState {
   readonly groupId: string;
   readonly compare: boolean;
-  readonly originRect: PrototypeOriginRect | null;
 }
 
 const DEFAULT_VIEW: PrototypeView = { mode: "browse", viewport: "desktop" };
@@ -70,7 +62,7 @@ interface PrototypeState {
   readonly selectAnnotation: (id: number | null) => void;
   readonly setView: (groupId: string, view: Partial<PrototypeView>) => void;
   readonly selectVariant: (groupId: string, variantId: string) => void;
-  readonly openStudio: (groupId: string, originRect?: PrototypeOriginRect | null) => void;
+  readonly openStudio: (groupId: string) => void;
   readonly closeStudio: () => void;
   readonly setStudioCompare: (compare: boolean) => void;
   readonly setStudioViewport: (viewport: PrototypeViewport) => void;
@@ -165,9 +157,9 @@ export function createPrototypeStore() {
         draft: null,
         selectedVariants: { ...state.selectedVariants, [groupId]: variantId },
       })),
-    openStudio: (groupId, originRect = null) =>
+    openStudio: (groupId) =>
       set((state) => ({
-        studio: { groupId, compare: false, originRect },
+        studio: { groupId, compare: false },
         studioViewport: state.views[groupId]?.viewport ?? state.studioViewport,
         studioZoomMode: "fit",
         studioManualZoom: 1,
