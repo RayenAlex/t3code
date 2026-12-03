@@ -1,8 +1,27 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import { WS_METHODS } from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import type * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 import "~/index.css";
 
-import { render } from "../../../test/render";
+import { AppRoot } from "~/AppRoot";
+import "~/components/ChatView";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { getRouter } from "~/router";
+
+import {
+  ENVIRONMENT_ID,
+  answerRpc,
+  emitThreadEvent,
+  installFakeEnvironment,
+  threadWithHistory,
+  type FakeDriver,
+} from "../../../test/fakeEnvironment";
+import { act, render } from "../../../test/render";
 import {
   EMPTY_MODULE_CONFIG,
   loadProjectJarRunnerConfigs,
@@ -10,6 +29,18 @@ import {
   type RunnerModuleConfig,
 } from "./jarRunnerModules";
 import { RightRailJarRunnerCard, type RunnerModuleView } from "./RightRailJarRunnerCard";
+
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
 
 const SINGLE_MODULE: ReadonlyArray<RunnerModuleView> = [
   {
@@ -482,4 +513,59 @@ it("renders nothing when no modules are detected", async () => {
   );
 
   await expect.element(screen.getByRole("region", { name: "JAR runner" })).not.toBeInTheDocument();
+});
+
+it("loads project JAR runner configs once after workspaceRoot resolves instead of thrashing localStorage on every render", async () => {
+  await page.viewport(1600, 960);
+  const thread = threadWithHistory("jar-runner-slot-storage", 1);
+  const projectKey = `${ENVIRONMENT_ID}:/workspace/render`;
+  saveProjectJarRunnerConfigs(projectKey, {
+    "": { ...EMPTY_MODULE_CONFIG, profile: "local2", serverPort: "9021" },
+  });
+  using _cleanupStorage = {
+    [Symbol.dispose]: () => globalThis.localStorage.removeItem("t3code:jar-runner-config:v1"),
+  };
+
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+  using _searchEntries = answerRpc(
+    WS_METHODS.projectsSearchEntries,
+    (input: { readonly query: string }) =>
+      Effect.succeed(
+        input.query === "pom.xml"
+          ? { entries: [{ path: "pom.xml", kind: "file" as const }], truncated: false }
+          : { entries: [], truncated: false },
+      ),
+  );
+
+  const getItemSpy = vi.spyOn(Storage.prototype, "getItem");
+  using _restoreSpy = { [Symbol.dispose]: () => getItemSpy.mockRestore() };
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _screen = await render(<AppRoot router={router} />, { router: false });
+  await expect.element(page.getByRole("region", { name: "JAR runner" })).toBeVisible();
+  await expect.element(page.getByText("local2:9021", { exact: true })).toBeVisible();
+
+  const readsForJarKey = () =>
+    getItemSpy.mock.calls.filter(([key]) => key === "t3code:jar-runner-config:v1").length;
+  expect(readsForJarKey()).toBe(1);
+
+  getItemSpy.mockClear();
+  const baseRun = thread.runs[0]!;
+  for (let i = 1; i <= 5; i++) {
+    await act(() =>
+      emitThreadEvent(thread.id, {
+        type: "run.updated",
+        payload: { ...baseRun, status: i % 2 === 0 ? "completed" : "running" },
+      }),
+    );
+  }
+  await expect.element(page.getByText("local2:9021", { exact: true })).toBeVisible();
+  expect(readsForJarKey()).toBe(0);
 });

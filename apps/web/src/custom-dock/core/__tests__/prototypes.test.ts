@@ -160,7 +160,7 @@ describe("annotationGeometry", () => {
 });
 
 describe("formatAnnotationArea", () => {
-  it("describes a region by its edges and a point by its centre", () => {
+  it("describes a region by its edges and a point by its pin coordinates", () => {
     expect(
       formatAnnotationArea({
         shape: "box",
@@ -175,6 +175,21 @@ describe("formatAnnotationArea", () => {
         pin: { x: 50, y: 50 },
       }),
     ).toBe("x 50%, y 50%");
+  });
+
+  it("keeps edge point clicks accurate instead of shifting to the clamped box center", () => {
+    const page = { width: 1000, height: 1000 };
+    const topLeft = annotationGeometry({ x: 10, y: 20 }, { x: 10, y: 20 }, page);
+    expect(topLeft.shape).toBe("point");
+    expect(topLeft.box.x).toBe(0);
+    expect(topLeft.box.y).toBe(0);
+    expect(formatAnnotationArea(topLeft)).toBe("x 1%, y 2%");
+
+    const bottomRight = annotationGeometry({ x: 990, y: 980 }, { x: 990, y: 980 }, page);
+    expect(bottomRight.shape).toBe("point");
+    expect(bottomRight.box.x).toBe(86);
+    expect(bottomRight.box.y).toBe(91);
+    expect(formatAnnotationArea(bottomRight)).toBe("x 99%, y 98%");
   });
 });
 

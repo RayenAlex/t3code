@@ -26,8 +26,14 @@ import { act, render } from "../../../test/render";
 import { AppRoot } from "../../AppRoot";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { getRouter } from "../../router";
+import * as threadObserver from "../core/threadObserver";
 import { CustomDockHost } from "./CustomDockHost";
 import { dockPreferences } from "./panelContext";
+
+vi.mock("../core/threadObserver", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../core/threadObserver")>();
+  return { ...actual, deriveDockSnapshot: vi.fn(actual.deriveDockSnapshot) };
+});
 
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -185,4 +191,106 @@ it("animates task coordination while working and removes it after the turn ends"
   await taskTrigger.click();
   await expect.element(page.getByText(/Current turn step/)).toBeVisible();
   await expect.element(oldStep).not.toBeInTheDocument();
+});
+
+it("keeps right-rail surfaces mounted across bar collapse and drawer toggles while staying idle when no consumer is active", async () => {
+  using _style = installStyles();
+  await page.viewport(1600, 960);
+  const preferences = dockPreferences.getState();
+  const prevDrawer = preferences.drawerOpen;
+  const prevComposer = preferences.composerBarEnabled;
+  using _restore = {
+    [Symbol.dispose]: () => {
+      preferences.setDrawerOpen(prevDrawer);
+      preferences.setComposerBarEnabled(prevComposer);
+    },
+  };
+  preferences.setDrawerOpen(false);
+  preferences.setComposerBarEnabled(true);
+
+  const thread = threadWithHistory("stable-dock-tree", 1);
+  const active = { ...thread.runs[0]!, status: "running" as const, completedAt: null };
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(DateTime.toEpochMillis(active.requestedAt));
+  using _environment = installFakeEnvironment([{ ...thread, runs: [active] }]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(screen.getByText("Answer 0 for stable-dock-tree.", { exact: false }))
+    .toBeVisible();
+
+  const plan: OrchestrationV2PlanArtifact = {
+    id: PlanId.make("stable-dock-plan"),
+    threadId: thread.id,
+    runId: active.id,
+    nodeId: NodeId.make("stable-dock-node"),
+    kind: "todo_list",
+    status: "active",
+    steps: [
+      { id: "s1", text: "Inspect host", status: "completed" },
+      { id: "s2", text: "Keep tree stable", status: "running" },
+    ],
+  };
+  await act(() => emitThreadEvent(thread.id, { type: "plan.updated", payload: plan }));
+  const collapseTask = page.getByRole("button", { name: "Collapse task coordination" });
+  await expect.element(collapseTask, { timeout: 3000 }).toBeVisible();
+
+  const rightRailNode = document.querySelector('[data-custom-dock-right-rail="inline"]');
+  const rightTaskNode = document.querySelector('[data-custom-dock-right-tasks="inline"]');
+  expect(rightRailNode).not.toBeNull();
+  expect(rightTaskNode).not.toBeNull();
+
+  // Minimize RightRailTaskCard so any unmount/remount would visibly reset its local state.
+  await collapseTask.click();
+  await expect.element(page.getByRole("button", { name: "Open task coordination" })).toBeVisible();
+
+  // Collapse the compact bar: right rail and minimized task card must stay mounted in place.
+  await page.getByRole("button", { name: "Collapse compact bar" }).click();
+  await expect.element(page.getByRole("button", { name: "Restore compact bar" })).toBeVisible();
+  expect(document.querySelector('[data-custom-dock-right-rail="inline"]')).toBe(rightRailNode);
+  expect(document.querySelector('[data-custom-dock-right-tasks="inline"]')).toBe(rightTaskNode);
+  await expect.element(page.getByRole("button", { name: "Open task coordination" })).toBeVisible();
+
+  // Toggling the drawer must also keep right-rail cards mounted.
+  await act(() => dockPreferences.getState().setDrawerOpen(true));
+  const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
+  await expect.element(drawer).toBeVisible();
+  expect(document.querySelector('[data-custom-dock-right-rail="inline"]')).toBe(rightRailNode);
+  await drawer.getByRole("button", { name: "Close Custom Dock" }).click();
+  await expect.element(drawer).not.toBeInTheDocument();
+  expect(document.querySelector('[data-custom-dock-right-rail="inline"]')).toBe(rightRailNode);
+
+  // Close the right details panel so no dock surface consumes thread snapshots anymore.
+  const details = page.getByRole("button", { name: "Toggle thread details panel", exact: true });
+  await details.click();
+  await expect.element(details).toHaveAttribute("aria-pressed", "false");
+
+  const deriveSpy = vi.mocked(threadObserver.deriveDockSnapshot);
+  deriveSpy.mockClear();
+  for (let tick = 1; tick <= 5; tick++) {
+    await act(() =>
+      emitThreadEvent(thread.id, {
+        type: "plan.updated",
+        payload: {
+          ...plan,
+          steps: [
+            { id: "s1", text: "Inspect host", status: "completed" },
+            { id: "s2", text: `Idle update ${tick}`, status: "running" },
+          ],
+        },
+      }),
+    );
+  }
+  expect(deriveSpy).not.toHaveBeenCalled();
+
+  // Reopening the drawer resumes observation and reflects the latest plan.
+  await act(() => dockPreferences.getState().setDrawerOpen(true));
+  await expect.element(drawer.getByText(/Idle update 5/)).toBeVisible();
+  expect(deriveSpy).toHaveBeenCalled();
 });

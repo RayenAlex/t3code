@@ -1,0 +1,193 @@
+import { createMemoryHistory } from "@tanstack/react-router";
+import {
+  GitCommandError,
+  WS_METHODS,
+  type GitPanelApplyInput,
+  type GitPanelApplyResult,
+  type GitPanelDiff,
+  type GitPanelDiffInput,
+  type GitPanelLog,
+  type GitPanelSnapshot,
+} from "@t3tools/contracts";
+import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import type * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
+import "~/index.css";
+
+import { AppRoot } from "~/AppRoot";
+import "~/components/ChatView";
+import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import { getRouter } from "~/router";
+
+import { Dialog } from "../../components/ui/dialog";
+import {
+  ENVIRONMENT_ID,
+  answerRpc,
+  installFakeEnvironment,
+  threadWithHistory,
+  type FakeDriver,
+} from "../../../test/fakeEnvironment";
+import { render } from "../../../test/render";
+import { GitPanelDialog } from "./GitPanelDialog";
+
+vi.mock(
+  "../../../../../packages/client-runtime/src/connection/driver.ts",
+  async (importOriginal) => {
+    const [actual, { fakeDriver }, Layer] = await Promise.all([
+      importOriginal<{ readonly ConnectionDriver: Context.Key<unknown, FakeDriver> }>(),
+      import("../../../test/fakeEnvironment"),
+      import("effect/Layer"),
+    ]);
+    return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
+  },
+);
+
+const HEAD_OID = "1".repeat(40);
+const INDEX_V1 = "a".repeat(64);
+const INDEX_V2 = "b".repeat(64);
+
+function makeSnapshot(staged: boolean): GitPanelSnapshot {
+  return {
+    path: "/workspace/render",
+    branch: "main",
+    head: HEAD_OID,
+    upstream: null,
+    ahead: 0,
+    behind: 0,
+    mergeHead: null,
+    otherOperation: false,
+    indexVersion: staged ? INDEX_V2 : INDEX_V1,
+    files: [
+      {
+        path: "src/app.ts",
+        group: staged ? "staged" : "unstaged",
+        change: "M",
+        added: 2,
+        removed: 1,
+      },
+    ],
+    refs: [{ name: "refs/heads/main", oid: HEAD_OID }],
+    worktrees: [{ path: "/workspace/render", branch: "main", changed: 1, conflicts: 0 }],
+  };
+}
+
+it("reconciles file selection with the refreshed snapshot before fetching diff after staging", async () => {
+  await page.viewport(1280, 800);
+  const thread = threadWithHistory("git-panel-stage-race", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+
+  let isStaged = false;
+  let postStageInspectStarted = false;
+  const postStageInspectGate = Deferred.makeUnsafe<void>();
+  const postStageDiffRequests: GitPanelDiffInput["selection"][] = [];
+
+  using _inspect = answerRpc(WS_METHODS.gitPanelInspect, () =>
+    Effect.gen(function* () {
+      if (isStaged && !postStageInspectStarted) {
+        postStageInspectStarted = true;
+        yield* Deferred.await(postStageInspectGate);
+      }
+      return makeSnapshot(isStaged);
+    }),
+  );
+
+  using _log = answerRpc(WS_METHODS.gitPanelLog, () =>
+    Effect.succeed<GitPanelLog>({
+      head: HEAD_OID,
+      target: HEAD_OID,
+      commits: [
+        {
+          oid: HEAD_OID,
+          parents: [],
+          author: "Dev",
+          date: "2026-01-01T00:00:00Z",
+          subject: "Initial commit",
+        },
+      ],
+      more: false,
+    }),
+  );
+
+  using _diff = answerRpc(WS_METHODS.gitPanelDiff, (input: GitPanelDiffInput) =>
+    Effect.suspend(() => {
+      if (isStaged) {
+        postStageDiffRequests.push(input.selection);
+      }
+      if (input.selection.kind === "file") {
+        const expectedGroup = isStaged ? "staged" : "unstaged";
+        if (input.selection.group !== expectedGroup) {
+          return Effect.fail(
+            new GitCommandError({
+              operation: "git.panel.diff",
+              command: "git diff",
+              cwd: "/workspace/render",
+              detail: "The selected file changed. Refresh the file list.",
+            }),
+          );
+        }
+        return Effect.succeed<GitPanelDiff>({
+          patch: isStaged ? "@@ -1 +1 @@\n+staged-line" : "@@ -1 +1 @@\n+unstaged-line",
+          truncated: false,
+        });
+      }
+      return Effect.succeed<GitPanelDiff>({ patch: "", truncated: false });
+    }),
+  );
+
+  using _apply = answerRpc(WS_METHODS.gitPanelApply, (input: GitPanelApplyInput) =>
+    Effect.sync<GitPanelApplyResult>(() => {
+      if (input.action.kind === "stage") {
+        isStaged = true;
+      }
+      return { path: input.cwd, outcome: "updated" };
+    }),
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _screen = await render(
+    <>
+      <AppRoot router={router} />
+      <Dialog open>
+        <GitPanelDialog
+          environmentId={ENVIRONMENT_ID}
+          cwd="/workspace/render"
+          worktreePath={undefined}
+          onSelectWorktree={vi.fn()}
+        />
+      </Dialog>
+    </>,
+    { router: false },
+  );
+
+  await expect.element(page.getByText("+unstaged-line")).toBeVisible();
+
+  await page.getByRole("button", { name: "Stage: src/app.ts" }).click();
+
+  // Wait until the post-stage inspect request is in flight and verify no stale unstaged diff ran.
+  await vi.waitFor(() => {
+    expect(postStageInspectStarted).toBe(true);
+  });
+  expect(postStageDiffRequests).toEqual([]);
+  await expect
+    .element(page.getByText("The selected file changed. Refresh the file list."))
+    .not.toBeInTheDocument();
+
+  Deferred.doneUnsafe(postStageInspectGate, Exit.void);
+
+  await expect.element(page.getByText("+staged-line")).toBeVisible();
+  expect(postStageDiffRequests).toEqual([{ kind: "file", path: "src/app.ts", group: "staged" }]);
+  await expect
+    .element(page.getByText("The selected file changed. Refresh the file list."))
+    .not.toBeInTheDocument();
+});

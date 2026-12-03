@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import {
   AuthSourceControlWriteScope,
   type EnvironmentId,
@@ -15,7 +16,7 @@ import {
   LayersIcon,
   RotateCwIcon,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import { DialogDescription, DialogPopup, DialogTitle } from "../../components/ui/dialog";
@@ -164,6 +165,7 @@ function GitPanelWorkspace({
   readonly onSelectWorktree: (path: string | undefined) => void;
   readonly copy: GitPanelCopy;
 }) {
+  const registry = useContext(RegistryContext);
   const canWrite = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const [previewedBranch, setPreviewedBranch] = useState<string>();
   const [selection, setSelection] = useState<DiffSelection | null>(null);
@@ -178,10 +180,12 @@ function GitPanelWorkspace({
   const working = runningAction !== null;
   const [confirmAbort, setConfirmAbort] = useState(false);
   const workingRef = useRef(false);
+  const selectionVersionRef = useRef(0);
+  const pickedSelectionRef = useRef<DiffSelection | null>(null);
+  const cancelPendingRefreshRef = useRef<(() => void) | null>(null);
   const applyCommand = useAtomCommand(gitEnvironment.panelApply, { reportFailure: false });
-  const snapshotQuery = useEnvironmentQuery(
-    gitEnvironment.panelSnapshot({ environmentId, input: target }),
-  );
+  const snapshotAtom = gitEnvironment.panelSnapshot({ environmentId, input: target });
+  const snapshotQuery = useEnvironmentQuery(snapshotAtom);
   const snapshot = snapshotQuery.data;
   const selected = resolveFileSelection(snapshot, selection);
   const log = useEnvironmentQuery(
@@ -204,10 +208,68 @@ function GitPanelWorkspace({
   const writable =
     canWrite && !busy && snapshotQuery.error === null && snapshot?.otherOperation !== true;
 
-  const refresh = () => {
-    snapshotQuery.refresh();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels an in-flight snapshot-to-diff refresh listener on unmount
+  useEffect(() => () => cancelPendingRefreshRef.current?.(), []);
+
+  const pickSelection = (next: DiffSelection | null) => {
+    selectionVersionRef.current += 1;
+    pickedSelectionRef.current = next;
+    setSelection(next);
+  };
+
+  // Reconcile the selected file against the refreshed snapshot before requesting its diff,
+  // so staging/unstaging never queries the file's previous group and flashes an error.
+  const refresh = (override?: { readonly selection: DiffSelection | null }) => {
+    cancelPendingRefreshRef.current?.();
+    cancelPendingRefreshRef.current = null;
     log.refresh();
-    diff.refresh();
+    const baseSelection = override ? override.selection : selected;
+    const selectionVersion = selectionVersionRef.current;
+    let active = true;
+    let sawWaiting = false;
+    const previous = registry.get(snapshotAtom);
+    const cancel = () => {
+      if (!active) return;
+      active = false;
+      unsubscribe();
+      if (cancelPendingRefreshRef.current === cancel) {
+        cancelPendingRefreshRef.current = null;
+      }
+    };
+    const settle = (result: typeof previous) => {
+      cancel();
+      if (!AsyncResult.isSuccess(result)) return;
+      const candidate =
+        selectionVersionRef.current !== selectionVersion
+          ? pickedSelectionRef.current
+          : baseSelection;
+      const nextSelected = resolveFileSelection(result.value, candidate);
+      setSelection(nextSelected);
+      if (nextSelected !== null) {
+        registry.refresh(
+          gitEnvironment.panelDiff({
+            environmentId,
+            input: { ...target, selection: nextSelected },
+          }),
+        );
+      }
+    };
+    const unsubscribe = registry.subscribe(snapshotAtom, (result) => {
+      if (!active) return;
+      if (result.waiting) {
+        sawWaiting = true;
+        return;
+      }
+      if (sawWaiting || result !== previous) {
+        settle(result);
+      }
+    });
+    cancelPendingRefreshRef.current = cancel;
+    snapshotQuery.refresh();
+    const current = registry.get(snapshotAtom);
+    if (active && !current.waiting && (sawWaiting || current !== previous)) {
+      settle(current);
+    }
   };
 
   async function run(action: GitPanelApplyInput["action"]) {
@@ -216,39 +278,42 @@ function GitPanelWorkspace({
     setRunningAction(action.kind);
     setNotified(null);
     setConfirmAbort(false);
-    try {
-      const result = await applyCommand({
-        environmentId,
-        input: { ...target, indexVersion: snapshot.indexVersion, action },
-      });
-      if (AsyncResult.isFailure(result)) {
-        setNotified({
-          kind: action.kind,
-          text: formatEnvironmentQueryError(result.cause),
-          error: true,
-        });
-      } else if (AsyncResult.isSuccess(result)) {
-        const { outcome } = result.value;
-        if (outcome === "committed") {
-          onMessage("");
-          setPreviewedBranch(undefined);
-        } else if (outcome === "merged") {
-          setPreviewedBranch(undefined);
-        } else if (outcome === "branch_deleted" && action.kind === "deleteBranch") {
-          setPreviewedBranch((current) => (current === action.ref ? undefined : current));
-          setSelection(null);
+    await applyCommand({
+      environmentId,
+      input: { ...target, indexVersion: snapshot.indexVersion, action },
+    })
+      .then((result) => {
+        let selectionOverride: { readonly selection: DiffSelection | null } | undefined;
+        if (AsyncResult.isFailure(result)) {
+          setNotified({
+            kind: action.kind,
+            text: formatEnvironmentQueryError(result.cause),
+            error: true,
+          });
+        } else if (AsyncResult.isSuccess(result)) {
+          const { outcome } = result.value;
+          if (outcome === "committed") {
+            onMessage("");
+            setPreviewedBranch(undefined);
+          } else if (outcome === "merged") {
+            setPreviewedBranch(undefined);
+          } else if (outcome === "branch_deleted" && action.kind === "deleteBranch") {
+            setPreviewedBranch((current) => (current === action.ref ? undefined : current));
+            pickSelection(null);
+            selectionOverride = { selection: null };
+          }
+          setNotified({
+            kind: action.kind,
+            text: action.kind === "abortMerge" ? copy.aborted : copy[outcome],
+            error: false,
+          });
         }
-        setNotified({
-          kind: action.kind,
-          text: action.kind === "abortMerge" ? copy.aborted : copy[outcome],
-          error: false,
-        });
-      }
-      refresh();
-    } finally {
-      workingRef.current = false;
-      setRunningAction(null);
-    }
+        refresh(selectionOverride);
+      })
+      .finally(() => {
+        workingRef.current = false;
+        setRunningAction(null);
+      });
   }
 
   if (!snapshot) {
@@ -313,7 +378,7 @@ function GitPanelWorkspace({
         copy={copy}
         busy={busy}
         onSelect={(path) => path !== snapshot.path && onSelectWorktree(path)}
-        onRefresh={refresh}
+        onRefresh={() => refresh()}
       />
       <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-2xl border border-border/70 bg-card px-3 py-2 shadow-xs">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-xs">
@@ -401,7 +466,7 @@ function GitPanelWorkspace({
             files={snapshot.files}
             selected={selected}
             disabled={!writable}
-            onPick={setSelection}
+            onPick={pickSelection}
             onStage={(kind, paths) => void run({ kind, paths })}
           />
           <form
@@ -459,7 +524,7 @@ function GitPanelWorkspace({
               if (branch !== previewedBranch) setNotified(null);
               setPreviewedBranch(branch);
             }}
-            onCommit={(oid) => setSelection({ kind: "commit", oid })}
+            onCommit={(oid) => pickSelection({ kind: "commit", oid })}
             onFetch={(ref) => void run({ kind: "fetchBranch", ref })}
             onMerge={(ref, target) => void run({ kind: "merge", ref, target })}
             onDelete={({ name, oid }, detachWorktreePath) =>

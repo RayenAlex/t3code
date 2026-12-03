@@ -240,9 +240,9 @@ const whole = (value: number) => String(Math.round(value));
 
 /** Page coordinates a model can locate in the HTML it wrote. */
 export function formatAnnotationArea(mark: AnnotationMark): string {
-  const { box } = mark;
+  const { box, pin } = mark;
   return mark.shape === "point"
-    ? `x ${whole(box.x + box.w / 2)}%, y ${whole(box.y + box.h / 2)}%`
+    ? `x ${whole(pin.x)}%, y ${whole(pin.y)}%`
     : `x ${whole(box.x)}% to ${whole(box.x + box.w)}%, y ${whole(box.y)}% to ${whole(box.y + box.h)}%`;
 }
 

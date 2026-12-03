@@ -9,7 +9,7 @@ import {
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import { Fragment, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 
@@ -169,6 +169,7 @@ it("marks a click and a dragged region, then stages the notes for the model", as
 });
 
 it("switches variants with 1/2/3 from inside the card, which opens the studio", async () => {
+  await page.viewport(1280, 800);
   mocks.items = renders("run-1", VARIANTS);
   const store = createPrototypeStore();
   const ui: ReactNode = (
@@ -213,6 +214,7 @@ it("switches variants with 1/2/3 from inside the card, which opens the studio", 
 });
 
 it("supports zoom controls, collapsible notes rail, and live annotation inside the studio", async () => {
+  await page.viewport(1280, 800);
   mocks.items = renders("run-1", [["single", "[Prototype] Model picker"]]);
   const store = createPrototypeStore();
   await using screen = await render(
@@ -252,4 +254,154 @@ it("supports zoom controls, collapsible notes rail, and live annotation inside t
 
   await studio.getByRole("button", { name: "Close prototype studio" }).click();
   await expect.element(studio).not.toBeInTheDocument();
+});
+
+it("lets tablet notes created in the studio be viewed and deleted inside the card", async () => {
+  await page.viewport(1280, 800);
+  mocks.items = renders("run-1", [["single", "[Prototype] Billing overview"]]);
+  const store = createPrototypeStore();
+  await using screen = await render(
+    <PrototypeStoreProvider store={store}>
+      {timeline(mocks.items)}
+      <PrototypeStudio scope={SCOPE} />
+    </PrototypeStoreProvider>,
+    { router: false },
+  );
+
+  // Open studio, switch to Tablet, and record an annotation on the tablet viewport.
+  await screen.getByRole("button", { name: "Open in prototype studio" }).click();
+  const studio = screen.getByRole("dialog", { name: "Prototype studio" });
+  await expect.element(studio).toBeVisible();
+  await studio.getByRole("button", { name: "Tablet" }).click();
+  await studio.getByRole("button", { name: "Annotate" }).click();
+
+  const studioLayer = studio
+    .element()
+    .querySelector<HTMLElement>('[data-prototype-annotation-layer="active"]')!;
+  using _capture = vi.spyOn(studioLayer, "setPointerCapture").mockImplementation(() => {});
+  const bounds = studioLayer.getBoundingClientRect();
+  const center = {
+    clientX: bounds.left + bounds.width * 0.5,
+    clientY: bounds.top + bounds.height * 0.5,
+  };
+  await act(() => pointer(studioLayer, "pointerdown", center));
+  await act(() => pointer(studioLayer, "pointerup", center));
+  const editor = studio.getByPlaceholder("Describe what is off or what to use instead…");
+  await expect.element(editor).toBeVisible();
+  await userEvent.type(editor, "Widen the tablet sidebar{Enter}");
+  await expect.element(studio.getByText("Widen the tablet sidebar")).toBeVisible();
+
+  await studio.getByRole("button", { name: "Close prototype studio" }).click();
+  await expect.element(studio).not.toBeInTheDocument();
+
+  // Back in the card, the tablet viewport toggle exposes the note so it can be inspected and deleted.
+  await expect.element(screen.getByText("1 notes to send")).toBeVisible();
+  await screen.getByRole("button", { name: "Tablet" }).click();
+  await expect.element(screen.getByText("Widen the tablet sidebar")).toBeVisible();
+  await screen.getByRole("button", { name: "Delete note" }).click();
+  await expect.element(screen.getByText("No notes")).toBeVisible();
+  expect(store.getState().annotations).toHaveLength(0);
+});
+
+it("keeps studio window shortcuts working when focus leaves the dialog and ignores editable inputs", async () => {
+  mocks.items = renders("run-1", VARIANTS);
+  const store = createPrototypeStore();
+  await using screen = await render(
+    <PrototypeStoreProvider store={store}>
+      <button type="button">Outside focus target</button>
+      {timeline(mocks.items)}
+      <PrototypeStudio scope={SCOPE} />
+    </PrototypeStoreProvider>,
+    { router: false },
+  );
+
+  await screen.getByRole("button", { name: "Open in prototype studio" }).click();
+  const studio = screen.getByRole("dialog", { name: "Prototype studio" });
+  await expect.element(studio).toBeVisible();
+
+  // Simulate focus moving outside the dialog shell (e.g., clicking into an iframe or body).
+  (document.activeElement as HTMLElement | null)?.blur();
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }));
+  await vi.waitFor(() => {
+    expect(store.getState().selectedVariants["run-1:Settings nav"]).toBe("b");
+  });
+
+  // Editable elements must not trigger variant switches or close the studio.
+  const input = document.createElement("textarea");
+  studio.element().append(input);
+  input.focus();
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "1", bubbles: true }));
+  input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(store.getState().selectedVariants["run-1:Settings nav"]).toBe("b");
+  expect(store.getState().studio).not.toBeNull();
+  input.remove();
+
+  // Window-level Escape closes the studio even without dialog focus.
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await expect.element(studio).not.toBeInTheDocument();
+  expect(store.getState().studio).toBeNull();
+});
+
+it("does not let a stale exit animation completion close a newly reopened studio", async () => {
+  mocks.items = renders("run-1", [["single", "[Prototype] Exit race"]]);
+  const store = createPrototypeStore();
+
+  const animations: Array<{ resolve: () => void; cancel: ReturnType<typeof vi.fn> }> = [];
+  const originalAnimate = Element.prototype.animate;
+  Element.prototype.animate = vi.fn(() => {
+    let resolve!: () => void;
+    const finished = new Promise<void>((res) => {
+      resolve = res;
+    });
+    const cancel = vi.fn();
+    animations.push({ resolve, cancel });
+    return { finished, cancel } as unknown as Animation;
+  });
+  using _restoreAnimate = {
+    [Symbol.dispose]: () => {
+      Element.prototype.animate = originalAnimate;
+    },
+  };
+
+  await using screen = await render(
+    <PrototypeStoreProvider store={store}>
+      {timeline(mocks.items)}
+      <PrototypeStudio scope={SCOPE} />
+    </PrototypeStoreProvider>,
+    { router: false },
+  );
+
+  await screen.getByRole("button", { name: "Open in prototype studio" }).click();
+  const studio = screen.getByRole("dialog", { name: "Prototype studio" });
+  await expect.element(studio).toBeVisible();
+
+  const beforeCloseCount = animations.length;
+  await studio.getByRole("button", { name: "Close prototype studio" }).click();
+  expect(animations.length).toBeGreaterThan(beforeCloseCount);
+  const staleExit = animations[beforeCloseCount]!;
+
+  // Reopen the studio before the 200ms exit animation finishes.
+  await act(() => {
+    store.getState().openStudio("run-1:Exit race", { left: 10, top: 10, width: 300, height: 200 });
+  });
+  expect(staleExit.cancel).toHaveBeenCalled();
+
+  // Resolving the stale exit animation must not close the reopened studio.
+  await act(async () => {
+    staleExit.resolve();
+    await Promise.resolve();
+  });
+  expect(store.getState().studio).not.toBeNull();
+  await expect.element(studio).toBeVisible();
+
+  // A subsequent close still works because closing state was reset on reopen.
+  const secondCloseStart = animations.length;
+  await studio.getByRole("button", { name: "Close prototype studio" }).click();
+  expect(animations.length).toBeGreaterThan(secondCloseStart);
+  await act(async () => {
+    animations[secondCloseStart]!.resolve();
+    await Promise.resolve();
+  });
+  await expect.element(studio).not.toBeInTheDocument();
+  expect(store.getState().studio).toBeNull();
 });

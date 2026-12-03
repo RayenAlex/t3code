@@ -574,12 +574,20 @@ function RightRailGeminiQuotaSlot({
   );
 }
 
+const IDLE_DOCK_RUNTIME = {
+  snapshot: null,
+  runOrdinal: null,
+  runStartedAtMs: null,
+  cwd: undefined,
+} as const;
+
 function DockSurfaces({
   router,
   scope,
   composer,
   drawer,
   collapsed,
+  rightRail,
   registry,
 }: {
   readonly router: AppRouter;
@@ -587,12 +595,12 @@ function DockSurfaces({
   readonly composer: boolean;
   readonly drawer: boolean;
   readonly collapsed: boolean;
+  readonly rightRail: ReturnType<typeof useRightRailGeometry>;
   readonly registry: readonly CustomDockPanelDefinition[];
 }) {
   const copy = useDockCopy();
   const { snapshot } = useDockRuntime();
   const taskSnapshot = snapshot?.plans.todoStatus === "provided" ? snapshot : null;
-  const rightRail = useRightRailGeometry(scope !== null);
   const glance = registry.find((panel) => panel.id === GLANCE);
   function restore() {
     const dock = dockPreferences.getState();
@@ -669,14 +677,21 @@ function DockSurfaces({
 
 function DockThread({
   scope,
+  active,
   children,
 }: {
-  readonly scope: ScopedThreadRef;
+  readonly scope: ScopedThreadRef | null;
+  readonly active: boolean;
   readonly children: ReactNode;
 }) {
-  const shell = useQuietThreadShell(scope);
-  const project = useProject(shell ? scopeProjectRef(scope.environmentId, shell.projectId) : null);
+  const activeScope = active ? scope : null;
+  const activeScopeKey = activeScope ? threadKey(activeScope) : null;
+  const shell = useQuietThreadShell(activeScope);
+  const project = useProject(
+    shell && activeScope ? scopeProjectRef(activeScope.environmentId, shell.projectId) : null,
+  );
   const [sampled, setSampled] = useState<{
+    readonly scopeKey: string;
     readonly snapshot: ReturnType<typeof deriveDockSnapshot>;
     readonly runOrdinal: number | null;
     readonly runStartedAtMs: number | null;
@@ -684,9 +699,11 @@ function DockThread({
   } | null>(null);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- samples the quiet atom and the server clock on external updates, independently of the local history read
   useEffect(() => {
+    if (activeScope === null) return;
     let keep = true;
     let cached: readonly RunSummary[] = [];
-    const atom = environmentThreadDetails.quietThreadAtom(scope);
+    const scopeKey = threadKey(activeScope);
+    const atom = environmentThreadDetails.quietThreadAtom(activeScope);
     const update = (value: EnvironmentThreadStructure | null) => {
       const projection = value?.projection;
       if (!projection) {
@@ -695,23 +712,24 @@ function DockThread({
       }
       const snapshot = deriveDockSnapshot(
         projection,
-        scope,
-        toServerClock(scope.environmentId, Date.now()),
+        activeScope,
+        toServerClock(activeScope.environmentId, Date.now()),
         cached,
       );
       const run = latestDockRun(projection);
       setSampled({
+        scopeKey,
         snapshot,
         runOrdinal: run?.ordinal ?? null,
         runStartedAtMs:
           run && !isTerminalRun(run) ? timestampMs(run.workStartedAt ?? run.startedAt) : null,
         worktreePath: projection.thread.worktreePath,
       });
-      rememberDockRuns(history, scope, projection.runs, snapshot.recentRuns);
+      rememberDockRuns(history, activeScope, projection.runs, snapshot.recentRuns);
     };
     const unsubscribe = appAtomRegistry.subscribe(atom, update, { immediate: true });
     void history
-      .list(scope)
+      .list(activeScope)
       .then((rows) => {
         if (!keep || rows.length === 0) return;
         cached = rows;
@@ -722,28 +740,35 @@ function DockThread({
       keep = false;
       unsubscribe();
     };
-  }, [scope]);
+  }, [activeScope]);
+  const currentSampled =
+    activeScopeKey !== null && sampled?.scopeKey === activeScopeKey ? sampled : null;
   const readLiveTps = (nowMs: number) => {
-    const runStartedAtMs = sampled?.runStartedAtMs ?? null;
+    if (activeScope === null) return null;
+    const runStartedAtMs = currentSampled?.runStartedAtMs ?? null;
     if (runStartedAtMs === null) return null;
-    const live = appAtomRegistry.get(environmentThreadDetails.threadAtom(scope));
+    const live = appAtomRegistry.get(environmentThreadDetails.threadAtom(activeScope));
     return deriveLiveStreamTps({
       projection: live?.projection ?? null,
-      runId: sampled?.snapshot.currentRun?.runId ?? null,
+      runId: currentSampled?.snapshot.currentRun?.runId ?? null,
       runStartedAtMs,
-      providerProgress: sampled?.snapshot.liveOutputProgress ?? null,
-      serverNowMs: toServerClock(scope.environmentId, nowMs),
+      providerProgress: currentSampled?.snapshot.liveOutputProgress ?? null,
+      serverNowMs: toServerClock(activeScope.environmentId, nowMs),
     });
   };
   return (
     <DockRuntime
-      value={{
-        snapshot: sampled?.snapshot ?? null,
-        runOrdinal: sampled?.runOrdinal ?? null,
-        runStartedAtMs: sampled?.runStartedAtMs ?? null,
-        cwd: sampled?.worktreePath ?? project?.workspaceRoot,
-        readLiveTps,
-      }}
+      value={
+        activeScope === null
+          ? IDLE_DOCK_RUNTIME
+          : {
+              snapshot: currentSampled?.snapshot ?? null,
+              runOrdinal: currentSampled?.runOrdinal ?? null,
+              runStartedAtMs: currentSampled?.runStartedAtMs ?? null,
+              cwd: currentSampled?.worktreePath ?? project?.workspaceRoot,
+              readLiveTps,
+            }
+      }
     >
       {children}
     </DockRuntime>
@@ -759,23 +784,22 @@ function DockHostView({ router }: { readonly router: AppRouter }) {
   const collapsed = useStore(dockPreferences, (state) =>
     scope ? state.collapsedByThreadKey[threadKey(scope)] === true : false,
   );
-  const view = (
-    <DockSurfaces
-      router={router}
-      scope={scope}
-      drawer={drawer}
-      composer={composer}
-      collapsed={collapsed}
-      registry={registry}
-    />
+  const rightRail = useRightRailGeometry(scope !== null);
+  const observeThread =
+    scope !== null && (drawer || (composer && !collapsed) || rightRail !== null);
+  return (
+    <DockThread scope={scope} active={observeThread}>
+      <DockSurfaces
+        router={router}
+        scope={scope}
+        drawer={drawer}
+        composer={composer}
+        collapsed={collapsed}
+        rightRail={rightRail}
+        registry={registry}
+      />
+    </DockThread>
   );
-  if (scope && (drawer || (composer && !collapsed)))
-    return (
-      <DockThread key={threadKey(scope)} scope={scope}>
-        {view}
-      </DockThread>
-    );
-  return view;
 }
 
 export function CustomDockHost({ router }: { readonly router: AppRouter }) {

@@ -121,6 +121,7 @@ interface RunnerCommandActions {
 }
 
 const EMPTY_RUNS: Readonly<Record<string, ModuleRunRecord>> = {};
+const EMPTY_CONFIGS: Readonly<Record<string, RunnerModuleConfig>> = {};
 const EMPTY_PROFILES: ReadonlyArray<string> = [];
 
 export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThreadRef }) {
@@ -230,17 +231,27 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
   );
 
   const scopeKey = `${scope.environmentId}:${scope.threadId}:${rootCwd ?? ""}`;
-  const projectConfigKey = `${scope.environmentId}:${project?.workspaceRoot ?? ""}`;
+  const projectConfigKey = project ? `${scope.environmentId}:${project.workspaceRoot}` : null;
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [runnerState, setRunnerState] = useState<RunnerScopeState>({
     scopeKey,
     runsByModuleId: EMPTY_RUNS,
     error: null,
   });
-  const [configState, setConfigState] = useState<ConfigScopeState>(() => ({
-    projectKey: projectConfigKey,
-    configsByModuleId: loadProjectJarRunnerConfigs(projectConfigKey),
-  }));
+  const [configState, setConfigState] = useState<ConfigScopeState | null>(() =>
+    projectConfigKey === null
+      ? null
+      : {
+          projectKey: projectConfigKey,
+          configsByModuleId: loadProjectJarRunnerConfigs(projectConfigKey),
+        },
+  );
+  if (projectConfigKey !== null && configState?.projectKey !== projectConfigKey) {
+    setConfigState({
+      projectKey: projectConfigKey,
+      configsByModuleId: loadProjectJarRunnerConfigs(projectConfigKey),
+    });
+  }
 
   const scriptsByDir: Record<string, ReadonlyArray<string>> = {};
   packageJsonReads.forEach((result, index) => {
@@ -250,9 +261,10 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
     scriptsByDir[relativeDir] = parseNpmRunnerScripts(read.contents);
   });
 
-  if (!canOpen || !canWrite || !project || rootCwd === null) {
+  if (!canOpen || !canWrite || !project || projectConfigKey === null || rootCwd === null) {
     return null;
   }
+  const activeProjectConfigKey = projectConfigKey;
 
   const npmProjects = resolveNpmRunnerProjects({
     projectName: project.title,
@@ -266,9 +278,9 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
   const currentRuns = runnerState.scopeKey === scopeKey ? runnerState.runsByModuleId : EMPTY_RUNS;
   const currentError = runnerState.scopeKey === scopeKey ? runnerState.error : null;
   const currentConfigs =
-    configState.projectKey === projectConfigKey
+    configState !== null && configState.projectKey === activeProjectConfigKey
       ? configState.configsByModuleId
-      : loadProjectJarRunnerConfigs(projectConfigKey);
+      : EMPTY_CONFIGS;
 
   const springBootPomPaths = new Set(
     (springBootSearchResult.data?.matches ?? [])
@@ -343,9 +355,9 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
       ...currentConfigs,
       [moduleId]: nextConfig,
     };
-    saveProjectJarRunnerConfigs(projectConfigKey, nextMap);
+    saveProjectJarRunnerConfigs(activeProjectConfigKey, nextMap);
     setConfigState({
-      projectKey: projectConfigKey,
+      projectKey: activeProjectConfigKey,
       configsByModuleId: nextMap,
     });
   }

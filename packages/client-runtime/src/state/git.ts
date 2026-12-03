@@ -1,4 +1,4 @@
-import { WS_METHODS } from "@t3tools/contracts";
+import { WS_METHODS, type GitPanelApplyInput } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import { Atom } from "effect/reactivity";
 
@@ -7,6 +7,15 @@ import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
 import { invalidateCachedVcsRefs } from "./vcsRefInvalidation.ts";
+
+const VCS_REF_MUTATING_ACTIONS: ReadonlySet<GitPanelApplyInput["action"]["kind"]> = new Set([
+  "commit",
+  "merge",
+  "abortMerge",
+  "fetchBranch",
+  "push",
+  "deleteBranch",
+]);
 
 export function createGitEnvironmentAtoms<R, E>(
   runtime: Atom.AtomRuntime<EnvironmentRegistry | Persistence.EnvironmentCacheStore | R, E>,
@@ -34,7 +43,7 @@ export function createGitEnvironmentAtoms<R, E>(
           JSON.stringify([environmentId, input.worktreePath ?? input.cwd]),
       },
       onSettled: ({ environmentId, input }, registry) =>
-        input.action.kind === "deleteBranch"
+        VCS_REF_MUTATING_ACTIONS.has(input.action.kind)
           ? invalidateCachedVcsRefs(registry, {
               environmentId,
               cwd: input.worktreePath ?? input.cwd,

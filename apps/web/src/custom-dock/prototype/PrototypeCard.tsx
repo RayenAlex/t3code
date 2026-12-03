@@ -12,6 +12,7 @@ import { useThreadVisibleTurnItems } from "../../state/entities";
 import {
   annotationsFor,
   collectPrototypeGroups,
+  isPrototypeViewport,
   parsePrototypeTitle,
   prototypeGroupForRow,
   type PrototypeGroup,
@@ -22,7 +23,7 @@ import { AnnotationRail } from "./AnnotationRail";
 import { PrototypeDecisions } from "./PrototypeDecisions";
 import { PrototypeStage } from "./PrototypeStage";
 import { PrototypeVariantPills } from "./PrototypeVariantPills";
-import { stagePrototypeMessage } from "./prototypeMessages";
+import { prototypeViewportLabel, stagePrototypeMessage } from "./prototypeMessages";
 import { readPrototypeView, usePrototypeStore } from "./prototypeStore";
 
 type PrototypeRow = Extract<TimelineRow, { kind: "html-render" }>;
@@ -61,7 +62,7 @@ function PrototypeRow({
   return <PrototypeCard group={group} environmentId={environmentId} threadRef={threadRef} />;
 }
 
-const CARD_VIEWPORTS: readonly PrototypeViewport[] = ["desktop", "mobile"];
+const CARD_VIEWPORTS: readonly PrototypeViewport[] = ["desktop", "tablet", "mobile"];
 
 function PrototypeCard({
   group,
@@ -150,12 +151,12 @@ function PrototypeCard({
             value={[view.viewport]}
             onValueChange={(next) => {
               const viewport = next[0];
-              if (viewport === "desktop" || viewport === "mobile") setView(group.id, { viewport });
+              if (isPrototypeViewport(viewport)) setView(group.id, { viewport });
             }}
           >
             {CARD_VIEWPORTS.map((viewport) => (
               <Toggle key={viewport} value={viewport}>
-                {viewport === "desktop" ? copy.protoViewportDesktop : copy.protoViewportMobile}
+                {prototypeViewportLabel(copy, viewport)}
               </Toggle>
             ))}
           </ToggleGroup>

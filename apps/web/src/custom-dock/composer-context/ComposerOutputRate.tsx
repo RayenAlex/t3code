@@ -3,6 +3,7 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type {
   OrchestrationV2ProviderTurnTokenUsage,
   OrchestrationV2Run,
+  OrchestrationV2TurnItem,
   ScopedThreadRef,
   TurnItemId,
 } from "@t3tools/contracts";
@@ -74,6 +75,18 @@ function RateChip({ rate, source }: { readonly rate: number; readonly source: Ra
   );
 }
 
+function selectReplyRateKey(
+  items: readonly OrchestrationV2TurnItem[],
+  response: ReturnType<typeof latestRunResponse> & object,
+  run: OrchestrationV2Run,
+  completion: OrchestrationV2ProviderTurnTokenUsage["responseCompletion"] | undefined,
+): string | null {
+  const sample = sampleResponseRate(items, response.id, run);
+  if (sample?.kind === "estimate") return `estimate:${sample.tps}`;
+  const requestRate = deriveResponseRate(response, sample, completion);
+  return requestRate === null ? null : `request:${requestRate}`;
+}
+
 function ReplyRate({
   scope,
   response,
@@ -87,12 +100,16 @@ function ReplyRate({
   readonly completion: OrchestrationV2ProviderTurnTokenUsage["responseCompletion"] | undefined;
   readonly turnRate: number | null;
 }) {
-  const sample = useAtomValue(environmentThreadDetails.threadAtom(scope), (thread) =>
-    sampleResponseRate(thread?.projection.turnItems ?? [], response.id, run),
+  // Return a primitive so useSyncExternalStore skips re-renders when unrelated streaming chunks arrive.
+  const selected = useAtomValue(environmentThreadDetails.threadAtom(scope), (thread) =>
+    selectReplyRateKey(thread?.projection.turnItems ?? [], response, run, completion),
   );
-  if (sample?.kind === "estimate") return <RateChip rate={sample.tps} source="estimate" />;
-  const requestRate = deriveResponseRate(response, sample, completion);
-  if (requestRate !== null) return <RateChip rate={requestRate} source="request" />;
+  if (selected !== null) {
+    const colon = selected.indexOf(":");
+    const source = selected.slice(0, colon) as "estimate" | "request";
+    const rate = Number(selected.slice(colon + 1));
+    return <RateChip rate={rate} source={source} />;
+  }
   return turnRate === null ? null : <RateChip rate={turnRate} source="turn" />;
 }
 

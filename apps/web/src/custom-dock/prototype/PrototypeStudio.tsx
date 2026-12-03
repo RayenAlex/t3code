@@ -12,12 +12,12 @@ import {
 } from "lucide-react";
 import {
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
   type CSSProperties,
-  type KeyboardEvent,
   type ReactNode,
 } from "react";
 
@@ -140,6 +140,13 @@ function flipFrameForRect(rect: PrototypeOriginRect | null): Keyframe {
   };
 }
 
+function cancelAnimations(animations: Animation[]): void {
+  for (const anim of animations) {
+    anim.cancel();
+  }
+  animations.length = 0;
+}
+
 function Pane({
   label,
   group,
@@ -215,6 +222,9 @@ function PrototypeStudioSession({
   const backdropRef = useRef<HTMLDivElement>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const closingRef = useRef(false);
+  const sessionGenerationRef = useRef(0);
+  const exitAnimationsRef = useRef<Animation[]>([]);
+  const lastStudioRef = useRef(studio);
   const [stageSize, setStageSize] = useState<{
     readonly width: number;
     readonly height: number;
@@ -230,6 +240,25 @@ function PrototypeStudioSession({
       }
     });
   };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- invalidates pending exit animations on unmount so a stale completion cannot close a reopened studio
+  useEffect(
+    () => () => {
+      sessionGenerationRef.current += 1;
+      cancelAnimations(exitAnimationsRef.current);
+    },
+    [],
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- resets an in-flight exit if the same group's studio is reopened before the exit animation finishes
+  useLayoutEffect(() => {
+    if (lastStudioRef.current === studio) return;
+    lastStudioRef.current = studio;
+    if (!closingRef.current) return;
+    sessionGenerationRef.current += 1;
+    closingRef.current = false;
+    cancelAnimations(exitAnimationsRef.current);
+  }, [studio]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- drives the imperative Web Animations FLIP mount transition on the studio DOM nodes
   useLayoutEffect(() => {
@@ -255,11 +284,15 @@ function PrototypeStudioSession({
   }, [group.id, studio.originRect]);
 
   const left = group.variants.find((variant) => variant.id === selectedId) ?? group.variants[0];
-  if (left === undefined) return null;
   const right =
-    group.variants.find((variant) => variant.id === rightId && variant.id !== left.id) ??
-    group.variants.find((variant) => variant.id !== left.id);
-  const side = group.variants.length > 1 && studio.compare && right !== undefined ? right : null;
+    left === undefined
+      ? undefined
+      : (group.variants.find((variant) => variant.id === rightId && variant.id !== left.id) ??
+        group.variants.find((variant) => variant.id !== left.id));
+  const side =
+    left !== undefined && group.variants.length > 1 && studio.compare && right !== undefined
+      ? right
+      : null;
   const title = group.topic || copy.protoUntitled;
   const multi = group.variants.length > 1;
   const effectiveMode = side !== null ? "browse" : view.mode;
@@ -294,15 +327,16 @@ function PrototypeStudioSession({
     });
   };
 
-  const leftLayout = layoutFor(left);
+  const leftLayout = left === undefined ? null : layoutFor(left);
   const rightLayout = side !== null ? layoutFor(side) : null;
-  const activeScale = leftLayout.scale;
+  const activeScale = leftLayout?.scale ?? 1;
   const zoomPercent = Math.round(activeScale * 100);
-  const leftNotes = annotationsFor(notes, group.id, left.id, viewport);
+  const leftNotes = left === undefined ? [] : annotationsFor(notes, group.id, left.id, viewport);
 
   const requestClose = () => {
     if (closingRef.current) return;
     closingRef.current = true;
+    const generation = sessionGenerationRef.current;
     const shell = shellRef.current;
     const backdrop = backdropRef.current;
     if (shell === null || !studioMotionAllowed() || typeof shell.animate !== "function") {
@@ -317,26 +351,30 @@ function PrototypeStudioSession({
       ],
       { duration: EXIT_DURATION_MS, easing: "cubic-bezier(0.32, 0.72, 0, 1)", fill: "forwards" },
     );
-    backdrop?.animate([{ opacity: 1 }, { opacity: 0 }], {
+    const backdropAnim = backdrop?.animate([{ opacity: 1 }, { opacity: 0 }], {
       duration: EXIT_DURATION_MS,
       easing: "ease-in",
       fill: "forwards",
     });
+    exitAnimationsRef.current = backdropAnim ? [exitAnim, backdropAnim] : [exitAnim];
     const finish = () => {
+      if (sessionGenerationRef.current !== generation) return;
+      exitAnimationsRef.current = [];
       closeStudio();
     };
     void exitAnim.finished.then(finish, finish);
   };
 
-  const decide = (message: string) => {
-    if (message === "") return;
-    stagePrototypeMessage(scope, message);
-    toastManager.add({ type: "success", title: copy.protoFilledToast });
-    requestClose();
-  };
-
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+  const handleWindowKeyDown = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (left === undefined || event.defaultPrevented || event.isComposing) return;
+    if (
+      event.target instanceof HTMLElement &&
+      event.target.closest(
+        "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
+      )
+    ) {
+      return;
+    }
     if (event.key === "Escape") {
       event.preventDefault();
       if (mobileSheetOpen) {
@@ -364,15 +402,25 @@ function PrototypeStudioSession({
       }
     }
     if (side !== null || !multi) return;
-    if (
-      event.target instanceof HTMLElement &&
-      event.target.closest("input, textarea, [contenteditable]:not([contenteditable='false'])")
-    )
-      return;
     const candidate = /^[1-9]$/.test(event.key) ? group.variants[Number(event.key) - 1] : undefined;
     if (candidate === undefined) return;
     event.preventDefault();
     selectVariant(group.id, candidate.id);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens on window so Escape, zoom, and variant shortcuts keep working after clicking inside the iframe
+  useEffect(() => {
+    window.addEventListener("keydown", handleWindowKeyDown);
+    return () => window.removeEventListener("keydown", handleWindowKeyDown);
+  }, []);
+
+  if (left === undefined || leftLayout === null) return null;
+
+  const decide = (message: string) => {
+    if (message === "") return;
+    stagePrototypeMessage(scope, message);
+    toastManager.add({ type: "success", title: copy.protoFilledToast });
+    requestClose();
   };
 
   const renderStage = (
@@ -424,7 +472,6 @@ function PrototypeStudioSession({
         autoFocus
         tabIndex={-1}
         data-prototype-studio={group.id}
-        onKeyDown={onKeyDown}
         className="relative flex size-full origin-top-left flex-col overflow-hidden bg-background outline-none"
       >
         <header
