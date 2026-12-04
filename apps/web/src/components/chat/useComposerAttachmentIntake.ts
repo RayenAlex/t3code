@@ -1,5 +1,6 @@
 import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
+import { getFormattingLocale } from "~/i18n/runtime";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
   DEFAULT_SAFE_DATA_SETTINGS,
@@ -245,6 +246,11 @@ export function useComposerAttachmentIntake(input: {
       if (matchingReattachMarker) {
         replacedReattachMarkerIds.add(matchingReattachMarker.id);
       }
+      // Rejected before it reserves a slot that a readable image later in the batch needs.
+      if (attachmentKind === "image" && file.size === 0) {
+        error = m(msg`'${{ name: file.name }}' could not be read as an image.`);
+        continue;
+      }
       if (!matchingReattachMarker && reservedCount >= PROVIDER_SEND_TURN_MAX_ATTACHMENTS) {
         error = m(
           msg`You can attach up to ${{ max: PROVIDER_SEND_TURN_MAX_ATTACHMENTS }} files per message.`,
@@ -310,7 +316,7 @@ export function useComposerAttachmentIntake(input: {
           type: "info",
           title: m(msg`Large paste attached as ${{ name: attached.name }}`),
           description: m(
-            msg`${{ size: formatAttachmentSize(attached.sizeBytes, m) }} · Use ${{ shortcut: isMacPlatform(navigator.platform) ? "⌘⇧V" : "Ctrl+Shift+V" }} to keep a large paste inline.`,
+            msg`${{ size: formatAttachmentSize(attached.sizeBytes, m, getFormattingLocale()) }} · Use ${{ shortcut: isMacPlatform(navigator.platform) ? "⌘⇧V" : "Ctrl+Shift+V" }} to keep a large paste inline.`,
           ),
           data: { hideCopyButton: true },
         });

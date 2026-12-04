@@ -1055,10 +1055,18 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
           ],
         };
         const usage = yield* Ref.make(limits);
-        const harness = yield* makeHarness({ probeUsage: Ref.get(usage) });
+        const reads = yield* Ref.make(0);
+        const harness = yield* makeHarness({
+          probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.andThen(Ref.get(usage))),
+        });
         const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
         yield* harness.initialize;
         expect((yield* published)?.usageLimits).toEqual(limits);
+        // A health check inside the refresh interval does not re-read usage immediately.
+        yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+        yield* harness.provider.snapshot.refresh;
+        expect(yield* Ref.get(reads)).toBe(1);
+        yield* TestClock.adjust("5 minutes");
         // The second health check is the one the failed background read triggers.
         const checks = yield* Ref.make(0);
         const failedReadApplied = yield* Deferred.make<void>();
@@ -1079,8 +1087,14 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         yield* harness.provider.snapshot.refresh;
         yield* Deferred.await(failedReadApplied);
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits);
+        // Refreshes are serialized: this one waits out the failed read's republish, so only
+        // sign-out itself can clear the published limits below.
+        yield* harness.provider.snapshot.refresh;
+        const cleared = yield* harness.nextPublish((snapshot) => !snapshot.usageLimits);
         yield* harness.provider.onSignedOut;
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        // Subscribers see the old account's limits removed too, not only getSnapshot.
+        expect((yield* cleared)?.usageLimits).toBeUndefined();
         yield* Ref.set(usage, {
           checkedAt: "2026-10-09T12:02:00.000Z",
           windows: [],
@@ -1104,6 +1118,7 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       const harness = yield* makeHarness({ probeUsage: Ref.get(usage).pipe(Effect.flatten) });
       yield* harness.initialize;
       yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
+      yield* TestClock.adjust("5 minutes");
       yield* Ref.set(
         usage,
         Deferred.succeed(readStarted, undefined).pipe(Effect.andThen(Deferred.await(readResult))),
