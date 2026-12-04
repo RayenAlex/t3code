@@ -78,14 +78,52 @@ export function parseStats(stdout: string): Map<string, GitPanelLineStats> {
   return stats;
 }
 
-export function parseRefs(stdout: string): GitPanelRef[] {
+export function parseRemotes(stdout: string): string[] {
+  return stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
+export function resolveRemoteTrackingBranch(
+  ref: string,
+  remotes: ReadonlyArray<string>,
+): { readonly remoteName: string; readonly remoteBranch: string } | null {
+  if (!ref.startsWith(REMOTE_REFS)) return null;
+  const shortRef = ref.slice(REMOTE_REFS.length);
+  let bestRemote: string | null = null;
+  for (const remote of remotes) {
+    if (
+      remote.length > 0 &&
+      shortRef.startsWith(`${remote}/`) &&
+      shortRef.length > remote.length + 1 &&
+      (bestRemote === null || remote.length > bestRemote.length)
+    ) {
+      bestRemote = remote;
+    }
+  }
+  if (bestRemote === null) return null;
+  return {
+    remoteName: bestRemote,
+    remoteBranch: shortRef.slice(bestRemote.length + 1),
+  };
+}
+
+export function parseRefs(stdout: string, remotes?: ReadonlyArray<string>): GitPanelRef[] {
   const refs: GitPanelRef[] = [];
   const defaultRefs = new Set<string>();
   for (const line of stdout.split(/\r?\n/)) {
     const [name, oid, symref] = line.split("\0");
     if (!name || !oid || !isObjectId(oid)) continue;
-    if (!symref) refs.push({ name, oid });
-    else if (name.startsWith(REMOTE_REFS) && name.endsWith("/HEAD")) defaultRefs.add(symref);
+    if (!symref) {
+      refs.push(
+        remotes !== undefined && name.startsWith(REMOTE_REFS)
+          ? { name, oid, canFetch: resolveRemoteTrackingBranch(name, remotes) !== null }
+          : { name, oid },
+      );
+    } else if (name.startsWith(REMOTE_REFS) && name.endsWith("/HEAD")) {
+      defaultRefs.add(symref);
+    }
   }
   return defaultRefs.size === 0
     ? refs

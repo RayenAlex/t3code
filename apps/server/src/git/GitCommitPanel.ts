@@ -35,8 +35,10 @@ import {
   isObjectId,
   parseLog,
   parseRefs,
+  parseRemotes,
   parseStats,
   parseStatus,
+  resolveRemoteTrackingBranch,
 } from "./gitPanelParsing.ts";
 
 export class GitCommitPanel extends Context.Service<
@@ -181,6 +183,11 @@ const make = Effect.gen(function* () {
     return { ...rest, mergeHead, otherOperation, indexVersion };
   });
 
+  const readRemotes = Effect.fn("GitCommitPanel.readRemotes")(function* (cwd: string) {
+    const { stdout } = yield* run(cwd, ["remote"]);
+    return parseRemotes(stdout);
+  });
+
   const readRefs = Effect.fn("GitCommitPanel.readRefs")(function* (cwd: string) {
     const { stdout } = yield* run(cwd, [
       "for-each-ref",
@@ -195,18 +202,11 @@ const make = Effect.gen(function* () {
     cwd: string,
     ref: string,
   ) {
-    const shortRef = ref.slice(REMOTE_REFS.length);
-    const { stdout } = yield* run(cwd, ["remote"]);
-    const remoteName = stdout
-      .split(/\r?\n/)
-      .filter((remote) => remote && shortRef.startsWith(`${remote}/`))
-      .sort((a, b) => b.length - a.length)[0];
-    if (!remoteName) return yield* panelError(cwd, "The selected branch has no configured remote.");
-    yield* git.fetchRemoteTrackingBranch({
-      cwd,
-      remoteName,
-      remoteBranch: shortRef.slice(remoteName.length + 1),
-    });
+    const tracking = resolveRemoteTrackingBranch(ref, yield* readRemotes(cwd));
+    if (tracking === null) {
+      return yield* panelError(cwd, "The selected branch has no configured remote.");
+    }
+    yield* git.fetchRemoteTrackingBranch({ cwd, ...tracking });
   });
 
   const readUntrackedStats = Effect.fn("GitCommitPanel.readUntrackedStats")(function* (
@@ -315,15 +315,22 @@ const make = Effect.gen(function* () {
   const inspect: GitCommitPanel["Service"]["inspect"] = Effect.fn("GitCommitPanel.inspect")(
     function* (input) {
       const { cwd, paths, common } = yield* resolve(input);
-      const [current, refs, staged, unstaged] = yield* Effect.all(
+      const [current, rawRefs, remotes, staged, unstaged] = yield* Effect.all(
         [
           readCheckout(cwd),
-          readRefs(cwd),
+          run(cwd, [
+            "for-each-ref",
+            "--format=%(refname)%00%(objectname)%00%(symref)",
+            "refs/heads/",
+            REMOTE_REFS,
+          ]),
+          readRemotes(cwd),
           run(cwd, ["diff", "--cached", ...SAFE_DIFF, "--numstat", "-z"]),
           run(cwd, ["diff", ...SAFE_DIFF, "--numstat", "-z"]),
         ],
-        { concurrency: 4 },
+        { concurrency: 5 },
       );
+      const refs = parseRefs(rawRefs.stdout, remotes);
       const stagedStats = parseStats(staged.stdout);
       const unstagedStats = parseStats(unstaged.stdout);
       const untrackedStats = new Map(
@@ -647,11 +654,14 @@ const make = Effect.gen(function* () {
                 );
               if (!(yield* unchanged())) return { path: cwd, outcome: "review_again" } as const;
               if (action.ref.startsWith(REMOTE_REFS)) {
-                yield* fetchTrackingBranch(cwd, action.ref);
-                if (!(yield* unchanged())) return { path: cwd, outcome: "review_again" } as const;
-                const afterFetch = yield* readCheckout(cwd);
-                if (afterFetch.indexVersion !== current.indexVersion) {
-                  return yield* panelError(cwd, STALE_CHECKOUT);
+                const tracking = resolveRemoteTrackingBranch(action.ref, yield* readRemotes(cwd));
+                if (tracking !== null) {
+                  yield* git.fetchRemoteTrackingBranch({ cwd, ...tracking });
+                  if (!(yield* unchanged())) return { path: cwd, outcome: "review_again" } as const;
+                  const afterFetch = yield* readCheckout(cwd);
+                  if (afterFetch.indexVersion !== current.indexVersion) {
+                    return yield* panelError(cwd, STALE_CHECKOUT);
+                  }
                 }
               }
               const ancestry = yield* run(

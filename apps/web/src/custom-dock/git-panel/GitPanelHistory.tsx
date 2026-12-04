@@ -59,6 +59,8 @@ export function GitPanelHistory({
   const selected = viewingRef ?? checkedOut;
   const source = viewingRef ? snapshot.refs.find((branch) => branch.name === viewingRef) : null;
   const remote = viewingRef?.startsWith("refs/remotes/") ?? false;
+  const fetchable = remote && source?.canFetch !== false;
+  const unconfiguredRemote = remote && source?.canFetch === false;
   const [deleteCandidate, setDeleteCandidate] = useState<{
     branch: GitPanelRef;
     detachWorktreePath: string | undefined;
@@ -85,7 +87,7 @@ export function GitPanelHistory({
     onRef(branch);
   }
   const target = log?.target;
-  const mergeLabel = remote ? copy.fetchMerge : copy.merge;
+  const mergeLabel = fetchable ? copy.fetchMerge : copy.merge;
   const refsAt = new Map<string, string[]>();
   for (const branch of snapshot.refs) {
     const labels = refsAt.get(branch.oid) ?? [];
@@ -109,7 +111,7 @@ export function GitPanelHistory({
             <Button
               size="sm-pill"
               variant="outline"
-              disabled={!canFetch}
+              disabled={!canFetch || unconfiguredRemote}
               onClick={() => onFetch(source.name)}
             >
               <RotateCwIcon />
@@ -126,11 +128,11 @@ export function GitPanelHistory({
                 pending ||
                 snapshot.head !== log.head ||
                 source?.oid !== target ||
-                (!remote && log.commits.length === 0)
+                (!fetchable && log.commits.length === 0)
               }
               onClick={() => onMerge(viewingRef, target)}
             >
-              {remote ? <ArrowDownToLineIcon /> : <PullRequestGlyph.merged />}
+              {fetchable ? <ArrowDownToLineIcon /> : <PullRequestGlyph.merged />}
               {mergeLabel}
             </Button>
           )}
@@ -152,6 +154,9 @@ export function GitPanelHistory({
         </div>
       </div>
       {mergeNotice && <div className="mt-2">{mergeNotice}</div>}
+      {unconfiguredRemote && (
+        <p className="mt-2 text-xs text-muted-foreground">{copy.unconfiguredRemote}</p>
+      )}
       {viewingRef && hasStagedChanges && !snapshot.mergeHead && (
         <p className="mt-2 text-xs text-muted-foreground">{copy.unstageBeforeMerge}</p>
       )}
@@ -263,7 +268,7 @@ export function GitPanelHistory({
               <p className="p-2 text-xs text-muted-foreground">
                 {pending
                   ? copy.loading
-                  : remote
+                  : fetchable
                     ? copy.noCachedIncoming
                     : viewingRef
                       ? copy.noIncoming

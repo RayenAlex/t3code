@@ -22256,6 +22256,7 @@
   "0d57b651d5ba45a7": "No commits yet.",
   "1ba81c9833de88de": "No new commits to merge.",
   "ada9dc7e9cb30442": "No incoming commits in the local tracking branch. Refresh it to check for remote updates.",
+  "fba8c0997f785001": "This tracking branch has no configured Git remote and cannot be refreshed.",
   "8f5ff82380557e8c": "Refresh remote branch",
   "13d300e9a0c1acc6": "Remote branch refreshed. No changes were merged.",
   "8382c8bf4300582f": "Showing the latest 80 commits.",
