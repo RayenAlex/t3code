@@ -236,7 +236,9 @@ export function MaskingRecordsPanel({
             const statusTone = recordStatusTone(record.status);
             const categories = Object.keys(record.category_counts);
             const statLabel =
-              record.export_id !== null || record.source === "intercept"
+              record.export_id !== null ||
+              record.browse_id !== null ||
+              record.source === "intercept"
                 ? gt`0 bytes egress`
                 : gt`${{ count: record.total_masked_count }} masked`;
 

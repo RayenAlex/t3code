@@ -694,3 +694,77 @@ it("blocks staging approval on diff failure and never reports rollback when post
     }
   }
 });
+
+it("auto-loads local plaintext table for xlsx_browse records and renders 0 bytes egress", async () => {
+  const envId = EnvironmentId.make("env-xlsx-browse");
+  const browseRecord: SafeDataAuditRecord = {
+    record_id: "rec_xlsx_brw",
+    source: "xlsx",
+    dataset_id: "ds_billing",
+    connection_id: null,
+    staging_id: null,
+    export_id: null,
+    browse_id: "brw_billing_1",
+    target_name: "billing.xlsx · xlsx_browse",
+    agent: "antigravity",
+    policy_version: "v3.2.0",
+    tier: "L2",
+    status: "browsed",
+    summary: "xlsx_browse · 2 行 · 0 字节出网",
+    created_at: "2026-12-04T12:00:00Z",
+    updated_at: "2026-12-04T12:00:00Z",
+    steps: [
+      { step: 1, label: "Local read-only query", detail: "billing.xlsx · 2 rows", status: "done" },
+      { step: 2, label: "Full isolation", detail: "0 bytes sent to model", status: "done" },
+    ],
+    total_masked_count: 0,
+    category_counts: {},
+    detections: [],
+    metadata: {
+      tool: "xlsx_browse",
+      sql: 'SELECT "apiKey", SUM("用量") FROM raw_Usage GROUP BY 1',
+      row_count: 2,
+    },
+  };
+
+  const browseDetail: SafeDataRecordDetailResponse = {
+    ...browseRecord,
+    diffBlocks: [],
+    prevRecordId: null,
+    nextRecordId: null,
+    staging: null,
+    memoryOnlyNotice: "Original values live only in RAM on this machine.",
+  };
+
+  const viewBrowseJson = vi.fn().mockResolvedValue({
+    browseId: "brw_billing_1",
+    connection: "billing.xlsx (ds_billing)",
+    sql: 'SELECT "apiKey", SUM("用量") FROM raw_Usage GROUP BY 1',
+    columns: ["api_key", "total_usage"],
+    rows: [
+      ["sk-live-top-key-0001", 400000],
+      ["sk-live-second-key-0002", 80000],
+    ],
+    rowCount: 2,
+    durationMs: 6,
+    createdAt: "2026-12-04T12:00:00Z",
+  });
+
+  using _mocks = usingSafeDataMocks({
+    listRecords: vi.fn().mockResolvedValue({ records: [browseRecord], total: 1, source: "all" }),
+    getRecord: vi.fn().mockResolvedValue(browseDetail),
+    viewBrowseJson,
+  });
+
+  await using screen = await render(<MaskingRecordsPanel environmentId={envId} />);
+
+  // List view displays "0 bytes egress" for browse records instead of "0 masked"
+  await expect.element(screen.getByText("0 bytes egress")).toBeInTheDocument();
+
+  // Clicking the record opens detail and auto-loads the local plaintext viewer table
+  await userEvent.click(screen.container.querySelector('[data-safe-record-row="rec_xlsx_brw"]')!);
+  await expect.element(screen.getByText("sk-live-top-key-0001")).toBeInTheDocument();
+  await expect.element(screen.getByText("400000")).toBeInTheDocument();
+  await expect.element(screen.getByText("Read-only DuckDB SQL · local Vault")).toBeInTheDocument();
+  expect(viewBrowseJson).toHaveBeenCalledWith(envId, "brw_billing_1");
+});

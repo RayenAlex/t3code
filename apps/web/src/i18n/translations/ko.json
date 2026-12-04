@@ -8267,12 +8267,14 @@
   "a9cb154c425f538e": "Allowlisted (unmasked)",
   "3ae2764eb7296192": ["Reveal original value for ", ["_gt_1"]],
   "3b27c6a2c696f9f7": "Full table stays local; model receives zero data rows",
+  "22b4da4f7fdf4d83": "Query result stays local; model receives only opaque browse ID",
   "95a0c7db69b29699": "Blocked before ordinary attachment write or plaintext extraction",
   "46c3250ad14dd35f": "Only changed columns and sample rows shown",
   "7f3f00f5e06f37bf": "Original",
   "c60365ff462874ce": "Model view",
   "ebe2fff8a6e26f9b": "Compare",
   "047b81600c74d466": "Could not load staging plaintext diff.",
+  "453ae359488d27e2": "Browse snapshot not found or expired.",
   "7829076293b617b0": "Could not load masking record details.",
   "167004269ea2b40f": "Could not reveal original value.",
   "49746ec4f1915d07": "Reveal failed",
@@ -8292,11 +8294,11 @@
   "3faf8d95a7cf292d": "Could not download exported workbook.",
   "d1656329d99dc1f7": ["Loaded local plaintext table (", ["rows"], " rows)"],
   "cfc20c6ba4ca0c3a": "Could not open local view",
-  "453ae359488d27e2": "Browse snapshot not found or expired.",
   "309cc08b3b5e0ded": "Loading masking details…",
   "204a4fcc3fbc6c33": "Back to masking records",
   "aa39c8d4b0caedfb": "Previous",
   "28a1f6c957d0c3ef": "Masked content",
+  "de9f24fb7a8c7dca": "Read-only DuckDB SQL · local Vault",
   "183566755a78cb3c": "Read-only SQL · SET TRANSACTION READ ONLY",
   "c8391e0177eb1da5": [
     {
@@ -8349,6 +8351,13 @@
   ],
   "e9e86e164456f8af": "Source row",
   "90cea967483b5e13": "No staged rows available to preview.",
+  "b876dbf3db678ffc": [
+    "Local plaintext view unavailable: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
   "6ceadeb77b85276f": [
     "Local plaintext viewer · ",
     {

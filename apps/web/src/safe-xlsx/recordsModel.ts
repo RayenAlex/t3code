@@ -49,6 +49,8 @@ function dotMaskPlaceholder(category: string): string {
       return "•••";
     case "EMAIL":
       return "•••@•••";
+    case "SECRET":
+      return "sk-••••••••";
     default:
       return "•••••";
   }
@@ -69,6 +71,7 @@ export function categoryDotColorClass(category: string): string {
       return "bg-warning";
     case "AMOUNT":
     case "SALARY":
+    case "SECRET":
       return "bg-error";
     default:
       return "bg-success";

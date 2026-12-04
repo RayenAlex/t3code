@@ -67,6 +67,7 @@ export function MaskingRecordDetail({
   const [stagingDiff, setStagingDiff] = useState<SafeDataStagingDiffResponse | null>(null);
   const [stagingDiffError, setStagingDiffError] = useState<string | null>(null);
   const [browseView, setBrowseView] = useState<SafeDataBrowseViewJsonResponse | null>(null);
+  const [browseViewError, setBrowseViewError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -119,7 +120,34 @@ export function MaskingRecordDetail({
               }
             });
         }
-        if (loaded.diffBlocks.length === 0 && loaded.dataset_id) {
+        if (loaded.browse_id) {
+          setBrowseViewError(null);
+          void safeDataApi
+            .viewBrowseJson(environmentId, loaded.browse_id)
+            .then((view) => {
+              if (!cancelled) {
+                setBrowseView(view);
+                setBrowseViewError(null);
+              }
+            })
+            .catch((error: unknown) => {
+              if (!cancelled) {
+                setBrowseView(null);
+                setBrowseViewError(
+                  isSafeDataApiError(error) || error instanceof Error
+                    ? error.message
+                    : m(msg("Browse snapshot not found or expired.")),
+                );
+              }
+            });
+        }
+        if (
+          loaded.diffBlocks.length === 0 &&
+          loaded.dataset_id &&
+          loaded.browse_id === null &&
+          loaded.staging_id === null &&
+          loaded.metadata.tool !== "xlsx_query_masked"
+        ) {
           void safeDataApi
             .previewDataset(environmentId, loaded.dataset_id, { limit: 15 })
             .then((datasetPreview) => {
@@ -347,20 +375,24 @@ export function MaskingRecordDetail({
   const handleOpenBrowseView = () => {
     if (!detail?.browse_id || actionBusy) return;
     setActionBusy("browse");
+    setBrowseViewError(null);
     void safeDataApi
       .viewBrowseJson(environmentId, detail.browse_id)
       .then((data) => {
         setBrowseView(data);
+        setBrowseViewError(null);
         setActionNotice(m(msg`Loaded local plaintext table (${{ rows: data.rowCount }} rows)`));
       })
       .catch((error: unknown) => {
+        const message =
+          isSafeDataApiError(error) || error instanceof Error
+            ? error.message
+            : m(msg("Browse snapshot not found or expired."));
+        setBrowseViewError(message);
         toastManager.add({
           type: "error",
           title: m(msg("Could not open local view")),
-          description:
-            isSafeDataApiError(error) || error instanceof Error
-              ? error.message
-              : m(msg("Browse snapshot not found or expired.")),
+          description: message,
           data: { hideCopyButton: true },
         });
       })
@@ -668,9 +700,11 @@ export function MaskingRecordDetail({
               <span className="text-xs text-muted-foreground">
                 {detail.export_id
                   ? gt`Full table stays local; model receives zero data rows`
-                  : detail.source === "intercept"
-                    ? gt`Blocked before ordinary attachment write or plaintext extraction`
-                    : gt`Only changed columns and sample rows shown`}
+                  : detail.browse_id
+                    ? gt`Query result stays local; model receives only opaque browse ID`
+                    : detail.source === "intercept"
+                      ? gt`Blocked before ordinary attachment write or plaintext extraction`
+                      : gt`Only changed columns and sample rows shown`}
               </span>
             </div>
 
@@ -713,7 +747,11 @@ export function MaskingRecordDetail({
                   ) : (
                     <ChevronRightIcon className="size-3.5 shrink-0" />
                   )}
-                  <T>Read-only SQL · SET TRANSACTION READ ONLY</T>
+                  {detail.source === "xlsx" ? (
+                    <T>Read-only DuckDB SQL · local Vault</T>
+                  ) : (
+                    <T>Read-only SQL · SET TRANSACTION READ ONLY</T>
+                  )}
                 </span>
                 <span className="shrink-0 font-mono text-2xs">
                   {rowCountMeta !== null ? (
@@ -915,8 +953,19 @@ export function MaskingRecordDetail({
             </div>
           ) : null}
 
+          {browseViewError ? (
+            <div className="mt-3 rounded-lg border border-warning/40 bg-warning-surface px-3 py-2 text-xs text-warning-foreground">
+              <T>
+                Local plaintext view unavailable: <Var>{browseViewError}</Var>
+              </T>
+            </div>
+          ) : null}
+
           {browseView ? (
-            <div className="mt-3 overflow-hidden rounded-lg border border-border bg-background">
+            <div
+              className="mt-3 overflow-hidden rounded-lg border border-border bg-background"
+              data-safe-browse-table="true"
+            >
               <div className="flex items-center justify-between gap-2 border-b border-border/70 bg-muted/60 px-3 py-1.5 text-xs">
                 <span className="font-semibold text-foreground">
                   <T>
@@ -928,12 +977,15 @@ export function MaskingRecordDetail({
                   <T>Close</T>
                 </Button>
               </div>
-              <div className="max-h-64 overflow-auto">
+              <div className="max-h-72 overflow-auto">
                 <table className="w-full border-collapse text-left text-xs">
                   <thead className="sticky top-0 bg-muted/90 font-mono text-2xs text-muted-foreground">
                     <tr>
                       {browseView.columns.map((col) => (
-                        <th key={col} className="border-b border-border px-2.5 py-1.5">
+                        <th
+                          key={col}
+                          className="border-b border-border px-2.5 py-1.5 whitespace-nowrap"
+                        >
                           {col}
                         </th>
                       ))}
@@ -951,7 +1003,10 @@ export function MaskingRecordDetail({
                       .map((row) => (
                         <tr key={row.rowKey} className="border-b border-border/50 last:border-b-0">
                           {row.cells.map((cell) => (
-                            <td key={cell.cellKey} className="max-w-48 truncate px-2.5 py-1.5">
+                            <td
+                              key={cell.cellKey}
+                              className="px-2.5 py-1.5 font-mono whitespace-nowrap select-text"
+                            >
                               {cell.text}
                             </td>
                           ))}
@@ -1078,7 +1133,9 @@ export function MaskingRecordDetail({
               <T>How it was masked</T>
             </h3>
             <span className="text-xs text-muted-foreground">
-              {detail.export_id !== null || detail.source === "intercept" ? (
+              {detail.export_id !== null ||
+              detail.browse_id !== null ||
+              detail.source === "intercept" ? (
                 <T>0 bytes egress</T>
               ) : (
                 <T>
