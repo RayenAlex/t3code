@@ -72,6 +72,7 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
         {
           name: remoteRef,
           oid: target,
+          canFetch: false,
         },
       );
     }),
@@ -577,6 +578,50 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
       );
       assert.strictEqual((yield* panel.inspect({ cwd })).ahead, 0);
     }),
+  );
+
+  it.effect(
+    "marks orphaned remote tracking refs as non-fetchable while still allowing local merges",
+    () =>
+      Effect.gen(function* () {
+        const { cwd, parent, panel, path, git, fs } = yield* fixture;
+        const origin = path.join(parent, "origin");
+        yield* fs.makeDirectory(origin);
+        yield* git(["init", "--bare"], origin);
+        yield* git(["remote", "add", "origin", origin]);
+        yield* git(["push", "-u", "origin", "main"]);
+
+        yield* git(["switch", "-c", "orphan-source"]);
+        yield* git(["commit", "--allow-empty", "-m", "From unconfigured upstream"]);
+        const orphanTip = (yield* git(["rev-parse", "HEAD"])).stdout.trim();
+        const orphanRef = "refs/remotes/upstream/main";
+        yield* git(["update-ref", orphanRef, orphanTip]);
+        yield* git(["switch", "main"]);
+        yield* git(["branch", "-D", "orphan-source"]);
+
+        const snapshot = yield* panel.inspect({ cwd });
+        const byName = new Map(snapshot.refs.map((ref) => [ref.name, ref]));
+        assert.strictEqual(byName.get("refs/heads/main")?.canFetch, undefined);
+        assert.strictEqual(byName.get("refs/remotes/origin/main")?.canFetch, true);
+        assert.strictEqual(byName.get(orphanRef)?.canFetch, false);
+
+        const fetchExit = yield* Effect.exit(
+          panel.apply({
+            cwd,
+            indexVersion: snapshot.indexVersion,
+            action: { kind: "fetchBranch", ref: orphanRef },
+          }),
+        );
+        assert.isTrue(fetchExit._tag === "Failure");
+
+        const merged = yield* panel.apply({
+          cwd,
+          indexVersion: snapshot.indexVersion,
+          action: { kind: "merge", ref: orphanRef, target: orphanTip },
+        });
+        assert.strictEqual(merged.outcome, "merged");
+        assert.strictEqual((yield* panel.log({ cwd })).head, orphanTip);
+      }),
   );
 
   it.effect(

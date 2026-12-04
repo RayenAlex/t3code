@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -53,6 +54,7 @@ const HEALTH_CHECK_TIMEOUT_MS = 90_000;
 const SIGN_IN_MESSAGE = "Sign in with Google to use Antigravity.";
 const AUTH_UNCHECKED_MESSAGE =
   "Antigravity is installed. Google account access is not checked yet.";
+const USAGE_REFRESH_INTERVAL_MS = 5 * 60_000;
 
 type SessionSetupResult = Pick<
   AcpSessionRuntime.AcpSessionRuntimeStartResult["sessionSetupResult"],
@@ -342,8 +344,18 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         }),
     );
   });
-  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* () {
+  let lastUsageReadAt: number | undefined;
+  const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {
     if (!options.probeUsage) return;
+    const now = yield* Clock.currentTimeMillis;
+    if (
+      throttled &&
+      lastUsageReadAt !== undefined &&
+      now - lastUsageReadAt < USAGE_REFRESH_INTERVAL_MS
+    ) {
+      return;
+    }
+    lastUsageReadAt = now;
     yield* FiberHandle.run(
       usageRead,
       options.probeUsage.pipe(
@@ -369,6 +381,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     );
   });
   const resetUsage = Effect.gen(function* () {
+    lastUsageReadAt = undefined;
     yield* FiberHandle.clear(usageRead);
     if (options.clearUsage) yield* options.clearUsage;
   });
@@ -554,7 +567,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     });
     if (missingInstallation) yield* stopCatalogWarmup({ resetAttempt: true });
     if (initialized !== undefined && checkOptions?.refreshUsage !== false) {
-      yield* refreshUsage();
+      yield* refreshUsage(true);
     }
     return yield* options.stampIdentity(next.draft);
   });
@@ -761,6 +774,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             thinkingLevels.clear();
             defaultModelSlug = undefined;
             yield* rememberRuntimeModes(previousModes, RUNTIME_MODES_WITHOUT_AUTO);
+            // Enrichment keeps published limits, so only a health check removes the old account's.
+            yield* republishSnapshot().pipe(
+              Effect.ignoreCause({ log: true }),
+              Effect.forkIn(scope),
+            );
           }),
         );
       }

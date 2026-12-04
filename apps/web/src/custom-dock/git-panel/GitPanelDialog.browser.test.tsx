@@ -191,3 +191,95 @@ it("reconciles file selection with the refreshed snapshot before fetching diff a
     .element(page.getByText("The selected file changed. Refresh the file list."))
     .not.toBeInTheDocument();
 });
+
+it("disables remote refresh and explains when a remote tracking branch has no configured remote", async () => {
+  await page.viewport(1280, 800);
+  const thread = threadWithHistory("git-panel-unconfigured-remote", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+
+  const orphanCwd = "/workspace/unconfigured-remote";
+  const orphanOid = "2".repeat(40);
+  const orphanRef = "refs/remotes/upstream/main";
+  const appliedActions: GitPanelApplyInput["action"][] = [];
+
+  using _inspect = answerRpc(WS_METHODS.gitPanelInspect, () =>
+    Effect.succeed<GitPanelSnapshot>({
+      ...makeSnapshot(false),
+      path: orphanCwd,
+      files: [],
+      refs: [
+        { name: "refs/heads/main", oid: HEAD_OID },
+        { name: "refs/remotes/origin/main", oid: HEAD_OID, canFetch: true },
+        { name: orphanRef, oid: orphanOid, canFetch: false },
+      ],
+      worktrees: [{ path: orphanCwd, branch: "main", changed: 0, conflicts: 0 }],
+    }),
+  );
+
+  using _log = answerRpc(WS_METHODS.gitPanelLog, (input: { readonly ref?: string }) =>
+    Effect.succeed<GitPanelLog>(
+      input.ref === orphanRef
+        ? { head: HEAD_OID, target: orphanOid, commits: [], more: false }
+        : {
+            head: HEAD_OID,
+            target: HEAD_OID,
+            commits: [
+              {
+                oid: HEAD_OID,
+                parents: [],
+                author: "Dev",
+                date: "2026-01-01T00:00:00Z",
+                subject: "Initial commit",
+              },
+            ],
+            more: false,
+          },
+    ),
+  );
+
+  using _diff = answerRpc(WS_METHODS.gitPanelDiff, () =>
+    Effect.succeed<GitPanelDiff>({ patch: "", truncated: false }),
+  );
+
+  using _apply = answerRpc(WS_METHODS.gitPanelApply, (input: GitPanelApplyInput) =>
+    Effect.sync<GitPanelApplyResult>(() => {
+      appliedActions.push(input.action);
+      return { path: input.cwd, outcome: "updated" };
+    }),
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _screen = await render(
+    <>
+      <AppRoot router={router} />
+      <Dialog open>
+        <GitPanelDialog
+          environmentId={ENVIRONMENT_ID}
+          cwd={orphanCwd}
+          worktreePath={undefined}
+          onSelectWorktree={vi.fn()}
+        />
+      </Dialog>
+    </>,
+    { router: false },
+  );
+
+  await page.getByRole("button", { name: "upstream/main" }).click();
+
+  await expect
+    .element(
+      page.getByText("This tracking branch has no configured Git remote and cannot be refreshed."),
+    )
+    .toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Refresh remote branch" })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Merge selected branch" })).toBeDisabled();
+  await expect.element(page.getByText("No new commits to merge.")).toBeVisible();
+  expect(appliedActions).toEqual([]);
+});

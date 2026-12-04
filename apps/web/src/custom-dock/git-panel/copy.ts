@@ -67,6 +67,7 @@ export function useGitPanelCopy() {
     noLog: gt`No commits yet.`,
     noIncoming: gt`No new commits to merge.`,
     noCachedIncoming: gt`No incoming commits in the local tracking branch. Refresh it to check for remote updates.`,
+    unconfiguredRemote: gt`This tracking branch has no configured Git remote and cannot be refreshed.`,
     fetchBranch: gt`Refresh remote branch`,
     branch_fetched: gt`Remote branch refreshed. No changes were merged.`,
     moreLog: gt`Showing the latest 80 commits.`,

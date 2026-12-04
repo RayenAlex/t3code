@@ -29,7 +29,11 @@ export const GitPanelFile = Schema.Struct({
 });
 export type GitPanelFile = typeof GitPanelFile.Type;
 
-const GitPanelRef = Schema.Struct({ name: BranchRef, oid: ObjectId });
+const GitPanelRef = Schema.Struct({
+  name: BranchRef,
+  oid: ObjectId,
+  canFetch: Schema.optionalKey(Schema.Boolean),
+});
 export type GitPanelRef = typeof GitPanelRef.Type;
 
 export const GitPanelSnapshot = Schema.Struct({

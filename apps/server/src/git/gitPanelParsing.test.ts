@@ -5,8 +5,10 @@ import {
   isObjectId,
   parseLog,
   parseRefs,
+  parseRemotes,
   parseStats,
   parseStatus,
+  resolveRemoteTrackingBranch,
 } from "./gitPanelParsing.ts";
 
 const SHA1_A = "a".repeat(40);
@@ -89,6 +91,33 @@ describe("gitPanelParsing", () => {
         "refs/remotes/origin/feature",
       ],
     );
+
+    const annotated = parseRefs(stdout, ["origin"]);
+    assert.deepEqual(annotated, [
+      { name: "refs/remotes/origin/main", oid: SHA1_B, canFetch: true },
+      { name: "refs/heads/main", oid: SHA1_A },
+      { name: "refs/remotes/fork/main", oid: SHA1_A, canFetch: false },
+      { name: "refs/remotes/origin/feature", oid: SHA1_A, canFetch: true },
+    ]);
+  });
+
+  it("parses configured remotes and resolves longest matching remote prefix", () => {
+    const remotes = parseRemotes("origin\nteam\r\nteam/upstream\n\n");
+    assert.deepEqual(remotes, ["origin", "team", "team/upstream"]);
+    assert.deepEqual(resolveRemoteTrackingBranch("refs/remotes/origin/main", remotes), {
+      remoteName: "origin",
+      remoteBranch: "main",
+    });
+    assert.deepEqual(
+      resolveRemoteTrackingBranch("refs/remotes/team/upstream/release/v1", remotes),
+      {
+        remoteName: "team/upstream",
+        remoteBranch: "release/v1",
+      },
+    );
+    assert.isNull(resolveRemoteTrackingBranch("refs/remotes/upstream/main", remotes));
+    assert.isNull(resolveRemoteTrackingBranch("refs/remotes/origin/", remotes));
+    assert.isNull(resolveRemoteTrackingBranch("refs/heads/main", remotes));
   });
 
   it("parses NUL-delimited log entries and respects the limit + more flag", () => {
