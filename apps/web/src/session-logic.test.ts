@@ -1391,6 +1391,40 @@ describe("native provider presentation in the v2 timeline", () => {
     expect(rows.map((row) => row.kind)).toEqual(["message"]);
   });
 
+  it("shows todo rows only while the plan contains steps", () => {
+    const reply = visible({
+      ...base,
+      type: "assistant_message",
+      messageId: MessageId.make("reply"),
+      text: "Hello",
+      streaming: false,
+    });
+    const todo = {
+      ...base,
+      id: TurnItemId.make("todo"),
+      type: "todo_list" as const,
+      status: "running" as const,
+      planId: PlanId.make("legacy-plan"),
+      steps: [],
+    } satisfies OrchestrationV2TurnItem;
+    const withoutSteps = { visibleTurnItems: [reply, visible(todo)], optimisticMessages: [] };
+    const initial = deriveTimelineEntriesFromVisibleTurnItemsWithState(withoutSteps);
+    expect(initial.entries.map((entry) => entry.kind)).toEqual(["message"]);
+
+    const withSteps = {
+      ...withoutSteps,
+      visibleTurnItems: [
+        reply,
+        visible({ ...todo, steps: [{ id: "step", text: "Read the source", status: "running" }] }),
+      ],
+    };
+    const planned = deriveTimelineEntriesFromVisibleTurnItemsWithState(withSteps, initial);
+    expect(planned.entries.map((entry) => entry.kind)).toEqual(["message", "work"]);
+
+    const cleared = deriveTimelineEntriesFromVisibleTurnItemsWithState(withoutSteps, planned);
+    expect(cleared.entries).toEqual(initial.entries);
+  });
+
   it("removes a withdrawn streaming reply without leaving an empty message", () => {
     const draft: OrchestrationV2TurnItem = {
       ...base,

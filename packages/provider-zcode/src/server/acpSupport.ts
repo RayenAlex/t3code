@@ -342,6 +342,25 @@ export interface ZcodeAcpRuntimeInput extends Omit<
   readonly environment?: NodeJS.ProcessEnv;
 }
 
+const isPluginSeedConflict = Schema.is(
+  Schema.Struct({ details: Schema.Literal("zcode create failed: Plugin seed sources changed") }),
+);
+
+function retryZcodeRequestAfter(error: EffectAcpErrors.AcpError) {
+  // The bridge opens the real session during the first prompt or config write.
+  // This create error occurs before either operation can run.
+  if (
+    error._tag === "AcpRequestError" &&
+    error.code === -32603 &&
+    error.operation === "receive-response" &&
+    (error.method === "session/prompt" || error.method === "session/set_config_option") &&
+    isPluginSeedConflict(error.data)
+  ) {
+    return "250 millis" as const;
+  }
+  return undefined;
+}
+
 export const makeZcodeAcpRuntime = Effect.fn("ZcodeAcpSupport.makeZcodeAcpRuntime")(function* (
   input: ZcodeAcpRuntimeInput,
 ): Effect.fn.Return<
@@ -354,6 +373,7 @@ export const makeZcodeAcpRuntime = Effect.fn("ZcodeAcpSupport.makeZcodeAcpRuntim
     AcpSessionRuntime.layer({
       ...runtimeOptions,
       spawn: buildZcodeAcpSpawnInput(resolved, input.cwd, environment),
+      retryRequestAfter: retryZcodeRequestAfter,
     }),
   );
   return yield* Effect.service(AcpSessionRuntime.AcpSessionRuntime).pipe(Effect.provide(context));

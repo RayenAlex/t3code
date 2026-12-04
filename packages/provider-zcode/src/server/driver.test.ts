@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { ProviderInstanceId } from "@t3tools/contracts";
+import type { AcpSessionRequestLogEvent } from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -17,6 +18,7 @@ import * as EffectAcpErrors from "effect-acp/errors";
 import { ZcodeSettings } from "../settings.ts";
 import {
   buildZcodeAcpSpawnInput,
+  makeZcodeAcpRuntime,
   resolveZcodePaths,
   zcodeApprovalOptions,
   zcodeModeValue,
@@ -248,6 +250,90 @@ describe("ZCode ACP support", () => {
     assert.equal(direct.env?.NODE_USE_ENV_PROXY, undefined);
   });
 });
+
+const zcodePromptPeer = String.raw`
+  import { createInterface } from "node:readline";
+
+  const failure = process.argv[1];
+  let attempts = 0;
+  for await (const line of createInterface({ input: process.stdin })) {
+    const { id, method } = JSON.parse(line);
+    if (id === undefined) continue;
+    let reply;
+    switch (method) {
+      case "initialize":
+        reply = { result: { protocolVersion: 1 } };
+        break;
+      case "session/new":
+        reply = { result: { sessionId: "zcode-lazy-session" } };
+        break;
+      case "session/prompt":
+        attempts += 1;
+        reply = failure === "transient" && attempts > 1
+          ? { result: { stopReason: "end_turn" } }
+          : { error: {
+              code: -32603,
+              message: "Internal error",
+              data: { details: failure === "unrelated"
+                ? "zcode send failed: Plugin seed sources changed"
+                : "zcode create failed: Plugin seed sources changed" },
+            } };
+        break;
+      default:
+        reply = { error: { code: -32601, message: "Method not found" } };
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, ...reply }) + "\n");
+  }
+`;
+
+it.live.each([
+  { failure: "transient", completes: true, promptAttempts: 2 },
+  { failure: "persistent", completes: false, promptAttempts: 2 },
+  { failure: "unrelated", completes: false, promptAttempts: 1 },
+])("handles a $failure ZCode startup error", ({ failure, completes, promptAttempts }) =>
+  Effect.gen(function* () {
+    const requests: AcpSessionRequestLogEvent[] = [];
+    const cwd = import.meta.dirname;
+    const mcpServers = [{ name: "fixture", command: process.execPath, args: [], env: [] }];
+    const runtime = yield* makeZcodeAcpRuntime({
+      cwd,
+      clientInfo: { name: "t3-code", version: "0.0.0" },
+      mcpServers,
+      resolved: {
+        bridgeCommand: process.execPath,
+        bridgeArgs: ["--input-type=module", "-e", zcodePromptPeer, failure],
+        cliBinaryPath: undefined,
+        builtinProviderConfigFile: undefined,
+        personalProviderConfigFile: undefined,
+      },
+      requestLogger: (event) =>
+        Effect.sync(() => {
+          if (event.status === "started") requests.push(event);
+        }),
+    });
+    yield* runtime.start();
+    const prompt = [
+      { type: "text", text: "Act as the research sub-agent for this task." },
+    ] as const;
+    const response = runtime.prompt({ prompt });
+    if (completes) {
+      assert.equal((yield* response).stopReason, "end_turn");
+    } else {
+      const error = yield* Effect.flip(response);
+      assert.instanceOf(error, EffectAcpErrors.AcpRequestError);
+    }
+    assert.deepEqual(
+      requests.filter((request) => request.method === "session/new").map(({ payload }) => payload),
+      [{ cwd, mcpServers }],
+    );
+    assert.deepEqual(
+      requests
+        .filter((request) => request.method === "session/prompt")
+        .map(({ payload }) => payload),
+      Array.from({ length: promptAttempts }, () => ({ sessionId: "zcode-lazy-session", prompt })),
+    );
+  }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
 
 const layerTest = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

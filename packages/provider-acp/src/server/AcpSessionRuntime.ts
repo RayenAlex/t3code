@@ -165,6 +165,8 @@ export interface AcpSessionRuntimeOptions {
   /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */
   readonly acceptsUnadvertisedHttpMcp?: boolean;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
+  /** Retries once only when the agent confirms that the request did not take effect. */
+  readonly retryRequestAfter?: (error: EffectAcpErrors.AcpError) => Duration.Input | undefined;
   readonly protocolLogging?: {
     readonly logIncoming?: boolean;
     readonly logOutgoing?: boolean;
@@ -1438,8 +1440,8 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     method: string,
     payload: unknown,
     effect: Effect.Effect<A, EffectAcpErrors.AcpError>,
-  ): Effect.Effect<A, EffectAcpErrors.AcpError> =>
-    logRequest({ method, payload, status: "started" }).pipe(
+  ): Effect.Effect<A, EffectAcpErrors.AcpError> => {
+    const request = logRequest({ method, payload, status: "started" }).pipe(
       Effect.flatMap(() =>
         (options.onStderr ? Effect.raceFirst(effect, Deferred.await(stderrFailure)) : effect).pipe(
           Effect.catch((error) =>
@@ -1464,6 +1466,15 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
         ),
       ),
     );
+    const retryRequestAfter = options.retryRequestAfter;
+    if (retryRequestAfter === undefined) return request;
+    return request.pipe(
+      Effect.catch((error) => {
+        const delay = retryRequestAfter(error);
+        return delay === undefined ? Effect.fail(error) : Effect.delay(request, delay);
+      }),
+    );
+  };
 
   const spawnCommand =
     options.spawn.shell === false
