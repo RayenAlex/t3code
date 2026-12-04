@@ -2,6 +2,7 @@ import {
   type ChatAttachment,
   ChatAttachmentId,
   CommandId,
+  DEFAULT_SAFE_DATA_SETTINGS,
   GUEST_SHARE_TTL_MS,
   GuestMessageId,
   GuestShareCreateError,
@@ -57,6 +58,7 @@ import {
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { isSpreadsheetProtectedBySettings } from "../safeData/spreadsheetGuard.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import { guestShareView, guestThreadModel } from "./guestView.ts";
 import {
@@ -89,6 +91,8 @@ const GUEST_ACCESS_MESSAGES = {
   too_many_files: "Attach up to 4 files to a message.",
   too_large: "Attached files can total up to 10 MB per message.",
   unsupported_file: "This file cannot be attached. Images must be PNG, JPEG, GIF, or WebP.",
+  safe_data_required:
+    "Protected spreadsheets cannot be shared through guest links (safe_data_required).",
   files_busy: GUEST_FAILURE.filesBusy,
 } as const;
 
@@ -108,6 +112,7 @@ export class GuestShareAccessError extends Schema.TaggedError<GuestShareAccessEr
       "too_many_files",
       "too_large",
       "unsupported_file",
+      "safe_data_required",
       "files_busy",
     ]),
   },
@@ -423,6 +428,24 @@ const make = Effect.gen(function* () {
     threadId: ThreadId,
     uploads: ReadonlyArray<GuestUpload>,
   ) {
+    if (uploads.length > 0) {
+      const safeData = yield* serverSettings.getSettings.pipe(
+        Effect.map((settings) => settings.safeData),
+        Effect.orElseSucceed(() => DEFAULT_SAFE_DATA_SETTINGS),
+      );
+      if (
+        uploads.some((upload) =>
+          isSpreadsheetProtectedBySettings(safeData, upload.name, upload.contentType),
+        )
+      ) {
+        yield* Effect.forEach(
+          uploads,
+          (upload) => fileSystem.remove(upload.path, { force: true }).pipe(Effect.ignore),
+          { discard: true },
+        );
+        return yield* new GuestShareAccessError({ reason: "safe_data_required" });
+      }
+    }
     const inspected = yield* Effect.forEach(uploads, (upload) =>
       Effect.gen(function* () {
         const info = yield* fileSystem.stat(upload.path);

@@ -18,6 +18,7 @@ import {
   parseThreadSegmentFromAttachmentId,
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   attachmentIsPendingUpload,
   claimPendingAttachments,
@@ -283,5 +284,60 @@ describe("AttachmentClaims", () => {
       const config = yield* ServerConfig.ServerConfig;
       expect(NodeFS.readdirSync(config.attachmentsDir)).toHaveLength(1);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "rejects claiming protected spreadsheets and refuses copying pre-existing .txt sidecars when safeData.enabled is true",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const pendingId = createPendingAttachmentId("xlsx");
+        const pendingXlsx = NodePath.join(config.attachmentsDir, `${pendingId}.xlsx`);
+        NodeFS.writeFileSync(pendingXlsx, "binary-xlsx-bytes");
+        NodeFS.writeFileSync(`${pendingXlsx}.txt`, "RAW SENSITIVE ROW");
+
+        const result = yield* Effect.exit(
+          claimPendingAttachments({
+            threadId: "thread-safe-xlsx-block",
+            attachments: [
+              {
+                type: "file",
+                id: ChatAttachmentId.make(pendingId),
+                name: "payroll.xlsx",
+                mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                sizeBytes: 17,
+              },
+            ],
+          }),
+        );
+        expect(result._tag).toBe("Failure");
+        if (result._tag === "Failure") {
+          expect(String(result.cause)).toContain("safe_data_required");
+        }
+        expect(
+          NodeFS.readdirSync(config.attachmentsDir).filter((name) =>
+            name.startsWith("thread-safe-xlsx-block"),
+          ),
+        ).toEqual([]);
+      }).pipe(
+        Effect.provide(
+          layerTest.pipe(
+            Layer.provideMerge(
+              ServerSettings.layerTest({
+                safeData: {
+                  enabled: true,
+                  defaultTier: "L1",
+                  blockProtectedSpreadsheets: true,
+                  daemonEndpoint: "",
+                  daemonCommand: "",
+                  daemonDataDir: "",
+                  daemonPort: null,
+                  autoStartDaemon: false,
+                },
+              }),
+            ),
+          ),
+        ),
+      ),
   );
 });

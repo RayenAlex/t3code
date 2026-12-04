@@ -2,6 +2,7 @@ import * as FileSystem from "effect/FileSystem";
 import {
   ChatAttachmentId,
   getProviderAttachmentLimitError,
+  SAFE_DATA_REQUIRED_ERROR_CODE,
   type ChatAttachment,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -9,6 +10,7 @@ import * as Schema from "effect/Schema";
 import { isSvgAttachment } from "@t3tools/shared/image";
 
 import {
+  parseAttachmentFileExtension,
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
   planAttachmentClaim,
@@ -16,6 +18,10 @@ import {
 } from "../attachmentStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import {
+  isSpreadsheetProtectedBySettings,
+  readSafeDataSettings,
+} from "../safeData/spreadsheetGuard.ts";
 
 export class AttachmentClaimError extends Schema.TaggedError<AttachmentClaimError>()(
   "AttachmentClaimError",
@@ -70,6 +76,23 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
     readonly attachments: ReadonlyArray<ChatAttachment>;
   }) {
     yield* validateAttachmentLimits(input.attachments);
+    const safeData = yield* readSafeDataSettings;
+    for (const attachment of input.attachments) {
+      const extensionFromId = parseAttachmentFileExtension(attachment.id);
+      if (
+        isSpreadsheetProtectedBySettings(safeData, attachment.name, attachment.mimeType) ||
+        (extensionFromId !== null &&
+          isSpreadsheetProtectedBySettings(
+            safeData,
+            `attachment.${extensionFromId}`,
+            attachment.mimeType,
+          ))
+      ) {
+        return yield* new AttachmentClaimError({
+          message: `${SAFE_DATA_REQUIRED_ERROR_CODE}: Protected spreadsheet '${attachment.name}' cannot be claimed as a chat attachment.`,
+        });
+      }
+    }
     if (
       new Set(input.attachments.map((attachment) => attachment.id)).size !==
       input.attachments.length
@@ -150,7 +173,10 @@ export const claimPendingAttachments = Effect.fn("AttachmentClaims.claimPendingA
             Effect.uninterruptible,
           );
           const sidecar = `${claim.currentPath}.txt`;
-          if (yield* fileSystem.exists(sidecar).pipe(Effect.orElseSucceed(() => false))) {
+          if (
+            !isSpreadsheetProtectedBySettings(safeData, claim.currentPath, attachment.mimeType) &&
+            (yield* fileSystem.exists(sidecar).pipe(Effect.orElseSucceed(() => false)))
+          ) {
             yield* fileSystem.copyFile(sidecar, `${claim.finalPath}.txt`).pipe(
               Effect.andThen(Effect.sync(() => claimedPaths.push(`${claim.finalPath}.txt`))),
               Effect.onError(() =>

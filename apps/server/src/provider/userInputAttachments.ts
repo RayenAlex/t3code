@@ -2,6 +2,10 @@ import type { ProviderUserInputAnswers, UserInputAttachments } from "@t3tools/co
 import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import {
+  isSpreadsheetProtectedBySettings,
+  readSafeDataSettings,
+} from "../safeData/spreadsheetGuard.ts";
 import { resolveAttachmentPath } from "../attachmentStore.ts";
 import * as DocumentText from "./DocumentText.ts";
 class UserInputAttachmentError extends Schema.TaggedError<UserInputAttachmentError>()(
@@ -25,10 +29,17 @@ export const appendUserInputAttachmentPaths = Effect.fn("appendUserInputAttachme
     const answers = new Map(Object.entries(input.answers));
     const fs = yield* FileSystem.FileSystem;
     const documents = yield* DocumentText.DocumentText;
+    const safeData = yield* readSafeDataSettings;
     for (const [questionId, attachments] of Object.entries(input.attachmentsByQuestionId ?? {})) {
       if (attachments.length === 0) continue;
       const references: string[] = [];
       for (const attachment of attachments) {
+        if (isSpreadsheetProtectedBySettings(safeData, attachment.name, attachment.mimeType)) {
+          references.push(
+            `Attached ${attachment.type} ${quoteReference(attachment.name)} was withheld by Safe Data protection.`,
+          );
+          continue;
+        }
         const path = resolveAttachmentPath({ attachmentsDir: input.attachmentsDir, attachment });
         if (
           !path ||

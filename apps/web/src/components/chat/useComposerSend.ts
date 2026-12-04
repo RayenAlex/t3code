@@ -147,6 +147,11 @@ import {
   threadContextsOutsideEnvironment,
 } from "@t3tools/shared/composerContextReferences";
 import {
+  appendSafeDatasetHandlesToPrompt,
+  getStagedSafeDatasets,
+  useSafeDatasetStore,
+} from "~/safe-xlsx/store";
+import {
   draftFanoutSelectionsAtom,
   draftSendState,
   type MultipleModelTarget,
@@ -644,10 +649,15 @@ export function useComposerSend(input: ComposerSendInput) {
     if (onSideChat && sendCtx && sideChatCommand && sideChatDisabledReason === null) {
       const replyTo =
         useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
-      const prompt = withReplyReference(sideChatCommand.prompt, replyTo);
+      const stagedSafeDatasets = getStagedSafeDatasets(composerTargetKey(composerDraftTarget));
+      const prompt = appendSafeDatasetHandlesToPrompt(
+        withReplyReference(sideChatCommand.prompt, replyTo),
+        stagedSafeDatasets,
+      );
       const { sendableTerminalContexts, hasSendableContent } = deriveComposerSendState({
         prompt,
         imageCount: sendCtx.images.length + sendCtx.files.length,
+        existingAttachmentCount: stagedSafeDatasets.length,
         terminalContexts: sendCtx.terminalContexts,
         elementContextCount:
           (replyTo === null ? 0 : 1) +
@@ -695,6 +705,7 @@ export function useComposerSend(input: ComposerSendInput) {
       // Cleared at send, like a regular message, so nothing in it can change or vanish mid-start.
       if (sendsDraft) {
         clearComposerDraftContent(composerDraftTarget);
+        useSafeDatasetStore.getState().takeDatasets(composerTargetKey(composerDraftTarget));
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = "";
           composerRef.current?.resetCursorState();
@@ -741,8 +752,14 @@ export function useComposerSend(input: ComposerSendInput) {
           releaseDraftAttachments(snapshot.attachments);
         }
         // A restore clones the images first, so the sent previews can go either way.
-        if (!startedOk)
+        if (!startedOk) {
           restoreComposerDraft(composerDraftTarget, { ...snapshot, draftText: promptAtSend });
+          if (stagedSafeDatasets.length > 0) {
+            useSafeDatasetStore
+              .getState()
+              .replaceDatasets(composerTargetKey(composerDraftTarget), stagedSafeDatasets);
+          }
+        }
         for (const image of snapshot.images) {
           if (image.previewUrl.startsWith("blob:")) URL.revokeObjectURL(image.previewUrl);
         }
@@ -843,7 +860,11 @@ export function useComposerSend(input: ComposerSendInput) {
       : promptAtSend;
     const replyTo =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
-    const promptForSend = withReplyReference(draftPrompt, replyTo);
+    const stagedSafeDatasets = getStagedSafeDatasets(composerTargetKey(composerDraftTarget));
+    const promptForSend = appendSafeDatasetHandlesToPrompt(
+      withReplyReference(draftPrompt, replyTo),
+      stagedSafeDatasets,
+    );
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
       // A queued message stays in its thread, so saving `/side` would send it to main.
@@ -887,6 +908,7 @@ export function useComposerSend(input: ComposerSendInput) {
     } = deriveComposerSendState({
       prompt: promptForSend,
       imageCount: composerImages.length + composerFiles.length,
+      existingAttachmentCount: stagedSafeDatasets.length,
       terminalContexts: composerTerminalContexts,
       elementContextCount:
         composerPreviewAnnotations.length +
@@ -898,6 +920,7 @@ export function useComposerSend(input: ComposerSendInput) {
       ctxSelectedProvider === "codex" &&
       composerImages.length === 0 &&
       composerFiles.length === 0 &&
+      stagedSafeDatasets.length === 0 &&
       sendableComposerTerminalContexts.length === 0 &&
       composerPreviewAnnotations.length === 0 &&
       composerReviewComments.length === 0 &&
@@ -961,6 +984,7 @@ export function useComposerSend(input: ComposerSendInput) {
     const composerHoldsOnlyText =
       composerImages.length === 0 &&
       composerFiles.length === 0 &&
+      stagedSafeDatasets.length === 0 &&
       sendableComposerTerminalContexts.length === 0 &&
       composerPreviewAnnotations.length === 0 &&
       composerReviewComments.length === 0 &&
@@ -1524,6 +1548,7 @@ export function useComposerSend(input: ComposerSendInput) {
     // Keep new-thread flows from reusing this draft while attachments and worktree setup settle.
     if (sentDraftThreadRef) markPromotedDraftThreadByRef(sentDraftThreadRef);
     clearComposerDraftContent(composerDraftTarget);
+    useSafeDatasetStore.getState().takeDatasets(composerTargetKey(composerDraftTarget));
     // The prompt ref and cursor belong to the thread on screen, which may no longer be this one.
     if (currentRouteThreadKeyRef.current === routeThreadKey) {
       promptRef.current = "";
@@ -1872,6 +1897,11 @@ export function useComposerSend(input: ComposerSendInput) {
         );
       } else {
         const retryComposerImages = restoreComposerDraft(composerDraftTarget, sendSnapshot);
+        if (stagedSafeDatasets.length > 0) {
+          useSafeDatasetStore
+            .getState()
+            .replaceDatasets(composerTargetKey(composerDraftTarget), stagedSafeDatasets);
+        }
         if (currentRouteThreadKeyRef.current === routeThreadKey) {
           promptRef.current = sendSnapshot.draftText;
           composerImagesRef.current = retryComposerImages;

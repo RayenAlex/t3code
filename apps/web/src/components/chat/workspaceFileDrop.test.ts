@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { splitTransferredFiles } from "./workspaceFileDrop";
+import { resolveWorkspaceDropHintKind, splitTransferredFiles } from "./workspaceFileDrop";
 
 describe("splitTransferredFiles", () => {
   it("separates copied folders from files before attachment validation", () => {
@@ -49,5 +49,12 @@ describe("splitTransferredFiles", () => {
         ],
       }),
     ).toEqual({ files: [], folders: [] });
+  });
+});
+
+describe("resolveWorkspaceDropHintKind", () => {
+  it("returns generic safe-data-inspect hint during dragover when Safe Data is enabled", () => {
+    expect(resolveWorkspaceDropHintKind(true)).toBe("safe-data-inspect");
+    expect(resolveWorkspaceDropHintKind(false)).toBe("standard");
   });
 });

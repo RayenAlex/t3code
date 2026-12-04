@@ -101,6 +101,7 @@ import {
 import {
   type AgentFeedbackMode,
   type ChatAttachment,
+  DEFAULT_SAFE_DATA_SETTINGS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   ClaudeSettings,
   TrimmedNonEmptyString,
@@ -205,6 +206,7 @@ import { NativeTelemetryClient } from "../../resourceTelemetry/NativeTelemetryCl
 import * as PortScanner from "../../preview/PortScanner.ts";
 import * as ProcessRunner from "../../processRunner.ts";
 import * as ServerSettings from "../../serverSettings.ts";
+import { type SafeDataProtectionPolicy } from "../../safeData/spreadsheetGuard.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
@@ -3738,6 +3740,7 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
   readonly pdfReservation: Effect.Success<ReturnType<typeof reserveClaudePdfBudget>>;
   readonly skills?: ReadonlyMap<string, ClaudeSkillTarget>;
   readonly skillMentionsFrom?: number;
+  readonly safeData?: SafeDataProtectionPolicy | undefined;
 }) {
   if (input.attachments.length === 0) {
     const message = makeClaudeUserMessage({
@@ -3759,11 +3762,12 @@ const makeClaudeUserMessageWithAttachments = Effect.fnUntraced(function* (input:
     text: input.text,
     attachments: input.attachments,
     resolveExtractedTextPath: (path) =>
-      DocumentText.resolveExtractedTextPath(path).pipe(
+      DocumentText.resolveExtractedTextPath(path, { safeData: input.safeData }).pipe(
         Effect.provideService(FileSystem.FileSystem, input.fileSystem),
       ),
     resolveAttachmentPath: (attachment) =>
       resolveAttachmentPath({ attachmentsDir: input.attachmentsDir, attachment }),
+    safeData: input.safeData,
   });
 
   const dispatch =
@@ -15076,6 +15080,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                       attachmentsDir,
                       fileSystem,
                       pdfReservation,
+                      safeData: Option.isSome(serverSettings)
+                        ? yield* serverSettings.value.getSettings.pipe(
+                            Effect.map((settings) => settings.safeData),
+                            Effect.orElseSucceed(() => DEFAULT_SAFE_DATA_SETTINGS),
+                          )
+                        : DEFAULT_SAFE_DATA_SETTINGS,
                       ...(skills === undefined ? {} : { skills }),
                       uuid: promptUuid,
                     }).pipe(
@@ -15649,6 +15659,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               attachmentsDir,
               fileSystem,
               pdfReservation,
+              safeData: Option.isSome(serverSettings)
+                ? yield* serverSettings.value.getSettings.pipe(
+                    Effect.map((settings) => settings.safeData),
+                    Effect.orElseSucceed(() => DEFAULT_SAFE_DATA_SETTINGS),
+                  )
+                : DEFAULT_SAFE_DATA_SETTINGS,
               skills: yield* userInvocableSkills(currentTurn.input.runtimePolicy.cwd),
             }).pipe(
               Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),

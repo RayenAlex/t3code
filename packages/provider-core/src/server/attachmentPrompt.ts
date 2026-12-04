@@ -1,13 +1,17 @@
 import {
   type ChatAttachment,
   type ChatImageAttachment,
+  isProtectedSpreadsheetFile,
   isProviderSendTurnSupportedImageMimeType,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   type SnapShotAccessibility,
   type SnapShotAccessibilityNode,
 } from "@t3tools/contracts";
-import * as Schema from "effect/Schema";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+
+import * as ProviderHost from "./ProviderHost.ts";
 
 const encodePromptJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 
@@ -166,11 +170,49 @@ export const providerMessageTextWithAttachmentPaths = Effect.fn(
   readonly resolveExtractedTextPath?:
     | ((path: string) => Effect.Effect<string | undefined>)
     | undefined;
+  readonly safeData?:
+    | {
+        readonly enabled: boolean;
+        readonly blockProtectedSpreadsheets?: boolean | undefined;
+      }
+    | undefined;
 }) {
+  let safeData = input.safeData;
+  if (safeData === undefined) {
+    const host = yield* Effect.serviceOption(ProviderHost.ProviderHost);
+    if (Option.isSome(host)) {
+      const settings = yield* host.value.settings.get.pipe(Effect.orElseSucceed(() => undefined));
+      safeData = settings?.safeData;
+    }
+  }
+  const isProtectedAttachment = (
+    attachment: ChatAttachment,
+    resolvedPath?: string | null,
+  ): boolean => {
+    if (!safeData?.enabled) return false;
+    const options = { blockProtectedSpreadsheets: safeData.blockProtectedSpreadsheets };
+    return (
+      isProtectedSpreadsheetFile(attachment.name, attachment.mimeType, options) ||
+      (resolvedPath !== undefined &&
+        resolvedPath !== null &&
+        isProtectedSpreadsheetFile(resolvedPath, attachment.mimeType, options))
+    );
+  };
+
   let text = input.text;
   // The text-input budget must never hide the existence of an attachment.
   for (const attachment of input.attachments) {
+    if (isProtectedAttachment(attachment)) {
+      const withheld = `[Attached ${attachment.type} "${attachment.name}" was withheld by Safe Data protection: use the safe-data MCP tools with a SafeDataset handle instead of reading raw spreadsheet files from disk.]`;
+      text = text ? `${text}\n\n${withheld}` : withheld;
+      continue;
+    }
     const path = input.resolveAttachmentPath(attachment);
+    if (isProtectedAttachment(attachment, path)) {
+      const withheld = `[Attached ${attachment.type} "${attachment.name}" was withheld by Safe Data protection: use the safe-data MCP tools with a SafeDataset handle instead of reading raw spreadsheet files from disk.]`;
+      text = text ? `${text}\n\n${withheld}` : withheld;
+      continue;
+    }
     const extracted =
       path === null || !input.resolveExtractedTextPath
         ? undefined

@@ -1515,3 +1515,60 @@ it.effect("keeps a connected guest's images while other shares come and go", () 
     assert.equal((yield* guestShares.media(next.token, shot)).mimeType, "image/png");
   }).pipe(Effect.scoped, Effect.provide(layerTest)),
 );
+
+it.effect(
+  "rejects protected spreadsheets from guest uploads without persisting bytes or .txt sidecars",
+  () =>
+    Effect.gen(function* () {
+      const { guestShares, session, shareId } = yield* joinedGuest;
+      const before = yield* storedFiles;
+      const uploads = yield* uploadsOf([
+        {
+          name: "payroll.xlsx",
+          contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          bytes: new TextEncoder().encode("xlsx-content"),
+        },
+      ]);
+      const error = yield* Effect.flip(
+        guestShares.submit(session, { shareId, text: "Look" }, uploads),
+      );
+      assert.equal(error.reason, "safe_data_required");
+      assert.deepEqual(yield* storedFiles, before);
+      assert.deepEqual(yield* waitingMessages, []);
+      const fs = yield* FileSystem.FileSystem;
+      assert.isFalse(yield* fs.exists(uploads[0]!.path));
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        GuestShareService.layer.pipe(
+          Layer.provideMerge(
+            CommandOutputHub.layer.pipe(
+              Layer.provideMerge(layerOrchestration.pipe(Layer.provide(layerCleanup))),
+            ),
+          ),
+          Layer.provide(layerProviders),
+          Layer.provideMerge(
+            ServerSettings.layerTest({
+              guestSharingEnabled: true,
+              safeData: {
+                enabled: true,
+                defaultTier: "L1",
+                blockProtectedSpreadsheets: true,
+                daemonEndpoint: "",
+                daemonCommand: "",
+                daemonDataDir: "",
+                daemonPort: null,
+                autoStartDaemon: false,
+              },
+            }),
+          ),
+          Layer.provide(layerConnect),
+          Layer.provideMerge(layerAnalytics),
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(DocumentText.layer),
+          Layer.provideMerge(layerConfig),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);

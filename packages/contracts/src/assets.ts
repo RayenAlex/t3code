@@ -159,6 +159,18 @@ export class AttachmentUploadSigningKeyError extends Schema.TaggedError<Attachme
   }
 }
 
+export class AttachmentUploadProtectedFileError extends Schema.TaggedError<AttachmentUploadProtectedFileError>()(
+  "AttachmentUploadProtectedFileError",
+  {
+    code: Schema.Literal("safe_data_required"),
+    fileName: Schema.String,
+  },
+) {
+  override get message(): string {
+    return "Protected spreadsheets must be uploaded via Safe Data (safe_data_required).";
+  }
+}
+
 export class AssetWorkspaceContextNotFoundError extends Schema.TaggedError<AssetWorkspaceContextNotFoundError>()(
   "AssetWorkspaceContextNotFoundError",
   {

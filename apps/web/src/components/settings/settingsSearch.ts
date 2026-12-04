@@ -37,6 +37,7 @@ export type SettingsPath =
   | "/settings/connections"
   | "/settings/access"
   | "/settings/secrets"
+  | "/settings/safe-data"
   | "/settings/maintenance"
   | "/settings/labs"
   | "/settings/about"
@@ -115,6 +116,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/connections": msg("Environments"),
   "/settings/access": msg("Sharing & access"),
   "/settings/secrets": msg("Secrets"),
+  "/settings/safe-data": msg("Safe Data"),
   "/settings/maintenance": msg("Maintenance"),
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About"),
@@ -166,7 +168,12 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
   {
     heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+    paths: [
+      "/settings/connections",
+      "/settings/access",
+      "/settings/secrets",
+      "/settings/safe-data",
+    ],
   },
   {
     heading: msg("More"),
@@ -1555,6 +1562,36 @@ export const SETTINGS_SEARCH_ITEMS = [
     secretProvidersOnly: true,
   },
   {
+    id: "safe-data-protection",
+    title: msg("Safe Data & spreadsheet shield"),
+    to: "/settings/safe-data",
+    searchTerms: [msg("xlsx spreadsheet masking daemon vault duckdb staging diff")],
+  },
+  {
+    id: "safe-data-enabled",
+    title: msg("Enable Safe Data protection"),
+    to: "/settings/safe-data",
+    searchTerms: [msg("xlsx spreadsheet masking fail closed safe data daemon")],
+  },
+  {
+    id: "safe-data-default-tier",
+    title: msg("Default Safe Data tier"),
+    to: "/settings/safe-data",
+    searchTerms: [msg("L1 zero egress L2 cascade masking")],
+  },
+  {
+    id: "safe-data-block-siblings",
+    title: msg("Block .xls and .csv spreadsheets"),
+    to: "/settings/safe-data",
+    searchTerms: [msg("xls csv spreadsheet guard fail closed")],
+  },
+  {
+    id: "safe-data-auto-start",
+    title: msg("Auto-start safe-data-daemon"),
+    to: "/settings/safe-data",
+    searchTerms: [msg("safe data daemon host process lifecycle")],
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
@@ -1585,6 +1622,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/connections": "connections",
   "/settings/access": "connections",
   "/settings/secrets": null,
+  "/settings/safe-data": null,
   "/settings/scheduled-tasks": null,
   "/settings/maintenance": null,
   "/settings/labs": null,

@@ -4,7 +4,9 @@ import * as NodeFSP from "node:fs/promises";
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
   type AttachmentCreateUploadUrlInput,
+  AttachmentUploadProtectedFileError,
   AttachmentUploadSigningKeyError,
+  SAFE_DATA_REQUIRED_ERROR_CODE,
 } from "@t3tools/contracts";
 import { isSvgAttachment } from "@t3tools/shared/image";
 import * as Clock from "effect/Clock";
@@ -21,6 +23,7 @@ import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import {
   attachmentFileExtension,
   createPendingAttachmentId,
+  parseAttachmentFileExtension,
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
   resolveAttachmentPathById,
@@ -32,6 +35,10 @@ import * as AssetSigner from "./AssetSigner.ts";
 import * as ServerConfig from "../config.ts";
 import { inferImageExtension } from "../imageMime.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
+import {
+  isSpreadsheetProtectedBySettings,
+  readSafeDataSettings,
+} from "../safeData/spreadsheetGuard.ts";
 
 export const ATTACHMENT_UPLOAD_ROUTE_PREFIX = "/api/attachments/upload";
 
@@ -67,6 +74,13 @@ function decodeClaims(encodedPayload: string): AttachmentUploadClaims | null {
 export const issueAttachmentUploadUrl = Effect.fn("AttachmentUpload.issueUrl")(function* (
   input: AttachmentCreateUploadUrlInput,
 ) {
+  const safeData = yield* readSafeDataSettings;
+  if (isSpreadsheetProtectedBySettings(safeData, input.name, input.mimeType)) {
+    return yield* new AttachmentUploadProtectedFileError({
+      code: SAFE_DATA_REQUIRED_ERROR_CODE,
+      fileName: input.name,
+    });
+  }
   const config = yield* ServerConfig.ServerConfig;
   const nowMs = yield* Clock.currentTimeMillis;
   const previousSweep = lastPendingSweepByDirectory.get(config.attachmentsDir);
@@ -151,6 +165,20 @@ export const storeAttachmentUpload = Effect.fn("AttachmentUpload.store")(functio
   claims: AttachmentUploadClaims,
   body: Uint8Array | HttpServerRequest.HttpServerRequest["stream"],
 ) {
+  const safeData = yield* readSafeDataSettings;
+  const extensionFromId = parseAttachmentFileExtension(claims.attachmentId);
+  if (
+    isSpreadsheetProtectedBySettings(safeData, claims.name, claims.mimeType) ||
+    (extensionFromId !== null &&
+      isSpreadsheetProtectedBySettings(safeData, `attachment.${extensionFromId}`, claims.mimeType))
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      detail: `${SAFE_DATA_REQUIRED_ERROR_CODE}: Protected spreadsheets must be uploaded via Safe Data.`,
+    } satisfies StoreAttachmentUploadResult;
+  }
+
   if (body instanceof Uint8Array && body.byteLength !== claims.sizeBytes) {
     return {
       ok: false,

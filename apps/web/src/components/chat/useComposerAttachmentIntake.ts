@@ -2,11 +2,20 @@ import { msg } from "gt-react";
 import { m } from "~/i18n/messages";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
+  DEFAULT_SAFE_DATA_SETTINGS,
   type ChatFileAttachment,
+  type EnvironmentId,
+  type SafeDataSettings,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts";
+import {
+  intakeSafeSpreadsheets,
+  partitionIntakeFiles,
+  reportBlockedProtectedSpreadsheet,
+  type SafeDataIntakeSurface,
+} from "~/safe-xlsx/intake";
 import {
   type ComposerContextReference,
   collectInlineContextIds,
@@ -67,6 +76,11 @@ import {
  * their inline chips, folds large pastes into text attachments, and confirms removing a referenced image.
  */
 export function useComposerAttachmentIntake(input: {
+  readonly environmentId?: EnvironmentId;
+  readonly safeData?: Pick<
+    SafeDataSettings,
+    "enabled" | "defaultTier" | "blockProtectedSpreadsheets"
+  >;
   readonly activeThreadId: ChatComposerProps["activeThreadId"];
   readonly activePendingProgress: PendingUserInputProgress | null;
   readonly activePendingIsResponding: boolean;
@@ -99,6 +113,8 @@ export function useComposerAttachmentIntake(input: {
   ) => boolean;
 }) {
   const {
+    environmentId,
+    safeData = DEFAULT_SAFE_DATA_SETTINGS,
     activeThreadId,
     activePendingProgress,
     activePendingIsResponding,
@@ -134,6 +150,7 @@ export function useComposerAttachmentIntake(input: {
       readonly source?: ChatFileAttachment["source"];
       readonly selection?: { start: number; end: number };
       readonly skipImageInlineChip?: boolean;
+      readonly intakeSurface?: SafeDataIntakeSurface;
     },
   ): Promise<{ readonly inserted: boolean; readonly staged: number }> => {
     const notStaged = { inserted: false, staged: 0 };
@@ -150,10 +167,46 @@ export function useComposerAttachmentIntake(input: {
       });
       return notStaged;
     }
+    const threadId = activeThreadId;
+    const targetEnvironmentId = environmentId ?? ("local" as EnvironmentId);
+    const { safeXlsxFiles, blockedSiblingFiles, standardFiles } = partitionIntakeFiles(
+      files,
+      safeData,
+    );
+    const intakeSurface: SafeDataIntakeSurface =
+      options?.intakeSurface ?? (options?.source?._tag === "pasted-text" ? "paste" : "drop");
+    let safeDataError: string | null = null;
+    for (const blockedFile of blockedSiblingFiles) {
+      safeDataError = reportBlockedProtectedSpreadsheet({
+        environmentId: targetEnvironmentId,
+        fileName: blockedFile.name,
+        surface: intakeSurface,
+      });
+    }
+    let safeStagedCount = 0;
+    if (safeXlsxFiles.length > 0) {
+      const safeResult = await intakeSafeSpreadsheets({
+        environmentId: targetEnvironmentId,
+        targetKey: attachmentTargetKey,
+        files: safeXlsxFiles,
+        safeData,
+        surface: intakeSurface,
+      });
+      safeStagedCount = safeResult.uploaded.length;
+      if (safeResult.errorMessage) {
+        safeDataError = safeResult.errorMessage;
+      }
+    }
+    if (standardFiles.length === 0) {
+      if (safeDataError !== null) {
+        setThreadError(threadId, safeDataError);
+      }
+      return { inserted: false, staged: safeStagedCount };
+    }
+
     // Captured before the awaits below: the user may switch threads while a
     // large image is being compressed, and the attachments and errors belong
     // to the thread the paste happened in.
-    const threadId = activeThreadId;
     const imageAttachmentsGetChips =
       !options?.skipImageInlineChip &&
       (options?.selection !== undefined ||
@@ -172,8 +225,8 @@ export function useComposerAttachmentIntake(input: {
     const replacedReattachMarkerIds = new Set<string>();
     const acceptedImages: File[] = [];
     const acceptedFiles: ComposerFileAttachment[] = [];
-    let error: string | null = null;
-    for (const file of files) {
+    let error: string | null = safeDataError;
+    for (const file of standardFiles) {
       const attachmentKind = classifyComposerAttachmentFile(file);
       const fileMimeType =
         attachmentKind === "file" ? composerFileAttachmentMimeType(file) : file.type;
@@ -239,7 +292,7 @@ export function useComposerAttachmentIntake(input: {
     }
     setThreadError(threadId, error);
     let insertedAny = false;
-    let stagedCount = 0;
+    let stagedCount = safeStagedCount;
     if (acceptedFiles.length > 0) {
       const { addedIds, committedIds } = addComposerFilesToDraft(acceptedFiles);
       const storedIds = new Set(addedIds);

@@ -22,6 +22,7 @@ import {
 import * as ByteSize from "effect/ByteSize";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import { HttpRouter, HttpServerRequest, HttpServerResponse, Multipart } from "effect/http";
@@ -31,6 +32,10 @@ import { htmlRenderFileName } from "@t3tools/shared/htmlRender";
 
 import { eventStreamResponse } from "../eventStreamResponse.ts";
 import { assetFileResponse, downloadContentDisposition } from "../http.ts";
+import {
+  isSpreadsheetProtectedBySettings,
+  readSafeDataSettings,
+} from "../safeData/spreadsheetGuard.ts";
 import type { GuestUpload } from "./guestAttachments.ts";
 import { GuestShareAccessError, GuestShareService } from "./GuestShareService.ts";
 
@@ -59,7 +64,10 @@ const errorResponse = (error: GuestShareAccessError) =>
     { reason: error.reason, message: error.message },
     {
       status:
-        error.reason === "invalid" || error.reason === "inactive" || error.reason === "unavailable"
+        error.reason === "invalid" ||
+        error.reason === "inactive" ||
+        error.reason === "unavailable" ||
+        error.reason === "safe_data_required"
           ? 403
           : error.reason === "empty" ||
               error.reason === "too_many_files" ||
@@ -175,6 +183,22 @@ export const readSubmission = Effect.gen(function* () {
         path,
       }))
     : [];
+  if (uploads.length > 0) {
+    const safeData = yield* readSafeDataSettings;
+    if (
+      uploads.some((upload) =>
+        isSpreadsheetProtectedBySettings(safeData, upload.name, upload.contentType),
+      )
+    ) {
+      const fileSystem = yield* FileSystem.FileSystem;
+      yield* Effect.forEach(
+        uploads,
+        (upload) => fileSystem.remove(upload.path, { force: true }).pipe(Effect.ignore),
+        { discard: true },
+      );
+      return yield* new GuestShareAccessError({ reason: "safe_data_required" });
+    }
+  }
   return { fields: fields.value, uploads };
 });
 

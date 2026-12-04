@@ -1,15 +1,24 @@
 // @effect-diagnostics nodeBuiltinImport:off -- the isolated parser process is an external runtime boundary.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeURL from "node:url";
+import { DEFAULT_SAFE_DATA_SETTINGS } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+
+import * as ServerSettings from "../serverSettings.ts";
+import {
+  isSpreadsheetProtectedBySettings,
+  readSafeDataSettings,
+  type SafeDataProtectionPolicy,
+} from "../safeData/spreadsheetGuard.ts";
 
 const extensions = new Set(["docx", "xlsx", "pptx", "odt", "ods", "odp", "rtf", "epub", "ipynb"]);
 
@@ -25,7 +34,9 @@ class DocumentTextError extends Schema.TaggedError<DocumentTextError>()("Documen
 }
 
 export const resolveExtractedTextPath = Effect.fn("DocumentText.resolveExtractedTextPath")(
-  function* (path: string) {
+  function* (path: string, options?: { readonly safeData?: SafeDataProtectionPolicy | undefined }) {
+    const safeData = options?.safeData ?? (yield* readSafeDataSettings);
+    if (isSpreadsheetProtectedBySettings(safeData, path)) return;
     const extension = path.split(".").at(-1)?.toLowerCase();
     if (!extension || !extensions.has(extension)) return;
     const fs = yield* FileSystem.FileSystem;
@@ -45,6 +56,7 @@ export class DocumentText extends Context.Service<
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
+  const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
   const executable = yield* HostProcess.ExecutablePath;
   const isExecutable = yield* HostProcess.IsExecutable;
   const environment = yield* HostProcess.Environment;
@@ -112,6 +124,13 @@ const make = Effect.gen(function* () {
   const extracting = yield* Cache.make({ capacity: Infinity, timeToLive: 0, lookup: extract });
   const ensure = Effect.fn("DocumentText.ensure")(
     function* (path: string) {
+      const safeData = Option.isSome(serverSettings)
+        ? yield* serverSettings.value.getSettings.pipe(
+            Effect.map((settings) => settings.safeData),
+            Effect.orElseSucceed(() => DEFAULT_SAFE_DATA_SETTINGS),
+          )
+        : DEFAULT_SAFE_DATA_SETTINGS;
+      if (isSpreadsheetProtectedBySettings(safeData, path)) return;
       const extension = path.split(".").at(-1)?.toLowerCase();
       if (!extension || !extensions.has(extension)) return;
       const sidecar = `${path}.txt`;

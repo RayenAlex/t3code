@@ -47,6 +47,8 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import {
+  DEFAULT_SAFE_DATA_SETTINGS,
+  isProtectedSpreadsheetFile,
   EnvironmentRequestInvalidError,
   AuthOrchestrationOperateScope,
   clampManagedRuntimeMode,
@@ -57,6 +59,10 @@ import {
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
 } from "@t3tools/contracts";
+import { intakeSafeSpreadsheets, reportAtFileSpreadsheetBlocked } from "~/safe-xlsx/intake";
+import { SafeDatasetChips } from "~/safe-xlsx/SafeDatasetChips";
+import { SafeRecordsFooterButton, SafeSpreadsheetButton } from "~/safe-xlsx/SafeSpreadsheetButton";
+import { useSafeDatasetStore, type StagedSafeDataset } from "~/safe-xlsx/store";
 import type { EnvironmentConnectionPresentation } from "@t3tools/client-runtime/connection";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import * as Option from "effect/Option";
@@ -568,6 +574,7 @@ export interface ChatComposerProps {
 
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
+const EMPTY_SAFE_DATASETS: ReadonlyArray<StagedSafeDataset> = [];
 
 export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps) {
   const gt = useGT();
@@ -1271,10 +1278,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     };
   }, [backgroundThread]);
 
+  const safeDataSettings = settings.safeData ?? DEFAULT_SAFE_DATA_SETTINGS;
+  const stagedSafeDatasets = useSafeDatasetStore(
+    (state) => state.datasetsByTargetKey[attachmentTargetKey] ?? EMPTY_SAFE_DATASETS,
+  );
+  const [isSafeDatasetUploading, setIsSafeDatasetUploading] = useState(false);
+
   const composerSendState = deriveComposerSendState({
     prompt,
     imageCount: composerImages.length + composerFiles.length,
-    existingAttachmentCount: editingQueuedAttachments?.length ?? 0,
+    existingAttachmentCount: (editingQueuedAttachments?.length ?? 0) + stagedSafeDatasets.length,
     terminalContexts: composerTerminalContexts,
     elementContextCount:
       composerPreviewAnnotations.length +
@@ -2172,6 +2185,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     if (!trigger) return;
     if (item.type === "path") {
       if (!isPathSuggestionCurrent(item.searchTarget, trigger, environmentId, gitCwd)) return;
+      if (
+        safeDataSettings.enabled &&
+        isProtectedSpreadsheetFile(item.path, undefined, {
+          blockProtectedSpreadsheets: safeDataSettings.blockProtectedSpreadsheets,
+        })
+      ) {
+        reportAtFileSpreadsheetBlocked({ environmentId, path: item.path });
+        setComposerHighlightedItemId(null);
+        return;
+      }
       const replacement = `${serializeComposerFileLink(item.path)} `;
       const replacementRangeEnd = extendReplacementRangeForTrailingSpace(
         snapshot.value,
@@ -2893,6 +2916,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   // A send waits for compressing images, so they count as attached.
   const holdsNoAttachedContext =
     composerImages.length + composerFiles.length + allPreparingComposerImages.length === 0 &&
+    stagedSafeDatasets.length === 0 &&
     composerSendState.sendableTerminalContexts.length === 0 &&
     composerPreviewAnnotations.length === 0 &&
     composerReviewComments.length === 0 &&
@@ -3065,6 +3089,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const { addComposerAttachments, stageComposerAttachments, removeComposerImage, foldPastedText } =
     useComposerAttachmentIntake({
+      environmentId,
+      safeData: safeDataSettings,
       activeThreadId,
       activePendingProgress,
       activePendingIsResponding,
@@ -3089,14 +3115,40 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       insertAttachmentReferences,
     });
 
-  const addComposerAttachmentsAndFocus = (files: File[]) => {
+  const addComposerAttachmentsAndFocus = (
+    files: File[],
+    intakeSurface?: "drop" | "paperclip" | "paste",
+  ) => {
     const draftKey = attachmentTargetKeyRef.current;
     // Inserting a chip refocuses the editor after the draft renders. Intake can finish after a
     // switch to another chat; leave that chat's focus alone.
-    void addComposerAttachments(files).then((inserted) => {
-      const sameDraft = composerMountedRef.current && attachmentTargetKeyRef.current === draftKey;
-      if (!inserted && sameDraft) focusComposer();
-    });
+    void addComposerAttachments(files, intakeSurface ? { intakeSurface } : undefined).then(
+      (inserted) => {
+        const sameDraft = composerMountedRef.current && attachmentTargetKeyRef.current === draftKey;
+        if (!inserted && sameDraft) focusComposer();
+      },
+    );
+  };
+
+  const handleSafeSpreadsheetPick = (files: File[]) => {
+    if (!activeThreadId || isSafeDatasetUploading) return;
+    setIsSafeDatasetUploading(true);
+    void intakeSafeSpreadsheets({
+      environmentId,
+      targetKey: attachmentTargetKey,
+      files,
+      safeData: safeDataSettings,
+      surface: "safe-button",
+    })
+      .then((result) => {
+        if (result.errorMessage) {
+          setThreadError(activeThreadId, result.errorMessage);
+        }
+      })
+      .finally(() => {
+        setIsSafeDatasetUploading(false);
+        focusComposer();
+      });
   };
 
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
@@ -3271,7 +3323,10 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       event.stopPropagation();
       if (folders.length > 0) addComposerFoldersStable(folders);
       if (files.length > 0) {
-        void addComposerAttachments(files, { skipImageInlineChip: bypassAutoAttachment });
+        void addComposerAttachments(files, {
+          skipImageInlineChip: bypassAutoAttachment,
+          intakeSurface: "paste",
+        });
       }
       return;
     }
@@ -4003,7 +4058,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       {showComposerAttachAction ? (
         <ComposerAttachInput
           ref={composerAttachInputRef}
-          onPickFiles={addComposerAttachmentsAndFocus}
+          onPickFiles={(files) => addComposerAttachmentsAndFocus(files, "paperclip")}
         />
       ) : null}
       <div className="relative">
@@ -4178,6 +4233,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
               {composerAttachmentFileList}
 
+              {safeDataSettings.enabled ? (
+                <SafeDatasetChips
+                  environmentId={environmentId}
+                  targetKey={attachmentTargetKey}
+                  datasets={stagedSafeDatasets}
+                />
+              ) : null}
+
               <div
                 className={cn(
                   "relative transition-opacity duration-150",
@@ -4331,6 +4394,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {!dictationTakesFooter ? (
                   <div className="me-2 flex shrink-0 items-center gap-0.5">
                     {composerAttachButton}
+                    {safeDataSettings.enabled && !activePendingProgress ? (
+                      <SafeSpreadsheetButton
+                        disabled={!canOperateThread}
+                        busy={isSafeDatasetUploading}
+                        onPickFiles={handleSafeSpreadsheetPick}
+                      />
+                    ) : null}
+                    {safeDataSettings.enabled ? (
+                      <SafeRecordsFooterButton environmentId={environmentId} />
+                    ) : null}
                     <ComposerContextMeter
                       key={scopedThreadKey(routeThreadRef)}
                       scope={routeKind === "server" && !freshSessionArmed ? routeThreadRef : null}

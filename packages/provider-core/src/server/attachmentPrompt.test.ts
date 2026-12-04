@@ -2,11 +2,15 @@ import {
   ChatAttachmentId,
   ChatFileAttachment,
   ChatImageAttachment,
+  DEFAULT_SERVER_SETTINGS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
 } from "@t3tools/contracts";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
 
+import * as ProviderHost from "./ProviderHost.ts";
 import { providerMessageTextWithAttachmentPaths } from "./attachmentPrompt.ts";
 
 const document = ChatFileAttachment.make({
@@ -210,5 +214,79 @@ describe("provider attachment prompts", () => {
         assert.include(text, `/attachments/window-${index}.png`);
       }
     }),
+  );
+
+  it.effect(
+    "withholds disk paths and extracted text for protected spreadsheets when safeData.enabled is true",
+    () =>
+      Effect.gen(function* () {
+        const xlsx = ChatFileAttachment.make({
+          id: ChatAttachmentId.make("thread-1-uuid-xlsx"),
+          type: "file",
+          name: "payroll.xlsx",
+          mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          sizeBytes: 2048,
+        });
+        const csv = ChatFileAttachment.make({
+          id: ChatAttachmentId.make("thread-1-uuid-csv"),
+          type: "file",
+          name: "customers.csv",
+          mimeType: "text/csv",
+          sizeBytes: 512,
+        });
+
+        let extractedLookups = 0;
+        const promptViaInput = yield* providerMessageTextWithAttachmentPaths({
+          text: "Summarize this.",
+          attachments: [xlsx, csv, document],
+          resolveAttachmentPath,
+          resolveExtractedTextPath: (path) => {
+            extractedLookups += 1;
+            return Effect.succeed(`${path}.txt`);
+          },
+          safeData: { enabled: true, blockProtectedSpreadsheets: true },
+        });
+
+        assert.notInclude(promptViaInput, "/attachments/thread-1-uuid-xlsx");
+        assert.notInclude(promptViaInput, "/attachments/thread-1-uuid-csv");
+        assert.include(promptViaInput, "withheld by Safe Data protection");
+        assert.include(promptViaInput, "/attachments/file-document.pdf (text extracted to:");
+        assert.strictEqual(extractedLookups, 1);
+
+        // Also reads safeData.enabled dynamically from ProviderHost when present.
+        const hostSettings = {
+          ...DEFAULT_SERVER_SETTINGS,
+          safeData: {
+            ...DEFAULT_SERVER_SETTINGS.safeData,
+            enabled: true,
+            blockProtectedSpreadsheets: true,
+          },
+        };
+        const hostLayer = Layer.mock(ProviderHost.ProviderHost)({
+          paths: {
+            cwd: "/workspace",
+            baseDir: "/tmp/t3",
+            stateDir: "/tmp/t3/userdata",
+            providerStatusCacheDir: "/tmp/t3/caches",
+            attachmentsDir: "/attachments",
+          },
+          resolveAttachmentPath,
+          settings: {
+            get: Effect.succeed(hostSettings),
+            withSnapshot: (use) => use(hostSettings),
+            changes: Stream.empty,
+            subscribe: Effect.succeed(Stream.empty),
+          },
+        });
+        const promptViaHost = yield* providerMessageTextWithAttachmentPaths({
+          text: "Check host policy.",
+          attachments: [xlsx],
+          resolveAttachmentPath,
+          resolveExtractedTextPath: (path) => Effect.succeed(`${path}.txt`),
+        }).pipe(Effect.provide(hostLayer));
+
+        assert.notInclude(promptViaHost, "/attachments/thread-1-uuid-xlsx");
+        assert.include(promptViaHost, "withheld by Safe Data protection");
+      }),
   );
 });

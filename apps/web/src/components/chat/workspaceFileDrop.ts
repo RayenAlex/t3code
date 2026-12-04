@@ -22,6 +22,12 @@ interface WorkspaceFileDropHost {
   addFolders(folders: File[]): void;
 }
 
+export type WorkspaceDropHintKind = "standard" | "safe-data-inspect";
+
+export function resolveWorkspaceDropHintKind(safeDataEnabled: boolean): WorkspaceDropHintKind {
+  return safeDataEnabled ? "safe-data-inspect" : "standard";
+}
+
 function isFileDrag(event: WorkspaceFileDragEvent): boolean {
   return event.dataTransfer.types.includes("Files");
 }

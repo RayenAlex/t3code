@@ -8,6 +8,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import { ChatAttachmentId } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
@@ -20,6 +21,7 @@ import * as Stream from "effect/Stream";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import { base64UrlEncode } from "../auth/utils.ts";
 import * as ServerConfig from "../config.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import {
   claimPendingAttachments,
   releaseClaimedAttachments,
@@ -335,5 +337,86 @@ describe("AttachmentUpload", () => {
       expect(NodeFS.existsSync(pendingPath)).toBe(false);
       expect(NodeFS.existsSync(claimedPath)).toBe(true);
     }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.effect(
+    "blocks protected spreadsheets before issuing upload URLs or writing .part bytes when safeData.enabled is true",
+    () =>
+      Effect.gen(function* () {
+        const config = yield* ServerConfig.ServerConfig;
+        const issueBlocked = yield* Effect.exit(
+          issueAttachmentUploadUrl({
+            type: "file",
+            name: "salary.xlsx",
+            mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            sizeBytes: 12,
+          }),
+        );
+        expect(issueBlocked._tag).toBe("Failure");
+        if (issueBlocked._tag === "Failure") {
+          expect(String(issueBlocked.cause)).toContain("safe_data_required");
+        }
+
+        const siblingBlocked = yield* Effect.exit(
+          issueAttachmentUploadUrl({
+            type: "file",
+            name: "legacy.csv",
+            mimeType: "text/csv",
+            sizeBytes: 12,
+          }),
+        );
+        expect(siblingBlocked._tag).toBe("Failure");
+
+        // Even with a previously minted claim, storeAttachmentUpload refuses with 403 and 0 disk bytes.
+        const now = yield* Clock.currentTimeMillis;
+        const storeBlocked = yield* storeAttachmentUpload(
+          {
+            version: 1,
+            kind: "attachment-upload",
+            type: "file",
+            attachmentId: "pending-00000000-0000-4000-8000-0000000000ee-xlsx",
+            name: "salary.xlsx",
+            mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            sizeBytes: 5,
+            expiresAt: now + 60_000,
+          },
+          new TextEncoder().encode("hello"),
+        );
+        expect(storeBlocked).toMatchObject({
+          ok: false,
+          status: 403,
+        });
+        if (!storeBlocked.ok) {
+          expect(storeBlocked.detail).toContain("safe_data_required");
+        }
+        expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([]);
+
+        // Non-spreadsheet attachments continue working normally.
+        const imageIssued = yield* issueAttachmentUploadUrl(uploadInput);
+        const imageClaims = yield* validateAttachmentUploadToken(
+          imageIssued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),
+        );
+        expect(imageClaims).not.toBeNull();
+        expect(yield* storeAttachmentUpload(imageClaims!, new Uint8Array(6))).toEqual({ ok: true });
+      }).pipe(
+        Effect.provide(
+          layerTest.pipe(
+            Layer.provideMerge(
+              ServerSettings.layerTest({
+                safeData: {
+                  enabled: true,
+                  defaultTier: "L1",
+                  blockProtectedSpreadsheets: true,
+                  daemonEndpoint: "",
+                  daemonCommand: "",
+                  daemonDataDir: "",
+                  daemonPort: null,
+                  autoStartDaemon: false,
+                },
+              }),
+            ),
+          ),
+        ),
+      ),
   );
 });
