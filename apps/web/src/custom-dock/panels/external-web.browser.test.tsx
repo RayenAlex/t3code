@@ -79,7 +79,7 @@ function resetDockState(): Disposable {
   };
 }
 
-it("quick-starts AGY-Monitor from External Web, opens its tab, and stops it inline", async () => {
+it("starts and stops AGY-Monitor from a loopback browser without opening a host link", async () => {
   using _style = installStyles();
   using _dock = resetDockState();
   await page.viewport(1400, 900);
@@ -141,37 +141,22 @@ it("quick-starts AGY-Monitor from External Web, opens its tab, and stops it inli
   await drawer.getByRole("tab", { name: "External Web" }).click();
 
   await expect.element(drawer.getByText("Stopped", { exact: true })).toBeVisible();
-  const quickStart = drawer.getByRole("button", { name: "Start & open" });
+  const quickStart = drawer.getByRole("button", { name: "Start", exact: true });
   await expect.element(quickStart).toBeEnabled();
   await quickStart.click();
 
+  const openTab = drawer.getByRole("button", { name: "Open tab" });
+  await expect.element(openTab).toBeDisabled();
   expect(starts).toEqual([{ port: 8787 }]);
-  expect(dockPreferences.getState().activePanelId).toBe(AGY_MONITOR_PANEL_ID);
   expect(
     dockPreferences.getState().externalPanels.find((panel) => panel.id === AGY_MONITOR_PANEL_ID),
-  ).toBeDefined();
-
-  const expectedOrigin =
-    window.location.hostname === "localhost" ? "http://localhost:8787/" : "http://127.0.0.1:8787/";
-  const openExternal = drawer.getByRole("link", { name: "Open AGY-Monitor" });
-  await expect.element(openExternal).toBeVisible();
-  await expect.element(openExternal).toHaveAttribute("href", expectedOrigin);
-  const openOutside = drawer.getByRole("link", { name: "Open in browser" });
-  await expect.element(openOutside).toHaveAttribute("href", expectedOrigin);
-  expect(document.querySelector('iframe[src*="/api/agy-monitor/"]')).toBeNull();
-  expect(document.querySelector('a[href*="/api/agy-monitor/"]')).toBeNull();
-  const inlineStop = drawer.getByRole("button", { name: "Stop" }).first();
-  await expect.element(inlineStop).toBeVisible();
+  ).toBeUndefined();
+  await expect.element(drawer.getByText(/Open AGY-Monitor from the T3 desktop app/u)).toBeVisible();
+  const inlineStop = drawer.getByRole("button", { name: "Stop", exact: true });
   await inlineStop.click();
 
   expect(stops).toEqual([{ port: 8787 }]);
-  await expect
-    .element(drawer.getByText("AGY-Monitor is not running on :8787.", { exact: true }))
-    .toBeVisible();
-  const inlineStart = drawer.getByRole("button", { name: "Start" }).last();
-  await inlineStart.click();
-  expect(starts).toHaveLength(2);
-  await expect.element(drawer.getByRole("link", { name: "Open AGY-Monitor" })).toBeVisible();
+  await expect.element(drawer.getByText("Stopped", { exact: true })).toBeVisible();
 });
 
 it("retains the external origin inside a frame restricted by CSP", async () => {
@@ -271,13 +256,7 @@ it("disables AGY-Monitor loopback links before a remote thread snapshot is loade
   );
 
   await expect.element(screen.getByRole("button", { name: "Open in browser" })).toBeDisabled();
-  await expect
-    .element(
-      screen.getByText(
-        "AGY-Monitor can only be opened on the computer hosting this T3 environment.",
-      ),
-    )
-    .toBeVisible();
+  await expect.element(screen.getByText(/Open AGY-Monitor from the T3 desktop app/u)).toBeVisible();
 });
 it("disables AGY-Monitor quick start without terminal permission and persists custom port/path", async () => {
   using _style = installStyles();
@@ -328,7 +307,7 @@ it("disables AGY-Monitor quick start without terminal permission and persists cu
   const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
   await drawer.getByRole("tab", { name: "External Web" }).click();
 
-  await expect.element(drawer.getByRole("button", { name: "Start & open" })).toBeDisabled();
+  await expect.element(drawer.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
   await expect
     .element(drawer.getByText("Terminal permission is required to start or stop AGY-Monitor."))
     .toBeVisible();

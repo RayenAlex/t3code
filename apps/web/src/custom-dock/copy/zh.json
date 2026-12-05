@@ -110,7 +110,7 @@
   "agyMonitorOpenExternal": "打开 AGY-Monitor",
   "agyMonitorManagedProcess": "由 T3 托管运行",
   "agyMonitorIsolatedNotice": "AGY-Monitor 将在独立本地源（{origin}）打开，保持第三方脚本与 T3 Code 隔离。",
-  "agyMonitorLocalOnly": "只能在运行此 T3 环境的电脑上打开 AGY-Monitor。",
+  "agyMonitorLocalOnly": "请在连接本地环境的 T3 桌面应用中打开 AGY-Monitor，或直接在宿主机上打开。",
   "tasks": "任务统筹",
   "openTasks": "展开任务统筹",
   "closeTasks": "收起任务统筹",

@@ -1,7 +1,10 @@
 import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import { parseUrl } from "@t3tools/shared/url";
 
-import { isLoopbackHostname } from "../../environments/primary/target";
+import {
+  isLoopbackHostname,
+  readPrimaryEnvironmentTarget,
+} from "../../environments/primary/target";
 
 export function parseExternalPanelUrl(
   value: string,
@@ -54,14 +57,27 @@ export function canOpenAgyMonitorLocally(
 ): boolean {
   if (
     connection?.target._tag !== "PrimaryConnectionTarget" ||
-    connection.httpAuthorization !== null
+    connection.httpAuthorization !== null ||
+    globalThis.window?.desktopBridge === undefined
   ) {
     return false;
   }
   const url = parseUrl(connection.httpBaseUrl);
-  return (
-    url !== null &&
-    (url.protocol === "http:" || url.protocol === "https:") &&
-    isLoopbackHostname(url.hostname)
-  );
+  if (
+    url === null ||
+    (url.protocol !== "http:" && url.protocol !== "https:") ||
+    !isLoopbackHostname(url.hostname)
+  ) {
+    return false;
+  }
+  try {
+    const primary = readPrimaryEnvironmentTarget();
+    return (
+      primary?.source === "desktop-managed" &&
+      primary.target.httpBaseUrl === url.href &&
+      primary.target.wsBaseUrl === parseUrl(connection.target.wsBaseUrl)?.href
+    );
+  } catch {
+    return false;
+  }
 }

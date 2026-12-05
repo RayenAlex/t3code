@@ -3,8 +3,8 @@ import {
   RelayConnectionTarget,
   SshConnectionTarget,
 } from "@t3tools/client-runtime/connection";
-import { EnvironmentId } from "@t3tools/contracts";
-import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId, PRIMARY_LOCAL_ENVIRONMENT_ID } from "@t3tools/contracts";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import externalPanelSource from "../panels/external-web.tsx?raw";
 
@@ -68,14 +68,41 @@ describe("AGY-Monitor loopback access", () => {
     httpBaseUrl: localUrl,
     wsBaseUrl: "ws://127.0.0.1:3773",
   });
+  const connection = { target: primary, httpBaseUrl: localUrl, httpAuthorization: null };
 
-  it("allows the host's direct loopback primary connection", () => {
-    expect(
-      canOpenAgyMonitorLocally({ target: primary, httpBaseUrl: localUrl, httpAuthorization: null }),
-    ).toBe(true);
+  const installDesktop = () =>
+    vi.stubGlobal("window", {
+      location: { origin: localUrl },
+      desktopBridge: {
+        getLocalEnvironmentEnabled: () => true,
+        getLocalEnvironmentBootstraps: () => [
+          { id: PRIMARY_LOCAL_ENVIRONMENT_ID, httpBaseUrl: localUrl, wsBaseUrl: primary.wsBaseUrl },
+        ],
+      },
+    });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("allows only a matching Electron-managed primary loopback", () => {
+    installDesktop();
+    expect(canOpenAgyMonitorLocally(connection)).toBe(true);
+    expect(canOpenAgyMonitorLocally({ ...connection, httpBaseUrl: "http://127.0.0.1:9876" })).toBe(
+      false,
+    );
+    const otherTarget = new PrimaryConnectionTarget({
+      ...base,
+      httpBaseUrl: localUrl,
+      wsBaseUrl: "ws://127.0.0.1:9876",
+    });
+    expect(canOpenAgyMonitorLocally({ ...connection, target: otherTarget })).toBe(false);
   });
 
-  it("blocks remote primary, relay, and SSH-tunnel connections", () => {
+  it("blocks a browser primary on 127.0.0.1, including manual SSH forwarding", () => {
+    vi.stubGlobal("window", { location: { origin: localUrl } });
+    expect(canOpenAgyMonitorLocally(connection)).toBe(false);
+  });
+
+  it("blocks remote primary, relay, SSH-tunnel, and unloaded connections in Electron", () => {
+    installDesktop();
     expect(
       canOpenAgyMonitorLocally({
         target: primary,

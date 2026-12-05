@@ -110,7 +110,7 @@
   "agyMonitorOpenExternal": "Open AGY-Monitor",
   "agyMonitorManagedProcess": "Managed by T3",
   "agyMonitorIsolatedNotice": "AGY-Monitor opens on its own local origin ({origin}) so third-party scripts stay isolated from T3 Code.",
-  "agyMonitorLocalOnly": "AGY-Monitor can only be opened on the computer hosting this T3 environment.",
+  "agyMonitorLocalOnly": "Open AGY-Monitor from the T3 desktop app connected to its local environment, or open it directly on the host computer.",
   "tasks": "Task coordination",
   "openTasks": "Open task coordination",
   "closeTasks": "Collapse task coordination",
