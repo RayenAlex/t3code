@@ -152,8 +152,7 @@ function queryWindowsProxyRegistry(): Promise<string | undefined> {
 }
 
 export function readWindowsSystemProxy(
-  // oxlint-disable-next-line t3code/no-global-process-runtime -- Defaults to current host platform when called outside Effect.
-  platform: NodeJS.Platform = process.platform,
+  platform: NodeJS.Platform,
   options?: {
     readonly now?: () => number;
     readonly queryRegistry?: () => Promise<string | undefined>;

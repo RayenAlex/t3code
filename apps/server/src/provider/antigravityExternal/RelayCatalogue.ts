@@ -1,7 +1,5 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Derive catalogue identities from routing configuration, never credentials.
-import * as NodeCrypto from "node:crypto";
 import type { RelayConfig, RelayRole, RelayTarget } from "./RelayConfig.ts";
-import { items, record } from "./RelayPolicy.ts";
+import { items, record, sha256Hex } from "./RelayPolicy.ts";
 
 const roles = ["planner", "executor"] as const;
 const preferredThinkingSuffixes = ["high", "medium", "xhigh", "low", "max"] as const;
@@ -15,7 +13,6 @@ export function isAntigravityRelayModel(model: string): boolean {
   return model.startsWith(ANTIGRAVITY_RELAY_MODEL_PREFIX);
 }
 
-/** Maps legacy config-hashed relay slugs onto the stable planner/executor model IDs. */
 export function canonicalizeAntigravityRelayModel(model: string): string {
   const match = LEGACY_RELAY_MODEL_PATTERN.exec(model);
   if (!match) return model;
@@ -31,7 +28,6 @@ export function relayModelDisplayNames(config: RelayConfig): Readonly<Record<Rel
   };
 }
 
-/** Stable upstream identity for tool-trace ledger ownership (excludes credentials). */
 export function relayTargetFingerprint(role: RelayRole, target: RelayTarget): string {
   const key =
     target.source === "external"
@@ -39,7 +35,7 @@ export function relayTargetFingerprint(role: RelayRole, target: RelayTarget): st
       : target.source === "provider"
         ? [role, target.source, target.instanceId, target.model]
         : [role, target.source, target.model];
-  return NodeCrypto.createHash("sha256").update(JSON.stringify(key)).digest("hex").slice(0, 20);
+  return sha256Hex(JSON.stringify(key)).slice(0, 20);
 }
 
 type CatalogueRejection = {

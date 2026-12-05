@@ -23,20 +23,6 @@
       "count": 1
     },
     {
-      "path": "apps/server/src/outboundHttp.ts",
-      "directive": "oxlint-disable-next-line",
-      "rule": "t3code/no-global-process-runtime",
-      "statementFingerprint": "625bfdc14087",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "nodeBuiltinImport:off",
-      "statementFingerprint": "633a59401c6b",
-      "count": 1
-    },
-    {
       "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
       "directive": "@effect-diagnostics",
       "rule": "globalFetch:off",
@@ -58,20 +44,6 @@
       "count": 1
     },
     {
-      "path": "apps/server/src/provider/antigravityExternal/RelayCatalogue.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "nodeBuiltinImport:off",
-      "statementFingerprint": "a1a18a669cd6",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "nodeBuiltinImport:off",
-      "statementFingerprint": "a1a18a669cd6",
-      "count": 1
-    },
-    {
       "path": "apps/server/src/safeData/SafeDataProxy.test.ts",
       "directive": "@effect-diagnostics",
       "rule": "nodeBuiltinImport:off",
@@ -83,13 +55,6 @@
       "directive": "@effect-diagnostics",
       "rule": "nodeBuiltinImport:off",
       "statementFingerprint": "4f7a87f31c0e",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/safeData/SafeDataService.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "nodeBuiltinImport:off",
-      "statementFingerprint": "61aff4af4998",
       "count": 1
     },
     {
@@ -300,26 +265,6 @@
       "count": 1
     },
     {
-      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
-      "fingerprint": "44cc71b141be",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
-      "fingerprint": "46d0d3cf32cc",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
-      "fingerprint": "5563ad20eed0",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
-      "fingerprint": "9cd6fc6fdb17",
-      "count": 1
-    },
-    {
       "path": "apps/server/src/provider/antigravityCredentials.ts",
       "fingerprint": "6d80bd40c150",
       "count": 1
@@ -411,17 +356,7 @@
     },
     {
       "path": "apps/server/src/provider/antigravityExternal/RelayCatalogue.ts",
-      "fingerprint": "30c3a34811c1",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityExternal/RelayCatalogue.ts",
       "fingerprint": "8fd2c0731bf4",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityExternal/RelayCatalogue.ts",
-      "fingerprint": "a25fb33121c7",
       "count": 1
     },
     {
@@ -430,68 +365,8 @@
       "count": 1
     },
     {
-      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.ts",
-      "fingerprint": "30caca802dd9",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.ts",
-      "fingerprint": "489bc50ce094",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.ts",
-      "fingerprint": "eca1c2958a52",
-      "count": 1
-    },
-    {
       "path": "apps/server/src/provider/antigravityExternal/RelayWire.ts",
       "fingerprint": "806f652b263f",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "0198a4c3d133",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "0208e83f0e48",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "3cf9ee7c1c6b",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "6bbbf6539c91",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "86ccd42bdd2f",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "93544d3cb417",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "b18855533476",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "e3466b1f26d8",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/provider/antigravityKeyring.ts",
-      "fingerprint": "e831684ff4fb",
       "count": 1
     },
     {
@@ -527,36 +402,6 @@
     {
       "path": "apps/server/src/safeData/SafeDataService.test.ts",
       "fingerprint": "40ad51516ed9",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/safeData/SafeDataService.ts",
-      "fingerprint": "2a4b52ffcfa0",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/safeData/SafeDataService.ts",
-      "fingerprint": "92d2047f5795",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/safeData/SafeDataService.ts",
-      "fingerprint": "b364cbf4faf5",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/safeData/SafeDataService.ts",
-      "fingerprint": "c24626589f97",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/safeData/SafeDataService.ts",
-      "fingerprint": "da9083e850e2",
-      "count": 1
-    },
-    {
-      "path": "apps/server/src/safeData/SafeDataService.ts",
-      "fingerprint": "e6b5404fc988",
       "count": 1
     },
     {

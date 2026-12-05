@@ -12,6 +12,7 @@ import {
 } from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -774,44 +775,36 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         };
         const usage = yield* Ref.make(limits);
         const reads = yield* Ref.make(0);
+        const failedReadCompleted = yield* Deferred.make<void>();
         const harness = yield* makeHarness({
-          probeUsage: Ref.update(reads, (count) => count + 1).pipe(Effect.andThen(Ref.get(usage))),
+          probeUsage: Ref.updateAndGet(reads, (count) => count + 1).pipe(
+            Effect.flatMap((count) =>
+              Ref.get(usage).pipe(
+                Effect.tap(() =>
+                  count === 2 ? Deferred.succeed(failedReadCompleted, undefined) : Effect.void,
+                ),
+              ),
+            ),
+          ),
         });
         const published = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
         yield* harness.initialize;
         expect((yield* published)?.usageLimits).toEqual(limits);
-        // A health check inside the refresh interval does not re-read usage immediately.
         yield* Ref.set(harness.probe, Effect.succeed(initializeResult));
         yield* harness.provider.snapshot.refresh;
         expect(yield* Ref.get(reads)).toBe(1);
         yield* TestClock.adjust("5 minutes");
-        // The second health check is the one the failed background read triggers.
-        const checks = yield* Ref.make(0);
-        const failedReadApplied = yield* Deferred.make<void>();
-        yield* Ref.set(
-          harness.probe,
-          Ref.updateAndGet(checks, (count) => count + 1).pipe(
-            Effect.tap((count) =>
-              count === 2 ? Deferred.succeed(failedReadApplied, undefined) : Effect.void,
-            ),
-            Effect.as(initializeResult),
-          ),
-        );
         yield* Ref.set(usage, {
           checkedAt: "2026-10-09T12:01:00.000Z",
           windows: [],
           unavailable: { reason: "probeFailed" },
         });
         yield* harness.provider.snapshot.refresh;
-        yield* Deferred.await(failedReadApplied);
+        yield* Deferred.await(failedReadCompleted);
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toEqual(limits);
-        // Refreshes are serialized: this one waits out the failed read's republish, so only
-        // sign-out itself can clear the published limits below.
-        yield* harness.provider.snapshot.refresh;
         const cleared = yield* harness.nextPublish((snapshot) => !snapshot.usageLimits);
         yield* harness.provider.onSignedOut;
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
-        // Subscribers see the old account's limits removed too, not only getSnapshot.
         expect((yield* cleared)?.usageLimits).toBeUndefined();
         yield* Ref.set(usage, {
           checkedAt: "2026-10-09T12:02:00.000Z",
@@ -1085,25 +1078,53 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         const firstPublished = yield* harness.nextPublish((snapshot) => !!snapshot.usageLimits);
         yield* harness.initialize;
         expect((yield* firstPublished)?.usageLimits?.checkedAt).toBe("2026-10-09T12:01:00.000Z");
-        // Initial health check + one republish check, with only one usage probe (no recursion).
-        expect(yield* Ref.get(harness.probeCalls)).toBe(2);
+        expect(yield* Ref.get(harness.probeCalls)).toBe(1);
         expect(yield* Ref.get(usageReads)).toBe(1);
 
-        // Signing in clears limits via republishSnapshot without starting a new usage probe.
+        const clearedOnSignIn = yield* harness.nextPublish((snapshot) => !snapshot.usageLimits);
         yield* harness.provider.onSignedIn;
         expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
-        expect(yield* Ref.get(harness.probeCalls)).toBe(3);
+        expect((yield* clearedOnSignIn)?.usageLimits).toBeUndefined();
+        expect(yield* Ref.get(harness.probeCalls)).toBe(1);
         expect(yield* Ref.get(usageReads)).toBe(1);
 
-        // An explicit health check still triggers a fresh usage probe and republishes once.
         const secondPublished = yield* harness.nextPublish(
           (snapshot) => snapshot.usageLimits?.checkedAt === "2026-10-09T12:02:00.000Z",
         );
         yield* harness.provider.snapshot.refresh;
         yield* Deferred.await(secondUsageRead);
         expect((yield* secondPublished)?.usageLimits?.checkedAt).toBe("2026-10-09T12:02:00.000Z");
+        expect(yield* Ref.get(harness.probeCalls)).toBe(2);
         expect(yield* Ref.get(usageReads)).toBe(2);
       }),
+  );
+
+  it.effect("drops stale usage readings resolved concurrently with an account switch", () =>
+    Effect.gen(function* () {
+      const probeStarted = yield* Deferred.make<void>();
+      const releaseStaleProbe = yield* Deferred.make<ServerProviderUsageLimits>();
+      const staleLimits: ServerProviderUsageLimits = {
+        checkedAt: "2026-10-09T12:00:00.000Z",
+        windows: [
+          { id: "gemini-5h", kind: "session", label: "Old Account · 5-hour", usedPercent: 90 },
+        ],
+      };
+      const harness = yield* makeHarness({
+        probeUsage: Effect.uninterruptible(
+          Deferred.succeed(probeStarted, undefined).pipe(
+            Effect.andThen(Deferred.await(releaseStaleProbe)),
+          ),
+        ),
+      });
+      yield* harness.initialize;
+      yield* Deferred.await(probeStarted);
+
+      const signInFiber = yield* harness.provider.onSignedIn.pipe(Effect.forkChild);
+      yield* Deferred.succeed(releaseStaleProbe, staleLimits);
+      yield* Fiber.join(signInFiber);
+
+      expect((yield* harness.provider.snapshot.getSnapshot).usageLimits).toBeUndefined();
+    }),
   );
 
   it.effect(

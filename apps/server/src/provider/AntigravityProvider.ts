@@ -14,7 +14,6 @@ import { createModelCapabilities } from "@t3tools/shared/model";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as FiberHandle from "effect/FiberHandle";
@@ -323,27 +322,8 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     Effect.flatMap((state) => options.stampIdentity(state.draft)),
   );
 
-  // The quota read can take 30 seconds, so it never blocks readiness or a session start.
-  // One read runs at a time; sign-in and sign-out interrupt it so a stale account never lands.
   const usageRead = yield* FiberHandle.make();
-  const republish = yield* Deferred.make<Effect.Effect<ServerProvider>>();
-  const scope = yield* Effect.scope;
-  // Fibers republishing a usage change through `managed.refresh`; their health check must not
-  // start another quota read.
-  const usageRepublishFiberIds = new Set<number>();
-  const republishSnapshot = Effect.fn("AntigravityProvider.republishSnapshot")(function* () {
-    const fiberId = yield* Effect.withFiber((fiber) => Effect.succeed(fiber.id));
-    return yield* Effect.acquireUseRelease(
-      Effect.sync(() => {
-        usageRepublishFiberIds.add(fiberId);
-      }),
-      () => Deferred.await(republish).pipe(Effect.flatten),
-      () =>
-        Effect.sync(() => {
-          usageRepublishFiberIds.delete(fiberId);
-        }),
-    );
-  });
+  let usageEpoch = 0;
   let lastUsageReadAt: number | undefined;
   const refreshUsage = Effect.fn("AntigravityProvider.refreshUsage")(function* (throttled = false) {
     if (!options.probeUsage) return;
@@ -356,31 +336,32 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return;
     }
     lastUsageReadAt = now;
+    const startUsageEpoch = usageEpoch;
     yield* FiberHandle.run(
       usageRead,
       options.probeUsage.pipe(
         Effect.flatMap((probed) =>
-          SubscriptionRef.update(metadata, (state) => ({
-            ...state,
-            draft: {
-              ...state.draft,
-              usageLimits: resolveUsageLimitsAfterProbe({
-                published: state.draft.usageLimits,
-                probed,
-              }),
-            },
-          })),
-        ),
-        // Enrichment cannot change published limits; a health check publishes them.
-        Effect.andThen(
-          republishSnapshot().pipe(Effect.ignoreCause({ log: true }), Effect.forkIn(scope)),
+          SubscriptionRef.updateSome(metadata, (state) =>
+            usageEpoch === startUsageEpoch
+              ? Option.some({
+                  ...state,
+                  draft: {
+                    ...state.draft,
+                    usageLimits: resolveUsageLimitsAfterProbe({
+                      published: state.draft.usageLimits,
+                      probed,
+                    }),
+                  },
+                })
+              : Option.none(),
+          ),
         ),
       ),
-      // Store the fiber before it runs, so a sign-out during the read can interrupt it.
       { onlyIfMissing: true, startImmediately: false },
     );
   });
   const resetUsage = Effect.gen(function* () {
+    usageEpoch += 1;
     lastUsageReadAt = undefined;
     yield* FiberHandle.clear(usageRead);
     if (options.clearUsage) yield* options.clearUsage;
@@ -437,7 +418,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       state.draft.models.length === 0;
     if (!canStart(yield* SubscriptionRef.get(metadata))) return;
     if (options.canWarmUpCatalog && !(yield* options.canWarmUpCatalog)) return;
-    // Re-check after async credential lookup so concurrent callers stay single-flight.
     if (catalogWarmupAttempted || !canStart(yield* SubscriptionRef.get(metadata))) return;
     catalogWarmupAttempted = true;
     const warmUpCatalog = options.warmUpCatalog;
@@ -470,14 +450,11 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
           );
         }),
       ),
-      // Store the fiber before it runs so sign-out or teardown interrupts it immediately.
       { onlyIfMissing: true, startImmediately: false },
     ).pipe(Effect.ignore);
   });
 
-  const checkProvider = Effect.fn("checkAntigravityProvider")(function* (checkOptions?: {
-    readonly refreshUsage?: boolean;
-  }) {
+  const checkProvider = Effect.fn("checkAntigravityProvider")(function* () {
     if (!settings.enabled) return yield* getSnapshot;
     const before = yield* SubscriptionRef.get(metadata);
     const timeoutMs = resolveProviderProbeTimeoutMs(
@@ -528,7 +505,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         draft: {
           ...draft,
           installed: !missingInstallation,
-          // Lightweight custom-launcher probes lack versions; preserve the real handshake's version.
           version: version === "unknown" ? previousVersion : version || previousVersion,
           status: errorMessage ? "error" : authenticated ? "ready" : "warning",
           checkedAt: updatedAt,
@@ -558,7 +534,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         },
       } satisfies AntigravityProviderState;
     };
-    // This state is published as it changes, so a failure the managed provider discards stays out.
     const deferFailure = errorMessage !== undefined && (yield* DeferringFailedCheck);
     const next = yield* SubscriptionRef.modifySome(metadata, (state) => {
       const checked = applyCheck(state);
@@ -566,7 +541,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return [checked, stored === state ? Option.none() : Option.some(stored)];
     });
     if (missingInstallation) yield* stopCatalogWarmup({ resetAttempt: true });
-    if (initialized !== undefined && checkOptions?.refreshUsage !== false) {
+    if (initialized !== undefined) {
       yield* refreshUsage(true);
     }
     return yield* options.stampIdentity(next.draft);
@@ -586,9 +561,7 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     streamSettings: Stream.empty,
     haveSettingsChanged: () => false,
     initialSnapshot: () => getSnapshot,
-    checkProvider: Effect.withFiber((fiber) =>
-      checkProvider({ refreshUsage: !usageRepublishFiberIds.has(fiber.id) }),
-    ),
+    checkProvider: checkProvider(),
     enrichSnapshot: ({ publishSnapshot }) =>
       Stream.merge(
         SubscriptionRef.changes(metadata),
@@ -597,11 +570,14 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
         ),
       ).pipe(
         Stream.runForEach((state) =>
-          options.stampIdentity(state.draft).pipe(Effect.flatMap(publishSnapshot)),
+          options
+            .stampIdentity(state.draft)
+            .pipe(
+              Effect.flatMap((stamped) => publishSnapshot(stamped, { includeUsageLimits: true })),
+            ),
         ),
       ),
   });
-  yield* Deferred.succeed(republish, managed.refresh);
 
   const onSessionStarted = Effect.fn("AntigravityProvider.onSessionStarted")(function* (
     started: AcpSessionRuntime.AcpSessionRuntimeStartResult,
@@ -669,8 +645,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
       return [draft.supportedRuntimeModes, next] as const;
     });
     yield* rememberRuntimeModes(previousModes, supportedRuntimeModes);
-    // Catalog probes (`cwd === undefined`) can run on a child fiber inside `warmUpCatalog`; only a
-    // workspace session cancels background warmup.
     if (cwd !== undefined) {
       yield* stopCatalogWarmup();
     }
@@ -681,7 +655,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
     update?: { readonly fromCatalogProbe?: boolean },
   ) {
-    // Only catalog probes report a model's default level; live sessions carry per-thread overrides.
     const authoritative = update?.fromCatalogProbe === true;
     observeThinkingLevels(configOptions, authoritative);
     const models = buildAntigravityModelsFromSession({ configOptions }, thinkingLevels, {
@@ -774,11 +747,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             thinkingLevels.clear();
             defaultModelSlug = undefined;
             yield* rememberRuntimeModes(previousModes, RUNTIME_MODES_WITHOUT_AUTO);
-            // Enrichment keeps published limits, so only a health check removes the old account's.
-            yield* republishSnapshot().pipe(
-              Effect.ignoreCause({ log: true }),
-              Effect.forkIn(scope),
-            );
           }),
         );
       }
@@ -797,7 +765,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     if (skills) {
       discoveredSkills.set(cwd, skills);
       if (workspace) workspaceCommands.set(cwd, workspace.slashCommands);
-      // The registry keeps the folder it scans. Changing the entry mid-scan would discard the scan.
       yield* SubscriptionRef.updateSome(metadata, (state) =>
         state.draft.workspaceSnapshots?.some((entry) => entry.cwd === cwd)
           ? Option.some({
@@ -826,8 +793,6 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
     onSessionStarted,
     onConfigOptionsUpdated,
     onAvailableCommands,
-    // The new sign-in may be another account. Clear and republish its limits so a failed read
-    // cannot fall back to them; the session start then reads the new account's limits.
     onSignedIn: resetUsage.pipe(
       Effect.andThen(stopCatalogWarmup({ resetAttempt: true })),
       Effect.andThen(
@@ -837,14 +802,12 @@ export const makeAntigravityProvider = Effect.fn("makeAntigravityProvider")(func
             modelsPending: _modelsPending,
             ...draft
           } = state.draft;
-          return { ...state, draft };
+          return { authRevision: state.authRevision + 1, draft };
         }),
       ),
-      Effect.andThen(republishSnapshot()),
       Effect.asVoid,
     ),
     onSignedOut: clearAccountMetadata({ stopWarmupBeforeClear: true }),
-    // Auth failures can fire from a child fiber inside `warmUpCatalog`; clear state before stopping warmup.
     onAuthRequired: clearAccountMetadata({ stopWarmupBeforeClear: false }),
     snapshotForCwd,
   };

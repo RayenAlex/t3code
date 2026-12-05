@@ -1,25 +1,27 @@
-// @effect-diagnostics nodeBuiltinImport:off -- loopback HTTP transport and host-owned daemon spawning bypass proxy env vars and ACP process trees.
-import * as NodeChildProcess from "node:child_process";
-import * as NodeHttp from "node:http";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import {
   DEFAULT_SAFE_DATA_SETTINGS,
   type SafeDataHealthResponse,
   type SafeDataSettings,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as Queue from "effect/Queue";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
+import { HttpClient, HttpClientRequest, HttpMethod } from "effect/http";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import * as ServerSettings from "../serverSettings.ts";
 
@@ -218,7 +220,7 @@ const DROPPED_UPSTREAM_RESPONSE_HEADERS = new Set([
 ]);
 
 function sanitizeUpstreamResponseHeaders(
-  rawHeaders: NodeHttp.IncomingHttpHeaders,
+  rawHeaders: Readonly<Record<string, string | undefined>>,
 ): Record<string, string> {
   const sanitized: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawHeaders)) {
@@ -226,94 +228,59 @@ function sanitizeUpstreamResponseHeaders(
     if (DROPPED_UPSTREAM_RESPONSE_HEADERS.has(lower) || value === undefined) {
       continue;
     }
-    sanitized[lower] = Array.isArray(value) ? value.join(", ") : value;
+    sanitized[lower] = value;
   }
   sanitized["cache-control"] = "no-store";
   sanitized["x-content-type-options"] = "nosniff";
   return sanitized;
 }
 
-function directProbeHealth(target: SafeDataRuntimeTarget): Promise<SafeDataHealthResponse | null> {
-  return new Promise((resolve) => {
-    const req = NodeHttp.request(
-      {
-        host: target.host,
-        port: target.port,
-        method: "GET",
-        path: "/health",
-        headers: {
-          authorization: `Bearer ${target.panelToken}`,
-          accept: "application/json",
-        },
-        agent: false,
-      },
-      (res) => {
-        if (res.statusCode !== 200) {
-          res.resume();
-          resolve(null);
-          return;
-        }
-        const chunks: Buffer[] = [];
-        res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.on("end", () => {
-          try {
-            const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
-            if (
-              parsed &&
-              typeof parsed === "object" &&
-              (parsed as { readonly status?: unknown }).status === "ok"
-            ) {
-              resolve(parsed as SafeDataHealthResponse);
-              return;
-            }
-          } catch {
-            // Invalid JSON health response fails closed.
-          }
-          resolve(null);
-        });
-        res.on("error", () => resolve(null));
-      },
-    );
-    req.setTimeout(HEALTH_PROBE_TIMEOUT_MS, () => {
-      req.destroy();
-      resolve(null);
-    });
-    req.on("error", () => resolve(null));
-    req.end();
-  });
+const SafeDataHealthResponseSchema = Schema.fromJsonString(
+  Schema.StructWithRest(
+    Schema.Struct({
+      status: Schema.Literal("ok"),
+      pid: Schema.Number,
+      version: Schema.String,
+      started_at: Schema.String,
+      role: Schema.Literals(["panel", "bridge"]),
+      datasets: Schema.optionalKey(Schema.Number),
+      stagings: Schema.optionalKey(Schema.Number),
+      exports: Schema.optionalKey(Schema.Number),
+    }),
+    [Schema.Record(Schema.String, Schema.Unknown)],
+  ),
+);
+const decodeHealthResponse = Schema.decodeUnknownOption(SafeDataHealthResponseSchema);
+
+interface ManagedSafeDataDaemon {
+  readonly scope: Scope.Closeable;
+  readonly handle: ChildProcessSpawner.ChildProcessHandle;
 }
 
-const writeChunkToRequest = (req: NodeHttp.ClientRequest, chunk: Uint8Array) =>
-  Effect.callback<void, SafeDataProxyError>((resume) => {
-    if (req.destroyed || req.writableEnded) {
-      resume(Effect.fail(new SafeDataProxyError({ reason: "request_aborted" })));
-      return;
-    }
-    try {
-      const ok = req.write(chunk);
-      if (ok) {
-        resume(Effect.void);
-      } else {
-        const onDrain = () => {
-          cleanup();
-          resume(Effect.void);
-        };
-        const onError = (cause: Error) => {
-          cleanup();
-          resume(Effect.fail(new SafeDataProxyError({ reason: "upstream_error", cause })));
-        };
-        const cleanup = () => {
-          req.off("drain", onDrain);
-          req.off("error", onError);
-        };
-        req.on("drain", onDrain);
-        req.on("error", onError);
-        return Effect.sync(cleanup);
-      }
-    } catch (cause) {
-      resume(Effect.fail(new SafeDataProxyError({ reason: "upstream_error", cause })));
-    }
-  });
+const directProbeHealth = Effect.fn("SafeDataService.directProbeHealth")(function* (
+  httpClient: HttpClient.HttpClient,
+  target: SafeDataRuntimeTarget,
+) {
+  const response = yield* httpClient
+    .execute(
+      HttpClientRequest.get(`${target.baseUrl}/health`).pipe(
+        HttpClientRequest.setHeaders({
+          authorization: `Bearer ${target.panelToken}`,
+          accept: "application/json",
+        }),
+      ),
+    )
+    .pipe(
+      Effect.timeoutOption(Duration.millis(HEALTH_PROBE_TIMEOUT_MS)),
+      Effect.orElseSucceed(Option.none),
+    );
+  if (Option.isNone(response) || response.value.status !== 200) {
+    return null;
+  }
+  const text = yield* response.value.text.pipe(Effect.orElseSucceed(() => ""));
+  const decoded = decodeHealthResponse(text);
+  return Option.isSome(decoded) ? (decoded.value as SafeDataHealthResponse) : null;
+});
 
 export class SafeDataService extends Context.Service<
   SafeDataService,
@@ -335,6 +302,10 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const loopbackHttp = yield* HttpClient.HttpClient.pipe(
+    Effect.provide(NodeHttpClient.layerNodeHttp),
+  );
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const environment = yield* HostProcess.Environment;
   const platform = yield* HostProcess.Platform;
@@ -342,19 +313,15 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
   const startMutex = yield* Semaphore.make(1);
   const startTimeoutMs = options?.startTimeoutMs ?? DAEMON_START_TIMEOUT_MS;
 
-  let managedChild: NodeChildProcess.ChildProcess | null = null;
-  yield* Effect.addFinalizer(() =>
-    Effect.sync(() => {
-      if (managedChild && !managedChild.killed) {
-        try {
-          managedChild.kill("SIGTERM");
-        } catch {
-          // Ignore shutdown kill race.
-        }
-      }
-      managedChild = null;
-    }),
-  );
+  const serviceScope = yield* Scope.make("parallel");
+  yield* Effect.addFinalizer(() => Scope.close(serviceScope, Exit.void));
+  const managedDaemonRef = yield* Ref.make<ManagedSafeDataDaemon | null>(null);
+
+  const stopManagedDaemon = Effect.fn("SafeDataService.stopManagedDaemon")(function* () {
+    const current = yield* Ref.getAndSet(managedDaemonRef, null);
+    if (current === null) return;
+    yield* Scope.close(current.scope, Exit.void).pipe(Effect.ignore);
+  });
 
   const readSettings = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.safeData),
@@ -411,7 +378,7 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
         port: parsed.port,
       };
     }
-    const probed = yield* Effect.promise(() => directProbeHealth(target));
+    const probed = yield* directProbeHealth(loopbackHttp, target);
     return probed === null ? null : { target, health: probed };
   });
 
@@ -440,35 +407,29 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
       "--json",
     ];
 
-    let childExited = false;
-    const child = yield* Effect.try({
-      try: () =>
-        // Spawned directly by T3 Server outside any ACP session process tree.
-        NodeChildProcess.spawn(executable, args, {
+    yield* stopManagedDaemon();
+    const childScope = yield* Scope.fork(serviceScope);
+    const spawned = yield* spawner
+      .spawn(
+        ChildProcess.make(executable, args, {
           env: {
             ...environment,
             PYTHONUTF8: "1",
             SAFE_DATA_DAEMON_HOME: dataDir,
           },
-          stdio: ["ignore", "pipe", "pipe"],
-          windowsHide: true,
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
         }),
-      catch: (cause) => new SafeDataDaemonUnavailableError({ reason: "start_failed", cause }),
-    });
-
-    managedChild = child;
-    child.on("exit", () => {
-      childExited = true;
-      if (managedChild === child) {
-        managedChild = null;
-      }
-    });
-    child.on("error", () => {
-      childExited = true;
-    });
-    // Drain stdio pipes so the child never blocks on a full stdout/stderr buffer.
-    child.stdout?.resume();
-    child.stderr?.resume();
+      )
+      .pipe(Scope.provide(childScope), Effect.option);
+    if (Option.isNone(spawned)) {
+      yield* Scope.close(childScope, Exit.void).pipe(Effect.ignore);
+      return yield* new SafeDataDaemonUnavailableError({ reason: "start_failed" });
+    }
+    const handle = spawned.value;
+    const managed: ManagedSafeDataDaemon = { scope: childScope, handle };
+    yield* Ref.set(managedDaemonRef, managed);
 
     const deadline = (yield* Clock.currentTimeMillis) + startTimeoutMs;
     while ((yield* Clock.currentTimeMillis) < deadline) {
@@ -476,11 +437,14 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
       if (discovered !== null) {
         return discovered.target;
       }
-      if (childExited) {
+      const running = yield* handle.isRunning.pipe(Effect.orElseSucceed(() => false));
+      if (!running) {
+        yield* stopManagedDaemon();
         return yield* new SafeDataDaemonUnavailableError({ reason: "start_failed" });
       }
       yield* Effect.sleep("100 millis");
     }
+    yield* stopManagedDaemon();
     return yield* new SafeDataDaemonUnavailableError({ reason: "start_failed" });
   });
 
@@ -510,7 +474,7 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
 
   const health = Effect.fn("SafeDataService.health")(function* () {
     const target = yield* ensureReady();
-    const probed = yield* Effect.promise(() => directProbeHealth(target));
+    const probed = yield* directProbeHealth(loopbackHttp, target);
     if (probed === null) {
       return yield* new SafeDataDaemonUnavailableError({ reason: "unhealthy" });
     }
@@ -520,89 +484,50 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
   const forward = Effect.fn("SafeDataService.forward")(function* (input: SafeDataForwardInput) {
     const target = yield* ensureReady();
     const search = input.search ?? "";
-    const pathWithSearch = `${input.upstreamPath}${search}`;
+    const url = `${target.baseUrl}${input.upstreamPath}${search}`;
     const requestHeaders: Record<string, string> = {
       ...input.headers,
       authorization: `Bearer ${target.panelToken}`,
       host: `${target.host}:${target.port}`,
     };
-
-    const responseDeferred = yield* Deferred.make<NodeHttp.IncomingMessage, SafeDataProxyError>();
-    const req = yield* Effect.try({
-      try: () => {
-        const clientReq = NodeHttp.request(
-          {
-            host: target.host,
-            port: target.port,
-            method: input.method,
-            path: pathWithSearch,
-            headers: requestHeaders,
-            // Bypass HTTP_PROXY / HTTPS_PROXY env vars for local loopback communication.
-            agent: false,
-          },
-          (res) => {
-            Deferred.doneUnsafe(responseDeferred, Effect.succeed(res));
-          },
-        );
-        clientReq.setTimeout(PROXY_REQUEST_TIMEOUT_MS, () => {
-          clientReq.destroy(new Error("Loopback request timed out"));
-        });
-        clientReq.on("error", (cause) => {
-          Deferred.doneUnsafe(
-            responseDeferred,
-            Effect.fail(new SafeDataProxyError({ reason: "upstream_error", cause })),
-          );
-        });
-        return clientReq;
-      },
-      catch: (cause) => new SafeDataProxyError({ reason: "upstream_error", cause }),
-    });
-
-    if (input.method === "POST" && input.bodyStream !== undefined) {
-      yield* input.bodyStream.pipe(
-        Stream.mapError((cause) => new SafeDataProxyError({ reason: "upstream_error", cause })),
-        Stream.runForEach((chunk) => writeChunkToRequest(req, chunk)),
-        Effect.andThen(Effect.sync(() => req.end())),
-        Effect.onError(() => Effect.sync(() => req.destroy())),
-        Effect.forkChild,
-      );
-    } else {
-      req.end();
+    const method = input.method;
+    if (!HttpMethod.isHttpMethod(method)) {
+      return yield* new SafeDataProxyError({ reason: "upstream_error" });
     }
-
-    const res = yield* Deferred.await(responseDeferred).pipe(
-      Effect.onInterrupt(() => Effect.sync(() => req.destroy())),
+    const contentType = requestHeaders["content-type"];
+    const baseReq = HttpClientRequest.make(method)(url).pipe(
+      HttpClientRequest.setHeaders(requestHeaders),
     );
-    const status = res.statusCode ?? 502;
+    const req =
+      method === "POST" && input.bodyStream !== undefined
+        ? HttpClientRequest.bodyStream(
+            baseReq,
+            input.bodyStream,
+            contentType !== undefined ? { contentType } : undefined,
+          )
+        : baseReq;
+
+    const response = yield* loopbackHttp.execute(req).pipe(
+      Effect.timeoutOption(Duration.millis(PROXY_REQUEST_TIMEOUT_MS)),
+      Effect.mapError((cause) => new SafeDataProxyError({ reason: "upstream_error", cause })),
+      Effect.flatMap(
+        Option.match({
+          onNone: () => Effect.fail(new SafeDataProxyError({ reason: "upstream_error" })),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+    const status = response.status;
     if (status >= 300 && status < 400) {
-      res.resume();
       return yield* new SafeDataProxyError({ reason: "redirect_refused", statusCode: status });
     }
-    const headers = sanitizeUpstreamResponseHeaders(res.headers);
-    const body = Stream.callback<Uint8Array, SafeDataProxyError>((queue) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          res.on("data", (chunk: Buffer) => {
-            Queue.offerUnsafe(queue, new Uint8Array(chunk));
-          });
-          res.on("end", () => {
-            Queue.endUnsafe(queue);
-          });
-          res.on("error", (cause) => {
-            Queue.failCauseUnsafe(
-              queue,
-              Cause.fail(new SafeDataProxyError({ reason: "upstream_error", cause })),
-            );
-          });
-          return res;
-        }),
-        (incoming) => Effect.sync(() => incoming.destroy()),
-      ),
+    const headers = sanitizeUpstreamResponseHeaders(response.headers);
+    const body = response.stream.pipe(
+      Stream.mapError((cause) => new SafeDataProxyError({ reason: "upstream_error", cause })),
     );
     return { status, headers, body } satisfies SafeDataForwardResponse;
   });
 
-  // Proactive host-owned startup outside ACP when safeData.enabled is already true, and on toggle.
   const initial = yield* readSettings;
   if (initial.enabled && initial.autoStartDaemon) {
     yield* ensureReady().pipe(

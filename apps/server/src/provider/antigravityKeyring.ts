@@ -3,6 +3,16 @@ import * as NodeModule from "node:module";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+const GO_KEYRING_BASE64_PREFIX = "go-keyring-base64:";
+const GO_KEYRING_HEX_PREFIX = "go-keyring-encoded:";
+const WINDOWS_GO_KEYRING_TARGET = "gemini:antigravity";
+const WIN32_CRED_TYPE_GENERIC = 1;
+const WIN32_ERROR_NOT_FOUND = 1168;
+const WIN64_POINTER_BYTES = 8;
+const WIN64_CREDENTIALW_HEADER_BYTES = 48;
+const WIN64_CREDENTIALW_BLOB_SIZE_OFFSET = 32;
+const WIN64_CREDENTIALW_BLOB_PTR_OFFSET = 40;
+
 export class AntigravityKeyringError extends Schema.TaggedError<
   AntigravityKeyringError,
   { readonly brand: unique symbol }
@@ -12,30 +22,22 @@ export class AntigravityKeyringError extends Schema.TaggedError<
   }
 }
 
-// A single-executable server resolves packages on disk only through `require`.
 const requireExternal = NodeModule.createRequire(import.meta.url);
 
-/** go-keyring stores UTF-8, which it prefixes and encodes on macOS. */
 export function decodeGoKeyringSecret(secret: ArrayLike<number>): string {
-  // The binding resolves a plain number array at runtime despite its Uint8Array type.
   const text = new TextDecoder().decode(Uint8Array.from(secret));
-  if (text.startsWith("go-keyring-base64:")) {
-    return Buffer.from(text.slice("go-keyring-base64:".length), "base64").toString("utf8");
+  if (text.startsWith(GO_KEYRING_BASE64_PREFIX)) {
+    return Buffer.from(text.slice(GO_KEYRING_BASE64_PREFIX.length), "base64").toString("utf8");
   }
-  if (text.startsWith("go-keyring-encoded:")) {
-    return Buffer.from(text.slice("go-keyring-encoded:".length), "hex").toString("utf8");
+  if (text.startsWith(GO_KEYRING_HEX_PREFIX)) {
+    return Buffer.from(text.slice(GO_KEYRING_HEX_PREFIX.length), "hex").toString("utf8");
   }
   return text;
 }
 
-/**
- * go-keyring's Windows target is `gemini:antigravity`; @napi-rs/keyring reads `antigravity.gemini`,
- * and its `withTarget` overwrites the target with an empty secret before reading.
- */
 export function readWindowsCliCredential(
   architecture: NodeJS.Architecture,
 ): Uint8Array | undefined {
-  // CREDENTIALW offsets and the pointers below are 64-bit.
   if (architecture !== "x64" && architecture !== "arm64") {
     throw new Error(`no credential access on ${architecture}`);
   }
@@ -50,30 +52,27 @@ export function readWindowsCliCredential(
       paramsType: [DataType.U8Array, DataType.BigInt, DataType.BigInt],
       paramsValue: [into, from, BigInt(into.length)],
     });
-  const out = Buffer.alloc(8);
+  const credentialPtrBuffer = Buffer.alloc(WIN64_POINTER_BYTES);
   const read = load({
     library: "t3-advapi32",
     funcName: "CredReadW",
     retType: DataType.I32,
-    // CRED_TYPE_GENERIC
     paramsType: [DataType.WString, DataType.U32, DataType.U32, DataType.U8Array],
-    paramsValue: ["gemini:antigravity", 1, 0, out],
+    paramsValue: [WINDOWS_GO_KEYRING_TARGET, WIN32_CRED_TYPE_GENERIC, 0, credentialPtrBuffer],
     errno: true as const,
   });
   if (read.value === 0) {
-    // ERROR_NOT_FOUND
-    if (read.errnoCode === 1168) return undefined;
+    if (read.errnoCode === WIN32_ERROR_NOT_FOUND) return undefined;
     throw new Error(`CredReadW failed with Windows error ${read.errnoCode}`);
   }
-  const credential = out.readBigUInt64LE();
+  const credential = credentialPtrBuffer.readBigUInt64LE();
   try {
-    // CredentialBlobSize is a DWORD at 32 and CredentialBlob a pointer at 40.
-    const header = Buffer.alloc(48);
+    const header = Buffer.alloc(WIN64_CREDENTIALW_HEADER_BYTES);
     copy(header, credential);
-    const size = header.readUInt32LE(32);
+    const size = header.readUInt32LE(WIN64_CREDENTIALW_BLOB_SIZE_OFFSET);
     if (size === 0) return undefined;
     const blob = Buffer.alloc(size);
-    copy(blob, header.readBigUInt64LE(40));
+    copy(blob, header.readBigUInt64LE(WIN64_CREDENTIALW_BLOB_PTR_OFFSET));
     return blob;
   } finally {
     load({
@@ -86,7 +85,6 @@ export function readWindowsCliCredential(
   }
 }
 
-// Loaded lazily: a native binding that fails to load must not take the provider down.
 export const readAntigravityCliKeyringSecret = (
   platform: NodeJS.Platform,
   architecture: NodeJS.Architecture,
