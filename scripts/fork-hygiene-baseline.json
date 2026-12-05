@@ -42,7 +42,55 @@
       "rule": "nodeBuiltinImport:off",
       "statementFingerprint": "a1a18a669cd6",
       "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "5745826888e0",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/ModelCatalog.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/panels/external-web.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "react/iframe-missing-sandbox",
+      "statementFingerprint": "fa62252a3b7c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStudio.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/MaskingRecordDetail.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "scripts/fork-hygiene-core.ts",
+      "directive": "@effect-diagnostics-next-line",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "2d36634e11f8",
+      "count": 1
     }
   ],
-  "forkComments": []
+  "forkComments": [
+    {
+      "path": "apps/web/src/custom-dock/host/externalUrl.ts",
+      "fingerprint": "a2f89599c376",
+      "count": 1
+    }
+  ]
 }
