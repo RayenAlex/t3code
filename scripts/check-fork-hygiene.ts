@@ -127,7 +127,10 @@ const program = Effect.gen(function* () {
   if (args.writeBaseline) {
     if (
       result.violations.some(
-        (violation) => violation.kind === "missing-base-ref" || violation.kind === "invalid-diff",
+        (violation) =>
+          violation.kind === "missing-base-ref" ||
+          violation.kind === "invalid-diff" ||
+          violation.kind === "unreadable-file",
       )
     ) {
       for (const violation of result.violations) {

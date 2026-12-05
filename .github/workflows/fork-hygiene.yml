@@ -1,7 +1,7 @@
 name: Fork Hygiene
 
 on:
-  pull_request:
+  pull_request_target:
     branches:
       - custom-dock-base
   push:
@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: fork-hygiene-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
 jobs:
   fork-hygiene:
@@ -21,62 +21,75 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Checkout with full history
+      - name: Checkout candidate with full history
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event_name == 'pull_request_target' && format('refs/pull/{0}/merge', github.event.pull_request.number) || github.sha }}
 
       - name: Fetch canonical upstream main
         run: |
           git fetch --no-tags https://github.com/pingdotgg/t3code.git +refs/heads/main:refs/remotes/fork-hygiene-upstream/main
           git rev-parse --verify 'refs/remotes/fork-hygiene-upstream/main^{commit}'
 
-      - name: Setup Vite+
-        uses: ./.github/actions/setup-ci-deps
-        with:
-          task-cache-read-token: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
-
-      - name: Run fork hygiene check from protected policy baseline
+      - name: Verify trusted policy inputs
+        id: policy
         env:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           APPROVED_POLICY_SHA: ${{ vars.FORK_HYGIENE_APPROVED_POLICY_SHA }}
-          UPSTREAM_REF: refs/remotes/fork-hygiene-upstream/main
         run: |
-          trusted_ref=""
-          if [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE_SHA" ]]; then
-            trusted_ref="$PR_BASE_SHA"
-          elif [[ "$EVENT_NAME" == "push" && -n "$PUSH_BEFORE_SHA" && "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
-            trusted_ref="$PUSH_BEFORE_SHA"
-          fi
-
-          approved=false
-          if [[ "$APPROVED_POLICY_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_POLICY_SHA" == "${PR_HEAD_SHA:-$GITHUB_SHA}" ]]; then
-            approved=true
-          fi
-
-          if [[ -n "$trusted_ref" ]] &&
-             git rev-parse --verify "$trusted_ref^{commit}" >/dev/null &&
-             git cat-file -e "$trusted_ref:scripts/check-fork-hygiene.ts" &&
-             git cat-file -e "$trusted_ref:scripts/fork-hygiene-core.ts" &&
-             git cat-file -e "$trusted_ref:scripts/fork-hygiene-baseline.json"; then
-            trusted_dir=$(mktemp -d "$PWD/scripts/.trusted-hygiene.XXXXXXXX")
-            trap 'rm -rf -- "$trusted_dir"' EXIT
-            git show "$trusted_ref:scripts/check-fork-hygiene.ts" > "$trusted_dir/check-fork-hygiene.ts"
-            git show "$trusted_ref:scripts/fork-hygiene-core.ts" > "$trusted_dir/fork-hygiene-core.ts"
-            baseline_ref="$trusted_ref"
-            if [[ "$approved" == "true" ]]; then
-              baseline_ref="$APPROVED_POLICY_SHA"
-            fi
-            node "$trusted_dir/check-fork-hygiene.ts" --repo-root "$PWD" --commit HEAD --base-ref "$UPSTREAM_REF" --trusted-baseline-ref "$baseline_ref"
-          elif [[ "$EVENT_NAME" == "push" && "$approved" == "true" ]]; then
-            node scripts/check-fork-hygiene.ts --commit HEAD --base-ref "$UPSTREAM_REF" --bootstrap-baseline
-          else
-            echo "::error::The protected base must contain the hygiene checker and baseline"
+          if [[ "$EVENT_NAME" == "pull_request_target" ]] &&
+             [[ "$(git rev-parse HEAD^1)" != "$PR_BASE_SHA" || "$(git rev-parse HEAD^2)" != "$PR_HEAD_SHA" ]]; then
+            echo "::error::The merge checkout does not match the event's base and head SHAs."
             exit 1
           fi
+
+          if [[ "$APPROVED_POLICY_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_POLICY_SHA" == "${PR_HEAD_SHA:-$GITHUB_SHA}" ]]; then
+            policy_ref="$APPROVED_POLICY_SHA"
+          elif [[ "$EVENT_NAME" == "pull_request_target" ]]; then
+            policy_ref="$PR_BASE_SHA"
+          else
+            policy_ref="$PUSH_BEFORE_SHA"
+          fi
+
+          if [[ ! "$policy_ref" =~ ^[a-f0-9]{40}$ ]] ||
+             ! git cat-file -e "$policy_ref:scripts/fork-hygiene-policy.sh"; then
+            echo "::error::The protected base must contain fork hygiene policy, or the exact candidate SHA must be approved."
+            exit 1
+          fi
+
+          policy_script=$(mktemp)
+          trap 'rm -f -- "$policy_script"' EXIT
+          git show "$policy_ref:scripts/fork-hygiene-policy.sh" > "$policy_script"
+          bash "$policy_script" "$policy_ref" HEAD
+          echo "ref=$policy_ref" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Vite+
+        uses: voidzero-dev/setup-vp@250f29ce396baf5e8f24498e17c0dfdebabc26eb # v1.15.0
+        env:
+          VP_DOWNLOAD_TIMEOUT: "120"
+        with:
+          node-version-file: package.json
+          cache: false
+          run-install: false
+
+      - name: Install verified dependencies without lifecycle scripts
+        run: vp install --frozen-lockfile --ignore-scripts
+
+      - name: Run fork hygiene check from protected policy baseline
+        env:
+          POLICY_REF: ${{ steps.policy.outputs.ref }}
+          UPSTREAM_REF: refs/remotes/fork-hygiene-upstream/main
+        run: |
+          trusted_dir=$(mktemp -d "$PWD/scripts/.trusted-hygiene.XXXXXXXX")
+          trap 'rm -rf -- "$trusted_dir"' EXIT
+          git show "$POLICY_REF:scripts/check-fork-hygiene.ts" > "$trusted_dir/check-fork-hygiene.ts"
+          git show "$POLICY_REF:scripts/fork-hygiene-core.ts" > "$trusted_dir/fork-hygiene-core.ts"
+          node "$trusted_dir/check-fork-hygiene.ts" --repo-root "$PWD" --commit HEAD --base-ref "$UPSTREAM_REF" --trusted-baseline-ref "$POLICY_REF"
 
       - name: Lint candidate source changes with Oxlint
         run: |
@@ -104,5 +117,6 @@ jobs:
       - name: Validate Windows release script
         run: |
           bash -n scripts/fork-release-windows.sh
-          shellcheck scripts/fork-release-windows.sh
+          bash -n scripts/fork-hygiene-policy.sh
+          shellcheck scripts/fork-release-windows.sh scripts/fork-hygiene-policy.sh
           python3 -I scripts/fork-release-windows.test.py

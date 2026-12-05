@@ -296,11 +296,13 @@ function PrototypeStudioSession({
     );
   });
 
-  const bindDialogKeydown = (node: HTMLDivElement | null) => {
-    if (node === null) return;
+  const open = left !== undefined && leftLayout !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Listen for window shortcuts only while the studio dialog is open.
+  useEffect(() => {
+    if (!open) return;
     window.addEventListener("keydown", handleWindowKeyDown);
     return () => window.removeEventListener("keydown", handleWindowKeyDown);
-  };
+  }, [open, handleWindowKeyDown]);
 
   if (left === undefined || leftLayout === null) return null;
 
@@ -348,7 +350,6 @@ function PrototypeStudioSession({
         className="absolute inset-0 bg-foreground/20 backdrop-blur-xs"
       />
       <div
-        ref={bindDialogKeydown}
         role="dialog"
         aria-modal="true"
         aria-label={copy.protoStudioTitle}

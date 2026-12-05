@@ -3,9 +3,12 @@ import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
   DEFAULT_BASELINE_PATH,
+  extractFileSuppressions,
   extractJsTsComments,
   parseUnifiedZeroDiff,
   runForkHygieneCheck,
@@ -66,6 +69,155 @@ const makeFixtureRepo = Effect.fn("fixture.makeRepo")(function* () {
 
 it.layer(NodeServices.layer)("fork-hygiene checker", (it) => {
   describe("git and AST boundary fixtures", () => {
+    it.effect("rejects non-UTF-8 paths in staged and committed Git objects", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          yield* writeRepoFile(
+            repo,
+            "fixture.tsx",
+            "// @ts-nocheck\nexport const panel = <div />;\n",
+          );
+          const blob = yield* gitChecked(repo, ["hash-object", "-w", "fixture.tsx"]);
+          const indexRecord = Buffer.concat([
+            Buffer.from(`100644 ${blob}\tpanel-`),
+            Uint8Array.of(0xff),
+            Buffer.from(".tsx\0"),
+          ]);
+          const update = yield* spawner.spawn(
+            ChildProcess.make("git", ["update-index", "-z", "--index-info"], {
+              cwd: repo,
+              stdin: Stream.make(indexRecord),
+            }),
+          );
+          expect(Number(yield* update.exitCode)).toBe(0);
+          const staged = yield* runForkHygieneCheck({ repoRoot: repo, mode: "staged" });
+          yield* gitChecked(repo, ["commit", "-qm", "record raw Git path"]);
+          const committed = yield* runForkHygieneCheck({ repoRoot: repo, mode: "commit" });
+
+          for (const result of [staged, committed]) {
+            expect(result.ok).toBe(false);
+            expect(result.violations).toContainEqual(
+              expect.objectContaining({
+                kind: "invalid-diff",
+                detail: expect.stringContaining("invalid UTF-8"),
+              }),
+            );
+          }
+        }),
+      ),
+    );
+
+    it.effect("rejects changed TSX paths that cannot be read as regular files", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const file = "panel.tsx";
+          yield* fs.symlink("missing.tsx", path.join(repo, file));
+          const worktree = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+          yield* gitChecked(repo, ["add", "--", file]);
+          const staged = yield* runForkHygieneCheck({ repoRoot: repo, mode: "staged" });
+          yield* gitChecked(repo, ["commit", "-qm", "record non-regular path"]);
+          const committed = yield* runForkHygieneCheck({ repoRoot: repo, mode: "commit" });
+
+          for (const result of [worktree, staged, committed]) {
+            expect(result.ok).toBe(false);
+            expect(result.violations).toContainEqual(
+              expect.objectContaining({ kind: "unreadable-file", path: file }),
+            );
+          }
+        }),
+      ),
+    );
+
+    it.effect("rejects a candidate that disables a trusted iframe lint rule", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const policyScript = yield* path.fromFileUrl(
+            new URL("./fork-hygiene-policy.sh", import.meta.url),
+          );
+          yield* fs.copyFile(policyScript, path.join(repo, "scripts/fork-hygiene-policy.sh"));
+          const config =
+            'export default { lint: { rules: { "t3code/no-same-origin-script-iframe": "error" } } };';
+          yield* writeRepoFile(repo, "vite.config.ts", config);
+          yield* gitChecked(repo, ["add", "."]);
+          yield* gitChecked(repo, ["commit", "-qm", "record trusted lint policy"]);
+          const trusted = yield* gitChecked(repo, ["rev-parse", "HEAD"]);
+          yield* writeRepoFile(repo, "vite.config.ts", config.replace('"error"', '"off"'));
+          yield* gitChecked(repo, ["add", "."]);
+          yield* gitChecked(repo, ["commit", "-qm", "change lint policy"]);
+
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const guard = yield* spawner.spawn(
+            ChildProcess.make("bash", [policyScript, trusted, "HEAD"], { cwd: repo }),
+          );
+          const [status, stderr] = yield* Effect.all(
+            [guard.exitCode, Stream.mkString(Stream.decodeText(guard.stderr))],
+            { concurrency: "unbounded" },
+          );
+          expect(Number(status)).toBe(1);
+          expect(stderr).toContain("Fork hygiene policy inputs differ from the trusted ref");
+          expect(stderr).toContain("vite.config.ts");
+        }),
+      ),
+    );
+
+    it.effect("rejects a locked iframe opening tag switched from srcDoc to src", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const file = "apps/web/src/custom-dock/panel.tsx";
+          const source = [
+            "export function Panel({ doc, url }) {",
+            "  return (",
+            "    // oxlint-disable-next-line react/iframe-missing-sandbox -- Locked wrapper.",
+            "    <iframe",
+            "      srcDoc={doc}",
+            '      title="Panel"',
+            "    />",
+            "  );",
+            "}",
+            "",
+          ].join("\n");
+          yield* writeRepoFile(repo, file, source);
+          const initial = yield* runForkHygieneCheck({
+            repoRoot: repo,
+            mode: "worktree",
+            allowBaselineExpansion: true,
+          });
+          expect(initial.observedBaseline.suppressions).toHaveLength(1);
+          yield* writeBaseline(repo, initial.observedBaseline);
+          yield* gitChecked(repo, ["add", "."]);
+          yield* gitChecked(repo, ["commit", "-qm", "record approved iframe"]);
+          const trusted = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+          expect(trusted.ok).toBe(true);
+
+          yield* writeRepoFile(repo, file, source.replace("srcDoc={doc}", "src={url}"));
+          const changed = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+          expect(changed.ok).toBe(false);
+          expect(changed.violations).toContainEqual(
+            expect.objectContaining({ kind: "a1-new-suppression", path: file }),
+          );
+        }),
+      ),
+    );
+
+    it("fingerprints multiline expressions and skips formatting between tokens", () => {
+      const source = "// oxlint-disable-next-line no-console\nconsole.log(\n  `a > b`,\n);";
+      const readFingerprint = (code: string) =>
+        extractFileSuppressions("test.ts", code)[0]?.statementFingerprint;
+      const original = readFingerprint(source);
+      expect(original).toBeDefined();
+      expect(readFingerprint(source.replace("  `", "\t`"))).toBe(original);
+      expect(readFingerprint(source.replace("a > b", "a  > b"))).not.toBe(original);
+    });
+
     it("rejects malformed Git patch headers", () => {
       expect(() =>
         parseUnifiedZeroDiff(":100644 100644 abcd abce M\0test.ts\0\0diff --git invalid\n"),

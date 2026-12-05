@@ -50,6 +50,30 @@ describe("t3code/no-same-origin-script-iframe", () => {
   );
 
   rule.invalid(
+    "rejects an object spread that overrides the iframe sandbox",
+    `
+      export function Panel() {
+        return <iframe sandbox="allow-scripts" {...{ sandbox: "allow-scripts allow-same-origin" }} />;
+      }
+    `,
+    (output) => {
+      assert.match(output, /explicit iframe attributes/);
+    },
+  );
+
+  rule.invalid(
+    "rejects an unknown spread even before an explicit iframe sandbox",
+    `
+      export function Panel({ props }) {
+        return <iframe {...props} sandbox="allow-scripts" />;
+      }
+    `,
+    (output) => {
+      assert.match(output, /explicit iframe attributes/);
+    },
+  );
+
+  rule.invalid(
     "reports template literal and array join sandbox combining both tokens",
     `
       export function Panel() {

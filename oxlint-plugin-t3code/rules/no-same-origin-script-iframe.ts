@@ -83,7 +83,14 @@ export default defineRule({
       JSXOpeningElement(node) {
         if (node.name.type !== "JSXIdentifier" || node.name.name !== "iframe") return;
         for (const attribute of node.attributes) {
-          if (attribute.type !== "JSXAttribute") continue;
+          if (attribute.type === "JSXSpreadAttribute") {
+            context.report({
+              node: attribute,
+              message:
+                "Use explicit iframe attributes so its sandbox cannot be overridden by a spread.",
+            });
+            continue;
+          }
           if (attribute.name.type !== "JSXIdentifier" || attribute.name.name !== "sandbox") {
             continue;
           }

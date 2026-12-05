@@ -323,7 +323,7 @@ it("keeps studio window shortcuts working when focus leaves the dialog and ignor
   expect(store.getState().studio).toBeNull();
 });
 
-it("keeps the studio through StrictMode and clears it on real unmount", async () => {
+it("binds studio shortcuts while open in StrictMode and cleans up on close and unmount", async () => {
   mocks.items = renders("run-1", [["single", "[Prototype] Rapid toggle"]]);
   const store = createPrototypeStore();
   store.getState().openStudio("run-1:Rapid toggle");
@@ -340,14 +340,23 @@ it("keeps the studio through StrictMode and clears it on real unmount", async ()
   const studio = screen.getByRole("dialog", { name: "Prototype studio" });
   await expect.element(studio).toBeVisible();
 
-  await studio.getByRole("button", { name: "Close prototype studio" }).click();
+  const zoomIn = () =>
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "=", ctrlKey: true, cancelable: true }),
+    );
+  expect(zoomIn()).toBe(false);
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await expect.element(studio).not.toBeInTheDocument();
   expect(store.getState().studio).toBeNull();
+  expect(zoomIn()).toBe(true);
   await screen.getByRole("button", { name: "Open in prototype studio" }).click();
   await expect.element(studio).toBeVisible();
+  expect(zoomIn()).toBe(false);
 
   await screen.rerender(renderStudio(false));
   await expect.element(studio).not.toBeInTheDocument();
   expect(store.getState().studio).toBeNull();
+  expect(zoomIn()).toBe(true);
 });
 
 it("normalizes annotation drag threshold by zoom scale across 50% and 160% zoom", async () => {

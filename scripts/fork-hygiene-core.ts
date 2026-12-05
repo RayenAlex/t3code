@@ -55,6 +55,7 @@ export interface ForkHygieneBaseline {
 export type ViolationKind =
   | "missing-base-ref"
   | "invalid-diff"
+  | "unreadable-file"
   | "missing-trusted-baseline"
   | "baseline-expanded"
   | "a1-blanket-disable"
@@ -84,6 +85,7 @@ export interface ChangedFileDiff {
   readonly oldPath: string | null;
   readonly addedLines: ReadonlySet<number>;
   readonly isDeleted: boolean;
+  readonly isRegularFile: boolean;
 }
 
 export const DEFAULT_BASELINE_PATH = "scripts/fork-hygiene-baseline.json";
@@ -176,17 +178,25 @@ function stripCommentDelimiters(raw: string, isBlock: boolean): string {
     .trim();
 }
 
-export function extractJsTsComments(
-  filePath: string,
-  content: string,
-): ReadonlyArray<ParsedComment> {
-  const sourceFile = ts.createSourceFile(
+function parseSource(filePath: string, content: string): ts.SourceFile {
+  return ts.createSourceFile(
     filePath,
     content,
     ts.ScriptTarget.Latest,
     true,
     scriptKindForPath(filePath),
   );
+}
+
+export function extractJsTsComments(
+  filePath: string,
+  content: string,
+): ReadonlyArray<ParsedComment> {
+  return extractComments(parseSource(filePath, content));
+}
+
+function extractComments(sourceFile: ts.SourceFile): ReadonlyArray<ParsedComment> {
+  const content = sourceFile.text;
   const seen = new Map<string, ts.CommentRange>();
   const jsxTextSpans: Array<{ readonly start: number; readonly end: number }> = [];
 
@@ -261,32 +271,68 @@ function isPureCommentLine(
   return remaining.trim().length === 0;
 }
 
+function getFingerprintTargets(sourceFile: ts.SourceFile): ReadonlyMap<number, ts.Node> {
+  const targets = new Map<number, ts.Node>();
+  const visit = (node: ts.Node) => {
+    if (ts.isStatement(node) || ts.isExpression(node) || ts.isObjectLiteralElementLike(node)) {
+      const start = node.getStart(sourceFile);
+      if (!targets.has(start)) {
+        targets.set(start, ts.isJsxElement(node) ? node.openingElement : node);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sourceFile);
+  return targets;
+}
+
+function fingerprintTargetText(node: ts.Node, sourceFile: ts.SourceFile): string {
+  const tokens: Array<string> = [];
+  const visit = (child: ts.Node) => {
+    const children = child.getChildren(sourceFile);
+    if (children.length > 0) {
+      children.forEach(visit);
+    } else if (child.kind !== ts.SyntaxKind.SyntaxList) {
+      tokens.push(child.getText(sourceFile));
+    }
+  };
+  visit(node);
+  return JSON.stringify(tokens);
+}
+
 function computeStatementFingerprint(
   lines: ReadonlyArray<string>,
   comments: ReadonlyArray<ParsedComment>,
   comment: ParsedComment,
   scope: SuppressionScope,
+  multilineTarget?: (line: number) => string | undefined,
 ): string {
   if (scope === "same-line") {
     const lineText = lines[comment.startLine - 1] ?? "";
     const codeBefore = normalizeWhitespace(lineText.slice(0, comment.startColumn));
-    return sha256Short(`same:${codeBefore || "<empty>"}`);
+    const targetCode = codeBefore
+      ? (multilineTarget?.(comment.startLine) ?? codeBefore)
+      : "<empty>";
+    return sha256Short(`same:${targetCode}`);
   }
   let targetCode = "<eof>";
   for (let lineNumber = comment.endLine + 1; lineNumber <= lines.length; lineNumber++) {
     if (isPureCommentLine(lineNumber, lines, comments)) continue;
-    targetCode = normalizeWhitespace(lines[lineNumber - 1] ?? "");
+    targetCode =
+      (scope === "next-line" ? multilineTarget?.(lineNumber) : undefined) ??
+      normalizeWhitespace(lines[lineNumber - 1] ?? "");
     break;
   }
   const prefix = scope === "file-or-range" ? "range" : "next";
   return sha256Short(`${prefix}:${targetCode}`);
 }
 
-export function parseSuppressionsFromComment(
+function parseSuppressionsFromComment(
   filePath: string,
   comment: ParsedComment,
   lines: ReadonlyArray<string>,
   allComments: ReadonlyArray<ParsedComment>,
+  multilineTarget: (line: number) => string | undefined,
 ): ReadonlyArray<SuppressionOccurrence> {
   const text = comment.innerText;
   if (text.length === 0) return [];
@@ -306,7 +352,13 @@ export function parseSuppressionsFromComment(
       .map((rule) => rule.trim())
       .filter((rule) => rule.length > 0 && rule !== "--");
     const effectiveRules = rules.length > 0 ? rules : ["*"];
-    const statementFingerprint = computeStatementFingerprint(lines, allComments, comment, scope);
+    const statementFingerprint = computeStatementFingerprint(
+      lines,
+      allComments,
+      comment,
+      scope,
+      multilineTarget,
+    );
     return effectiveRules.map((rule) => ({
       path: filePath,
       directive,
@@ -339,7 +391,13 @@ export function parseSuppressionsFromComment(
       rules.push(token);
     }
     const effectiveRules = rules.length > 0 ? rules : ["*"];
-    const statementFingerprint = computeStatementFingerprint(lines, allComments, comment, scope);
+    const statementFingerprint = computeStatementFingerprint(
+      lines,
+      allComments,
+      comment,
+      scope,
+      multilineTarget,
+    );
     return effectiveRules.map((rule) => ({
       path: filePath,
       directive,
@@ -357,7 +415,13 @@ export function parseSuppressionsFromComment(
     const kind = tsMatch[1]!;
     const directive = `@ts-${kind}`;
     const scope: SuppressionScope = kind === "nocheck" ? "file-or-range" : "next-line";
-    const statementFingerprint = computeStatementFingerprint(lines, allComments, comment, scope);
+    const statementFingerprint = computeStatementFingerprint(
+      lines,
+      allComments,
+      comment,
+      scope,
+      multilineTarget,
+    );
     return [
       {
         path: filePath,
@@ -393,11 +457,33 @@ export function extractFileSuppressions(
   content: string,
 ): ReadonlyArray<SuppressionOccurrence> {
   if (!isJsTsPath(filePath)) return [];
-  const comments = extractJsTsComments(filePath, content);
+  const sourceFile = parseSource(filePath, content);
+  const comments = extractComments(sourceFile);
   const lines = content.split(/\r?\n/u);
+  let targets: ReadonlyMap<number, ts.Node> | undefined;
+  const multilineTarget = (line: number): string | undefined => {
+    targets ??= getFingerprintTargets(sourceFile);
+    const lineText = lines[line - 1] ?? "";
+    const position = sourceFile.getPositionOfLineAndCharacter(
+      line - 1,
+      lineText.length - lineText.trimStart().length,
+    );
+    const node = targets.get(position);
+    if (
+      node &&
+      (ts.isJsxOpeningElement(node) ||
+        ts.isJsxSelfClosingElement(node) ||
+        sourceFile.getLineAndCharacterOfPosition(node.end).line >= line)
+    ) {
+      return fingerprintTargetText(node, sourceFile);
+    }
+    return undefined;
+  };
   const result: Array<SuppressionOccurrence> = [];
   for (const comment of comments) {
-    result.push(...parseSuppressionsFromComment(filePath, comment, lines, comments));
+    result.push(
+      ...parseSuppressionsFromComment(filePath, comment, lines, comments, multilineTarget),
+    );
   }
   return result;
 }
@@ -644,6 +730,7 @@ function effectiveBaseline(
 export const runGit = Effect.fn("forkHygiene.runGit")(function* (
   cwd: string,
   args: ReadonlyArray<string>,
+  pathOutput?: "raw-diff" | "path-list",
 ) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   return yield* Effect.scoped(
@@ -653,7 +740,16 @@ export const runGit = Effect.fn("forkHygiene.runGit")(function* (
       );
       const [stdout, stderr, exitCode] = yield* Effect.all(
         [
-          Stream.mkString(Stream.decodeText(handle.stdout)),
+          pathOutput === undefined
+            ? Stream.mkString(Stream.decodeText(handle.stdout))
+            : Stream.runCollect(handle.stdout).pipe(
+                Effect.flatMap((chunks) =>
+                  Effect.try({
+                    try: () => decodeGitPaths(Buffer.concat(chunks), pathOutput),
+                    catch: () => "Git output contains a path with invalid UTF-8.",
+                  }),
+                ),
+              ),
           Stream.mkString(Stream.decodeText(handle.stderr)),
           handle.exitCode,
         ],
@@ -664,8 +760,19 @@ export const runGit = Effect.fn("forkHygiene.runGit")(function* (
   ).pipe(Effect.catch((error) => Effect.succeed({ status: 1, stdout: "", stderr: String(error) })));
 });
 
+function decodeGitPaths(output: Buffer, format: "raw-diff" | "path-list"): string {
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  if (format === "raw-diff") {
+    const patchStart = output.indexOf("\0\0");
+    if (patchStart !== -1) {
+      return decoder.decode(output.subarray(0, patchStart)) + output.toString("utf8", patchStart);
+    }
+  }
+  return decoder.decode(output);
+}
+
 const readGitBlob = Effect.fn("forkHygiene.readGitBlob")(function* (cwd: string, spec: string) {
-  const result = yield* runGit(cwd, ["cat-file", "-p", spec]);
+  const result = yield* runGit(cwd, ["cat-file", "blob", spec]);
   return result.status === 0 ? result.stdout : null;
 });
 
@@ -707,9 +814,9 @@ export function parseUnifiedZeroDiff(diffOutput: string): ReadonlyArray<ChangedF
   const files: Array<ChangedFileDiff> = [];
   let sectionIndex = 0;
   for (let index = 0; index < raw.length;) {
-    const status = /^:\d{6} \d{6} [a-f0-9]+ [a-f0-9]+ ([ACDMRT])\d*$/u.exec(raw[index++]!);
+    const status = /^:\d{6} (\d{6}) [a-f0-9]+ [a-f0-9]+ ([ACDMRT])\d*$/u.exec(raw[index++]!);
     const firstPath = raw[index++];
-    const path = status?.[1] === "R" || status?.[1] === "C" ? raw[index++] : firstPath;
+    const path = status?.[2] === "R" || status?.[2] === "C" ? raw[index++] : firstPath;
     if (!status || !firstPath || !path) throw new Error("Unrecognized Git raw diff record");
 
     const header = quotePatchPath("a/" + firstPath) + " " + quotePatchPath("b/" + path);
@@ -721,7 +828,7 @@ export function parseUnifiedZeroDiff(diffOutput: string): ReadonlyArray<ChangedF
       return section;
     };
     let section = takeSection();
-    if (status[1] === "T") {
+    if (status[2] === "T") {
       const replacement = takeSection();
       if (
         !section.startsWith(header + "\ndeleted file mode ") ||
@@ -739,9 +846,10 @@ export function parseUnifiedZeroDiff(diffOutput: string): ReadonlyArray<ChangedF
     }
     files.push({
       path,
-      oldPath: status[1] === "A" || status[1] === "T" ? null : firstPath,
+      oldPath: status[2] === "A" || status[2] === "T" ? null : firstPath,
       addedLines,
-      isDeleted: status[1] === "D",
+      isDeleted: status[2] === "D",
+      isRegularFile: status[1] === "100644" || status[1] === "100755",
     });
   }
   if (sectionIndex !== sections.length) throw new Error("Unexpected Git diff header");
@@ -878,7 +986,7 @@ export const runForkHygieneCheck = Effect.fn("forkHygiene.check")(function* (
       return yield* readGitBlob(repoRoot, `${candidateHeadRef}:${relPath}`);
     }
     const fullPath = path.join(repoRoot, relPath);
-    const stat = yield* fs.stat(fullPath).pipe(Effect.option);
+    const stat = yield* fs.lstat(fullPath).pipe(Effect.option);
     if (Option.isNone(stat) || stat.value.type !== "File") return null;
     const content = yield* fs.readFileString(fullPath).pipe(Effect.option);
     return Option.getOrNull(content);
@@ -902,7 +1010,7 @@ export const runForkHygieneCheck = Effect.fn("forkHygiene.check")(function* (
     "--",
   ];
 
-  const diffResult = yield* runGit(repoRoot, diffArgs);
+  const diffResult = yield* runGit(repoRoot, diffArgs, "raw-diff");
   if (diffResult.status !== 0) {
     return {
       ok: false,
@@ -911,7 +1019,7 @@ export const runForkHygieneCheck = Effect.fn("forkHygiene.check")(function* (
       checkedFiles: [],
       violations: [
         {
-          kind: "missing-base-ref",
+          kind: "invalid-diff",
           path: baselineRelPath,
           detail: `git ${diffArgs.join(" ")} failed: ${diffResult.stderr.trim()}`,
         },
@@ -935,37 +1043,48 @@ export const runForkHygieneCheck = Effect.fn("forkHygiene.check")(function* (
     };
   }
   const changedFiles = [...parsedDiff.success];
-  const trackedSet = new Set(changedFiles.map((entry) => entry.path));
+  const violations: Array<HygieneViolation> = [];
+  const untrackedPaths = new Set<string>();
 
   if (options.mode === "worktree") {
-    const untrackedResult = yield* runGit(repoRoot, [
-      "ls-files",
-      "-z",
-      "--others",
-      "--exclude-standard",
-    ]);
-    if (untrackedResult.status === 0) {
+    const untrackedResult = yield* runGit(
+      repoRoot,
+      ["ls-files", "-z", "--others", "--exclude-standard"],
+      "path-list",
+    );
+    if (untrackedResult.status !== 0) {
+      violations.push({
+        kind: "invalid-diff",
+        path: baselineRelPath,
+        detail: `Could not enumerate untracked paths: ${untrackedResult.stderr.trim()}`,
+      });
+    } else {
+      const trackedPaths = new Set(changedFiles.map((file) => file.path));
       for (const relPath of untrackedResult.stdout.split("\0").filter(Boolean)) {
-        if (trackedSet.has(relPath)) continue;
-        const content = yield* readCandidateFile(relPath);
-        if (content === null) continue;
-        const lineCount = content.split(/\r?\n/u).length;
-        const addedLines = new Set<number>();
-        for (let line = 1; line <= lineCount; line++) addedLines.add(line);
+        if (trackedPaths.has(relPath)) continue;
+        untrackedPaths.add(relPath);
         changedFiles.push({
           path: relPath,
           oldPath: null,
-          addedLines,
+          addedLines: new Set(),
           isDeleted: false,
+          isRegularFile: true,
         });
-        trackedSet.add(relPath);
       }
     }
   }
 
-  const violations: Array<HygieneViolation> = [];
-
   const candidateBaselineRaw = yield* readCandidateFile(baselineRelPath);
+  if (
+    candidateBaselineRaw === null &&
+    changedFiles.some((file) => file.path === baselineRelPath && !file.isDeleted)
+  ) {
+    violations.push({
+      kind: "unreadable-file",
+      path: baselineRelPath,
+      detail: `Could not read candidate baseline in ${options.mode} mode.`,
+    });
+  }
   const candidateBaseline =
     candidateBaselineRaw !== null ? parseBaselineJson(candidateBaselineRaw) : emptyBaseline();
 
@@ -1002,8 +1121,15 @@ export const runForkHygieneCheck = Effect.fn("forkHygiene.check")(function* (
   for (const file of changedFiles) {
     if (file.isDeleted) continue;
     if (!isJsTsPath(file.path) && !isShellPath(file.path)) continue;
-    const candidateContent = yield* readCandidateFile(file.path);
-    if (candidateContent === null) continue;
+    const candidateContent = file.isRegularFile ? yield* readCandidateFile(file.path) : null;
+    if (candidateContent === null) {
+      violations.push({
+        kind: "unreadable-file",
+        path: file.path,
+        detail: `Could not read changed path as a regular file in ${options.mode} mode.`,
+      });
+      continue;
+    }
     checkedFiles.push(file.path);
 
     if (isJsTsPath(file.path)) {
@@ -1052,11 +1178,10 @@ export const runForkHygieneCheck = Effect.fn("forkHygiene.check")(function* (
     }
 
     if (isForkOwnedPath(file.path)) {
-      const comments = extractForkCommentsInAddedLines(
-        file.path,
-        candidateContent,
-        file.addedLines,
-      );
+      const addedLines = untrackedPaths.has(file.path)
+        ? new Set(candidateContent.split(/\r?\n/u).map((_, index) => index + 1))
+        : file.addedLines;
+      const comments = extractForkCommentsInAddedLines(file.path, candidateContent, addedLines);
       allForkComments.push(...comments);
       const seenPerKey = new Map<string, number>();
       for (const comment of comments) {
