@@ -2150,6 +2150,18 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:check-otlp-endpoint",
       tag: WS_METHODS.serverCheckOtlpEndpoint,
     }),
+    agyMonitorStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:agy-monitor-status",
+      tag: WS_METHODS.serverGetAgyMonitorStatus,
+    }),
+    startAgyMonitor: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:agy-monitor-start",
+      tag: WS_METHODS.serverStartAgyMonitor,
+    }),
+    stopAgyMonitor: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:agy-monitor-stop",
+      tag: WS_METHODS.serverStopAgyMonitor,
+    }),
     checkSecretSource: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:check-secret-source",
       tag: WS_METHODS.serverCheckSecretSource,

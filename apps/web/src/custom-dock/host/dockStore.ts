@@ -1,3 +1,4 @@
+import { AGY_MONITOR_DEFAULT_PORT } from "@t3tools/contracts";
 import { createStore } from "zustand/vanilla";
 
 import { parseExternalPanelUrl } from "./externalUrl";
@@ -42,6 +43,12 @@ function metrics(values: readonly unknown[]): MetricKey[] {
   return composerMetricKeys.filter((key) => values.includes(key));
 }
 
+function agyPort(value: unknown): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535
+    ? value
+    : AGY_MONITOR_DEFAULT_PORT;
+}
+
 function width(value: number): number {
   return Number.isFinite(value) ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(value))) : 360;
 }
@@ -72,6 +79,8 @@ function readPreferences(storage: Storage | null) {
       ? metrics(state.visibleMetrics)
       : [...composerMetricKeys],
     externalPanels: [...new Map(panels.map((panel) => [panel.id, panel])).values()],
+    agyMonitorPort: agyPort(state?.agyMonitorPort),
+    agyMonitorPath: typeof state?.agyMonitorPath === "string" ? state.agyMonitorPath.trim() : "",
   };
 }
 
@@ -94,6 +103,7 @@ interface DockState extends Preferences {
   setVisibleMetrics(values: readonly string[]): void;
   upsertExternalPanel(panel: ExternalWebPanelConfig): void;
   removeExternalPanel(id: string): void;
+  setAgyMonitorConfig(patch: { readonly port?: number; readonly path?: string }): void;
 }
 
 export function createDockStore(storage: Storage | null = availableStorage()) {
@@ -136,6 +146,11 @@ export function createDockStore(storage: Storage | null = availableStorage()) {
       set((state) => ({
         externalPanels: state.externalPanels.filter((entry) => entry.id !== id),
         activePanelId: state.activePanelId === id ? null : state.activePanelId,
+      })),
+    setAgyMonitorConfig: (patch) =>
+      set((state) => ({
+        agyMonitorPort: patch.port === undefined ? state.agyMonitorPort : agyPort(patch.port),
+        agyMonitorPath: patch.path === undefined ? state.agyMonitorPath : patch.path.trim(),
       })),
   }));
   if (storage)
