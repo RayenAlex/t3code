@@ -7,7 +7,7 @@ import {
   type OrchestrationV2ProjectedTurnItem,
 } from "@t3tools/contracts";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
-import { Fragment, type ReactNode } from "react";
+import { Fragment, StrictMode, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -323,31 +323,29 @@ it("keeps studio window shortcuts working when focus leaves the dialog and ignor
   expect(store.getState().studio).toBeNull();
 });
 
-it("closes and reopens the studio synchronously without animation races", async () => {
+it("keeps the studio through StrictMode and clears it on real unmount", async () => {
   mocks.items = renders("run-1", [["single", "[Prototype] Rapid toggle"]]);
   const store = createPrototypeStore();
+  store.getState().openStudio("run-1:Rapid toggle");
 
-  await using screen = await render(
-    <PrototypeStoreProvider store={store}>
-      {timeline(mocks.items)}
-      <PrototypeStudio scope={SCOPE} />
-    </PrototypeStoreProvider>,
-    { router: false },
+  const renderStudio = (enabled: boolean) => (
+    <StrictMode>
+      <PrototypeStoreProvider store={store}>
+        {timeline(mocks.items)}
+        {enabled && <PrototypeStudio scope={SCOPE} />}
+      </PrototypeStoreProvider>
+    </StrictMode>
   );
-
-  await screen.getByRole("button", { name: "Open in prototype studio" }).click();
+  await using screen = await render(renderStudio(true), { router: false });
   const studio = screen.getByRole("dialog", { name: "Prototype studio" });
   await expect.element(studio).toBeVisible();
 
   await studio.getByRole("button", { name: "Close prototype studio" }).click();
   expect(store.getState().studio).toBeNull();
-  await act(() => {
-    store.getState().openStudio("run-1:Rapid toggle");
-  });
-  expect(store.getState().studio?.groupId).toBe("run-1:Rapid toggle");
+  await screen.getByRole("button", { name: "Open in prototype studio" }).click();
   await expect.element(studio).toBeVisible();
 
-  await studio.getByRole("button", { name: "Close prototype studio" }).click();
+  await screen.rerender(renderStudio(false));
   await expect.element(studio).not.toBeInTheDocument();
   expect(store.getState().studio).toBeNull();
 });

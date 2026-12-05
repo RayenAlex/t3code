@@ -3,7 +3,7 @@ import type { OrchestrationV2Run } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
 import {
-  getLocalStorageItem,
+  getLocalStorageRawItem,
   hasWebLocalStorage,
   setLocalStorageItem,
 } from "../../hooks/useLocalStorage";
@@ -76,9 +76,15 @@ export function rememberSettledModelRate(
 function readPersistedCompressedModels(): Set<string> {
   try {
     if (!hasWebLocalStorage()) return persistedCompressedModels;
-    const parsed = getLocalStorageItem(COMPRESSED_REASONING_STORAGE_KEY, Schema.Unknown);
-    const raw = parsed === null ? null : JSON.stringify(parsed);
+    const raw = getLocalStorageRawItem(COMPRESSED_REASONING_STORAGE_KEY);
     if (raw === lastPersistedCompressedRaw) return persistedCompressedModels;
+    let parsed: unknown = null;
+    try {
+      parsed = raw === null ? null : JSON.parse(raw);
+    } catch {
+      lastPersistedCompressedRaw = raw;
+      return persistedCompressedModels;
+    }
     const loaded = new Set<string>();
     if (parsed !== null && typeof parsed === "object") {
       for (const [key, value] of Object.entries(parsed)) {

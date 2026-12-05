@@ -10,7 +10,7 @@ import {
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -42,7 +42,12 @@ import {
 } from "./PrototypeControls";
 import { PrototypeStage, STAGE_CHROME_PX, STAGE_VERTICAL_CHROME_PX } from "./PrototypeStage";
 import { prototypeViewportLabel, stagePrototypeMessage } from "./prototypeMessages";
-import { readPrototypeView, usePrototypeStore, type PrototypeStudioState } from "./prototypeStore";
+import {
+  readPrototypeView,
+  usePrototypeStore,
+  usePrototypeStoreApi,
+  type PrototypeStudioState,
+} from "./prototypeStore";
 import { useMacosWindowTrafficLightInset } from "./useMacosWindowFullscreen";
 
 const NARROW_STUDIO_BREAKPOINT_PX = 768;
@@ -566,14 +571,24 @@ function PrototypeStudioSession({
   );
 }
 
-const alwaysNull = () => null;
-
 export function PrototypeStudio({ scope }: { readonly scope: ScopedThreadRef }) {
   const items = useThreadVisibleTurnItems(scope);
   const studio = usePrototypeStore((state) => state.studio);
-  const closeStudio = usePrototypeStore((state) => state.closeStudio);
-  const [teardown] = useState(() => ({ subscribe: () => closeStudio }));
-  useSyncExternalStore(teardown.subscribe, alwaysNull, alwaysNull);
+  const store = usePrototypeStoreApi();
+  const mount = useRef<object | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Close this thread's studio when its host actually unmounts.
+  useEffect(() => {
+    const lease = {};
+    mount.current = lease;
+    return () => {
+      const closingStudio = store.getState().studio;
+      queueMicrotask(() => {
+        if (mount.current === lease && store.getState().studio === closingStudio) {
+          store.getState().closeStudio();
+        }
+      });
+    };
+  }, [store]);
 
   const group =
     studio === null

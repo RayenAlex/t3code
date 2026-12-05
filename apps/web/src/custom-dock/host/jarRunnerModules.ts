@@ -60,7 +60,7 @@ export const EMPTY_MODULE_CONFIG: RunnerModuleConfig = {
   proxyTarget: "",
 };
 
-const DEFAULT_DEBUG_PORT = 50055;
+const AUTO_DEBUG_PORT = 0;
 const SAFE_JAR_BASENAME = /^[A-Za-z0-9._-]+$/;
 const SAFE_PROFILE_PATTERN = /^[A-Za-z0-9._,-]+$/;
 const PORT_DIGITS_PATTERN = /^\d+$/;
@@ -216,13 +216,13 @@ export function resolveJarRunnerModules(input: {
 
   const sorted = sortByProjectPriority(chosen, fallbackName);
 
-  const assignUniqueDebugPorts = sorted.length > 1;
-  return sorted.map((item, index) => ({
+  const assignDebugPorts = sorted.length > 1;
+  return sorted.map((item) => ({
     kind: "jar" as const,
     id: item.relativeDir,
     name: item.relativeDir === "" ? fallbackName : item.relativeDir,
     relativeDir: item.relativeDir,
-    debugPort: assignUniqueDebugPorts ? DEFAULT_DEBUG_PORT + index : null,
+    debugPort: assignDebugPorts ? AUTO_DEBUG_PORT : null,
   }));
 }
 
@@ -265,12 +265,13 @@ export function resolveNpmRunnerProjects(input: {
 
 function parseOptionalPort(
   raw: string,
+  minPort = 1,
 ): { readonly ok: true; readonly port: number | null } | { readonly ok: false } {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return { ok: true, port: null };
   if (!PORT_DIGITS_PATTERN.test(trimmed)) return { ok: false };
   const parsed = Number.parseInt(trimmed, 10);
-  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) return { ok: false };
+  if (!Number.isInteger(parsed) || parsed < minPort || parsed > 65535) return { ok: false };
   return { ok: true, port: parsed };
 }
 
@@ -280,7 +281,7 @@ export function validateJarRunnerModuleConfig(
   const profileTrimmed = config.profile.trim();
   const profileValid = profileTrimmed.length === 0 || SAFE_PROFILE_PATTERN.test(profileTrimmed);
   const serverPortValid = parseOptionalPort(config.serverPort).ok;
-  const debugPortValid = parseOptionalPort(config.debugPort).ok;
+  const debugPortValid = parseOptionalPort(config.debugPort, AUTO_DEBUG_PORT).ok;
   return {
     profileValid,
     serverPortValid,
@@ -303,7 +304,7 @@ function resolveEffectiveDebugPort(
   config?: RunnerModuleConfig,
 ): number | null {
   if (config) {
-    const parsed = parseOptionalPort(config.debugPort);
+    const parsed = parseOptionalPort(config.debugPort, AUTO_DEBUG_PORT);
     if (parsed.ok && parsed.port !== null) return parsed.port;
   }
   return module.debugPort;
@@ -441,26 +442,20 @@ function sanitizeConfig(value: unknown): RunnerModuleConfig | null {
 }
 
 function readAllStoredConfigs(): StoredConfigsByProject {
-  try {
-    if (!hasWebLocalStorage()) return {};
-    const parsed = getLocalStorageItem(STORAGE_KEY, Schema.Unknown);
-    if (!parsed || typeof parsed !== "object") return {};
-    const out: StoredConfigsByProject = {};
-    for (const [projectKey, projectValue] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!projectValue || typeof projectValue !== "object") continue;
-      const modules: Record<string, RunnerModuleConfig> = {};
-      for (const [moduleId, moduleValue] of Object.entries(
-        projectValue as Record<string, unknown>,
-      )) {
-        const clean = sanitizeConfig(moduleValue);
-        if (clean) modules[moduleId] = clean;
-      }
-      if (Object.keys(modules).length > 0) out[projectKey] = modules;
+  if (!hasWebLocalStorage()) return {};
+  const parsed = getLocalStorageItem(STORAGE_KEY, Schema.Unknown);
+  if (!parsed || typeof parsed !== "object") return {};
+  const out: StoredConfigsByProject = {};
+  for (const [projectKey, projectValue] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!projectValue || typeof projectValue !== "object") continue;
+    const modules: Record<string, RunnerModuleConfig> = {};
+    for (const [moduleId, moduleValue] of Object.entries(projectValue as Record<string, unknown>)) {
+      const clean = sanitizeConfig(moduleValue);
+      if (clean) modules[moduleId] = clean;
     }
-    return out;
-  } catch {
-    return {};
+    if (Object.keys(modules).length > 0) out[projectKey] = modules;
   }
+  return out;
 }
 
 export function loadProjectJarRunnerConfigs(
@@ -474,25 +469,21 @@ export function saveProjectJarRunnerConfigs(
   projectKey: string,
   configs: Readonly<Record<string, RunnerModuleConfig>>,
 ): void {
-  try {
-    if (!hasWebLocalStorage()) return;
-    const all = readAllStoredConfigs();
-    const cleaned: Record<string, RunnerModuleConfig> = {};
-    for (const [moduleId, config] of Object.entries(configs)) {
-      const clean = sanitizeConfig(config);
-      if (clean) cleaned[moduleId] = clean;
-    }
-    delete all[projectKey];
-    if (Object.keys(cleaned).length > 0) {
-      all[projectKey] = cleaned;
-    }
-    const keys = Object.keys(all);
-    while (keys.length > MAX_STORED_PROJECTS) {
-      const oldest = keys.shift();
-      if (oldest !== undefined) delete all[oldest];
-    }
-    setLocalStorageItem(STORAGE_KEY, all, Schema.Unknown);
-  } catch {
-    return;
+  if (!hasWebLocalStorage()) return;
+  const all = readAllStoredConfigs();
+  const cleaned: Record<string, RunnerModuleConfig> = {};
+  for (const [moduleId, config] of Object.entries(configs)) {
+    const clean = sanitizeConfig(config);
+    if (clean) cleaned[moduleId] = clean;
   }
+  delete all[projectKey];
+  if (Object.keys(cleaned).length > 0) {
+    all[projectKey] = cleaned;
+  }
+  const keys = Object.keys(all);
+  while (keys.length > MAX_STORED_PROJECTS) {
+    const oldest = keys.shift();
+    if (oldest !== undefined) delete all[oldest];
+  }
+  setLocalStorageItem(STORAGE_KEY, all, Schema.Unknown);
 }

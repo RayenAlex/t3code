@@ -108,7 +108,20 @@ interface RunnerScopeState {
 
 interface ConfigScopeState {
   readonly projectKey: string;
+  readonly storageError: "read" | "write" | null;
   readonly configsByModuleId: Readonly<Record<string, RunnerModuleConfig>>;
+}
+
+function loadConfigScope(projectKey: string): ConfigScopeState {
+  try {
+    return {
+      projectKey,
+      configsByModuleId: loadProjectJarRunnerConfigs(projectKey),
+      storageError: null,
+    };
+  } catch {
+    return { projectKey, configsByModuleId: EMPTY_CONFIGS, storageError: "read" };
+  }
 }
 
 interface RunnerCommandActions {
@@ -237,18 +250,10 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
     error: null,
   });
   const [configState, setConfigState] = useState<ConfigScopeState | null>(() =>
-    projectConfigKey === null
-      ? null
-      : {
-          projectKey: projectConfigKey,
-          configsByModuleId: loadProjectJarRunnerConfigs(projectConfigKey),
-        },
+    projectConfigKey === null ? null : loadConfigScope(projectConfigKey),
   );
   if (projectConfigKey !== null && configState?.projectKey !== projectConfigKey) {
-    setConfigState({
-      projectKey: projectConfigKey,
-      configsByModuleId: loadProjectJarRunnerConfigs(projectConfigKey),
-    });
+    setConfigState(loadConfigScope(projectConfigKey));
   }
 
   const scriptsByDir: Record<string, ReadonlyArray<string>> = {};
@@ -275,10 +280,14 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
 
   const currentRuns = runnerState.scopeKey === scopeKey ? runnerState.runsByModuleId : EMPTY_RUNS;
   const currentError = runnerState.scopeKey === scopeKey ? runnerState.error : null;
-  const currentConfigs =
-    configState !== null && configState.projectKey === activeProjectConfigKey
-      ? configState.configsByModuleId
-      : EMPTY_CONFIGS;
+  const activeConfig = configState?.projectKey === activeProjectConfigKey ? configState : null;
+  const currentConfigs = activeConfig?.configsByModuleId ?? EMPTY_CONFIGS;
+  const storageError =
+    activeConfig?.storageError === "read"
+      ? copy.jarConfigReadFailed
+      : activeConfig?.storageError === "write"
+        ? copy.jarConfigWriteFailed
+        : null;
 
   const springBootPomPaths = new Set(
     (springBootSearchResult.data?.matches ?? [])
@@ -353,10 +362,16 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
       ...currentConfigs,
       [moduleId]: nextConfig,
     };
-    saveProjectJarRunnerConfigs(activeProjectConfigKey, nextMap);
+    let storageError: ConfigScopeState["storageError"] = null;
+    try {
+      saveProjectJarRunnerConfigs(activeProjectConfigKey, nextMap);
+    } catch {
+      storageError = "write";
+    }
     setConfigState({
       projectKey: activeProjectConfigKey,
       configsByModuleId: nextMap,
+      storageError,
     });
   }
 
@@ -550,7 +565,7 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
       canRun={canOpen && canWrite}
       busyKey={busyKey}
       modules={moduleViews}
-      error={currentError}
+      error={currentError ?? storageError}
       onRun={(module, command) =>
         void runModuleCommand(module, command, jarCommandActions(module, command))
       }

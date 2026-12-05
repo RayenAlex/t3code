@@ -83,7 +83,6 @@ export type ExternalWebPanelConfig = {
   id: string;
   title: string;
   url: string;
-  sendReadonlySnapshot: boolean;
 };
 export interface RunHistory {
   list(scope: ThreadMeta): Promise<readonly RunSummary[]>;

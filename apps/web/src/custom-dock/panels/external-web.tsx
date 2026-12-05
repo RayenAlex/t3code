@@ -11,6 +11,7 @@ import {
   type EnvironmentId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import {
   ChevronDown,
@@ -23,26 +24,26 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import { useStore } from "zustand";
 
 import { Button } from "../../components/ui/button";
-import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
+import { readPreparedConnection, usePreparedConnection } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import en from "../copy/en.json";
-import { parseExternalPanelUrl } from "../host/externalUrl";
+import {
+  canOpenAgyMonitorLocally,
+  externalPanelDocument,
+  parseExternalPanelUrl,
+} from "../host/externalUrl";
 import { dockPreferences, useDockCopy, useDockRuntime } from "../host/panelContext";
-import type {
-  CustomDockPanelDefinition,
-  CustomDockThreadSnapshot,
-  ExternalWebPanelConfig,
-} from "../host/types";
+import type { CustomDockPanelDefinition, ExternalWebPanelConfig } from "../host/types";
 
 export const AGY_MONITOR_PANEL_ID = "agy-monitor";
 
@@ -129,6 +130,8 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
   const { snapshot } = useDockRuntime();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const environmentId = snapshot?.threadMeta.environmentId ?? primaryEnvironmentId;
+  const connection = Option.getOrUndefined(usePreparedConnection(enabled ? environmentId : null));
+  const canOpenLocally = canOpenAgyMonitorLocally(connection);
   const configuredPort = useStore(dockPreferences, (state) => state.agyMonitorPort);
   const customPath = useStore(dockPreferences, (state) => state.agyMonitorPath);
   const port = overridePort ?? configuredPort;
@@ -169,13 +172,14 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
   const rpcError = activeOverride ? activeOverride.rpcError : null;
 
   function openPanelTab(targetPort: number) {
+    if (environmentId === null || !canOpenAgyMonitorLocally(readPreparedConnection(environmentId)))
+      return;
     const dock = dockPreferences.getState();
     const existing = dock.externalPanels.find((panel) => panel.id === AGY_MONITOR_PANEL_ID);
     dock.upsertExternalPanel({
       id: AGY_MONITOR_PANEL_ID,
       title: existing?.title ?? copy.agyMonitorTitle,
       url: preferredLoopbackUrl(targetPort),
-      sendReadonlySnapshot: existing?.sendReadonlySnapshot ?? false,
     });
     dock.setActivePanelId(AGY_MONITOR_PANEL_ID);
     dock.setDrawerOpen(true);
@@ -250,6 +254,7 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
     environmentId,
     canRead,
     canOperate,
+    canOpenLocally,
     status,
     busy,
     port,
@@ -262,97 +267,22 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
   };
 }
 
-function readonlyMetrics(snapshot: CustomDockThreadSnapshot) {
-  const run = snapshot.currentRun;
-  return {
-    contextWindow: snapshot.contextWindow,
-    phase: snapshot.activity.phase,
-    currentRun: run && {
-      status: run.status,
-      elapsedMs: run.elapsedMs,
-      waitingUserMs: run.waitingUserMs,
-      toolMs: run.toolMs,
-      tokenUsage: run.tokenUsage,
-      cacheHitRate: run.cacheHitRate,
-      turnAvgOutputTps: run.turnAvgOutputTps,
-      activeOutputTps: run.activeOutputTps,
-    },
-    todo: {
-      status: snapshot.plans.todoStatus,
-      done: snapshot.plans.steps.filter((step) => step.stage === "Done").length,
-      total: snapshot.plans.steps.length,
-      referenceEtaMs: snapshot.plans.referenceEtaMs,
-    },
-  };
-}
-
 export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPanelConfig }) {
   const copy = useDockCopy();
-  const { snapshot } = useDockRuntime();
   const configuredPort = useStore(dockPreferences, (state) => state.agyMonitorPort);
   const url = parseExternalPanelUrl(config.url);
   const isAgyMonitor = isAgyMonitorTarget(config, url, configuredPort);
   const targetPort = url ? effectiveUrlPort(url) : configuredPort;
   const agy = useAgyMonitorController(isAgyMonitor, targetPort);
 
-  const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
-  const lastSendRef = useRef(-Infinity);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRef = useRef<CustomDockThreadSnapshot | null>(null);
-  const href = isAgyMonitor ? undefined : url?.href;
-
-  const clearPendingSend = () => {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
-    pendingRef.current = null;
-  };
-
-  const bindFrame = (iframe: HTMLIFrameElement | null) => {
-    if (iframe === null) return;
-    if (!config.sendReadonlySnapshot || !snapshot || !href || loadedUrl !== href) {
-      clearPendingSend();
-    } else {
-      const send = (targetSnapshot: CustomDockThreadSnapshot) => {
-        const recipient = iframe.contentWindow;
-        if (!recipient) return;
-        recipient.postMessage(
-          {
-            protocol: "t3-custom-dock/1",
-            type: "snapshot",
-            payload: readonlyMetrics(targetSnapshot),
-          },
-          "*",
-        );
-        lastSendRef.current = performance.now();
-      };
-      const remaining = 500 - (performance.now() - lastSendRef.current);
-      if (remaining <= 0) {
-        clearPendingSend();
-        send(snapshot);
-      } else {
-        pendingRef.current = snapshot;
-        if (timerRef.current === null) {
-          timerRef.current = setTimeout(() => {
-            timerRef.current = null;
-            const pending = pendingRef.current;
-            pendingRef.current = null;
-            if (pending) send(pending);
-          }, remaining);
-        }
-      }
-    }
-    return () => {
-      queueMicrotask(() => {
-        if (!iframe.isConnected) clearPendingSend();
-      });
-    };
-  };
+  const srcDoc = isAgyMonitor
+    ? null
+    : externalPanelDocument(config.url, config.title, globalThis.location.origin);
   if (!url) return <p className="p-3 text-xs text-destructive-foreground">{copy.invalidUrl}</p>;
 
   const running = agy.status?.status === "running";
+  const canOpenOutside = !isAgyMonitor || agy.canOpenLocally;
   return (
     <div className="flex h-full min-h-56 flex-col">
       <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
@@ -412,11 +342,17 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
           size="icon-xs"
           variant="ghost"
           aria-label={copy.openOutside}
-          render={<a href={url.href} target="_blank" rel="noreferrer noopener" />}
+          disabled={!canOpenOutside}
+          {...(canOpenOutside
+            ? { render: <a href={url.href} target="_blank" rel="noreferrer noopener" /> }
+            : {})}
         >
           <ExternalLink />
         </Button>
       </div>
+      {isAgyMonitor && !agy.canOpenLocally ? (
+        <p className="p-3 text-xs text-muted-foreground">{copy.agyMonitorLocalOnly}</p>
+      ) : null}
       {isAgyMonitor ? (
         running ? (
           <div
@@ -427,13 +363,18 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
             <p className="text-sm font-medium">
               {copy.agyMonitorRunning.replace("{port}", String(agy.status?.port ?? targetPort))}
             </p>
-            <p className="max-w-xs text-xs text-muted-foreground">
-              {copy.agyMonitorIsolatedNotice.replace("{origin}", url.origin)}
-            </p>
+            {agy.canOpenLocally ? (
+              <p className="max-w-xs text-xs text-muted-foreground">
+                {copy.agyMonitorIsolatedNotice.replace("{origin}", url.origin)}
+              </p>
+            ) : null}
             <div className="flex flex-wrap items-center justify-center gap-2">
               <Button
                 size="sm"
-                render={<a href={url.href} target="_blank" rel="noreferrer noopener" />}
+                disabled={!agy.canOpenLocally}
+                {...(agy.canOpenLocally
+                  ? { render: <a href={url.href} target="_blank" rel="noreferrer noopener" /> }
+                  : {})}
               >
                 <ExternalLink />
                 {copy.agyMonitorOpenExternal}
@@ -478,18 +419,16 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
             ) : null}
           </div>
         )
-      ) : (
+      ) : srcDoc !== null ? (
+        // oxlint-disable-next-line react/iframe-missing-sandbox -- The trusted wrapper uses CSP to block scripts and limit the nested sandbox to one external origin.
         <iframe
           key={`${url.href}:${reloadTick}`}
-          ref={bindFrame}
-          src={url.href}
+          srcDoc={srcDoc}
           title={config.title}
-          sandbox="allow-scripts allow-forms"
           referrerPolicy="no-referrer"
-          onLoad={() => setLoadedUrl(url.href)}
           className="min-h-0 w-full flex-1 bg-background"
         />
-      )}
+      ) : null}
     </div>
   );
 }
@@ -546,7 +485,11 @@ function AgyMonitorQuickCard() {
       <div className="flex flex-wrap items-center gap-2">
         {running ? (
           <>
-            <Button size="sm" onClick={() => agy.openPanelTab(agy.status?.port ?? agy.port)}>
+            <Button
+              size="sm"
+              disabled={!agy.canOpenLocally}
+              onClick={() => agy.openPanelTab(agy.status?.port ?? agy.port)}
+            >
               <ExternalLink />
               {copy.agyMonitorOpenPanel}
             </Button>
@@ -570,10 +513,14 @@ function AgyMonitorQuickCard() {
           <Button
             size="sm"
             disabled={!agy.canOperate || agy.busy !== null || agy.environmentId === null}
-            onClick={() => void agy.start({ openAfter: true })}
+            onClick={() => void agy.start({ openAfter: agy.canOpenLocally })}
           >
             <Play />
-            {agy.busy === "start" ? copy.agyMonitorStarting : copy.agyMonitorQuickStart}
+            {agy.busy === "start"
+              ? copy.agyMonitorStarting
+              : agy.canOpenLocally
+                ? copy.agyMonitorQuickStart
+                : copy.agyMonitorStart}
           </Button>
         )}
         <Button
@@ -591,6 +538,9 @@ function AgyMonitorQuickCard() {
         </Button>
       </div>
 
+      {!agy.canOpenLocally && agy.environmentId !== null ? (
+        <p className="text-xs text-muted-foreground">{copy.agyMonitorLocalOnly}</p>
+      ) : null}
       {!agy.canOperate && agy.environmentId !== null ? (
         <p className="text-xs text-muted-foreground">{copy.agyMonitorErrPermission}</p>
       ) : null}
@@ -674,7 +624,6 @@ function ExternalForm({
   const urlId = useId();
   const [name, setName] = useState(panel?.title ?? "");
   const [url, setUrl] = useState(panel?.url ?? "");
-  const [share, setShare] = useState(panel?.sendReadonlySnapshot ?? false);
   const [submitted, setSubmitted] = useState(false);
   const invalid = submitted && parseExternalPanelUrl(url) === null;
   return (
@@ -690,7 +639,6 @@ function ExternalForm({
           id: panel?.id ?? `external-${randomUUID()}`,
           title: name.trim(),
           url: safe.href,
-          sendReadonlySnapshot: share,
         });
         onDone();
       }}
@@ -719,10 +667,7 @@ function ExternalForm({
           type="url"
           value={url}
           aria-invalid={invalid}
-          onChange={(event) => {
-            setUrl(event.currentTarget.value);
-            setShare(false);
-          }}
+          onChange={(event) => setUrl(event.currentTarget.value)}
         />
         {invalid && (
           <p role="alert" className="text-xs text-destructive-foreground">
@@ -730,11 +675,6 @@ function ExternalForm({
           </p>
         )}
       </div>
-      <label className="flex items-center gap-2 text-xs font-medium">
-        <Checkbox checked={share} onCheckedChange={setShare} />
-        {copy.snapshotOptIn}
-      </label>
-      <p className="text-xs text-muted-foreground">{copy.snapshotHelp}</p>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={onDone}>
           {copy.cancel}

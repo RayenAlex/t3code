@@ -26,9 +26,11 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
+import fixtureUrl from "../../../test/fixtures/external-panel.html?url";
 import { render } from "../../../test/render";
+import { externalPanelDocument } from "../host/externalUrl";
 import { dockPreferences } from "../host/panelContext";
-import { AGY_MONITOR_PANEL_ID } from "./external-web";
+import { AGY_MONITOR_PANEL_ID, ExternalPanelFrame } from "./external-web";
 
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -171,7 +173,7 @@ it("quick-starts AGY-Monitor from External Web, opens its tab, and stops it inli
   await expect.element(drawer.getByRole("link", { name: "Open AGY-Monitor" })).toBeVisible();
 });
 
-it("sandboxes non-AGY external web panels without allow-same-origin", async () => {
+it("retains the external origin inside a frame restricted by CSP", async () => {
   using _style = installStyles();
   using _dock = resetDockState();
   await page.viewport(1400, 900);
@@ -181,7 +183,6 @@ it("sandboxes non-AGY external web panels without allow-same-origin", async () =
     id: "external-metrics",
     title: "External Metrics",
     url: "https://example.invalid/dashboard",
-    sendReadonlySnapshot: false,
   });
   dock.setActivePanelId("external-metrics");
   dock.setDrawerOpen(true);
@@ -197,8 +198,53 @@ it("sandboxes non-AGY external web panels without allow-same-origin", async () =
   const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
   const frame = drawer.getByTitle("External Metrics");
   await expect.element(frame).toBeVisible();
-  await expect.element(frame).toHaveAttribute("sandbox", "allow-scripts allow-forms");
+  await expect
+    .poll(() => {
+      const wrapper = frame.element();
+      if (!(wrapper instanceof HTMLIFrameElement)) return null;
+      const content = wrapper.contentDocument;
+      return {
+        sandbox: content?.querySelector("iframe")?.getAttribute("sandbox"),
+        policy: content?.querySelector("meta[http-equiv]")?.getAttribute("content"),
+      };
+    })
+    .toEqual({
+      sandbox: "allow-scripts allow-same-origin allow-forms",
+      policy:
+        "default-src 'none'; frame-src https://example.invalid; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'",
+    });
   await expect.element(frame).toHaveAttribute("referrerpolicy", "no-referrer");
+});
+
+it("gives an external document access to its storage and blocks app-origin navigation", async () => {
+  const url = new URL(fixtureUrl, window.location.href);
+  url.hostname = url.hostname === "localhost" ? "127.0.0.1" : "localhost";
+  url.searchParams.set("parentOrigin", window.location.origin);
+
+  const ready = Promise.withResolvers<boolean>();
+  const onMessage = (event: MessageEvent) => {
+    if (event.origin === url.origin && event.data?.kind === "external-panel-fixture") {
+      ready.resolve(event.data.stored === true);
+    }
+  };
+  window.addEventListener("message", onMessage);
+  using _listener = { [Symbol.dispose]: () => window.removeEventListener("message", onMessage) };
+
+  const srcDoc = externalPanelDocument(url.href, "Cross-Origin Fixture", window.location.origin);
+  expect(srcDoc).not.toBeNull();
+  await using screen = await render(
+    <ExternalPanelFrame config={{ id: "test-fixture", title: "Fixture wrapper", url: url.href }} />,
+  );
+  expect(await ready.promise).toBe(true);
+
+  const wrapper = screen.getByTitle("Fixture wrapper").element() as HTMLIFrameElement;
+  const child = wrapper.contentDocument?.querySelector("iframe");
+  expect(child?.contentWindow).toBeDefined();
+  const navigated = Promise.withResolvers<void>();
+  child?.addEventListener("load", () => navigated.resolve(), { once: true });
+  child?.contentWindow?.postMessage("navigate-to-fixture", url.origin);
+  await navigated.promise;
+  expect(child?.contentDocument).toBeNull();
 });
 
 it("disables AGY-Monitor quick start without terminal permission and persists custom port/path", async () => {

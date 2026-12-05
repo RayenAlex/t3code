@@ -82,15 +82,15 @@ describe("jarRunnerModules", () => {
     });
 
     expect(modules).toEqual([
-      { kind: "jar", id: "gznqi", name: "gznqi", relativeDir: "gznqi", debugPort: 50055 },
+      { kind: "jar", id: "gznqi", name: "gznqi", relativeDir: "gznqi", debugPort: 0 },
       {
         kind: "jar",
         id: "gznqi-websocket",
         name: "gznqi-websocket",
         relativeDir: "gznqi-websocket",
-        debugPort: 50056,
+        debugPort: 0,
       },
-      { kind: "jar", id: "sms", name: "sms", relativeDir: "sms", debugPort: 50057 },
+      { kind: "jar", id: "sms", name: "sms", relativeDir: "sms", debugPort: 0 },
     ]);
   });
 

@@ -16,7 +16,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import { CheckIcon, SearchIcon, StarIcon } from "lucide-react";
-import { useRef, useState, type ComponentProps, type RefObject } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type RefObject } from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import type { ComposerModelPicker } from "../../components/chat/ComposerFooterControls";
@@ -326,15 +326,16 @@ export function ModelCatalog(props: {
     if (row && pick(row.key, false))
       announce(gt`Model: ${{ name: row.option.name }}`, "model-picker");
   });
-  const bindOpenLifecycle = (node: HTMLLabelElement | null) => {
-    if (node === null || !open) return;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register picker visibility and keyboard shortcuts while open.
+  useEffect(() => {
+    if (!open) return;
     const unregisterVisibility = registerModelPickerContent();
     window.addEventListener("keydown", onWindowKey, true);
     return () => {
       unregisterVisibility();
       window.removeEventListener("keydown", onWindowKey, true);
     };
-  };
+  }, [open, onWindowKey]);
   const shortcut = shortcutLabelForCommand(keybindings, "modelPicker.toggle");
   const searchLabel = gt`Search models...`;
   const focusedEntry = tab.kind === "provider" && canBrowse(tab.entry) ? tab.entry : undefined;
@@ -376,7 +377,7 @@ export function ModelCatalog(props: {
           pick(key, "shiftKey" in details.event && details.event.shiftKey === true);
       }}
     >
-      <label ref={bindOpenLifecycle} className={styles.modelSearch}>
+      <label className={styles.modelSearch}>
         <SearchIcon aria-hidden="true" />
         <BaseCombobox.Input
           ref={searchRef}

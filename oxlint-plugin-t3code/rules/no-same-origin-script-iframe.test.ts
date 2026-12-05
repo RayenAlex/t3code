@@ -29,11 +29,23 @@ describe("t3code/no-same-origin-script-iframe", () => {
     "reports literal sandbox combining allow-scripts and allow-same-origin",
     `
       export function Panel() {
-        return <iframe src="https://example.invalid" sandbox="allow-scripts allow-forms allow-same-origin" />;
+        return <iframe src="/same-origin" sandbox="allow-scripts allow-forms allow-same-origin" />;
       }
     `,
     (output) => {
       assert.match(output, /allow-scripts.*allow-same-origin/);
+    },
+  );
+
+  rule.invalid(
+    "rejects dynamic sandbox flags with unverified sources",
+    `
+      export function Panel({ url, sandbox }) {
+        return <iframe src={url} sandbox={sandbox} />;
+      }
+    `,
+    (output) => {
+      assert.match(output, /static iframe sandbox/);
     },
   );
 

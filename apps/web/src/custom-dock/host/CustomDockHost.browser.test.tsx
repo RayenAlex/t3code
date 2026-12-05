@@ -9,6 +9,7 @@ import {
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import { StrictMode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -78,6 +79,36 @@ it("keeps the dock close action below the native window controls", async () => {
   await close.click();
   await expect.element(drawer).not.toBeInTheDocument();
   await expect.element(screen.getByRole("button", { name: "Open Custom Dock" })).toBeVisible();
+});
+
+it("registers one dock shortcut through StrictMode and removes it on unmount", async () => {
+  const preferences = dockPreferences.getState();
+  using _restore = { [Symbol.dispose]: () => preferences.setDrawerOpen(preferences.drawerOpen) };
+  preferences.setDrawerOpen(false);
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await using screen = await render(
+    <StrictMode>
+      <CustomDockHost router={router} />
+    </StrictMode>,
+  );
+  const toggle = () =>
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        code: "KeyG",
+        key: "G",
+        ctrlKey: true,
+        shiftKey: true,
+        cancelable: true,
+      }),
+    );
+
+  await act(toggle);
+  expect(dockPreferences.getState().drawerOpen).toBe(true);
+  await act(toggle);
+  expect(dockPreferences.getState().drawerOpen).toBe(false);
+  await screen.rerender(<StrictMode />);
+  await act(toggle);
+  expect(dockPreferences.getState().drawerOpen).toBe(false);
 });
 
 it("animates task coordination while working and removes it after the turn ends", async () => {

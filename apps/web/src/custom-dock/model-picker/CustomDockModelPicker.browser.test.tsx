@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import { compileResolvedKeybindingsConfig } from "@t3tools/shared/keybindings";
 import { createModelCapabilities, createModelSelection } from "@t3tools/shared/model";
-import { useId, useState } from "react";
+import { StrictMode, useId, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { commands, page, userEvent } from "vite-plus/test/browser";
 
@@ -239,7 +239,11 @@ function Composer({
 }
 
 it("keeps the popup open while selecting and searches across provider pills", async () => {
-  await using screen = await render(<Composer />);
+  await using screen = await render(
+    <StrictMode>
+      <Composer />
+    </StrictMode>,
+  );
   await screen.getByRole("button", { name: /Test Astra/ }).click();
   const search = page.getByRole("combobox", { name: /Search models/ });
   await page.getByRole("button", { name: "All", exact: true }).click();
@@ -258,6 +262,10 @@ it("keeps the popup open while selecting and searches across provider pills", as
   await expect.element(search).toBeVisible();
   await expect.element(page.getByRole("slider")).not.toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
+  await expect.element(search).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: /Test Haiku/ }).click();
+  await expect.element(search).toBeVisible();
+  await screen.rerender(<StrictMode />);
   await expect.element(search).not.toBeInTheDocument();
 });
 

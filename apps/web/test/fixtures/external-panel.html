@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8" />
+<title>External panel fixture</title>
+<script>
+  const parameters = new URL(location.href).searchParams;
+  const parentOrigin = parameters.get("parentOrigin");
+  if (parentOrigin) {
+    let stored = false;
+    try {
+      const key = "external-panel-fixture";
+      sessionStorage.setItem(key, "ready");
+      stored = sessionStorage.getItem(key) === "ready";
+      sessionStorage.removeItem(key);
+    } finally {
+      window.parent.parent.postMessage({ kind: "external-panel-fixture", stored }, parentOrigin);
+    }
+    window.addEventListener("message", (event) => {
+      if (event.origin === parentOrigin && event.data === "navigate-to-fixture") {
+        const target = new URL(location.pathname, parentOrigin);
+        location.assign(target);
+      }
+    });
+  }
+</script>

@@ -10,7 +10,7 @@ import type {
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { Activity, ChevronDown, ChevronUp, Globe, PanelRight, PencilRuler, X } from "lucide-react";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -128,7 +128,7 @@ function closeDrawer() {
   dockPreferences.getState().setDrawerOpen(false);
 }
 
-function subscribeDockShortcut(_notify: () => void): () => void {
+function subscribeDockShortcut(): () => void {
   function keydown(event: KeyboardEvent) {
     if (event.defaultPrevented || event.isComposing || event.repeat) return;
     if (
@@ -154,7 +154,8 @@ function subscribeDockShortcut(_notify: () => void): () => void {
 }
 
 function DockShortcut() {
-  useSyncExternalStore(subscribeDockShortcut, noRef, noRef);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register the dock shortcut while its host is mounted.
+  useEffect(subscribeDockShortcut, []);
   return null;
 }
 

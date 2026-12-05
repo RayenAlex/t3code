@@ -41,7 +41,7 @@ export const hasWebLocalStorage = (): boolean =>
     ? window.localStorage !== undefined
     : globalThis.localStorage !== undefined;
 
-const read = (key: string) => {
+export const getLocalStorageRawItem = (key: string): string | null => {
   try {
     return getStorage().getItem(key);
   } catch (cause) {
@@ -66,7 +66,7 @@ const encode = <T, E>(key: string, schema: Schema.Codec<T, E>, value: T) => {
 };
 
 export const getLocalStorageItem = <T, E>(key: string, schema: Schema.Codec<T, E>): T | null => {
-  const item = read(key);
+  const item = getLocalStorageRawItem(key);
   return item === null ? null : decode(key, schema, item);
 };
 
@@ -108,7 +108,7 @@ function dispatchLocalStorageChange(key: string) {
 
 function readSerializedValue(key: string): string | null {
   try {
-    return read(key);
+    return getLocalStorageRawItem(key);
   } catch (error) {
     console.error("[LOCALSTORAGE] Could not read stored value.", error);
     return null;

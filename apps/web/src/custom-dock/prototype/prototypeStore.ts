@@ -195,6 +195,10 @@ export function PrototypeStoreProvider(props: {
   return createElement(PrototypeStoreContext, { value: props.store }, props.children);
 }
 
+export function usePrototypeStoreApi(): PrototypeStore {
+  return use(PrototypeStoreContext);
+}
+
 export function usePrototypeStore<T>(selector: (state: PrototypeState) => T): T {
-  return useStore(use(PrototypeStoreContext), useShallow(selector));
+  return useStore(usePrototypeStoreApi(), useShallow(selector));
 }

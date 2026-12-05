@@ -74,7 +74,7 @@ export default defineRule({
     type: "problem",
     docs: {
       description:
-        "Disallow statically evaluable iframe sandbox attributes that combine allow-scripts and allow-same-origin.",
+        "Require inspectable iframe sandbox attributes and disallow unsafe combinations.",
     },
     schema: [],
   },
@@ -88,7 +88,12 @@ export default defineRule({
             continue;
           }
           const evaluated = evaluateSandboxAttribute(attribute);
-          if (Option.isSome(evaluated) && hasDangerousSandboxTokens(evaluated.value)) {
+          if (Option.isNone(evaluated)) {
+            context.report({
+              node: attribute,
+              message: "Use a static iframe sandbox so its isolation can be checked.",
+            });
+          } else if (hasDangerousSandboxTokens(evaluated.value)) {
             context.report({ node: attribute, message: MESSAGE });
           }
         }

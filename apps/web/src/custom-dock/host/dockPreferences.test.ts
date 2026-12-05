@@ -24,7 +24,6 @@ it("clamps saved width and restores composer, drawer, and external panel prefere
     id: "external",
     title: "Tools",
     url: "http://127.0.0.1:4321/",
-    sendReadonlySnapshot: false,
   });
   const restored = createDockStore(storage);
   expect(restored.getState()).toMatchObject({

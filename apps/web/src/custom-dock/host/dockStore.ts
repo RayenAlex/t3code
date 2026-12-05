@@ -40,7 +40,6 @@ function panelConfig(value: unknown): ExternalWebPanelConfig | null {
         id: entry.id,
         title: entry.title.trim(),
         url: url.href,
-        sendReadonlySnapshot: entry.sendReadonlySnapshot === true,
       }
     : null;
 }

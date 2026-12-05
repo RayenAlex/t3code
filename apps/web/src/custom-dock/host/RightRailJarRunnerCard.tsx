@@ -84,7 +84,12 @@ function jarConfigSummary(config: RunnerModuleConfig, copy: ReturnType<typeof us
   const port = config.serverPort.trim();
   const debug = config.debugPort.trim();
   const app = `${profile}${port ? `:${port}` : ""}`;
-  const debugLabel = debug ? copy.jarDebugPortShort.replace("{port}", debug) : "";
+  const debugLabel =
+    debug === "0"
+      ? copy.jarDebugPortAutomatic
+      : debug
+        ? copy.jarDebugPortShort.replace("{port}", debug)
+        : "";
   return { short: app || debugLabel, full: [app, debugLabel].filter(Boolean).join(" · ") };
 }
 
