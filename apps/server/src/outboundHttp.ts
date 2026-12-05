@@ -32,7 +32,7 @@ export interface HttpProxySettings {
   readonly noProxy?: string;
 }
 
-export function parseHttpProxyUrl(value: string | undefined): string | undefined {
+function parseHttpProxyUrl(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   if (!trimmed) return undefined;
   try {
@@ -204,7 +204,7 @@ function makeHttp1EnvProxyAgent(
   });
 }
 
-export function createHttp1ProxyDispatcher(proxy: HttpProxySettings): Undici.Dispatcher {
+function createHttp1ProxyDispatcher(proxy: HttpProxySettings): Undici.Dispatcher {
   const undici = requireUndici("undici") as typeof Undici;
   return makeHttp1EnvProxyAgent(undici, proxy);
 }
