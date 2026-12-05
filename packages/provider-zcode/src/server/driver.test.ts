@@ -1,30 +1,45 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import {
+  MessageId,
+  NodeId,
+  ProjectId,
+  ProviderInstanceId,
+  ProviderSessionId,
+  RunAttemptId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
 import type { AcpSessionRequestLogEvent } from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import { ZcodeSettings } from "../settings.ts";
 import {
   buildZcodeAcpSpawnInput,
   makeZcodeAcpRuntime,
+  makeZcodeTodoWritePlans,
   resolveZcodePaths,
   zcodeApprovalOptions,
   zcodeModeValue,
   zcodePermissionDisposition,
 } from "./acpSupport.ts";
-import { makeZcodeAdapterV2Driver, zcodePromptFailure } from "./adapter.ts";
+import { makeZcodeAdapterV2, makeZcodeAdapterV2Driver, zcodePromptFailure } from "./adapter.ts";
 import { ZcodeDriver } from "./driver.ts";
 import {
   checkZcodeProviderStatus,
@@ -249,6 +264,139 @@ describe("ZCode ACP support", () => {
     const direct = buildZcodeAcpSpawnInput(resolved, "/work", { PATH: "/usr/bin" });
     assert.equal(direct.env?.NODE_USE_ENV_PROXY, undefined);
   });
+
+  it("rewrites TodoWrite tool calls into live ACP plan updates and suppresses raw tool rows", () => {
+    const transform = makeZcodeTodoWritePlans();
+    const sessionId = "zcode-sess-1";
+
+    const firstStart: EffectAcpSchema.SessionNotification = {
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call-1",
+        title: 'TodoWrite: {"todos":[...]}',
+        kind: "other",
+        status: "in_progress",
+        rawInput: {
+          todos: [
+            { content: "Inspect logs", status: "done", priority: "high" },
+            { content: "Implement fix", status: "running", priority: "low" },
+            { content: "Dropped step", status: "canceled" },
+          ],
+        },
+        _meta: { claudeCode: { toolName: "TodoWrite" } },
+      },
+    };
+    assert.deepEqual(transform(firstStart), {
+      sessionId,
+      update: {
+        sessionUpdate: "plan",
+        entries: [
+          { content: "Inspect logs", priority: "high", status: "completed" },
+          { content: "Implement fix", priority: "low", status: "in_progress" },
+          { content: "Dropped step", priority: "medium", status: "cancelled" },
+        ],
+      },
+    });
+
+    assert.isUndefined(
+      transform({
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call-1",
+          status: "completed",
+          rawOutput: JSON.stringify({
+            todos: [
+              { content: "Inspect logs", status: "completed", priority: "high" },
+              { content: "Implement fix", status: "in_progress", priority: "low" },
+              { content: "Dropped step", status: "cancelled", priority: "medium" },
+            ],
+          }),
+          _meta: { claudeCode: { toolName: "TodoWrite" } },
+        },
+      }),
+    );
+
+    assert.isUndefined(
+      transform({
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-2",
+          title: "TodoWrite",
+          kind: "other",
+          status: "pending",
+        },
+      }),
+    );
+    assert.deepEqual(
+      transform({
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: "call-2",
+          status: "completed",
+          rawOutput: JSON.stringify({
+            todos: [{ content: "Verify tests", status: "in_progress", priority: "high" }],
+          }),
+        },
+      }),
+      {
+        sessionId,
+        update: {
+          sessionUpdate: "plan",
+          entries: [{ content: "Verify tests", priority: "high", status: "in_progress" }],
+        },
+      },
+    );
+
+    assert.deepEqual(
+      transform({
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-3",
+          title: "TodoWrite: {}",
+          kind: "other",
+          status: "completed",
+          rawInput: { todos: [] },
+        },
+      }),
+      {
+        sessionId,
+        update: { sessionUpdate: "plan", entries: [] },
+      },
+    );
+
+    assert.isUndefined(
+      transform({
+        sessionId,
+        update: {
+          sessionUpdate: "tool_call",
+          toolCallId: "call-4",
+          title: "TodoWrite",
+          kind: "other",
+          status: "failed",
+          rawInput: { todos: [{ content: "Should not emit", status: "pending" }] },
+          _meta: { claudeCode: { toolName: "TodoWrite" } },
+        },
+      }),
+    );
+
+    const readTool: EffectAcpSchema.SessionNotification = {
+      sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "call-read",
+        title: "TodoWrite: decoy title",
+        kind: "read",
+        status: "completed",
+        _meta: { claudeCode: { toolName: "Read" } },
+      },
+    };
+    assert.deepEqual(transform(readTool), readTool);
+  });
 });
 
 const zcodePromptPeer = String.raw`
@@ -469,5 +617,232 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
       assert.equal(snapshot.status, "disabled");
       assert.include(snapshot.message ?? "", "disabled");
     }),
+  );
+
+  it.effect(
+    "projects live TodoWrite progress as todo_list without tool rows and injects task reporting instructions once",
+    () =>
+      Effect.gen(function* () {
+        const capturedPrompts: Array<ReadonlyArray<EffectAcpSchema.ContentBlock>> = [];
+        const peerScript = String.raw`
+          import { createInterface } from "node:readline";
+
+          let turn = 0;
+          const sendNotification = (update) => {
+            process.stdout.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: { sessionId: "zcode-todo-session", update },
+              }) + "\n",
+            );
+          };
+
+          for await (const line of createInterface({ input: process.stdin })) {
+            const { id, method } = JSON.parse(line);
+            if (id === undefined) continue;
+            if (method === "initialize") {
+              process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1 } }) + "\n");
+            } else if (method === "session/new") {
+              process.stdout.write(
+                JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId: "zcode-todo-session" } }) + "\n",
+              );
+            } else if (method === "session/prompt") {
+              turn += 1;
+              if (turn === 1) {
+                sendNotification({
+                  sessionUpdate: "tool_call",
+                  toolCallId: "todo-1",
+                  title: 'TodoWrite: {"todos":[]}',
+                  kind: "other",
+                  status: "in_progress",
+                  rawInput: {
+                    todos: [
+                      { content: "Inspect adapter", status: "in_progress", priority: "high" },
+                      { content: "Run tests", status: "pending", priority: "medium" },
+                    ],
+                  },
+                  _meta: { claudeCode: { toolName: "TodoWrite" } },
+                });
+                sendNotification({
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "todo-1",
+                  status: "completed",
+                  rawOutput: JSON.stringify({
+                    todos: [
+                      { content: "Inspect adapter", status: "in_progress", priority: "high" },
+                      { content: "Run tests", status: "pending", priority: "medium" },
+                    ],
+                  }),
+                  _meta: { claudeCode: { toolName: "TodoWrite" } },
+                });
+                sendNotification({
+                  sessionUpdate: "tool_call",
+                  toolCallId: "todo-2",
+                  title: 'TodoWrite: {"todos":[]}',
+                  kind: "other",
+                  status: "in_progress",
+                  rawInput: {
+                    todos: [
+                      { content: "Inspect adapter", status: "completed", priority: "high" },
+                      { content: "Run tests", status: "completed", priority: "medium" },
+                    ],
+                  },
+                  _meta: { claudeCode: { toolName: "TodoWrite" } },
+                });
+                sendNotification({
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: "todo-2",
+                  status: "completed",
+                  _meta: { claudeCode: { toolName: "TodoWrite" } },
+                });
+              }
+              sendNotification({
+                sessionUpdate: "agent_message_chunk",
+                content: { type: "text", text: turn === 1 ? "first done" : "second done" },
+              });
+              process.stdout.write(
+                JSON.stringify({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } }) + "\n",
+              );
+            } else {
+              process.stdout.write(
+                JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }) + "\n",
+              );
+            }
+          }
+        `;
+        const instanceId = ProviderInstanceId.make("zcode-todo-test");
+        const threadId = ThreadId.make("thread-zcode-todo");
+        const resolved = {
+          bridgeCommand: process.execPath,
+          bridgeArgs: ["--input-type=module", "-e", peerScript],
+          cliBinaryPath: undefined,
+          builtinProviderConfigFile: undefined,
+          personalProviderConfigFile: undefined,
+        };
+        const adapter = yield* makeZcodeAdapterV2({
+          instanceId,
+          resolved,
+          environment: {},
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeZcodeAcpRuntime({
+              ...input,
+              resolved,
+              environment: {},
+            }).pipe(
+              Effect.map((runtime) => ({
+                ...runtime,
+                prompt: (payload, promptOptions) => {
+                  capturedPrompts.push(payload.prompt);
+                  return runtime.prompt(payload, promptOptions);
+                },
+              })),
+            ),
+        });
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: import.meta.dirname,
+        });
+        const modelSelection = { instanceId, model: "default" } as const;
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-zcode-todo"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* session.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const now = yield* DateTime.now;
+        const makeTurnInput = (ordinal: number, text: string) => ({
+          appThread: {
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+            id: threadId,
+            projectId: ProjectId.make("project-zcode-todo"),
+            title: "ZCode TodoWrite",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "full-access" as const,
+            interactionMode: "default" as const,
+            branch: null,
+            worktreePath: import.meta.dirname,
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          threadId,
+          runId: RunId.make(`run-zcode-todo-${ordinal}`),
+          runOrdinal: ordinal,
+          providerTurnOrdinal: ordinal,
+          attemptId: RunAttemptId.make(`attempt-zcode-todo-${ordinal}`),
+          rootNodeId: NodeId.make(`node-zcode-todo-${ordinal}`),
+          providerThread,
+          message: {
+            createdBy: "user" as const,
+            creationSource: "web" as const,
+            messageId: MessageId.make(`message-zcode-todo-${ordinal}`),
+            text,
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+
+        yield* session.startTurn(makeTurnInput(1, "Investigate and fix"));
+        const firstEvents = Array.from(
+          yield* session.events.pipe(
+            Stream.takeUntil((event) => event.type === "turn.terminal"),
+            Stream.runCollect,
+          ),
+        );
+
+        const toolRows = firstEvents.flatMap((event) =>
+          event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool"
+            ? [event.turnItem.toolName]
+            : [],
+        );
+        assert.deepEqual(toolRows, []);
+
+        const plans = firstEvents.flatMap((event) =>
+          event.type === "plan.updated" && event.plan.kind === "todo_list"
+            ? [event.plan.steps.map((step) => [step.text, step.status])]
+            : [],
+        );
+        assert.deepEqual(plans, [
+          [
+            ["Inspect adapter", "running"],
+            ["Run tests", "pending"],
+          ],
+          [
+            ["Inspect adapter", "completed"],
+            ["Run tests", "completed"],
+          ],
+        ]);
+
+        yield* session.startTurn(makeTurnInput(2, "Quick follow-up"));
+        yield* session.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runDrain,
+        );
+
+        const promptText = (blocks: ReadonlyArray<EffectAcpSchema.ContentBlock>) =>
+          blocks.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+        assert.equal(capturedPrompts.length, 2);
+        assert.include(promptText(capturedPrompts[0]!), "<task_progress_reporting>");
+        assert.include(promptText(capturedPrompts[0]!), "`TodoWrite`");
+        assert.notInclude(promptText(capturedPrompts[1]!), "<task_progress_reporting>");
+      }),
   );
 });

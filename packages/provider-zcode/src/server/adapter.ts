@@ -39,6 +39,7 @@ import {
   configuredZcodeBridgePath,
   isZcodeNodeScriptPath,
   makeZcodeAcpRuntime,
+  makeZcodeTodoWritePlans,
   resolveZcodePaths,
   ZCODE_DEFAULT_MODEL_SLUG,
   ZCODE_DRIVER_KIND,
@@ -50,6 +51,10 @@ import {
 } from "./acpSupport.ts";
 
 const DEFAULT_ZCODE_SETTINGS = Schema.decodeSync(ZcodeSettings)({});
+
+const ZCODE_TASK_PROGRESS_INSTRUCTIONS = `<task_progress_reporting>
+T3 Code's Task Coordination panel shows your live progress from \`TodoWrite\`. Whenever a request involves more than a trivial 1-2 step reply (including multi-file or multi-repo research, analysis, planning, or implementation with 3+ steps), call \`TodoWrite\` before your main work with 3-8 concise steps (first step \`in_progress\`), update step statuses as you advance, and mark all steps \`completed\` before your final reply. Skip only for simple 1-2 step questions or trivial single edits.
+</task_progress_reporting>`;
 
 const ZcodeProviderCapabilitiesV2 = {
   ...AcpProviderCapabilitiesV2,
@@ -107,7 +112,7 @@ export interface ZcodeAdapterV2Options {
 }
 
 function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterV2Flavor {
-  const makeRuntime =
+  const rawMakeRuntime =
     options.makeRuntime ??
     ((input: AcpAdapterV2RuntimeInput) => {
       const { runtimePolicy, processEnvironment, ...runtimeInput } = input;
@@ -123,11 +128,26 @@ function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterV2
         },
       });
     });
+  const makeRuntime = (input: AcpAdapterV2RuntimeInput) =>
+    rawMakeRuntime(input).pipe(
+      Effect.map((runtime): AcpSessionRuntime.AcpSessionRuntime["Service"] => {
+        const plans = makeZcodeTodoWritePlans();
+        return {
+          ...runtime,
+          handleSessionUpdate: (handler) =>
+            runtime.handleSessionUpdate((notification) => {
+              const update = plans(notification);
+              return update === undefined ? Effect.void : handler(update);
+            }),
+        };
+      }),
+    );
 
   return {
     driver: ZCODE_DRIVER_KIND,
     runtimeHarness: "ZCode",
     capabilities: ZcodeProviderCapabilitiesV2,
+    extraRuntimeInstructions: ZCODE_TASK_PROGRESS_INSTRUCTIONS,
     makeRuntime,
     resolveModelId: resolveZcodeModelId,
     promptFailure: zcodePromptFailure,
@@ -141,7 +161,7 @@ function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterV2
   };
 }
 
-const makeZcodeAdapterV2 = Effect.fn("makeZcodeAdapterV2")(function* (
+export const makeZcodeAdapterV2 = Effect.fn("makeZcodeAdapterV2")(function* (
   options: ZcodeAdapterV2Options,
 ) {
   return yield* makeAcpAdapterV2({

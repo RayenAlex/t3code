@@ -11,6 +11,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
@@ -359,6 +360,108 @@ function retryZcodeRequestAfter(error: EffectAcpErrors.AcpError) {
     return "250 millis" as const;
   }
   return undefined;
+}
+
+const ZCODE_TODOWRITE_TITLE_PATTERN = /^todowrite(?:\s*:|$)/i;
+
+type AcpPlanEntries = Extract<
+  EffectAcpSchema.SessionUpdate,
+  { readonly sessionUpdate: "plan" }
+>["entries"];
+
+function isZcodeTodoWriteUpdate(
+  update: Extract<
+    EffectAcpSchema.SessionUpdate,
+    { readonly sessionUpdate: "tool_call" | "tool_call_update" }
+  >,
+): boolean {
+  const meta = update._meta;
+  if (
+    Predicate.isObject(meta) &&
+    Predicate.isObject(meta.claudeCode) &&
+    typeof meta.claudeCode.toolName === "string"
+  ) {
+    return meta.claudeCode.toolName.trim().toLowerCase() === "todowrite";
+  }
+  return (
+    typeof update.title === "string" &&
+    ZCODE_TODOWRITE_TITLE_PATTERN.test(update.title.trim()) &&
+    (update.kind === undefined || update.kind === null || update.kind === "other")
+  );
+}
+
+function parseJsonIfString(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+}
+
+function zcodeTodoWriteEntries(payload: unknown): AcpPlanEntries | undefined {
+  const parsed = parseJsonIfString(payload);
+  if (!Predicate.isObject(parsed) || !Array.isArray(parsed.todos)) return undefined;
+  const todos: ReadonlyArray<unknown> = parsed.todos;
+  return todos.flatMap((todo) => {
+    if (!Predicate.isObject(todo) || typeof todo.content !== "string") return [];
+    const status =
+      todo.status === "done"
+        ? "completed"
+        : todo.status === "running"
+          ? "in_progress"
+          : todo.status === "canceled"
+            ? "cancelled"
+            : typeof todo.status === "string"
+              ? todo.status
+              : "pending";
+    const priority =
+      todo.priority === "high" || todo.priority === "medium" || todo.priority === "low"
+        ? todo.priority
+        : "medium";
+    return [{ content: todo.content, priority, status }];
+  });
+}
+
+/**
+ * zcode-acp-server defers ACP `plan` updates until turn completion (ADR-0035), while live
+ * `TodoWrite` calls arrive immediately as `tool_call` / `tool_call_update` notifications.
+ * Rewrite those calls into live ACP `plan` updates and suppress their raw tool rows.
+ */
+export function makeZcodeTodoWritePlans() {
+  const calls = new Set<string>();
+  const emittedSignatures = new Map<string, string>();
+  return (
+    notification: EffectAcpSchema.SessionNotification,
+  ): EffectAcpSchema.SessionNotification | undefined => {
+    const update = notification.update;
+    if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") {
+      return notification;
+    }
+    const key = `${notification.sessionId}\u0000${update.toolCallId}`;
+    if (isZcodeTodoWriteUpdate(update)) {
+      calls.add(key);
+    }
+    if (!calls.has(key)) return notification;
+    const isTerminal = update.status === "completed" || update.status === "failed";
+    if (update.status === "failed") {
+      calls.delete(key);
+      emittedSignatures.delete(key);
+      return undefined;
+    }
+    const entries =
+      zcodeTodoWriteEntries(update.rawInput) ?? zcodeTodoWriteEntries(update.rawOutput);
+    const signature = entries === undefined ? undefined : JSON.stringify(entries);
+    const shouldEmit =
+      entries !== undefined && signature !== undefined && emittedSignatures.get(key) !== signature;
+    if (isTerminal) {
+      calls.delete(key);
+      emittedSignatures.delete(key);
+    } else if (shouldEmit) {
+      emittedSignatures.set(key, signature);
+    }
+    return shouldEmit ? { ...notification, update: { sessionUpdate: "plan", entries } } : undefined;
+  };
 }
 
 export const makeZcodeAcpRuntime = Effect.fn("ZcodeAcpSupport.makeZcodeAcpRuntime")(function* (
