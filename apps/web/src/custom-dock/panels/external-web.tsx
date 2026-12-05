@@ -1,22 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
-  type DeviceHubAccess,
-  resolveDeviceHubAccess,
-} from "@t3tools/client-runtime/state/deviceHubAccess";
-import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
-  AGY_MONITOR_PROXY_PREFIX,
   type AgyMonitorErrorReason,
   type AgyMonitorStatus,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { Atom } from "effect/reactivity";
 import {
   ChevronDown,
   ExternalLink,
@@ -34,12 +27,10 @@ import { useStore } from "zustand";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
-import { connectionAtomRuntime } from "../../connection/runtime";
 import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
-import { environmentSession } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import en from "../copy/en.json";
 import { parseExternalPanelUrl } from "../host/externalUrl";
@@ -53,30 +44,6 @@ import type {
 export const AGY_MONITOR_PANEL_ID = "agy-monitor";
 
 const FALSE_ATOM = Atom.make(false);
-
-const EMPTY_ACCESS_ATOM = Atom.make(AsyncResult.initial<DeviceHubAccess, never>()).pipe(
-  Atom.withLabel("agy-monitor-proxy-access:empty"),
-);
-
-const agyMonitorProxyAccessAtom = Atom.family((environmentId: EnvironmentId) =>
-  connectionAtomRuntime
-    .atom((get) => {
-      const prepared = Option.getOrNull(
-        get(environmentSession.preparedConnectionValueAtom(environmentId)),
-      );
-      if (prepared === null) return Effect.never;
-      return resolveDeviceHubAccess({ prepared, hubBasePath: AGY_MONITOR_PROXY_PREFIX });
-    })
-    .pipe(Atom.setIdleTTL(60_000), Atom.withLabel(`agy-monitor-proxy-access:${environmentId}`)),
-);
-
-function buildAgyMonitorProxyUrl(access: DeviceHubAccess, port: number): URL {
-  const url = new URL(`${access.httpBase.replace(/\/$/, "")}/${port}/`);
-  if (access.query.wsTicket) {
-    url.searchParams.set("wsTicket", access.query.wsTicket);
-  }
-  return url;
-}
 
 function preferredLoopbackUrl(port: number): string {
   const hostname = globalThis.location?.hostname === "localhost" ? "localhost" : "127.0.0.1";
@@ -252,6 +219,17 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
     setProbeState({ key: stopKey, status: exit.value, rpcError: null });
   }
 
+  async function refresh() {
+    if (environmentId === null || targetKey === null || !canRead) return;
+    const exit = await queryStatus({
+      environmentId,
+      input: buildStatusInput(port, customPath),
+    });
+    if (exit._tag === "Success") {
+      setProbeState({ key: targetKey, status: exit.value, rpcError: null });
+    }
+  }
+
   const errorMessage =
     rpcError ?? formatAgyMonitorError(status?.errorReason, status?.port ?? port, copy);
 
@@ -264,6 +242,7 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
     port,
     customPath,
     errorMessage,
+    refresh,
     start,
     stop,
     openPanelTab,
@@ -302,29 +281,14 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
   const isAgyMonitor = isAgyMonitorTarget(config, url, configuredPort);
   const targetPort = url ? effectiveUrlPort(url) : configuredPort;
   const agy = useAgyMonitorController(isAgyMonitor, targetPort);
-  const accessResult = useAtomValue(
-    isAgyMonitor && agy.environmentId !== null
-      ? agyMonitorProxyAccessAtom(agy.environmentId)
-      : EMPTY_ACCESS_ATOM,
-  );
-  const agyAccess = AsyncResult.isSuccess(accessResult) ? accessResult.value : null;
-  const frameUrl = isAgyMonitor
-    ? agyAccess
-      ? buildAgyMonitorProxyUrl(agyAccess, targetPort)
-      : null
-    : url;
 
   const ref = useRef<HTMLIFrameElement>(null);
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const lastSendRef = useRef(-Infinity);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRef = useRef<{
-    readonly snapshot: CustomDockThreadSnapshot;
-    readonly origin: string;
-  } | null>(null);
-  const origin = frameUrl?.origin;
-  const href = frameUrl?.href;
+  const pendingRef = useRef<CustomDockThreadSnapshot | null>(null);
+  const href = isAgyMonitor ? undefined : url?.href;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending throttled postMessage when the frame unmounts
   useEffect(
     () => () => {
@@ -336,9 +300,9 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
     },
     [],
   );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends opted-in numeric metrics to the loaded frame at its configured origin
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends opted-in numeric metrics to the loaded opaque-origin sandboxed frame
   useEffect(() => {
-    if (!config.sendReadonlySnapshot || !snapshot || !origin || !href || loadedUrl !== href) {
+    if (!config.sendReadonlySnapshot || !snapshot || !href || loadedUrl !== href) {
       if (timerRef.current !== null) {
         clearTimeout(timerRef.current);
         timerRef.current = null;
@@ -346,7 +310,7 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
       pendingRef.current = null;
       return;
     }
-    const send = (targetSnapshot: CustomDockThreadSnapshot, targetOrigin: string) => {
+    const send = (targetSnapshot: CustomDockThreadSnapshot) => {
       const recipient = ref.current?.contentWindow;
       if (!recipient) return;
       recipient.postMessage(
@@ -355,7 +319,7 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
           type: "snapshot",
           payload: readonlyMetrics(targetSnapshot),
         },
-        targetOrigin,
+        "*",
       );
       lastSendRef.current = performance.now();
     };
@@ -366,23 +330,22 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
         timerRef.current = null;
       }
       pendingRef.current = null;
-      send(snapshot, origin);
+      send(snapshot);
       return;
     }
-    pendingRef.current = { snapshot, origin };
+    pendingRef.current = snapshot;
     if (timerRef.current === null) {
       timerRef.current = setTimeout(() => {
         timerRef.current = null;
         const pending = pendingRef.current;
         pendingRef.current = null;
-        if (pending) send(pending.snapshot, pending.origin);
+        if (pending) send(pending);
       }, remaining);
     }
-  }, [config.sendReadonlySnapshot, href, loadedUrl, origin, snapshot]);
+  }, [config.sendReadonlySnapshot, href, loadedUrl, snapshot]);
   if (!url) return <p className="p-3 text-xs text-destructive-foreground">{copy.invalidUrl}</p>;
 
   const running = agy.status?.status === "running";
-  const showOfflineGate = isAgyMonitor && agy.status?.status === "stopped";
   return (
     <div className="flex h-full min-h-56 flex-col">
       <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
@@ -400,7 +363,7 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
                   size="icon-xs"
                   variant="ghost"
                   aria-label={copy.agyMonitorReload}
-                  onClick={() => setReloadTick((tick) => tick + 1)}
+                  onClick={() => void agy.refresh()}
                 >
                   <RotateCw />
                 </Button>
@@ -421,66 +384,102 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
                 size="compact"
                 variant="outline"
                 disabled={!agy.canOperate || agy.busy !== null}
-                onClick={() =>
-                  void agy.start({
-                    openAfter: false,
-                    onStarted: () => setReloadTick((tick) => tick + 1),
-                  })
-                }
+                onClick={() => void agy.start({ openAfter: false })}
               >
                 <Play />
                 {agy.busy === "start" ? copy.agyMonitorStarting : copy.agyMonitorStart}
               </Button>
             )}
           </>
-        ) : null}
+        ) : (
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={copy.agyMonitorReload}
+            onClick={() => setReloadTick((tick) => tick + 1)}
+          >
+            <RotateCw />
+          </Button>
+        )}
         <Button
           size="icon-xs"
           variant="ghost"
           aria-label={copy.openOutside}
-          render={<a href={frameUrl?.href ?? url.href} target="_blank" rel="noreferrer noopener" />}
+          render={<a href={url.href} target="_blank" rel="noreferrer noopener" />}
         >
           <ExternalLink />
         </Button>
       </div>
-      {showOfflineGate || frameUrl === null ? (
-        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-          <Gauge aria-hidden="true" className="size-7 text-muted-foreground" />
-          <p className="text-xs text-muted-foreground">
-            {copy.agyMonitorFrameOffline.replace("{port}", String(targetPort))}
-          </p>
-          <Button
-            size="sm"
-            disabled={!agy.canOperate || agy.busy !== null}
-            onClick={() =>
-              void agy.start({
-                openAfter: false,
-                onStarted: () => setReloadTick((tick) => tick + 1),
-              })
-            }
+      {isAgyMonitor ? (
+        running ? (
+          <div
+            data-agy-monitor-isolated-panel
+            className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center"
           >
-            <Play />
-            {agy.busy === "start" ? copy.agyMonitorStarting : copy.agyMonitorStart}
-          </Button>
-          {!agy.canOperate && agy.environmentId !== null ? (
-            <p className="text-xs text-muted-foreground">{copy.agyMonitorErrPermission}</p>
-          ) : null}
-          {agy.errorMessage ? (
-            <p role="alert" className="max-w-xs text-xs text-destructive-foreground">
-              {agy.errorMessage}
+            <Gauge aria-hidden="true" className="size-7 text-primary" />
+            <p className="text-sm font-medium">
+              {copy.agyMonitorRunning.replace("{port}", String(agy.status?.port ?? targetPort))}
             </p>
-          ) : null}
-        </div>
+            <p className="max-w-xs text-xs text-muted-foreground">
+              {copy.agyMonitorIsolatedNotice.replace("{origin}", url.origin)}
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button
+                size="sm"
+                render={<a href={url.href} target="_blank" rel="noreferrer noopener" />}
+              >
+                <ExternalLink />
+                {copy.agyMonitorOpenExternal}
+              </Button>
+              {agy.status?.managed && agy.canOperate ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={agy.busy !== null}
+                  onClick={() => void agy.stop()}
+                >
+                  <Square />
+                  {agy.busy === "stop" ? copy.agyMonitorStopping : copy.agyMonitorStop}
+                </Button>
+              ) : null}
+            </div>
+            <p className="text-2xs text-muted-foreground">
+              {agy.status?.managed ? copy.agyMonitorManagedProcess : copy.agyMonitorExternalProcess}
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+            <Gauge aria-hidden="true" className="size-7 text-muted-foreground" />
+            <p className="text-xs text-muted-foreground">
+              {copy.agyMonitorFrameOffline.replace("{port}", String(targetPort))}
+            </p>
+            <Button
+              size="sm"
+              disabled={!agy.canOperate || agy.busy !== null}
+              onClick={() => void agy.start({ openAfter: false })}
+            >
+              <Play />
+              {agy.busy === "start" ? copy.agyMonitorStarting : copy.agyMonitorStart}
+            </Button>
+            {!agy.canOperate && agy.environmentId !== null ? (
+              <p className="text-xs text-muted-foreground">{copy.agyMonitorErrPermission}</p>
+            ) : null}
+            {agy.errorMessage ? (
+              <p role="alert" className="max-w-xs text-xs text-destructive-foreground">
+                {agy.errorMessage}
+              </p>
+            ) : null}
+          </div>
+        )
       ) : (
         <iframe
-          key={`${frameUrl.href}:${reloadTick}`}
+          key={`${url.href}:${reloadTick}`}
           ref={ref}
-          src={frameUrl.href}
+          src={url.href}
           title={config.title}
-          // oxlint-disable-next-line react/iframe-missing-sandbox -- AGY-Monitor routes via T3's authenticated same-origin proxy; external panels only load explicit cross-origin URLs
-          sandbox="allow-scripts allow-forms allow-same-origin"
-          referrerPolicy={isAgyMonitor ? "same-origin" : "no-referrer"}
-          onLoad={() => setLoadedUrl(frameUrl.href)}
+          sandbox="allow-scripts allow-forms"
+          referrerPolicy="no-referrer"
+          onLoad={() => setLoadedUrl(url.href)}
           className="min-h-0 w-full flex-1 bg-background"
         />
       )}

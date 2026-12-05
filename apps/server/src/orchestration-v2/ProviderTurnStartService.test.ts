@@ -76,6 +76,10 @@ import * as ProjectionMaintenance from "./ProjectionMaintenance.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
+import {
+  classifyLegacyCorruptedSessionCode,
+  isCorruptedSessionFailure,
+} from "../provider/sessionCorruptionRecovery.ts";
 import * as ProviderTurnStart from "./ProviderTurnStartService.ts";
 import * as RunExecutionService from "./RunExecutionService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
@@ -3090,38 +3094,88 @@ for (const previousMessages of [[], ["/compact", " /COMPACT "]]) {
   );
 }
 
-it("matches only instance-level faults in INSTANCE_LEVEL_FAILURE", () => {
-  for (const message of [
-    "The model `t3-agy-relay-gemini` does not exist.",
-    "unknown model: gpt-99",
-    "model not found",
-    "invalid model",
-    "unsupported model",
-    "model is not available",
-    "HTTP 429 Too Many Requests",
-    "read ECONNRESET",
-    "connect ETIMEDOUT 1.2.3.4:443",
-    "connect ECONNREFUSED 127.0.0.1:8080",
-    "502 Bad Gateway",
-    "503 Service Unavailable",
-    "504 Gateway Timeout",
-  ]) {
-    expect(ProviderTurnStart.INSTANCE_LEVEL_FAILURE.test(message), message).toBe(true);
-  }
+it("classifies session corruption only from structured codes or the legacy Codex compatibility path", () => {
+  const codexDriver = ProviderDriverKind.make("codex");
+  const antigravityDriver = ProviderDriverKind.make("antigravity");
+  const claudeDriver = ProviderDriverKind.make("claudeAgent");
+  expect(
+    isCorruptedSessionFailure(codexDriver, {
+      class: "provider_error",
+      code: "invalid_encrypted_content",
+      message: "Encrypted content could not be verified",
+      retryable: false,
+    }),
+  ).toBe(true);
+  expect(
+    isCorruptedSessionFailure(antigravityDriver, {
+      class: "provider_error",
+      code: "INVALID_THINKING_SIGNATURE",
+      message: "Saved conversation cannot be sent.",
+      retryable: true,
+    }),
+  ).toBe(true);
+  const legacyRawCodex = {
+    class: "provider_error" as const,
+    code: "other",
+    message: JSON.stringify({
+      error: {
+        code: "invalid_encrypted_content",
+        message: "Encrypted content could not be verified",
+      },
+    }),
+    retryable: null,
+  };
+  expect(classifyLegacyCorruptedSessionCode(codexDriver, legacyRawCodex)).toBe(
+    "invalid_encrypted_content",
+  );
+  expect(isCorruptedSessionFailure(codexDriver, legacyRawCodex)).toBe(true);
+  expect(classifyLegacyCorruptedSessionCode(claudeDriver, legacyRawCodex)).toBeNull();
+  expect(isCorruptedSessionFailure(claudeDriver, legacyRawCodex)).toBe(false);
 
-  for (const message of [
-    "HTTP 500 Internal Server Error",
-    "Corrupted model output item in persisted thread history",
-    "Unexpected model role in conversation state",
-    "Connection failed on port 4290",
-    "Provider returned error code 5031",
+  for (const failure of [
+    {
+      class: "provider_error" as const,
+      code: "http_error",
+      message: "HTTP 500 Internal Server Error",
+      retryable: true,
+    },
+    {
+      class: "provider_error" as const,
+      code: "http_error",
+      message: "HTTP 500 Internal Server Error",
+      retryable: null,
+    },
+    {
+      class: "provider_error" as const,
+      code: "http_error",
+      message: "503 Service Unavailable",
+      retryable: true,
+    },
+    {
+      class: "usage_limit" as const,
+      code: "invalid_encrypted_content",
+      message: "Rate limited",
+      retryable: true,
+    },
+    {
+      class: "permission_error" as const,
+      code: "VALIDATION_REQUIRED",
+      message: "Verify account",
+      retryable: false,
+    },
+    {
+      class: "transport_error" as const,
+      code: "econnreset",
+      message: "read ECONNRESET",
+      retryable: true,
+    },
   ]) {
-    expect(ProviderTurnStart.INSTANCE_LEVEL_FAILURE.test(message), message).toBe(false);
+    expect(isCorruptedSessionFailure(codexDriver, failure), failure.message).toBe(false);
   }
 });
 
 effectIt.effect(
-  "queries turn start history only once during Codex failure recovery and respects instance-level failures",
+  "preserves native sessions on generic HTTP 500 failures and rebuilds only on explicit session corruption",
   () =>
     Effect.gen(function* () {
       const now = DateTime.makeUnsafe("2026-09-04T12:00:00Z");
@@ -3133,7 +3187,12 @@ effectIt.effect(
       const firstAttemptId = RunAttemptId.make("codex-failed-attempt-1");
       const secondAttemptId = RunAttemptId.make("codex-failed-attempt-2");
 
-      const makeFailedHistory = (message: string): ReadonlyArray<OrchestrationV2TurnItem> => [
+      const makeFailedHistory = (failure: {
+        readonly class: "provider_error";
+        readonly code: string | null;
+        readonly message: string;
+        readonly retryable: boolean | null;
+      }): ReadonlyArray<OrchestrationV2TurnItem> => [
         {
           id: TurnItemId.make("err-1"),
           threadId,
@@ -3143,7 +3202,7 @@ effectIt.effect(
           type: "error",
           status: "failed",
           title: "Provider error",
-          failure: { class: "provider_error", code: "http_error", message },
+          failure,
           createdAt: now,
           updatedAt: now,
         } as unknown as OrchestrationV2TurnItem,
@@ -3156,17 +3215,22 @@ effectIt.effect(
           type: "error",
           status: "failed",
           title: "Provider error",
-          failure: { class: "provider_error", code: "http_error", message },
+          failure,
           createdAt: now,
           updatedAt: now,
         } as unknown as OrchestrationV2TurnItem,
       ];
 
-      const runWithTwoFailedCodexRuns = (message: string) => {
+      const runWithTwoFailedCodexRuns = (failure: {
+        readonly class: "provider_error";
+        readonly code: string | null;
+        readonly message: string;
+        readonly retryable: boolean | null;
+      }) => {
         const harness = makeLocalCommandHarness({
           text: "Continue",
           previousTurn: { runStatus: "failed", turnStatus: "completed" },
-          turnStartHistory: makeFailedHistory(message),
+          turnStartHistory: makeFailedHistory(failure),
         });
         const initial = harness.projection();
         const activeRun = initial.runs.at(-1)!;
@@ -3254,24 +3318,59 @@ effectIt.effect(
         return harness;
       };
 
-      // Two consecutive HTTP 500 failures trigger poisoned-session rebuild with a single history query
-      // for the rejection check (plus one full-thread read for context handoff preparation).
-      const poisonedHarness = runWithTwoFailedCodexRuns("HTTP 500 Internal Server Error");
-      yield* poisonedHarness.start;
-      const scopedPoisonedReads = poisonedHarness.getTurnStartHistory.mock.calls.filter(
+      const http500Harness = runWithTwoFailedCodexRuns({
+        class: "provider_error",
+        code: "http_error",
+        message: "HTTP 500 Internal Server Error",
+        retryable: true,
+      });
+      yield* http500Harness.start;
+      expect(http500Harness.getTurnStartHistory.mock.calls).toEqual([
+        [threadId, [secondFailedRunId]],
+      ]);
+      expect(http500Harness.previousTurnResumeThread).toHaveBeenCalledOnce();
+      expect(http500Harness.previousTurnEnsureThread).not.toHaveBeenCalled();
+
+      const http503Harness = runWithTwoFailedCodexRuns({
+        class: "provider_error",
+        code: "http_error",
+        message: "503 Service Unavailable",
+        retryable: true,
+      });
+      yield* http503Harness.start;
+      expect(http503Harness.getTurnStartHistory.mock.calls).toEqual([
+        [threadId, [secondFailedRunId]],
+      ]);
+      expect(http503Harness.previousTurnResumeThread).toHaveBeenCalledOnce();
+      expect(http503Harness.previousTurnEnsureThread).not.toHaveBeenCalled();
+
+      const explicitCorruptionHarness = runWithTwoFailedCodexRuns({
+        class: "provider_error",
+        code: "invalid_encrypted_content",
+        message: "Encrypted content could not be verified",
+        retryable: false,
+      });
+      yield* explicitCorruptionHarness.start;
+      const scopedExplicitReads = explicitCorruptionHarness.getTurnStartHistory.mock.calls.filter(
         ([, runIds]) => runIds !== undefined,
       );
-      expect(scopedPoisonedReads).toEqual([[threadId, [firstFailedRunId, secondFailedRunId]]]);
-      expect(poisonedHarness.previousTurnResumeThread).not.toHaveBeenCalled();
-      expect(poisonedHarness.previousTurnEnsureThread).toHaveBeenCalledOnce();
+      expect(scopedExplicitReads).toEqual([[threadId, [secondFailedRunId]]]);
+      expect(explicitCorruptionHarness.previousTurnResumeThread).not.toHaveBeenCalled();
+      expect(explicitCorruptionHarness.previousTurnEnsureThread).toHaveBeenCalledOnce();
 
-      // Two consecutive transient 503 failures keep the native session and still query history once.
-      const transientHarness = runWithTwoFailedCodexRuns("503 Service Unavailable");
-      yield* transientHarness.start;
-      expect(transientHarness.getTurnStartHistory.mock.calls).toEqual([
-        [threadId, [firstFailedRunId, secondFailedRunId]],
-      ]);
-      expect(transientHarness.previousTurnResumeThread).toHaveBeenCalledOnce();
-      expect(transientHarness.previousTurnEnsureThread).not.toHaveBeenCalled();
+      const legacyCorruptionHarness = runWithTwoFailedCodexRuns({
+        class: "provider_error",
+        code: "other",
+        message: JSON.stringify({
+          error: {
+            code: "invalid_encrypted_content",
+            message: "Encrypted content could not be verified",
+          },
+        }),
+        retryable: null,
+      });
+      yield* legacyCorruptionHarness.start;
+      expect(legacyCorruptionHarness.previousTurnResumeThread).not.toHaveBeenCalled();
+      expect(legacyCorruptionHarness.previousTurnEnsureThread).toHaveBeenCalledOnce();
     }),
 );

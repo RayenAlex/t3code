@@ -148,12 +148,16 @@ it("quick-starts AGY-Monitor from External Web, opens its tab, and stops it inli
     dockPreferences.getState().externalPanels.find((panel) => panel.id === AGY_MONITOR_PANEL_ID),
   ).toBeDefined();
 
-  // Switches to the embedded AGY-Monitor tab and loads via the same-origin proxy (never direct 127.0.0.1 cross-site).
-  await expect.element(drawer.getByTitle("AGY-Monitor")).toBeVisible();
-  await expect
-    .element(drawer.getByTitle("AGY-Monitor"))
-    .toHaveAttribute("src", `${window.location.origin}/api/agy-monitor/ui/8787/`);
-  const inlineStop = drawer.getByRole("button", { name: "Stop" });
+  const expectedOrigin =
+    window.location.hostname === "localhost" ? "http://localhost:8787/" : "http://127.0.0.1:8787/";
+  const openExternal = drawer.getByRole("link", { name: "Open AGY-Monitor" });
+  await expect.element(openExternal).toBeVisible();
+  await expect.element(openExternal).toHaveAttribute("href", expectedOrigin);
+  const openOutside = drawer.getByRole("link", { name: "Open in browser" });
+  await expect.element(openOutside).toHaveAttribute("href", expectedOrigin);
+  expect(document.querySelector('iframe[src*="/api/agy-monitor/"]')).toBeNull();
+  expect(document.querySelector('a[href*="/api/agy-monitor/"]')).toBeNull();
+  const inlineStop = drawer.getByRole("button", { name: "Stop" }).first();
   await expect.element(inlineStop).toBeVisible();
   await inlineStop.click();
 
@@ -164,7 +168,37 @@ it("quick-starts AGY-Monitor from External Web, opens its tab, and stops it inli
   const inlineStart = drawer.getByRole("button", { name: "Start" }).last();
   await inlineStart.click();
   expect(starts).toHaveLength(2);
-  await expect.element(drawer.getByTitle("AGY-Monitor")).toBeVisible();
+  await expect.element(drawer.getByRole("link", { name: "Open AGY-Monitor" })).toBeVisible();
+});
+
+it("sandboxes non-AGY external web panels without allow-same-origin", async () => {
+  using _style = installStyles();
+  using _dock = resetDockState();
+  await page.viewport(1400, 900);
+
+  const dock = dockPreferences.getState();
+  dock.upsertExternalPanel({
+    id: "external-metrics",
+    title: "External Metrics",
+    url: "https://example.invalid/dashboard",
+    sendReadonlySnapshot: false,
+  });
+  dock.setActivePanelId("external-metrics");
+  dock.setDrawerOpen(true);
+
+  const sample = threadWithHistory("external-web-sandbox", 1);
+  using _environment = installFakeEnvironment([sample]);
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${sample.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+
+  const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
+  const frame = drawer.getByTitle("External Metrics");
+  await expect.element(frame).toBeVisible();
+  await expect.element(frame).toHaveAttribute("sandbox", "allow-scripts allow-forms");
+  await expect.element(frame).toHaveAttribute("referrerpolicy", "no-referrer");
 });
 
 it("disables AGY-Monitor quick start without terminal permission and persists custom port/path", async () => {

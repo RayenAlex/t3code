@@ -6,10 +6,6 @@ export const AGY_MONITOR_DEFAULT_PORT = 8787;
 
 export const AGY_MONITOR_PROXY_PREFIX = "/api/agy-monitor/ui" as const;
 
-export function agyMonitorProxyBasePath(port: number): string {
-  return `${AGY_MONITOR_PROXY_PREFIX}/${port}`;
-}
-
 export const AgyMonitorPort = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65535 }));
 
 export const AgyMonitorStatusInput = Schema.Struct({
