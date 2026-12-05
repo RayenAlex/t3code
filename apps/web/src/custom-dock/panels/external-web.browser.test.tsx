@@ -2,6 +2,7 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   AuthOrchestrationReadScope,
   AuthTerminalOperateScope,
+  EnvironmentId,
   WS_METHODS,
   type AgyMonitorStatus,
 } from "@t3tools/contracts";
@@ -29,7 +30,7 @@ import {
 import fixtureUrl from "../../../test/fixtures/external-panel.html?url";
 import { render } from "../../../test/render";
 import { externalPanelDocument } from "../host/externalUrl";
-import { dockPreferences } from "../host/panelContext";
+import { DockRuntime, dockPreferences } from "../host/panelContext";
 import { AGY_MONITOR_PANEL_ID, ExternalPanelFrame } from "./external-web";
 
 vi.mock(
@@ -247,6 +248,37 @@ it("gives an external document access to its storage and blocks app-origin navig
   expect(child?.contentDocument).toBeNull();
 });
 
+it("disables AGY-Monitor loopback links before a remote thread snapshot is loaded", async () => {
+  using _environment = installFakeEnvironment([]);
+  await using screen = await render(
+    <DockRuntime
+      value={{
+        environmentId: EnvironmentId.make("remote-without-snapshot"),
+        snapshot: null,
+        runOrdinal: null,
+        runStartedAtMs: null,
+        cwd: undefined,
+      }}
+    >
+      <ExternalPanelFrame
+        config={{
+          id: AGY_MONITOR_PANEL_ID,
+          title: "AGY-Monitor",
+          url: "http://127.0.0.1:8787/",
+        }}
+      />
+    </DockRuntime>,
+  );
+
+  await expect.element(screen.getByRole("button", { name: "Open in browser" })).toBeDisabled();
+  await expect
+    .element(
+      screen.getByText(
+        "AGY-Monitor can only be opened on the computer hosting this T3 environment.",
+      ),
+    )
+    .toBeVisible();
+});
 it("disables AGY-Monitor quick start without terminal permission and persists custom port/path", async () => {
   using _style = installStyles();
   using _dock = resetDockState();

@@ -819,6 +819,7 @@ function DockThread({
         activeScope === null
           ? IDLE_DOCK_RUNTIME
           : {
+              environmentId: activeScope.environmentId,
               snapshot: currentSampled?.snapshot ?? null,
               runOrdinal: currentSampled?.runOrdinal ?? null,
               runStartedAtMs: currentSampled?.runStartedAtMs ?? null,

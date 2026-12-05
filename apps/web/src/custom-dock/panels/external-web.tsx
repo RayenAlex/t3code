@@ -29,6 +29,7 @@ import { useStore } from "zustand";
 
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
@@ -127,9 +128,9 @@ function buildStatusInput(port: number, customPath: string) {
 
 function useAgyMonitorController(enabled: boolean, overridePort?: number) {
   const copy = useDockCopy();
-  const { snapshot } = useDockRuntime();
+  const runtime = useDockRuntime();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentId = snapshot?.threadMeta.environmentId ?? primaryEnvironmentId;
+  const environmentId = runtime.environmentId ?? primaryEnvironmentId;
   const connection = Option.getOrUndefined(usePreparedConnection(enabled ? environmentId : null));
   const canOpenLocally = canOpenAgyMonitorLocally(connection);
   const configuredPort = useStore(dockPreferences, (state) => state.agyMonitorPort);
@@ -171,19 +172,26 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
   const status = activeOverride ? activeOverride.status : enabled ? queriedStatus : null;
   const rpcError = activeOverride ? activeOverride.rpcError : null;
 
-  function openPanelTab(targetPort: number) {
-    if (environmentId === null || !canOpenAgyMonitorLocally(readPreparedConnection(environmentId)))
-      return;
-    const dock = dockPreferences.getState();
-    const existing = dock.externalPanels.find((panel) => panel.id === AGY_MONITOR_PANEL_ID);
-    dock.upsertExternalPanel({
-      id: AGY_MONITOR_PANEL_ID,
-      title: existing?.title ?? copy.agyMonitorTitle,
-      url: preferredLoopbackUrl(targetPort),
-    });
-    dock.setActivePanelId(AGY_MONITOR_PANEL_ID);
-    dock.setDrawerOpen(true);
-  }
+  const openPanelTab = useStableCallback(
+    (targetPort: number, expectedEnvironmentId = environmentId) => {
+      if (
+        !enabled ||
+        environmentId === null ||
+        environmentId !== expectedEnvironmentId ||
+        !canOpenAgyMonitorLocally(readPreparedConnection(environmentId))
+      )
+        return;
+      const dock = dockPreferences.getState();
+      const existing = dock.externalPanels.find((panel) => panel.id === AGY_MONITOR_PANEL_ID);
+      dock.upsertExternalPanel({
+        id: AGY_MONITOR_PANEL_ID,
+        title: existing?.title ?? copy.agyMonitorTitle,
+        url: preferredLoopbackUrl(targetPort),
+      });
+      dock.setActivePanelId(AGY_MONITOR_PANEL_ID);
+      dock.setDrawerOpen(true);
+    },
+  );
 
   async function start(options: { readonly openAfter: boolean; readonly onStarted?: () => void }) {
     if (environmentId === null || targetKey === null || !canOperate || busy !== null) return;
@@ -212,7 +220,7 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
     appAtomRegistry.refresh(agyMonitorStatusAtom(targetKey));
     if (exit.value.status === "running") {
       options.onStarted?.();
-      if (options.openAfter) openPanelTab(exit.value.port);
+      if (options.openAfter) openPanelTab(exit.value.port, environmentId);
     }
   }
 
@@ -283,6 +291,7 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
 
   const running = agy.status?.status === "running";
   const canOpenOutside = !isAgyMonitor || agy.canOpenLocally;
+  const outsideUrl = isAgyMonitor ? preferredLoopbackUrl(agy.status?.port ?? targetPort) : url.href;
   return (
     <div className="flex h-full min-h-56 flex-col">
       <div className="flex shrink-0 items-center gap-1.5 border-b border-border px-3 py-2">
@@ -344,7 +353,7 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
           aria-label={copy.openOutside}
           disabled={!canOpenOutside}
           {...(canOpenOutside
-            ? { render: <a href={url.href} target="_blank" rel="noreferrer noopener" /> }
+            ? { render: <a href={outsideUrl} target="_blank" rel="noreferrer noopener" /> }
             : {})}
         >
           <ExternalLink />
@@ -365,7 +374,7 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
             </p>
             {agy.canOpenLocally ? (
               <p className="max-w-xs text-xs text-muted-foreground">
-                {copy.agyMonitorIsolatedNotice.replace("{origin}", url.origin)}
+                {copy.agyMonitorIsolatedNotice.replace("{origin}", new URL(outsideUrl).origin)}
               </p>
             ) : null}
             <div className="flex flex-wrap items-center justify-center gap-2">
@@ -373,7 +382,7 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
                 size="sm"
                 disabled={!agy.canOpenLocally}
                 {...(agy.canOpenLocally
-                  ? { render: <a href={url.href} target="_blank" rel="noreferrer noopener" /> }
+                  ? { render: <a href={outsideUrl} target="_blank" rel="noreferrer noopener" /> }
                   : {})}
               >
                 <ExternalLink />

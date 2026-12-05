@@ -1,3 +1,4 @@
+import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocale } from "gt-react";
 import { createContext, use } from "react";
 
@@ -11,6 +12,7 @@ export const dockPreferences = createDockStore();
 export type DockSnapshot = ReturnType<typeof deriveDockSnapshot>;
 
 type Runtime = {
+  readonly environmentId?: EnvironmentId;
   readonly snapshot: DockSnapshot | null;
   readonly runOrdinal: number | null;
   readonly runStartedAtMs: number | null;
