@@ -476,11 +476,13 @@ run_build() {
   local seven_zip res sea asar_js marker
   seven_zip=$(find "$HOME/.cache/electron-builder" -path '*7zip*' -name 7zz -type f | head -1)
   [[ -x "$seven_zip" ]] || die "7zz not found under ~/.cache/electron-builder"
-  "$seven_zip" e -y -o"$work/nsis" "$installer" '$PLUGINSDIR/app-64.7z' >/dev/null
+  "$seven_zip" e -y -o"$work/nsis" "$installer" "\$PLUGINSDIR/app-64.7z" >/dev/null
   "$seven_zip" x -y -o"$work/app" "$work/nsis/app-64.7z" >/dev/null
   res="$work/app/resources"
-  grep -q "owner: ${UPDATE_REPOSITORY%/*}" "$res/app-update.yml" && grep -q "repo: ${UPDATE_REPOSITORY#*/}" "$res/app-update.yml" \
-    || die "update feed is not $UPDATE_REPOSITORY"
+  if ! grep -Fq "owner: ${UPDATE_REPOSITORY%/*}" "$res/app-update.yml" ||
+     ! grep -Fq "repo: ${UPDATE_REPOSITORY#*/}" "$res/app-update.yml"; then
+    die "update feed is not $UPDATE_REPOSITORY"
+  fi
   cmp -s "$res/wsl-runtime.tar.gz" "$runtime" || die "embedded WSL runtime differs from the archive built"
   mkdir -p "$work/rt" && tar -xzf "$runtime" -C "$work/rt"
   sea=$(find "$work/rt" -type f -name t3 | head -1)
