@@ -15,7 +15,7 @@ function isGlobalContainer(node: unknown): boolean {
   return GLOBAL_CONTAINERS.has(expr.value.name);
 }
 
-function isNonReferenceIdentifier(node: ESTree.Identifier): boolean {
+function isNonReferenceIdentifier(node: { readonly parent?: ESTree.Node | null }): boolean {
   const parent = node.parent;
   if (!parent) return false;
   switch (parent.type) {
@@ -28,7 +28,7 @@ function isNonReferenceIdentifier(node: ESTree.Identifier): boolean {
     case "FunctionDeclaration":
     case "FunctionExpression":
     case "ArrowFunctionExpression":
-      return parent.id === node || parent.params.includes(node);
+      return parent.id === node || parent.params.includes(node as never);
     case "RestElement":
     case "ImportSpecifier":
     case "ImportDefaultSpecifier":
