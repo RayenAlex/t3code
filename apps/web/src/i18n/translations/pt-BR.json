@@ -22685,8 +22685,9 @@
   "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " tokens"],
   "f31d19ef9ce949b7": ["Velocidade da resposta após o primeiro texto: ", ["rate"]],
   "7d42d4555b9959e7": ["Taxa de saída estimada: ", ["rate"]],
-  "4094f916ecb0c818": [
-    "Taxa de saída média do turno (sem ferramentas nem esperas, com a espera até o primeiro token): ",
+  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
+  "ea517ef0a9cabd09": [
+    "Turn output rate (tools, waits, and first-token wait excluded): ",
     ["rate"]
   ],
   "ea01a586b5019c7c": "Git Log",

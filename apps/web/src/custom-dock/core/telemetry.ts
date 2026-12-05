@@ -7,13 +7,17 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { OrchestrationV2Run, ProviderThreadId, TurnTokenUsage } from "@t3tools/contracts";
 
 import type { ContextWindowMetrics, RunSummary, RunTelemetry } from "../host/types";
+import { rememberSettledModelRate, usesCompressedReasoningSummary } from "./outputRateHistory";
 import {
   collectRunTimingIntervals,
-  estimateToolCallInputTokens,
+  estimateTextTokens,
+  getObservedStreamSpan,
   intervalUnionMs,
   isTerminalRun,
   subtractIntervals,
+  subtractSegmentTtft,
   timestampMs,
+  type TimeInterval,
 } from "./runStructure";
 
 export function deriveContextWindowSnapshot(
@@ -99,10 +103,15 @@ function ledger(rows: readonly TurnTokenUsage[]) {
   };
 }
 
+const MIN_SETTLED_MS = 1000;
+const MIN_DECODE_SETTLED_MS = 500;
+const SPAN_BOUNDARY_JITTER_MS = 50;
+
 export function deriveRunTelemetry(
   projection: ThreadStructure,
   run: OrchestrationV2Run,
   nowMs: number,
+  environmentId = "",
 ) {
   const terminal = isTerminalRun(run);
   const started = timestampMs(run.startedAt);
@@ -117,7 +126,7 @@ export function deriveRunTelemetry(
   const turns = (projection.providerTurns ?? []).filter(
     (turn) => turn.runAttemptId !== null && attemptIds.has(turn.runAttemptId),
   );
-  const { waits, tools, blockingToolAndWait, streaming, effectiveNonModel } =
+  const { waits, tools, streaming, verifiedStreaming, effectiveNonModel } =
     workStart != null && end != null && elapsedMs > 0
       ? collectRunTimingIntervals({
           projection,
@@ -126,15 +135,17 @@ export function deriveRunTelemetry(
           windowStart: workStart,
           windowEnd: end,
         })
-      : { waits: [], tools: [], blockingToolAndWait: [], streaming: [], effectiveNonModel: [] };
+      : { waits: [], tools: [], streaming: [], verifiedStreaming: [], effectiveNonModel: [] };
   const waitingUserMs = intervalUnionMs(waits);
   const toolMs = intervalUnionMs(tools);
-  const activeWorkMs = Math.max(0, elapsedMs - intervalUnionMs(effectiveNonModel));
-  const streamingMs = intervalUnionMs(subtractIntervals(streaming, blockingToolAndWait));
-  let estimatedToolInputTokens = 0;
-  for (const item of projection.turnItems ?? []) {
-    if (item.runId === run.id) estimatedToolInputTokens += estimateToolCallInputTokens(item);
-  }
+  const modelSegments =
+    workStart != null && end != null && elapsedMs > 0
+      ? subtractIntervals([[workStart, end]], effectiveNonModel)
+      : [];
+  const activeWorkMs = intervalUnionMs(modelSegments);
+  const decodeWorkMs = intervalUnionMs(
+    subtractSegmentTtft(modelSegments, streaming, verifiedStreaming),
+  );
   const delivered = turns.filter(
     (turn) =>
       turn.promptDropped !== true &&
@@ -168,25 +179,116 @@ export function deriveRunTelemetry(
     true,
   );
   const cacheHitRate = input != null && input > 0 && cache != null ? cache / input : null;
-  const output = sumReported(
-    rows.map((row) => row.outputTokens),
-    true,
-  );
-  const rate = (ms: number, tokens = output) =>
-    tokens != null && tokens > 0 && ms >= 200 ? (tokens * 1000) / ms : null;
-  const activeWorkTps = rate(activeWorkMs);
-  // Exclude TTFT/prefill wait when the run has measured model streaming spans; subtract tool-argument tokens generated outside those spans.
-  const streamTokens = output == null ? null : Math.max(0, output - estimatedToolInputTokens);
-  const streamDecodeTps =
-    streamingMs >= 200 && streamTokens != null && streamTokens >= 2
-      ? rate(streamingMs, streamTokens)
+  const allModelTurnsSettled = modelTurns.length > 0 && rows.length === modelTurns.length;
+  const output = allModelTurnsSettled
+    ? sumReported(
+        rows.map((row) => row.outputTokens),
+        true,
+      )
+    : null;
+  let estimatedTurnOutput = 0;
+  let estimatedReliableOutput = 0;
+  const reliableEstimatedStreaming: TimeInterval[] = [];
+  if (terminal && output == null) {
+    for (const item of projection.turnItems ?? []) {
+      if (
+        item.runId !== run.id ||
+        item.status !== "completed" ||
+        (item.type !== "assistant_message" &&
+          item.type !== "reasoning" &&
+          item.type !== "proposed_plan") ||
+        item.streaming
+      ) {
+        continue;
+      }
+      const content =
+        item.type === "proposed_plan"
+          ? "markdown" in item && typeof item.markdown === "string"
+            ? item.markdown
+            : ""
+          : "text" in item && typeof item.text === "string"
+            ? item.text
+            : "";
+      if (content.length === 0) continue;
+      const itemTokens = estimateTextTokens(content);
+      estimatedTurnOutput += itemTokens;
+
+      const rawTiming =
+        item.type === "assistant_message" && "outputTiming" in item ? item.outputTiming : undefined;
+      const timing =
+        rawTiming !== null &&
+        typeof rawTiming === "object" &&
+        "firstDeltaAtMs" in rawTiming &&
+        "lastDeltaAtMs" in rawTiming &&
+        typeof rawTiming.firstDeltaAtMs === "number" &&
+        typeof rawTiming.lastDeltaAtMs === "number"
+          ? { firstDeltaAtMs: rawTiming.firstDeltaAtMs, lastDeltaAtMs: rawTiming.lastDeltaAtMs }
+          : undefined;
+      const span =
+        timing !== undefined
+          ? { start: timing.firstDeltaAtMs, end: timing.lastDeltaAtMs, tokens: itemTokens }
+          : item.type === "proposed_plan"
+            ? null
+            : getObservedStreamSpan(
+                `${item.type === "assistant_message" ? "response" : "reasoning"}:${environmentId}:${item.threadId}:${item.id}`,
+              );
+      if (
+        span !== null &&
+        span.tokens > 0 &&
+        workStart !== null &&
+        end !== null &&
+        span.start >= workStart - SPAN_BOUNDARY_JITTER_MS &&
+        span.end <= end + SPAN_BOUNDARY_JITTER_MS &&
+        span.end > span.start
+      ) {
+        reliableEstimatedStreaming.push([span.start, span.end]);
+        estimatedReliableOutput += span.tokens;
+      }
+    }
+  }
+  const rate = (tokens: number | null, ms: number, minMs = MIN_SETTLED_MS) =>
+    tokens != null && tokens > 0 && ms >= minMs ? (tokens * 1000) / ms : null;
+  // reliableEstimatedStreaming already contains only verified delta intervals matching
+  // estimatedReliableOutput; subtracting parallel tools would shrink the denominator alone.
+  const reliableStreamingMs = intervalUnionMs(reliableEstimatedStreaming);
+  const nativeDecode =
+    terminal &&
+    modelTurns.length > 0 &&
+    modelTurns.every((turn) => turn.tokenUsage?.liveDecode !== undefined)
+      ? modelTurns.reduce(
+          (total, turn) => {
+            const sample = turn.tokenUsage!.liveDecode!;
+            return {
+              outputTokens: total.outputTokens + sample.outputTokens,
+              decodeMs: total.decodeMs + sample.decodeMs,
+            };
+          },
+          { outputTokens: 0, decodeMs: 0 },
+        )
       : null;
+  const tpsEstimated = nativeDecode === null && output == null && estimatedTurnOutput > 0;
   const activeOutputTps =
-    streamDecodeTps !== null
-      ? activeWorkTps !== null
-        ? Math.max(streamDecodeTps, activeWorkTps)
-        : streamDecodeTps
-      : activeWorkTps;
+    nativeDecode !== null
+      ? rate(nativeDecode.outputTokens, nativeDecode.decodeMs, 1)
+      : output != null
+        ? rate(output, decodeWorkMs, terminal ? MIN_DECODE_SETTLED_MS : MIN_SETTLED_MS)
+        : estimatedReliableOutput > 0
+          ? rate(estimatedReliableOutput, reliableStreamingMs, MIN_DECODE_SETTLED_MS)
+          : null;
+  const turnAvgOutputTps =
+    output != null
+      ? rate(output, activeWorkMs)
+      : tpsEstimated
+        ? rate(estimatedTurnOutput, activeWorkMs)
+        : null;
+  if (run.status === "completed" && environmentId) {
+    if (rows.some((row) => (row.reasoningTokens ?? 0) > 0)) {
+      usesCompressedReasoningSummary(projection, run, environmentId);
+    }
+    if (activeOutputTps !== null && !tpsEstimated) {
+      rememberSettledModelRate(run, environmentId, activeOutputTps);
+    }
+  }
   const telemetry = {
     runId: run.id,
     status,
@@ -200,8 +302,9 @@ export function deriveRunTelemetry(
     localCommand,
     isLocalCommandOnly,
     cacheHitRate,
-    turnAvgOutputTps: rate(elapsedMs),
+    turnAvgOutputTps,
     activeOutputTps,
+    ...(tpsEstimated ? { tpsEstimated: true } : {}),
   } satisfies RunTelemetry & { localCommand: boolean };
   return telemetry;
 }
@@ -210,6 +313,7 @@ export function deriveRecentRunsTelemetry(
   projection: ThreadStructure,
   cachedHistory: readonly RunSummary[],
   nowMs: number,
+  environmentId = "",
 ): readonly RunTelemetry[] {
   const rows = new Map<
     RunTelemetry["runId"],
@@ -232,6 +336,8 @@ export function deriveRecentRunsTelemetry(
     .sort((a, b) => a.time - b.time)
     .slice(-12)
     .map(({ telemetry }) =>
-      "runId" in telemetry ? telemetry : deriveRunTelemetry(projection, telemetry, nowMs),
+      "runId" in telemetry
+        ? telemetry
+        : deriveRunTelemetry(projection, telemetry, nowMs, environmentId),
     );
 }

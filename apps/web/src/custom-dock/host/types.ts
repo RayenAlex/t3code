@@ -32,6 +32,7 @@ export type RunTelemetry = {
   cacheHitRate: number | null;
   turnAvgOutputTps: number | null;
   activeOutputTps: number | null;
+  tpsEstimated?: boolean;
 };
 export type RunSummary = RunTelemetry & {
   status: "complete";

@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ProviderThread,
   type OrchestrationV2ProviderThreadNativeMetadata,
   type OrchestrationV2ProviderTurn,
+  type OrchestrationV2ProviderTurnTokenUsage,
   type OrchestrationV2RuntimeRequest,
   type OrchestrationV2Subagent,
   type OrchestrationV2TurnItem,
@@ -473,6 +474,10 @@ export interface AcpAdapterV2Flavor {
     sessionId: string,
     turnStart?: AcpPromptOutcomeCheck,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
+  /** Snapshot a baseline before dispatch; the returned reader reports changed turn usage. */
+  readonly createLiveTurnUsageReader?: (
+    sessionId: string,
+  ) => Effect.Effect<AcpLiveTurnUsageReader | undefined>;
   readonly requiresSignIn?: (cause: unknown) => boolean;
   /**
    * Runs before attachment paths, T3 instructions and native slash-command detection,
@@ -820,7 +825,14 @@ export interface AcpAdapterV2Flavor {
   readonly sessionCarriesPullRequestLinking?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
+  /** Extra runtime instructions appended once per session and re-sent after compaction. */
+  readonly extraRuntimeInstructions?: string;
 }
+
+type AcpLiveTurnUsageReader = Effect.Effect<
+  | (Omit<OrchestrationV2ProviderTurnTokenUsage, "updatedAt"> & { readonly outputTokens: number })
+  | null
+>;
 
 /**
  * A flavor flag that is either fixed, or read from the agent's `initialize` result for
@@ -1976,6 +1988,9 @@ interface ActiveTextSegment {
   // Text changed since the last emission; a delayed flush is scheduled.
   dirty: boolean;
   finalAnswer?: boolean;
+  outputTiming?: NonNullable<
+    Extract<OrchestrationV2TurnItem, { type: "assistant_message" }>["outputTiming"]
+  >;
 }
 
 interface ActiveTextStream {
@@ -2086,6 +2101,12 @@ interface ActiveAcpTurn {
   /** Completed when an update after dispatch matches `cancelAfterPromptStarts.isStart`. */
   readonly promptStarted: Deferred.Deferred<void, never>;
   promptUsage: EffectAcpSchema.Usage | undefined;
+  liveTurnUsage?: OrchestrationV2ProviderTurnTokenUsage;
+  liveTurnUsageWatch?: {
+    readonly read: AcpLiveTurnUsageReader;
+    readonly refresh: Queue.Queue<void>;
+    readonly fiber: Fiber.Fiber<void>;
+  };
   backgroundFinalizeGeneration: number;
   /** `replyEndsWithUsageUpdate`: output arrived and its closing `usage_update` has not. */
   replyOpen: boolean;
@@ -4004,6 +4025,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           // appending while this emission yields; each one marks the segment
           // dirty again and reaches the next flush or the close.
           const text = segment.text;
+          const outputTiming = segment.outputTiming;
           const now = yield* DateTime.now;
           const ordinal = yield* resolveItemOrdinal(context, segment.nativeItemId);
           const nodeId = providerNodeId(segment.nativeItemId);
@@ -4103,6 +4125,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                       updatedAt: now,
                       type: "assistant_message",
                       ...(segment.finalAnswer === true ? { phase: "final_answer" as const } : {}),
+                      ...(outputTiming === undefined ? {} : { outputTiming }),
                       messageId,
                       text,
                       streaming: !completed,
@@ -4220,6 +4243,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           yield* closeTextStream(context, "user");
           context.closingAssistantSegments.length = 0;
+          if (context.liveTurnUsageWatch !== undefined) {
+            yield* Queue.offer(context.liveTurnUsageWatch.refresh, undefined);
+          }
         });
 
         const openTextSegment = Effect.fnUntraced(function* (
@@ -4257,6 +4283,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           messageId?: string | null,
         ) {
           if (text.length === 0) return;
+          const deltaAt = kind === "assistant" ? yield* Clock.currentTimeMillis : undefined;
           for (const other of ["user", "reasoning", "assistant"] as const) {
             if (other !== kind) yield* closeTextStream(context, other);
           }
@@ -4278,6 +4305,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             segment.sourceMessageId = sourceMessageId;
           }
           segment.text += text;
+          if (deltaAt !== undefined) {
+            segment.outputTiming = {
+              firstDeltaAtMs: segment.outputTiming?.firstDeltaAtMs ?? deltaAt,
+              lastDeltaAtMs: deltaAt,
+            };
+          }
           yield* publishTextSegment(context, kind);
         });
 
@@ -4294,6 +4327,16 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           if (segment?.sourceMessageId !== messageId) {
             yield* closeTextStream(context, kind);
             segment = yield* openTextSegment(context, kind, messageId);
+          }
+          if (
+            segment.outputTiming !== undefined &&
+            text.length > segment.text.length &&
+            text.startsWith(segment.text)
+          ) {
+            segment.outputTiming = {
+              ...segment.outputTiming,
+              lastDeltaAtMs: yield* Clock.currentTimeMillis,
+            };
           }
           segment.text = text;
           yield* publishTextSegment(context, kind);
@@ -10084,6 +10127,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           status,
           startedAt: context.startedAt,
           completedAt,
+          ...(context.liveTurnUsage === undefined ? {} : { tokenUsage: context.liveTurnUsage }),
           ...(status === "running" || status === "pending"
             ? {}
             : {
@@ -10096,6 +10140,73 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                   flavor.geminiPromptUsage,
                 ),
               }),
+        });
+
+        const readLiveTurnUsage = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          read: AcpLiveTurnUsageReader,
+        ) {
+          const usage = yield* read;
+          if (usage === null || context.interrupted) return false;
+          const previous = context.liveTurnUsage;
+          if (
+            previous?.outputTokens === usage.outputTokens &&
+            previous.liveDecode?.outputTokens === usage.liveDecode?.outputTokens &&
+            previous.liveDecode?.decodeMs === usage.liveDecode?.decodeMs
+          ) {
+            return false;
+          }
+          const updatedAt = DateTime.formatIso(yield* DateTime.now);
+          const maxTokens = context.contextUsage?.maxTokens;
+          context.liveTurnUsage = {
+            ...previous,
+            ...(maxTokens === undefined ? {} : { maxTokens }),
+            ...usage,
+            updatedAt,
+          };
+          return true;
+        });
+
+        const startLiveTurnUsage = Effect.fnUntraced(function* (context: ActiveAcpTurn) {
+          if (
+            flavor.createLiveTurnUsageReader === undefined ||
+            isCompactionMessage(context.input.message)
+          ) {
+            return;
+          }
+          const read = yield* flavor.createLiveTurnUsageReader(context.nativeThreadId);
+          if (read === undefined || context.finalized || context.interrupted) return;
+          const refresh = yield* Queue.sliding<void>(1);
+          const fiber = yield* Effect.gen(function* () {
+            while (!context.finalized && !context.interrupted) {
+              yield* Queue.take(refresh).pipe(Effect.timeoutOption("1 second"));
+              if (context.finalized || context.interrupted) return;
+              if (
+                (yield* readLiveTurnUsage(context, read)) &&
+                !context.finalized &&
+                !context.interrupted
+              ) {
+                yield* emitProviderEvent({
+                  type: "provider_turn.updated",
+                  driver,
+                  threadId: context.input.threadId,
+                  providerTurn: providerTurnPayload(context, "running", null),
+                });
+              }
+            }
+          }).pipe(Effect.forkIn(sessionScope));
+          context.liveTurnUsageWatch = { read, refresh, fiber };
+        });
+
+        const stopLiveTurnUsage = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          finalize: boolean,
+        ) {
+          const watch = context.liveTurnUsageWatch;
+          if (watch === undefined) return;
+          delete context.liveTurnUsageWatch;
+          yield* Fiber.interrupt(watch.fiber);
+          if (finalize) yield* readLiveTurnUsage(context, watch.read);
         });
 
         const terminalizeOpenRunOwnedItems = Effect.fnUntraced(function* (
@@ -10238,6 +10349,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           const threadDisposition = options?.threadDisposition ?? "reusable";
           context.finalizedStatus = settledStatus;
           context.finalized = true;
+          yield* stopLiveTurnUsage(context, settledStatus === "completed");
           const watchdog = context.inactivityWatchdog;
           context.inactivityWatchdog = undefined;
           if (watchdog !== undefined) {
@@ -10765,7 +10877,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               : { previousState: previousInstructionState }),
           });
           const sessionSetup = yield* Ref.get(activeSessionSetup);
-          const runtimeInstructions = buildRuntimeInstructions({
+          const baseRuntimeInstructions = buildRuntimeInstructions({
             agentFeedback: instructionState.hasT3Mcp ? (turnInput.agentFeedback ?? "off") : "off",
             harness: flavor.runtimeHarness ?? driver,
             model:
@@ -10777,6 +10889,11 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               sessionSetup === null ||
               flavor.sessionCarriesPullRequestLinking?.(sessionSetup.initializeResult) !== true,
           });
+          const extraRuntimeInstructions = flavor.extraRuntimeInstructions?.trim();
+          const runtimeInstructions =
+            extraRuntimeInstructions && extraRuntimeInstructions.length > 0
+              ? `${baseRuntimeInstructions}\n\n${extraRuntimeInstructions}`
+              : baseRuntimeInstructions;
           // The agent keeps its own history, so resend only after compaction or when the text changes.
           const sendRuntimeInstructions =
             !isNativeSlashCommand &&
@@ -11544,6 +11661,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             const compactSession = isCompactionMessage(turnInput.message)
               ? flavor.compactSession
               : undefined;
+            yield* startLiveTurnUsage(context);
             const initialAppContext =
               promptParts !== null && promptParts.appContextEntries.length > 0
                 ? {
@@ -12462,6 +12580,7 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
                     });
                     const runTransition = Effect.gen(function* () {
                       context.interrupted = true;
+                      yield* stopLiveTurnUsage(context, false);
                       if (hardRestart || turnInput.requestRuntimeRestart === true) {
                         yield* quarantineStoppedRun();
                       }

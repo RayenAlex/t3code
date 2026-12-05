@@ -21,7 +21,7 @@ import { expect, it, vi } from "vite-plus/test";
 
 import { makeThreadProjectionFixture } from "../../../test-fixtures";
 import { deriveActivitySnapshot } from "../activity";
-import { deriveLiveStreamTps, estimateTextTokens } from "../outputRate";
+import { deriveLiveStreamTps, estimateTextTokens, sampleResponseRate } from "../outputRate";
 import { derivePlanSnapshot, estimatePlanTiming } from "../plans";
 import { deriveRecentRunsTelemetry, deriveRunTelemetry } from "../telemetry";
 import { deriveDockSnapshot, deriveTurnOutputProgress, rememberDockRuns } from "../threadObserver";
@@ -157,8 +157,8 @@ it("weights settled cache reads and clips overlapping wait and tool intervals se
     activeWorkMs: 3000,
     tokenUsage: { inputTokens: 1000, cachedInputTokens: 180, outputTokens: 100 },
     cacheHitRate: 0.18,
-    turnAvgOutputTps: 10,
   });
+  expect(telemetry.turnAvgOutputTps).toBeCloseTo(100 / 3, 5);
   expect(telemetry.activeOutputTps).toBeCloseTo(100 / 3, 5);
 });
 
@@ -189,7 +189,7 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     waitingUserMs: 5000,
     toolMs: 30_000,
     activeWorkMs: 10_000,
-    turnAvgOutputTps: 15,
+    turnAvgOutputTps: 60,
     activeOutputTps: 60,
   });
 
@@ -212,8 +212,8 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     activeOutputTps: 10,
   });
 
-  // Settled Model Output TPS excludes both bash time AND multi-second TTFT/prefill gaps
-  // when reasoning/assistant streaming spans are recorded (matching real decode speed).
+  // Settled Model Output TPS excludes bash time without dividing hidden reasoning tokens by
+  // only visible streaming spans (which would overstate TPS when TTFT/hidden thinking exist).
   const ttftRun: OrchestrationV2Run = {
     ...run,
     workStartedAt: at(0),
@@ -269,9 +269,366 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     ttftRun,
     70_000,
   );
-  // 5s reasoning + 5s answer = 10s streaming; 1018 output - ~18 bash tool input tokens = ~1000 tokens -> ~100 tok/s
-  expect(ttftTelemetry.turnAvgOutputTps).toBeCloseTo(1018 / 65, 2);
-  expect(ttftTelemetry.activeOutputTps).toBeCloseTo(100, 0);
+  // 65s wall time minus 8s bash = 57s active model time -> Turn Avg TPS = 1018 / 57s ≈ 17.86 tok/s.
+  // Subtracting per-segment TTFT (0..8s and 21..60s) leaves 5s + 5s = 10s decode time -> Model Output TPS = 101.8 tok/s.
+  expect(ttftTelemetry.turnAvgOutputTps).toBeCloseTo(1018 / 57, 2);
+  expect(ttftTelemetry.activeOutputTps).toBeCloseTo(1018 / 10, 2);
+
+  // Providers without reported outputTokens (e.g. ZCode) fall back to completed reply text estimation
+  // using verified outputTiming or observed multi-delta streaming spans (never cold delayed close).
+  const zcodeReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
+    ...answerBlock,
+    id: TurnItemId.make("zcode-answer"),
+    startedAt: at(55_000),
+    completedAt: at(65_000),
+    updatedAt: at(65_000),
+    outputTiming: { firstDeltaAtMs: 55_000, lastDeltaAtMs: 65_000 },
+    text: "a".repeat(3200),
+  };
+  const zcodeTelemetry = deriveRunTelemetry(
+    {
+      ...projection,
+      runs: [ttftRun],
+      providerTurns: [
+        turn(1, { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false }),
+      ],
+      turnItems: [bashMiddle, zcodeReply],
+    },
+    ttftRun,
+    70_000,
+  );
+  expect(zcodeTelemetry.status).toBe("unavailable");
+  expect(zcodeTelemetry.tpsEstimated).toBe(true);
+  expect(zcodeTelemetry.activeOutputTps).toBeCloseTo(800 / 10, 2);
+  // Turn Avg TPS excludes bash (13..21s) while keeping TTFT -> 57s active model time.
+  expect(zcodeTelemetry.turnAvgOutputTps).toBeCloseTo(800 / 57, 2);
+
+  // Unverified cold message with delayed completedAt (10s..30s) must not fabricate activeOutputTps.
+  const coldDelayedRun: OrchestrationV2Run = {
+    ...run,
+    workStartedAt: at(0),
+    completedAt: at(30_000),
+  };
+  const coldDelayedReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
+    ...answerBlock,
+    id: TurnItemId.make("cold-delayed-reply"),
+    runId: coldDelayedRun.id,
+    startedAt: at(10_000),
+    completedAt: at(30_000),
+    updatedAt: at(30_000),
+    text: "a".repeat(400),
+  };
+  const coldDelayedTelemetry = deriveRunTelemetry(
+    {
+      ...projection,
+      runs: [coldDelayedRun],
+      providerTurns: [
+        turn(1, { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false }),
+      ],
+      turnItems: [coldDelayedReply],
+    },
+    coldDelayedRun,
+    35_000,
+  );
+  expect(coldDelayedTelemetry.activeOutputTps).toBeNull();
+  expect(coldDelayedTelemetry.tpsEstimated).toBe(true);
+
+  // Mixed untimed (1000 tok) + timed (10 tok over 1s) replies must only divide the timed item's
+  // tokens by the timed span (10 tok/s), never 1010 tok/s.
+  const mixedTimedReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
+    ...answerBlock,
+    id: TurnItemId.make("mixed-timed-reply"),
+    runId: coldDelayedRun.id,
+    ordinal: 2,
+    startedAt: at(28_000),
+    completedAt: at(29_000),
+    updatedAt: at(29_000),
+    outputTiming: { firstDeltaAtMs: 28_000, lastDeltaAtMs: 29_000 },
+    text: "a".repeat(40),
+  };
+  const mixedUntimedReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
+    ...coldDelayedReply,
+    id: TurnItemId.make("mixed-untimed-reply"),
+    ordinal: 1,
+    text: "a".repeat(4000),
+  };
+  const mixedTelemetry = deriveRunTelemetry(
+    {
+      ...projection,
+      runs: [coldDelayedRun],
+      providerTurns: [
+        turn(1, { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false }),
+      ],
+      turnItems: [mixedUntimedReply, mixedTimedReply],
+    },
+    coldDelayedRun,
+    35_000,
+  );
+  expect(mixedTelemetry.activeOutputTps).toBeCloseTo(10, 2);
+
+  // Verified streaming span overlapping a parallel tool keeps the full verified span as denominator
+  // matching its verified token numerator (100 tok / 10s = 10 tok/s, never 20 tok/s).
+  const overlapStreamRun: OrchestrationV2Run = {
+    ...run,
+    workStartedAt: at(0),
+    completedAt: at(12_000),
+  };
+  const overlapReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
+    ...answerBlock,
+    id: TurnItemId.make("overlap-verified-reply"),
+    runId: overlapStreamRun.id,
+    ordinal: 1,
+    startedAt: at(1_000),
+    completedAt: at(11_000),
+    updatedAt: at(11_000),
+    outputTiming: { firstDeltaAtMs: 1_000, lastDeltaAtMs: 11_000 },
+    text: "a".repeat(400),
+  };
+  const overlapProjection = {
+    ...projection,
+    runs: [overlapStreamRun],
+    providerTurns: [
+      turn(1, { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false }),
+    ],
+  };
+  const parallelTool = { ...command(4_000, 9_000), runId: overlapStreamRun.id, ordinal: 2 };
+  const { outputTiming: _verified, ...observedReply } = overlapReply;
+  const running = { ...overlapStreamRun, status: "running" as const, completedAt: null };
+  for (const [time, tokens] of [
+    [1_000, 10],
+    [4_000, 40],
+    [5_000, 50],
+    [11_000, 110],
+  ] as const) {
+    sampleResponseRate(
+      [
+        {
+          ...observedReply,
+          status: "running",
+          streaming: true,
+          completedAt: null,
+          updatedAt: at(time),
+          text: "a".repeat(tokens * 4),
+        },
+      ],
+      observedReply.id,
+      running,
+      "overlap-observed",
+    );
+  }
+  for (const [item, environmentId] of [
+    [overlapReply, ""],
+    [observedReply, "overlap-observed"],
+  ] as const) {
+    const withOverlap = { ...overlapProjection, turnItems: [item, parallelTool] };
+    expect(
+      deriveRunTelemetry(withOverlap, overlapStreamRun, 15_000, environmentId).activeOutputTps,
+    ).toBe(10);
+    const clippedRun = { ...overlapStreamRun, workStartedAt: at(2_000) };
+    expect(
+      deriveRunTelemetry(withOverlap, clippedRun, 15_000, environmentId).activeOutputTps,
+    ).toBeNull();
+    const jitteredRun = { ...overlapStreamRun, completedAt: at(10_999) };
+    expect(
+      deriveRunTelemetry(withOverlap, jitteredRun, 15_000, environmentId).activeOutputTps,
+    ).toBe(10);
+  }
+
+  // Plan-only runs without reported outputTokens estimate from proposed_plan.markdown.
+  const planOnlyRun: OrchestrationV2Run = {
+    ...run,
+    workStartedAt: at(0),
+    completedAt: at(10_000),
+  };
+  const planTelemetry = deriveRunTelemetry(
+    {
+      ...projection,
+      runs: [planOnlyRun],
+      providerTurns: [
+        turn(1, { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false }),
+      ],
+      turnItems: [
+        {
+          id: TurnItemId.make("plan-only"),
+          threadId: run.threadId,
+          runId: planOnlyRun.id,
+          nodeId: run.rootNodeId!,
+          providerThreadId: run.providerThreadId!,
+          providerTurnId: turn(1).id,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: "completed",
+          title: null,
+          startedAt: at(2_000),
+          completedAt: at(10_000),
+          updatedAt: at(10_000),
+          type: "proposed_plan",
+          planId: "plan-1" as never,
+          markdown: "a".repeat(3200),
+          streaming: false,
+        },
+      ],
+    },
+    planOnlyRun,
+    12_000,
+  );
+  expect(planTelemetry.tpsEstimated).toBe(true);
+  expect(planTelemetry.activeOutputTps).toBeNull();
+  expect(planTelemetry.turnAvgOutputTps).toBeCloseTo(800 / 10, 2);
+
+  // Partial usage missing one model turn must not divide partial tokens by the full run time.
+  const partialMissingTurn = deriveRunTelemetry(
+    {
+      ...projection,
+      runs: [planOnlyRun],
+      providerTurns: [
+        turn(1, settled(500, 400, 100)),
+        turn(2, { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false }),
+      ],
+      turnItems: [],
+    },
+    planOnlyRun,
+    12_000,
+  );
+  expect(partialMissingTurn.status).toBe("partial");
+  expect(partialMissingTurn.activeOutputTps).toBeNull();
+  expect(partialMissingTurn.turnAvgOutputTps).toBeNull();
+
+  // Delayed completedAt after outputTiming.lastDeltaAtMs must not erase a subsequent blocking tool.
+  const timedRun: OrchestrationV2Run = {
+    ...run,
+    workStartedAt: at(0),
+    completedAt: at(12_000),
+  };
+  const timedReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
+    ...answerBlock,
+    id: TurnItemId.make("timed-early-delta"),
+    runId: timedRun.id,
+    ordinal: 1,
+    startedAt: at(2_000),
+    completedAt: at(10_000),
+    updatedAt: at(10_000),
+    outputTiming: { firstDeltaAtMs: 2_000, lastDeltaAtMs: 3_000 },
+  };
+  const timedTelemetry = deriveRunTelemetry(
+    {
+      ...projection,
+      runs: [timedRun],
+      providerTurns: [
+        { ...turn(1, settled(500, 400, 500)), startedAt: at(0), completedAt: at(12_000) },
+      ],
+      turnItems: [timedReply, { ...command(4_000, 9_000), runId: timedRun.id, ordinal: 2 }],
+    },
+    timedRun,
+    15_000,
+  );
+  // 12s wall - 5s blocking tool (4..9s) = 7s active model work; seg0 trims 2s TTFT (decode 2s),
+  // seg1 (9..12s) trims min(2s, 2.55s) = 2s TTFT (decode 1s) -> 3s total decode -> 500 / 3 tok/s.
+  expect(timedTelemetry.activeWorkMs).toBe(7_000);
+  expect(timedTelemetry.activeOutputTps).toBeCloseTo(500 / 3, 2);
+
+  // Silent direct tool-call steps infer TTFT from visible steps in the same run so a 7s prefill
+  // between two tool calls does not drag a ~140 tok/s run down to ~83 tok/s.
+  const silentStepRun: OrchestrationV2Run = {
+    ...run,
+    workStartedAt: at(0),
+    completedAt: at(35_000),
+  };
+  const silentStepTurn = {
+    ...turn(1, settled(1_500_000, 1_490_000, 1243)),
+    startedAt: at(0),
+    completedAt: at(35_000),
+  };
+  const silentStepItems: readonly OrchestrationV2TurnItem[] = [
+    {
+      ...reasoningBlock,
+      id: TurnItemId.make("step1-reason"),
+      runId: silentStepRun.id,
+      ordinal: 1,
+      startedAt: at(8_500),
+      completedAt: at(12_000),
+      updatedAt: at(12_000),
+    },
+    { ...command(12_000, 12_400), runId: silentStepRun.id, ordinal: 2 },
+    // Step 2: 12_400..19_800 (7.4s) has no visible reasoning/text item before calling tool 2.
+    { ...command(19_800, 21_500), runId: silentStepRun.id, ordinal: 3 },
+    {
+      ...answerBlock,
+      id: TurnItemId.make("step3-answer"),
+      runId: silentStepRun.id,
+      ordinal: 4,
+      startedAt: at(31_000),
+      completedAt: at(35_000),
+      updatedAt: at(35_000),
+    },
+  ];
+  const silentStepProjection = {
+    ...projection,
+    runs: [silentStepRun],
+    providerTurns: [silentStepTurn],
+    turnItems: silentStepItems,
+  };
+  // Observed TTFTs: 8.5s (step 1) and 9.5s (step 3) -> median 9.0s -> step 2 (7.4s) trims 85% (6.29s), leaving 1.11s.
+  // Total decode = 3.5s + 1.11s + 4.0s = 8.61s -> 1243 / 8.61s ≈ 144.4 tok/s.
+  const silentStepTelemetry = deriveRunTelemetry(silentStepProjection, silentStepRun, 40_000);
+  const silentStepProgress = deriveTurnOutputProgress(silentStepProjection, silentStepRun);
+  expect(silentStepTelemetry.activeOutputTps).toBeCloseTo(1243 / 8.61, 2);
+  expect(silentStepProgress?.activeMs).toBeCloseTo(8610, 0);
+
+  // Lazily-closed ACP assistant messages spanning a long blocking command must not cancel out
+  // the blocking command's duration or mask the next segment's TTFT.
+  const lazyCloseRun: OrchestrationV2Run = {
+    ...run,
+    workStartedAt: at(0),
+    completedAt: at(50_000),
+  };
+  const lazyCloseProjection = {
+    ...projection,
+    runs: [lazyCloseRun],
+    providerTurns: [
+      {
+        ...turn(1, settled(100_000, 90_000, 1400)),
+        startedAt: at(0),
+        completedAt: at(50_000),
+      },
+    ],
+    turnItems: [
+      {
+        ...reasoningBlock,
+        id: TurnItemId.make("lazy-reason-1"),
+        runId: lazyCloseRun.id,
+        ordinal: 1,
+        startedAt: at(5_000),
+        completedAt: at(10_000),
+        updatedAt: at(10_000),
+      },
+      { ...command(10_000, 35_000), runId: lazyCloseRun.id, ordinal: 2 },
+      // Started mid-command without outputTiming; completedAt lazily stamped when next reasoning starts at 45s.
+      {
+        ...answerBlock,
+        id: TurnItemId.make("lazy-mid-msg"),
+        runId: lazyCloseRun.id,
+        ordinal: 3,
+        startedAt: at(15_000),
+        completedAt: at(45_000),
+        updatedAt: at(45_000),
+      },
+      {
+        ...reasoningBlock,
+        id: TurnItemId.make("lazy-reason-2"),
+        runId: lazyCloseRun.id,
+        ordinal: 4,
+        startedAt: at(45_000),
+        completedAt: at(50_000),
+        updatedAt: at(50_000),
+      },
+    ],
+  };
+  const lazyCloseTelemetry = deriveRunTelemetry(lazyCloseProjection, lazyCloseRun, 55_000);
+  // Active work excludes the full 25s command (10..35s) -> 25s; decode excludes both 5s + 10s TTFTs -> 10s.
+  expect(lazyCloseTelemetry.activeWorkMs).toBe(25_000);
+  expect(lazyCloseTelemetry.activeOutputTps).toBeCloseTo(140, 2);
 });
 
 it("leaves live last-response counters pending and never invents a missing cache ratio", () => {
@@ -1114,7 +1471,7 @@ it("tracks live output progress across settled and running turns for active runs
       50_000,
       [],
     ).liveOutputProgress,
-  ).toEqual({ outputTokens: 160, activeMs: 2000, startedAtMs: 2000, reportedAtMs: 36_000 });
+  ).toEqual({ outputTokens: 160, activeMs: 1500, startedAtMs: 2000, reportedAtMs: 36_000 });
   expect(
     deriveLiveStreamTps({
       projection: {
@@ -1143,6 +1500,7 @@ it("tracks live output progress across settled and running turns for active runs
     activeMs: 8000,
     startedAtMs: 2000,
     reportedAtMs: 12_000,
+    settled: true,
   });
   expect(
     deriveTurnOutputProgress(
@@ -1152,8 +1510,71 @@ it("tracks live output progress across settled and running turns for active runs
   ).toBeNull();
 });
 
+it("uses only paired decode tokens and time for native live TPS across tool steps", () => {
+  const { projection, run, turn, command } = fixture();
+  const active = { ...run, status: "running" as const, completedAt: null };
+  const currentTurn = { ...turn(1), status: "running" as const, completedAt: null };
+  const tool = command(6500, 25_000);
+  const reply: OrchestrationV2TurnItem = {
+    id: TurnItemId.make("short-native-decode-reply"),
+    threadId: run.threadId,
+    runId: run.id,
+    nodeId: run.rootNodeId!,
+    providerThreadId: run.providerThreadId,
+    providerTurnId: currentTurn.id,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    status: "running",
+    title: null,
+    startedAt: at(4000),
+    completedAt: null,
+    updatedAt: at(5000),
+    type: "assistant_message",
+    messageId: MessageId.make("short-native-decode-message"),
+    streaming: true,
+    text: "a".repeat(100),
+    outputTiming: { firstDeltaAtMs: 4000, lastDeltaAtMs: 5000 },
+  };
+  const rate = (outputTokens: number, decodeMs: number, reportedAtMs: number) => {
+    const current = {
+      ...projection,
+      runs: [active],
+      providerTurns: [
+        {
+          ...currentTurn,
+          tokenUsage: {
+            usedTokens: 1_000,
+            outputTokens: outputTokens + 90,
+            liveDecode: { outputTokens, decodeMs },
+            updatedAt: new Date(reportedAtMs).toISOString(),
+          },
+        },
+      ],
+      turnItems: [reply, tool],
+    };
+    const progress = deriveTurnOutputProgress(current, active);
+    expect(progress).toMatchObject({ outputTokens, activeMs: decodeMs, reportedAtMs });
+    return deriveLiveStreamTps({
+      projection: current,
+      runId: active.id,
+      runStartedAtMs: 2000,
+      providerProgress: progress,
+      serverNowMs: reportedAtMs,
+      environmentId: "native-step-rate",
+    });
+  };
+  expect(rate(80, 500, 6000)).toBe(160);
+  expect(rate(1237, 7100, 30_000)).toBeCloseTo(174.2, 1);
+});
+
 it("estimates live streaming TPS from active reasoning and assistant text without provider usage", () => {
   const { projection, run, turn } = fixture();
+  const liveProjection = {
+    ...projection,
+    runs: [{ ...run, status: "running" as const, completedAt: null }],
+  };
+  const environmentId = "reasoning-ledger";
   expect(estimateTextTokens("abcd".repeat(10))).toBe(10);
   expect(estimateTextTokens("中文测试九个字吧哈")).toBe(6);
 
@@ -1178,22 +1599,24 @@ it("estimates live streaming TPS from active reasoning and assistant text withou
   };
   expect(
     deriveLiveStreamTps({
-      projection: { ...projection, turnItems: [streamingReasoning] },
+      projection: { ...liveProjection, turnItems: [streamingReasoning] },
       runId: run.id,
       runStartedAtMs: 2000,
       providerProgress: null,
       serverNowMs: 6000,
+      environmentId,
     }),
   ).toBe(60);
 
-  // Silent thinking with empty text stays null rather than fabricating zero or noise.
+  // Silent thinking in another environment has no rate to hold.
   expect(
     deriveLiveStreamTps({
-      projection: { ...projection, turnItems: [{ ...streamingReasoning, text: "" }] },
+      projection: { ...liveProjection, turnItems: [{ ...streamingReasoning, text: "" }] },
       runId: run.id,
       runStartedAtMs: 2000,
       providerProgress: null,
       serverNowMs: 6000,
+      environmentId: "cold-reasoning-ledger",
     }),
   ).toBeNull();
 
@@ -1226,7 +1649,7 @@ it("estimates live streaming TPS from active reasoning and assistant text withou
   };
   expect(
     deriveLiveStreamTps({
-      projection: { ...projection, turnItems: [finishedReasoning, runningBash] },
+      projection: { ...liveProjection, turnItems: [finishedReasoning, runningBash] },
       runId: run.id,
       runStartedAtMs: 2000,
       providerProgress: {
@@ -1236,6 +1659,7 @@ it("estimates live streaming TPS from active reasoning and assistant text withou
         reportedAtMs: 6000,
       },
       serverNowMs: 36_000,
+      environmentId,
     }),
   ).toBe(60);
 
@@ -1263,11 +1687,15 @@ it("estimates live streaming TPS from active reasoning and assistant text withou
   };
   expect(
     deriveLiveStreamTps({
-      projection: { ...projection, turnItems: [finishedReasoning, completedBash, resumedReply] },
+      projection: {
+        ...liveProjection,
+        turnItems: [finishedReasoning, completedBash, resumedReply],
+      },
       runId: run.id,
       runStartedAtMs: 2000,
       providerProgress: null,
       serverNowMs: 39_000,
+      environmentId,
     }),
   ).toBe(100);
 });

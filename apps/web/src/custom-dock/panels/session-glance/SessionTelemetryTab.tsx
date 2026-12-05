@@ -1,7 +1,8 @@
-import type { ReactNode } from "react";
+import { secondTick } from "@t3tools/client-runtime/clock";
+import { useLayoutEffect, type ReactNode } from "react";
 
-import { tickTextContent } from "../../../lib/tickTextContent";
 import { liveOutputTps } from "../../core/outputRate";
+import { useRateSpring } from "../../core/rateSpring";
 import type { LiveOutputProgress } from "../../core/threadObserver";
 import { useDockCopy, useDockRuntime, type DockSnapshot } from "../../host/panelContext";
 import type { RunTelemetry, TokenCounters } from "../../host/types";
@@ -15,7 +16,7 @@ const SEGMENTS = [
   ["outputTokens", "output", "var(--chart-5,var(--guest-foreground))"],
 ] as const;
 
-function LiveRateLabel({
+export function LiveRateLabel({
   progress,
   readLiveTps,
   template,
@@ -26,20 +27,21 @@ function LiveRateLabel({
   readonly template: string;
   readonly fallback: string;
 }) {
-  const formatRate = (rate: number | null) =>
-    rate === null ? fallback : template.replace("{value}", number(rate));
-  const initial = liveOutputTps(progress);
-  return (
-    <span
-      className="tabular-nums"
-      ref={tickTextContent((nowMs) => {
-        const rate = readLiveTps ? readLiveTps(nowMs) : liveOutputTps(progress);
-        return formatRate(rate);
-      }, readLiveTps !== undefined)}
-    >
-      {formatRate(initial)}
-    </span>
-  );
+  const { valueRef, springRef } = useRateSpring();
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the shared clock into the rate animation without React renders on ticks
+  useLayoutEffect(() => {
+    const format = (rate: number | null) =>
+      rate === null ? fallback : template.replace("{value}", number(rate));
+    const update = () => {
+      const rate = readLiveTps ? readLiveTps(Date.now()) : liveOutputTps(progress);
+      springRef.current?.setTarget(rate, format);
+    };
+    update();
+    return readLiveTps === undefined ? undefined : secondTick.subscribe(update);
+  }, [fallback, progress, readLiveTps, springRef, template]);
+
+  return <span className="tabular-nums" ref={valueRef} />;
 }
 
 function TokenBreakdown({
@@ -119,17 +121,20 @@ function Rate({
   name,
   scope,
   value,
+  estimated,
   live,
 }: {
   readonly name: string;
   readonly scope: string;
   readonly value: number | null | undefined;
+  readonly estimated?: boolean;
   readonly live?: ReactNode;
 }) {
+  const formatted = value == null ? DASH : `${estimated ? "~" : ""}${number(value)}`;
   return (
     <div className="space-y-0.5 rounded-md bg-muted px-2 py-1.5">
       <p className="text-2xs font-medium">{name}</p>
-      <p className="font-mono text-sm font-semibold tabular-nums">{live ?? number(value)}</p>
+      <p className="font-mono text-sm font-semibold tabular-nums">{live ?? formatted}</p>
       <p className="text-3xs leading-snug text-muted-foreground">{scope}</p>
     </div>
   );
@@ -247,10 +252,12 @@ export function SessionTelemetryTab({
                 : copy.activeTime
             }
             value={run?.activeOutputTps}
+            estimated={Boolean(run?.tpsEstimated)}
             live={
               runStartedAtMs !== null &&
               (snapshot.liveOutputProgress !== null || readLiveTps !== undefined) ? (
                 <LiveRateLabel
+                  key={run?.runId}
                   progress={snapshot.liveOutputProgress}
                   readLiveTps={readLiveTps}
                   template="~{value}"
@@ -259,7 +266,12 @@ export function SessionTelemetryTab({
               ) : null
             }
           />
-          <Rate name={copy.avgTps} scope={copy.wallTime} value={run?.turnAvgOutputTps} />
+          <Rate
+            name={copy.avgTps}
+            scope={copy.avgTpsScope}
+            value={run?.turnAvgOutputTps}
+            estimated={Boolean(run?.tpsEstimated)}
+          />
         </div>
       </Card>
       <SessionGlanceCharts runs={snapshot.recentRuns} />

@@ -17,6 +17,7 @@ import {
   latestDockRun,
   mergeIntervals,
   subtractIntervals,
+  subtractSegmentTtft,
   timestampMs,
   type TimeInterval,
 } from "./runStructure";
@@ -86,6 +87,8 @@ export type LiveOutputProgress = {
   readonly activeMs: number;
   readonly startedAtMs: number;
   readonly reportedAtMs: number;
+  readonly settled?: boolean;
+  readonly measuredDecode?: true;
 };
 
 export function deriveTurnOutputProgress(
@@ -108,6 +111,9 @@ export function deriveTurnOutputProgress(
     readonly perResponse: boolean;
   }> = [];
   let reportedAtMs = startedAtMs;
+  let measuredOutputTokens = 0;
+  let measuredDecodeMs = 0;
+  let measuredReportedAtMs = startedAtMs;
   for (const turn of projection.providerTurns ?? []) {
     if (
       turn.runAttemptId === null ||
@@ -117,6 +123,27 @@ export function deriveTurnOutputProgress(
       (turn.turnTokenUsage !== undefined && turn.turnTokenUsage.usageScope !== "main_agent")
     )
       continue;
+    const report = turn.tokenUsage;
+    const liveDecode = report?.liveDecode;
+    if (
+      !terminal &&
+      report !== undefined &&
+      liveDecode !== undefined &&
+      liveDecode.outputTokens > 0 &&
+      liveDecode.decodeMs > 0 &&
+      (turn.status === "running" || turn.status === "completed")
+    ) {
+      const reportTime = Date.parse(report.updatedAt);
+      if (
+        Number.isFinite(reportTime) &&
+        reportTime >= (timestampMs(turn.startedAt) ?? startedAtMs)
+      ) {
+        measuredOutputTokens += liveDecode.outputTokens;
+        measuredDecodeMs += liveDecode.decodeMs;
+        measuredReportedAtMs = Math.max(measuredReportedAtMs, reportTime);
+        continue;
+      }
+    }
     const settledOutput =
       turn.turnTokenUsage?.usageStatus !== "unavailable"
         ? turn.turnTokenUsage?.outputTokens
@@ -136,7 +163,6 @@ export function deriveTurnOutputProgress(
       continue;
     }
     if (terminal) continue;
-    const report = turn.tokenUsage;
     if (turn.status !== "running" || report?.outputTokens === undefined || report.outputTokens <= 0)
       continue;
     const turnStartedAt = timestampMs(turn.startedAt) ?? startedAtMs;
@@ -150,16 +176,26 @@ export function deriveTurnOutputProgress(
     });
     reportedAtMs = Math.max(reportedAtMs, reportTime);
   }
+  if (measuredDecodeMs > 0) {
+    return {
+      outputTokens: measuredOutputTokens,
+      activeMs: measuredDecodeMs,
+      startedAtMs,
+      reportedAtMs: measuredReportedAtMs,
+      measuredDecode: true,
+    };
+  }
   if (samples.length === 0) return null;
 
   const windowStart = samples.reduce((min, sample) => Math.min(min, sample.startMs), startedAtMs);
-  const { blockingNonModel, effectiveNonModel, streaming } = collectRunTimingIntervals({
-    projection,
-    runId: run.id,
-    rootNodeId: run.rootNodeId,
-    windowStart,
-    windowEnd: reportedAtMs,
-  });
+  const { blockingNonModel, effectiveNonModel, streaming, verifiedStreaming } =
+    collectRunTimingIntervals({
+      projection,
+      runId: run.id,
+      rootNodeId: run.rootNodeId,
+      windowStart,
+      windowEnd: reportedAtMs,
+    });
   const blocking = mergeIntervals(blockingNonModel);
   const modelOutput = mergeIntervals(streaming);
 
@@ -170,10 +206,13 @@ export function deriveTurnOutputProgress(
     const window = sample.perResponse
       ? liveResponseWindow(blocking, modelOutput, sample.startMs, sample.endMs)
       : ([sample.startMs, sample.endMs] as const);
-    activeMs += intervalUnionMs(subtractIntervals([window], effectiveNonModel));
+    const modelSegments = subtractIntervals([window], effectiveNonModel);
+    activeMs += intervalUnionMs(subtractSegmentTtft(modelSegments, streaming, verifiedStreaming));
   }
 
-  return outputTokens > 0 ? { outputTokens, activeMs, startedAtMs, reportedAtMs } : null;
+  return outputTokens > 0
+    ? { outputTokens, activeMs, startedAtMs, reportedAtMs, ...(terminal ? { settled: true } : {}) }
+    : null;
 }
 
 function deriveLiveOutputProgress(
@@ -219,14 +258,14 @@ export function deriveDockSnapshot(
   nowMs: number,
   cached: readonly RunSummary[],
 ) {
-  const recentRuns = deriveRecentRunsTelemetry(projection, cached, nowMs);
+  const recentRuns = deriveRecentRunsTelemetry(projection, cached, nowMs, scope.environmentId);
   const run = latestDockRun(projection);
   return {
     threadMeta: scope,
     contextWindow: deriveContextWindowMetrics(projection),
     currentRun: run
       ? (recentRuns.find(({ runId }) => runId === run.id) ??
-        deriveRunTelemetry(projection, run, nowMs))
+        deriveRunTelemetry(projection, run, nowMs, scope.environmentId))
       : null,
     latestResponseTokens: latestResponseTokens(projection, run),
     liveOutputProgress: deriveLiveOutputProgress(projection, run),

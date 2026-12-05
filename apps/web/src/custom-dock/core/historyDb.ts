@@ -1,6 +1,7 @@
 import type { RunHistory, RunSummary, ThreadMeta } from "../host/types";
 
 const DATABASE = "t3-custom-dock-v1";
+const DATABASE_VERSION = 5;
 const STORE = "runSummaries";
 const LIMIT = 50;
 
@@ -18,9 +19,34 @@ export function createRunHistory(
   function open() {
     return (database ??= new Promise<IDBDatabase | null>((resolve, reject) => {
       if (!factory) return resolve(null);
-      const request = factory.open(DATABASE, 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore(STORE, { keyPath: "key" }).createIndex("scope", "scope");
+      const request = factory.open(DATABASE, DATABASE_VERSION);
+      request.onupgradeneeded = (event) => {
+        const db = request.result;
+        if (!db.objectStoreNames.contains(STORE)) {
+          db.createObjectStore(STORE, { keyPath: "key" }).createIndex("scope", "scope");
+        } else if (event.oldVersion < DATABASE_VERSION) {
+          // Preserve token/cache/timing history across schema upgrades; only invalidate stale TPS.
+          const store = request.transaction?.objectStore(STORE);
+          if (!store) return;
+          const cursorReq = store.openCursor();
+          cursorReq.onsuccess = () => {
+            const cursor = cursorReq.result;
+            if (!cursor) return;
+            const row = cursor.value as Row | undefined;
+            if (row?.summary) {
+              const { tpsEstimated: _ignored, ...rest } = row.summary;
+              cursor.update({
+                ...row,
+                summary: {
+                  ...rest,
+                  activeOutputTps: null,
+                  turnAvgOutputTps: null,
+                },
+              });
+            }
+            cursor.continue();
+          };
+        }
       };
       request.onsuccess = () => {
         const db = request.result;

@@ -1695,6 +1695,7 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
   options?: {
     readonly profileDirectory?: string;
     readonly initialToolCalls?: ReadonlyArray<EffectAcpSchema.SessionUpdate>;
+    readonly firstPromptResponse?: Deferred.Deferred<EffectAcpSchema.PromptResponse>;
     readonly steerDispatchGate?: {
       readonly reached: Deferred.Deferred<void>;
       readonly release: Deferred.Deferred<void>;
@@ -1819,6 +1820,9 @@ const openSessionWithRunningCommand = Effect.fn("openSessionWithRunningCommand")
                 content: { type: "text", text: "I'll render once the fetch finishes." },
               });
               yield* send(usage);
+              if (options?.firstPromptResponse !== undefined) {
+                return yield* Deferred.await(options.firstPromptResponse);
+              }
               if (steering?.holdsFirstPrompt === true) yield* Deferred.await(steered);
               return { stopReason: "end_turn" as const };
             }),
@@ -4592,6 +4596,92 @@ describe("AntigravityAdapterV2 work after the prompt ends", () => {
       }).pipe(Effect.provide(layerSession)),
   );
 });
+
+it.effect("publishes Antigravity step usage during a tool phase and keeps ACP settlement", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const profile = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-live-adapter-" });
+    const conversations = path.join(profile, "antigravity-acp", "conversations");
+    yield* fs.makeDirectory(conversations, { recursive: true });
+    using db = new NodeSqlite.DatabaseSync(path.join(conversations, "mock-session-1.db"));
+    db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
+    const append = db.prepare("INSERT INTO gen_metadata VALUES (?, ?)");
+    // chatModel { usage { input: 32, output: 80, reasoning: 32 }, streamingDuration { seconds: 1 } }
+    const step = Uint8Array.from([0x0a, 12, 0x22, 6, 0x10, 32, 0x18, 80, 0x48, 32, 0x62, 2, 8, 1]);
+    append.run(0, step);
+    const firstPromptResponse = yield* Deferred.make<EffectAcpSchema.PromptResponse>();
+    const session = yield* openSessionWithRunningCommand({}, undefined, undefined, {
+      profileDirectory: profile,
+      initialToolCalls: [],
+      firstPromptResponse,
+    });
+    yield* session.startTurn(1, false);
+    yield* session.until(
+      (event) =>
+        event.type === "provider_thread.updated" &&
+        event.providerThread.contextUsage?.maxTokens === 1048576,
+    );
+    append.run(1, step);
+    yield* session.send({
+      sessionUpdate: "tool_call",
+      ...session.command,
+      status: "in_progress",
+    });
+    const observed = yield* session.until(
+      (event) =>
+        event.type === "provider_turn.updated" &&
+        event.providerTurn.status === "running" &&
+        event.providerTurn.tokenUsage?.outputTokens === 80,
+    );
+    const live = observed.at(-1);
+    assert.deepEqual(
+      live?.type === "provider_turn.updated" && live.providerTurn.tokenUsage?.liveDecode,
+      {
+        outputTokens: 80,
+        decodeMs: 1000,
+      },
+    );
+    assert.equal(
+      live?.type === "provider_turn.updated" && live.providerTurn.tokenUsage?.maxTokens,
+      1048576,
+    );
+
+    append.run(2, step);
+    yield* TestClock.adjust("1 second");
+    yield* session.until(
+      (event) =>
+        event.type === "provider_turn.updated" &&
+        event.providerTurn.status === "running" &&
+        event.providerTurn.tokenUsage?.liveDecode?.outputTokens === 160,
+    );
+    append.run(3, step);
+    yield* session.send({
+      sessionUpdate: "tool_call_update",
+      ...session.command,
+      status: "completed",
+    });
+    yield* Deferred.succeed(firstPromptResponse, {
+      stopReason: "end_turn",
+      usage: { inputTokens: 52, outputTokens: 250, thoughtTokens: 96, totalTokens: 302 },
+    });
+    const events = yield* session.throughTerminal;
+    const settled = events.findLast((event) => event.type === "provider_turn.updated");
+    assert.isTrue(settled?.type === "provider_turn.updated");
+    if (settled?.type !== "provider_turn.updated") return;
+    assert.equal(settled.providerTurn.status, "completed");
+    assert.deepEqual(settled.providerTurn.tokenUsage?.liveDecode, {
+      outputTokens: 240,
+      decodeMs: 3000,
+    });
+    assert.equal(settled.providerTurn.turnTokenUsage?.outputTokens, 250);
+    assert.equal(settled.providerTurn.turnTokenUsage?.reasoningTokens, 96);
+    append.run(4, step);
+    yield* TestClock.adjust("3 seconds");
+    const remaining = yield* Queue.clear(session.events);
+    assert.isFalse(remaining.some((event) => event.type === "provider_turn.updated"));
+  }).pipe(Effect.provide(layerSession)),
+);
 
 describe("AntigravityAdapterV2 executed model", () => {
   // agy names the model that answered on each PLANNER_RESPONSE step of its native transcript;

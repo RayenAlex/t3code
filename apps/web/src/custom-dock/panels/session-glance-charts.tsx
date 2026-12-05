@@ -145,7 +145,7 @@ export function SessionGlanceCharts({ runs }: { readonly runs: readonly RunTelem
     maximumFractionDigits: 1,
   });
   const format = (value: number) => number.format(value);
-  const rates = newest.map((run) => run.activeOutputTps ?? run.turnAvgOutputTps);
+  const rates = newest.map((run) => run.activeOutputTps);
   const hit = newest.map((run) => run.cacheHitRate);
   const tokenSeries = [
     {

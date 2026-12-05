@@ -256,7 +256,7 @@ it("shows an estimated live rate, then the matched response rate without substit
       },
     }),
   );
-  await expect.element(rate).not.toBeInTheDocument();
+  await expect.element(screen.getByText("≈36.0 tok/s", { exact: true })).toBeVisible();
   await act(async () => {
     await emitThreadEvent(sample.id, {
       type: "provider-turn.updated",
@@ -293,10 +293,14 @@ it("shows an estimated live rate, then the matched response rate without substit
       payload: { ...run, status: "completed", completedAt: runEnd },
     }),
   );
+  // Once settled, Composer aligns with Session Glance's post-TTFT whole-turn rate (160 tok / 3s = 53.3 tok/s).
   await expect
-    .element(screen.getByRole("img", { name: "Response rate after first text: 50.0 tok/s" }))
+    .element(
+      screen.getByRole("img", {
+        name: "Turn output rate (tools, waits, and first-token wait excluded): 53.3 tok/s",
+      }),
+    )
     .toBeVisible();
-  await expect.element(screen.getByText("40.0 tok/s", { exact: true })).not.toBeInTheDocument();
   await screen.getByRole("button", { name: /Context window:/ }).click();
   const details = page.getByRole("dialog", { name: "Context window" });
   await expect.element(details.getByText("Turn average: 40 tok/s")).toBeVisible();
@@ -380,7 +384,7 @@ it("shows the reported turn rate in a neutral colour and leaves it hidden until 
   await expect
     .element(
       screen.getByRole("img", {
-        name: "Turn average output rate (tools and waits excluded, first-token wait included): 100.0 tok/s",
+        name: "Turn output rate (tools, waits, and first-token wait excluded): 100.0 tok/s",
       }),
     )
     .toBeVisible();
@@ -408,36 +412,45 @@ it("shows the reported turn rate in a neutral colour and leaves it hidden until 
   };
   await act(() => emitThreadEvent(sample.id, { type: "turn-item.updated", payload: item }));
   await expect
-    .element(screen.getByRole("img", { name: "Estimated output rate: 96.0 tok/s" }))
+    .element(
+      screen.getByRole("img", {
+        name: "Turn output rate (tools, waits, and first-token wait excluded): 100.0 tok/s",
+      }),
+    )
     .toBeVisible();
   expect(sampled).toHaveBeenCalled();
   expect(tone()).not.toMatch(/text-(warning|success)-foreground/);
+  const longReply = {
+    ...item,
+    text: "a".repeat(480),
+    updatedAt: at(6),
+    outputTiming: { ...outputTiming, lastDeltaAtMs: ms(6) },
+  };
   await act(() =>
     emitThreadEvent(sample.id, {
       type: "turn-item.updated",
-      payload: { ...item, text: "a".repeat(144) },
+      payload: longReply,
     }),
   );
   await expect
-    .element(screen.getByRole("img", { name: "Estimated output rate: 144.0 tok/s" }))
+    .element(screen.getByRole("img", { name: "Estimated output rate: 120.0 tok/s" }))
     .toBeVisible();
   expect(tone()).not.toMatch(/text-(warning|success)-foreground/);
   await act(() =>
     emitThreadEvent(sample.id, {
       type: "turn-item.updated",
       payload: {
-        ...item,
-        text: "a".repeat(144),
+        ...longReply,
         streaming: false,
         status: "completed",
-        completedAt: at(5.25),
+        completedAt: at(6),
       },
     }),
   );
   await expect
     .element(
       screen.getByRole("img", {
-        name: "Turn average output rate (tools and waits excluded, first-token wait included): 100.0 tok/s",
+        name: "Turn output rate (tools, waits, and first-token wait excluded): 100.0 tok/s",
       }),
     )
     .toBeVisible();
@@ -556,11 +569,12 @@ it("keeps the settled turn output rate for providers without responseCompletion"
     });
   });
 
-  // 6s turn minus 2s tool = 4s active model time -> 320 / 4s = 80.0 tok/s.
+  // 6s turn minus 2s tool, 1s post-tool TTFT, and 0.85s inferred TTFT on the silent pre-tool step
+  // = 2.15s decode time -> 320 / 2.15s = 148.8 tok/s.
   await expect
     .element(
       screen.getByRole("img", {
-        name: "Turn average output rate (tools and waits excluded, first-token wait included): 80.0 tok/s",
+        name: "Turn output rate (tools, waits, and first-token wait excluded): 148.8 tok/s",
       }),
     )
     .toBeVisible();
@@ -654,7 +668,7 @@ it("estimates live thinking rate for providers without mid-turn usage and holds 
     });
   });
   await expect
-    .element(screen.getByRole("img", { name: "Estimated output rate: 60.0 tok/s" }))
+    .element(screen.getByRole("img", { name: "Estimated output rate: 50.0 tok/s" }))
     .toBeVisible();
 
   // Opening a second thinking block below MIN_SPAN_MS keeps the previous thinking rate without blinking.
@@ -687,7 +701,7 @@ it("estimates live thinking rate for providers without mid-turn usage and holds 
     });
   });
   await expect
-    .element(screen.getByRole("img", { name: "Estimated output rate: 60.0 tok/s" }))
+    .element(screen.getByRole("img", { name: "Estimated output rate: 50.0 tok/s" }))
     .toBeVisible();
 
   await act(() =>
@@ -778,12 +792,194 @@ it("estimates live thinking rate for providers without mid-turn usage and holds 
       payload: { ...run, status: "completed", completedAt: at(10) },
     });
   });
-  // 10s turn minus 2s command = 8s active model time -> 640 / 8s = 80.0 tok/s.
+  // 10s turn minus 2s command and 2s TTFT (1s per model call) = 6s decode time -> 640 / 6s = 106.7 tok/s.
   await expect
     .element(
       screen.getByRole("img", {
-        name: "Turn average output rate (tools and waits excluded, first-token wait included): 80.0 tok/s",
+        name: "Turn output rate (tools, waits, and first-token wait excluded): 106.7 tok/s",
       }),
     )
     .toBeVisible();
+});
+
+it("keeps the same chip through thinking and holds the recent rate until the reply spans 800ms", async () => {
+  await page.viewport(1280, 800);
+  using _style = appStyles();
+  const sample = threadWithHistory("context-meter-recent", 1);
+  const originalRun = sample.runs[0]!;
+  const prevRun = {
+    ...originalRun,
+    modelSelection: { ...originalRun.modelSelection, model: "recent-rate-fixture" },
+  };
+  const start = prevRun.startedAt!;
+  const prevEnd = DateTime.add(start, { seconds: 5 });
+  const nextStart = DateTime.add(prevEnd, { seconds: 10 });
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(DateTime.toEpochMillis(nextStart));
+  const prevProviderThreadId = ProviderThreadId.make("recent-prev-provider");
+  const prevRootNodeId = NodeId.make("recent-prev-root");
+  const prevAttemptId = RunAttemptId.make("recent-prev-attempt");
+  const prevTurnId = ProviderTurnId.make("recent-prev-turn");
+  const settledPrevRun = {
+    ...prevRun,
+    completedAt: prevEnd,
+    providerThreadId: prevProviderThreadId,
+    rootNodeId: prevRootNodeId,
+    activeAttemptId: prevAttemptId,
+  };
+  const next = {
+    ...prevRun,
+    id: `${prevRun.id}-next` as typeof prevRun.id,
+    ordinal: 2,
+    requestedAt: nextStart,
+    startedAt: nextStart,
+    workStartedAt: nextStart,
+  };
+  const current = runningTurn({ ...sample, runs: [next] }, "recent-current");
+  const nextRun = current.run;
+
+  using _environment = installFakeEnvironment([
+    {
+      ...sample,
+      runs: [settledPrevRun, nextRun],
+    },
+  ]);
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${sample.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+
+  await act(async () => {
+    await emitThreadEvent(sample.id, {
+      type: "run-attempt.updated",
+      payload: {
+        id: prevAttemptId,
+        runId: settledPrevRun.id,
+        rootNodeId: prevRootNodeId,
+        providerInstanceId: settledPrevRun.providerInstanceId,
+        providerThreadId: prevProviderThreadId,
+        providerTurnId: prevTurnId,
+        attemptOrdinal: 1,
+        reason: "initial" as const,
+        status: "completed" as const,
+        startedAt: settledPrevRun.startedAt,
+        completedAt: prevEnd,
+      },
+    });
+    await emitThreadEvent(sample.id, {
+      type: "provider-turn.updated",
+      payload: {
+        id: prevTurnId,
+        nodeId: prevRootNodeId,
+        providerThreadId: prevProviderThreadId,
+        runAttemptId: prevAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "completed" as const,
+        startedAt: settledPrevRun.startedAt,
+        completedAt: prevEnd,
+        turnTokenUsage: {
+          usageScope: "main_agent" as const,
+          usageStatus: "complete" as const,
+          inputTokens: 100,
+          outputTokens: 250,
+          hasSubagents: false,
+        },
+      },
+    });
+  });
+
+  const recent = screen.getByRole("img", { name: "Recent output rate (same model): 50.0 tok/s" });
+  await expect.element(recent).toBeVisible();
+  const chip = recent.element();
+  expect(chip.className).toContain("text-muted-foreground/70");
+
+  const reasoning = {
+    id: TurnItemId.make("recent-live-thinking"),
+    threadId: sample.id,
+    runId: nextRun.id,
+    nodeId: current.turn.nodeId,
+    providerThreadId: current.providerThreadId,
+    providerTurnId: current.providerTurnId,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 1,
+    title: null,
+    status: "running" as const,
+    type: "reasoning" as const,
+    text: "a".repeat(200),
+    streaming: true,
+    startedAt: nextStart,
+    completedAt: null,
+    updatedAt: DateTime.add(nextStart, { seconds: 1 }),
+  };
+  await act(async () => {
+    await emitThreadEvent(sample.id, { type: "run-attempt.updated", payload: current.attempt });
+    await emitThreadEvent(sample.id, { type: "provider-turn.updated", payload: current.turn });
+    await emitThreadEvent(sample.id, { type: "turn-item.updated", payload: reasoning });
+  });
+  const thinking = screen.getByRole("img", { name: "Estimated output rate: 50.0 tok/s" });
+  expect(chip.getAttribute("aria-label")).toBe("Estimated output rate: 50.0 tok/s");
+  await expect.element(thinking).toBeVisible();
+  expect(thinking.element()).toBe(chip);
+
+  const replyStart = reasoning.updatedAt;
+  const reply = {
+    ...assistantItem(sample.id, nextRun.id, "recent-live-reply", 2, "a".repeat(40), true),
+    providerThreadId: current.providerThreadId,
+    providerTurnId: current.providerTurnId,
+    startedAt: replyStart,
+    updatedAt: DateTime.add(replyStart, { milliseconds: 100 }),
+  };
+  await act(async () => {
+    await emitThreadEvent(sample.id, {
+      type: "turn-item.updated",
+      payload: { ...reasoning, status: "completed", streaming: false, completedAt: replyStart },
+    });
+    await emitThreadEvent(sample.id, { type: "turn-item.updated", payload: reply });
+  });
+  await expect.element(recent).toBeVisible();
+  expect(recent.element()).toBe(chip);
+  expect(chip.textContent).toBe("≈50.0 tok/s");
+
+  await act(() =>
+    emitThreadEvent(sample.id, {
+      type: "turn-item.updated",
+      payload: {
+        ...reply,
+        text: "a".repeat(256),
+        updatedAt: DateTime.add(replyStart, { milliseconds: 800 }),
+      },
+    }),
+  );
+  const streamed = screen.getByRole("img", { name: "Estimated output rate: 80.0 tok/s" });
+  await expect.element(streamed).toBeVisible();
+  expect(streamed.element()).toBe(chip);
+
+  const replyEnd = DateTime.add(replyStart, { seconds: 1 });
+  await act(async () => {
+    await emitThreadEvent(sample.id, {
+      type: "turn-item.updated",
+      payload: {
+        ...reply,
+        status: "completed",
+        streaming: false,
+        text: "a".repeat(384),
+        completedAt: replyEnd,
+        updatedAt: replyEnd,
+        outputTiming: {
+          firstDeltaAtMs: DateTime.toEpochMillis(replyStart),
+          lastDeltaAtMs: DateTime.toEpochMillis(replyEnd),
+        },
+      },
+    });
+    await emitThreadEvent(sample.id, {
+      type: "run.updated",
+      payload: { ...nextRun, status: "completed", completedAt: replyEnd },
+    });
+  });
+  const settled = screen.getByRole("img", { name: "Estimated output rate: 96.0 tok/s" });
+  await expect.element(settled).toBeVisible();
+  expect(settled.element()).toBe(chip);
 });

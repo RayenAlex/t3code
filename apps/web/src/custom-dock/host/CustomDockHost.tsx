@@ -713,8 +713,11 @@ function DockThread({
         setSampled(null);
         return;
       }
+      const fullProjection = appAtomRegistry.get(
+        environmentThreadDetails.threadAtom(activeScope),
+      )?.projection;
       const snapshot = deriveDockSnapshot(
-        projection,
+        fullProjection ?? projection,
         activeScope,
         toServerClock(activeScope.environmentId, Date.now()),
         cached,
@@ -757,6 +760,7 @@ function DockThread({
       runStartedAtMs,
       providerProgress: currentSampled?.snapshot.liveOutputProgress ?? null,
       serverNowMs: toServerClock(activeScope.environmentId, nowMs),
+      environmentId: activeScope.environmentId,
     });
   };
   return (

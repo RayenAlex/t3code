@@ -65,20 +65,29 @@ function isBlockingToolItem(item: ThreadStructureTurnItem): boolean {
 
 export function estimateTextTokens(text: string): number {
   let cjk = 0;
-  let other = 0;
+  let alnumSpace = 0;
+  let symbols = 0;
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
     if (
       (code >= 0x2e80 && code <= 0x9fff) ||
       (code >= 0xac00 && code <= 0xd7af) ||
-      (code >= 0xf900 && code <= 0xfaff)
+      (code >= 0xf900 && code <= 0xfaff) ||
+      (code >= 0xff00 && code <= 0xffef)
     ) {
       cjk += 1;
+    } else if (
+      (code >= 48 && code <= 57) ||
+      (code >= 65 && code <= 90) ||
+      (code >= 97 && code <= 122) ||
+      code === 32
+    ) {
+      alnumSpace += 1;
     } else {
-      other += 1;
+      symbols += 1;
     }
   }
-  return cjk / 1.5 + other / 4;
+  return cjk / 1.5 + alnumSpace / 4 + symbols / 1.6;
 }
 
 function estimateSerializedTokens(value: unknown): number {
@@ -132,7 +141,7 @@ export function estimateToolCallInputTokens(item: ThreadStructureTurnItem): numb
   }
 }
 
-export function isModelOutputItem<T extends { readonly type: string }>(
+function isModelOutputItem<T extends { readonly type: string }>(
   item: T,
 ): item is Extract<T, { readonly type: "assistant_message" | "reasoning" | "proposed_plan" }> {
   return (
@@ -141,6 +150,28 @@ export function isModelOutputItem<T extends { readonly type: string }>(
 }
 
 export type TimeInterval = readonly [start: number, end: number];
+export type ObservedStreamSpan = {
+  readonly start: number;
+  readonly end: number;
+  readonly tokens: number;
+};
+
+const MAX_OBSERVED_STREAM_SPANS = 64;
+const observedStreamSpans = new Map<string, ObservedStreamSpan>();
+
+/** Records a verified multi-delta live streaming span and delta token count for a model output item. */
+export function recordObservedStreamSpan(key: string, span: ObservedStreamSpan) {
+  if (!observedStreamSpans.has(key) && observedStreamSpans.size >= MAX_OBSERVED_STREAM_SPANS) {
+    const oldest = observedStreamSpans.keys().next().value;
+    if (oldest !== undefined) observedStreamSpans.delete(oldest);
+  }
+  observedStreamSpans.set(key, span);
+}
+
+/** Reads a verified multi-delta live streaming span observed for a model output item. */
+export function getObservedStreamSpan(key: string): ObservedStreamSpan | null {
+  return observedStreamSpans.get(key) ?? null;
+}
 
 export function mergeIntervals(intervals: readonly TimeInterval[]): TimeInterval[] {
   const valid = intervals
@@ -164,6 +195,97 @@ export function intervalUnionMs(intervals: readonly TimeInterval[]): number {
     total += end - start;
   }
   return total;
+}
+
+const TTFT_MIN_DECODE_MS = 500;
+const SILENT_SEGMENT_MAX_TTFT_RATIO = 0.85;
+
+function median(values: readonly number[]): number {
+  const sorted = values.toSorted((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * Trims leading TTFT wait before the first model output token in each non-tool model segment.
+ * Verified output overlapping from an earlier segment suppresses TTFT trimming for that segment,
+ * while silent tool-call segments infer TTFT from the same run's observed segments.
+ */
+export function subtractSegmentTtft(
+  segments: ReadonlyArray<TimeInterval>,
+  modelOutput: ReadonlyArray<TimeInterval>,
+  verifiedOutput: ReadonlyArray<TimeInterval> = [],
+): TimeInterval[] {
+  const observedTtfts: number[] = [];
+  const classified = segments.map(([segStart, segEnd]) => {
+    const hasVerifiedEarlierOverlap = verifiedOutput.some(
+      ([outStart, outEnd]) => outStart < segStart && outEnd > segStart,
+    );
+    let firstStartInSeg: number | null = null;
+    let hasEarlierOverlap = hasVerifiedEarlierOverlap;
+    if (!hasVerifiedEarlierOverlap) {
+      for (const [outStart, outEnd] of modelOutput) {
+        if (outEnd <= segStart || outStart >= segEnd) continue;
+        if (outStart >= segStart) {
+          if (firstStartInSeg === null || outStart < firstStartInSeg) {
+            firstStartInSeg = outStart;
+          }
+        } else {
+          hasEarlierOverlap = true;
+        }
+      }
+      if (firstStartInSeg !== null && firstStartInSeg > segStart) {
+        observedTtfts.push(firstStartInSeg - segStart);
+      }
+    }
+    return {
+      segStart,
+      segEnd,
+      firstStartInSeg,
+      hasEarlierOverlap,
+      hasVerifiedEarlierOverlap,
+    };
+  });
+
+  const inferredTtft = observedTtfts.length > 0 ? median(observedTtfts) : null;
+  const singleSegment = segments.length === 1;
+  const trimmed: TimeInterval[] = [];
+
+  for (const {
+    segStart,
+    segEnd,
+    firstStartInSeg,
+    hasEarlierOverlap,
+    hasVerifiedEarlierOverlap,
+  } of classified) {
+    if (hasVerifiedEarlierOverlap) {
+      trimmed.push([segStart, segEnd]);
+      continue;
+    }
+    if (firstStartInSeg !== null) {
+      const decodeMs = segEnd - firstStartInSeg;
+      if (singleSegment && decodeMs < TTFT_MIN_DECODE_MS) {
+        trimmed.push([segStart, segEnd]);
+      } else if (decodeMs > 0) {
+        trimmed.push([firstStartInSeg, segEnd]);
+      }
+      continue;
+    }
+    if (hasEarlierOverlap || inferredTtft === null) {
+      trimmed.push([segStart, segEnd]);
+      continue;
+    }
+    const segDur = segEnd - segStart;
+    if (segDur < TTFT_MIN_DECODE_MS) {
+      continue;
+    }
+    const trimMs = Math.min(inferredTtft, segDur * SILENT_SEGMENT_MAX_TTFT_RATIO);
+    if (segEnd > segStart + trimMs) {
+      trimmed.push([segStart + trimMs, segEnd]);
+    }
+  }
+
+  return trimmed;
 }
 
 export function subtractIntervals(
@@ -213,14 +335,18 @@ export function collectRunTimingIntervals(input: {
   readonly blockingToolAndWait: TimeInterval[];
   readonly blockingNonModel: TimeInterval[];
   readonly streaming: TimeInterval[];
+  readonly verifiedStreaming: TimeInterval[];
   readonly effectiveNonModel: TimeInterval[];
 } {
   const { projection, runId, rootNodeId, windowStart = null, windowEnd } = input;
   const waits: TimeInterval[] = [];
   const tools: TimeInterval[] = [];
   const blockingToolAndWait: TimeInterval[] = [];
+  const subagents: TimeInterval[] = [];
   const blockingNonModel: TimeInterval[] = [];
   const streaming: TimeInterval[] = [];
+  const verifiedStreaming: TimeInterval[] = [];
+  const trustedSubagentStreaming: TimeInterval[] = [];
   let hasPendingWait = false;
 
   if (windowStart != null && windowEnd != null && windowEnd <= windowStart) {
@@ -231,6 +357,7 @@ export function collectRunTimingIntervals(input: {
       blockingToolAndWait,
       blockingNonModel,
       streaming,
+      verifiedStreaming,
       effectiveNonModel: [],
     };
   }
@@ -293,22 +420,47 @@ export function collectRunTimingIntervals(input: {
         (item.status === "pending" || item.status === "running" || item.status === "waiting"
           ? windowEnd
           : null);
+      pushClipped(subagents, from, to);
       pushClipped(blockingNonModel, from, to);
       continue;
     }
     if (isModelOutputItem(item)) {
-      const from = timestampMs(item.startedAt);
+      const rawTiming =
+        item.type === "assistant_message" && "outputTiming" in item ? item.outputTiming : undefined;
+      const timing =
+        rawTiming !== null &&
+        typeof rawTiming === "object" &&
+        "firstDeltaAtMs" in rawTiming &&
+        "lastDeltaAtMs" in rawTiming &&
+        typeof rawTiming.firstDeltaAtMs === "number" &&
+        typeof rawTiming.lastDeltaAtMs === "number"
+          ? { firstDeltaAtMs: rawTiming.firstDeltaAtMs, lastDeltaAtMs: rawTiming.lastDeltaAtMs }
+          : undefined;
+      const from = timing?.firstDeltaAtMs ?? timestampMs(item.startedAt);
       const updated = "updatedAt" in item ? timestampMs(item.updatedAt) : null;
       const active = item.streaming || item.status === "running";
-      const to = active
-        ? (updated ?? timestampMs(item.completedAt) ?? windowEnd)
-        : (timestampMs(item.completedAt) ?? updated);
+      const to =
+        timing !== undefined
+          ? timing.lastDeltaAtMs
+          : active
+            ? (updated ?? timestampMs(item.completedAt) ?? windowEnd)
+            : (timestampMs(item.completedAt) ?? updated);
       pushClipped(streaming, from, to);
+      if (timing !== undefined) {
+        pushClipped(verifiedStreaming, timing.firstDeltaAtMs, timing.lastDeltaAtMs);
+        pushClipped(trustedSubagentStreaming, timing.firstDeltaAtMs, timing.lastDeltaAtMs);
+      } else if (item.streaming && updated !== null) {
+        pushClipped(trustedSubagentStreaming, from, updated);
+      }
     }
   }
 
-  // Keep any interval where the main model was actively streaming (e.g. alongside a background task).
-  const effectiveNonModel = subtractIntervals(blockingNonModel, streaming);
+  // Only delta-timed streaming carves out blocking tools/waits; subagents also preserve active
+  // live streaming but never lazily-closed completed ACP spans.
+  const effectiveNonModel = mergeIntervals([
+    ...subtractIntervals(blockingToolAndWait, verifiedStreaming),
+    ...subtractIntervals(subagents, trustedSubagentStreaming),
+  ]);
   return {
     waits: mergeIntervals(waits),
     hasPendingWait,
@@ -316,6 +468,7 @@ export function collectRunTimingIntervals(input: {
     blockingToolAndWait,
     blockingNonModel,
     streaming,
+    verifiedStreaming,
     effectiveNonModel,
   };
 }

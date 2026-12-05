@@ -24113,8 +24113,9 @@
   "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " токенов"],
   "f31d19ef9ce949b7": ["Скорость ответа после появления первого текста: ", ["rate"]],
   "7d42d4555b9959e7": ["Оценка скорости вывода: ", ["rate"]],
-  "4094f916ecb0c818": [
-    "Средняя скорость вывода за ход (без инструментов и ожиданий, с учётом ожидания первого токена): ",
+  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
+  "ea517ef0a9cabd09": [
+    "Turn output rate (tools, waits, and first-token wait excluded): ",
     ["rate"]
   ],
   "ea01a586b5019c7c": "Git Log",

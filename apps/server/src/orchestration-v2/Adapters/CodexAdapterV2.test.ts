@@ -4246,6 +4246,116 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         event.type === "message.updated" && event.message.role === "assistant",
     );
 
+  it.effect("reports cumulative decode across parallel commands and a tool-only step", () =>
+    Effect.gen(function* () {
+      const nativeThreadId = "decode-thread";
+      const nativeTurnId = "decode-turn";
+      const prompt = "Inspect the fixtures.";
+      const baseMs = 1_782_622_440_000;
+      const emit = (method: string, offsetMs: number, params: Record<string, unknown>) => ({
+        type: "emit_inbound" as const,
+        label: `${method}-${offsetMs}`,
+        frame: {
+          method,
+          emittedAtMs: baseMs + offsetMs,
+          params: { threadId: nativeThreadId, turnId: nativeTurnId, ...params },
+        },
+      });
+      const command = (id: string, offsetMs: number, completed = false) =>
+        emit(completed ? "item/completed" : "item/started", offsetMs, {
+          [completed ? "completedAtMs" : "startedAtMs"]: baseMs + offsetMs,
+          item: {
+            type: "commandExecution",
+            id,
+            command: "cat fixture",
+            cwd: "/workspace",
+            processId: null,
+            source: "unifiedExecStartup",
+            status: completed ? "completed" : "inProgress",
+            commandActions: [{ type: "unknown", command: "cat fixture" }],
+            aggregatedOutput: completed ? "result" : null,
+            exitCode: completed ? 0 : null,
+            durationMs: completed ? 6000 : null,
+          },
+        });
+      const usage = (offsetMs: number, last: number, total: number) => {
+        const count = (outputTokens: number) => ({
+          inputTokens: 100,
+          cachedInputTokens: 0,
+          outputTokens,
+          reasoningOutputTokens: 0,
+          totalTokens: 100 + outputTokens,
+        });
+        return emit("thread/tokenUsage/updated", offsetMs, {
+          tokenUsage: { total: count(total), last: count(last), modelContextWindow: 200_000 },
+        });
+      };
+      const harness = yield* makeCodexReplayHarness(
+        makeCodexReplayTranscript({
+          scenario: "decode-across-parallel-commands",
+          entries: [
+            ...codexReplayPreamble({ nativeThreadId, nativeTurnId, prompt }),
+            emit("item/started", 1000, {
+              startedAtMs: baseMs + 1000,
+              item: { type: "reasoning", id: "thinking", summary: [], content: [] },
+            }),
+            emit("item/reasoning/textDelta", 1100, {
+              itemId: "thinking",
+              contentIndex: 0,
+              delta: "Inspect",
+            }),
+            command("parallel-one", 4000),
+            command("parallel-two", 4010),
+            command("parallel-one", 10_000, true),
+            command("parallel-two", 10_050, true),
+            usage(10_060, 600, 600),
+            command("tool-only", 11_000),
+            command("tool-only", 17_000, true),
+            usage(17_010, 25, 625),
+            emit("item/agentMessage/delta", 20_000, { itemId: "reply", delta: "Done." }),
+            usage(22_000, 200, 825),
+            usage(22_010, 200, 825),
+            emit("turn/completed", 22_020, {
+              turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+            }),
+          ],
+        }),
+      );
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("codex-live-decode"),
+          text: prompt,
+        }),
+      );
+      yield* harness.firstTerminal;
+      assert.deepEqual(
+        harness.events.flatMap((event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.tokenUsage !== undefined
+            ? [event.providerTurn.tokenUsage.liveDecode]
+            : [],
+        ),
+        [
+          { outputTokens: 600, decodeMs: 3000 },
+          { outputTokens: 600, decodeMs: 3000 },
+          { outputTokens: 800, decodeMs: 5000 },
+          { outputTokens: 800, decodeMs: 5000 },
+        ],
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("keeps an asynchronous Codex question actionable after the turn completes", () =>
     Effect.gen(function* () {
       const nativeThreadId = "async-question-thread";

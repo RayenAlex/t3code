@@ -3925,6 +3925,46 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest)),
   );
 
+  it.effect("times only ACP assistant deltas and preserves their timing when a tool starts", () =>
+    Effect.gen(function* () {
+      const before = yield* Clock.currentTimeMillis;
+      const events = yield* runScriptedTextTurn([
+        answer(undefined, "First "),
+        { advance: "200 millis" },
+        answer(undefined, "second."),
+        { advance: "2 seconds" },
+        answer(undefined, ""),
+        {
+          sessionUpdate: "tool_call",
+          toolCallId: "timed-tool",
+          title: "Read",
+          kind: "read",
+          status: "in_progress",
+        },
+        agentMessage("replacement", "Already complete."),
+        { advance: "1 second" },
+        agentMessage("replacement", "Already complete. Still a snapshot."),
+      ]);
+      const replies = Array.from(events).flatMap((event) =>
+        event.type === "turn_item.updated" &&
+        event.turnItem.type === "assistant_message" &&
+        !event.turnItem.streaming
+          ? [event.turnItem]
+          : [],
+      );
+      assert.deepEqual(
+        replies.map(({ text, outputTiming }) => ({ text, outputTiming })),
+        [
+          {
+            text: "First second.",
+            outputTiming: { firstDeltaAtMs: before, lastDeltaAtMs: before + 200 },
+          },
+          { text: "Already complete. Still a snapshot.", outputTiming: undefined },
+        ],
+      );
+    }).pipe(Effect.provide(layerTest)),
+  );
+
   it.effect("ignores a text flush scheduled before an ACP segment resumed", () =>
     Effect.gen(function* () {
       const events = yield* runScriptedTextTurn([

@@ -104,6 +104,7 @@ import * as CodexClient from "effect-codex-app-server/client";
 import * as CodexErrors from "effect-codex-app-server/errors";
 import * as CodexSchema from "effect-codex-app-server/schema";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
@@ -331,6 +332,22 @@ export function codexProviderTurnTokenUsage(
     updatedAt,
   };
 }
+
+function codexEmittedAtMs(stamp: unknown): number | undefined {
+  return typeof stamp === "number" && Number.isSafeInteger(stamp) && stamp >= 0 ? stamp : undefined;
+}
+
+const CODEX_DECODE_BOUNDARY_TOOLS = new Set<CodexSchema.V2ItemStartedNotification["item"]["type"]>([
+  "commandExecution",
+  "mcpToolCall",
+  "dynamicToolCall",
+  "fileChange",
+  "collabAgentToolCall",
+  "webSearch",
+  "imageView",
+  "imageGeneration",
+  "sleep",
+]);
 const CODEX_ASSISTANT_DELTA_FLUSH_INTERVAL_MS = 50;
 // Plan flushes store three copies; use the client's assistant-text cadence.
 const CODEX_PLAN_DELTA_FLUSH_INTERVAL_MS = 400;
@@ -4500,9 +4517,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           payload: { turnId: string; itemId: string; delta: string },
           stream: "summary" | "content",
           index: number,
+          emittedAtMs: number | undefined,
         ) {
           const context = yield* awaitActiveTurn(payload.turnId);
           if (context === undefined || payload.delta.length === 0) return;
+          if (context.subagent === null) {
+            getOrCreateResponseTiming(context).firstOutputAtMs ??=
+              emittedAtMs ?? (yield* Clock.currentTimeMillis);
+          }
           yield* completeProviderRetry(context, yield* DateTime.now);
           const itemId = reasoningPartKey(payload.turnId, payload.itemId, stream, index);
           // Reserve positions before delayed flushes so later tools stay after them.
@@ -4534,7 +4556,11 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         type CodexResponseCompletion = NonNullable<
           OrchestrationV2ProviderTurn["tokenUsage"]
         >["responseCompletion"];
+        type CodexLiveDecode = NonNullable<OrchestrationV2ProviderTurn["tokenUsage"]>["liveDecode"];
         interface CodexTurnResponseTimingState {
+          firstOutputAtMs?: number | undefined;
+          firstPostOutputToolAtMs?: number | undefined;
+          liveDecodeTotals?: CodexLiveDecode;
           textItemId: string | null | undefined;
           pending:
             | {
@@ -4560,6 +4586,32 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           return state;
         };
         const responseTiming = {
+          closeDecodeWindow(
+            context: ActiveCodexTurnContext,
+            outputAdvanced: boolean,
+            completedAtMs: number,
+            outputTokens: number,
+          ): CodexLiveDecode {
+            const state = responseTimingByTurn.get(context);
+            if (context.subagent !== null || state === undefined) return undefined;
+            if (outputAdvanced) {
+              const firstOutputAtMs = state.firstOutputAtMs;
+              const endAtMs = state.firstPostOutputToolAtMs ?? completedAtMs;
+              state.firstOutputAtMs = undefined;
+              state.firstPostOutputToolAtMs = undefined;
+              if (firstOutputAtMs !== undefined && outputTokens > 0) {
+                const decodeMs = Math.round(endAtMs - firstOutputAtMs);
+                if (decodeMs >= 500 && (outputTokens * 1000) / decodeMs <= 10_000) {
+                  const totals = state.liveDecodeTotals;
+                  state.liveDecodeTotals = {
+                    outputTokens: (totals?.outputTokens ?? 0) + outputTokens,
+                    decodeMs: (totals?.decodeMs ?? 0) + decodeMs,
+                  };
+                }
+              }
+            }
+            return state.liveDecodeTotals;
+          },
           discardPending(context: ActiveCodexTurnContext, nativeItemId: string) {
             const state = responseTimingByTurn.get(context);
             if (state !== undefined && state.pending?.nativeItemId !== nativeItemId) {
@@ -5610,18 +5662,18 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
         yield* client.handleServerNotification("item/agentMessage/delta", (payload, notification) =>
           Effect.gen(function* () {
+            const emittedAtMs =
+              codexEmittedAtMs(notification.emittedAtMs) ?? (yield* Clock.currentTimeMillis);
             const context = (yield* Ref.get(activeTurns)).get(payload.turnId);
             if (context !== undefined) {
               if (payload.delta.length > 0 && !context.asyncMessageIds.has(payload.itemId)) {
+                if (context.subagent === null) {
+                  getOrCreateResponseTiming(context).firstOutputAtMs ??= emittedAtMs;
+                }
                 responseTiming.observeText(context, payload.itemId);
               }
               yield* completeProviderRetry(context, yield* DateTime.now);
             }
-            const stamp = notification.emittedAtMs;
-            const emittedAtMs =
-              typeof stamp === "number" && Number.isSafeInteger(stamp) && stamp >= 0
-                ? stamp
-                : DateTime.toEpochMillis(yield* DateTime.now);
             yield* agentMessageDeltas.append({
               emittedAtMs,
               turnId: payload.turnId,
@@ -5651,11 +5703,23 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
         );
 
-        yield* client.handleServerNotification("item/reasoning/summaryTextDelta", (payload) =>
-          appendReasoning(payload, "summary", payload.summaryIndex),
+        yield* client.handleServerNotification(
+          "item/reasoning/summaryTextDelta",
+          (payload, frame) =>
+            appendReasoning(
+              payload,
+              "summary",
+              payload.summaryIndex,
+              codexEmittedAtMs(frame.emittedAtMs),
+            ),
         );
-        yield* client.handleServerNotification("item/reasoning/textDelta", (payload) =>
-          appendReasoning(payload, "content", payload.contentIndex),
+        yield* client.handleServerNotification("item/reasoning/textDelta", (payload, frame) =>
+          appendReasoning(
+            payload,
+            "content",
+            payload.contentIndex,
+            codexEmittedAtMs(frame.emittedAtMs),
+          ),
         );
 
         yield* client.handleServerNotification("item/plan/delta", (payload) =>
@@ -5775,11 +5839,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               const context = yield* awaitActiveTurn(payload.turnId);
               if (context === undefined) return;
               const now = yield* DateTime.now;
-              const stamp = notification.emittedAtMs;
               const completedAtMs =
-                typeof stamp === "number" && Number.isSafeInteger(stamp) && stamp >= 0
-                  ? stamp
-                  : DateTime.toEpochMillis(now);
+                codexEmittedAtMs(notification.emittedAtMs) ?? DateTime.toEpochMillis(now);
+              const liveDecode = responseTiming.closeDecodeWindow(
+                context,
+                outputAdvanced,
+                completedAtMs,
+                payload.tokenUsage.last.outputTokens,
+              );
               // This snapshot closes the latest model response, not the enclosing turn.
               // Hidden reasoning was not timed by the first visible text delta.
               const responseCompletion = responseTiming.completeOnUsage(context, {
@@ -5810,6 +5877,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   tokenUsage: {
                     ...codexProviderTurnTokenUsage(payload.tokenUsage, DateTime.formatIso(now)),
                     ...(responseCompletion === undefined ? {} : { responseCompletion }),
+                    ...(liveDecode === undefined ? {} : { liveDecode }),
                   },
                 },
               });
@@ -6199,11 +6267,27 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           }),
         );
 
-        yield* client.handleServerNotification("item/started", (payload) =>
+        yield* client.handleServerNotification("item/started", (payload, notification) =>
           Effect.gen(function* () {
             const context = yield* awaitActiveTurn(payload.turnId);
             if (context === undefined) {
               return;
+            }
+
+            if (context.subagent === null) {
+              if (
+                payload.item.type === "reasoning" ||
+                (payload.item.type === "agentMessage" && payload.item.delivery !== "async")
+              ) {
+                getOrCreateResponseTiming(context).firstOutputAtMs ??=
+                  codexEmittedAtMs(notification.emittedAtMs) ?? (yield* Clock.currentTimeMillis);
+              } else if (CODEX_DECODE_BOUNDARY_TOOLS.has(payload.item.type)) {
+                const timing = responseTimingByTurn.get(context);
+                if (timing?.firstOutputAtMs !== undefined) {
+                  timing.firstPostOutputToolAtMs ??=
+                    codexEmittedAtMs(notification.emittedAtMs) ?? (yield* Clock.currentTimeMillis);
+                }
+              }
             }
 
             if (!(payload.item.type === "agentMessage" && payload.item.delivery === "async")) {

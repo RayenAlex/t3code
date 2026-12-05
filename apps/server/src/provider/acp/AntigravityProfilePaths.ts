@@ -3,6 +3,8 @@ import type * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import * as NodePath from "node:path";
 
+export const NATIVE_SESSION_ID = /^[\w-]+$/;
+
 /**
  * Proves a native runtime entry is at its literal path below the canonical profile: every
  * component exists with the expected type and none is a link. A link could point at another

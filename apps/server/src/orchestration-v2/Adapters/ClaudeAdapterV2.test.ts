@@ -11936,6 +11936,125 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         : [],
     );
 
+  it.effect("accumulates main-message decode across tools, advisor waits, and micro-messages", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("claude-live-decode"),
+          text: "Read the fixtures.",
+          attachments: [],
+        }),
+      );
+      const usage = { ...zeroUsage, input_tokens: 40 };
+      const reports = () =>
+        harness.events.flatMap((event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.tokenUsage
+            ? [event.providerTurn.tokenUsage]
+            : [],
+        );
+      const sendUsage = Effect.fnUntraced(function* (frame: SDKMessage) {
+        const count = reports().length;
+        yield* harness.offerAndWait(frame);
+        yield* harness.until(() => reports().length > count);
+      });
+      const send = (event: unknown) => harness.offerAndWait(usageStreamFrame(event));
+      const start = (id: string) =>
+        sendUsage(usageStreamFrame({ type: "message_start", message: { id, usage } }));
+      const block = (index: number, content_block: unknown) =>
+        send({ type: "content_block_start", index, content_block });
+      const report = (output_tokens: number) =>
+        sendUsage(
+          usageStreamFrame({
+            type: "message_delta",
+            delta: { stop_reason: null },
+            usage: { output_tokens },
+          }),
+        );
+      const latest = () => reports().at(-1)?.liveDecode;
+
+      yield* start("msg_parallel_tools");
+      yield* TestClock.adjust(2000);
+      yield* block(0, { type: "thinking", thinking: "" });
+      yield* TestClock.adjust(11_000);
+      yield* block(1, { type: "tool_use", id: "tool_bash", name: "Bash", input: {} });
+      yield* TestClock.adjust(1200);
+      yield* harness.offerAndWait(
+        claudeSdkFrame({
+          type: "user",
+          uuid: "decode-bash-result",
+          session_id: WAKE_NATIVE_SESSION,
+          parent_tool_use_id: null,
+          message: {
+            role: "user",
+            content: [{ type: "tool_result", tool_use_id: "tool_bash", content: "Done." }],
+          },
+        }),
+      );
+      yield* TestClock.adjust(300);
+      yield* block(2, { type: "tool_use", id: "tool_read", name: "Read", input: {} });
+      yield* TestClock.adjust(500);
+      yield* report(2250);
+      assert.deepEqual(latest(), { outputTokens: 2250, decodeMs: 13_000 });
+
+      yield* start("msg_advisor_decode");
+      assert.deepEqual(latest(), { outputTokens: 2250, decodeMs: 13_000 });
+      yield* block(0, { type: "thinking", thinking: "" });
+      yield* TestClock.adjust(1000);
+      yield* block(1, { type: "server_tool_use", id: "advisor_1", name: "advisor", input: {} });
+      yield* TestClock.adjust(10);
+      yield* block(2, { type: "advisor_tool_result", tool_use_id: "advisor_1", content: [] });
+      yield* TestClock.adjust(4760);
+      yield* block(3, { type: "thinking", thinking: "" });
+      yield* TestClock.adjust(2000);
+      yield* report(600);
+      yield* report(600);
+      assert.deepEqual(latest(), { outputTokens: 2850, decodeMs: 16_000 });
+
+      yield* start("msg_micro_decode");
+      yield* block(0, { type: "text", text: "" });
+      yield* TestClock.adjust(499);
+      yield* report(30);
+      assert.deepEqual(latest(), { outputTokens: 2850, decodeMs: 16_000 });
+
+      yield* start("msg_decode_outlier");
+      yield* block(0, { type: "text", text: "" });
+      yield* TestClock.adjust(500);
+      yield* report(5001);
+      assert.deepEqual(latest(), { outputTokens: 2850, decodeMs: 16_000 });
+
+      yield* start("msg_advisor_tail");
+      yield* block(0, { type: "thinking", thinking: "" });
+      yield* TestClock.adjust(1000);
+      yield* block(1, { type: "server_tool_use", id: "advisor_2", name: "advisor", input: {} });
+      yield* TestClock.adjust(4500);
+      yield* report(200);
+      assert.deepEqual(latest(), { outputTokens: 3050, decodeMs: 17_000 });
+      yield* sendUsage(
+        usageSnapshotFrame("msg_snapshot_after_decode", "snapshot-after-decode", usage),
+      );
+      assert.deepEqual(latest(), { outputTokens: 3050, decodeMs: 17_000 });
+      yield* Queue.offer(
+        harness.sdkMessages,
+        makeResultFrame({ uuid: "decode-result", result: "" }),
+      );
+      assert.equal((yield* Queue.take(harness.terminalReceipts)).status, "completed");
+      assert.deepEqual(latest(), { outputTokens: 3050, decodeMs: 17_000 });
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
   it.effect("measures Claude context from the last main-model pass in an advisor response", () =>
     Effect.gen(function* () {
       const harness = yield* makeWakeHarness;

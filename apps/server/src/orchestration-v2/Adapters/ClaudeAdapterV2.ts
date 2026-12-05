@@ -5910,9 +5910,17 @@ interface ActiveClaudeTurnContext {
   // `requestedAt` starts the request's prompt cache lifetime.
   streamUsage: {
     readonly messageId: string;
+    readonly decode?: {
+      firstContentAtMs: number | undefined;
+      serverToolBlockIndex: number | undefined;
+      serverToolPauseStartedAtMs: number | undefined;
+      pausedMs: number;
+      accounted: boolean;
+    };
     requestedAt?: DateTime.Utc;
     usage: ClaudeMessageUsage | null;
   } | null;
+  liveDecodeTotals?: NonNullable<OrchestrationV2ProviderTurn["tokenUsage"]>["liveDecode"];
   compactionTokens: number | undefined;
   readonly toolCalls: Map<string, ActiveClaudeToolCall>;
   // A successful status can precede the boundary that supplies its token counts.
@@ -7392,7 +7400,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               status: "running",
               startedAt: context.startedAt,
               completedAt: null,
-              tokenUsage,
+              tokenUsage: {
+                ...tokenUsage,
+                ...(context.liveDecodeTotals === undefined
+                  ? {}
+                  : { liveDecode: context.liveDecodeTotals }),
+              },
               ...(context.executedModel === undefined ? {} : { model: context.executedModel }),
             },
           });
@@ -12161,18 +12174,100 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           if (message.type === "stream_event" && !message.parent_tool_use_id) {
             const event = message.event;
             const reasoning = context.reasoning;
+            const decode = context.streamUsage?.decode;
+            if (
+              decode !== undefined &&
+              (event.type === "content_block_start" ||
+                event.type === "content_block_delta" ||
+                event.type === "content_block_stop")
+            ) {
+              if (event.type === "content_block_stop") {
+                if (decode.serverToolBlockIndex === event.index) {
+                  decode.serverToolBlockIndex = undefined;
+                  if (decode.firstContentAtMs !== undefined) {
+                    decode.serverToolPauseStartedAtMs ??= yield* Clock.currentTimeMillis;
+                  }
+                }
+              } else {
+                const blockType =
+                  event.type === "content_block_start" ? event.content_block.type : "";
+                if (blockType === "server_tool_use") {
+                  decode.serverToolBlockIndex = event.index;
+                  if (decode.firstContentAtMs !== undefined) {
+                    decode.serverToolPauseStartedAtMs ??= yield* Clock.currentTimeMillis;
+                  }
+                } else if (
+                  blockType.endsWith("_tool_result") ||
+                  blockType.endsWith("_tool_result_error")
+                ) {
+                  decode.serverToolBlockIndex = undefined;
+                  if (decode.firstContentAtMs !== undefined) {
+                    decode.serverToolPauseStartedAtMs ??= yield* Clock.currentTimeMillis;
+                  }
+                } else if (
+                  event.type === "content_block_delta" ||
+                  blockType === "thinking" ||
+                  blockType === "redacted_thinking" ||
+                  blockType === "text" ||
+                  blockType === "tool_use" ||
+                  blockType === "mcp_tool_use"
+                ) {
+                  if (event.type === "content_block_start") {
+                    decode.serverToolBlockIndex = undefined;
+                  }
+                  const nowMs = yield* Clock.currentTimeMillis;
+                  if (decode.serverToolPauseStartedAtMs !== undefined) {
+                    decode.pausedMs += Math.max(0, nowMs - decode.serverToolPauseStartedAtMs);
+                    decode.serverToolPauseStartedAtMs = undefined;
+                  }
+                  decode.firstContentAtMs ??= nowMs;
+                }
+              }
+            }
             if (event.type === "message_start") {
               reasoning.messageId = event.message.id;
               reasoning.streamBlocks.clear();
               context.assistant.streamBlocks.clear();
               const usage: ClaudeMessageUsage = event.message.usage ?? {};
-              context.streamUsage = { messageId: event.message.id, usage };
+              context.streamUsage = {
+                messageId: event.message.id,
+                usage,
+                decode: {
+                  firstContentAtMs: undefined,
+                  serverToolBlockIndex: undefined,
+                  serverToolPauseStartedAtMs: undefined,
+                  pausedMs: 0,
+                  accounted: false,
+                },
+              };
               yield* emitContextUsage(context, usage, true);
             } else if (event.type === "message_delta") {
               const usage: typeof event.usage | null | undefined = event.usage;
               const stream = context.streamUsage;
               if (stream?.usage && usage != null) {
                 stream.usage = mergeClaudeStreamUsage(stream.usage, usage);
+                const outputTokens = optionalClaudeUsageTokenCount(stream.usage.output_tokens) ?? 0;
+                if (
+                  decode !== undefined &&
+                  !decode.accounted &&
+                  decode.firstContentAtMs !== undefined &&
+                  outputTokens > 0
+                ) {
+                  const nowMs = yield* Clock.currentTimeMillis;
+                  if (decode.serverToolPauseStartedAtMs !== undefined) {
+                    decode.pausedMs += Math.max(0, nowMs - decode.serverToolPauseStartedAtMs);
+                    decode.serverToolPauseStartedAtMs = undefined;
+                  }
+                  const decodeMs = Math.round(nowMs - decode.firstContentAtMs - decode.pausedMs);
+                  if (decodeMs >= 500 && (outputTokens * 1000) / decodeMs <= 10_000) {
+                    const totals = context.liveDecodeTotals;
+                    context.liveDecodeTotals = {
+                      outputTokens: (totals?.outputTokens ?? 0) + outputTokens,
+                      decodeMs: (totals?.decodeMs ?? 0) + decodeMs,
+                    };
+                    decode.accounted = true;
+                  }
+                }
                 yield* emitContextUsage(context, stream.usage);
               }
             } else if (

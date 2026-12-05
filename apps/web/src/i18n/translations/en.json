@@ -22388,8 +22388,9 @@
   "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " tokens"],
   "f31d19ef9ce949b7": ["Response rate after first text: ", ["rate"]],
   "7d42d4555b9959e7": ["Estimated output rate: ", ["rate"]],
-  "4094f916ecb0c818": [
-    "Turn average output rate (tools and waits excluded, first-token wait included): ",
+  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
+  "ea517ef0a9cabd09": [
+    "Turn output rate (tools, waits, and first-token wait excluded): ",
     ["rate"]
   ],
   "ea01a586b5019c7c": "Git Log",

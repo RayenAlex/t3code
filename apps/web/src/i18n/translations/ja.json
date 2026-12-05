@@ -21679,8 +21679,9 @@
   "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " トークン"],
   "f31d19ef9ce949b7": ["最初のテキストから応答完了までの速度: ", ["rate"]],
   "7d42d4555b9959e7": ["推定出力速度：", ["rate"]],
-  "4094f916ecb0c818": [
-    "ターンの平均出力速度（ツールと待機時間を除く、最初のトークンまでの待機時間を含む）: ",
+  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
+  "ea517ef0a9cabd09": [
+    "Turn output rate (tools, waits, and first-token wait excluded): ",
     ["rate"]
   ],
   "ea01a586b5019c7c": "Git Log",
