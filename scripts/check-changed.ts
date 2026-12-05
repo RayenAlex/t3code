@@ -293,7 +293,7 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
   const inputKey = Effect.gen(function* () {
     const hash = NodeCrypto.createHash("sha256");
     // CI changes test behavior (vite.config.ts rejects .only under CI).
-    hash.update(`${process.version}\0${base}\0${ci}\0`);
+    hash.update(`${process.version}\0${ref}\0${base}\0${ci}\0`);
     hash.update(
       yield* git(root, [
         "diff",
@@ -312,6 +312,9 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       ...(yield* changedFiles),
       ...(yield* untrackedFiles),
       ...ignored,
+      "scripts/check-fork-hygiene.ts",
+      "scripts/fork-hygiene-core.ts",
+      "scripts/fork-hygiene-baseline.json",
       "node_modules/.modules.yaml",
       "node_modules/.pnpm/lock.yaml",
     ]) {
@@ -497,6 +500,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
     ...(code.length > 0
       ? [command("lint", ["lint", "--no-error-on-unmatched-pattern", ...code])]
       : []),
+    command("fork-hygiene", [
+      "exec",
+      "node",
+      "scripts/check-fork-hygiene.ts",
+      "--worktree",
+      "--base-ref",
+      ref,
+    ]),
     ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),

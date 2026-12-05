@@ -1,0 +1,492 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { describe, expect, it } from "@effect/vitest";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+
+import {
+  DEFAULT_BASELINE_PATH,
+  extractJsTsComments,
+  runForkHygieneCheck,
+  runGit,
+  type ForkHygieneBaseline,
+} from "./fork-hygiene-core.ts";
+
+const gitChecked = Effect.fn("fixture.git")(function* (cwd: string, args: ReadonlyArray<string>) {
+  const result = yield* runGit(cwd, args);
+  if (result.status !== 0) {
+    return yield* Effect.die(`git ${args.join(" ")} failed: ${result.stderr}`);
+  }
+  return result.stdout.trim();
+});
+
+const writeRepoFile = Effect.fn("fixture.writeRepoFile")(function* (
+  repo: string,
+  relPath: string,
+  content: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const full = path.join(repo, relPath);
+  yield* fs.makeDirectory(path.dirname(full), { recursive: true });
+  yield* fs.writeFileString(full, content);
+});
+
+const writeBaseline = (repo: string, baseline: ForkHygieneBaseline) =>
+  writeRepoFile(repo, DEFAULT_BASELINE_PATH, `${JSON.stringify(baseline, null, 2)}\n`);
+
+const makeFixtureRepo = Effect.fn("fixture.makeRepo")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const repo = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fork-hygiene-" });
+  yield* gitChecked(repo, ["init", "-q", "-b", "main"]);
+  yield* gitChecked(repo, ["config", "user.email", "fixture@example.com"]);
+  yield* gitChecked(repo, ["config", "user.name", "Fixture"]);
+
+  yield* writeRepoFile(
+    repo,
+    "apps/web/src/upstream.ts",
+    [
+      "// Upstream comment that already exists",
+      "// oxlint-disable-next-line no-console -- upstream suppression",
+      "export const upstreamValue = 1;",
+      "",
+    ].join("\n"),
+  );
+  yield* gitChecked(repo, ["add", "."]);
+  yield* gitChecked(repo, ["commit", "-q", "-m", "upstream initial"]);
+  yield* gitChecked(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+  yield* gitChecked(repo, ["checkout", "-q", "-b", "custom-dock-base"]);
+  yield* writeBaseline(repo, { version: 1, suppressions: [], forkComments: [] });
+  yield* gitChecked(repo, ["add", "."]);
+  yield* gitChecked(repo, ["commit", "-q", "-m", "fork init baseline"]);
+  return repo;
+});
+
+it.layer(NodeServices.layer)("fork-hygiene checker", (it) => {
+  describe("git and AST boundary fixtures", () => {
+    it.effect("handles partial staging by reading only git index blobs in staged mode", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const file = "apps/web/src/custom-dock/panel.ts";
+          yield* writeRepoFile(repo, file, "export const clean = 1;\n");
+          yield* gitChecked(repo, ["add", file]);
+
+          yield* writeRepoFile(
+            repo,
+            file,
+            "// @ts-ignore unstaged violation\nexport const clean = 1;\n",
+          );
+          const stagedClean = yield* runForkHygieneCheck({ repoRoot: repo, mode: "staged" });
+          expect(stagedClean.ok).toBe(true);
+
+          const worktreeDirty = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+          expect(worktreeDirty.ok).toBe(false);
+          expect(worktreeDirty.violations.some((v) => v.kind === "a1-ts-directive")).toBe(true);
+
+          yield* writeRepoFile(
+            repo,
+            file,
+            "// @ts-ignore staged violation\nexport const clean = 1;\n",
+          );
+          yield* gitChecked(repo, ["add", file]);
+          yield* writeRepoFile(repo, file, "export const clean = 1;\n");
+
+          const stagedDirty = yield* runForkHygieneCheck({ repoRoot: repo, mode: "staged" });
+          expect(stagedDirty.ok).toBe(false);
+          expect(stagedDirty.violations.some((v) => v.kind === "a1-ts-directive")).toBe(true);
+        }),
+      ),
+    );
+
+    it.effect("blocks swapping target rule on an existing suppression directive", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const file = "apps/web/src/custom-dock/effect.ts";
+          yield* writeRepoFile(
+            repo,
+            file,
+            [
+              "// oxlint-disable-next-line t3code/rule-a -- grandfathered",
+              "export const run = () => 1;",
+              "",
+            ].join("\n"),
+          );
+          const initial = yield* runForkHygieneCheck({
+            repoRoot: repo,
+            mode: "worktree",
+            allowBaselineExpansion: true,
+          });
+          yield* writeBaseline(repo, initial.observedBaseline);
+          yield* gitChecked(repo, ["add", "."]);
+          yield* gitChecked(repo, ["commit", "-q", "-m", "record baseline"]);
+
+          yield* writeRepoFile(
+            repo,
+            file,
+            [
+              "// oxlint-disable-next-line t3code/rule-b -- swapped target rule",
+              "export const run = () => 1;",
+              "",
+            ].join("\n"),
+          );
+          const swapped = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+          expect(swapped.ok).toBe(false);
+          expect(swapped.violations[0]?.kind).toBe("a1-new-suppression");
+        }),
+      ),
+    );
+
+    it.effect(
+      "blocks adding a rule or changing the suppressed statement while the comment line is unchanged",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const repo = yield* makeFixtureRepo();
+            const file = "apps/web/src/custom-dock/sync.ts";
+            yield* writeRepoFile(
+              repo,
+              file,
+              [
+                "// oxlint-disable-next-line t3code/rule-a -- grandfathered",
+                "export const target = () => 1;",
+                "",
+              ].join("\n"),
+            );
+            const initial = yield* runForkHygieneCheck({
+              repoRoot: repo,
+              mode: "worktree",
+              allowBaselineExpansion: true,
+            });
+            yield* writeBaseline(repo, initial.observedBaseline);
+            yield* gitChecked(repo, ["add", "."]);
+            yield* gitChecked(repo, ["commit", "-q", "-m", "record baseline"]);
+
+            yield* writeRepoFile(
+              repo,
+              file,
+              [
+                "// oxlint-disable-next-line t3code/rule-a -- grandfathered",
+                "export const target = () => 2;",
+                "",
+              ].join("\n"),
+            );
+            const statementChanged = yield* runForkHygieneCheck({
+              repoRoot: repo,
+              mode: "worktree",
+            });
+            expect(statementChanged.ok).toBe(false);
+            expect(statementChanged.violations[0]?.kind).toBe("a1-new-suppression");
+
+            yield* writeRepoFile(
+              repo,
+              file,
+              [
+                "// oxlint-disable-next-line t3code/rule-a, t3code/rule-b -- added second rule",
+                "export const target = () => 1;",
+                "",
+              ].join("\n"),
+            );
+            const ruleAdded = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+            expect(ruleAdded.ok).toBe(false);
+            expect(ruleAdded.violations.some((v) => v.detail.includes("t3code/rule-b"))).toBe(true);
+          }),
+        ),
+    );
+
+    it.effect(
+      "ignores pure upstream merge commits while catching fork violations added during conflict resolution",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const repo = yield* makeFixtureRepo();
+            yield* gitChecked(repo, ["checkout", "-q", "main"]);
+            yield* writeRepoFile(
+              repo,
+              "apps/web/src/upstream-new.ts",
+              [
+                "// Upstream explanatory comment",
+                "// @ts-ignore upstream file",
+                "export const upstreamNew = 2;",
+                "",
+              ].join("\n"),
+            );
+            yield* writeRepoFile(
+              repo,
+              "apps/web/src/shared.ts",
+              "export const shared = 'upstream';\n",
+            );
+            yield* gitChecked(repo, ["add", "."]);
+            yield* gitChecked(repo, ["commit", "-q", "-m", "upstream advance"]);
+            yield* gitChecked(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+            yield* gitChecked(repo, ["checkout", "-q", "custom-dock-base"]);
+            yield* gitChecked(repo, [
+              "merge",
+              "-q",
+              "--no-ff",
+              "origin/main",
+              "-m",
+              "Merge origin/main",
+            ]);
+            const pureMerge = yield* runForkHygieneCheck({
+              repoRoot: repo,
+              mode: "commit",
+              commitRef: "HEAD",
+            });
+            expect(pureMerge.ok).toBe(true);
+
+            yield* gitChecked(repo, ["checkout", "-q", "main"]);
+            yield* writeRepoFile(
+              repo,
+              "apps/web/src/shared.ts",
+              "export const shared = 'upstream-v2';\n",
+            );
+            yield* gitChecked(repo, ["add", "."]);
+            yield* gitChecked(repo, ["commit", "-q", "-m", "upstream conflict side"]);
+            yield* gitChecked(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+            yield* gitChecked(repo, ["checkout", "-q", "custom-dock-base"]);
+            yield* writeRepoFile(
+              repo,
+              "apps/web/src/shared.ts",
+              "export const shared = 'fork-v1';\n",
+            );
+            yield* gitChecked(repo, ["add", "."]);
+            yield* gitChecked(repo, ["commit", "-q", "-m", "fork conflict side"]);
+
+            const mergeRes = yield* runGit(repo, ["merge", "origin/main"]);
+            expect(mergeRes.status).not.toBe(0);
+
+            yield* writeRepoFile(
+              repo,
+              "apps/web/src/shared.ts",
+              ["/* oxlint-disable */", "export const shared = 'resolved';", ""].join("\n"),
+            );
+            yield* gitChecked(repo, ["add", "apps/web/src/shared.ts"]);
+            yield* gitChecked(repo, [
+              "commit",
+              "-q",
+              "-m",
+              "Resolve conflict with blanket disable",
+            ]);
+
+            const conflictCheck = yield* runForkHygieneCheck({
+              repoRoot: repo,
+              mode: "commit",
+              commitRef: "HEAD",
+            });
+            expect(conflictCheck.ok).toBe(false);
+            expect(conflictCheck.violations.some((v) => v.kind === "a1-blanket-disable")).toBe(
+              true,
+            );
+          }),
+        ),
+    );
+
+    it.effect("recomputes net diff cleanly after rebasing onto an updated origin/main", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          yield* writeRepoFile(
+            repo,
+            "apps/web/src/custom-dock/clean.ts",
+            "export const value = 42;\n",
+          );
+          yield* gitChecked(repo, ["add", "."]);
+          yield* gitChecked(repo, ["commit", "-q", "-m", "fork clean commit"]);
+
+          yield* gitChecked(repo, ["checkout", "-q", "main"]);
+          yield* writeRepoFile(
+            repo,
+            "apps/web/src/upstream-rebased.ts",
+            ["// Upstream comment", "export const upstreamRebased = true;", ""].join("\n"),
+          );
+          yield* gitChecked(repo, ["add", "."]);
+          yield* gitChecked(repo, ["commit", "-q", "-m", "upstream move"]);
+          yield* gitChecked(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+          yield* gitChecked(repo, ["checkout", "-q", "custom-dock-base"]);
+          yield* gitChecked(repo, ["rebase", "-q", "origin/main"]);
+
+          const afterRebase = yield* runForkHygieneCheck({
+            repoRoot: repo,
+            mode: "commit",
+            commitRef: "HEAD",
+          });
+          expect(afterRebase.ok).toBe(true);
+        }),
+      ),
+    );
+
+    it.effect(
+      "does not flag unchanged upstream comments or suppressions on a pure file rename",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const repo = yield* makeFixtureRepo();
+            yield* fs.makeDirectory(path.join(repo, "apps/web/src/custom-dock"), {
+              recursive: true,
+            });
+            yield* gitChecked(repo, [
+              "mv",
+              "apps/web/src/upstream.ts",
+              "apps/web/src/custom-dock/renamed-upstream.ts",
+            ]);
+            yield* gitChecked(repo, ["commit", "-q", "-m", "pure rename"]);
+
+            const result = yield* runForkHygieneCheck({
+              repoRoot: repo,
+              mode: "commit",
+              commitRef: "HEAD",
+            });
+            expect(result.ok).toBe(true);
+          }),
+        ),
+    );
+
+    it.effect("catches multiline JSX comments in fork-owned TSX files", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          yield* writeRepoFile(
+            repo,
+            "apps/web/src/custom-dock/Widget.tsx",
+            [
+              "export function Widget() {",
+              "  return (",
+              "    <div>",
+              "      {/*",
+              "        Multiline JSX explanatory comment",
+              "      */}",
+              "      <span>ok</span>",
+              "    </div>",
+              "  );",
+              "}",
+              "",
+            ].join("\n"),
+          );
+          const result = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+          expect(result.ok).toBe(false);
+          expect(result.violations.some((v) => v.kind === "fork-explanatory-comment")).toBe(true);
+        }),
+      ),
+    );
+
+    it.effect("ignores comment-like strings, template literals, regexes, and JSX text", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const content = [
+            "export const a = '// @ts-ignore fake string';",
+            "export const b = `/* oxlint-disable */`;",
+            "export const c = /\\/\\/ @effect-diagnostics nodeBuiltinImport:off/;",
+            "export function Demo() {",
+            "  return <div>// not a comment /* also text */</div>;",
+            "}",
+            "",
+          ].join("\n");
+          expect(extractJsTsComments("apps/web/src/custom-dock/Fake.tsx", content)).toHaveLength(0);
+
+          yield* writeRepoFile(repo, "apps/web/src/custom-dock/Fake.tsx", content);
+          const result = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+          expect(result.ok).toBe(true);
+        }),
+      ),
+    );
+
+    it.effect("rejects baseline expansion compared to trusted baseline ref", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const trustedRef = yield* gitChecked(repo, ["rev-parse", "HEAD"]);
+          yield* writeRepoFile(
+            repo,
+            "apps/web/src/custom-dock/sneaky.ts",
+            ["// oxlint-disable-next-line t3code/fake -- smuggled", "export const x = 1;", ""].join(
+              "\n",
+            ),
+          );
+          const expanded = yield* runForkHygieneCheck({
+            repoRoot: repo,
+            mode: "worktree",
+            allowBaselineExpansion: true,
+          });
+          yield* writeBaseline(repo, expanded.observedBaseline);
+          yield* gitChecked(repo, ["add", "."]);
+
+          const result = yield* runForkHygieneCheck({
+            repoRoot: repo,
+            mode: "staged",
+            trustedBaselineRef: trustedRef,
+          });
+          expect(result.ok).toBe(false);
+          expect(result.violations.some((v) => v.kind === "baseline-expanded")).toBe(true);
+        }),
+      ),
+    );
+
+    it.effect("fails explicitly when the configured base ref is missing", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const result = yield* runForkHygieneCheck({
+            repoRoot: repo,
+            mode: "worktree",
+            baseRef: "refs/remotes/origin/nonexistent-main",
+          });
+          expect(result.ok).toBe(false);
+          expect(result.violations[0]?.kind).toBe("missing-base-ref");
+        }),
+      ),
+    );
+
+    it.effect(
+      "blocks file-level Effect diagnostics, range disables, and @ts-expect-error in prod while allowing reasoned @ts-expect-error in type-negative tests",
+      () =>
+        Effect.scoped(
+          Effect.gen(function* () {
+            const fs = yield* FileSystem.FileSystem;
+            const path = yield* Path.Path;
+            const repo = yield* makeFixtureRepo();
+            yield* writeRepoFile(
+              repo,
+              "apps/server/src/safeData/bad.ts",
+              [
+                "// @effect-diagnostics nodeBuiltinImport:off -- file-level disable",
+                "/* eslint-disable no-console */",
+                "// @ts-expect-error -- not allowed in prod",
+                "export const x = 1;",
+                "",
+              ].join("\n"),
+            );
+            const prodResult = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+            expect(prodResult.ok).toBe(false);
+            expect(prodResult.violations.map((v) => v.kind)).toEqual(
+              expect.arrayContaining(["a1-file-or-range-disable", "a1-ts-directive"]),
+            );
+
+            yield* fs.remove(path.join(repo, "apps/server/src/safeData/bad.ts"));
+            yield* writeRepoFile(
+              repo,
+              "apps/server/src/safeData/types.typecheck.test.ts",
+              [
+                "// @ts-expect-error -- verifies invalid generic parameter is rejected",
+                "const x: number = 'bad';",
+                "",
+              ].join("\n"),
+            );
+            const typeTestResult = yield* runForkHygieneCheck({
+              repoRoot: repo,
+              mode: "worktree",
+            });
+            expect(typeTestResult.ok).toBe(true);
+          }),
+        ),
+    );
+  });
+});

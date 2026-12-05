@@ -1,0 +1,2048 @@
+{
+  "version": 1,
+  "suppressions": [
+    {
+      "path": "apps/server/src/git/GitCommitPanel.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "4f7a87f31c0e",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/outboundHttp.test.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "0570113d062c",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/outboundHttp.ts",
+      "directive": "@effect-diagnostics-next-line",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "9e3283affbbf",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/outboundHttp.ts",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-global-process-runtime",
+      "statementFingerprint": "625bfdc14087",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "633a59401c6b",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "globalFetch:off",
+      "statementFingerprint": "a1a18a669cd6",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "a1a18a669cd6",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "a1a18a669cd6",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayCatalogue.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "a1a18a669cd6",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "a1a18a669cd6",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataProxy.test.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "4f7a87f31c0e",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.test.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "4f7a87f31c0e",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.ts",
+      "directive": "@effect-diagnostics",
+      "rule": "nodeBuiltinImport:off",
+      "statementFingerprint": "61aff4af4998",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/components/chat/ChatComposer.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e1c3b0d86ece",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e1c3b0d86ece",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/rateSpring.ts",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e1c3b0d86ece",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/git-panel/GitPanelDialog.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "5d70a314a14c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/ComposerAnchorPortal.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e1c3b0d86ece",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 2
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/QuotaProgressRow.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-em-dash-copy",
+      "statementFingerprint": "bbe7aec47538",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/RightRailGeminiQuotaCard.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-untranslated-copy",
+      "statementFingerprint": "49c033e2db92",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/RightRailGeminiQuotaCard.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-untranslated-copy",
+      "statementFingerprint": "f1b3e04cd318",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/RightRailGlmQuotaSlot.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/RightRailTaskSlot.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e1c3b0d86ece",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/CustomDockModelPicker.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/EffortOrbitCanvas.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 2
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/ModelCatalog.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "b9ede923021d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/ModelCatalog.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/ProviderPillRail.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e1c3b0d86ece",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/panels/external-web.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "be261e0ec230",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/panels/external-web.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 2
+    },
+    {
+      "path": "apps/web/src/custom-dock/panels/session-glance/planTimingLabels.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-em-dash-copy",
+      "statementFingerprint": "77374fcbbbcc",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/panels/session-glance/SessionTelemetryTab.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e1c3b0d86ece",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStudio.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "c9f42a8c941e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStudio.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/MaskingRecordDetail.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/MaskingRecordsPanel.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataSettingsPanel.tsx",
+      "directive": "oxlint-disable-next-line",
+      "rule": "t3code/no-unreasoned-state-sync",
+      "statementFingerprint": "e0d64773af61",
+      "count": 1
+    }
+  ],
+  "forkComments": [
+    {
+      "path": "apps/server/src/git/GitCommitPanel.ts",
+      "fingerprint": "3bdb737db165",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/git/GitCommitPanel.ts",
+      "fingerprint": "c2446a1eaaf7",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/git/gitPanelDeleteBranch.ts",
+      "fingerprint": "29848e890ade",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/git/gitPanelDeleteBranch.ts",
+      "fingerprint": "d77428f2a28b",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/git/gitPanelParsing.ts",
+      "fingerprint": "3d9c08755948",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.test.ts",
+      "fingerprint": "9d2025f978fe",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
+      "fingerprint": "44cc71b141be",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
+      "fingerprint": "46d0d3cf32cc",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
+      "fingerprint": "5563ad20eed0",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/acp/AntigravityLiveStepTelemetry.ts",
+      "fingerprint": "9cd6fc6fdb17",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityCredentials.ts",
+      "fingerprint": "6d80bd40c150",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityCredentials.ts",
+      "fingerprint": "71b85bb99c91",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityCredentials.ts",
+      "fingerprint": "aaa22e35204e",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityCredentials.ts",
+      "fingerprint": "f94f28bdfc17",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AnthropicRelay.test.ts",
+      "fingerprint": "0eaf0aceec90",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
+      "fingerprint": "0f5d53b01cc4",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
+      "fingerprint": "338a29322dc1",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
+      "fingerprint": "808dddd3690f",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
+      "fingerprint": "995bfde018e6",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.ts",
+      "fingerprint": "79f8a1136caa",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.ts",
+      "fingerprint": "b22e9ff4ec83",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.ts",
+      "fingerprint": "b6ec108f5b62",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/codexConfigToml.ts",
+      "fingerprint": "2bda9100b6dc",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/ProviderRelayResolver.test.ts",
+      "fingerprint": "1c66ec2b413f",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/ProviderRelayResolver.test.ts",
+      "fingerprint": "44aa47703ed4",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/ProviderRelayResolver.test.ts",
+      "fingerprint": "67b84f829b04",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/ProviderRelayResolver.test.ts",
+      "fingerprint": "c44dfd4e5bb3",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/ProviderRelayResolver.test.ts",
+      "fingerprint": "c80237766d87",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayCatalogue.ts",
+      "fingerprint": "30c3a34811c1",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayCatalogue.ts",
+      "fingerprint": "8fd2c0731bf4",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayCatalogue.ts",
+      "fingerprint": "a25fb33121c7",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.test.ts",
+      "fingerprint": "d66c8d76333a",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.ts",
+      "fingerprint": "30caca802dd9",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.ts",
+      "fingerprint": "489bc50ce094",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayPolicy.ts",
+      "fingerprint": "eca1c2958a52",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityExternal/RelayWire.ts",
+      "fingerprint": "806f652b263f",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "0198a4c3d133",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "0208e83f0e48",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "3cf9ee7c1c6b",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "6bbbf6539c91",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "86ccd42bdd2f",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "93544d3cb417",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "b18855533476",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "e3466b1f26d8",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/provider/antigravityKeyring.ts",
+      "fingerprint": "e831684ff4fb",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataProxy.test.ts",
+      "fingerprint": "2c32d385f1d2",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataProxy.test.ts",
+      "fingerprint": "395c3870a392",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataProxy.test.ts",
+      "fingerprint": "734adaf23e79",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataProxy.test.ts",
+      "fingerprint": "dcfaa4430f3f",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataProxy.test.ts",
+      "fingerprint": "f2a8019ea2d8",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataProxy.ts",
+      "fingerprint": "e10a49eb38f2",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.test.ts",
+      "fingerprint": "40ad51516ed9",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.ts",
+      "fingerprint": "2a4b52ffcfa0",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.ts",
+      "fingerprint": "92d2047f5795",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.ts",
+      "fingerprint": "b364cbf4faf5",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.ts",
+      "fingerprint": "c24626589f97",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.ts",
+      "fingerprint": "da9083e850e2",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/safeData/SafeDataService.ts",
+      "fingerprint": "e6b5404fc988",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/AgyMonitorService.test.ts",
+      "fingerprint": "2cf7b6c18328",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/AgyMonitorService.test.ts",
+      "fingerprint": "57f1c6f14470",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/AgyMonitorService.test.ts",
+      "fingerprint": "99b67d4947a9",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/AgyMonitorService.test.ts",
+      "fingerprint": "e3514d560eba",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/MagpieGlmQuota.test.ts",
+      "fingerprint": "1f95510b12e3",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/MagpieGlmQuota.test.ts",
+      "fingerprint": "4bb6a5833e05",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/MagpieGlmQuota.ts",
+      "fingerprint": "565e80623795",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/MagpieGlmQuota.ts",
+      "fingerprint": "7506f13bc98a",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/MagpieGlmQuota.ts",
+      "fingerprint": "97ee10bea9fb",
+      "count": 1
+    },
+    {
+      "path": "apps/server/src/usage/MagpieGlmQuota.ts",
+      "fingerprint": "a996a15d4a40",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "2ac8e2203123",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "3dbea6500918",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "52db59db6b23",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "5e1228453ff0",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "92c43394e8b1",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "9a0a9d0bb70b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "b4cd7a855c4e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "cf6dc22fb380",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "eccf8a121770",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerContextMeter.browser.test.tsx",
+      "fingerprint": "f443efc41cd2",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.browser.test.tsx",
+      "fingerprint": "089f466bf7cf",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.browser.test.tsx",
+      "fingerprint": "301761b5d08f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.browser.test.tsx",
+      "fingerprint": "4bb40bccf893",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.browser.test.tsx",
+      "fingerprint": "600733b5821d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.browser.test.tsx",
+      "fingerprint": "75124fe3dfe2",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.browser.test.tsx",
+      "fingerprint": "c83dd0c0c79f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.browser.test.tsx",
+      "fingerprint": "eff04fda1535",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.tsx",
+      "fingerprint": "1015c509a9f4",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/ComposerOutputRate.tsx",
+      "fingerprint": "b760c4071ebd",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/contextDetails.ts",
+      "fingerprint": "6a654f0d703c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/composer-context/contextDetails.ts",
+      "fingerprint": "d956eca8cf49",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "002e81f35c7f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "016733406874",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "01f2f741f82b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "037ef46e3d95",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "0faa3ba9e7c7",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "1ae4079c79ca",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "1cfc721f0fc7",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "285a8ca17bcc",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "2d9a9f69295d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "2e3882fd60ab",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "349af76a0183",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "353975cf8311",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "3fabdfe3549a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "40e979c8c260",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "43b2f908f04b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "47c731a71a3f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "497d682e4205",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "547df6107fc7",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "58ec6d6d4ed4",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "608f9ed2bf37",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "6addb361924d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "6da445931fa0",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "7b0a33b92971",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "7f4bac358c2a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "8216940ce467",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "884464c64c8d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "8abc31b7cee8",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "937ee1e50269",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "98e06416cc26",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "99da70c7a833",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "a472e3931142",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "a94cb92b7de0",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "aa3ca848fdbf",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "bb4bcbb91717",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "bf8e2bb623b2",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "c72d9557325a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "d374b1932b4e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "dc25852caa3a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "dcc17b40410b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "e061d921f539",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "e11b5b46b3f1",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "f032526cf708",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "f79746c34df3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "fb0471323d49",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "fc9ce3afee8a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "ff167eb02592",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/__tests__/ledger.test.ts",
+      "fingerprint": "ff580fc95153",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/historyDb.ts",
+      "fingerprint": "6c7fe667648a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "0c9478f8227c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "18d52b7d229b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "1b701946e59c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "20581b183de5",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "231aebba4adb",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "251b0b910654",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "2a89e61ede6d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "31664ae182af",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "31de97f7f34b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "336ed16483a6",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "37a61804b9fe",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "39a981fcd2e3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "3a8dfdbbe243",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "3e4c06a329a5",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "436ea1218948",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "50930ef85de6",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "5d808b6b71bf",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "5dcdfd7cf9a3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "5e8d284abee3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "673b16fa336e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "6942349282b2",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "72661e2cb625",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "8117b808b357",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "8d6bc3235bf6",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "990467568046",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "9eb783a7e4f7",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "a24a45ef07f1",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "a34185fb790b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "b10a0a67da03",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "b110e55be490",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "c5b141130de2",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "cd10a62be005",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "d206d71d446f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "d3a8494f9944",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "d75606007d17",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "e2eef3154fad",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "e97693016349",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "f97bc3a8f356",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.test.ts",
+      "fingerprint": "fa3d27e00e22",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "06b5ad708a1c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "1c4cd66aed74",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "1e9b8cf42499",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "3f4e738989ec",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "4a2d50d3b32e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "4b4e6c64c9f5",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "4cf0c914e612",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "7b4628278556",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "9812106af5a5",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "a8835080e476",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "adbfd25da91d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "bc601be8a188",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "c70704a2a961",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "c92e38424c63",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "dce36c98257d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRate.ts",
+      "fingerprint": "e946260160c5",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRateHistory.ts",
+      "fingerprint": "13d1b7e2facf",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRateHistory.ts",
+      "fingerprint": "45b82895043e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRateHistory.ts",
+      "fingerprint": "4938a85e350c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRateHistory.ts",
+      "fingerprint": "5c2392842fa8",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRateHistory.ts",
+      "fingerprint": "a62dbdaef737",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/outputRateHistory.ts",
+      "fingerprint": "f75a2b09cce5",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "11a315d23b76",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "19110bfcf1c2",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "1df07322b1a9",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "1ed1bb5c8d9c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "295aaa7e434a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "31ee72151782",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "3267dac06ae4",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "3977e90bad24",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "39c3b4244777",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "3a532a53d265",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "59de3907cab3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "5a46c0340377",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "5c859004745a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "72aa3c8bcf56",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "902bbcfedc4f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "a91f5544d403",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "bdc7be2840b4",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "ea4cb90650f7",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/prototypes.ts",
+      "fingerprint": "f0a4386e31cd",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/runStructure.ts",
+      "fingerprint": "5b26c810959b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/runStructure.ts",
+      "fingerprint": "a9ac57eeff83",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/runStructure.ts",
+      "fingerprint": "aee9a856c53f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/runStructure.ts",
+      "fingerprint": "bf1d56583d87",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/runStructure.ts",
+      "fingerprint": "c95191c447c8",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/runStructure.ts",
+      "fingerprint": "f4007a034c32",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/telemetry.ts",
+      "fingerprint": "266c30e89750",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/telemetry.ts",
+      "fingerprint": "d0e63ee50388",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/threadObserver.ts",
+      "fingerprint": "988736f3620f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/threadObserver.ts",
+      "fingerprint": "bf91ad82afae",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/core/threadObserver.ts",
+      "fingerprint": "fb414bcb8545",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/git-panel/GitPanelDialog.browser.test.tsx",
+      "fingerprint": "12cc7231657e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/git-panel/GitPanelDialog.tsx",
+      "fingerprint": "15810ae2267b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/git-panel/GitPanelDialog.tsx",
+      "fingerprint": "9db6bf0677fc",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/git-panel/leftRailGeometry.ts",
+      "fingerprint": "54a15311393d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.browser.test.tsx",
+      "fingerprint": "4e848ca4b1a3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.browser.test.tsx",
+      "fingerprint": "6acc110f7393",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.browser.test.tsx",
+      "fingerprint": "76d4bdb09e50",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.browser.test.tsx",
+      "fingerprint": "76fb9be693eb",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.browser.test.tsx",
+      "fingerprint": "95ac838844c9",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.browser.test.tsx",
+      "fingerprint": "bdef608fce6e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/CustomDockHost.tsx",
+      "fingerprint": "870d203f51e0",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/dockStore.ts",
+      "fingerprint": "6cc9b87015fc",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/dockStore.ts",
+      "fingerprint": "dd3a3749aefe",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/jarRunnerModules.ts",
+      "fingerprint": "1cd81bf7cb58",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/jarRunnerModules.ts",
+      "fingerprint": "23943427c829",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/jarRunnerModules.ts",
+      "fingerprint": "2c631a3b625d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/jarRunnerModules.ts",
+      "fingerprint": "67c9dde68b99",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/jarRunnerModules.ts",
+      "fingerprint": "9d2700a93e6d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/jarRunnerModules.ts",
+      "fingerprint": "9d88ef6557cd",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/jarRunnerModules.ts",
+      "fingerprint": "e09727cf9acd",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/jarRunnerModules.ts",
+      "fingerprint": "f3bdd8c3006f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/RightRailGlmQuotaSlot.tsx",
+      "fingerprint": "82b06b284fda",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/RightRailJarRunnerSlot.tsx",
+      "fingerprint": "397b58e5e428",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/RightRailJarRunnerSlot.tsx",
+      "fingerprint": "c764bb453a6b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/SessionGlanceFooter.browser.test.tsx",
+      "fingerprint": "711cd92cc3a1",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/SessionGlanceFooter.browser.test.tsx",
+      "fingerprint": "906cdb0a94a7",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/SessionGlanceFooter.browser.test.tsx",
+      "fingerprint": "a0824a522329",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/host/SessionGlanceFooter.browser.test.tsx",
+      "fingerprint": "de0037805a46",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/detentDrag.ts",
+      "fingerprint": "be4b5122bfd2",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/EffortOrbitCanvas.test.ts",
+      "fingerprint": "664cc54b10bd",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/EffortOrbitCanvas.test.ts",
+      "fingerprint": "b4174a1cf581",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/EffortOrbitCanvas.test.ts",
+      "fingerprint": "b907788c764e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/EffortOrbitCanvas.test.ts",
+      "fingerprint": "c7ebaa879f84",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/EffortOrbitCanvas.tsx",
+      "fingerprint": "2c0486e830e4",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/ModelOptions.tsx",
+      "fingerprint": "da43ead3fe74",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/model-picker/ProviderPillRail.tsx",
+      "fingerprint": "a9625cffc1a9",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/panels/prototype-studio.tsx",
+      "fingerprint": "10b1bdb97c54",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/panels/session-glance/planTimingLabels.tsx",
+      "fingerprint": "3d4b8387fce5",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/AnnotationLayer.tsx",
+      "fingerprint": "3a36364e2e12",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/AnnotationLayer.tsx",
+      "fingerprint": "433aebede988",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/AnnotationLayer.tsx",
+      "fingerprint": "b6f279490225",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/AnnotationRail.tsx",
+      "fingerprint": "4da0a52cfd75",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/AnnotationRail.tsx",
+      "fingerprint": "a89286a76333",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "067672d39977",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "1c7bcdeaeecf",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "2f00b1b78738",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "40459c42a29b",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "48e0e5126801",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "4ec522ed2859",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "692e2e45bce9",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "7e799ea86dcf",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "82db10d4b63e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "9ca7f838bff8",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "aa649ec1b7c1",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "aebfc032ef08",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "ebb3678ec61f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "ebb36e342246",
+      "count": 4
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "f0702da4efad",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "f2f432f29cb0",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "f8c9b596bba8",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.browser.test.tsx",
+      "fingerprint": "fd1df02d1666",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.tsx",
+      "fingerprint": "866fe105958e",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeCard.tsx",
+      "fingerprint": "f64e09ac6a8f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeControls.tsx",
+      "fingerprint": "0089b468f7ad",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeControls.tsx",
+      "fingerprint": "1f2b3d0e322c",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeControls.tsx",
+      "fingerprint": "233ea81eb577",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeControls.tsx",
+      "fingerprint": "8fe2112974a3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeControls.tsx",
+      "fingerprint": "feef8ecf0da3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeMessages.ts",
+      "fingerprint": "10af75e5aaf5",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeMessages.ts",
+      "fingerprint": "1c403ef9c07f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeMessages.ts",
+      "fingerprint": "3a8edf07e931",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeMessages.ts",
+      "fingerprint": "6128721dfd91",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeMessages.ts",
+      "fingerprint": "fe0bd458b532",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypePolicyCapsule.tsx",
+      "fingerprint": "bdc3a27ea7ed",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStage.tsx",
+      "fingerprint": "18bb699d5684",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStage.tsx",
+      "fingerprint": "256be1c7fbb2",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStage.tsx",
+      "fingerprint": "69bba5cc0a81",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStage.tsx",
+      "fingerprint": "6e0a17250733",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStage.tsx",
+      "fingerprint": "97654d2251dc",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStage.tsx",
+      "fingerprint": "a2d4cb87c6e8",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStage.tsx",
+      "fingerprint": "ce8ad9a35d47",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStage.tsx",
+      "fingerprint": "e8499a60ec59",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeStore.ts",
+      "fingerprint": "1cf0e34f617d",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeStore.ts",
+      "fingerprint": "294e65b71e34",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeStore.ts",
+      "fingerprint": "3a286deeb697",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeStore.ts",
+      "fingerprint": "88c34d2e8cd1",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeStore.ts",
+      "fingerprint": "d149827065aa",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/prototypeStore.ts",
+      "fingerprint": "f7253f7cbc1f",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/PrototypeStudio.tsx",
+      "fingerprint": "6d2fbf8b3c09",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/custom-dock/prototype/useMacosWindowFullscreen.ts",
+      "fingerprint": "24cc054dc9e3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/MaskingRecordsPanel.tsx",
+      "fingerprint": "cebf2a369c08",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "05baa57284a3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "2f4c8d82f753",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "43bf0977c5cf",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "451529edae3a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "487b17ad9500",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "5f5d59d116fa",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "666359912220",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "6a66b98f05ac",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "7784ef4a6097",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "883675218221",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "89c2b7de2152",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "8f4f7058cab3",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "92769e840be0",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "c4223d1da3e0",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataPanel.browser.test.tsx",
+      "fingerprint": "d01cf341be3a",
+      "count": 1
+    },
+    {
+      "path": "apps/web/src/safe-xlsx/SafeDataSettingsPanel.tsx",
+      "fingerprint": "2943bbbe4e7e",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-core/src/server/prototypeInstructions.test.ts",
+      "fingerprint": "3687ab8919c3",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-core/src/server/prototypeInstructions.ts",
+      "fingerprint": "453e5cccf093",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-core/src/server/prototypeInstructions.ts",
+      "fingerprint": "c4c4c5fa2aa8",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "069728ef7c67",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "621cdf0caf55",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "69fc400c11bf",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "86872949b081",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "89a187b80607",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "8f5e1170ddca",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "920fd16cc85a",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "9c995c9e8d0e",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "9fcffc6b27aa",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "a86975e2729d",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "b8cb8d104bd1",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "dd58a977712b",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/acpSupport.ts",
+      "fingerprint": "dd5eb0ea1984",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/adapter.ts",
+      "fingerprint": "e47db7f91e48",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/status.ts",
+      "fingerprint": "68659f0a016d",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/status.ts",
+      "fingerprint": "74afe108597b",
+      "count": 1
+    },
+    {
+      "path": "packages/provider-zcode/src/server/status.ts",
+      "fingerprint": "bf487057cd90",
+      "count": 1
+    }
+  ]
+}

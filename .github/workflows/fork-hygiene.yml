@@ -1,0 +1,74 @@
+name: Fork Hygiene
+
+on:
+  pull_request:
+    branches:
+      - custom-dock-base
+  push:
+    branches:
+      - custom-dock-base
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-hygiene-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  fork-hygiene:
+    name: Fork Hygiene Gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout with full history
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Ensure origin/main base ref exists
+        run: |
+          if ! git rev-parse --verify origin/main^{commit} >/dev/null 2>&1; then
+            git fetch origin main:refs/remotes/origin/main
+          fi
+          git rev-parse --verify origin/main^{commit}
+
+      - name: Setup Vite+
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          task-cache-read-token: ${{ secrets.T3_TASK_CACHE_READ_TOKEN }}
+
+      - name: Run fork hygiene check from protected policy baseline
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          trusted_ref=""
+          if [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE_SHA" ]]; then
+            trusted_ref="$PR_BASE_SHA"
+          elif [[ "$EVENT_NAME" == "push" && -n "$PUSH_BEFORE_SHA" && "$PUSH_BEFORE_SHA" != "0000000000000000000000000000000000000000" ]]; then
+            trusted_ref="$PUSH_BEFORE_SHA"
+          fi
+
+          if [[ -n "$trusted_ref" ]] && git cat-file -e "${trusted_ref}:scripts/check-fork-hygiene.ts" 2>/dev/null; then
+            trusted_dir=$(mktemp -d "$PWD/scripts/.trusted-hygiene.XXXXXXXX")
+            trap 'rm -rf -- "$trusted_dir"' EXIT
+            git show "${trusted_ref}:scripts/check-fork-hygiene.ts" > "$trusted_dir/check-fork-hygiene.ts"
+            git show "${trusted_ref}:scripts/fork-hygiene-core.ts" > "$trusted_dir/fork-hygiene-core.ts"
+            node "$trusted_dir/check-fork-hygiene.ts" --repo-root "$PWD" --commit HEAD --base-ref origin/main --trusted-baseline-ref "$trusted_ref"
+          else
+            node scripts/check-fork-hygiene.ts --commit HEAD --base-ref origin/main
+          fi
+
+      - name: Run fork hygiene and custom Oxlint rule tests
+        run: |
+          vp test run \
+            scripts/check-fork-hygiene.test.ts \
+            oxlint-plugin-t3code/rules/no-same-origin-script-iframe.test.ts \
+            oxlint-plugin-t3code/rules/no-bare-yield-now-in-tests.test.ts
+
+      - name: Validate Windows release script
+        run: |
+          bash -n scripts/fork-release-windows.sh
+          shellcheck scripts/fork-release-windows.sh

@@ -1,0 +1,53 @@
+import { assert, describe } from "@effect/vitest";
+
+import { createOxlintRuleHarness } from "../test/utils.ts";
+
+const rule = createOxlintRuleHarness("t3code/no-same-origin-script-iframe", {
+  filename: "panel.tsx",
+});
+
+describe("t3code/no-same-origin-script-iframe", () => {
+  rule.valid(
+    "allows opaque sandboxed iframes with scripts and forms",
+    `
+      export function Panel() {
+        return <iframe src="https://example.invalid" sandbox="allow-scripts allow-forms" />;
+      }
+    `,
+  );
+
+  rule.valid(
+    "allows same-origin sandboxed iframes without scripts",
+    `
+      export function Panel() {
+        return <iframe src="https://example.invalid" sandbox="allow-same-origin allow-forms" />;
+      }
+    `,
+  );
+
+  rule.invalid(
+    "reports literal sandbox combining allow-scripts and allow-same-origin",
+    `
+      export function Panel() {
+        return <iframe src="https://example.invalid" sandbox="allow-scripts allow-forms allow-same-origin" />;
+      }
+    `,
+    (output) => {
+      assert.match(output, /allow-scripts.*allow-same-origin/);
+    },
+  );
+
+  rule.invalid(
+    "reports template literal and array join sandbox combining both tokens",
+    `
+      export function Panel() {
+        return (
+          <>
+            <iframe sandbox={\`ALLOW-SCRIPTS allow-same-origin\`} />
+            <iframe sandbox={["allow-scripts", "allow-same-origin"].join(" ")} />
+          </>
+        );
+      }
+    `,
+  );
+});

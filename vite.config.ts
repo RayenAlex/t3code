@@ -188,6 +188,8 @@ export default defineConfig({
     // knip checks the whole repo, so it takes no file list. Any code or manifest change can leave
     // a file, export, or dependency unused.
     "{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts},package.json,knip.jsonc}": () => "vp run knip:check",
+    "{*.{js,jsx,ts,tsx,mjs,cjs,mts,cts,sh},scripts/fork-hygiene-baseline.json}": () =>
+      "node scripts/check-fork-hygiene.ts --staged",
   },
   fmt: {
     ignorePatterns: [
@@ -706,6 +708,23 @@ export default defineConfig({
         ],
         rules: {
           "t3code/no-mobile-uniwind-theme-escape-hatches": ["error", { allowUniwindTheme: true }],
+        },
+      },
+      {
+        files: ["apps/web/src/custom-dock/**/*.{ts,tsx}", "apps/web/src/safe-xlsx/**/*.{ts,tsx}"],
+        rules: {
+          "t3code/no-same-origin-script-iframe": "error",
+        },
+      },
+      {
+        files: [
+          "apps/server/src/provider/antigravityExternal/**/*.test.ts",
+          "apps/server/src/safeData/**/*.test.ts",
+          "apps/server/src/usage/AgyMonitor*.test.ts",
+          "apps/server/src/usage/MagpieGlmQuota*.test.ts",
+        ],
+        rules: {
+          "t3code/no-bare-yield-now-in-tests": "error",
         },
       },
     ],

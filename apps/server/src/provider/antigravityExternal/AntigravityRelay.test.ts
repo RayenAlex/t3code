@@ -2,7 +2,9 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import { ProviderInstanceId } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Logger from "effect/Logger";
 import { describe, expect, it } from "@effect/vitest";
@@ -967,9 +969,13 @@ describe("isolated Cloud Code relay", () => {
 
   it.live("logs a sanitized warning on 502 without leaking tokens, headers, or bodies", () =>
     Effect.gen(function* () {
+      const warnLogged = yield* Deferred.make<void>();
       const logged: Array<{ readonly logLevel: string; readonly message: unknown }> = [];
       const captureLogger = Logger.make(({ logLevel, message }) => {
         logged.push({ logLevel, message });
+        if (logLevel === "Warn") {
+          Deferred.doneUnsafe(warnLogged, Exit.void);
+        }
       });
 
       yield* Effect.scoped(
@@ -999,8 +1005,7 @@ describe("isolated Cloud Code relay", () => {
               },
             });
           });
-          // Allow the fire-and-forget log fiber to flush before exiting the scope.
-          yield* Effect.yieldNow;
+          yield* Deferred.await(warnLogged);
         }),
       ).pipe(Effect.provide(Logger.layer([captureLogger], { mergeWithExisting: false })));
 
