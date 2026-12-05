@@ -3,6 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import {
   AGENT_FEEDBACK_INSTRUCTIONS,
   buildRuntimeInstructions,
+  PROGRESS_NARRATION_INSTRUCTIONS,
   PULL_REQUEST_LINKING_INSTRUCTIONS,
 } from "./runtimeInstructions.ts";
 
@@ -15,6 +16,7 @@ describe("buildRuntimeInstructions", () => {
     });
 
     assert.include(instructions, "through the Antigravity harness, as gemini-3.8-flash.");
+    assert.include(instructions, PROGRESS_NARRATION_INSTRUCTIONS);
     assert.notInclude(instructions, "<pull_request_linking>");
   });
 
