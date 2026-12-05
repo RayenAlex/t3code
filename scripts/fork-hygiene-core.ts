@@ -980,7 +980,7 @@ export const runForkHygieneCheck = Effect.fn("forkHygiene.check")(function* (
 
   const readCandidateFile = Effect.fn("forkHygiene.readCandidateFile")(function* (relPath: string) {
     if (options.mode === "staged") {
-      return yield* readGitBlob(repoRoot, `:${relPath}`);
+      return yield* readGitBlob(repoRoot, `:0:${relPath}`);
     }
     if (options.mode === "commit") {
       return yield* readGitBlob(repoRoot, `${candidateHeadRef}:${relPath}`);

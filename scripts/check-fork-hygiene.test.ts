@@ -133,6 +133,23 @@ it.layer(NodeServices.layer)("fork-hygiene checker", (it) => {
       ),
     );
 
+    it.effect("reads staged paths beginning with a Git stage selector", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const file = "1:panel.tsx";
+          yield* writeRepoFile(repo, file, "// @ts-nocheck\nexport const panel = <div />;\n");
+          yield* gitChecked(repo, ["add", "--", file]);
+
+          const result = yield* runForkHygieneCheck({ repoRoot: repo, mode: "staged" });
+          expect(result.checkedFiles).toContain(file);
+          expect(result.violations).toContainEqual(
+            expect.objectContaining({ path: file, kind: "a1-ts-directive" }),
+          );
+        }),
+      ),
+    );
+
     it.effect("rejects a candidate that disables a trusted iframe lint rule", () =>
       Effect.scoped(
         Effect.gen(function* () {
