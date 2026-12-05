@@ -1,16 +1,27 @@
 import * as NodeNet from "node:net";
 
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
 import * as Context from "effect/Context";
-import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
+import * as NetAddress from "effect/net/NetAddress";
+import {
+  FetchHttpClient,
+  HttpClient,
+  HttpClientResponse,
+  HttpServer,
+  HttpServerResponse,
+} from "effect/http";
 
 import * as AgyMonitorService from "./AgyMonitorService.ts";
 
@@ -211,6 +222,52 @@ process.on("SIGTERM", () => {
 
     yield* Scope.close(serviceScope, Exit.void);
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.live("times out AGY-Monitor status and closes a stalled loopback response body", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-agy-monitor-stall-" });
+    const server = yield* HttpServer.HttpServer;
+    if (!NetAddress.isInetAddress(server.address)) {
+      return yield* Effect.die(new Error("Expected a loopback TCP server"));
+    }
+    const { port } = server.address;
+    const closed = yield* Deferred.make<void>();
+    const body = Stream.make(new TextEncoder().encode("<title>AGY Monitor")).pipe(
+      Stream.concat(Stream.never),
+      Stream.ensuring(Deferred.succeed(closed, undefined)),
+    );
+    yield* server.serve(
+      Effect.succeed(HttpServerResponse.stream(body, { contentType: "text/html" })),
+    );
+
+    const [elapsed, status] = yield* Effect.gen(function* () {
+      const svc = yield* AgyMonitorService.AgyMonitorService;
+      return yield* svc.status({ port }).pipe(Effect.timed, Effect.timeout(1_200));
+    }).pipe(
+      Effect.provide(
+        AgyMonitorService.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              FetchHttpClient.layer,
+              Layer.succeed(HostProcess.HomeDirectory, root),
+              Layer.succeed(HostProcess.WorkingDirectory, root),
+              Layer.succeed(HostProcess.Environment, {}),
+              Layer.succeed(HostProcess.IsExecutable, false),
+              Layer.succeed(HostProcess.ExecutablePath, process.execPath),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(status).toMatchObject({ status: "stopped", managed: false, port });
+    expect(Duration.toMillis(elapsed)).toBeLessThan(1_100);
+    yield* Deferred.await(closed).pipe(Effect.timeout(300));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeHttpServer.layerTest)),
+  ),
 );
 
 it.live("reports exit_before_ready and port_in_use without hanging", () =>

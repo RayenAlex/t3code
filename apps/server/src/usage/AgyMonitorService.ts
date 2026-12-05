@@ -10,7 +10,6 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { waitForHttpReady } from "@t3tools/shared/httpReadiness";
 import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -161,15 +160,24 @@ const make = Effect.gen(function* () {
   const probePort = Effect.fn("AgyMonitorService.probePort")(function* (
     port: number,
   ): Effect.fn.Return<ProbeResult> {
-    const response = yield* httpClient
+    const result = yield* HttpClient.withScope(httpClient)
       .execute(HttpClientRequest.get(`http://127.0.0.1:${port}/`))
       .pipe(
-        Effect.timeoutOption(Duration.millis(PROBE_TIMEOUT_MS)),
+        Effect.flatMap((response) =>
+          response.text.pipe(
+            Effect.orElseSucceed(() => ""),
+            Effect.map((body) =>
+              isAgyMonitorHtml(response.status, body)
+                ? ("agy_monitor" as const)
+                : ("other_service" as const),
+            ),
+          ),
+        ),
+        Effect.scoped,
+        Effect.timeoutOption(PROBE_TIMEOUT_MS),
         Effect.orElseSucceed(Option.none),
       );
-    if (Option.isNone(response)) return "stopped";
-    const body = yield* response.value.text.pipe(Effect.orElseSucceed(() => ""));
-    return isAgyMonitorHtml(response.value.status, body) ? "agy_monitor" : "other_service";
+    return Option.getOrElse(result, () => "stopped");
   });
 
   const activeManaged = Effect.fnUntraced(function* () {
