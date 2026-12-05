@@ -121,7 +121,6 @@ describe("outbound proxy configuration", () => {
       }),
     ).toBeUndefined();
 
-    // Empty, whitespace, or unsupported lowercase proxy env vars must not shadow uppercase ones.
     expect(
       resolveEnvHttpProxy({
         http_proxy: "",
@@ -154,12 +153,10 @@ describe("outbound proxy configuration", () => {
     expect(firstProxy).toBeInstanceOf(Undici.EnvHttpProxyAgent);
     const firstClose = vi.spyOn(firstProxy, "close");
 
-    // Identical effective proxy configuration is a no-op.
     configureOutboundFetch({ http_proxy: "", HTTP_PROXY: "http://127.0.0.1:7893/" });
     expect(Undici.getGlobalDispatcher()).toBe(firstProxy);
     expect(firstClose).not.toHaveBeenCalled();
 
-    // Changing the proxy URL replaces and closes the previous dispatcher.
     configureOutboundFetch({ HTTP_PROXY: "http://127.0.0.1:7894" });
     const secondProxy = Undici.getGlobalDispatcher();
     expect(secondProxy).toBeInstanceOf(Undici.EnvHttpProxyAgent);
@@ -167,7 +164,6 @@ describe("outbound proxy configuration", () => {
     expect(firstClose).toHaveBeenCalled();
     const secondClose = vi.spyOn(secondProxy, "close");
 
-    // Removing proxy env vars switches back to a direct HTTP/1 Agent and closes the proxy dispatcher.
     configureOutboundFetch({});
     const directAgent = Undici.getGlobalDispatcher();
     expect(directAgent).toBeInstanceOf(Undici.Agent);
@@ -175,7 +171,6 @@ describe("outbound proxy configuration", () => {
     expect(secondClose).toHaveBeenCalled();
     expect(await versionViaGlobalDispatcher()).toBe("1.1");
 
-    // Repeated direct configuration is a no-op.
     const directClose = vi.spyOn(directAgent, "close");
     configureOutboundFetch({});
     expect(Undici.getGlobalDispatcher()).toBe(directAgent);
@@ -224,13 +219,11 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
 `;
     const queryRegistry = vi.fn(async () => registryOutput);
 
-    // Non-Windows platforms bypass the registry query and cache entirely.
     expect(
       await readWindowsSystemProxy("darwin", { now: () => now, queryRegistry }),
     ).toBeUndefined();
     expect(queryRegistry).not.toHaveBeenCalled();
 
-    // Concurrent calls share a single in-flight lookup.
     const [first, concurrent] = await Promise.all([
       readWindowsSystemProxy("win32", { now: () => now, queryRegistry }),
       readWindowsSystemProxy("win32", { now: () => now, queryRegistry }),
@@ -243,7 +236,6 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
     expect(concurrent).toEqual(first);
     expect(queryRegistry).toHaveBeenCalledTimes(1);
 
-    // Subsequent calls within the 30-second TTL return the cached value without re-querying.
     registryOutput = `
     ProxyEnable    REG_DWORD    0x1
     ProxyServer    REG_SZ    127.0.0.1:7894
@@ -252,7 +244,6 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
     expect(await readWindowsSystemProxy("win32", { now: () => now, queryRegistry })).toEqual(first);
     expect(queryRegistry).toHaveBeenCalledTimes(1);
 
-    // Once the TTL expires, the next call refreshes from the registry.
     now += 1;
     expect(await readWindowsSystemProxy("win32", { now: () => now, queryRegistry })).toEqual({
       httpProxy: "http://127.0.0.1:7894/",
@@ -261,7 +252,6 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
     });
     expect(queryRegistry).toHaveBeenCalledTimes(2);
 
-    // Clearing the cache forces an immediate re-read.
     clearWindowsSystemProxyCache();
     registryOutput = `
     ProxyEnable    REG_DWORD    0x0
@@ -304,7 +294,6 @@ HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settin
         );
         expect(globalResponse).toBe("proxied");
 
-        // Loopback still bypasses the proxy and reaches the local test server directly.
         expect(yield* Effect.promise(() => versionViaGlobalDispatcher())).toBe("1.1");
 
         const scopedResponse = yield* Effect.acquireUseRelease(

@@ -96,7 +96,6 @@ it("animates task coordination while working and removes it after the turn ends"
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
   );
   await router.load();
-  // AppRoot brings its own router.
   await using screen = await render(<AppRoot router={router} />, { router: false });
   const answer = screen.getByText("Answer 0 for task-lifecycle.", { exact: false });
   await expect.element(answer).toBeVisible();
@@ -246,18 +245,15 @@ it("keeps right-rail surfaces mounted across bar collapse and drawer toggles whi
   expect(rightRailNode).not.toBeNull();
   expect(rightTaskNode).not.toBeNull();
 
-  // Minimize RightRailTaskCard so any unmount/remount would visibly reset its local state.
   await collapseTask.click();
   await expect.element(page.getByRole("button", { name: "Open task coordination" })).toBeVisible();
 
-  // Collapse the compact bar: right rail and minimized task card must stay mounted in place.
   await page.getByRole("button", { name: "Collapse compact bar" }).click();
   await expect.element(page.getByRole("button", { name: "Restore compact bar" })).toBeVisible();
   expect(document.querySelector('[data-custom-dock-right-rail="inline"]')).toBe(rightRailNode);
   expect(document.querySelector('[data-custom-dock-right-tasks="inline"]')).toBe(rightTaskNode);
   await expect.element(page.getByRole("button", { name: "Open task coordination" })).toBeVisible();
 
-  // Toggling the drawer must also keep right-rail cards mounted.
   await act(() => dockPreferences.getState().setDrawerOpen(true));
   const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
   await expect.element(drawer).toBeVisible();
@@ -266,7 +262,6 @@ it("keeps right-rail surfaces mounted across bar collapse and drawer toggles whi
   await expect.element(drawer).not.toBeInTheDocument();
   expect(document.querySelector('[data-custom-dock-right-rail="inline"]')).toBe(rightRailNode);
 
-  // Close the right details panel so no dock surface consumes thread snapshots anymore.
   const details = page.getByRole("button", { name: "Toggle thread details panel", exact: true });
   await details.click();
   await expect.element(details).toHaveAttribute("aria-pressed", "false");
@@ -289,7 +284,6 @@ it("keeps right-rail surfaces mounted across bar collapse and drawer toggles whi
   }
   expect(deriveSpy).not.toHaveBeenCalled();
 
-  // Reopening the drawer resumes observation and reflects the latest plan.
   await act(() => dockPreferences.getState().setDrawerOpen(true));
   await expect.element(drawer.getByText(/Idle update 5/)).toBeVisible();
   expect(deriveSpy).toHaveBeenCalled();

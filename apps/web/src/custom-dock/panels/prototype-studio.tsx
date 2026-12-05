@@ -47,7 +47,6 @@ function PrototypeSetRow({
   );
 }
 
-/** Every prototype set this thread produced, newest first, each one a way into the studio. */
 function PrototypePanel({ scope }: { readonly scope: ScopedThreadRef }) {
   const copy = useDockCopy();
   const items = useThreadVisibleTurnItems(scope);

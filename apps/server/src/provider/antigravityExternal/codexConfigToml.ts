@@ -143,7 +143,6 @@ function parseInlineStringTable(raw: string): Record<string, string> | undefined
   return out;
 }
 
-/** Parses the subset of Codex `config.toml` needed to route custom `model_providers`. */
 export function parseCodexConfigToml(text: string): ParsedCodexConfigToml {
   let modelProvider: string | undefined;
   let openaiBaseUrl: string | undefined;

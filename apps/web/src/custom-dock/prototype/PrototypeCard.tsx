@@ -31,10 +31,6 @@ import { readPrototypeView, usePrototypeStore } from "./prototypeStore";
 
 type PrototypeRow = Extract<TimelineRow, { kind: "html-render" }>;
 
-/**
- * The timeline's one seam to this feature: a row that a model titled as a prototype renders as a
- * review card. Any other row returns `undefined` and renders as it always did.
- */
 export function renderCustomDockPrototypeRow(
   row: PrototypeRow,
   ctx: Pick<TimelineRowSharedState, "activeThreadEnvironmentId" | "threadRef">,
@@ -59,7 +55,6 @@ function PrototypeRow({
   readonly threadRef: ScopedThreadRef | undefined;
 }) {
   const items = useThreadVisibleTurnItems(threadRef ?? null);
-  // The first render of a set shows all its variants; the rows after it stay empty.
   const group = prototypeGroupForRow(collectPrototypeGroups(items), row);
   if (group === null) return null;
   return <PrototypeCard group={group} environmentId={environmentId} threadRef={threadRef} />;

@@ -62,8 +62,6 @@ const AntigravityTokenFile = Schema.Struct({
   refresh_token: Schema.NonEmptyString,
   project_id: Schema.optional(Schema.String),
 });
-// The 1.5.x CLI never writes acp_token.json: it keeps its sign-in in the OS keyring, or in
-// antigravity-oauth-token without one or when T3 bypasses the keyring. It stores no OAuth client, so T3 cannot refresh it.
 const AntigravityCliTokenFile = Schema.Struct({
   token: Schema.Struct({
     access_token: Schema.NonEmptyString,
@@ -151,7 +149,6 @@ const readStoredAntigravityCredential = Effect.fn(
         }),
     ),
   );
-  // Google account instances bypass the keyring, whose one entry every profile shares.
   const stored = hasCliTokenFile
     ? yield* fs.readFileString(cliTokenPath).pipe(
         Effect.mapError(
@@ -212,7 +209,6 @@ const readStoredAntigravityCredential = Effect.fn(
   };
 });
 
-/** Checks stored OAuth credentials without refreshing over the network. */
 export const validateAntigravityOAuthCredentials = Effect.fn("validateAntigravityOAuthCredentials")(
   function* (
     input: AntigravityOAuthCredentialInput,

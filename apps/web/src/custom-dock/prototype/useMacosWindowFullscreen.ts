@@ -40,7 +40,6 @@ function readWindowFullscreen(): boolean {
   return windowFullscreenSnapshot;
 }
 
-/** Left padding that clears macOS Electron traffic lights while the window is not fullscreen. */
 export function useMacosWindowTrafficLightInset(): CSSProperties | undefined {
   const isWindowFullscreen = useSyncExternalStore(
     subscribeToWindowFullscreen,

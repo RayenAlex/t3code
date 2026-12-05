@@ -3856,7 +3856,6 @@ it.effect("publishes Antigravity step usage during a tool phase and keeps ACP se
     using db = new NodeSqlite.DatabaseSync(path.join(conversations, "mock-session-1.db"));
     db.exec("CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB)");
     const append = db.prepare("INSERT INTO gen_metadata VALUES (?, ?)");
-    // chatModel { usage { input: 32, output: 80, reasoning: 32 }, streamingDuration { seconds: 1 } }
     const step = Uint8Array.from([0x0a, 12, 0x22, 6, 0x10, 32, 0x18, 80, 0x48, 32, 0x62, 2, 8, 1]);
     append.run(0, step);
     const firstPromptResponse = yield* Deferred.make<EffectAcpSchema.PromptResponse>();

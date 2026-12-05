@@ -84,7 +84,6 @@ export function useDetentDrag({
         update(event);
       },
       onPointerMove: update,
-      // Dragging previews only; releasing on a valid detent is what writes the model or permission change.
       onPointerUp(event: PointerEvent<HTMLElement>) {
         const next = read(event);
         finish(event);

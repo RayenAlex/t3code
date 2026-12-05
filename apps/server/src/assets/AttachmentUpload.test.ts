@@ -255,7 +255,6 @@ describe("AttachmentUpload", () => {
         );
         expect(siblingBlocked._tag).toBe("Failure");
 
-        // Even with a previously minted claim, storeAttachmentUpload refuses with 403 and 0 disk bytes.
         const now = yield* Clock.currentTimeMillis;
         const storeBlocked = yield* storeAttachmentUpload(
           {
@@ -279,7 +278,6 @@ describe("AttachmentUpload", () => {
         }
         expect(NodeFS.readdirSync(config.attachmentsDir)).toEqual([]);
 
-        // Non-spreadsheet attachments continue working normally.
         const imageIssued = yield* issueAttachmentUploadUrl(uploadInput);
         const imageClaims = yield* validateAttachmentUploadToken(
           imageIssued.relativeUrl.slice(`${ATTACHMENT_UPLOAD_ROUTE_PREFIX}/`.length),

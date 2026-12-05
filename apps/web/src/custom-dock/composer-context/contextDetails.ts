@@ -51,7 +51,6 @@ function toolCategory(
 }
 
 function textWeight(value: unknown): number {
-  // Large or withheld tool bodies are only evidence for the visible excerpt.
   return typeof value === "string" ? estimateTextTokens(value.slice(0, 12_000)) : 0;
 }
 
@@ -134,7 +133,6 @@ export function deriveContextDetails(
     }
   }
 
-  // Cap the estimate at reported occupancy without making visible text account for unseen input.
   const total = [...weights.values()].reduce((sum, value) => sum + value, 0);
   const scale = total > usage.usedTokens ? usage.usedTokens / total : 1;
   let boundary = 0;

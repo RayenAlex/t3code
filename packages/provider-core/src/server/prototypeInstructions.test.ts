@@ -10,7 +10,6 @@ import { T3_PROTOTYPE_INSTRUCTIONS } from "./prototypeInstructions.ts";
 
 describe("UI prototype instructions", () => {
   it("ride every path that delivers the orchestration sections", () => {
-    // The prompt paths trim the joined text, and Codex sends the sections one entry each.
     const text = T3_PROTOTYPE_INSTRUCTIONS.trim();
     assert.include(t3CodeOrchestrationSections(), T3_PROTOTYPE_INSTRUCTIONS);
     assert.include(t3OrchestrationSystemPrompt(true, false), text);

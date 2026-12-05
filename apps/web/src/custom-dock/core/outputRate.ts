@@ -67,10 +67,6 @@ function setTrackedWindow(key: string, state: StreamWindowState) {
   streamWindows.set(key, state);
 }
 
-/**
- * 4-second sliding window with an 800ms ramp floor anchored to real delta timestamps.
- * Never decays on silence or idle ticks, and rebases after pauses longer than 4 seconds.
- */
 function observeSlidingStreamRate(input: {
   readonly key: string;
   readonly startedAt: number | null;
@@ -102,8 +98,6 @@ function observeSlidingStreamRate(input: {
   let state: StreamWindowState;
   let rebased = false;
   if (existing === undefined || lastAt < existing.lastAtMs || tokens < existing.lastTokens) {
-    // When the first snapshot already spans the whole window, its text is a baseline.
-    // Only future snapshots reveal how many of those tokens arrived recently.
     const baselineOnly = rawSpan > STREAM_WINDOW_MS;
     state = {
       firstObservedAtMs: lastAt,
@@ -162,7 +156,6 @@ function observeSlidingStreamRate(input: {
   return state.lastRate;
 }
 
-/** Reported output tokens over the run's post-TTFT decode time; a shorter window is noise. */
 export function liveOutputTps(progress: LiveOutputProgress | null): number | null {
   const minMs = progress?.measuredDecode
     ? 1
@@ -192,7 +185,6 @@ function setMeasuredDecodeWindow(key: string, state: MeasuredDecodeWindow) {
   measuredDecodeWindows.set(key, state);
 }
 
-/** Smooths cumulative measured `liveDecode` progress over the most recent steps during an active run. */
 export function liveTurnOutputTps(
   run: Pick<OrchestrationV2Run, "id" | "threadId" | "status">,
   progress: LiveOutputProgress | null,
@@ -319,7 +311,6 @@ export function selectRunLiveRate(
         ? sampleReasoningRate(items, run.id, reasoning.id, run, environmentId)
         : reasoningEstimate(reasoning, environmentId, turnRate);
     };
-    // With a turn rate available, the prior reply's completion still belongs to the earlier step.
     const showThinking =
       reasoning !== undefined &&
       (response === undefined ||
@@ -346,7 +337,6 @@ export function selectRunLiveRate(
       );
       if (estimate !== null) {
         if (estimate.mature) return remember("estimate", estimate.rate);
-        // A short reply may be a tool preamble. Wait for a mature sample before holding it across items.
         if (!hasToolAfterResponse(items, response))
           return { source: "estimate", rate: estimate.rate };
       }
@@ -376,7 +366,6 @@ export function selectRunLiveRate(
   return recentRate === null ? null : remember("recent", recentRate);
 }
 
-/** Live streaming rate for Session Glance telemetry. */
 export function deriveLiveStreamTps(input: {
   readonly projection: OrchestrationV2ThreadProjection | null;
   readonly runId: OrchestrationV2Run["id"] | null;
@@ -408,7 +397,6 @@ export function deriveLiveStreamTps(input: {
   return selectRunLiveRate(projection, run, environmentId, providerRate, recentRate)?.rate ?? null;
 }
 
-/** The run's latest reply that is not a background note. */
 export function latestRunResponse<T extends ThreadStructureTurnItem>(
   items: readonly T[],
   runId: OrchestrationV2Run["id"],
@@ -425,7 +413,6 @@ export function latestRunResponse<T extends ThreadStructureTurnItem>(
   return response;
 }
 
-/** The run's latest thinking block for live estimation. */
 export function latestRunReasoning<T extends ThreadStructureTurnItem>(
   items: readonly T[],
   runId: OrchestrationV2Run["id"],
@@ -448,7 +435,6 @@ type ResponseSample =
       readonly lastDeltaAtMs: number;
     };
 
-/** Reads one reply where it sits near the end of the thread; the rest is never scanned. */
 export function sampleResponseRate(
   items: readonly OrchestrationV2TurnItem[],
   responseId: TurnItemId,
@@ -472,7 +458,6 @@ function reasoningEstimate(
   turnRate: number | null = null,
 ): number | null {
   const key = `reasoning:${environmentId}:${item.threadId}:${item.id}`;
-  // ACP can close a block at the next tool call and include text that never streamed.
   if (!item.streaming) return streamWindows.get(key)?.lastRate ?? null;
   const first = timestampMs(item.startedAt);
   const last = timestampMs(item.updatedAt);
@@ -497,7 +482,6 @@ function reasoningEstimate(
   return rate;
 }
 
-/** Reads the active or most recent measurable thinking block near the end of an active run. */
 export function sampleReasoningRate(
   items: readonly OrchestrationV2TurnItem[],
   runId: OrchestrationV2Run["id"],
@@ -608,7 +592,6 @@ function responseSample(
       };
 }
 
-/** Tokens of the request behind this reply, from its first text to the request's end. */
 export function deriveResponseRate(
   response: Pick<ResponseItem, "id" | "status" | "streaming"> & {
     readonly startedAt?: ResponseItem["startedAt"];
@@ -639,11 +622,6 @@ export function deriveResponseRate(
   return tps > 0 && tps <= MAX_TPS ? tps : null;
 }
 
-/**
- * Fallback settled rate for completed replies when the provider reports no output token count
- * (e.g. ZCode / ACP agents whose usage_update omits outputTokens). Requires verified outputTiming
- * or observed live streaming deltas so delayed completedAt stamps never fabricate bogus low rates.
- */
 export function deriveSettledEstimatedResponseRate(
   items: readonly OrchestrationV2TurnItem[],
   responseId: TurnItemId,
@@ -699,7 +677,6 @@ export function deriveSettledEstimatedResponseRate(
   return tps > 0 && tps <= MAX_TPS ? tps : null;
 }
 
-/** Reuses a recent rate for the same environment, provider instance, and model. */
 export function deriveRecentSameModelRate(
   projection: ThreadStructure,
   activeRun: OrchestrationV2Run,

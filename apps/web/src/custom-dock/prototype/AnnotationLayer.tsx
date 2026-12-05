@@ -47,7 +47,6 @@ function annotationPinStyle(pin: { readonly x: number; readonly y: number }, sca
   return {
     left: `${pin.x}%`,
     top: `${pin.y}%`,
-    // Pins sit inside the scaled page, so they undo the scale to stay one size.
     transform: `translate(-50%, -50%) scale(${1 / scale})`,
   };
 }
@@ -81,10 +80,6 @@ interface Drag {
   readonly height: number;
 }
 
-/**
- * A transparent sheet over the sandboxed prototype page. Only an active sheet takes the pointer:
- * the page is an opaque origin, so the host cannot see clicks inside it or name what they hit.
- */
 export function AnnotationLayer(props: {
   readonly active: boolean;
   readonly scale: number;
@@ -98,7 +93,6 @@ export function AnnotationLayer(props: {
   const [drag, setDrag] = useState<Drag | null>(null);
   const draggingPointer = useRef<number | null>(null);
   const safeScale = props.scale > 0 ? props.scale : 1;
-  // Convert screen deltas back to logical page pixels so drag sensitivity stays uniform across zoom levels.
   const offset = (event: PointerEvent<HTMLDivElement>, rect: DOMRect): StagePoint => ({
     x: (event.clientX - rect.left) / safeScale,
     y: (event.clientY - rect.top) / safeScale,

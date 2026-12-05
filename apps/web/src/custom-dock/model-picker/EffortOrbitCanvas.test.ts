@@ -166,7 +166,6 @@ describe("createEffortOrbitController", () => {
     expect(scheduler.pendingCount()).toBe(0);
 
     const scheduledAtSettle = scheduler.totalScheduled();
-    // Advancing idle frames must not schedule any further work.
     for (let i = 0; i < 10; i++) {
       expect(scheduler.stepFrame(1000 / 60)).toBe(0);
     }
@@ -202,19 +201,16 @@ describe("createEffortOrbitController", () => {
       cancelFrame: scheduler.cancelFrame,
     });
 
-    // Resize while idle redraws immediately without spinning up rAF.
     controller.setSize(360, 42);
     expect(canvas.width).toBe(360);
     expect(scheduler.pendingCount()).toBe(0);
 
-    // Drag start wakes rAF and keeps running while dragging.
     dragPositionRef.current = 0.65;
     controller.update({ ...baseParams, dragging: true });
     expect(scheduler.pendingCount()).toBe(1);
     scheduler.stepFrame(1000 / 60);
     expect(scheduler.pendingCount()).toBe(1);
 
-    // Release commits step and settles back to 0 pending rAF frames.
     dragPositionRef.current = null;
     controller.update({ ...baseParams, activeStep: 2, dragging: false });
     let settleFrames = 0;

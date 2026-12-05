@@ -183,7 +183,7 @@ it("translates Anthropic SSE thinking, text, tool_use deltas, and usage into Gem
 
 it("rejects unoffered Anthropic tool calls", async () => {
   const iterate = async () => {
-    for await (const _ of translateAnthropicStream(
+    for await (const frame of translateAnthropicStream(
       sse([
         {
           type: "content_block_start",
@@ -198,7 +198,7 @@ it("rejects unoffered Anthropic tool calls", async () => {
       ]),
       new Set(["read_file"]),
     )) {
-      // consume
+      void frame;
     }
   };
   await expect(iterate()).rejects.toThrow("unoffered");

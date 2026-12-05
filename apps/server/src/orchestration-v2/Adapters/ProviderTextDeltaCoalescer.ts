@@ -167,9 +167,8 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
             const existing = (yield* Ref.get(buffered)).get(key);
             const text = finalText !== undefined ? finalText : (existing?.text ?? "");
             if (emitEmpty || text.length > 0) {
-              // A completion can replace buffered text. Its count only matches the
-              // observed window when all of that text arrived as deltas.
-              const timing = existing?.text === text ? existing.outputTiming : undefined;
+              const timingMatchesBufferedDeltas = existing?.text === text;
+              const timing = timingMatchesBufferedDeltas ? existing.outputTiming : undefined;
               yield* input.emit({
                 turnId,
                 itemId,

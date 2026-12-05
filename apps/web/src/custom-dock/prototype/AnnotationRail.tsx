@@ -37,7 +37,6 @@ function DraftEditor({ draft }: { readonly draft: AnnotationDraft }) {
     event.preventDefault();
     save();
   };
-  // A click moves focus to the chip, so the note being written takes it back.
   const pickQuickNote = (note: string) => () => {
     setDraftText(note);
     textarea.current?.focus();
@@ -100,7 +99,6 @@ function DraftEditor({ draft }: { readonly draft: AnnotationDraft }) {
   );
 }
 
-/** The notes on one variant, with the one being written on top. */
 export function AnnotationRail(props: {
   readonly group: PrototypeGroup;
   readonly variant: PrototypeVariant;

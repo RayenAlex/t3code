@@ -56,11 +56,9 @@ const summary = {
 const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
   options: {
     summary?: unknown;
-    /** Per-host quota summaries; hosts not listed fall back to `summary`. */
     summaryByHost?: Record<string, unknown>;
     models?: unknown;
     summaryStatus?: number;
-    /** Per-host summary statuses; hosts not listed fall back to `summaryStatus`. */
     summaryStatusByHost?: Record<string, number>;
     tokenStatus?: number;
     refreshToken?: string;
@@ -69,7 +67,6 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
     missingToken?: boolean;
     authMethod?: "oauth-personal" | "oauth-business" | "gemini-api-key";
     keyringSecret?: string;
-    /** Reads the OS keyring instead of `keyringSecret`. */
     nativeKeyring?: boolean;
     codeAssist?: unknown;
     codeAssistStatus?: number;
@@ -158,7 +155,6 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
 });
 
 describe("Antigravity subscription limits", () => {
-  // Oracle: the 10:16 UTC payload and its narrow Workaround rule.
   it.effect("omits rolling resets for untouched summary buckets and keeps used Gemini resets", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-21T10:16:04Z")));
@@ -221,7 +217,6 @@ describe("Antigravity subscription limits", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  // Oracle: measure the tolerance from the summary request, after auth.
   it.effect("uses summary request time after authentication for the reset tolerance", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-21T10:16:02Z")));
@@ -242,7 +237,6 @@ describe("Antigravity subscription limits", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  // Oracle: keep descriptions, measured resets, and spent buckets.
   it.effect("keeps summary resets with a description, a distant reset, or no quota left", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-21T10:16:04Z")));
@@ -294,7 +288,6 @@ describe("Antigravity subscription limits", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  // Oracle: the 60-second tolerance applies to both known window lengths.
   it.effect("omits summary resets 59 seconds away but keeps resets 61 seconds away", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-21T10:16:04Z")));
@@ -351,7 +344,6 @@ describe("Antigravity subscription limits", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  // Oracle: workspace sign-ins are metered on cloudcode-pa, so its reading wins even when less used.
   it.effect("reports a business account's quota from the endpoint it is metered on", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-21T10:16:04Z")));
@@ -412,7 +404,6 @@ describe("Antigravity subscription limits", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  // Oracle: model quotas have no evidence for the summary-only rule.
   it.effect("keeps full model fallback resets even at a full window from the request", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-21T10:16:04Z")));
@@ -497,7 +488,6 @@ describe("Antigravity subscription limits", () => {
     Effect.gen(function* () {
       const { probe } = yield* fixture({
         summaryByHost: {
-          // The daily endpoint can omit Gemini while the other endpoint returns all groups.
           "daily-cloudcode-pa.googleapis.com": {
             groups: [
               {
@@ -525,7 +515,6 @@ describe("Antigravity subscription limits", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  // Oracle: reported payloads for a personal sign-in, whose runtime meters on the daily endpoint.
   it.effect("reports a personal account's quota from the daily endpoint it is metered on", () =>
     Effect.gen(function* () {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-11-07T12:00:00Z")));
@@ -706,7 +695,6 @@ describe("Antigravity subscription limits", () => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const { probe, tokenPath } = yield* fixture({ missingToken: true });
-      // The 1.5.x CLI never writes acp_token.json; without a keyring it stores this file instead.
       yield* fs.writeFileString(
         path.join(path.dirname(tokenPath), "antigravity-oauth-token"),
         JSON.stringify({
@@ -734,7 +722,6 @@ describe("Antigravity subscription limits", () => {
       yield* TestClock.setTime(DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-09T12:00:00Z")));
       const keyringSecret = (expiry: string) =>
         JSON.stringify({ token: { access_token: "access-token", refresh_token: "r", expiry } });
-      // Google account instances keep their own sign-in; the shared entry belongs to another app.
       const personal = yield* fixture({
         missingToken: true,
         keyringSecret: keyringSecret("2026-10-09T14:00:00Z"),
@@ -769,13 +756,11 @@ describe("Antigravity subscription limits", () => {
     "reads go-keyring's Windows credential target without changing it",
     (ctx) =>
       Effect.gen(function* () {
-        // Never overwrite a real sign-in on a developer's machine.
         if (readWindowsCliCredential(HostProcess.Architecture.defaultValue())) return ctx.skip();
         yield* TestClock.setTime(
           DateTime.toEpochMillis(DateTime.makeUnsafe("2026-10-09T12:00:00Z")),
         );
         const { AsyncEntry } = yield* Effect.promise(() => import("@napi-rs/keyring"));
-        // go-keyring writes the UTF-8 JSON at `<service>:<user>`.
         const target = AsyncEntry.withTarget("gemini:antigravity", "gemini", "antigravity");
         const stored = new TextEncoder().encode(
           JSON.stringify({

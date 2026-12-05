@@ -9301,8 +9301,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
           attachments: [],
         }),
       );
-      // Some Anthropic-compatible proxies report zero usage at message_start
-      // and the real counts on the final message_delta.
       const frames = [
         usageStreamFrame({
           type: "message_start",
@@ -9354,7 +9352,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   it.effect.each([
     { model: "gateway-model", reportedAs: "gateway-model" },
     { model: "gateway-model[1m]", reportedAs: "gateway-model[1m]" },
-    // Claude Code drops `[1m]` from a Claude model id before sending it and reports usage under that id.
     { model: "gateway/claude-opus-5-5[1m]", reportedAs: "gateway/claude-opus-5-5" },
   ] as const)(
     "measures $model outside the catalog against the window Claude reports",
@@ -11078,7 +11075,6 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         const fs = yield* FileSystem.FileSystem;
         const harness = yield* makeTaskToolHarness;
         const tasksDir = `${harness.configDir}/tasks/${WAKE_NATIVE_SESSION}`;
-        // Claude has removed the task file before emitting the SDK frame.
         yield* fs.makeDirectory(tasksDir, { recursive: true });
         yield* fs.writeFileString(`${tasksDir}/.highwatermark`, "1");
 

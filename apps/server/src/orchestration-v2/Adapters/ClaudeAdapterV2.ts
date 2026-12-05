@@ -2672,9 +2672,6 @@ const CLAUDE_SEND_TO_USER_INSTRUCTIONS = `
 Text you write before a tool call may reach the user only as a one-line summary. When the user must read something in full before your turn ends, such as a draft, a code block, or what a question you're about to ask refers to, send it with \`send_to_user\`. Put everything else in your final reply.
 `;
 
-// Claude Code 2.1+ defers TaskCreate/TaskUpdate/TodoWrite behind ToolSearch, so
-// non-Anthropic/gateway models (e.g. GPT via proxy) rarely load or call them on
-// their own and run long multi-step turns with no visible task progress.
 const CLAUDE_TASK_PROGRESS_INSTRUCTIONS = `
 
 ### Task progress reporting
@@ -2707,7 +2704,6 @@ export function resolveClaudeTaskProgressMode(environment: NodeJS.ProcessEnv | u
   }
   return {
     mode: isClaudeEnvDisabled(environment?.CLAUDE_CODE_ENABLE_TASKS) ? "todo_write" : "tasks",
-    // Claude Code 2.1+ hides TodoWrite/Task* tools for non-allowlisted/gateway models unless set.
     enableTodoToolsEnv: environment?.CLAUDE_CODE_ENABLE_TODO_TOOLS === undefined,
   };
 }
@@ -2729,8 +2725,6 @@ function claudeTaskProgressInstructions(mode: ClaudeTaskProgressMode): string {
   }
 }
 
-// Claude Code 2.1+ freezes systemPromptSnapshot on --resume until compaction, so a
-// UserPromptSubmit hook ensures resumed threads and gateway models still receive it.
 function claudeTaskProgressPromptHook(mode: ClaudeTaskProgressMode): HookCallback | undefined {
   if (mode === "disabled") {
     return undefined;
@@ -13389,7 +13383,6 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
                   (toolCall.toolName === "TaskUpdate" &&
                     claudeTaskField(toolInput, "status") === "deleted"))
               ) {
-                // Reading the session-wide list does not opt its old tasks into this turn.
                 context.visibleTaskIds = new Set(
                   [...previouslyVisible, ...(touched === undefined ? [] : [touched])].filter((id) =>
                     taskList.has(id),

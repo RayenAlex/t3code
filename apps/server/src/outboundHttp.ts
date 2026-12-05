@@ -81,7 +81,6 @@ function normalizeWindowsProxyHost(raw: string): string | undefined {
   return parseHttpProxyUrl(withScheme);
 }
 
-/** Parses `reg.exe query` output for WinINET's `Internet Settings` key. */
 export function parseWindowsSystemProxy(registryOutput: string): HttpProxySettings | undefined {
   let enabled = false;
   let proxyServer: string | undefined;
@@ -191,14 +190,12 @@ function makeHttp1EnvProxyAgent(
   return new undici.EnvHttpProxyAgent({
     ...(proxy
       ? {
-          // Pass empty strings for absent sides so EnvHttpProxyAgent never falls back to an invalid process.env value.
           httpProxy: proxy.httpProxy ?? "",
           httpsProxy: proxy.httpsProxy ?? "",
           noProxy: buildNoProxy(proxy.noProxy),
         }
       : {}),
     allowH2: false,
-    // ProxyAgent's connector forces h2 and ignores allowH2; replace it for HTTPS proxies.
     clientFactory: (origin) => new undici.Pool(origin, { allowH2: false }),
   });
 }
@@ -259,10 +256,6 @@ function closeDispatcherSafely(dispatcher: Undici.Dispatcher | undefined): void 
   void dispatcher.close().catch(() => undefined);
 }
 
-/**
- * Honors HTTP_PROXY/HTTPS_PROXY across Node/Electron versions while keeping fetch on HTTP/1.1
- * to avoid uncaught idle-timeout errors on h2 streams (https://github.com/nodejs/undici/issues/5936).
- */
 export function configureOutboundFetch(env: NodeJS.ProcessEnv = process.env): void {
   const undici = requireUndici("undici") as typeof Undici;
   const proxy = resolveEnvHttpProxy(env);

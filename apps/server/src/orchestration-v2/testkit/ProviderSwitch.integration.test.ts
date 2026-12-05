@@ -119,7 +119,6 @@ function makeTestAdapter(input: {
   readonly failure?: ReturnType<typeof makeProviderFailure>;
   readonly rejectedNativeThreads?: Ref.Ref<ReadonlySet<string>>;
   readonly failedRunOrdinals?: ReadonlySet<number>;
-  /** Failed runs whose assistant message stays empty, like a provider that rejects the prompt. */
   readonly silentFailureRunOrdinals?: ReadonlySet<number>;
   readonly promptDroppedRunOrdinals?: ReadonlySet<number>;
   readonly nativeTurnKept?: (nativeTurnId: string) => boolean;

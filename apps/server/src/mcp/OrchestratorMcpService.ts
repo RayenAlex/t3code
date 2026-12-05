@@ -347,8 +347,6 @@ const ANTIGRAVITY_RELAY_MODEL_PREFIX = "t3-agy-relay-";
 const isInternalAntigravityRelayModel = (slug: string | undefined) =>
   slug !== undefined && slug.startsWith(ANTIGRAVITY_RELAY_MODEL_PREFIX);
 
-// Antigravity relay switches to `-executor` internally via plan-execute-config; advertising it
-// as a delegation target misleads models into spawning recursive executor child threads.
 const isInternalAntigravityRelayExecutorModel = (driver: string, slug: string) =>
   driver === "antigravity" && isInternalAntigravityRelayModel(slug) && slug.endsWith("-executor");
 

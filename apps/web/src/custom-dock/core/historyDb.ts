@@ -25,7 +25,6 @@ export function createRunHistory(
         if (!db.objectStoreNames.contains(STORE)) {
           db.createObjectStore(STORE, { keyPath: "key" }).createIndex("scope", "scope");
         } else if (event.oldVersion < DATABASE_VERSION) {
-          // Preserve token/cache/timing history across schema upgrades; only invalidate stale TPS.
           const store = request.transaction?.objectStore(STORE);
           if (!store) return;
           const cursorReq = store.openCursor();

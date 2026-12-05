@@ -102,7 +102,6 @@ function estimateSerializedTokens(value: unknown): number {
 
 export function estimateToolCallInputTokens(item: ThreadStructureTurnItem): number {
   if (item.toolNonExecutionKind) return 0;
-  // Tool call name + JSON envelope overhead.
   const envelope = 16;
   switch (item.type) {
     case "command_execution":
@@ -159,7 +158,6 @@ export type ObservedStreamSpan = {
 const MAX_OBSERVED_STREAM_SPANS = 64;
 const observedStreamSpans = new Map<string, ObservedStreamSpan>();
 
-/** Records a verified multi-delta live streaming span and delta token count for a model output item. */
 export function recordObservedStreamSpan(key: string, span: ObservedStreamSpan) {
   if (!observedStreamSpans.has(key) && observedStreamSpans.size >= MAX_OBSERVED_STREAM_SPANS) {
     const oldest = observedStreamSpans.keys().next().value;
@@ -168,7 +166,6 @@ export function recordObservedStreamSpan(key: string, span: ObservedStreamSpan) 
   observedStreamSpans.set(key, span);
 }
 
-/** Reads a verified multi-delta live streaming span observed for a model output item. */
 export function getObservedStreamSpan(key: string): ObservedStreamSpan | null {
   return observedStreamSpans.get(key) ?? null;
 }
@@ -206,11 +203,6 @@ function median(values: readonly number[]): number {
   return sorted.length % 2 === 1 ? sorted[mid]! : (sorted[mid - 1]! + sorted[mid]!) / 2;
 }
 
-/**
- * Trims leading TTFT wait before the first model output token in each non-tool model segment.
- * Verified output overlapping from an earlier segment suppresses TTFT trimming for that segment,
- * while silent tool-call segments infer TTFT from the same run's observed segments.
- */
 export function subtractSegmentTtft(
   segments: ReadonlyArray<TimeInterval>,
   modelOutput: ReadonlyArray<TimeInterval>,
@@ -455,8 +447,6 @@ export function collectRunTimingIntervals(input: {
     }
   }
 
-  // Only delta-timed streaming carves out blocking tools/waits; subagents also preserve active
-  // live streaming but never lazily-closed completed ACP spans.
   const effectiveNonModel = mergeIntervals([
     ...subtractIntervals(blockingToolAndWait, verifiedStreaming),
     ...subtractIntervals(subagents, trustedSubagentStreaming),

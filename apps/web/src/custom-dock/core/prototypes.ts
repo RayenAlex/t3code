@@ -5,7 +5,6 @@ import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 
 export type PrototypeViewport = "desktop" | "tablet" | "mobile";
 
-/** A viewport without an entry is as wide as its container allows. */
 export const PROTOTYPE_VIEWPORT_WIDTHS: Readonly<Partial<Record<PrototypeViewport, number>>> = {
   tablet: 768,
   mobile: 390,
@@ -15,7 +14,6 @@ export function isPrototypeViewport(value: unknown): value is PrototypeViewport 
   return value === "desktop" || value === "tablet" || value === "mobile";
 }
 
-/** A desktop page lays out at least this wide, then scales down to fit a narrow column. */
 export const PROTOTYPE_DESKTOP_MIN_WIDTH = HTML_RENDER_COLUMN_WIDTH;
 const PROTOTYPE_DESKTOP_MAX_WIDTH = 1280;
 const STUDIO_DESKTOP_FIT_MAX_WIDTH = 960;
@@ -30,14 +28,11 @@ export function clampStudioZoom(zoom: number): number {
   return Math.round(Math.min(STUDIO_ZOOM_MAX, Math.max(STUDIO_ZOOM_MIN, zoom)) * 100) / 100;
 }
 
-// `[Prototype] <topic>` is one prototype; `[Prototype:A] <topic>: <variant name>` is one of 2-3.
 const PROTOTYPE_TITLE = /^\s*\[prototype(?::\s*([^\]\s]{1,12}))?\]\s*(\S[\s\S]*?)\s*$/i;
 const TOPIC_SEPARATORS = [": ", "：", " - ", " | ", "｜"] as const;
 
 export interface PrototypeTitle {
-  /** `A` for `[Prototype:A]`; null for a single `[Prototype]`. */
   readonly key: string | null;
-  /** Empty when a variant title names no topic, as in `[Prototype:A] Sidebar nav`. */
   readonly topic: string;
   readonly name: string;
 }
@@ -70,17 +65,14 @@ export function parsePrototypeTitle(title: string): PrototypeTitle | null {
 }
 
 export interface PrototypeVariant {
-  /** The `html_render` tool item's id, which is also the id of its timeline row. */
   readonly id: string;
   readonly key: string | null;
   readonly name: string;
   readonly htmlRender: HtmlRenderReference;
 }
 
-/** The prototypes one run published for one topic. */
 export interface PrototypeGroup {
   readonly id: string;
-  /** Empty when no variant title named one. */
   readonly topic: string;
   readonly variants: readonly PrototypeVariant[];
 }
@@ -103,7 +95,6 @@ function prototypeEntry(projected: OrchestrationV2ProjectedTurnItem): {
   };
 }
 
-/** `items` are the thread's visible turn items as the timeline shows them. */
 export function collectPrototypeGroups(
   items: readonly OrchestrationV2ProjectedTurnItem[],
 ): readonly PrototypeGroup[] {
@@ -126,7 +117,6 @@ export function collectPrototypeGroups(
   for (const [runId, run] of runs) {
     const grouped = new Map(run.topics);
     if (run.untitled.length > 0) {
-      // A variant that names no topic belongs with the run's only titled topic.
       const topic = grouped.size === 1 ? [...grouped.keys()][0] : undefined;
       const shared = topic ?? "";
       grouped.set(shared, [...(grouped.get(shared) ?? []), ...run.untitled]);
@@ -138,10 +128,6 @@ export function collectPrototypeGroups(
   return groups;
 }
 
-/**
- * What a timeline row for a prototype render shows: its group when the row leads it, nothing
- * when a leading row already covers it.
- */
 export function prototypeGroupForRow(
   groups: readonly PrototypeGroup[],
   row: { readonly id: string; readonly htmlRender: HtmlRenderReference },
@@ -150,7 +136,6 @@ export function prototypeGroupForRow(
     candidate.variants.some((variant) => variant.id === row.id),
   );
   if (group !== undefined) return group.variants[0]?.id === row.id ? group : null;
-  // The thread's items are not at hand, as in a thread preview: the row stands on its own.
   const title = parsePrototypeTitle(row.htmlRender.title);
   if (title === null) return null;
   return {
@@ -167,7 +152,6 @@ export const PROTOTYPE_ANNOTATION_KINDS: readonly AnnotationKind[] = [
   "layout",
 ];
 
-/** Percent of the page box, so a mark survives resizing. */
 export interface AnnotationBox {
   readonly x: number;
   readonly y: number;
@@ -178,7 +162,6 @@ export interface AnnotationBox {
 export interface AnnotationMark {
   readonly shape: "box" | "point";
   readonly box: AnnotationBox;
-  /** Where the numbered pin sits. */
   readonly pin: { readonly x: number; readonly y: number };
 }
 
@@ -186,7 +169,6 @@ export interface PrototypeAnnotation extends AnnotationMark {
   readonly id: number;
   readonly groupId: string;
   readonly variantId: string;
-  /** Marks are kept per viewport: the other layout moves everything they point at. */
   readonly viewport: PrototypeViewport;
   readonly kind: AnnotationKind;
   readonly text: string;
@@ -200,7 +182,6 @@ export interface StagePoint {
   readonly y: number;
 }
 
-/** `start` and `end` are pixels from the page box's corner, as the reader sees the scaled page. */
 export function annotationGeometry(
   start: StagePoint,
   end: StagePoint,
@@ -238,7 +219,6 @@ export function annotationGeometry(
 
 const whole = (value: number) => String(Math.round(value));
 
-/** Page coordinates a model can locate in the HTML it wrote. */
 export function formatAnnotationArea(mark: AnnotationMark): string {
   const { box, pin } = mark;
   return mark.shape === "point"
@@ -260,7 +240,6 @@ export function annotationsFor(
   );
 }
 
-/** The width a page lays out at least, and the scale that fits it into `available` pixels. */
 export function fitPrototypePage(
   viewport: PrototypeViewport,
   available: number,
@@ -273,11 +252,6 @@ export function fitPrototypePage(
   return { width, scale: Math.min(1, available / width) };
 }
 
-/**
- * Computes layout width and visual scale for the expanded studio canvas.
- * Fit mode enlarges short or device-width pages up to `STUDIO_ZOOM_FIT_MAX` so they fill the
- * stage without shrinking tall pages below 100% when the width already fits.
- */
 export function fitStudioPage(params: {
   readonly viewport: PrototypeViewport;
   readonly availableWidth: number;

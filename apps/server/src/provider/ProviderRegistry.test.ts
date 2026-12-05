@@ -2524,13 +2524,11 @@ it.layer(
           ).pipe(Scope.provide(scope));
           const registry = yield* ProviderRegistry.ProviderRegistry.pipe(Effect.provide(services));
 
-          // 1. Direct mode boots ready and persists direct official models to <id>.json.
           assert.deepStrictEqual(
             (yield* registry.getProviders)[0]?.models.map((m) => m.slug),
             ["gemini-4-neon"],
           );
 
-          // 2. Switch to relay mode (cold, never signed in): must NOT leak direct models or ready auth.
           const relayUnauth = makeInstance({
             scope: "relay",
             continuationKey: relayKey,
@@ -2548,7 +2546,6 @@ it.layer(
           assert.strictEqual(afterEnableRelay[0]?.auth.status, "unknown");
           assert.deepStrictEqual(afterEnableRelay[0]?.models, []);
 
-          // 3. Relay authenticates and publishes stable relay models + /goal command.
           const relayAuthed = makeInstance({
             scope: "relay",
             continuationKey: relayKey,
@@ -2583,8 +2580,6 @@ it.layer(
             ["Orchestrator (gemini-4-neon)", "Orchestrator executor (gpt-5.4)"],
           );
 
-          // 4. Edit executor model within relay mode: rebuilt instance is still cold/unknown,
-          //    but reconcileCachedSnapshot immediately updates display name and preserves auth + /goal.
           const relayEdited = makeInstance({
             scope: "relay",
             continuationKey: relayKey,
@@ -2634,8 +2629,6 @@ it.layer(
             ],
           );
 
-          // 5. Turn relayMode OFF: cold direct instance immediately restores the cached direct
-          //    official models and auth from <id>.json, with zero leftover relay models.
           const directCold = makeInstance({
             continuationKey: directKey,
             snapshot: makeSnapshot({
@@ -2766,8 +2759,6 @@ it.layer(
             const registry = yield* ProviderRegistry.ProviderRegistry;
             const config = yield* ServerConfig.ServerConfig;
 
-            // 1. Cold boot with no cache triggers warmUpModels and publishes modelsPending,
-            //    but never writes modelsPending into the status cache on disk.
             assert.strictEqual(yield* Ref.get(coldWarmupCalls), 1);
             const afterPending = yield* registry.refreshInstance(instanceId);
             assert.strictEqual(afterPending[0]?.modelsPending, true);
@@ -2778,7 +2769,6 @@ it.layer(
             const persistedWhilePending = yield* readProviderStatusCache(directCachePath);
             assert.strictEqual(persistedWhilePending?.modelsPending, undefined);
 
-            // 2. Warmup finishes and persists direct models to <id>.json.
             const directReadySnapshot = makeSnapshot({
               continuationKey: directKey,
               status: "ready",
@@ -2796,7 +2786,6 @@ it.layer(
             yield* Ref.set(coldSnapshotRef, directReadySnapshot);
             yield* registry.refreshInstance(instanceId);
 
-            // 3. Switching to cold Relay mode (no .relay.json cache) triggers Relay warmup.
             const relayColdInstance: ProviderInstance = {
               ...coldInstance,
               statusCacheScope: "relay",
@@ -2828,8 +2817,6 @@ it.layer(
             yield* registry.refreshInstance(instanceId);
             assert.isAbove(yield* Ref.get(relayWarmupCalls), 0);
 
-            // 4. Switching back to direct mode hydrates cached models from <id>.json
-            //    and must NOT trigger warmUpModels even though the live probe returns models: [].
             const directHydratedInstance: ProviderInstance = {
               ...coldInstance,
               statusCacheScope: undefined,

@@ -62,7 +62,6 @@ const openWalWriter = Effect.fnUntraced(function* (file: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const writes = yield* Queue.unbounded<string>();
   const acknowledgments = yield* Queue.unbounded<string>();
-  // A separate process models agy's writer and avoids sharing SQLite's in-process WAL index.
   const program = `
     import { DatabaseSync } from "node:sqlite";
     import { createInterface } from "node:readline";

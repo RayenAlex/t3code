@@ -114,7 +114,6 @@ export const deleteGitPanelBranch = Effect.fn("GitCommitPanel.deleteBranch")(fun
         "The branch must be merged into this checkout before detaching it.",
       );
     }
-    // Git branch -d uses the upstream in preference to the current HEAD.
     const upstream = yield* optionalStdout(linked, [
       "rev-parse",
       "--verify",
@@ -143,7 +142,6 @@ export const deleteGitPanelBranch = Effect.fn("GitCommitPanel.deleteBranch")(fun
           ) {
             return yield* error;
           }
-          // Restore the original checkout even if another worktree also holds the branch.
           yield* run(linked, [
             "switch",
             "--ignore-other-worktrees",

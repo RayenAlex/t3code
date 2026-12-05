@@ -164,7 +164,6 @@ it("does not re-render a settled reply rate when unrelated streaming chunks arri
     .element(screen.getByRole("img", { name: "Response rate after first text: 50.0 tok/s" }))
     .toBeVisible();
 
-  // Subsequent streaming chunks on an unrelated reasoning block must not re-render RateChip.
   const backgroundReasoningId = TurnItemId.make("unrelated-stream");
   await act(() =>
     emitThreadEvent(sample.id, {
@@ -298,7 +297,6 @@ it("smoothly glides from live reply estimate to settled turn rate without blinki
     completedAt: null,
     updatedAt: at(2),
   };
-  // Stream 360 tokens over 4s (startedAt=2s, updatedAt=6s) -> 90.0 tok/s estimate.
   const reply = {
     ...assistantItem(sample.id, run.id, "smooth-reply", 2, "a".repeat(1440), true),
     providerThreadId,
@@ -337,7 +335,6 @@ it("smoothly glides from live reply estimate to settled turn rate without blinki
     }),
   );
   expect(liveRate.element()).toBe(chip);
-  // Hold the prior thinking rate across the full 800ms floor so reply warmup never dips to ~22 tok/s.
   await act(() =>
     emitThreadEvent(sample.id, {
       type: "turn-item.updated",
@@ -360,7 +357,6 @@ it("smoothly glides from live reply estimate to settled turn rate without blinki
   });
   expect(liveRate.element()).toBe(chip);
 
-  // The close can include text that never arrived in live deltas.
   await act(async () => {
     await emitThreadEvent(sample.id, {
       type: "turn-item.updated",
@@ -378,8 +374,6 @@ it("smoothly glides from live reply estimate to settled turn rate without blinki
     .element(screen.getByRole("img", { name: "Estimated output rate: 90.0 tok/s" }))
     .toBeVisible();
 
-  // Settlement arrives at 154.0 tok/s (770 tokens over 5s after thinking begins at 1s).
-  // Observe live textContent mutations while waiting for settle to prove smooth interpolation.
   const observed: number[] = [];
   const record = () => {
     const text = document.querySelector<HTMLElement>("[data-composer-output-rate]")?.textContent;
@@ -658,7 +652,6 @@ it("animates streamed thinking over measured decode and keeps the same chip when
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${sample.id}`] }),
   );
   await router.load();
-  // AppRoot provides the router for the complete composer event flow.
   await using screen = await render(<AppRoot router={router} />, { router: false });
 
   const itemBase = {

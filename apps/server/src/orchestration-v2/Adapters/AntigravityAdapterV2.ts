@@ -281,7 +281,6 @@ export function makeAntigravityAcpAdapterFlavor(
   return {
     driver: ANTIGRAVITY_PROVIDER,
     runtimeHarness: "Antigravity",
-    // Synthetic relay slot IDs are private to the local relay and must not enter `<runtime_info>`.
     runtimeModelLabel: (model) =>
       model.startsWith(ANTIGRAVITY_RELAY_MODEL_PREFIX) ? undefined : model,
     capabilities: AntigravityProviderCapabilitiesV2,

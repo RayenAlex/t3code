@@ -866,7 +866,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
       yield* harness.provider.onSignedIn;
       yield* harness.provider.onSessionStarted(started);
       expect((yield* published)?.usageLimits).toEqual(newLimits);
-      // Switching again must not republish the previous account's limits, even if the read fails.
       const failed = {
         checkedAt: "2026-10-09T12:02:00.000Z",
         windows: [],
@@ -900,14 +899,12 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
             yield* Deferred.await(releaseWarmup);
             if (!providerRef) return;
             yield* providerRef.onSessionStarted(started);
-            // Mirrors publishCatalog probing thinking levels / commands after onSessionStarted.
             yield* providerRef.onAvailableCommands(commands);
             yield* Deferred.succeed(postSessionCompleted, undefined);
           }),
         });
         providerRef = harness.provider;
 
-        // Before the first health check proves installation, warmup must not start.
         yield* harness.provider.warmUpModels();
         expect(yield* Ref.get(calls)).toBe(0);
 
@@ -923,7 +920,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         );
         yield* harness.initialize;
 
-        // Concurrent triggers stay strictly single-flight.
         yield* Effect.all([harness.provider.warmUpModels(), harness.provider.warmUpModels()], {
           concurrency: "unbounded",
         });
@@ -942,7 +938,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect(ready?.modelsPending).toBeUndefined();
         expect(ready?.models.length).toBeGreaterThan(0);
 
-        // Subsequent triggers after models arrive are no-ops.
         yield* harness.provider.warmUpModels();
         expect(yield* Ref.get(calls)).toBe(1);
       }),
@@ -1022,7 +1017,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         });
         expect(afterFailure?.modelsPending).toBeUndefined();
 
-        // Automatic warmup runs at most once per instance lifecycle after a transient failure.
         yield* harness.provider.warmUpModels();
         expect(yield* Ref.get(calls)).toBe(1);
       }),
@@ -1131,7 +1125,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
     "protects warmup from self-interruption across timeout child fibers and onAuthRequired, while interrupting on external workspace sessions",
     () =>
       Effect.gen(function* () {
-        // 1. Warmup calling onSessionStarted from a timeout child fiber completes post-session work.
         const childFinished = yield* Deferred.make<void>();
         let childProvider: Effect.Success<ReturnType<typeof makeAntigravityProvider>> | undefined;
         const timedWarmup = yield* makeHarness({
@@ -1167,7 +1160,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         yield* Deferred.await(childFinished);
         expect((yield* childReady)?.slashCommands).toEqual(expectedCommands);
 
-        // 2. Warmup calling onAuthRequired on its own fiber clears auth without self-interrupting.
         const authCleared = yield* Deferred.make<void>();
         let authProvider: Effect.Success<ReturnType<typeof makeAntigravityProvider>> | undefined;
         const authWarmup = yield* makeHarness({
@@ -1186,7 +1178,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect(afterAuth.auth.status).toBe("unauthenticated");
         expect(afterAuth.modelsPending).toBeUndefined();
 
-        // 3. Warmup calling onAuthRequired from a timeout child fiber still clears auth and modelsPending.
         let childAuthProvider:
           | Effect.Success<ReturnType<typeof makeAntigravityProvider>>
           | undefined;
@@ -1219,7 +1210,6 @@ it.layer(layerTest)("Antigravity provider snapshots", (it) => {
         expect(afterChildAuth?.auth.status).toBe("unauthenticated");
         expect(afterChildAuth?.modelsPending).toBeUndefined();
 
-        // 4. An external workspace session cancels an in-flight background warmup.
         const externalStarted = yield* Deferred.make<void>();
         const externalInterrupted = yield* Deferred.make<void>();
         const externalWarmup = yield* makeHarness({

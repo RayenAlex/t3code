@@ -67,7 +67,6 @@ function subscribe(notify: () => void) {
       observer.disconnect();
       stopResize?.();
       if (canvas && stack) {
-        // Watch the mount and layout ancestors, not the streaming message subtree.
         for (let node: HTMLElement | null = stack; node; node = node.parentElement) {
           observer.observe(node, options);
         }

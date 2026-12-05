@@ -73,10 +73,6 @@ export function isIncompatibleZcodeBridgeVersion(input: {
   );
 }
 
-/**
- * Extracts ZCode models and non-mode session option descriptors (such as `thought`)
- * from an ACP `session/new` response. `mode` is excluded because T3 locks it to runtimeMode.
- */
 export function zcodeModelsFromConfigOptions(
   configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption> | null | undefined,
 ): ReadonlyArray<ServerProviderModel> | undefined {
@@ -200,8 +196,6 @@ const probeZcodeBridge = Effect.fn("ZcodeProvider.probeZcodeBridge")(function* (
     } satisfies ZcodeBridgeProbe;
   }
 
-  // zcode-acp-server@0.95.1 uses lazy session creation (no backend spawn, no MCP launch),
-  // but macOS Keychain ACL prompts can block `session/new`, so guard it with a strict timeout.
   const sessionResult = yield* runtime.start().pipe(Effect.timeoutOption(timeoutMs), Effect.result);
   if (Result.isFailure(sessionResult)) {
     return {

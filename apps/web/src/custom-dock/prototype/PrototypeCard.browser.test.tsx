@@ -43,14 +43,12 @@ const CTX: Pick<TimelineRowSharedState, "activeThreadEnvironmentId" | "threadRef
 
 type Render = readonly [id: string, title: string];
 
-/** What a thread holds after a model rendered these pages, as the timeline reads them. */
 function renders(
   runId: string,
   entries: ReadonlyArray<Render>,
 ): OrchestrationV2ProjectedTurnItem[] {
   return entries.map(
     ([id, title], position) =>
-      // Only the fields this feature reads are filled in.
       ({
         position,
         visibility: "local",
@@ -76,7 +74,6 @@ function row(item: OrchestrationV2ProjectedTurnItem) {
   return { kind: "html-render" as const, id: item.item.id, createdAt: "", htmlRender };
 }
 
-/** The timeline rows for every render, each through the seam the timeline uses. */
 function timeline(items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>) {
   return (
     <>
@@ -106,7 +103,6 @@ it("shows one review card for a set of variants and leaves other renders to the 
   expect(renderCustomDockPrototypeRow(row(chart!), CTX)).toBeUndefined();
 
   await using screen = await render(timeline(variants), {
-    // Nothing here navigates.
     router: false,
   });
   expect(screen.container.querySelectorAll("[data-prototype-card]")).toHaveLength(1);
@@ -116,14 +112,12 @@ it("shows one review card for a set of variants and leaves other renders to the 
   for (const name of ["Sidebar nav", "Top tabs", "Search cards"]) {
     await expect.element(screen.getByRole("button", { name: new RegExp(name) })).toBeVisible();
   }
-  // Only the selected variant keeps a page loaded.
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(1);
 });
 
 it("marks a click and a dragged region, then stages the notes for the model", async () => {
   mocks.items = renders("run-1", VARIANTS);
   await using screen = await render(timeline(mocks.items), {
-    // Nothing here navigates.
     router: false,
   });
   await expect.element(screen.getByText(/Preview mode/)).toBeVisible();
@@ -131,7 +125,6 @@ it("marks a click and a dragged region, then stages the notes for the model", as
   const layer = screen.container.querySelector<HTMLElement>(
     '[data-prototype-annotation-layer="active"]',
   )!;
-  // Synthetic pointers have no active browser pointer to capture.
   using _capture = vi.spyOn(layer, "setPointerCapture").mockImplementation(() => {});
   const bounds = layer.getBoundingClientRect();
   const at = (x: number, y: number) => ({
@@ -139,7 +132,6 @@ it("marks a click and a dragged region, then stages the notes for the model", as
     clientY: bounds.top + bounds.height * y,
   });
 
-  // One event per update, as a browser delivers them.
   await act(() => pointer(layer, "pointerdown", at(0.5, 0.5)));
   await act(() => pointer(layer, "pointerup", at(0.5, 0.5)));
   const editor = screen.getByPlaceholder("Describe what is off or what to use instead…");
@@ -181,7 +173,6 @@ it("switches variants with 1/2/3 from inside the card, which opens the studio", 
   await using screen = await render(
     <PrototypeStoreProvider store={store}>{ui}</PrototypeStoreProvider>,
     {
-      // Nothing here navigates.
       router: false,
     },
   );
@@ -202,7 +193,6 @@ it("switches variants with 1/2/3 from inside the card, which opens the studio", 
   expect(store.getState().selectedVariants["run-1:Settings nav"]).toBe("a");
   await screen.getByRole("button", { name: "Compare" }).click();
   await screen.getByRole("button", { name: "Compare" }).click();
-  // The card keeps one page; a comparison holds two more.
   expect(screen.container.querySelectorAll("iframe")).toHaveLength(3);
   await expect.element(screen.getByText("Left")).toBeVisible();
   await expect.element(screen.getByText("Right")).toBeVisible();
@@ -223,7 +213,6 @@ it("supports zoom controls, collapsible notes rail, and live annotation inside t
       <PrototypeStudio scope={SCOPE} />
     </PrototypeStoreProvider>,
     {
-      // Nothing here navigates.
       router: false,
     },
   );
@@ -232,7 +221,6 @@ it("supports zoom controls, collapsible notes rail, and live annotation inside t
   const studio = screen.getByRole("dialog", { name: "Prototype studio" });
   await expect.element(studio).toBeVisible();
 
-  // Manual zoom enlarges above 100% and resets back to 100% / Fit.
   await studio.getByRole("button", { name: "100%" }).click();
   await expect.element(studio.getByText("100%").first()).toBeVisible();
   await studio.getByRole("button", { name: "Zoom in" }).click();
@@ -240,7 +228,6 @@ it("supports zoom controls, collapsible notes rail, and live annotation inside t
   expect(store.getState().studioManualZoom).toBeGreaterThan(1);
   expect(studio.element().querySelector('[data-prototype-page="enlarged"]')).not.toBeNull();
 
-  // Toggle the notes sidebar off and back on, then switch into annotate mode.
   const toggleRail = studio.getByRole("button", { name: "Toggle notes sidebar" });
   await toggleRail.click();
   expect(store.getState().studioRailOpen).toBe(false);
@@ -267,7 +254,6 @@ it("lets tablet notes created in the studio be viewed and deleted inside the car
     { router: false },
   );
 
-  // Open studio, switch to Tablet, and record an annotation on the tablet viewport.
   await screen.getByRole("button", { name: "Open in prototype studio" }).click();
   const studio = screen.getByRole("dialog", { name: "Prototype studio" });
   await expect.element(studio).toBeVisible();
@@ -293,7 +279,6 @@ it("lets tablet notes created in the studio be viewed and deleted inside the car
   await studio.getByRole("button", { name: "Close prototype studio" }).click();
   await expect.element(studio).not.toBeInTheDocument();
 
-  // Back in the card, the tablet viewport toggle exposes the note so it can be inspected and deleted.
   await expect.element(screen.getByText("1 notes to send")).toBeVisible();
   await screen.getByRole("button", { name: "Tablet" }).click();
   await expect.element(screen.getByText("Widen the tablet sidebar")).toBeVisible();
@@ -318,14 +303,12 @@ it("keeps studio window shortcuts working when focus leaves the dialog and ignor
   const studio = screen.getByRole("dialog", { name: "Prototype studio" });
   await expect.element(studio).toBeVisible();
 
-  // Simulate focus moving outside the dialog shell (e.g., clicking into an iframe or body).
   (document.activeElement as HTMLElement | null)?.blur();
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "2", bubbles: true }));
   await vi.waitFor(() => {
     expect(store.getState().selectedVariants["run-1:Settings nav"]).toBe("b");
   });
 
-  // Editable elements must not trigger variant switches or close the studio.
   const input = document.createElement("textarea");
   studio.element().append(input);
   input.focus();
@@ -335,7 +318,6 @@ it("keeps studio window shortcuts working when focus leaves the dialog and ignor
   expect(store.getState().studio).not.toBeNull();
   input.remove();
 
-  // Window-level Escape closes the studio even without dialog focus.
   window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await expect.element(studio).not.toBeInTheDocument();
   expect(store.getState().studio).toBeNull();
@@ -357,7 +339,6 @@ it("closes and reopens the studio synchronously without animation races", async 
   const studio = screen.getByRole("dialog", { name: "Prototype studio" });
   await expect.element(studio).toBeVisible();
 
-  // Close and immediately reopen in the same flow; closing must not linger or race reopen.
   await studio.getByRole("button", { name: "Close prototype studio" }).click();
   expect(store.getState().studio).toBeNull();
   await act(() => {
@@ -406,7 +387,6 @@ it("normalizes annotation drag threshold by zoom scale across 50% and 160% zoom"
     await act(() => pointer(layer, "pointerup", end));
   };
 
-  // At 50% zoom: 10 screen px = 20 logical px (> 14px threshold) => box; 6 screen px = 12 logical px => point.
   await act(() => store.getState().setStudioManualZoom(0.5));
   await dragByScreenPx(10, 0);
   expect(store.getState().draft?.shape).toBe("box");
@@ -415,7 +395,6 @@ it("normalizes annotation drag threshold by zoom scale across 50% and 160% zoom"
   expect(store.getState().draft?.shape).toBe("point");
   await act(() => store.getState().cancelDraft());
 
-  // At 160% zoom: 16 screen px = 10 logical px (<= 14px threshold) => point; 26 screen px = 16.25 logical px => box.
   await act(() => store.getState().setStudioManualZoom(1.6));
   await dragByScreenPx(16, 0);
   expect(store.getState().draft?.shape).toBe("point");

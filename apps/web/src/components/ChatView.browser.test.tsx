@@ -200,7 +200,6 @@ it("applies saved Magpie settings live and refreshes CPA only on a button click"
   );
   await router.load();
   await using screen = await render(<AppRoot router={router} />, {
-    // AppRoot brings its own router.
     router: false,
   });
   const card = screen.getByRole("region", { name: "GLM quota" });

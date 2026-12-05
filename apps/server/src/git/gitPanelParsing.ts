@@ -67,7 +67,6 @@ export function parseStats(stdout: string): Map<string, GitPanelLineStats> {
     const [added, removed] = record.split("\t", 2);
     if (added === undefined || removed === undefined) continue;
     const name = record.slice(added.length + removed.length + 2);
-    // An unmerged entry can emit an empty counters row before its worktree diff.
     if (/^(?:\d+|-)\t(?:\d+|-)\t/.test(record)) {
       stats.set(name, {
         added: added === "-" ? null : Number(added),

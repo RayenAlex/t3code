@@ -349,8 +349,6 @@ it("renders weighted plan segments and keeps them event-driven while step timers
   await expect.element(screen.getByText("2s / ~16s")).toBeVisible();
   await expect.element(screen.getByText("~12s")).toBeVisible();
 
-  // Wall-clock ticks advance elapsed time and self-calibrate overrun estimates,
-  // but never creep overall or step progress bars toward 95%.
   await act(() => vi.advanceTimersByTime(25_000));
   await expect.element(overall).toHaveAttribute("aria-valuenow", "20");
   await expect.element(activeStep).toHaveAttribute("aria-valuenow", "0");
@@ -358,7 +356,6 @@ it("renders weighted plan segments and keeps them event-driven while step timers
   await expect.element(screen.getByText(/27s \/ ~\d+s/)).toBeVisible();
   await expect.element(screen.getByText("0:34", { exact: true })).toBeVisible();
 
-  // Real execution events advance step and overall progress immediately.
   const progressed: DockSnapshot = {
     ...planSnapshot,
     plans: {
@@ -387,7 +384,6 @@ it("renders weighted plan segments and keeps them event-driven while step timers
   const runningColor = getComputedStyle(fills()[1]!).backgroundColor;
   expect(runningColor).not.toBe(getComputedStyle(fills()[0]!).backgroundColor);
 
-  // Waiting on user input pauses active step elapsed ticking.
   const pausedSnapshot: DockSnapshot = {
     ...progressed,
     activity: {

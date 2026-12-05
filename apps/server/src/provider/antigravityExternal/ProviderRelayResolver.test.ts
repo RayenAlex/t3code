@@ -449,7 +449,6 @@ it.layer(testLayer)("makeProviderRelayResolver", (it) => {
           model: "gemini-4-neon",
         });
 
-        // Personal accounts must never read the shared OS keyring entry.
         const personalIssue = yield* validResolver.validate({
           source: "provider",
           instanceId: personalId,
@@ -457,7 +456,6 @@ it.layer(testLayer)("makeProviderRelayResolver", (it) => {
         });
         expect(personalIssue).toContain("Sign in to the selected Antigravity instance");
 
-        // Unified 60s expiry buffer rejects a keyring token with only 30s left.
         const expiringResolver = yield* buildResolver({
           stateDir: dir,
           homeDirectory: dir,
@@ -566,7 +564,6 @@ it.layer(testLayer)("makeProviderRelayResolver", (it) => {
         });
         expect(tokenCalls).toBe(1);
 
-        // Within cache window (> 60s remaining) reuses the cached access token.
         yield* TestClock.adjust("50 seconds");
         const second = yield* resolver.resolve({
           source: "provider",
@@ -576,7 +573,6 @@ it.layer(testLayer)("makeProviderRelayResolver", (it) => {
         expect(second).toMatchObject({ kind: "cloudCode", accessToken: "access-1" });
         expect(tokenCalls).toBe(1);
 
-        // Inside the 60s expiry buffer triggers a fresh token exchange.
         yield* TestClock.adjust("15 seconds");
         const third = yield* resolver.resolve({
           source: "provider",
@@ -645,7 +641,6 @@ it.layer(testLayer)("makeProviderRelayResolver", (it) => {
           stateDir: dir,
           homeDirectory: dir,
           settings,
-          // Neither secretResolver nor readManagedCodexToken is provided: validate must not call them.
         });
         expect(
           yield* resolver.validate({

@@ -40,7 +40,6 @@ export function prototypeViewportLabel(copy: PrototypeCopy, viewport: PrototypeV
   return copy[VIEWPORT_COPY[viewport]];
 }
 
-/** The letter a decision names the variant by; a lone prototype needs none. */
 function variantKey(group: PrototypeGroup, key: string | null): string | null {
   return key !== null && group.variants.length > 1 ? key : null;
 }
@@ -105,7 +104,6 @@ export function prototypeFeedbackMessage(
   });
 }
 
-/** A leading composer line that asks for a prototype first, or for none, this turn. */
 export type PrototypeDirective = "first" | "skip";
 
 const DIRECTIVES: ReadonlyArray<{ readonly id: PrototypeDirective; readonly text: string }> = [
@@ -120,7 +118,6 @@ export function readPrototypeDirective(prompt: string): PrototypeDirective | nul
   return DIRECTIVES.find((directive) => directive.text === firstLine)?.id ?? null;
 }
 
-/** Rewrites the draft's leading directive line; `null` removes it so the model's default applies. */
 export function withPrototypeDirective(
   prompt: string,
   directive: PrototypeDirective | null,
@@ -133,17 +130,12 @@ export function withPrototypeDirective(
   return directive === null ? body : `${text}\n${body}`;
 }
 
-/**
- * Puts a decision in the composer for the user to send. Text already being written stays above
- * it; a pending turn directive goes, since the decision says what this turn should do.
- */
 export function stagePrototypeMessage(scope: ScopedThreadRef, message: string): void {
   const current = withPrototypeDirective(readComposerDraftPrompt(scope) ?? "", null, "").trim();
   useComposerDraftStore.getState().setPrompt(scope, current ? `${current}\n\n${message}` : message);
   dispatchSnapShotComposerFocus();
 }
 
-/** Sets the draft's leading turn directive, then brings the composer forward. */
 export function stagePrototypeDirective(
   scope: ScopedThreadRef,
   directive: PrototypeDirective | null,

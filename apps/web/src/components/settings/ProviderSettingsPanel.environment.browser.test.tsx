@@ -519,7 +519,6 @@ describe("EnvironmentProviderSettings instance removal", () => {
       .element(page.getByRole("option", { name: /Orchestrator/ }))
       .not.toBeInTheDocument();
 
-    // Picking the first option must persist its concrete variant slug rather than an unset default.
     await userEvent.click(page.getByRole("option", { name: /Gemini 4 Neon \(High\)/ }));
     await vi.waitFor(() =>
       expect(state.mutateProviderInstance).toHaveBeenCalledWith(

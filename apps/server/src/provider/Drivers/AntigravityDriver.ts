@@ -428,7 +428,6 @@ export const AntigravityDriver: ProviderDriver<
       driverKind: DRIVER,
       instanceId,
     });
-    // Relay and direct profiles use separate GEMINI_HOME storage, so native sessions cannot cross modes.
     const continuationIdentity = relayEnabled
       ? {
           driverKind: DRIVER,

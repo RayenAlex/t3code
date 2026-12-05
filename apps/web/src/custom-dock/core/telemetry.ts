@@ -248,8 +248,6 @@ export function deriveRunTelemetry(
   }
   const rate = (tokens: number | null, ms: number, minMs = MIN_SETTLED_MS) =>
     tokens != null && tokens > 0 && ms >= minMs ? (tokens * 1000) / ms : null;
-  // reliableEstimatedStreaming already contains only verified delta intervals matching
-  // estimatedReliableOutput; subtracting parallel tools would shrink the denominator alone.
   const reliableStreamingMs = intervalUnionMs(reliableEstimatedStreaming);
   const nativeDecode =
     terminal &&

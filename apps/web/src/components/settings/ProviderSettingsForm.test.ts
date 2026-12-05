@@ -454,7 +454,6 @@ describe("ProviderSettingsForm helpers", () => {
                 ],
               },
             },
-            // Preferred instance may not have probed thinking levels yet; inherit from another instance.
             { slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null },
           ],
         }),

@@ -168,7 +168,7 @@ function normalizeUpstreamErrorPayload(
       }
     }
   } catch {
-    // Non-JSON upstream error body falls through to text message.
+    return { code: fallbackCode, message: rawText || `Daemon returned HTTP ${status}.` };
   }
   return { code: fallbackCode, message: rawText || `Daemon returned HTTP ${status}.` };
 }

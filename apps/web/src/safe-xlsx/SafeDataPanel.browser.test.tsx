@@ -374,36 +374,29 @@ it("navigates two-level masking records with lazy RAM reveal, expired message, a
 
   await using screen = await render(<MaskingRecordsPanel environmentId={envId} />);
 
-  // Level 1 list renders both records
   await expect.element(screen.getByText("crm.customers")).toBeInTheDocument();
   await expect.element(screen.getByText("import_march.xlsx")).toBeInTheDocument();
 
-  // Filter by Spreadsheets hides MySQL row
   await userEvent.click(screen.container.querySelector('[data-safe-source-filter="xlsx"]')!);
   expect(screen.container.querySelector('[data-safe-record-row="rec_db"]')).toBeNull();
   expect(screen.container.querySelector('[data-safe-record-row="rec_xlsx"]')).not.toBeNull();
 
-  // Back to All and open DB record
   await userEvent.click(screen.container.querySelector('[data-safe-source-filter="all"]')!);
   await userEvent.click(screen.container.querySelector('[data-safe-record-row="rec_db"]')!);
 
-  // Level 2 detail starts masked with zero reveal calls before click/focus
   await expect.element(screen.getByText("How it was masked")).toBeInTheDocument();
   expect(revealRecord).not.toHaveBeenCalled();
 
-  // Clicking first card reveals plaintext lazily from RAM
   await userEvent.click(
     screen.container.querySelector(`[data-safe-detection-card="${tokenPhone}"]`)!,
   );
   await expect.element(screen.getByText("13800138000").first()).toBeInTheDocument();
 
-  // Clicking expired token card displays clear expiry warning
   await userEvent.click(
     screen.container.querySelector(`[data-safe-detection-card="${tokenName}"]`)!,
   );
   await expect.element(screen.getByText("Original value expired").first()).toBeInTheDocument();
 
-  // Re-select phone card and click "Stop masking this"
   await userEvent.click(
     screen.container.querySelector(`[data-safe-detection-card="${tokenPhone}"]`)!,
   );
@@ -413,7 +406,6 @@ it("navigates two-level masking records with lazy RAM reveal, expired message, a
   await expect.poll(() => allowRecord.mock.calls.length).toBe(1);
   expect(allowRecord).toHaveBeenCalledWith(envId, "rec_db", { token: tokenPhone, allowed: true });
 
-  // Paging Next opens XLSX staging record, renders rawRow + stagedRow, and approves atomic commit
   await userEvent.click(screen.container.querySelector('[data-safe-detail-next="true"]')!);
   await expect.element(screen.getByText("ORD-1001")).toBeInTheDocument();
   await expect.element(screen.getByText(/客户原始订单 ORD-1001/)).toBeInTheDocument();
@@ -429,7 +421,6 @@ it("navigates two-level masking records with lazy RAM reveal, expired message, a
     }),
   );
 
-  // Also ensure no stray modal overlays linger
   await expect.element(page.getByText("Committed rows")).not.toBeInTheDocument();
 });
 
@@ -510,7 +501,6 @@ it("routes .xlsx to SafeData vault, keeps .xlsx.txt ordinary, and enforces fail-
     await intakeHandle.addComposerAttachments([xlsxFile, ordinaryTxt, xlsFile]);
   });
 
-  // .xlsx went through safeDataApi, .xlsx.txt went to ordinary draft files, .xls was intercepted
   expect(uploadDataset).toHaveBeenCalledTimes(1);
   expect(recordIntercept).toHaveBeenCalledTimes(1);
   expect(addComposerFilesToDraft).toHaveBeenCalledTimes(1);
@@ -518,7 +508,6 @@ it("routes .xlsx to SafeData vault, keeps .xlsx.txt ordinary, and enforces fail-
   expect(addedFiles.map((f) => f.name)).toEqual(["drop.xlsx.txt"]);
   expect(useSafeDatasetStore.getState().datasetsByTargetKey[targetKey]).toHaveLength(1);
 
-  // Second .xlsx when daemon fails: MUST fail-closed and NEVER fall back to addComposerFilesToDraft
   await act(async () => {
     await intakeHandle.addComposerAttachments([new File(["pk2"], "fail.xlsx")]);
   });
@@ -609,7 +598,6 @@ it("blocks staging approval on diff failure and never reports rollback when post
     ],
   };
 
-  // Case 1 (P1-3): getStagingDiff rejects -> approve button stays disabled and error renders
   {
     const approveCommitStaging = vi.fn();
     using _mocks = usingSafeDataMocks({
@@ -645,7 +633,6 @@ it("blocks staging approval on diff failure and never reports rollback when post
     expect(approveCommitStaging).not.toHaveBeenCalled();
   }
 
-  // Case 2 (P2-1): commit succeeds, follow-up getRecord rejects -> committed notice shown, no rollback toast
   {
     const toastSpy = vi.spyOn(toastManager, "add");
     try {
@@ -758,10 +745,8 @@ it("auto-loads local plaintext table for xlsx_browse records and renders 0 bytes
 
   await using screen = await render(<MaskingRecordsPanel environmentId={envId} />);
 
-  // List view displays "0 bytes egress" for browse records instead of "0 masked"
   await expect.element(screen.getByText("0 bytes egress")).toBeInTheDocument();
 
-  // Clicking the record opens detail and auto-loads the local plaintext viewer table
   await userEvent.click(screen.container.querySelector('[data-safe-record-row="rec_xlsx_brw"]')!);
   await expect.element(screen.getByText("sk-live-top-key-0001")).toBeInTheDocument();
   await expect.element(screen.getByText("400000")).toBeInTheDocument();

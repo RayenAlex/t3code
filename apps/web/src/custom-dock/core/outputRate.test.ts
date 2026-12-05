@@ -216,15 +216,12 @@ it("estimates active thinking, holds completed thinking during an active run, an
   expect(latestRunReasoning([firstThinking], RunId.make("another-run"))).toBeUndefined();
   expect(sampleReasoningRate([firstThinking], run.id, firstThinking.id, working)).toBe(50);
   expect(sampleReasoningRate([completedFirst], run.id, completedFirst.id, working)).toBe(50);
-  // While the next thinking block is below MIN_SPAN_MS, keep the previous completed thinking rate.
   expect(
     sampleReasoningRate([completedFirst, openingSecond], run.id, openingSecond.id, working),
   ).toBe(50);
   expect(
     sampleReasoningRate([completedFirst, activeSecond], run.id, activeSecond.id, working),
   ).toBe(80);
-  // A single-burst reasoning summary closed seconds later by a tool call keeps the prior rate
-  // instead of dividing its short summary text by the tool-call generation delay.
   const singleBurst = {
     ...firstThinking,
     id: TurnItemId.make("thinking-burst"),
@@ -246,7 +243,6 @@ it("estimates active thinking, holds completed thinking during an active run, an
   expect(
     sampleReasoningRate([completedFirst, delayedClose], run.id, delayedClose.id, working),
   ).toBe(50);
-  // Cold-reading an already-completed reasoning block never observed live returns null.
   const coldCompleted = {
     ...delayedClose,
     id: TurnItemId.make("thinking-cold"),
@@ -281,33 +277,27 @@ it("applies the 800ms ramp floor, tracks a 4s sliding window, holds on silence, 
     outputTiming: { firstDeltaAtMs: 10_000, lastDeltaAtMs },
   });
 
-  // 250ms burst of 24 tokens ramps against the 800ms floor -> 30 tok/s (not 96 tok/s).
   expect(sampleResponseRate([chunk(10_250, 96)], id, working)).toEqual({
     kind: "estimate",
     tps: 30,
   });
 
-  // At 1s elapsed, total 50 tokens -> 50 tok/s.
   expect(sampleResponseRate([chunk(11_000, 200)], id, working)).toEqual({
     kind: "estimate",
     tps: 50,
   });
 
-  // Stream steadily at 100 tok/s up to 5s; once the initial 10s-11s chunk expires from the 4s window,
-  // the sliding window reports 100 tok/s (400 tokens in [11s, 15s]).
   for (let t = 12_000; t <= 15_000; t += 1_000) {
     const chars = 200 + ((t - 11_000) / 1000) * 400;
     const sample = sampleResponseRate([chunk(t, chars)], id, working);
     if (t === 15_000) expect(sample).toEqual({ kind: "estimate", tps: 100 });
   }
 
-  // Silence / timestamp tick without new text holds 100 tok/s instead of decaying.
   expect(sampleResponseRate([chunk(18_000, 1800)], id, working)).toEqual({
     kind: "estimate",
     tps: 100,
   });
 
-  // The first snapshot after a pause cannot establish the timing of its new tokens.
   expect(sampleResponseRate([chunk(20_000, 1880)], id, working)).toEqual({
     kind: "estimate",
     tps: 100,
@@ -514,8 +504,6 @@ it("drops sub-500ms or held-burst responseCompletions and reuses same-model rate
 it("estimates a settled reply rate only from verified timing or observed streaming, never delayed close", () => {
   const { outputTiming: _timing, ...unTimed } = reply;
   const active = { ...run, status: "running" as const, completedAt: null };
-  // Streamed reply observed over 10s..14s (4s, 200 tokens -> 50 tok/s) keeps its real delta span
-  // even if completedAt is stamped much later at 30s.
   const streamedId = TurnItemId.make("zcode-streamed-reply");
   const zcodeStreaming = {
     ...unTimed,
@@ -546,7 +534,6 @@ it("estimates a settled reply rate only from verified timing or observed streami
     50,
   );
 
-  // Unverified single-burst reply closed 20s later without outputTiming or live deltas returns null.
   const delayedBurst = {
     ...unTimed,
     id: TurnItemId.make("acp-delayed-burst"),
@@ -559,7 +546,6 @@ it("estimates a settled reply rate only from verified timing or observed streami
     deriveSettledEstimatedResponseRate([delayedBurst], delayedBurst.id, run, "env-zcode"),
   ).toBeNull();
 
-  // Single snapshot without multiple observed deltas (startedAt=10s, updatedAt=20s) returns null.
   const singleSnapId = TurnItemId.make("single-snap-reply");
   const singleSnap = {
     ...unTimed,
@@ -581,8 +567,6 @@ it("estimates a settled reply rate only from verified timing or observed streami
     ),
   ).toBeNull();
 
-  // Multi-delta stream with a >4s pause uses observed delta tokens (300 - 100 = 200) over
-  // the full first-to-last observed span (7.2s), never dividing full text by the 1.2s tail.
   const pausedId = TurnItemId.make("paused-stream-reply");
   const pausedBase = {
     ...unTimed,
@@ -617,7 +601,6 @@ it("estimates a settled reply rate only from verified timing or observed streami
           ...pausedBase,
           status: "completed" as const,
           streaming: false,
-          // Even if completion snapshot adds extra unobserved text, only observed delta tokens count.
           text: "a".repeat(4000),
           completedAt: at(17_200),
           updatedAt: at(17_200),
@@ -629,8 +612,6 @@ it("estimates a settled reply rate only from verified timing or observed streami
     ),
   ).toBeCloseTo(200 / 7.2, 2);
 
-  // Mid-stream join (startedAt=0s, first observed at 20s=100 tok, second at 21s=110 tok):
-  // live rate is null on the anchor snapshot, then 10 tok/s on the next delta (never 5 or 27.5).
   const midJoinId = TurnItemId.make("mid-join-reply");
   const midJoinBase = {
     ...unTimed,
@@ -674,7 +655,6 @@ it("estimates a settled reply rate only from verified timing or observed streami
     ),
   ).toBeCloseTo(10, 2);
 
-  // A completion within the same window can still carry text that never streamed.
   const delayedReasonId = TurnItemId.make("delayed-reason-snap");
   const reasonLive = {
     id: delayedReasonId,
@@ -725,7 +705,6 @@ it("estimates a settled reply rate only from verified timing or observed streami
     tokens: 10,
   });
 
-  // Verified outputTiming shorter than 500ms is still dropped.
   const shortBurst = {
     ...reply,
     id: TurnItemId.make("zcode-short"),
@@ -786,7 +765,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
       startedAt: at(35_000),
       completedAt: null,
       updatedAt: at(37_000),
-      // 280 chars = 70 estimated tokens over 2s -> 35 tok/s raw summary rate.
       text: "a".repeat(280),
       streaming: true,
     };
@@ -823,7 +801,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
             usageScope: "main_agent" as const,
             usageStatus: "complete" as const,
             inputTokens: 1000,
-            // 700 outputTokens over 5s post-TTFT decode -> 140 tok/s settled rate.
             outputTokens: 700,
             reasoningTokens: realReasoningTokens,
             hasSubagents: false,
@@ -835,8 +812,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
     return { projection, activeRun, liveReason };
   };
 
-  // Summary-only model (360 real vs 60 visible = 6x): never amplifies bursty summary chunks;
-  // falls back cleanly to the model's settled 140 tok/s rate during thinking.
   const summaryCase = makeProjection("gemini-summary-test", 360, 240);
   expect(usesCompressedReasoningSummary(summaryCase.projection, summaryCase.activeRun)).toBe(true);
   expect(
@@ -849,7 +824,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
     }),
   ).toBeCloseTo(140, 2);
 
-  // A fast summary burst still cannot override measured decode once calibrated.
   expect(
     deriveLiveStreamTps({
       projection: {
@@ -872,7 +846,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
     }),
   ).toBe(160);
 
-  // Fresh thread with the same model remembers compressed-summary classification.
   expect(
     usesCompressedReasoningSummary(
       { ...summaryCase.projection, runs: [summaryCase.activeRun], turnItems: [] },
@@ -880,7 +853,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
     ),
   ).toBe(true);
 
-  // Full uncompressed CoT model (ratio ~1x) still measures live thinking text directly.
   const fullCot = makeProjection("full-cot-test", 220, 800);
   expect(usesCompressedReasoningSummary(fullCot.projection, fullCot.activeRun)).toBe(false);
   expect(
@@ -949,7 +921,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
     expect(classify()).toBe(false);
     stored.set(storageKey, confirmed);
     storage.setItem.mockClear();
-    // Two reads with the same stale projection must both respect the new persisted flag.
     expect(classify()).toBe(true);
     expect(classify()).toBe(true);
     expect(storage.setItem).not.toHaveBeenCalled();
@@ -971,7 +942,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
     vi.unstubAllGlobals();
   }
 
-  // Unready completed run without usage yet must not poison the compressed-summary cache.
   const delayedUsage = makeProjection("delayed-usage-model", 360, 240);
   const withoutUsage = {
     ...delayedUsage.projection,
@@ -985,7 +955,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
     usesCompressedReasoningSummary(delayedUsage.projection, delayedUsage.activeRun, "env-a"),
   ).toBe(true);
 
-  // Different providerInstanceId with the same model name must not share classification or recent rate.
   const otherProviderRun = {
     ...summaryCase.activeRun,
     providerInstanceId: "other-provider" as never,
@@ -993,7 +962,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
   expect(usesCompressedReasoningSummary(summaryCase.projection, otherProviderRun)).toBe(false);
   expect(deriveRecentSameModelRate(summaryCase.projection, otherProviderRun)).toBeNull();
 
-  // The deadline comes from completion and applies on both the live and recent-rate paths.
   expect(deriveRecentSameModelRate(summaryCase.projection, summaryCase.activeRun, 40_000)).toBe(
     140,
   );
@@ -1008,7 +976,6 @@ it("falls back to recent same-model rate for compressed thought summaries while 
     deriveRecentSameModelRate(summaryCase.projection, summaryCase.activeRun, 200_000),
   ).toBeNull();
 
-  // Identical thread/item IDs across two environments have isolated stream windows.
   const sharedId = TurnItemId.make("shared-env-reply");
   const working = { ...run, status: "running" as const, completedAt: null };
   const { outputTiming: _sharedTiming, ...sharedBase } = reply;
@@ -1084,7 +1051,6 @@ it("holds prior uncompressed thinking rate across the 800ms reply warmup in deri
       environmentId: "env-cold-handoff",
     });
 
-  // Thinking runs at 100 tok/s, then completes as the reply starts streaming at 100 tok/s.
   expect(liveTps([thinking], 11_000)).toBe(100);
   const doneThinking = {
     ...thinking,
@@ -1095,7 +1061,6 @@ it("holds prior uncompressed thinking rate across the 800ms reply warmup in deri
   for (let ms = 100; ms < 800; ms += 100) {
     expect(liveTps([doneThinking, makeReply(ms, ms / 10)], 11_000 + ms)).toBe(100);
   }
-  // At 800ms the reply takes over cleanly at 100 tok/s and holds steady through the 4.8s-5.2s rollover.
   for (let ms = 800; ms <= 5_200; ms += 100) {
     expect(liveTps([doneThinking, makeReply(ms, ms / 10)], 11_000 + ms)).toBeCloseTo(100, 6);
   }
@@ -1187,7 +1152,6 @@ it("lets sustained thinking take over measured decode after a completed reply an
     ),
   ).toBe(167.3);
 
-  // A fast sample needs 48 tokens, and exactly half the measured decode rate is eligible.
   const shortThinkingId = TurnItemId.make("short-thinking");
   expect(liveTps([{ ...delta(800, 47), id: shortThinkingId }], 21_800, 800)).toBe(80);
   expect(liveTps([{ ...delta(800, 48), id: shortThinkingId }], 21_800, 1200)).toBe(60);
@@ -1212,19 +1176,16 @@ it("smooths live measuredDecode over the latest 3 steps without altering cumulat
     measuredDecode: true as const,
   });
 
-  // Steps 1-3 match exact cumulative speed and stay idempotent across repeated reads.
   expect(liveTurnOutputTps(activeRun, progress(1700, 10_000, 10_000), "env-decode")).toBe(170);
   expect(liveTurnOutputTps(activeRun, progress(1700, 10_000, 10_000), "env-decode")).toBe(170);
   expect(liveTurnOutputTps(activeRun, progress(3400, 20_000, 25_000), "env-decode")).toBe(170);
   expect(liveTurnOutputTps(activeRun, progress(5100, 30_000, 40_000), "env-decode")).toBe(170);
 
-  // Subsequent slower steps (110 tok/s each) slide older steps out after 3 steps instead of stalling.
   expect(liveTurnOutputTps(activeRun, progress(6200, 40_000, 55_000), "env-decode")).toBe(150);
   expect(liveTurnOutputTps(activeRun, progress(7300, 50_000, 70_000), "env-decode")).toBe(130);
   expect(liveTurnOutputTps(activeRun, progress(8400, 60_000, 85_000), "env-decode")).toBe(110);
   expect(liveTurnOutputTps(activeRun, progress(8400, 60_000, 85_000), "env-decode")).toBe(110);
 
-  // Non-monotonic reset rebases cleanly, and terminal runs always return the exact cumulative rate.
   expect(liveTurnOutputTps(activeRun, progress(900, 6_000, 90_000), "env-decode")).toBe(150);
   const completedRun = { ...activeRun, status: "completed" as const, completedAt: at(85_000) };
   expect(liveTurnOutputTps(completedRun, progress(8400, 60_000, 85_000), "env-decode")).toBe(140);

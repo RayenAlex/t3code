@@ -102,7 +102,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
     /** Provider status saved by an earlier server run. */
     readonly statusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
-    /** Relay-scoped provider status saved by an earlier server run. */
     readonly relayStatusCache?: (instanceId: ProviderInstanceId) => ServerProvider;
     readonly pathRuntime?: boolean;
     readonly installState?: ProviderInstallState;
@@ -1045,10 +1044,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             },
           ],
         };
-        // Direct mode drops polluted relay-only cache snapshots.
         expect(direct.instance.reconcileCachedSnapshot?.(legacyRelaySnapshot)).toBeUndefined();
 
-        // Relay mode migrates legacy hashed slugs to stable IDs and updates display names immediately.
         const reconciledRelay = relay.instance.reconcileCachedSnapshot?.(legacyRelaySnapshot);
         expect(
           reconciledRelay?.models.map((model) => ({ slug: model.slug, name: model.name })),
@@ -1059,7 +1056,6 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(reconciledRelay?.models[0]?.isDefault).toBe(true);
         expect(reconciledRelay?.models[0]?.aliases).toContain(ANTIGRAVITY_DEFAULT_MODEL);
 
-        // Relay mode drops direct-only official models rather than carrying them into relay mode.
         const directModelsSnapshot = {
           ...legacyRelaySnapshot,
           models: [
@@ -1251,7 +1247,6 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const setupWorkspaceRemoved = yield* Deferred.make<void>();
         const observedFs = FileSystem.makeNoop({
           ...baseFs,
-          // Register before makeTempDirectoryScoped so LIFO finalizer order fires after removal.
           makeTempDirectoryScoped: (opts) =>
             Effect.addFinalizer(() =>
               opts?.prefix === "t3-antigravity-setup-"
@@ -1265,14 +1260,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const warmUp = h.instance.warmUpModels;
         if (!warmUp) return yield* Effect.die("Antigravity does not expose model warmup.");
 
-        // Complete the local binary probe first.
         expect((yield* h.instance.snapshot.refresh).installed).toBe(true);
 
-        // Without a stored token file, warmUpModels must skip without spawning ACP.
         yield* warmUp();
         expect(h.launches.filter((launch) => launch.agent)).toHaveLength(0);
 
-        // Once the CLI's OAuth token file exists, warmUpModels loads models in the background.
         const readyPull = yield* Stream.toPull(
           h.instance.snapshot.streamChanges.pipe(
             Stream.filter(

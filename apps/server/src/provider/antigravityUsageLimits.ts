@@ -30,8 +30,6 @@ export function antigravityUserAgent(platform: NodeJS.Platform, architecture: No
 
 const DAILY_ENDPOINT = "https://daily-cloudcode-pa.googleapis.com";
 const PROD_ENDPOINT = "https://cloudcode-pa.googleapis.com";
-// The ACP runtime meters consumer tiers on the daily host and GCP-terms tiers on prod.
-// The sign-in method stands in for the tier.
 const ENDPOINTS = {
   "oauth-personal": [DAILY_ENDPOINT, PROD_ENDPOINT],
   "oauth-business": [PROD_ENDPOINT, DAILY_ENDPOINT],
@@ -120,7 +118,6 @@ function summaryResetTime(
   windowDurationMins: number | undefined,
   requestedAt: number,
 ): string | undefined {
-  // Untouched summary buckets report a rolling full-window reset.
   const untouched =
     bucket.remainingFraction === 1 &&
     bucket.description === undefined &&
@@ -138,11 +135,9 @@ const sha256 = Effect.fnUntraced(function* (text: string) {
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
 });
 
-/** Keys an account by its Google ID, which matches across machines and hubs; refresh tokens do not. */
 export const antigravityAccountFingerprint = (userInfo: unknown) =>
   decodeUserInfo(userInfo).pipe(Effect.flatMap((info) => sha256(`google-account\0${info.id}`)));
 
-/** Windows from a `retrieveUserQuotaSummary` answer requested at `requestedAt`. */
 export const antigravitySummaryWindows = (response: unknown, requestedAt: number) =>
   decodeSummary(response).pipe(Effect.map((summary) => summaryWindows(summary, requestedAt)));
 
@@ -154,7 +149,6 @@ function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
   for (const group of groups ?? []) {
     for (const bucket of group.buckets ?? []) {
       if (bucket.disabled) continue;
-      // Argon and Carbon are metered separately from the default Gemini buckets.
       const family = bucket.bucketId.startsWith("gemini-argon-")
         ? group.displayName?.trim() || "Gemini Argon"
         : bucket.bucketId.startsWith("gemini-carbon-")
@@ -180,7 +174,6 @@ function summaryWindows(summary: typeof Summary.Type, requestedAt: number) {
   return [...windows.values()];
 }
 
-/** Older accounts expose model quotas without a window length. Do not invent a reset cadence. */
 function modelWindows(models: typeof Models.Type) {
   const windows = new Map<string, ServerProviderUsageWindow>();
   for (const [modelId, model] of Object.entries(models.models)) {
@@ -328,7 +321,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     } else {
       cachedAccount = undefined;
       const fallbackFingerprint = yield* sha256(credential.tokenFingerprint);
-      // Use Google account IDs to merge accounts across environments; refresh tokens differ per machine.
       account = yield* request(
         HttpClientRequest.get("https://www.googleapis.com/oauth2/v2/userinfo").pipe(
           HttpClientRequest.setHeaders({ Authorization: `Bearer ${accessToken}` }),
@@ -347,7 +339,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     }
 
     const endpoints = ENDPOINTS[input.authMethod];
-    // Merge endpoints because quota groups differ; the metered host's reading of a bucket wins.
     const fetchWindows = Effect.fn("AntigravityUsageProbe.fetchWindows")(function* <E>(
       operation: string,
       parse: (
@@ -359,7 +350,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         endpoints,
         (endpoint) =>
           Effect.gen(function* () {
-            // Capture each request after auth, so refresh latency does not widen the tolerance.
             const requestedAt = yield* Clock.currentTimeMillis;
             return yield* request(
               HttpClientRequest.post(`${endpoint}/v1internal:${operation}`).pipe(

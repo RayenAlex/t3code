@@ -227,7 +227,6 @@ function withContinueAfterText(
 ) {
   const contents = projectedRequest.contents;
   const last = contents.at(-1);
-  // Google rejects a final model-text turn. A fixed continuation preserves the handoff's role.
   const continueAfterText =
     route !== "count" &&
     last?.role === "model" &&
@@ -474,6 +473,9 @@ async function start(
       }
       const observe = (part: unknown) => ledger.record(projected.request.sessionId, owner, part);
 
+      const estimateTranslatedBodyUtf8Bytes = (translatedBody: unknown): number =>
+        Buffer.byteLength(JSON.stringify(translatedBody));
+
       const dispatchTranslatedSseBackend = async (options: {
         readonly translated: {
           readonly url: string;
@@ -489,9 +491,8 @@ async function start(
         ) => AsyncGenerator<RelayFrame>;
       }) => {
         if (route === "count") {
-          // This is an upper-bound UTF-8 estimate, not model usage or a provider tokenizer.
           writeJson(response, 200, {
-            totalTokens: Buffer.byteLength(JSON.stringify(options.translated.body)),
+            totalTokens: estimateTranslatedBodyUtf8Bytes(options.translated.body),
           });
           return;
         }
@@ -817,7 +818,6 @@ async function start(
   server.maxConnections = 96;
   server.on("connection", track);
   server.on("connect", (request, socket, firstBytes) => {
-    // CONNECT is limited to OAuth hosts; allowing Cloud Code here would bypass the JSON boundary.
     const target = request.url?.toLowerCase();
     if (!target || !authTunnelHosts.has(target) || request.headers.origin !== undefined) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");

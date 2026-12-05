@@ -475,7 +475,6 @@ export interface AcpAdapterV2Flavor {
     sessionId: string,
     turnStart?: AcpPromptOutcomeCheck,
   ) => Effect.Effect<AcpPromptOutcomeCheck>;
-  /** Snapshot a baseline before dispatch; the returned reader reports changed turn usage. */
   readonly createLiveTurnUsageReader?: (
     sessionId: string,
   ) => Effect.Effect<AcpLiveTurnUsageReader | undefined>;
@@ -847,7 +846,6 @@ export interface AcpAdapterV2Flavor {
   readonly sessionCarriesPullRequestLinking?: (
     initializeResult: EffectAcpSchema.InitializeResponse,
   ) => boolean;
-  /** Extra runtime instructions appended once per session and re-sent after compaction. */
   readonly extraRuntimeInstructions?: string;
 }
 
@@ -1466,10 +1464,6 @@ function extractAcpErrorDataMessage(data: unknown): string | undefined {
   return undefined;
 }
 
-/**
- * The text an agent attached to an `error` stop. Agents often leave `message`
- * generic and put the real reason in `data`; makeProviderFailure redacts and bounds it.
- */
 export function acpStopErrorMessage(
   error: EffectAcpSchema.PromptResponse["error"],
 ): string | undefined {

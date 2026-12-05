@@ -603,7 +603,6 @@ describe("isolated Cloud Code relay", () => {
             }),
           );
 
-        // 1. Anthropic custom endpoint
         const anthropicCalls: Array<{ url: string; headers: Headers; body: unknown }> = [];
         yield* runWithBackend(
           Effect.succeed({
@@ -653,7 +652,6 @@ describe("isolated Cloud Code relay", () => {
           },
         );
 
-        // 2. Codex ChatGPT OAuth backend
         const codexCalls: Array<{ url: string; headers: Headers; body: unknown }> = [];
         yield* runWithBackend(
           Effect.succeed({
@@ -691,7 +689,6 @@ describe("isolated Cloud Code relay", () => {
           },
         );
 
-        // 3. Another Antigravity Google account (Cloud Code)
         const cloudCalls: Array<{ url: string; headers: Headers; body: unknown }> = [];
         yield* runWithBackend(
           Effect.succeed({
@@ -742,7 +739,6 @@ describe("isolated Cloud Code relay", () => {
           },
         );
 
-        // 4. Resolution failure returns readable 502
         yield* runWithBackend(
           Effect.fail(new ProviderRelayResolutionError({ detail: "Target provider is disabled." })),
           async (url) => {

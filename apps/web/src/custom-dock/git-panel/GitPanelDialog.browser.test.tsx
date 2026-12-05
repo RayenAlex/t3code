@@ -174,7 +174,6 @@ it("reconciles file selection with the refreshed snapshot before fetching diff a
 
   await page.getByRole("button", { name: "Stage: src/app.ts" }).click();
 
-  // Wait until the post-stage inspect request is in flight and verify no stale unstaged diff ran.
   await vi.waitFor(() => {
     expect(postStageInspectStarted).toBe(true);
   });

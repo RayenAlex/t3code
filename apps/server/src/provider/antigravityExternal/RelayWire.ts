@@ -59,7 +59,6 @@ function toolSchema(value: unknown, depth = 0): unknown {
         ];
       }
       if (schemaIntegerLimits.has(key)) {
-        // Gemini's protobuf JSON serializes int64 limits as strings.
         const limit = typeof entry === "string" && /^\d+$/.test(entry) ? Number(entry) : entry;
         if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 0) {
           throw new Error("Invalid tool schema limit.");

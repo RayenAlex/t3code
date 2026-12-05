@@ -36,7 +36,6 @@ const DEFAULT_VIEW: PrototypeView = { mode: "browse", viewport: "desktop" };
 
 interface PrototypeState {
   readonly annotations: readonly PrototypeAnnotation[];
-  /** One at a time: a draft holds the focus in its rail until saved or cancelled. */
   readonly draft: AnnotationDraft | null;
   readonly selectedAnnotationId: number | null;
   readonly views: Readonly<Record<string, PrototypeView>>;
@@ -46,7 +45,6 @@ interface PrototypeState {
   readonly studioZoomMode: StudioZoomMode;
   readonly studioManualZoom: number;
   readonly studioRailOpen: boolean;
-  /** The variant beside the selected one in the studio's compare view. */
   readonly studioRightId: string | null;
   readonly startDraft: (mark: Omit<AnnotationDraft, "kind" | "text">) => void;
   readonly setDraftKind: (kind: AnnotationKind) => void;
@@ -76,7 +74,6 @@ interface PrototypeState {
 
 export type PrototypeStore = ReturnType<typeof createPrototypeStore>;
 
-/** How a group is being looked at: previewing by default, at desktop width. */
 export function readPrototypeView(
   views: Readonly<Record<string, PrototypeView>>,
   groupId: string,
@@ -143,7 +140,6 @@ export function createPrototypeStore() {
             : state.draft,
       })),
     selectAnnotation: (selectedAnnotationId) => set({ selectedAnnotationId }),
-    // A draft marks one variant in one viewport, so any other view leaves it behind.
     setView: (groupId, view) =>
       set((state) => ({
         draft: null,
@@ -192,7 +188,6 @@ export function createPrototypeStore() {
 
 const PrototypeStoreContext = createContext<PrototypeStore>(createPrototypeStore());
 
-/** Mounts a feature on its own review state, as tests do to keep them independent. */
 export function PrototypeStoreProvider(props: {
   readonly store: PrototypeStore;
   readonly children: ReactNode;
@@ -200,7 +195,6 @@ export function PrototypeStoreProvider(props: {
   return createElement(PrototypeStoreContext, { value: props.store }, props.children);
 }
 
-/** Selectors may build arrays: shallow comparison keeps them stable between store changes. */
 export function usePrototypeStore<T>(selector: (state: PrototypeState) => T): T {
   return useStore(use(PrototypeStoreContext), useShallow(selector));
 }

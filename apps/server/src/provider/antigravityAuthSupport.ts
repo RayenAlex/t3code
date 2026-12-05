@@ -202,7 +202,6 @@ export const resolveAntigravityInstanceDirectories = Effect.fn(
 )(function* (stateDir: string, instanceId: ProviderInstanceId, relay = false) {
   const digest = yield* Digest.Digest;
   const path = yield* Path.Path;
-  // A historical relayed session must never load into the direct Google runtime.
   const identity = relay ? `antigravity-relay\0${instanceId}` : instanceId;
   const key = Hex.encode(yield* digest.digest(Digest.sha256, new TextEncoder().encode(identity)));
   return {
@@ -240,9 +239,6 @@ function antigravityEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: profile.caBundlePath }
       : {}),
-    // The 1.5 CLI ignores AGY_ACP_FORCE_FILE_STORAGE and on macOS still uses the shared OS keyring
-    // even under SSH_CONNECTION unless AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 is set. Setting both
-    // isolates each Google account instance into its own `antigravity-oauth-token` file and uses `--login`.
     ...(auth.authMethod === "oauth-personal"
       ? {
           SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",

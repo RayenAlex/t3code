@@ -5861,8 +5861,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 completedAtMs,
                 payload.tokenUsage.last.outputTokens,
               );
-              // This snapshot closes the latest model response, not the enclosing turn.
-              // Hidden reasoning was not timed by the first visible text delta.
               const responseCompletion = responseTiming.completeOnUsage(context, {
                 outputAdvanced,
                 completedAtMs,
@@ -6802,7 +6800,6 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const completedTextsBefore =
               (yield* Ref.get(completedFinalAnswerTextsByTurn)).get(payload.turnId) ??
               new Set<string>();
-            // Newer Codex versions include a count for this message, not the whole turn.
             const nativeParams = notification.params;
             const count =
               nativeParams &&

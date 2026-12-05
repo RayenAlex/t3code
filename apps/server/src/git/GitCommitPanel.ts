@@ -228,7 +228,6 @@ const make = Effect.gen(function* () {
             try: async () => {
               const before = await NodeFSP.lstat(fullPath, { bigint: true });
               if (!before.isFile()) return null;
-              // Windows lacks O_NOFOLLOW/O_NONBLOCK; lstat and descriptor identity checks still apply.
               const handle = await NodeFSP.open(
                 fullPath,
                 NodeFS.constants.O_RDONLY |
@@ -672,7 +671,6 @@ const make = Effect.gen(function* () {
                 },
               );
               if (ancestry.exitCode === 0) return { path: cwd, outcome: "up_to_date" } as const;
-              // Use the reviewed object, not a ref that a parallel fetch can move.
               const result = yield* run(
                 cwd,
                 [

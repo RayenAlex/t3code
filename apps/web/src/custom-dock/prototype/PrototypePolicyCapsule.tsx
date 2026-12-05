@@ -15,11 +15,6 @@ type Policy = PrototypeDirective | "auto";
 
 const POLICIES: readonly Policy[] = ["auto", "first", "skip"];
 
-/**
- * A switch beside the composer for the next message: let the model decide, ask it for a
- * prototype first, or go straight to code. It only edits the draft's leading line, so the
- * user sees and can change what is sent, and it lapses once that message goes out.
- */
 export function PrototypePolicyCapsule({ scope }: { readonly scope: ScopedThreadRef }) {
   const copy = useDockCopy();
   const directive = useComposerDraftStore((store) =>

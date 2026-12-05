@@ -2090,7 +2090,6 @@ describe("OrchestratorMcpService provider resolution", () => {
             .filter((entry) => "favorite" in entry && entry.favorite === true)
             .map((entry) => entry.id),
         );
-        // gpt-3 is the caller's model and my-alpha/oc-custom are custom: listed, but not favorites.
         assert.deepEqual(favorites, [["gpt-4"], ["oc/m10"]]);
       }),
     );

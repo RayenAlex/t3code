@@ -307,7 +307,6 @@ export const OrchestrationV2ProviderTurnTokenUsage = Schema.Struct({
   cachedInputTokens: Schema.optional(NonNegativeInt),
   outputTokens: Schema.optional(NonNegativeInt),
   reasoningOutputTokens: Schema.optional(NonNegativeInt),
-  /** Output tokens paired with the measured decode time for those same tokens. */
   liveDecode: Schema.optionalKey(
     Schema.Struct({ outputTokens: PositiveInt, decodeMs: PositiveInt }),
   ),

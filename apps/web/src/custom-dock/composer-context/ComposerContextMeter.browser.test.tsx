@@ -45,7 +45,6 @@ vi.mock(
   },
 );
 
-// Counts reads of the live thread; the real function still runs.
 vi.mock("../core/outputRate", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../core/outputRate")>();
   return { ...actual, sampleResponseRate: vi.fn(actual.sampleResponseRate) };
@@ -62,7 +61,6 @@ function appStyles(): Disposable {
   return { [Symbol.dispose]: () => style.remove() };
 }
 
-/** The sample thread's run, still working on its first provider turn. */
 function runningTurn(sample: ReturnType<typeof threadWithHistory>, name: string) {
   const run = sample.runs[0]!;
   const providerThreadId = ProviderThreadId.make(`${name}-provider`);
@@ -293,7 +291,6 @@ it("shows an estimated live rate, then the matched response rate without substit
       payload: { ...run, status: "completed", completedAt: runEnd },
     }),
   );
-  // Once settled, Composer aligns with Session Glance's post-TTFT whole-turn rate (160 tok / 3s = 53.3 tok/s).
   await expect
     .element(
       screen.getByRole("img", {
@@ -344,7 +341,6 @@ it("shows the reported turn rate in a neutral colour and leaves it hidden until 
   await using screen = await render(<AppRoot router={router} />, { router: false });
   const rate = () => screen.getByRole("img", { name: /rate/i });
   const tone = () => rate().element().className;
-  // No rate also means no placeholder where the rate will appear.
   const hidden = async () => {
     await expect.element(rate()).not.toBeInTheDocument();
     await expect
@@ -569,8 +565,6 @@ it("keeps the settled turn output rate for providers without responseCompletion"
     });
   });
 
-  // 6s turn minus 2s tool, 1s post-tool TTFT, and 0.85s inferred TTFT on the silent pre-tool step
-  // = 2.15s decode time -> 320 / 2.15s = 148.8 tok/s.
   await expect
     .element(
       screen.getByRole("img", {
@@ -671,7 +665,6 @@ it("estimates live thinking rate for providers without mid-turn usage and holds 
     .element(screen.getByRole("img", { name: "Estimated output rate: 50.0 tok/s" }))
     .toBeVisible();
 
-  // Opening a second thinking block below MIN_SPAN_MS keeps the previous thinking rate without blinking.
   await act(async () => {
     await emitThreadEvent(sample.id, {
       type: "turn-item.updated",
@@ -714,7 +707,6 @@ it("estimates live thinking rate for providers without mid-turn usage and holds 
     .element(screen.getByRole("img", { name: "Estimated output rate: 80.0 tok/s" }))
     .toBeVisible();
 
-  // Intermediate assistant message followed by another thinking block switches cleanly both ways.
   const interim = {
     ...assistantItem(sample.id, run.id, "agy-interim", 5, "a".repeat(400), true),
     providerThreadId: live.providerThreadId,
@@ -747,7 +739,6 @@ it("estimates live thinking rate for providers without mid-turn usage and holds 
     .element(screen.getByRole("img", { name: "Estimated output rate: 70.0 tok/s" }))
     .toBeVisible();
 
-  // Final reply takes over and settles to turn average once the run finishes.
   const finalReply = {
     ...assistantItem(sample.id, run.id, "agy-final", 7, "a".repeat(360), true),
     providerThreadId: live.providerThreadId,
@@ -792,7 +783,6 @@ it("estimates live thinking rate for providers without mid-turn usage and holds 
       payload: { ...run, status: "completed", completedAt: at(10) },
     });
   });
-  // 10s turn minus 2s command and 2s TTFT (1s per model call) = 6s decode time -> 640 / 6s = 106.7 tok/s.
   await expect
     .element(
       screen.getByRole("img", {

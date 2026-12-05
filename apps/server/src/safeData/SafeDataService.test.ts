@@ -1,41 +1,21 @@
-// @effect-diagnostics nodeBuiltinImport:off -- test spins up local loopback HTTP servers and temp node fixtures.
-import * as NodeFS from "node:fs";
-import * as NodeHttp from "node:http";
-import * as NodePath from "node:path";
-
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
+import * as NetAddress from "effect/net/NetAddress";
+import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import * as ServerConfig from "../config.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SafeDataService from "./SafeDataService.ts";
-
-async function startTestDaemonServer(
-  handler: (req: NodeHttp.IncomingMessage, res: NodeHttp.ServerResponse) => void,
-): Promise<{ readonly port: number; readonly close: () => Promise<void> }> {
-  const server = NodeHttp.createServer(handler);
-  await new Promise<void>((resolve) => {
-    server.listen(0, "127.0.0.1", () => resolve());
-  });
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("Expected TCP address");
-  }
-  return {
-    port: address.port,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
-  };
-}
 
 describe("SafeDataService and DocumentText guard", () => {
   it("resolves OS-native daemon directories and honors overrides", () => {
@@ -83,37 +63,38 @@ describe("SafeDataService and DocumentText guard", () => {
   });
 
   it.effect("fails closed when disabled or when daemon is missing with autoStartDaemon=false", () =>
-    Effect.gen(function* () {
-      const disabledLayer = SafeDataService.layer.pipe(
-        Layer.provideMerge(
-          ServerSettings.layerTest({
-            safeData: {
-              enabled: false,
-              defaultTier: "L1",
-              blockProtectedSpreadsheets: true,
-              daemonEndpoint: "",
-              daemonCommand: "",
-              daemonDataDir: "",
-              daemonPort: null,
-              autoStartDaemon: false,
-            },
-          }),
-        ),
-        Layer.provideMerge(NodeServices.layer),
-      );
-      const disabledExit = yield* Effect.exit(
-        Effect.gen(function* () {
-          const service = yield* SafeDataService.SafeDataService;
-          return yield* service.ensureReady;
-        }).pipe(Effect.provide(disabledLayer)),
-      );
-      expect(Exit.isFailure(disabledExit)).toBe(true);
-      if (Exit.isFailure(disabledExit)) {
-        expect(String(disabledExit.cause)).toContain("SafeDataDisabledError");
-      }
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const disabledLayer = SafeDataService.layer.pipe(
+          Layer.provideMerge(
+            ServerSettings.layerTest({
+              safeData: {
+                enabled: false,
+                defaultTier: "L1",
+                blockProtectedSpreadsheets: true,
+                daemonEndpoint: "",
+                daemonCommand: "",
+                daemonDataDir: "",
+                daemonPort: null,
+                autoStartDaemon: false,
+              },
+            }),
+          ),
+          Layer.provideMerge(NodeServices.layer),
+        );
+        const disabledExit = yield* Effect.exit(
+          Effect.gen(function* () {
+            const service = yield* SafeDataService.SafeDataService;
+            return yield* service.ensureReady;
+          }).pipe(Effect.provide(disabledLayer)),
+        );
+        expect(Exit.isFailure(disabledExit)).toBe(true);
+        if (Exit.isFailure(disabledExit)) {
+          expect(String(disabledExit.cause)).toContain("SafeDataDisabledError");
+        }
 
-      const missingDir = NodeFS.mkdtempSync(NodePath.join("/tmp", "t3-safedata-missing-"));
-      try {
+        const missingDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-safedata-missing-" });
         const notRunningLayer = SafeDataService.layer.pipe(
           Layer.provideMerge(
             ServerSettings.layerTest({
@@ -141,31 +122,34 @@ describe("SafeDataService and DocumentText guard", () => {
         if (Exit.isFailure(missingExit)) {
           expect(String(missingExit.cause)).toContain("SafeDataDaemonUnavailableError");
         }
-      } finally {
-        NodeFS.rmSync(missingDir, { recursive: true, force: true });
-      }
-    }),
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.live(
     "discovers runtime.json, bypasses HTTP_PROXY on loopback, and refuses 3xx redirects",
     () =>
-      Effect.gen(function* () {
-        const dataDir = NodeFS.mkdtempSync(NodePath.join("/tmp", "t3-safedata-runtime-"));
-        const panelToken = "panel_token_secret_0123456789abcdef0123456789abcdef";
-        const seenAuthHeaders: Array<string | undefined> = [];
-        const daemon = yield* Effect.acquireRelease(
-          Effect.promise(() =>
-            startTestDaemonServer((req, res) => {
-              seenAuthHeaders.push(req.headers.authorization);
-              if (req.url === "/health") {
-                if (req.headers.authorization !== `Bearer ${panelToken}`) {
-                  res.writeHead(401, { "content-type": "application/json" });
-                  res.end(JSON.stringify({ detail: "unauthorized" }));
-                  return;
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const server = yield* HttpServer.HttpServer;
+          const dataDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-safedata-runtime-" });
+          const panelToken = "panel_token_secret_0123456789abcdef0123456789abcdef";
+          const seenAuthHeaders: Array<string | undefined> = [];
+
+          yield* server.serve(
+            Effect.gen(function* () {
+              const request = yield* HttpServerRequest.HttpServerRequest;
+              seenAuthHeaders.push(request.headers.authorization);
+              if (request.url === "/health") {
+                if (request.headers.authorization !== `Bearer ${panelToken}`) {
+                  return HttpServerResponse.text(JSON.stringify({ detail: "unauthorized" }), {
+                    status: 401,
+                    headers: { "content-type": "application/json" },
+                  });
                 }
-                res.writeHead(200, { "content-type": "application/json" });
-                res.end(
+                return HttpServerResponse.text(
                   JSON.stringify({
                     status: "ok",
                     pid: process.pid,
@@ -173,28 +157,29 @@ describe("SafeDataService and DocumentText guard", () => {
                     started_at: "2026-12-04T00:00:00Z",
                     role: "panel",
                   }),
+                  { status: 200, headers: { "content-type": "application/json" } },
                 );
-                return;
               }
-              if (req.url === "/redirect-test") {
-                res.writeHead(302, { location: "http://evil.example/" });
-                res.end();
-                return;
+              if (request.url === "/redirect-test") {
+                return HttpServerResponse.redirect("http://evil.example/", { status: 302 });
               }
-              res.writeHead(200, { "content-type": "application/json" });
-              res.end(JSON.stringify({ ok: true }));
+              return HttpServerResponse.text(JSON.stringify({ ok: true }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
             }),
-          ),
-          (server) => Effect.promise(() => server.close()),
-        );
+          );
 
-        try {
-          NodeFS.writeFileSync(
-            NodePath.join(dataDir, "runtime.json"),
+          if (!NetAddress.isInetAddress(server.address)) {
+            return yield* Effect.die(new Error("Expected InetAddress"));
+          }
+
+          yield* fs.writeFileString(
+            path.join(dataDir, "runtime.json"),
             JSON.stringify({
               pid: process.pid,
               host: "127.0.0.1",
-              port: daemon.port,
+              port: server.address.port,
               bridge_token: "bridge_token_secret_0123456789abcdef0123456789abcdef",
               panel_token: panelToken,
               started_at: "2026-12-04T00:00:00Z",
@@ -221,7 +206,6 @@ describe("SafeDataService and DocumentText guard", () => {
             Layer.provideMerge(
               Layer.succeed(HostProcess.Environment, {
                 ...process.env,
-                // Poison proxy variables to prove loopback bypasses HTTP_PROXY/HTTPS_PROXY.
                 HTTP_PROXY: "http://127.0.0.1:1",
                 HTTPS_PROXY: "http://127.0.0.1:1",
               }),
@@ -256,20 +240,21 @@ describe("SafeDataService and DocumentText guard", () => {
           if (result.redirectError._tag === "SafeDataProxyError") {
             expect(result.redirectError.reason).toBe("redirect_refused");
           }
-        } finally {
-          NodeFS.rmSync(dataDir, { recursive: true, force: true });
-        }
-      }),
+        }),
+      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeHttpServer.layerTest))),
   );
 
   it.live("spawns a host-owned daemon outside ACP with PYTHONUTF8=1 when missing", () =>
-    Effect.gen(function* () {
-      const dataDir = NodeFS.mkdtempSync(NodePath.join("/tmp", "t3-safedata-spawn-"));
-      const scriptDir = NodeFS.mkdtempSync(NodePath.join("/tmp", "t3-safedata-bin-"));
-      const binPath = NodePath.join(scriptDir, "fake-safe-data-daemon");
-      NodeFS.writeFileSync(
-        binPath,
-        `#!/usr/bin/env node
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const dataDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-safedata-spawn-" });
+        const scriptDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-safedata-bin-" });
+        const binPath = path.join(scriptDir, "fake-safe-data-daemon");
+        yield* fs.writeFileString(
+          binPath,
+          `#!/usr/bin/env node
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
@@ -312,10 +297,9 @@ process.on("SIGTERM", () => {
   server.close(() => process.exit(0));
 });
 `,
-        { mode: 0o755 },
-      );
+        );
+        yield* fs.chmod(binPath, 0o755);
 
-      try {
         const layer = SafeDataService.layer.pipe(
           Layer.provideMerge(
             ServerSettings.layerTest({
@@ -341,32 +325,31 @@ process.on("SIGTERM", () => {
 
         expect(health.status).toBe("ok");
         expect((health as unknown as { pythonUtf8: string | null }).pythonUtf8).toBe("1");
-      } finally {
-        NodeFS.rmSync(dataDir, { recursive: true, force: true });
-        NodeFS.rmSync(scriptDir, { recursive: true, force: true });
-      }
-    }),
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
   );
 
   it.effect(
     "skips DocumentText extraction and .txt sidecar resolution for protected spreadsheets when safeData.enabled is true",
     () =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
         const config = yield* ServerConfig.ServerConfig;
         const documents = yield* DocumentText.DocumentText;
-        const xlsxPath = NodePath.join(config.attachmentsDir, "salary.xlsx");
-        const csvPath = NodePath.join(config.attachmentsDir, "customers.csv");
-        const docxPath = NodePath.join(config.attachmentsDir, "notes.docx");
+        const xlsxPath = path.join(config.attachmentsDir, "salary.xlsx");
+        const csvPath = path.join(config.attachmentsDir, "customers.csv");
+        const docxPath = path.join(config.attachmentsDir, "notes.docx");
 
-        NodeFS.writeFileSync(xlsxPath, "raw-xlsx");
-        NodeFS.writeFileSync(`${xlsxPath}.txt`, "pre-existing sidecar");
-        NodeFS.writeFileSync(csvPath, "a,b\n1,2\n");
-        NodeFS.writeFileSync(docxPath, "raw-docx");
-        NodeFS.writeFileSync(`${docxPath}.txt`, "notes text");
+        yield* fs.writeFileString(xlsxPath, "raw-xlsx");
+        yield* fs.writeFileString(`${xlsxPath}.txt`, "pre-existing sidecar");
+        yield* fs.writeFileString(csvPath, "a,b\n1,2\n");
+        yield* fs.writeFileString(docxPath, "raw-docx");
+        yield* fs.writeFileString(`${docxPath}.txt`, "notes text");
 
         expect(yield* documents.ensure(xlsxPath)).toBeUndefined();
         expect(yield* documents.ensure(csvPath)).toBeUndefined();
-        expect(NodeFS.existsSync(`${csvPath}.txt`)).toBe(false);
+        expect(yield* fs.exists(`${csvPath}.txt`)).toBe(false);
         expect(yield* DocumentText.resolveExtractedTextPath(xlsxPath)).toBeUndefined();
         expect(yield* documents.ensure(docxPath)).toBe(`${docxPath}.txt`);
         expect(yield* DocumentText.resolveExtractedTextPath(docxPath)).toBe(`${docxPath}.txt`);

@@ -296,7 +296,6 @@ describe("applyAntigravityAcpModelSelection", () => {
 
   it.effect("passes a model ID saved on runtime 1.3 to the agent as its 1.4 family", () =>
     Effect.gen(function* () {
-      // The cold-resume model has no thinking option, so the level is unknown locally.
       const { runtime, selections } = makeModelRuntime([
         {
           ...modelConfig,
@@ -341,7 +340,6 @@ describe("applyAntigravityAcpModelSelection", () => {
         expect(mapped).toBe("t3-agy-relay-planner");
         expect(relaySession.selections).toEqual(["t3-agy-relay-planner"]);
 
-        // Direct mode must still reject relay IDs rather than falling back.
         const directSession = makeModelRuntime();
         const rejected = yield* applyAntigravityAcpModelSelection({
           runtime: directSession.runtime,

@@ -44,7 +44,7 @@ const CONFIG_ENV = "T3CODE_MAGPIE_GLM_QUOTA";
 const CARDS_PATH = "/v1/magpie/quotas/cards";
 const REFRESH_PATH = "/v1/magpie/quotas/refresh";
 const CARDS_TIMEOUT_MS = 2_000;
-const REFRESH_TIMEOUT_MS = 35_000; // Magpie allows up to 30 seconds for the upstream read.
+const REFRESH_TIMEOUT_MS = 35_000;
 const MAX_CACHE_AGE_MS = 15 * 60_000;
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const NANOS_PER_MINUTE = 60_000_000_000;
@@ -110,11 +110,6 @@ const decodeReply = Schema.decodeUnknownEffect(
 const CLAUDE_DRIVER = ProviderDriverKind.make("claudeAgent");
 const decodeClaudeSettings = Schema.decodeUnknownOption(ClaudeSettings);
 
-/**
- * The gateway credential a session on this instance sends: Claude's settings `env`, else the instance's
- * process environment, each under the header Claude Code gives its variable. Claude Code does not
- * document which it favors when both are set, so both go out.
- */
 const gatewayHeaders = Effect.fn("MagpieGlmQuota.gatewayHeaders")(function* (
   instance: ProviderInstanceConfig | undefined,
 ): Effect.fn.Return<Readonly<Record<string, string>>, never, FileSystem.FileSystem | Path.Path> {
@@ -158,7 +153,6 @@ function toWindow(
       ? route.span === entry.windowDurationMins * NANOS_PER_MINUTE
       : window.name === entry.label,
   );
-  // Kept Magpie windows may be zeroed and lose their reset clock after the old window elapses.
   const resetsAt = Date.parse(window.resetsAt ?? "");
   if (!cadence || !Number.isFinite(resetsAt) || resetsAt <= now) return;
   return {
@@ -484,7 +478,6 @@ const make = Effect.gen(function* () {
       return { _tag: "status", quota: { status: "ambiguous" } };
     }
     const user = matches[0]?.user;
-    // Magpie's refresh uses the account's user, not its display alias.
     if (target.cardUser && !user) {
       return { _tag: "status", quota: { status: "noCard" } };
     }

@@ -224,9 +224,6 @@ function deriveLiveOutputProgress(
 
 const MIN_RESPONSE_WINDOW_MS = 200;
 
-// Live turn.tokenUsage reports the latest single response. Its tokens were produced before the tool or wait
-// that ended that response, so a report landing after a tool belongs to the response that called it unless
-// the model has started again since.
 function liveResponseWindow(
   blocking: ReadonlyArray<TimeInterval>,
   modelOutput: ReadonlyArray<TimeInterval>,

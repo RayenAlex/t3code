@@ -179,7 +179,6 @@ describe("provider attachment prompts", () => {
         assert.include(promptViaInput, "/attachments/file-document.pdf (text extracted to:");
         assert.strictEqual(extractedLookups, 1);
 
-        // Also reads safeData.enabled dynamically from ProviderHost when present.
         const hostSettings = {
           ...DEFAULT_SERVER_SETTINGS,
           safeData: {

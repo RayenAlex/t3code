@@ -820,7 +820,6 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         yield* hasAntigravityStoredCredentials({ profileDirectory, auth: oauthPersonal }),
       ).toBe(false);
 
-      // An empty placeholder token file does not count as signed in.
       const cliTokenPath = path.join(acpDirectory, "antigravity-oauth-token");
       yield* fs.writeFileString(cliTokenPath, "");
       expect(
@@ -839,7 +838,6 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
         yield* hasAntigravityStoredCredentials({ profileDirectory, auth: oauthPersonal }),
       ).toBe(true);
 
-      // Configured API key and Agent Platform credentials do not depend on an OAuth token file.
       expect(
         yield* hasAntigravityStoredCredentials({
           profileDirectory,

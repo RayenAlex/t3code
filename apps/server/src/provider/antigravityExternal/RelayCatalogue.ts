@@ -145,7 +145,6 @@ export function makeRelayCatalogue(config: RelayConfig) {
       };
     }
     const model = record(officialModels[resolvedId]);
-    // Nested Orchestrator presets could select another model that was not configured here.
     if (!model || record(record(model.modelExperiments)?.experiments)?.["plan-execute-config"]) {
       return {
         ok: false,

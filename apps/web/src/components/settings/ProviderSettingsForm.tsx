@@ -65,7 +65,6 @@ export interface ProviderSettingsFieldModel {
   readonly accepts?: ((value: string) => boolean) | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
-  /** Keep an empty value unset (showing placeholder) instead of defaulting to `options[0]`. */
   readonly allowEmptyOption?: boolean | undefined;
 }
 
@@ -602,7 +601,6 @@ export interface ProviderSettingsFormProps {
   readonly managed?: { readonly keys: ReadonlySet<string>; readonly reason: string } | undefined;
   /** Where the secret providers offered for `SettingsSecretValue` fields are configured. */
   readonly environmentId?: EnvironmentId | undefined;
-  /** Optional provider instance ID used to prefer its own loaded catalog when deriving options. */
   readonly instanceId?: ProviderInstanceId | undefined;
 }
 

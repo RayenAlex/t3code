@@ -165,7 +165,6 @@ export interface AcpSessionRuntimeOptions {
   /** Only for dedicated first-party flavors whose agent takes HTTP MCP servers without advertising them. */
   readonly acceptsUnadvertisedHttpMcp?: boolean;
   readonly requestLogger?: (event: AcpSessionRequestLogEvent) => Effect.Effect<void, never>;
-  /** Retries once only when the agent confirms that the request did not take effect. */
   readonly retryRequestAfter?: (error: EffectAcpErrors.AcpError) => Duration.Input | undefined;
   readonly protocolLogging?: {
     readonly logIncoming?: boolean;

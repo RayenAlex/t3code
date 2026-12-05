@@ -123,7 +123,6 @@ function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterV2
         environment: {
           ...options.environment,
           ...processEnvironment,
-          // Align initial bridge mode with T3 policy before `session/set_config_option` runs.
           ZCODE_ACP_MODE: modeValue,
         },
       });

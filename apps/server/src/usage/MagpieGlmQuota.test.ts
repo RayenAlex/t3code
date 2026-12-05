@@ -65,9 +65,7 @@ const CPA_CARD = {
 const GPT_MODEL = "cpa/gpt-6.2-sol";
 
 interface ClaudeInstance {
-  /** The `env` of Claude's own settings for this instance's home. */
   readonly settingsEnv?: Readonly<Record<string, unknown>>;
-  /** Variables configured on the T3 instance. */
   readonly environment?: ReadonlyArray<{
     readonly name: string;
     readonly value: string;

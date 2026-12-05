@@ -171,7 +171,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
   };
   const overlapTool = command(5000, 35_000);
   const overlapApproval = approval(5000, 10_000);
-  // 30s of bash (overlapping 5s approval) leaves 10s of model time -> 600 / 10s = 60 tok/s.
   expect(
     deriveRunTelemetry(
       {
@@ -193,7 +192,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     activeOutputTps: 60,
   });
 
-  // A background monitor command never subtracts from model work time.
   const monitorCmd = { ...command(0, 40_000), monitor: true as const };
   expect(
     deriveRunTelemetry(
@@ -212,8 +210,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     activeOutputTps: 10,
   });
 
-  // Settled Model Output TPS excludes bash time without dividing hidden reasoning tokens by
-  // only visible streaming spans (which would overstate TPS when TTFT/hidden thinking exist).
   const ttftRun: OrchestrationV2Run = {
     ...run,
     workStartedAt: at(0),
@@ -269,13 +265,9 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     ttftRun,
     70_000,
   );
-  // 65s wall time minus 8s bash = 57s active model time -> Turn Avg TPS = 1018 / 57s ≈ 17.86 tok/s.
-  // Subtracting per-segment TTFT (0..8s and 21..60s) leaves 5s + 5s = 10s decode time -> Model Output TPS = 101.8 tok/s.
   expect(ttftTelemetry.turnAvgOutputTps).toBeCloseTo(1018 / 57, 2);
   expect(ttftTelemetry.activeOutputTps).toBeCloseTo(1018 / 10, 2);
 
-  // Providers without reported outputTokens (e.g. ZCode) fall back to completed reply text estimation
-  // using verified outputTiming or observed multi-delta streaming spans (never cold delayed close).
   const zcodeReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
     ...answerBlock,
     id: TurnItemId.make("zcode-answer"),
@@ -300,10 +292,8 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
   expect(zcodeTelemetry.status).toBe("unavailable");
   expect(zcodeTelemetry.tpsEstimated).toBe(true);
   expect(zcodeTelemetry.activeOutputTps).toBeCloseTo(800 / 10, 2);
-  // Turn Avg TPS excludes bash (13..21s) while keeping TTFT -> 57s active model time.
   expect(zcodeTelemetry.turnAvgOutputTps).toBeCloseTo(800 / 57, 2);
 
-  // Unverified cold message with delayed completedAt (10s..30s) must not fabricate activeOutputTps.
   const coldDelayedRun: OrchestrationV2Run = {
     ...run,
     workStartedAt: at(0),
@@ -333,8 +323,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
   expect(coldDelayedTelemetry.activeOutputTps).toBeNull();
   expect(coldDelayedTelemetry.tpsEstimated).toBe(true);
 
-  // Mixed untimed (1000 tok) + timed (10 tok over 1s) replies must only divide the timed item's
-  // tokens by the timed span (10 tok/s), never 1010 tok/s.
   const mixedTimedReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
     ...answerBlock,
     id: TurnItemId.make("mixed-timed-reply"),
@@ -366,8 +354,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
   );
   expect(mixedTelemetry.activeOutputTps).toBeCloseTo(10, 2);
 
-  // Verified streaming span overlapping a parallel tool keeps the full verified span as denominator
-  // matching its verified token numerator (100 tok / 10s = 10 tok/s, never 20 tok/s).
   const overlapStreamRun: OrchestrationV2Run = {
     ...run,
     workStartedAt: at(0),
@@ -434,7 +420,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     ).toBe(10);
   }
 
-  // Plan-only runs without reported outputTokens estimate from proposed_plan.markdown.
   const planOnlyRun: OrchestrationV2Run = {
     ...run,
     workStartedAt: at(0),
@@ -477,7 +462,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
   expect(planTelemetry.activeOutputTps).toBeNull();
   expect(planTelemetry.turnAvgOutputTps).toBeCloseTo(800 / 10, 2);
 
-  // Partial usage missing one model turn must not divide partial tokens by the full run time.
   const partialMissingTurn = deriveRunTelemetry(
     {
       ...projection,
@@ -495,7 +479,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
   expect(partialMissingTurn.activeOutputTps).toBeNull();
   expect(partialMissingTurn.turnAvgOutputTps).toBeNull();
 
-  // Delayed completedAt after outputTiming.lastDeltaAtMs must not erase a subsequent blocking tool.
   const timedRun: OrchestrationV2Run = {
     ...run,
     workStartedAt: at(0),
@@ -523,13 +506,9 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     timedRun,
     15_000,
   );
-  // 12s wall - 5s blocking tool (4..9s) = 7s active model work; seg0 trims 2s TTFT (decode 2s),
-  // seg1 (9..12s) trims min(2s, 2.55s) = 2s TTFT (decode 1s) -> 3s total decode -> 500 / 3 tok/s.
   expect(timedTelemetry.activeWorkMs).toBe(7_000);
   expect(timedTelemetry.activeOutputTps).toBeCloseTo(500 / 3, 2);
 
-  // Silent direct tool-call steps infer TTFT from visible steps in the same run so a 7s prefill
-  // between two tool calls does not drag a ~140 tok/s run down to ~83 tok/s.
   const silentStepRun: OrchestrationV2Run = {
     ...run,
     workStartedAt: at(0),
@@ -551,7 +530,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
       updatedAt: at(12_000),
     },
     { ...command(12_000, 12_400), runId: silentStepRun.id, ordinal: 2 },
-    // Step 2: 12_400..19_800 (7.4s) has no visible reasoning/text item before calling tool 2.
     { ...command(19_800, 21_500), runId: silentStepRun.id, ordinal: 3 },
     {
       ...answerBlock,
@@ -569,15 +547,11 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     providerTurns: [silentStepTurn],
     turnItems: silentStepItems,
   };
-  // Observed TTFTs: 8.5s (step 1) and 9.5s (step 3) -> median 9.0s -> step 2 (7.4s) trims 85% (6.29s), leaving 1.11s.
-  // Total decode = 3.5s + 1.11s + 4.0s = 8.61s -> 1243 / 8.61s ≈ 144.4 tok/s.
   const silentStepTelemetry = deriveRunTelemetry(silentStepProjection, silentStepRun, 40_000);
   const silentStepProgress = deriveTurnOutputProgress(silentStepProjection, silentStepRun);
   expect(silentStepTelemetry.activeOutputTps).toBeCloseTo(1243 / 8.61, 2);
   expect(silentStepProgress?.activeMs).toBeCloseTo(8610, 0);
 
-  // Lazily-closed ACP assistant messages spanning a long blocking command must not cancel out
-  // the blocking command's duration or mask the next segment's TTFT.
   const lazyCloseRun: OrchestrationV2Run = {
     ...run,
     workStartedAt: at(0),
@@ -604,7 +578,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
         updatedAt: at(10_000),
       },
       { ...command(10_000, 35_000), runId: lazyCloseRun.id, ordinal: 2 },
-      // Started mid-command without outputTiming; completedAt lazily stamped when next reasoning starts at 45s.
       {
         ...answerBlock,
         id: TurnItemId.make("lazy-mid-msg"),
@@ -626,7 +599,6 @@ it("excludes bash time from model output TPS while preserving parallel backgroun
     ],
   };
   const lazyCloseTelemetry = deriveRunTelemetry(lazyCloseProjection, lazyCloseRun, 55_000);
-  // Active work excludes the full 25s command (10..35s) -> 25s; decode excludes both 5s + 10s TTFTs -> 10s.
   expect(lazyCloseTelemetry.activeWorkMs).toBe(25_000);
   expect(lazyCloseTelemetry.activeOutputTps).toBeCloseTo(140, 2);
 });
@@ -893,7 +865,6 @@ it("reports event-driven step progress without wall-clock creep to 95% and calib
     input: { steps },
   });
 
-  // With zero real events in the active step, progress stays at 0% even 90s later instead of creeping to 95%.
   const idleActivePlan = derivePlanSnapshot(
     {
       ...projection,
@@ -935,9 +906,7 @@ it("reports event-driven step progress without wall-clock creep to 95% and calib
     progressPercent: 0,
     weight: 1.55,
   });
-  // Light exploration step (0.7 / 3.45 = 20%), NOT 95%+ stuck waiting.
   expect(idleActivePlan.overallPercent).toBe(20);
-  // Immediately after step 1 (7s / 0.7 = 10s unit pace), implementation (1.55) + verify (1.2) scale proportionally.
   const atTransition = estimatePlanTiming({
     steps: idleActivePlan.steps,
     runStartedAtMs: 2000,
@@ -947,10 +916,8 @@ it("reports event-driven step progress without wall-clock creep to 95% and calib
   expect(atTransition.stepEstimatedMs.get(idleActivePlan.steps[2]!.id)).toBe(12_000);
   expect(atTransition.referenceEtaMs).toBe(27_500);
 
-  // When step 2 overruns to 40s elapsed, pace self-calibrates upward instead of hitting 0s remaining.
   expect(idleActivePlan.referenceEtaMs).toBeGreaterThan(30_000);
 
-  // Real tool & verification events drive step progress and reflect test failures vs passes honestly.
   const fileEdit: Extract<OrchestrationV2TurnItem, { type: "file_change" }> = {
     id: TurnItemId.make("edit-impl"),
     threadId: run.threadId,
@@ -1086,7 +1053,6 @@ it("reports event-driven step progress without wall-clock creep to 95% and calib
   );
   expect(passedVerifyPlan.steps[1]!.progressPercent).toBe(84);
 
-  // Reconstructs step durations across multiple todo_list turnItems with distinct planIds and subtracts human wait time.
   const todoItem = (
     ordinal: number,
     planId: string,
@@ -1147,12 +1113,9 @@ it("reports event-driven step progress without wall-clock creep to 95% and calib
     },
     80_000,
   );
-  // 80s - 5s = 75s wall time minus 60s human approval wait = 15s true active work duration.
   expect(multiPlanTodo.steps[0]!.durationMs).toBe(15_000);
   expect(multiPlanTodo.referenceEtaMs).toBe(30_000);
 
-  // Single mutated-in-place todo_list turnItem (e.g. ACP plan) honors artifact durationAnchorAt
-  // instead of step 1's startedAt and excludes prior steps' completed tools from the new active step.
   const mutatedInPlaceTodoItem: Extract<OrchestrationV2TurnItem, { type: "todo_list" }> = {
     ...todoItem(4, "acp-plan", 2000, [
       { id: "acp-1", text: "定位当前应用运行环境", status: "completed" },
@@ -1243,7 +1206,6 @@ it("reports event-driven step progress without wall-clock creep to 95% and calib
   expect(afterStep4Read.steps[3]!.activeElapsedMs).toBe(2000);
   expect(afterStep4Read.steps[3]!.progressPercent).toBeGreaterThan(0);
 
-  // Parallel active steps aggregate remaining time via max rather than sum.
   const parallelTiming = estimatePlanTiming({
     steps: [
       {
@@ -1347,7 +1309,6 @@ it("tracks live output progress across settled and running turns for active runs
     reportedAtMs: 12000,
   });
 
-  // Per-response live tokenUsage times the response that called the tool, from the turn's start to the call.
   const bashBeforeReply: OrchestrationV2TurnItem = {
     id: TurnItemId.make("bash-before-reply"),
     threadId: run.threadId,
@@ -1403,8 +1364,6 @@ it("tracks live output progress across settled and running turns for active runs
     turnItems,
   });
 
-  // A report that lands after a tool, with no model output since, still belongs to the response that
-  // called the tool: Codex reports usage again once the tool result changes the input.
   const lateBash: OrchestrationV2TurnItem = {
     ...bashBeforeReply,
     id: TurnItemId.make("bash-late"),
@@ -1421,7 +1380,6 @@ it("tracks live output progress across settled and running turns for active runs
     ).liveOutputProgress,
   ).toEqual({ outputTokens: 160, activeMs: 18_000, startedAtMs: 2000, reportedAtMs: 24_200 });
 
-  // The response that called the second tool started when the first one finished.
   const earlierBash: OrchestrationV2TurnItem = {
     ...bashBeforeReply,
     id: TurnItemId.make("bash-earlier"),
@@ -1444,7 +1402,6 @@ it("tracks live output progress across settled and running turns for active runs
     ).liveOutputProgress,
   ).toEqual({ outputTokens: 160, activeMs: 12_000, startedAtMs: 2000, reportedAtMs: 22_200 });
 
-  // Once the model starts again after the tool, a later report is that new response's own.
   const thinkingAfterBash: OrchestrationV2TurnItem = {
     id: TurnItemId.make("reason-after-bash"),
     threadId: run.threadId,
@@ -1608,7 +1565,6 @@ it("estimates live streaming TPS from active reasoning and assistant text withou
     }),
   ).toBe(60);
 
-  // Silent thinking in another environment has no rate to hold.
   expect(
     deriveLiveStreamTps({
       projection: { ...liveProjection, turnItems: [{ ...streamingReasoning, text: "" }] },
@@ -1620,8 +1576,6 @@ it("estimates live streaming TPS from active reasoning and assistant text withou
     }),
   ).toBeNull();
 
-  // While a bash command runs for 30s after reasoning finishes, live TPS stays at the real
-  // model output speed (60 tok/s) instead of decaying across bash execution time.
   const finishedReasoning: Extract<OrchestrationV2TurnItem, { type: "reasoning" }> = {
     ...streamingReasoning,
     status: "completed",
@@ -1663,7 +1617,6 @@ it("estimates live streaming TPS from active reasoning and assistant text withou
     }),
   ).toBe(60);
 
-  // Even if a streaming item stayed open across a bash call, the bash interval is excluded.
   const completedBash = { ...runningBash, status: "completed" as const, completedAt: at(36_000) };
   const resumedReply: Extract<OrchestrationV2TurnItem, { type: "assistant_message" }> = {
     id: TurnItemId.make("reply-1"),

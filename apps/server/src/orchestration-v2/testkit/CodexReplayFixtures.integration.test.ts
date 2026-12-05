@@ -129,7 +129,6 @@ it.effect.each([true, false])(
         harness: CodexOrchestratorReplayHarness,
         materializeWorkspace: (transcript, workspace) =>
           Effect.succeed(materializeReplayTranscriptWorkspace(transcript, workspace)),
-        // Extend the recorded completion with the optional count that newer Codex versions send.
         transformTranscript: (transcript) => ({
           ...transcript,
           entries: transcript.entries

@@ -29,7 +29,6 @@ export const ZCODE_DEFAULT_MODEL_SLUG = "default";
 export const ZCODE_MODE_CONFIG_ID = "mode";
 export const ZCODE_MODEL_CONFIG_ID = "model";
 
-// ZCode natively enforces approvals in `build` and bypasses them in `yolo`.
 export const ZCODE_SUPPORTED_RUNTIME_MODES = [
   "approval-required",
   "full-access",
@@ -63,7 +62,6 @@ export function zcodeApprovalOptions(
   ];
 }
 
-// Never auto-approve with persistent `allow_always` / `allow_project` grants that outlive the thread.
 export function zcodePermissionDisposition(
   policy: AcpRuntimePolicy,
   request: EffectAcpSchema.RequestPermissionRequest,
@@ -199,10 +197,6 @@ const resolveZcodeServerCliPath = Effect.fnUntraced(function* (
   return (yield* fileExists(fs, candidate)) ? candidate : undefined;
 });
 
-/**
- * Resolves the ZCode ACP backend command and paired CLI provider-config env paths.
- * Priority: explicit `bridgePath` > `T3CODE_ZCODE_BRIDGE_PATH` > `zcode-acp-server` on PATH.
- */
 export const resolveZcodePaths = Effect.fn("ZcodeAcpSupport.resolveZcodePaths")(function* (
   input: ZcodeResolvePathsInput,
 ): Effect.fn.Return<ZcodeResolvedPaths, never, FileSystem.FileSystem | Path.Path> {
@@ -246,10 +240,6 @@ export const resolveZcodePaths = Effect.fn("ZcodeAcpSupport.resolveZcodePaths")(
               : [],
         )));
 
-  // ZCode requires builtin and personal provider config paths as a pair so the
-  // bridge's `basedOnZCodeBuiltinRevision` hash matches what `zcode.cjs` loads.
-  // Pick the highest-revision cached table so newly released models (e.g. GLM-5.4)
-  // are never shadowed by an older bundled copy.
   const explicitBuiltin = input.environment.ZCODE_BUILTIN_PROVIDER_CONFIG_FILE?.trim();
   const builtinProviderConfigFile = explicitBuiltin
     ? (yield* fileExists(fs, explicitBuiltin))
@@ -301,9 +291,6 @@ export const resolveZcodePaths = Effect.fn("ZcodeAcpSupport.resolveZcodePaths")(
 
 const PROXY_ENV_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] as const;
 
-// Node's global fetch ignores proxy env vars unless NODE_USE_ENV_PROXY is set, so the
-// bridge's Coding Plan token exchange fails with project_token_network_error on hosts
-// (e.g. WSL behind a local proxy) that can only reach bigmodel.cn / api.z.ai via the proxy.
 function needsNodeEnvProxy(environment: NodeJS.ProcessEnv | undefined): boolean {
   if (environment === undefined || environment.NODE_USE_ENV_PROXY !== undefined) return false;
   return PROXY_ENV_KEYS.some((key) => (environment[key]?.trim().length ?? 0) > 0);
@@ -348,8 +335,6 @@ const isPluginSeedConflict = Schema.is(
 );
 
 function retryZcodeRequestAfter(error: EffectAcpErrors.AcpError) {
-  // The bridge opens the real session during the first prompt or config write.
-  // This create error occurs before either operation can run.
   if (
     error._tag === "AcpRequestError" &&
     error.code === -32603 &&
@@ -423,11 +408,6 @@ function zcodeTodoWriteEntries(payload: unknown): AcpPlanEntries | undefined {
   });
 }
 
-/**
- * zcode-acp-server defers ACP `plan` updates until turn completion (ADR-0035), while live
- * `TodoWrite` calls arrive immediately as `tool_call` / `tool_call_update` notifications.
- * Rewrite those calls into live ACP `plan` updates and suppress their raw tool rows.
- */
 export function makeZcodeTodoWritePlans() {
   const calls = new Set<string>();
   const emittedSignatures = new Map<string, string>();

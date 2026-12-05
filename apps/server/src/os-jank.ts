@@ -35,7 +35,6 @@ function logPathHydrationWarning(message: string, error?: unknown): void {
 // __MISE_DIFF is mise's record of the PATH entries it added. It must travel
 // with the shell's PATH, or `mise x` can rebuild PATH behind a same-named
 // wrapper (`exec mise x claude -- claude`) that then re-runs itself forever.
-// Omit ALL_PROXY: socks5h breaks bundled Python clients without python-socks.
 const PROXY_ENV_PAIRS = [
   ["HTTP_PROXY", "http_proxy"],
   ["HTTPS_PROXY", "https_proxy"],

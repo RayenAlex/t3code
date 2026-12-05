@@ -24,7 +24,6 @@ export function isEditableKeyTarget(target: EventTarget | null): boolean {
   );
 }
 
-/** Handles plain `1`–`9` shortcuts to switch between variants in a multi-variant prototype set. */
 export function handleVariantShortcutKey(
   event: {
     readonly key: string;
@@ -59,11 +58,9 @@ export function handleVariantShortcutKey(
   return true;
 }
 
-/** The variants of one prototype set; optional notes display per-variant pending counts. */
 export function PrototypeVariantPills(props: {
   readonly variants: readonly PrototypeVariant[];
   readonly selectedId: string;
-  /** A set of several shows each variant's letter. */
   readonly lettered: boolean;
   readonly notes?: readonly PrototypeAnnotation[] | undefined;
   readonly onSelect: (variantId: string) => void;
@@ -104,11 +101,9 @@ export function PrototypeVariantPills(props: {
   );
 }
 
-/** What to do with the prototype on screen: send its notes back, or adopt or revise it. */
 export function PrototypeDecisions(props: {
   readonly group: PrototypeGroup;
   readonly variant: PrototypeVariant;
-  /** Every note on the group; each line names its own variant and viewport. */
   readonly notes: readonly PrototypeAnnotation[];
   readonly onDecide: (message: string) => void;
 }) {

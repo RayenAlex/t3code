@@ -438,7 +438,6 @@ describe("CLIProxyAPI built-in management API", () => {
       expect(account?.driver).toBe("antigravity");
       expect(account?.email).toBeUndefined();
       expect(account?.usageLimits.credentialFingerprint).toBe(
-        // sha256("google-account\0google-42"), as a local Antigravity probe reports it.
         "136d4952771fd67a3600053f37492cbd05828712e0b1c89ebab03d4c22ab6554",
       );
       expect(account?.usageLimits.windows).toMatchObject([

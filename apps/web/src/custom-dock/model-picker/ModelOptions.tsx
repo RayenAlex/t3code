@@ -262,7 +262,6 @@ function orbitChoices(descriptor: Reasoning) {
   const ordered = choices
     .filter(({ id }) => rank(id) !== -1)
     .sort((a, b) => rank(a.id) - rank(b.id));
-  // Agent-specific choices keep their original slots; only known levels share a scale.
   let index = 0;
   return choices.map((choice) => (rank(choice.id) === -1 ? choice : (ordered[index++] ?? choice)));
 }

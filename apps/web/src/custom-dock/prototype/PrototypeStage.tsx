@@ -19,9 +19,7 @@ import { useDockCopy } from "../host/panelContext";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { type PrototypeMode, usePrototypeStore } from "./prototypeStore";
 
-/** Horizontal frame border and padding around the page: 1px and 10px on each side. */
 export const STAGE_CHROME_PX = 22;
-/** Vertical chrome of the stage frame: 24px caption bar, border, and vertical padding. */
 export const STAGE_VERTICAL_CHROME_PX = 48;
 const STAGE_PAGE_WIDTHS = {
   desktop: PROTOTYPE_DESKTOP_MIN_WIDTH,
@@ -29,11 +27,6 @@ const STAGE_PAGE_WIDTHS = {
   mobile: PROTOTYPE_VIEWPORT_WIDTHS.mobile ?? PROTOTYPE_DESKTOP_MIN_WIDTH,
 } as const;
 
-/**
- * One prototype page above a browser-like caption. The page lays out at its viewport's width and
- * is scaled to fit the column, so a desktop layout keeps its shape beside a narrow chat.
- * The parent keys it by variant and viewport: each change loads a fresh page.
- */
 export function PrototypeStage(props: {
   readonly environmentId: EnvironmentId;
   readonly threadRef: ScopedThreadRef | undefined;
@@ -42,13 +35,9 @@ export function PrototypeStage(props: {
   readonly viewport: PrototypeViewport;
   readonly mode: PrototypeMode;
   readonly caption: string;
-  /** Whether clicking or dragging over the page records annotations. */
   readonly annotate: boolean;
-  /** Optional externally computed layout width and scale (used by the expanded studio). */
   readonly layoutOverride?: { readonly width: number; readonly scale: number } | undefined;
-  /** Optional elevated framing for the expanded workbench canvas. */
   readonly elevated?: boolean | undefined;
-  /** Called whenever the embedded document reports its measured height. */
   readonly onContentHeight?: ((height: number) => void) | undefined;
 }) {
   const copy = useDockCopy();
@@ -86,7 +75,6 @@ export function PrototypeStage(props: {
     mimeType: "text/html",
     disposition: "inline",
   });
-  // Until the column is measured, the page shows at its own width.
   const inner =
     columnWidth === null ? STAGE_PAGE_WIDTHS[viewport] : Math.max(columnWidth - STAGE_CHROME_PX, 1);
   const { width, scale } = props.layoutOverride ?? fitPrototypePage(viewport, inner);

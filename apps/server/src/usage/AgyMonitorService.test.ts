@@ -76,7 +76,6 @@ it.live("discovers plugin or sibling standalone.mjs and rejects invalid paths", 
         ),
       );
 
-    // Sibling AGY-Monitor discovery when plugin directory is absent.
     const siblingStatus = yield* run(
       Effect.gen(function* () {
         const svc = yield* AgyMonitorService.AgyMonitorService;
@@ -92,7 +91,6 @@ it.live("discovers plugin or sibling standalone.mjs and rejects invalid paths", 
       errorReason: null,
     });
 
-    // Installed plugin path takes precedence over sibling repo.
     yield* fs.makeDirectory(path.dirname(pluginScript), { recursive: true });
     yield* fs.writeFileString(pluginScript, "// plugin\n");
     const pluginStatus = yield* run(
@@ -103,7 +101,6 @@ it.live("discovers plugin or sibling standalone.mjs and rejects invalid paths", 
     );
     expect(pluginStatus.discoveredPath).toBe(pluginScript);
 
-    // Non-standalone.mjs explicit path is rejected.
     const badPath = path.join(root, "evil.mjs");
     yield* fs.writeFileString(badPath, "// not standalone\n");
     const invalidStart = yield* run(
@@ -117,7 +114,6 @@ it.live("discovers plugin or sibling standalone.mjs and rejects invalid paths", 
       errorReason: "invalid_path",
     });
 
-    // Missing script without discovery returns not_found.
     const emptyRoot = path.join(root, "empty");
     yield* fs.makeDirectory(emptyRoot, { recursive: true });
     const notFound = yield* Effect.gen(function* () {

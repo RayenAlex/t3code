@@ -112,9 +112,7 @@ interface ConfigScopeState {
 }
 
 interface RunnerCommandActions {
-  /** Names the command in failure messages, such as `mvn-op` or `npm run dev`. */
   readonly label: string;
-  /** Null when the command ignores module settings. */
   readonly invalidConfigMessage: string | null;
   readonly isConfigValid: (config: RunnerModuleConfig) => boolean;
   readonly buildShellCommand: (config: RunnerModuleConfig) => string;

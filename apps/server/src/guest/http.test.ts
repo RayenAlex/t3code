@@ -33,7 +33,6 @@ it.effect("keeps a JSON file a guest attaches as a file, not a form field", () =
 
 it.effect("keeps a multi-line form message within the length limit as the guest typed it", () =>
   Effect.gen(function* () {
-    // At the limit with LF, over it once each line break is counted as CRLF.
     const lines = Array.from({ length: 50 }, () => "x".repeat(79));
     const text = lines.join("\n").padEnd(GUEST_MESSAGE_MAX_LENGTH, "x");
     const form = new FormData();
