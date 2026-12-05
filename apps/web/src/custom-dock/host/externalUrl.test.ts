@@ -1,4 +1,5 @@
 import {
+  BearerConnectionTarget,
   PrimaryConnectionTarget,
   RelayConnectionTarget,
   SshConnectionTarget,
@@ -68,7 +69,13 @@ describe("AGY-Monitor loopback access", () => {
     httpBaseUrl: localUrl,
     wsBaseUrl: "ws://127.0.0.1:3773",
   });
+  const bearerAuth = { _tag: "Bearer", token: "desktop-session-token" } as const;
   const connection = { target: primary, httpBaseUrl: localUrl, httpAuthorization: null };
+  const bearerPrimaryConnection = {
+    target: primary,
+    httpBaseUrl: localUrl,
+    httpAuthorization: bearerAuth,
+  };
 
   const installDesktop = () =>
     vi.stubGlobal("window", {
@@ -82,39 +89,51 @@ describe("AGY-Monitor loopback access", () => {
     });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("allows only a matching Electron-managed primary loopback", () => {
+  it("allows a matching Electron-managed primary loopback with or without bearer auth", () => {
     installDesktop();
     expect(canOpenAgyMonitorLocally(connection)).toBe(true);
-    expect(canOpenAgyMonitorLocally({ ...connection, httpBaseUrl: "http://127.0.0.1:9876" })).toBe(
-      false,
-    );
+    expect(canOpenAgyMonitorLocally(bearerPrimaryConnection)).toBe(true);
+    expect(
+      canOpenAgyMonitorLocally({
+        ...bearerPrimaryConnection,
+        httpBaseUrl: "http://127.0.0.1:9876",
+      }),
+    ).toBe(false);
     const otherTarget = new PrimaryConnectionTarget({
       ...base,
       httpBaseUrl: localUrl,
       wsBaseUrl: "ws://127.0.0.1:9876",
     });
-    expect(canOpenAgyMonitorLocally({ ...connection, target: otherTarget })).toBe(false);
+    expect(canOpenAgyMonitorLocally({ ...bearerPrimaryConnection, target: otherTarget })).toBe(
+      false,
+    );
   });
 
   it("blocks a browser primary on 127.0.0.1, including manual SSH forwarding", () => {
     vi.stubGlobal("window", { location: { origin: localUrl } });
     expect(canOpenAgyMonitorLocally(connection)).toBe(false);
+    expect(canOpenAgyMonitorLocally(bearerPrimaryConnection)).toBe(false);
   });
 
-  it("blocks remote primary, relay, SSH-tunnel, and unloaded connections in Electron", () => {
+  it("blocks remote primary, bearer profile, relay, SSH-tunnel, and unloaded connections in Electron", () => {
     installDesktop();
     expect(
       canOpenAgyMonitorLocally({
         target: primary,
         httpBaseUrl: "https://remote.example",
-        httpAuthorization: null,
+        httpAuthorization: { _tag: "Bearer", token: "remote-token" },
       }),
     ).toBe(false);
+    const bearerProfile = new BearerConnectionTarget({ ...base, connectionId: "remote-bearer" });
     const relay = new RelayConnectionTarget(base);
     const tunnel = new SshConnectionTarget({ ...base, connectionId: "tunnel" });
-    for (const target of [relay, tunnel]) {
+    for (const target of [bearerProfile, relay, tunnel]) {
       expect(
-        canOpenAgyMonitorLocally({ target, httpBaseUrl: localUrl, httpAuthorization: null }),
+        canOpenAgyMonitorLocally({
+          target,
+          httpBaseUrl: localUrl,
+          httpAuthorization: { _tag: "Bearer", token: "token" },
+        }),
       ).toBe(false);
     }
     expect(canOpenAgyMonitorLocally(undefined)).toBe(false);

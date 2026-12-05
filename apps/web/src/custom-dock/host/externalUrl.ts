@@ -57,7 +57,6 @@ export function canOpenAgyMonitorLocally(
 ): boolean {
   if (
     connection?.target._tag !== "PrimaryConnectionTarget" ||
-    connection.httpAuthorization !== null ||
     globalThis.window?.desktopBridge === undefined
   ) {
     return false;
