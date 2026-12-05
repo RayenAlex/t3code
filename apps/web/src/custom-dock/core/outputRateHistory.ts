@@ -1,6 +1,12 @@
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import type { OrchestrationV2Run } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 
+import {
+  getLocalStorageItem,
+  hasWebLocalStorage,
+  setLocalStorageItem,
+} from "../../hooks/useLocalStorage";
 import { estimateTextTokens, timestampMs } from "./runStructure";
 
 const MAX_TRACKED_ITEMS = 64;
@@ -69,24 +75,21 @@ export function rememberSettledModelRate(
 
 function readPersistedCompressedModels(): Set<string> {
   try {
-    const storage = globalThis.localStorage;
-    if (storage === undefined) return persistedCompressedModels;
-    const raw = storage.getItem(COMPRESSED_REASONING_STORAGE_KEY);
+    if (!hasWebLocalStorage()) return persistedCompressedModels;
+    const parsed = getLocalStorageItem(COMPRESSED_REASONING_STORAGE_KEY, Schema.Unknown);
+    const raw = parsed === null ? null : JSON.stringify(parsed);
     if (raw === lastPersistedCompressedRaw) return persistedCompressedModels;
     const loaded = new Set<string>();
-    if (raw !== null) {
-      const parsed: unknown = JSON.parse(raw);
-      if (parsed !== null && typeof parsed === "object") {
-        for (const [key, value] of Object.entries(parsed)) {
-          if (value === true) loaded.add(key);
-        }
+    if (parsed !== null && typeof parsed === "object") {
+      for (const [key, value] of Object.entries(parsed)) {
+        if (value === true) loaded.add(key);
       }
     }
     lastPersistedCompressedRaw = raw;
     persistedCompressedModels = loaded;
     compressedReasoningCache.clear();
   } catch {
-    // Keep the in-memory flags when storage is restricted.
+    return persistedCompressedModels;
   }
   return persistedCompressedModels;
 }
@@ -100,24 +103,19 @@ function rememberCompressedModel(modelKey: string) {
     if (oldest === undefined) break;
     stored.delete(oldest);
   }
-  const serialized = JSON.stringify(Object.fromEntries([...stored].map((key) => [key, true])));
+  const payload = Object.fromEntries([...stored].map((key) => [key, true]));
+  const serialized = JSON.stringify(payload);
   persistedCompressedModels = stored;
   try {
-    const storage = globalThis.localStorage;
-    if (storage !== undefined) {
-      storage.setItem(COMPRESSED_REASONING_STORAGE_KEY, serialized);
+    if (hasWebLocalStorage()) {
+      setLocalStorageItem(COMPRESSED_REASONING_STORAGE_KEY, payload, Schema.Unknown);
       lastPersistedCompressedRaw = serialized;
     }
   } catch {
-    // Ignore quota or restricted storage errors.
+    return;
   }
 }
 
-/**
- * Detects whether a model streams compressed thought summaries (e.g. Gemini 5–6x, GPT 25x)
- * rather than raw linear chain-of-thought. Summary chunks arrive in irregular paragraph bursts
- * whose text rate cannot reliably represent decode TPS (neither unscaled nor multiplied).
- */
 export function usesCompressedReasoningSummary(
   projection: ThreadStructure | null,
   activeRun: OrchestrationV2Run,
@@ -126,8 +124,6 @@ export function usesCompressedReasoningSummary(
   const provider = activeRun.providerInstanceId;
   const model = activeRun.modelSelection?.model?.trim();
   const modelKey = scopedModelKey(activeRun, environmentId);
-  // A measured compressed summary is enough to make the live text rate unreliable.
-  // A tab can still have older runs in its projection after another tab confirms this.
   if (modelKey !== null && readPersistedCompressedModels().has(modelKey)) return true;
   if (projection === null) return false;
   const matchingRuns: Array<{ readonly run: OrchestrationV2Run; readonly completedAtMs: number }> =
@@ -208,7 +204,6 @@ export function usesCompressedReasoningSummary(
     }
   }
 
-  // Only memoize once we actually observed usage + reasoning text; unready runs must re-check.
   if (measured !== null) {
     if (compressedReasoningCache.size >= MAX_TRACKED_ITEMS) {
       const oldest = compressedReasoningCache.keys().next().value;

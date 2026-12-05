@@ -309,5 +309,10 @@
   "modelPickerEffortMedium": "中",
   "modelPickerEffortHigh": "高",
   "modelPickerEffortXhigh": "极高",
-  "modelPickerEffortMax": "最高"
+  "modelPickerEffortMax": "最高",
+  "missingMetric": "—",
+  "geminiTierUltra": "Google AI Ultra",
+  "geminiTierUltraShort": "Ultra",
+  "geminiTierPro": "Google AI Pro",
+  "geminiTierProShort": "Pro"
 }

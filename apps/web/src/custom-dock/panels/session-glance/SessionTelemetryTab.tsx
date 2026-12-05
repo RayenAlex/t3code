@@ -1,8 +1,8 @@
 import { secondTick } from "@t3tools/client-runtime/clock";
-import { useLayoutEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { liveOutputTps } from "../../core/outputRate";
-import { useRateSpring } from "../../core/rateSpring";
+import { useRateSpringRef } from "../../core/rateSpring";
 import type { LiveOutputProgress } from "../../core/threadObserver";
 import { useDockCopy, useDockRuntime, type DockSnapshot } from "../../host/panelContext";
 import type { RunTelemetry, TokenCounters } from "../../host/types";
@@ -27,19 +27,16 @@ export function LiveRateLabel({
   readonly template: string;
   readonly fallback: string;
 }) {
-  const { valueRef, springRef } = useRateSpring();
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reads the shared clock into the rate animation without React renders on ticks
-  useLayoutEffect(() => {
+  const valueRef = useRateSpringRef((spring) => {
     const format = (rate: number | null) =>
       rate === null ? fallback : template.replace("{value}", number(rate));
     const update = () => {
       const rate = readLiveTps ? readLiveTps(Date.now()) : liveOutputTps(progress);
-      springRef.current?.setTarget(rate, format);
+      spring.setTarget(rate, format);
     };
     update();
     return readLiveTps === undefined ? undefined : secondTick.subscribe(update);
-  }, [fallback, progress, readLiveTps, springRef, template]);
+  });
 
   return <span className="tabular-nums" ref={valueRef} />;
 }

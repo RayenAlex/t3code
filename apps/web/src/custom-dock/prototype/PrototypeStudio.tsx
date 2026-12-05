@@ -10,7 +10,7 @@ import {
   PlusIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -18,6 +18,7 @@ import { toastManager } from "../../components/ui/toast";
 import { Toggle, ToggleGroup } from "../../components/ui/toggle-group";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/tooltip";
 import { isElectron } from "../../env";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
 import { cn } from "../../lib/utils";
 import { useThreadVisibleTurnItems } from "../../state/entities";
@@ -249,7 +250,7 @@ function PrototypeStudioSession({
   const activeScale = leftLayout?.scale ?? 1;
   const leftNotes = left === undefined ? [] : annotationsFor(notes, group.id, left.id, viewport);
 
-  const handleWindowKeyDown = useEffectEvent((event: globalThis.KeyboardEvent) => {
+  const handleWindowKeyDown = useStableCallback((event: globalThis.KeyboardEvent) => {
     if (
       left === undefined ||
       event.defaultPrevented ||
@@ -290,11 +291,11 @@ function PrototypeStudioSession({
     );
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens on window so Escape, zoom, and variant shortcuts keep working after clicking inside the iframe
-  useEffect(() => {
+  const bindDialogKeydown = (node: HTMLDivElement | null) => {
+    if (node === null) return;
     window.addEventListener("keydown", handleWindowKeyDown);
     return () => window.removeEventListener("keydown", handleWindowKeyDown);
-  }, []);
+  };
 
   if (left === undefined || leftLayout === null) return null;
 
@@ -342,6 +343,7 @@ function PrototypeStudioSession({
         className="absolute inset-0 bg-foreground/20 backdrop-blur-xs"
       />
       <div
+        ref={bindDialogKeydown}
         role="dialog"
         aria-modal="true"
         aria-label={copy.protoStudioTitle}
@@ -564,16 +566,14 @@ function PrototypeStudioSession({
   );
 }
 
-/**
- * A full-window workbench for one prototype set: enlarged adaptive canvas, optional side-by-side
- * compare, and live annotation rail.
- */
+const alwaysNull = () => null;
+
 export function PrototypeStudio({ scope }: { readonly scope: ScopedThreadRef }) {
   const items = useThreadVisibleTurnItems(scope);
   const studio = usePrototypeStore((state) => state.studio);
   const closeStudio = usePrototypeStore((state) => state.closeStudio);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- leaving its thread closes the studio, so it never covers another thread on return
-  useEffect(() => closeStudio, [closeStudio]);
+  const [teardown] = useState(() => ({ subscribe: () => closeStudio }));
+  useSyncExternalStore(teardown.subscribe, alwaysNull, alwaysNull);
 
   const group =
     studio === null

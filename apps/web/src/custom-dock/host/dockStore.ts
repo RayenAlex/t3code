@@ -1,6 +1,12 @@
 import { AGY_MONITOR_DEFAULT_PORT } from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
 import { createStore } from "zustand/vanilla";
 
+import {
+  getLocalStorageItem,
+  hasWebLocalStorage,
+  setLocalStorageItem,
+} from "../../hooks/useLocalStorage";
 import { parseExternalPanelUrl } from "./externalUrl";
 import type { ExternalWebPanelConfig } from "./types";
 
@@ -53,13 +59,33 @@ function width(value: number): number {
   return Number.isFinite(value) ? Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(value))) : 360;
 }
 
-function readPreferences(storage: Storage | null) {
-  let state: Record<string, unknown> | null = null;
+function readStoredPreferencesRaw(storage: Storage | null | undefined): unknown {
   try {
-    state = record(JSON.parse(storage?.getItem(KEY) ?? "null"));
+    if (storage === null) return null;
+    if (storage !== undefined) return JSON.parse(storage.getItem(KEY) ?? "null");
+    if (!hasWebLocalStorage()) return null;
+    return getLocalStorageItem(KEY, Schema.Unknown);
   } catch {
-    /* An older or blocked store can be ignored. */
+    return null;
   }
+}
+
+function writeStoredPreferencesRaw(storage: Storage | null | undefined, state: unknown): void {
+  try {
+    if (storage === null) return;
+    if (storage !== undefined) {
+      storage.setItem(KEY, JSON.stringify(state));
+      return;
+    }
+    if (!hasWebLocalStorage()) return;
+    setLocalStorageItem(KEY, state, Schema.Unknown);
+  } catch {
+    return;
+  }
+}
+
+function readPreferences(storage: Storage | null | undefined) {
+  const state = record(readStoredPreferencesRaw(storage));
   const collapsed = Object.fromEntries(
     Object.entries(record(state?.collapsedByThreadKey) ?? {}).filter(
       (entry): entry is [string, true] => entry[1] === true,
@@ -84,14 +110,6 @@ function readPreferences(storage: Storage | null) {
   };
 }
 
-function availableStorage(): Storage | null {
-  try {
-    return globalThis.localStorage ?? null;
-  } catch {
-    return null;
-  }
-}
-
 type Preferences = ReturnType<typeof readPreferences>;
 interface DockState extends Preferences {
   setDrawerOpen(open: boolean): void;
@@ -106,7 +124,7 @@ interface DockState extends Preferences {
   setAgyMonitorConfig(patch: { readonly port?: number; readonly path?: string }): void;
 }
 
-export function createDockStore(storage: Storage | null = availableStorage()) {
+export function createDockStore(storage?: Storage | null) {
   const initial = readPreferences(storage);
   const store = createStore<DockState>()((set) => ({
     ...initial,
@@ -153,13 +171,10 @@ export function createDockStore(storage: Storage | null = availableStorage()) {
         agyMonitorPath: patch.path === undefined ? state.agyMonitorPath : patch.path.trim(),
       })),
   }));
-  if (storage)
+  if (storage !== null) {
     store.subscribe((state) => {
-      try {
-        storage.setItem(KEY, JSON.stringify(state));
-      } catch {
-        /* Storage quotas must not disable controls. */
-      }
+      writeStoredPreferencesRaw(storage, state);
     });
+  }
   return store;
 }

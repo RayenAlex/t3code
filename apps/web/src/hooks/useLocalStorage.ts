@@ -30,7 +30,16 @@ const fallbackStorage: Storage = (() => {
 })();
 
 const getStorage = (): Storage =>
-  typeof window !== "undefined" ? window.localStorage : fallbackStorage;
+  typeof window !== "undefined"
+    ? window.localStorage
+    : typeof globalThis.localStorage !== "undefined"
+      ? globalThis.localStorage
+      : fallbackStorage;
+
+export const hasWebLocalStorage = (): boolean =>
+  typeof window !== "undefined"
+    ? window.localStorage !== undefined
+    : globalThis.localStorage !== undefined;
 
 const read = (key: string) => {
   try {

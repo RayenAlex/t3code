@@ -5,9 +5,6 @@ import { Tooltip, TooltipPopup, TooltipTrigger } from "../../components/ui/toolt
 import type { QuotaWindowState } from "../core/quotaWindow";
 import { useDockCopy } from "./panelContext";
 
-// oxlint-disable-next-line t3code/no-em-dash-copy -- missing metric indicator matching Session Glance
-const DASH = "\u2014";
-
 function valueToneClass(tone: QuotaWindowState["tone"] | null): string {
   if (tone === "error") return "text-destructive-foreground";
   if (tone === "warning") return "text-warning-foreground";
@@ -34,7 +31,7 @@ function useQuotaWindowText({ label, windowState, now }: QuotaWindowProps) {
   const resetsIn = windowState ? formatResetsIn(windowState.window, now, messages, "refill") : null;
   const remainingText = windowState
     ? copy.quotaRemaining.replace("{value}", String(windowState.remainingPercent))
-    : DASH;
+    : copy.missingMetric;
   const tooltip = windowState
     ? [
         copy.quotaRowTooltip

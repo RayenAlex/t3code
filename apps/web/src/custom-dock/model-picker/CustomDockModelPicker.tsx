@@ -7,7 +7,7 @@ import {
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { createModelSelection } from "@t3tools/shared/model";
 import { part, plural, useGT } from "gt-react";
-import { memo, use, useEffect, useEffectEvent, useRef, type ComponentProps } from "react";
+import { memo, use, useRef, type ComponentProps } from "react";
 import { useStore } from "zustand";
 
 import { ChatGptSharingControl } from "../../components/chat/ChatGptSharingControl";
@@ -95,11 +95,12 @@ const CustomDockModelPicker = memo(function CustomDockModelPicker(props: Props) 
   const searchRef = useRef<HTMLInputElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
+  const wasOpenRef = useRef(false);
   const registry = use(RegistryContext);
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
-  const refreshCatalog = useEffectEvent(() => {
+  const refreshCatalog = () => {
     const { environmentId } = props;
     if (
       environmentId &&
@@ -108,11 +109,18 @@ const CustomDockModelPicker = memo(function CustomDockModelPicker(props: Props) 
     ) {
       void refreshProviders({ environmentId, input: { modelCatalogOnly: true } });
     }
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refresh the catalog on open regardless of whether a click or a shortcut opened it
-  useEffect(() => {
-    if (open) refreshCatalog();
-  }, [open]);
+  };
+  const bindTrigger = (node: HTMLButtonElement | null) => {
+    triggerRef.current = node;
+    if (node === null) return;
+    if (open && !wasOpenRef.current) {
+      refreshCatalog();
+    }
+    wasOpenRef.current = open;
+    return () => {
+      triggerRef.current = null;
+    };
+  };
 
   const setOpen = (next: boolean) => props.onOpenChange(next && !disabled);
   const focusEffort = () => {
@@ -243,7 +251,7 @@ const CustomDockModelPicker = memo(function CustomDockModelPicker(props: Props) 
       <PopoverTrigger
         render={
           <ComposerControl
-            ref={triggerRef}
+            ref={bindTrigger}
             data-chat-provider-model-picker="true"
             data-composer-shortcut={props.triggerShortcuts}
             aria-label={triggerLabel}

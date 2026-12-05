@@ -1,6 +1,7 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   isAtomCommandInterrupted,
+  runAtomCommand,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
@@ -9,7 +10,8 @@ import {
   type AgyMonitorStatus,
   type EnvironmentId,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom } from "effect/reactivity";
 import {
   ChevronDown,
   ExternalLink,
@@ -21,7 +23,7 @@ import {
   Square,
   Trash2,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useStore } from "zustand";
 
 import { Button } from "../../components/ui/button";
@@ -29,6 +31,7 @@ import { Checkbox } from "../../components/ui/checkbox";
 import { Input } from "../../components/ui/input";
 import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
+import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -44,6 +47,30 @@ import type {
 export const AGY_MONITOR_PANEL_ID = "agy-monitor";
 
 const FALSE_ATOM = Atom.make(false);
+const IDLE_AGY_STATUS_ATOM = Atom.make(
+  AsyncResult.initial<AgyMonitorStatus | null, never>(false),
+).pipe(Atom.withLabel("web:custom-dock:agy-monitor:idle"));
+
+const agyMonitorStatusAtom = Atom.family((key: string) => {
+  const [environmentId, port, customPath] = JSON.parse(key) as [EnvironmentId, number, string];
+  return Atom.make(
+    Effect.callback<AgyMonitorStatus | null>((resume) => {
+      const cancellation = new AbortController();
+      void runAtomCommand(
+        appAtomRegistry,
+        serverEnvironment.agyMonitorStatus,
+        { environmentId, input: buildStatusInput(port, customPath) },
+        { signal: cancellation.signal },
+      ).then((exit) => {
+        if (cancellation.signal.aborted) return;
+        resume(Effect.succeed(exit._tag === "Success" ? exit.value : null));
+      });
+      return Effect.sync(() => {
+        cancellation.abort();
+      });
+    }),
+  ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web:custom-dock:agy-monitor:${key}`));
+});
 
 function preferredLoopbackUrl(port: number): string {
   const hostname = globalThis.location?.hostname === "localhost" ? "localhost" : "127.0.0.1";
@@ -116,41 +143,30 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
       ? serverEnvironment.startAgyMonitor.permissionAtom(environmentId)
       : FALSE_ATOM,
   );
-  const queryStatus = useAtomCommand(serverEnvironment.agyMonitorStatus);
   const startServer = useAtomCommand(serverEnvironment.startAgyMonitor);
   const stopServer = useAtomCommand(serverEnvironment.stopAgyMonitor);
 
+  const trimmedPath = customPath.trim();
   const targetKey =
-    environmentId !== null ? `${environmentId}\0${port}\0${customPath.trim()}` : null;
-  const [probeState, setProbeState] = useState<{
+    environmentId !== null ? JSON.stringify([environmentId, port, trimmedPath]) : null;
+  const statusAtom =
+    enabled && canRead && targetKey !== null
+      ? agyMonitorStatusAtom(targetKey)
+      : IDLE_AGY_STATUS_ATOM;
+  const queriedStatusResult = useAtomValue(statusAtom);
+  const refreshStatusAtom = useAtomRefresh(statusAtom);
+  const queriedStatus = AsyncResult.getOrElse(queriedStatusResult, () => null);
+  const [actionState, setActionState] = useState<{
     readonly key: string;
     readonly status: AgyMonitorStatus | null;
     readonly rpcError: string | null;
   } | null>(null);
   const [busy, setBusy] = useState<"start" | "stop" | null>(null);
 
-  const status =
-    enabled && targetKey !== null && probeState?.key === targetKey ? probeState.status : null;
-  const rpcError =
-    enabled && targetKey !== null && probeState?.key === targetKey ? probeState.rpcError : null;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes AGY-Monitor running status on the active environment when the panel opens or target settings change
-  useEffect(() => {
-    if (!enabled || environmentId === null || targetKey === null || !canRead) return;
-    let active = true;
-    void queryStatus({
-      environmentId,
-      input: buildStatusInput(port, customPath),
-    }).then((exit) => {
-      if (!active) return;
-      if (exit._tag === "Success") {
-        setProbeState({ key: targetKey, status: exit.value, rpcError: null });
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [canRead, customPath, enabled, environmentId, port, queryStatus, targetKey]);
+  const activeOverride =
+    enabled && targetKey !== null && actionState?.key === targetKey ? actionState : null;
+  const status = activeOverride ? activeOverride.status : enabled ? queriedStatus : null;
+  const rpcError = activeOverride ? activeOverride.rpcError : null;
 
   function openPanelTab(targetPort: number) {
     const dock = dockPreferences.getState();
@@ -168,7 +184,7 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
   async function start(options: { readonly openAfter: boolean; readonly onStarted?: () => void }) {
     if (environmentId === null || targetKey === null || !canOperate || busy !== null) return;
     setBusy("start");
-    setProbeState((prev) =>
+    setActionState((prev) =>
       prev?.key === targetKey ? { key: targetKey, status: prev.status, rpcError: null } : prev,
     );
     const exit = await startServer({
@@ -180,15 +196,16 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
       if (!isAtomCommandInterrupted(exit)) {
         const message =
           thrownErrorMessage(squashAtomCommandFailure(exit), m) ?? copy.agyMonitorErrSpawn;
-        setProbeState((prev) => ({
+        setActionState((prev) => ({
           key: targetKey,
-          status: prev?.key === targetKey ? prev.status : null,
+          status: prev?.key === targetKey ? prev.status : queriedStatus,
           rpcError: message,
         }));
       }
       return;
     }
-    setProbeState({ key: targetKey, status: exit.value, rpcError: null });
+    setActionState({ key: targetKey, status: exit.value, rpcError: null });
+    appAtomRegistry.refresh(agyMonitorStatusAtom(targetKey));
     if (exit.value.status === "running") {
       options.onStarted?.();
       if (options.openAfter) openPanelTab(exit.value.port);
@@ -197,9 +214,9 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
 
   async function stop(envId: EnvironmentId | null = environmentId) {
     if (envId === null || !canOperate || busy !== null) return;
-    const stopKey = `${envId}\0${port}\0${customPath.trim()}`;
+    const stopKey = JSON.stringify([envId, port, trimmedPath]);
     setBusy("stop");
-    setProbeState((prev) =>
+    setActionState((prev) =>
       prev?.key === stopKey ? { key: stopKey, status: prev.status, rpcError: null } : prev,
     );
     const exit = await stopServer({ environmentId: envId, input: { port } });
@@ -208,26 +225,22 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
       if (!isAtomCommandInterrupted(exit)) {
         const message =
           thrownErrorMessage(squashAtomCommandFailure(exit), m) ?? copy.agyMonitorErrSpawn;
-        setProbeState((prev) => ({
+        setActionState((prev) => ({
           key: stopKey,
-          status: prev?.key === stopKey ? prev.status : null,
+          status: prev?.key === stopKey ? prev.status : queriedStatus,
           rpcError: message,
         }));
       }
       return;
     }
-    setProbeState({ key: stopKey, status: exit.value, rpcError: null });
+    setActionState({ key: stopKey, status: exit.value, rpcError: null });
+    appAtomRegistry.refresh(agyMonitorStatusAtom(stopKey));
   }
 
-  async function refresh() {
+  function refresh() {
     if (environmentId === null || targetKey === null || !canRead) return;
-    const exit = await queryStatus({
-      environmentId,
-      input: buildStatusInput(port, customPath),
-    });
-    if (exit._tag === "Success") {
-      setProbeState({ key: targetKey, status: exit.value, rpcError: null });
-    }
+    setActionState(null);
+    refreshStatusAtom();
   }
 
   const errorMessage =
@@ -282,67 +295,61 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
   const targetPort = url ? effectiveUrlPort(url) : configuredPort;
   const agy = useAgyMonitorController(isAgyMonitor, targetPort);
 
-  const ref = useRef<HTMLIFrameElement>(null);
   const [loadedUrl, setLoadedUrl] = useState<string | null>(null);
   const [reloadTick, setReloadTick] = useState(0);
   const lastSendRef = useRef(-Infinity);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingRef = useRef<CustomDockThreadSnapshot | null>(null);
   const href = isAgyMonitor ? undefined : url?.href;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- clears any pending throttled postMessage when the frame unmounts
-  useEffect(
-    () => () => {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      pendingRef.current = null;
-    },
-    [],
-  );
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends opted-in numeric metrics to the loaded opaque-origin sandboxed frame
-  useEffect(() => {
+
+  const clearPendingSend = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    pendingRef.current = null;
+  };
+
+  const bindFrame = (iframe: HTMLIFrameElement | null) => {
+    if (iframe === null) return;
     if (!config.sendReadonlySnapshot || !snapshot || !href || loadedUrl !== href) {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
+      clearPendingSend();
+    } else {
+      const send = (targetSnapshot: CustomDockThreadSnapshot) => {
+        const recipient = iframe.contentWindow;
+        if (!recipient) return;
+        recipient.postMessage(
+          {
+            protocol: "t3-custom-dock/1",
+            type: "snapshot",
+            payload: readonlyMetrics(targetSnapshot),
+          },
+          "*",
+        );
+        lastSendRef.current = performance.now();
+      };
+      const remaining = 500 - (performance.now() - lastSendRef.current);
+      if (remaining <= 0) {
+        clearPendingSend();
+        send(snapshot);
+      } else {
+        pendingRef.current = snapshot;
+        if (timerRef.current === null) {
+          timerRef.current = setTimeout(() => {
+            timerRef.current = null;
+            const pending = pendingRef.current;
+            pendingRef.current = null;
+            if (pending) send(pending);
+          }, remaining);
+        }
       }
-      pendingRef.current = null;
-      return;
     }
-    const send = (targetSnapshot: CustomDockThreadSnapshot) => {
-      const recipient = ref.current?.contentWindow;
-      if (!recipient) return;
-      recipient.postMessage(
-        {
-          protocol: "t3-custom-dock/1",
-          type: "snapshot",
-          payload: readonlyMetrics(targetSnapshot),
-        },
-        "*",
-      );
-      lastSendRef.current = performance.now();
+    return () => {
+      queueMicrotask(() => {
+        if (!iframe.isConnected) clearPendingSend();
+      });
     };
-    const remaining = 500 - (performance.now() - lastSendRef.current);
-    if (remaining <= 0) {
-      if (timerRef.current !== null) {
-        clearTimeout(timerRef.current);
-        timerRef.current = null;
-      }
-      pendingRef.current = null;
-      send(snapshot);
-      return;
-    }
-    pendingRef.current = snapshot;
-    if (timerRef.current === null) {
-      timerRef.current = setTimeout(() => {
-        timerRef.current = null;
-        const pending = pendingRef.current;
-        pendingRef.current = null;
-        if (pending) send(pending);
-      }, remaining);
-    }
-  }, [config.sendReadonlySnapshot, href, loadedUrl, snapshot]);
+  };
   if (!url) return <p className="p-3 text-xs text-destructive-foreground">{copy.invalidUrl}</p>;
 
   const running = agy.status?.status === "running";
@@ -474,7 +481,7 @@ export function ExternalPanelFrame({ config }: { readonly config: ExternalWebPan
       ) : (
         <iframe
           key={`${url.href}:${reloadTick}`}
-          ref={ref}
+          ref={bindFrame}
           src={url.href}
           title={config.title}
           sandbox="allow-scripts allow-forms"

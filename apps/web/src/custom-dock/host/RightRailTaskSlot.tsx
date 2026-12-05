@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 import { observeResize } from "../../lib/observeResize";
@@ -129,30 +129,21 @@ export function RightRailTaskPortal({
   readonly geometry: RightRailGeometry;
   readonly children: ReactNode;
 }) {
-  const [mount] = useState(() => {
-    const node = document.createElement("div");
-    node.dataset.customDockRightRailSlot = "true";
-    return node;
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- appends and removes the isolated right-rail portal slot beside ThreadDetailsCard
-  useLayoutEffect(() => {
-    geometry.container.append(mount);
-    return () => mount.remove();
-  }, [geometry.container, mount]);
-
   return createPortal(
-    <aside
-      data-custom-dock-right-rail="inline"
-      className="pointer-events-none isolate absolute z-20 flex flex-col gap-3"
-      style={{
-        right: geometry.right,
-        top: geometry.top,
-        width: geometry.width,
-        maxHeight: geometry.maxHeight,
-      }}
-    >
-      {children}
-    </aside>,
-    mount,
+    <div data-custom-dock-right-rail-slot="true">
+      <aside
+        data-custom-dock-right-rail="inline"
+        className="pointer-events-none isolate absolute z-20 flex flex-col gap-3"
+        style={{
+          right: geometry.right,
+          top: geometry.top,
+          width: geometry.width,
+          maxHeight: geometry.maxHeight,
+        }}
+      >
+        {children}
+      </aside>
+    </div>,
+    geometry.container,
   );
 }

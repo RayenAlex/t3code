@@ -1228,14 +1228,20 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const hiddenThread = use(HiddenThreadContext);
   const quotaThreadId = routeThreadRef.threadId;
   const publishQuota = props.publishRightRailQuotaSelection === true && !hiddenThread;
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- sends the effective model to the dock outside the router
-  useLayoutEffect(() => {
-    if (!publishQuota) return;
-    return publishComposerQuotaSelection(
-      { environmentId, threadId: quotaThreadId },
-      { instanceId: selectedInstanceId, model: selectedModel },
-    );
-  }, [environmentId, publishQuota, quotaThreadId, selectedInstanceId, selectedModel]);
+  const bindComposerSurface = (node: HTMLDivElement | null) => {
+    composerSurfaceRef.current = node;
+    if (node === null) return;
+    const unpublish = publishQuota
+      ? publishComposerQuotaSelection(
+          { environmentId, threadId: quotaThreadId },
+          { instanceId: selectedInstanceId, model: selectedModel },
+        )
+      : undefined;
+    return () => {
+      composerSurfaceRef.current = null;
+      unpublish?.();
+    };
+  };
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to keydown, window blur and the desktop paste-as-text event to arm plain-text paste
   useEffect(() => {
     // A background composer listens on its own form, so it never hears the main composer's keys.
@@ -4112,7 +4118,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           data-inline-resting-controls="true"
         >
           <div
-            ref={composerSurfaceRef}
+            ref={bindComposerSurface}
             data-chat-composer-surface="true"
             data-chat-composer-mobile-collapsed={isComposerCollapsedMobile ? "true" : "false"}
             className={cn(

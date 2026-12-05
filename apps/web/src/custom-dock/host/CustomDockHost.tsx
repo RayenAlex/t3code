@@ -10,7 +10,7 @@ import type {
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import { Activity, ChevronDown, ChevronUp, Globe, PanelRight, PencilRuler, X } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 import { useStore } from "zustand";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -128,32 +128,33 @@ function closeDrawer() {
   dockPreferences.getState().setDrawerOpen(false);
 }
 
-function DockShortcut() {
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers the dock-only keyboard shortcut for the mounted host
-  useEffect(() => {
-    function keydown(event: KeyboardEvent) {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
-      if (
-        event.code === "KeyG" &&
-        (event.metaKey || event.ctrlKey) &&
-        event.shiftKey &&
-        !event.altKey
-      ) {
-        event.preventDefault();
-        const dock = dockPreferences.getState();
-        dock.setDrawerOpen(!dock.drawerOpen);
-      } else if (
-        event.key === "Escape" &&
-        event.target instanceof Element &&
-        event.target.closest(`#${DRAWER}`) &&
-        !event.target.closest("input,textarea,[contenteditable]")
-      ) {
-        closeDrawer();
-      }
+function subscribeDockShortcut(_notify: () => void): () => void {
+  function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.repeat) return;
+    if (
+      event.code === "KeyG" &&
+      (event.metaKey || event.ctrlKey) &&
+      event.shiftKey &&
+      !event.altKey
+    ) {
+      event.preventDefault();
+      const dock = dockPreferences.getState();
+      dock.setDrawerOpen(!dock.drawerOpen);
+    } else if (
+      event.key === "Escape" &&
+      event.target instanceof Element &&
+      event.target.closest(`#${DRAWER}`) &&
+      !event.target.closest("input,textarea,[contenteditable]")
+    ) {
+      closeDrawer();
     }
-    window.addEventListener("keydown", keydown);
-    return () => window.removeEventListener("keydown", keydown);
-  }, []);
+  }
+  window.addEventListener("keydown", keydown);
+  return () => window.removeEventListener("keydown", keydown);
+}
+
+function DockShortcut() {
+  useSyncExternalStore(subscribeDockShortcut, noRef, noRef);
   return null;
 }
 
@@ -416,7 +417,6 @@ export function CompactBar({
   readonly panel?: ReactNode;
   readonly open: () => void;
   readonly close?: (() => void) | undefined;
-  /** Controls that sit after the bar's main trigger. */
   readonly tools?: ReactNode;
   readonly children: ReactNode;
 }) {
@@ -678,6 +678,107 @@ function DockSurfaces({
   );
 }
 
+interface DockThreadSample {
+  readonly scopeKey: string;
+  readonly snapshot: ReturnType<typeof deriveDockSnapshot>;
+  readonly runOrdinal: number | null;
+  readonly runStartedAtMs: number | null;
+  readonly worktreePath: string | null;
+}
+
+interface DockThreadSampleStore {
+  readonly subscribe: (notify: () => void) => () => void;
+  readonly read: () => DockThreadSample | null;
+}
+
+const NO_DOCK_THREAD_STORE: DockThreadSampleStore = {
+  subscribe: () => () => undefined,
+  read: () => null,
+};
+
+const dockThreadSampleStores = new Map<string, DockThreadSampleStore>();
+
+function getDockThreadSampleStore(scope: ScopedThreadRef): DockThreadSampleStore {
+  const scopeKey = threadKey(scope);
+  const existing = dockThreadSampleStores.get(scopeKey);
+  if (existing !== undefined) return existing;
+
+  let current: DockThreadSample | null = null;
+  let cached: readonly RunSummary[] = [];
+  let subscribers = 0;
+  let keep = false;
+  let unsubscribeAtom: (() => void) | null = null;
+  const listeners = new Set<() => void>();
+  const atom = environmentThreadDetails.quietThreadAtom(scope);
+
+  const emit = () => {
+    for (const listener of listeners) listener();
+  };
+
+  const update = (value: EnvironmentThreadStructure | null) => {
+    const projection = value?.projection;
+    if (!projection) {
+      if (current !== null) {
+        current = null;
+        emit();
+      }
+      return;
+    }
+    const fullProjection = appAtomRegistry.get(
+      environmentThreadDetails.threadAtom(scope),
+    )?.projection;
+    const snapshot = deriveDockSnapshot(
+      fullProjection ?? projection,
+      scope,
+      toServerClock(scope.environmentId, Date.now()),
+      cached,
+    );
+    const run = latestDockRun(projection);
+    current = {
+      scopeKey,
+      snapshot,
+      runOrdinal: run?.ordinal ?? null,
+      runStartedAtMs:
+        run && !isTerminalRun(run) ? timestampMs(run.workStartedAt ?? run.startedAt) : null,
+      worktreePath: projection.thread.worktreePath,
+    };
+    rememberDockRuns(history, scope, projection.runs, snapshot.recentRuns);
+    emit();
+  };
+
+  const store: DockThreadSampleStore = {
+    read: () => current,
+    subscribe(notify: () => void) {
+      listeners.add(notify);
+      subscribers += 1;
+      if (subscribers === 1) {
+        keep = true;
+        unsubscribeAtom = appAtomRegistry.subscribe(atom, update, { immediate: true });
+        void history
+          .list(scope)
+          .then((rows) => {
+            if (!keep || rows.length === 0) return;
+            cached = rows;
+            update(appAtomRegistry.get(atom));
+          })
+          .catch(() => {});
+      }
+      return () => {
+        listeners.delete(notify);
+        subscribers -= 1;
+        if (subscribers === 0) {
+          keep = false;
+          unsubscribeAtom?.();
+          unsubscribeAtom = null;
+          dockThreadSampleStores.delete(scopeKey);
+        }
+      };
+    },
+  };
+  dockThreadSampleStores.set(scopeKey, store);
+  return store;
+}
+
 function DockThread({
   scope,
   active,
@@ -693,60 +794,8 @@ function DockThread({
   const project = useProject(
     shell && activeScope ? scopeProjectRef(activeScope.environmentId, shell.projectId) : null,
   );
-  const [sampled, setSampled] = useState<{
-    readonly scopeKey: string;
-    readonly snapshot: ReturnType<typeof deriveDockSnapshot>;
-    readonly runOrdinal: number | null;
-    readonly runStartedAtMs: number | null;
-    readonly worktreePath: string | null;
-  } | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- samples the quiet atom and the server clock on external updates, independently of the local history read
-  useEffect(() => {
-    if (activeScope === null) return;
-    let keep = true;
-    let cached: readonly RunSummary[] = [];
-    const scopeKey = threadKey(activeScope);
-    const atom = environmentThreadDetails.quietThreadAtom(activeScope);
-    const update = (value: EnvironmentThreadStructure | null) => {
-      const projection = value?.projection;
-      if (!projection) {
-        setSampled(null);
-        return;
-      }
-      const fullProjection = appAtomRegistry.get(
-        environmentThreadDetails.threadAtom(activeScope),
-      )?.projection;
-      const snapshot = deriveDockSnapshot(
-        fullProjection ?? projection,
-        activeScope,
-        toServerClock(activeScope.environmentId, Date.now()),
-        cached,
-      );
-      const run = latestDockRun(projection);
-      setSampled({
-        scopeKey,
-        snapshot,
-        runOrdinal: run?.ordinal ?? null,
-        runStartedAtMs:
-          run && !isTerminalRun(run) ? timestampMs(run.workStartedAt ?? run.startedAt) : null,
-        worktreePath: projection.thread.worktreePath,
-      });
-      rememberDockRuns(history, activeScope, projection.runs, snapshot.recentRuns);
-    };
-    const unsubscribe = appAtomRegistry.subscribe(atom, update, { immediate: true });
-    void history
-      .list(activeScope)
-      .then((rows) => {
-        if (!keep || rows.length === 0) return;
-        cached = rows;
-        update(appAtomRegistry.get(atom));
-      })
-      .catch(() => {});
-    return () => {
-      keep = false;
-      unsubscribe();
-    };
-  }, [activeScope]);
+  const sampleStore = activeScope ? getDockThreadSampleStore(activeScope) : NO_DOCK_THREAD_STORE;
+  const sampled = useSyncExternalStore(sampleStore.subscribe, sampleStore.read, noRef);
   const currentSampled =
     activeScopeKey !== null && sampled?.scopeKey === activeScopeKey ? sampled : null;
   const readLiveTps = (nowMs: number) => {

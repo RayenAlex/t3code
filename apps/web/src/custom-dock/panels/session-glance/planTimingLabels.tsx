@@ -6,14 +6,13 @@ import type { ReactNode } from "react";
 
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
 import { tickTextContent } from "../../../lib/tickTextContent";
-import type en from "../../copy/en.json";
+import en from "../../copy/en.json";
 import type { LiveActivityAction } from "../../core/activity";
 import { estimatePlanTiming } from "../../core/plans";
 import { useDockCopy, useDockRuntime, type DockSnapshot } from "../../host/panelContext";
 import type { PlanStep } from "../../host/types";
 
-// oxlint-disable-next-line t3code/no-em-dash-copy -- the telemetry contract uses this glyph for a missing metric, not punctuation in copy
-export const DASH = "\u2014";
+export const DASH = en.missingMetric;
 const NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 export const COMPACT = new Intl.NumberFormat(undefined, {
   notation: "compact",
@@ -97,10 +96,6 @@ export type ReadPlanTiming = (nowMs: number) => {
   readonly timing: ReturnType<typeof estimatePlanTiming>;
 };
 
-/**
- * Memoizes `estimatePlanTiming` once per 1-second tick across a parent's ETA,
- * active-step, and pending-step DOM labels so N steps cost O(1) calls/s.
- */
 export function createPlanTimingReader(input: {
   readonly steps: DockSnapshot["plans"]["steps"];
   readonly runStartedAtMs: number | null;

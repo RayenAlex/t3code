@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useRef } from "react";
 
 const OMEGA = 12;
 const VALUE_EPSILON = 0.05;
@@ -81,18 +81,31 @@ export function createRateSpring(node: Pick<HTMLElement, "textContent">) {
   };
 }
 
-export function useRateSpring() {
-  const valueRef = useRef<HTMLSpanElement>(null);
-  const springRef = useRef<ReturnType<typeof createRateSpring>>(null);
+export function useRateSpringRef(
+  apply: (spring: ReturnType<typeof createRateSpring>) => (() => void) | void,
+) {
+  const entryRef = useRef<{
+    node: HTMLSpanElement;
+    spring: ReturnType<typeof createRateSpring>;
+  } | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- owns the animation frame for this text node and cancels it on unmount
-  useLayoutEffect(() => {
-    const node = valueRef.current;
+  return (node: HTMLSpanElement | null) => {
     if (node === null) return;
-    const spring = createRateSpring(node);
-    springRef.current = spring;
-    return spring.dispose;
-  }, []);
-
-  return { valueRef, springRef };
+    let entry = entryRef.current;
+    if (entry === null || entry.node !== node) {
+      entry?.spring.dispose();
+      entry = { node, spring: createRateSpring(node) };
+      entryRef.current = entry;
+    }
+    const teardown = apply(entry.spring);
+    return () => {
+      teardown?.();
+      queueMicrotask(() => {
+        if (entryRef.current === entry && !node.isConnected) {
+          entry.spring.dispose();
+          entryRef.current = null;
+        }
+      });
+    };
+  };
 }

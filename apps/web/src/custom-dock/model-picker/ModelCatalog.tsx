@@ -16,15 +16,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import { CheckIcon, SearchIcon, StarIcon } from "lucide-react";
-import {
-  useEffect,
-  useEffectEvent,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ComponentProps,
-  type RefObject,
-} from "react";
+import { useRef, useState, type ComponentProps, type RefObject } from "react";
 
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import type { ComposerModelPicker } from "../../components/chat/ComposerFooterControls";
@@ -42,6 +34,7 @@ import {
   useEnvironmentModelPreferences,
   useToggleEnvironmentModelFavorite,
 } from "../../hooks/useSettings";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import {
   modelPickerJumpIndexFromCommand,
   resolveShortcutCommand,
@@ -292,7 +285,7 @@ export function ModelCatalog(props: {
       : target.kind === "all"
         ? copy.modelPickerAll
         : copy.modelPickerFavorites;
-  const onWindowKey = useEffectEvent((event: KeyboardEvent) => {
+  const onWindowKey = useStableCallback((event: KeyboardEvent) => {
     if (
       event.defaultPrevented ||
       event.repeat ||
@@ -333,14 +326,15 @@ export function ModelCatalog(props: {
     if (row && pick(row.key, false))
       announce(gt`Model: ${{ name: row.option.name }}`, "model-picker");
   });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the global shortcut resolver reads picker visibility during capture
-  useLayoutEffect(() => (open ? registerModelPickerContent() : undefined), [open]);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- picker shortcuts must take priority over the global composer handler
-  useEffect(() => {
-    if (!open) return;
+  const bindOpenLifecycle = (node: HTMLLabelElement | null) => {
+    if (node === null || !open) return;
+    const unregisterVisibility = registerModelPickerContent();
     window.addEventListener("keydown", onWindowKey, true);
-    return () => window.removeEventListener("keydown", onWindowKey, true);
-  }, [open]);
+    return () => {
+      unregisterVisibility();
+      window.removeEventListener("keydown", onWindowKey, true);
+    };
+  };
   const shortcut = shortcutLabelForCommand(keybindings, "modelPicker.toggle");
   const searchLabel = gt`Search models...`;
   const focusedEntry = tab.kind === "provider" && canBrowse(tab.entry) ? tab.entry : undefined;
@@ -382,7 +376,7 @@ export function ModelCatalog(props: {
           pick(key, "shiftKey" in details.event && details.event.shiftKey === true);
       }}
     >
-      <label className={styles.modelSearch}>
+      <label ref={bindOpenLifecycle} className={styles.modelSearch}>
         <SearchIcon aria-hidden="true" />
         <BaseCombobox.Input
           ref={searchRef}

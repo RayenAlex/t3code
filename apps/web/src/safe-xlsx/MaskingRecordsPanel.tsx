@@ -1,7 +1,12 @@
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId, SafeDataAuditRecord } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { ChevronRightIcon, RefreshCwIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { msg } from "gt-react";
 
 import { Button } from "~/components/ui/button";
@@ -23,6 +28,32 @@ import {
 } from "./recordsModel";
 import { useSafeDatasetStore } from "./store";
 
+const EMPTY_RECORDS: ReadonlyArray<SafeDataAuditRecord> = [];
+
+interface SafeDataRecordsFailure {
+  readonly unreachable: boolean;
+  readonly message: string;
+}
+
+export const safeDataRecordsAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    Effect.tryPromise({
+      try: async () => {
+        const response = await safeDataApi.listRecords(environmentId, { limit: 200 });
+        useSafeDatasetStore.getState().setRecordCount(environmentId, response.records.length);
+        return response.records;
+      },
+      catch: (error: unknown): SafeDataRecordsFailure => ({
+        unreachable: isSafeDataUnavailableError(error),
+        message:
+          isSafeDataApiError(error) || error instanceof Error
+            ? error.message
+            : m(msg("Could not load masking records.")),
+      }),
+    }),
+  ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web:safe-data:records:${environmentId}`)),
+);
+
 export function MaskingRecordsPanel({
   environmentId,
   initialRecordId = null,
@@ -35,15 +66,13 @@ export function MaskingRecordsPanel({
   const gt = useGT();
   const resolveMsg = useMessages();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const [records, setRecords] = useState<ReadonlyArray<SafeDataAuditRecord>>([]);
-  const [loading, setLoading] = useState(true);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [daemonUnreachable, setDaemonUnreachable] = useState(false);
+  const recordsAtom = safeDataRecordsAtom(environmentId);
+  const recordsResult = useAtomValue(recordsAtom);
+  const refreshRecords = useAtomRefresh(recordsAtom);
   const [sourceFilter, setSourceFilter] = useState<SafeDataSourceFilter>("all");
   const [searchQuery, setSearchQuery] = useState(initialDatasetId ?? "");
   const [activeRecordId, setActiveRecordId] = useState<string | null>(initialRecordId);
 
-  // Sync incoming initial navigation target when dialog opens for a specific chip or record.
   const [prevInitialKey, setPrevInitialKey] = useState(
     `${initialRecordId ?? ""}:${initialDatasetId ?? ""}`,
   );
@@ -54,57 +83,14 @@ export function MaskingRecordsPanel({
     setSearchQuery(initialDatasetId ?? "");
   }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches masking audit records from the target environment's safe-data proxy
-  useEffect(() => {
-    let cancelled = false;
-    void safeDataApi
-      .listRecords(environmentId, { limit: 200 })
-      .then((response) => {
-        if (cancelled) return;
-        setRecords(response.records);
-        setErrorMessage(null);
-        setDaemonUnreachable(false);
-        useSafeDatasetStore.getState().setRecordCount(environmentId, response.records.length);
-        setLoading(false);
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setDaemonUnreachable(isSafeDataUnavailableError(error));
-        setErrorMessage(
-          isSafeDataApiError(error) || error instanceof Error
-            ? error.message
-            : m(msg("Could not load masking records.")),
-        );
-        setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId]);
-
-  const refreshRecords = () => {
-    setLoading(true);
-    setErrorMessage(null);
-    setDaemonUnreachable(false);
-    void safeDataApi
-      .listRecords(environmentId, { limit: 200 })
-      .then((response) => {
-        setRecords(response.records);
-        useSafeDatasetStore.getState().setRecordCount(environmentId, response.records.length);
-      })
-      .catch((error: unknown) => {
-        setDaemonUnreachable(isSafeDataUnavailableError(error));
-        setErrorMessage(
-          isSafeDataApiError(error) || error instanceof Error
-            ? error.message
-            : m(msg("Could not load masking records.")),
-        );
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  };
+  const records = AsyncResult.getOrElse(recordsResult, () => EMPTY_RECORDS);
+  const loading = recordsResult.waiting;
+  const failure =
+    recordsResult._tag === "Failure"
+      ? Option.getOrNull(Cause.findErrorOption(recordsResult.cause))
+      : null;
+  const errorMessage = failure?.message ?? null;
+  const daemonUnreachable = failure?.unreachable ?? false;
 
   if (activeRecordId !== null) {
     return (

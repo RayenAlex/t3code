@@ -711,6 +711,13 @@ export default defineConfig({
         },
       },
       {
+        files: ["apps/web/src/custom-dock/**/*.{ts,tsx}"],
+        excludeFiles: ["**/*.test.ts", "**/*.test.tsx", "**/__tests__/**"],
+        rules: {
+          "t3code/no-direct-web-storage": "error",
+        },
+      },
+      {
         files: ["apps/web/src/custom-dock/**/*.{ts,tsx}", "apps/web/src/safe-xlsx/**/*.{ts,tsx}"],
         rules: {
           "t3code/no-same-origin-script-iframe": "error",

@@ -9,7 +9,6 @@ import type {
 } from "@t3tools/contracts";
 import { useGT, useLocale } from "gt-react";
 import { Gauge } from "lucide-react";
-import { useLayoutEffect } from "react";
 
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { useDeadlinePassed } from "~/hooks/useDeadline";
@@ -27,7 +26,7 @@ import {
   selectRunLiveRate,
   type RunLiveRate,
 } from "../core/outputRate";
-import { useRateSpring } from "../core/rateSpring";
+import { useRateSpringRef } from "../core/rateSpring";
 import { isTerminalRun, latestDockRun } from "../core/runStructure";
 import { deriveRunTelemetry } from "../core/telemetry";
 import { deriveTurnOutputProgress } from "../core/threadObserver";
@@ -48,7 +47,6 @@ function getNumberFormatter(locale: string): Intl.NumberFormat {
   return formatter;
 }
 
-/** Where the number comes from. Only a settled request is exact enough to colour. */
 type RateSource = RunLiveRate["source"];
 
 function RateChip({ rate, source }: { readonly rate: number; readonly source: RateSource }) {
@@ -57,14 +55,11 @@ function RateChip({ rate, source }: { readonly rate: number; readonly source: Ra
   const number = getNumberFormatter(locale);
   const prefix = source === "request" ? "" : "≈";
   const formatted = gt`${{ value: number.format(rate) }} tok/s`;
-  const { valueRef, springRef } = useRateSpring();
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- updates the rate and formatter of the existing DOM animation
-  useLayoutEffect(() => {
-    springRef.current?.setTarget(rate, (value) =>
+  const valueRef = useRateSpringRef((spring) => {
+    spring.setTarget(rate, (value) =>
       value === null ? "" : `${prefix}${gt`${{ value: number.format(value) }} tok/s`}`,
     );
-  }, [gt, number, prefix, rate, springRef]);
+  });
 
   const label =
     source === "request"
@@ -140,7 +135,6 @@ function RunRate({
 }) {
   const { environmentId } = scope;
 
-  // A primitive snapshot keeps equal display rates and unrelated chunks out of React.
   const selected = useAtomValue(environmentThreadDetails.threadAtom(scope), (thread) => {
     const live = thread?.projection ?? null;
     if (isTerminalRun(run)) {

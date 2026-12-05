@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import type {
   EnvironmentId,
   SafeDataAuditDetectionEntry,
@@ -7,6 +8,9 @@ import type {
   SafeDataRecordRevealResponse,
   SafeDataStagingDiffResponse,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -19,7 +23,7 @@ import {
   ShieldAlertIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useEffect, useEffectEvent, useState } from "react";
+import { useState } from "react";
 import { msg } from "gt-react";
 
 import { Button } from "~/components/ui/button";
@@ -28,8 +32,10 @@ import { toastManager } from "~/components/ui/toast";
 import { useClientSettings } from "~/hooks/useSettings";
 import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { isSafeDataApiError, safeDataApi } from "./api";
+import { safeDataRecordsAtom } from "./MaskingRecordsPanel";
 import {
   categoryDotColorClass,
   formatRecordLocations,
@@ -43,6 +49,104 @@ import {
   type SafeDataDetailViewMode,
   type SafeDataSourceFilter,
 } from "./recordsModel";
+
+interface LoadedMaskingRecordDetail {
+  readonly detail: SafeDataRecordDetailResponse;
+  readonly preview: SafeDataDatasetPreviewResponse | null;
+  readonly stagingDiff: SafeDataStagingDiffResponse | null;
+  readonly stagingDiffError: string | null;
+  readonly browseView: SafeDataBrowseViewJsonResponse | null;
+  readonly browseViewError: string | null;
+}
+
+async function fetchMaskingRecordBundle(
+  environmentId: EnvironmentId,
+  recordId: string,
+  sourceFilter: SafeDataSourceFilter,
+): Promise<LoadedMaskingRecordDetail> {
+  let detail = await safeDataApi.getRecord(environmentId, recordId, sourceFilter);
+  let stagingDiff: SafeDataStagingDiffResponse | null = null;
+  let stagingDiffError: string | null = null;
+  let browseView: SafeDataBrowseViewJsonResponse | null = null;
+  let browseViewError: string | null = null;
+  let preview: SafeDataDatasetPreviewResponse | null = null;
+
+  const stagingId = detail.staging?.staging_id ?? detail.staging_id;
+  const shouldLoadPreview =
+    detail.diffBlocks.length === 0 &&
+    detail.dataset_id !== null &&
+    detail.browse_id === null &&
+    detail.staging_id === null &&
+    detail.metadata.tool !== "xlsx_query_masked";
+
+  await Promise.all([
+    stagingId
+      ? safeDataApi
+          .getStagingDiff(environmentId, stagingId, { offset: 0, limit: 50 })
+          .then((diff) => {
+            stagingDiff = diff;
+          })
+          .catch((error: unknown) => {
+            stagingDiffError =
+              isSafeDataApiError(error) || error instanceof Error
+                ? error.message
+                : m(msg("Could not load staging plaintext diff."));
+          })
+      : Promise.resolve(),
+    detail.browse_id
+      ? safeDataApi
+          .viewBrowseJson(environmentId, detail.browse_id)
+          .then((view) => {
+            browseView = view;
+          })
+          .catch((error: unknown) => {
+            browseViewError =
+              isSafeDataApiError(error) || error instanceof Error
+                ? error.message
+                : m(msg("Browse snapshot not found or expired."));
+          })
+      : Promise.resolve(),
+    shouldLoadPreview && detail.dataset_id
+      ? safeDataApi
+          .previewDataset(environmentId, detail.dataset_id, { limit: 15 })
+          .then(async (datasetPreview) => {
+            preview = datasetPreview;
+            const hasDetectedSpans = datasetPreview.sheets.some((sheet) =>
+              sheet.rows.some((row) => Object.keys(row.spans).length > 0),
+            );
+            if (detail.detections.length === 0 && hasDetectedSpans) {
+              const refreshed = await safeDataApi
+                .getRecord(environmentId, recordId, sourceFilter)
+                .catch(() => null);
+              if (refreshed !== null) {
+                detail = refreshed;
+                appAtomRegistry.refresh(safeDataRecordsAtom(environmentId));
+              }
+            }
+          })
+          .catch(() => undefined)
+      : Promise.resolve(),
+  ]);
+
+  return { detail, preview, stagingDiff, stagingDiffError, browseView, browseViewError };
+}
+
+const safeDataRecordDetailAtom = Atom.family((key: string) => {
+  const [environmentId, recordId, sourceFilter] = JSON.parse(key) as [
+    EnvironmentId,
+    string,
+    SafeDataSourceFilter,
+  ];
+  return Atom.make(
+    Effect.tryPromise({
+      try: () => fetchMaskingRecordBundle(environmentId, recordId, sourceFilter),
+      catch: (error: unknown) =>
+        isSafeDataApiError(error) || error instanceof Error
+          ? error.message
+          : m(msg("Could not load masking record details.")),
+    }),
+  ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web:safe-data:record-detail:${key}`));
+});
 
 export function MaskingRecordDetail({
   environmentId,
@@ -62,14 +166,35 @@ export function MaskingRecordDetail({
   const gt = useGT();
   const resolveMsg = useMessages();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const [detail, setDetail] = useState<SafeDataRecordDetailResponse | null>(null);
-  const [preview, setPreview] = useState<SafeDataDatasetPreviewResponse | null>(null);
-  const [stagingDiff, setStagingDiff] = useState<SafeDataStagingDiffResponse | null>(null);
-  const [stagingDiffError, setStagingDiffError] = useState<string | null>(null);
-  const [browseView, setBrowseView] = useState<SafeDataBrowseViewJsonResponse | null>(null);
-  const [browseViewError, setBrowseViewError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const detailResult = useAtomValue(
+    safeDataRecordDetailAtom(JSON.stringify([environmentId, recordId, sourceFilter])),
+  );
+  const loaded = AsyncResult.getOrElse(detailResult, () => null);
+  const [detailOverride, setDetailOverride] = useState<SafeDataRecordDetailResponse | null>(null);
+  const [stagingDiffOverride, setStagingDiffOverride] = useState<
+    SafeDataStagingDiffResponse | null | undefined
+  >(undefined);
+  const [browseViewOverride, setBrowseViewOverride] = useState<
+    SafeDataBrowseViewJsonResponse | null | undefined
+  >(undefined);
+  const [browseViewErrorOverride, setBrowseViewErrorOverride] = useState<string | null | undefined>(
+    undefined,
+  );
+
+  const detail = detailOverride ?? loaded?.detail ?? null;
+  const preview = loaded?.preview ?? null;
+  const stagingDiff =
+    stagingDiffOverride !== undefined ? stagingDiffOverride : (loaded?.stagingDiff ?? null);
+  const stagingDiffError = loaded?.stagingDiffError ?? null;
+  const browseView =
+    browseViewOverride !== undefined ? browseViewOverride : (loaded?.browseView ?? null);
+  const browseViewError =
+    browseViewErrorOverride !== undefined
+      ? browseViewErrorOverride
+      : (loaded?.browseViewError ?? null);
+  const loading = detailResult.waiting && detail === null;
+  const loadError =
+    detailResult._tag === "Failure" ? String(Cause.squash(detailResult.cause)) : null;
 
   const [viewMode, setViewMode] = useState<SafeDataDetailViewMode>("split");
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
@@ -82,108 +207,6 @@ export function MaskingRecordDetail({
   const [summaryFoldOpen, setSummaryFoldOpen] = useState(false);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
-
-  const notifyRecordMutated = useEffectEvent(() => {
-    onRecordMutated();
-  });
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches detail, optional staging diff, and optional dataset preview when recordId changes
-  useEffect(() => {
-    let cancelled = false;
-
-    void safeDataApi
-      .getRecord(environmentId, recordId, sourceFilter)
-      .then(async (loaded) => {
-        if (cancelled) return;
-        setDetail(loaded);
-        setLoading(false);
-
-        const stagingId = loaded.staging?.staging_id ?? loaded.staging_id;
-        if (stagingId) {
-          setStagingDiffError(null);
-          void safeDataApi
-            .getStagingDiff(environmentId, stagingId, { offset: 0, limit: 50 })
-            .then((diff) => {
-              if (!cancelled) {
-                setStagingDiff(diff);
-                setStagingDiffError(null);
-              }
-            })
-            .catch((error: unknown) => {
-              if (!cancelled) {
-                setStagingDiff(null);
-                setStagingDiffError(
-                  isSafeDataApiError(error) || error instanceof Error
-                    ? error.message
-                    : m(msg("Could not load staging plaintext diff.")),
-                );
-              }
-            });
-        }
-        if (loaded.browse_id) {
-          setBrowseViewError(null);
-          void safeDataApi
-            .viewBrowseJson(environmentId, loaded.browse_id)
-            .then((view) => {
-              if (!cancelled) {
-                setBrowseView(view);
-                setBrowseViewError(null);
-              }
-            })
-            .catch((error: unknown) => {
-              if (!cancelled) {
-                setBrowseView(null);
-                setBrowseViewError(
-                  isSafeDataApiError(error) || error instanceof Error
-                    ? error.message
-                    : m(msg("Browse snapshot not found or expired.")),
-                );
-              }
-            });
-        }
-        if (
-          loaded.diffBlocks.length === 0 &&
-          loaded.dataset_id &&
-          loaded.browse_id === null &&
-          loaded.staging_id === null &&
-          loaded.metadata.tool !== "xlsx_query_masked"
-        ) {
-          void safeDataApi
-            .previewDataset(environmentId, loaded.dataset_id, { limit: 15 })
-            .then((datasetPreview) => {
-              if (cancelled) return;
-              setPreview(datasetPreview);
-              const hasDetectedSpans = datasetPreview.sheets.some((sheet) =>
-                sheet.rows.some((row) => Object.keys(row.spans).length > 0),
-              );
-              if (loaded.detections.length === 0 && hasDetectedSpans) {
-                void safeDataApi
-                  .getRecord(environmentId, recordId, sourceFilter)
-                  .then((refreshed) => {
-                    if (cancelled) return;
-                    setDetail(refreshed);
-                    notifyRecordMutated();
-                  })
-                  .catch(() => undefined);
-              }
-            })
-            .catch(() => undefined);
-        }
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setLoadError(
-          isSafeDataApiError(error) || error instanceof Error
-            ? error.message
-            : m(msg("Could not load masking record details.")),
-        );
-        setLoading(false);
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId, recordId, sourceFilter]);
 
   const requestReveal = (token: string) => {
     if (!detail || !token || token in revealedByToken || revealingTokens.has(token)) return;
@@ -232,14 +255,10 @@ export function MaskingRecordDetail({
         allowed: !det.allowed,
       })
       .then((res) => {
-        setDetail((prev) =>
-          prev
-            ? {
-                ...prev,
-                ...res.record,
-              }
-            : prev,
-        );
+        setDetailOverride((prev) => {
+          const base = prev ?? loaded?.detail ?? null;
+          return base ? { ...base, ...res.record } : base;
+        });
         onRecordMutated();
       })
       .catch((error: unknown) => {
@@ -283,7 +302,7 @@ export function MaskingRecordDetail({
         return safeDataApi
           .getRecord(environmentId, detail.record_id, sourceFilter)
           .then((fresh) => {
-            setDetail(fresh);
+            setDetailOverride(fresh);
             onRecordMutated();
           })
           .catch(() => {
@@ -327,8 +346,8 @@ export function MaskingRecordDetail({
         return safeDataApi
           .getRecord(environmentId, detail.record_id, sourceFilter)
           .then((fresh) => {
-            setDetail(fresh);
-            setStagingDiff(null);
+            setDetailOverride(fresh);
+            setStagingDiffOverride(null);
             onRecordMutated();
           });
       })
@@ -375,12 +394,12 @@ export function MaskingRecordDetail({
   const handleOpenBrowseView = () => {
     if (!detail?.browse_id || actionBusy) return;
     setActionBusy("browse");
-    setBrowseViewError(null);
+    setBrowseViewErrorOverride(null);
     void safeDataApi
       .viewBrowseJson(environmentId, detail.browse_id)
       .then((data) => {
-        setBrowseView(data);
-        setBrowseViewError(null);
+        setBrowseViewOverride(data);
+        setBrowseViewErrorOverride(null);
         setActionNotice(m(msg`Loaded local plaintext table (${{ rows: data.rowCount }} rows)`));
       })
       .catch((error: unknown) => {
@@ -388,7 +407,7 @@ export function MaskingRecordDetail({
           isSafeDataApiError(error) || error instanceof Error
             ? error.message
             : m(msg("Browse snapshot not found or expired."));
-        setBrowseViewError(message);
+        setBrowseViewErrorOverride(message);
         toastManager.add({
           type: "error",
           title: m(msg("Could not open local view")),
@@ -973,7 +992,12 @@ export function MaskingRecordDetail({
                     <Var>{browseView.rowCount}</Var> rows)
                   </T>
                 </span>
-                <Button type="button" variant="ghost" size="xs" onClick={() => setBrowseView(null)}>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => setBrowseViewOverride(null)}
+                >
                   <T>Close</T>
                 </Button>
               </div>

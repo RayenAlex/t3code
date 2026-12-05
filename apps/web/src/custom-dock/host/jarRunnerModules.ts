@@ -1,6 +1,13 @@
+import * as Schema from "effect/Schema";
+
+import {
+  getLocalStorageItem,
+  hasWebLocalStorage,
+  setLocalStorageItem,
+} from "../../hooks/useLocalStorage";
+
 export type JarRunnerCommand = "mvn-op" | "jar" | "mvn-p";
 
-/** An npm script run as `npm run <script>`; the prefix keeps it apart from the JAR commands. */
 export type NpmRunnerCommand = `npm:${string}`;
 export type RunnerCommand = JarRunnerCommand | NpmRunnerCommand;
 
@@ -17,7 +24,6 @@ export interface JarRunnerModule extends RunnerModuleIdentity {
 
 export interface NpmRunnerProject extends RunnerModuleIdentity {
   readonly kind: "npm";
-  /** `dev` first when present, then every `build` script in package.json order. */
   readonly scripts: ReadonlyArray<string>;
 }
 
@@ -31,7 +37,6 @@ export interface RunnerModuleConfig {
   readonly profile: string;
   readonly serverPort: string;
   readonly debugPort: string;
-  /** Sent as PROXY_TARGET with `npm run dev`. */
   readonly proxyTarget: string;
 }
 
@@ -63,8 +68,8 @@ const PROFILE_FILE_PATTERN = /^application-([A-Za-z0-9._-]+)\.(?:yml|yaml|proper
 const NPM_PACKAGE_JSON = "package.json";
 const NPM_RUNNER_COMMAND_PREFIX = "npm:";
 const NPM_RUNNER_SCRIPT_PATTERN = /^(?:build(?::[A-Za-z0-9._-]+)?|dev)$/;
-// Doubles as the shell-safety allowlist: the value is typed into a terminal inside double quotes.
-const PROXY_TARGET_PATTERN = /^https?:\/\/[A-Za-z0-9.[\]:-]+(?:\/[A-Za-z0-9._~:@%+-]*)*\/?$/;
+const SHELL_SAFE_PROXY_TARGET_PATTERN =
+  /^https?:\/\/[A-Za-z0-9.[\]:-]+(?:\/[A-Za-z0-9._~:@%+-]*)*\/?$/;
 const PROXY_HOST_PORT_PATTERN =
   /^(?:\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+):(\d{1,5})(?:\/[A-Za-z0-9._~:@%+-]*)*\/?$/;
 const STORAGE_KEY = "t3code:jar-runner-config:v1";
@@ -105,7 +110,6 @@ export function extractTopLevelPomPaths(
   return paths;
 }
 
-/** Working directories (relative, "" for the root) holding a package.json. */
 export function extractTopLevelPackageJsonDirs(
   entries: ReadonlyArray<JarRunnerEntryLike>,
 ): ReadonlyArray<string> {
@@ -172,7 +176,6 @@ export function extractProfilesByModule(
   return result;
 }
 
-/** Root first, then the folder named like the project, then the rest alphabetically. */
 function sortByProjectPriority<T extends { readonly relativeDir: string }>(
   items: ReadonlyArray<T>,
   fallbackName: string,
@@ -213,14 +216,13 @@ export function resolveJarRunnerModules(input: {
 
   const sorted = sortByProjectPriority(chosen, fallbackName);
 
-  // Multiple concurrent mvn-op runs kill each other if they share the default 50055 debug port.
-  const assignDebugPorts = sorted.length > 1;
+  const assignUniqueDebugPorts = sorted.length > 1;
   return sorted.map((item, index) => ({
     kind: "jar" as const,
     id: item.relativeDir,
     name: item.relativeDir === "" ? fallbackName : item.relativeDir,
     relativeDir: item.relativeDir,
-    debugPort: assignDebugPorts ? DEFAULT_DEBUG_PORT + index : null,
+    debugPort: assignUniqueDebugPorts ? DEFAULT_DEBUG_PORT + index : null,
   }));
 }
 
@@ -388,7 +390,7 @@ export function resolveProxyTarget(raw: string): string | null {
       ? `http://localhost:${parsed}`
       : null;
   }
-  if (PROXY_TARGET_PATTERN.test(trimmed)) return trimmed;
+  if (SHELL_SAFE_PROXY_TARGET_PATTERN.test(trimmed)) return trimmed;
   const hostPortMatch = PROXY_HOST_PORT_PATTERN.exec(trimmed);
   if (hostPortMatch) {
     const port = Number.parseInt(hostPortMatch[1] ?? "", 10);
@@ -440,9 +442,8 @@ function sanitizeConfig(value: unknown): RunnerModuleConfig | null {
 
 function readAllStoredConfigs(): StoredConfigsByProject {
   try {
-    const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
-    if (!raw) return {};
-    const parsed: unknown = JSON.parse(raw);
+    if (!hasWebLocalStorage()) return {};
+    const parsed = getLocalStorageItem(STORAGE_KEY, Schema.Unknown);
     if (!parsed || typeof parsed !== "object") return {};
     const out: StoredConfigsByProject = {};
     for (const [projectKey, projectValue] of Object.entries(parsed as Record<string, unknown>)) {
@@ -474,8 +475,7 @@ export function saveProjectJarRunnerConfigs(
   configs: Readonly<Record<string, RunnerModuleConfig>>,
 ): void {
   try {
-    const storage = globalThis.localStorage;
-    if (!storage) return;
+    if (!hasWebLocalStorage()) return;
     const all = readAllStoredConfigs();
     const cleaned: Record<string, RunnerModuleConfig> = {};
     for (const [moduleId, config] of Object.entries(configs)) {
@@ -491,8 +491,8 @@ export function saveProjectJarRunnerConfigs(
       const oldest = keys.shift();
       if (oldest !== undefined) delete all[oldest];
     }
-    storage.setItem(STORAGE_KEY, JSON.stringify(all));
+    setLocalStorageItem(STORAGE_KEY, all, Schema.Unknown);
   } catch {
-    // Ignore storage quota or restricted context errors.
+    return;
   }
 }

@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import {
@@ -16,8 +16,10 @@ import {
   type ScopedThreadRef,
   type ServerProviderUsageWindow,
 } from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { useStore } from "zustand";
 
 import { Button } from "../../components/ui/button";
@@ -65,7 +67,6 @@ function magpieMetrics(
   now: number,
   fallbackLabel: string,
 ): readonly MagpieMetric[] {
-  // Magpie reports used percentages; every card in this rail shows remaining quota.
   return parts.flatMap((part, index): readonly MagpieMetric[] => {
     const label = part.label ?? fallbackLabel;
     const id = `${label}-${index}`;
@@ -242,6 +243,53 @@ function MagpieTextMetrics({
   );
 }
 
+function createMagpieQuotaResource(
+  environmentId: EnvironmentId,
+  input: MagpieGlmQuotaInput,
+  initialRead: QuotaRead,
+) {
+  let activeRead = initialRead;
+  let refreshNext = false;
+  const atom = Atom.make(
+    Effect.callback<MagpieGlmQuota>((resume) => {
+      const cancellation = new AbortController();
+      const refresh = refreshNext;
+      refreshNext = false;
+      const target = {
+        environmentId,
+        input: {
+          instanceId: input.instanceId,
+          model: input.model,
+          ...(refresh ? { refresh: true as const } : {}),
+        },
+      };
+      void activeRead(target, cancellation.signal).then(
+        (next) => {
+          if (!cancellation.signal.aborted) resume(Effect.succeed(next));
+        },
+        () => {
+          if (!cancellation.signal.aborted) resume(Effect.succeed({ status: "unreachable" }));
+        },
+      );
+      return Effect.sync(() => {
+        cancellation.abort();
+      });
+    }),
+  ).pipe(
+    Atom.setIdleTTL(0),
+    Atom.withLabel(
+      `web:custom-dock:magpie-quota:${environmentId}:${input.instanceId}:${input.model}`,
+    ),
+  );
+  return {
+    atom,
+    scheduleReload(nextRead: QuotaRead, refresh: boolean) {
+      activeRead = nextRead;
+      refreshNext = refresh;
+    },
+  };
+}
+
 function MagpieQuotaCard({
   family,
   environmentId,
@@ -258,39 +306,16 @@ function MagpieQuotaCard({
   readonly now: number;
 }) {
   const copy = useDockCopy();
-  const [quota, setQuota] = useState<MagpieGlmQuota>();
-  const controller = useRef<AbortController | null>(null);
-  const { instanceId, model } = input;
-  function load(signal: AbortSignal, refresh: boolean) {
-    const target = {
-      environmentId,
-      input: { instanceId, model, ...(refresh ? { refresh: true as const } : {}) },
-    };
-    void read(target, signal).then(
-      (next) => {
-        if (!signal.aborted) setQuota(next);
-      },
-      () => {
-        if (!signal.aborted) setQuota({ status: "unreachable" });
-      },
-    );
-  }
-  const loadForSelection = useStableCallback(load);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- opens a read-only RPC on selection and cancels pending requests when that selection leaves the rail
-  useEffect(() => {
-    const cancellation = new AbortController();
-    controller.current = cancellation;
-    loadForSelection(cancellation.signal, false);
-    return () => {
-      controller.current = null;
-      cancellation.abort();
-    };
-  }, [loadForSelection]);
+  const [resource] = useState(() => createMagpieQuotaResource(environmentId, input, read));
+  const quotaResult = useAtomValue(resource.atom);
+  const refreshQuota = useAtomRefresh(resource.atom);
+  const quota = quotaResult.waiting
+    ? undefined
+    : AsyncResult.getOrElse(quotaResult, () => undefined);
   function readAgain() {
-    const signal = controller.current?.signal;
-    if (!signal || quota === undefined) return;
-    setQuota(undefined);
-    load(signal, canRefresh);
+    if (quota === undefined) return;
+    resource.scheduleReload(read, canRefresh);
+    refreshQuota();
   }
 
   if (quota?.status === "notApplicable" || quota?.status === "notConfigured") return null;

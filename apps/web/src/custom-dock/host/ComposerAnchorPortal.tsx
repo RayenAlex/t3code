@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, useSyncExternalStore, type ReactNode } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 export type ComposerPlacement = "hidden" | "anchored" | "floating";
@@ -71,17 +71,12 @@ function ComposerFooter({
   readonly anchor: HTMLElement;
   readonly children: ReactNode | ((anchor: HTMLElement) => ReactNode);
 }) {
-  const [mount] = useState(() => {
-    const node = document.createElement("div");
-    node.dataset.dockPlacement = "anchored";
-    return node;
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- appends and removes the isolated portal slot in the native composer's footer
-  useLayoutEffect(() => {
-    anchor.append(mount);
-    return () => mount.remove();
-  }, [anchor, mount]);
-  return createPortal(typeof children === "function" ? children(anchor) : children, mount);
+  return createPortal(
+    <div data-dock-placement="anchored">
+      {typeof children === "function" ? children(anchor) : children}
+    </div>,
+    anchor,
+  );
 }
 
 export function ComposerAnchorPortal(props: {

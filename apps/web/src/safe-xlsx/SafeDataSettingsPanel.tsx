@@ -1,13 +1,18 @@
+import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import {
   AuthSettingsWriteScope,
   DEFAULT_SAFE_DATA_SETTINGS,
+  type EnvironmentId,
   type SafeDataHealthResponse,
   type SafeDataSettingsPatch,
   type SafeDataTier,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
 import { CheckIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { msg } from "gt-react";
 
 import {
@@ -34,6 +39,22 @@ import type { EnvironmentPresentation } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
 import { isSafeDataApiError, safeDataApi } from "./api";
 import { useSafeDatasetStore } from "./store";
+
+const IDLE_HEALTH_ATOM = Atom.make(AsyncResult.initial<SafeDataHealthResponse, string>(false)).pipe(
+  Atom.withLabel("web:safe-data:health:idle"),
+);
+
+const safeDataHealthAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make(
+    Effect.tryPromise({
+      try: () => safeDataApi.health(environmentId),
+      catch: (error: unknown) =>
+        isSafeDataApiError(error) || error instanceof Error
+          ? error.message
+          : m(msg("Daemon unreachable")),
+    }),
+  ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web:safe-data:health:${environmentId}`)),
+);
 
 export function SafeDataSettingsPanel() {
   const setting = useSearchableSetting();
@@ -76,9 +97,9 @@ function EnvironmentSafeDataSettings({
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const openRecordsPanel = useSafeDatasetStore((state) => state.openRecordsPanel);
 
-  const [health, setHealth] = useState<SafeDataHealthResponse | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
-  const [checkingHealth, setCheckingHealth] = useState(safeData.enabled);
+  const healthAtom = safeDataHealthAtom(environmentId);
+  const healthResult = useAtomValue(safeData.enabled ? healthAtom : IDLE_HEALTH_ATOM);
+  const refreshHealth = useAtomRefresh(healthAtom);
 
   const [endpointDraft, setEndpointDraft] = useState(safeData.daemonEndpoint);
   const [commandDraft, setCommandDraft] = useState(safeData.daemonCommand);
@@ -87,7 +108,6 @@ function EnvironmentSafeDataSettings({
     safeData.daemonPort === null ? "" : String(safeData.daemonPort),
   );
 
-  // Keep draft inputs aligned when server settings update externally.
   const [syncedSnapshot, setSyncedSnapshot] = useState(
     `${safeData.daemonEndpoint}|${safeData.daemonCommand}|${safeData.daemonDataDir}|${safeData.daemonPort ?? ""}`,
   );
@@ -100,60 +120,18 @@ function EnvironmentSafeDataSettings({
     setPortDraft(safeData.daemonPort === null ? "" : String(safeData.daemonPort));
   }
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- probes local safe-data-daemon liveness via /api/safe-data/health
-  useEffect(() => {
-    if (!safeData.enabled) {
-      return;
-    }
-    let cancelled = false;
-    void safeDataApi
-      .health(environmentId)
-      .then((res) => {
-        if (cancelled) return;
-        setHealth(res);
-        setHealthError(null);
-        setCheckingHealth(false);
-      })
-      .catch((error: unknown) => {
-        if (cancelled) return;
-        setHealth(null);
-        setHealthError(
-          isSafeDataApiError(error) || error instanceof Error
-            ? error.message
-            : m(msg("Daemon unreachable")),
-        );
-        setCheckingHealth(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [environmentId, safeData.enabled]);
+  const checkingHealth = safeData.enabled && healthResult.waiting;
+  const activeHealth =
+    safeData.enabled && healthResult._tag === "Success" ? healthResult.value : null;
+  const activeHealthError =
+    safeData.enabled && healthResult._tag === "Failure"
+      ? String(Cause.squash(healthResult.cause))
+      : null;
 
   const handleCheckHealth = () => {
     if (!safeData.enabled || checkingHealth) return;
-    setCheckingHealth(true);
-    setHealthError(null);
-    void safeDataApi
-      .health(environmentId)
-      .then((res) => {
-        setHealth(res);
-        setHealthError(null);
-      })
-      .catch((error: unknown) => {
-        setHealth(null);
-        setHealthError(
-          isSafeDataApiError(error) || error instanceof Error
-            ? error.message
-            : m(msg("Daemon unreachable")),
-        );
-      })
-      .finally(() => {
-        setCheckingHealth(false);
-      });
+    refreshHealth();
   };
-
-  const activeHealth = safeData.enabled ? health : null;
-  const activeHealthError = safeData.enabled ? healthError : null;
 
   const patchSafeData = (patch: SafeDataSettingsPatch) => {
     void updateSettings({ safeData: patch });

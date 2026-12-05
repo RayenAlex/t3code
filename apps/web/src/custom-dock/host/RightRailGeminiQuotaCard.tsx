@@ -14,15 +14,16 @@ import type { GeminiQuotaCardState, GeminiQuotaTier } from "../core/geminiQuota"
 import { useDockCopy } from "./panelContext";
 import { QuotaProgressRow } from "./QuotaProgressRow";
 
-const TIER_STYLE = {
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- Google AI product tier name
-  ultra: { color: "#e0b23c", label: "Google AI Ultra" },
-  // oxlint-disable-next-line t3code/no-untranslated-copy -- Google AI product tier name
-  pro: { color: "#a78bfa", label: "Google AI Pro" },
-} as const satisfies Record<GeminiQuotaTier, unknown>;
+const TIER_COLOR = {
+  ultra: "#e0b23c",
+  pro: "#a78bfa",
+} as const satisfies Record<GeminiQuotaTier, string>;
 
 function GeminiQuotaTierPill({ tier }: { readonly tier: GeminiQuotaTier }) {
-  const { color, label } = TIER_STYLE[tier];
+  const copy = useDockCopy();
+  const color = TIER_COLOR[tier];
+  const label = tier === "ultra" ? copy.geminiTierUltra : copy.geminiTierPro;
+  const shortLabel = tier === "ultra" ? copy.geminiTierUltraShort : copy.geminiTierProShort;
   return (
     <Tooltip>
       <TooltipTrigger
@@ -39,7 +40,7 @@ function GeminiQuotaTierPill({ tier }: { readonly tier: GeminiQuotaTier }) {
         }
       >
         <span aria-hidden="true" className="size-[5px] rounded-full bg-current" />
-        {label.replace("Google AI ", "")}
+        {shortLabel}
       </TooltipTrigger>
       <TooltipPopup side="left" sideOffset={8}>
         {label}

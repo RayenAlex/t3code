@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useRef, type RefObject } from "react";
 
 import { observeResize } from "../../lib/observeResize";
 
@@ -264,7 +264,6 @@ function stepSimulation(
     return;
   }
 
-  // Sub-stepped damped spring keeps settling consistent across 60Hz, 120Hz, and 240Hz displays.
   const omega = target.isDragging ? 34 : 22;
   const zeta = target.isDragging ? 0.85 : 0.76;
   const stiffness = omega * omega;
@@ -599,20 +598,14 @@ export function EffortOrbitCanvas({
   dragPositionRef,
   className,
 }: EffortOrbitParams & { className?: string | undefined }) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const controllerRef = useRef<EffortOrbitController | null>(null);
-  const initialParamsRef = useRef<EffortOrbitParams>({
-    tiers,
-    activeStep,
-    count,
-    inset,
-    animate,
-    dragging,
-    dragPositionRef,
-  });
+  const entryRef = useRef<{
+    canvas: HTMLCanvasElement;
+    controller: EffortOrbitController;
+    disposeAll: () => void;
+  } | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- push React slider state into the demand-driven canvas controller
-  useEffect(() => {
+  const bindCanvas = (canvas: HTMLCanvasElement | null) => {
+    if (canvas === null) return;
     const nextParams: EffortOrbitParams = {
       tiers,
       activeStep,
@@ -622,65 +615,77 @@ export function EffortOrbitCanvas({
       dragging,
       dragPositionRef,
     };
-    initialParamsRef.current = nextParams;
-    controllerRef.current?.update(nextParams);
-  }, [tiers, activeStep, count, inset, animate, dragging, dragPositionRef]);
+    let entry = entryRef.current;
+    if (entry !== null && entry.canvas === canvas) {
+      entry.controller.update(nextParams);
+    } else {
+      entry?.disposeAll();
+      entryRef.current = null;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- bind ResizeObserver, IntersectionObserver, visibility, and reduced-motion lifecycle to the canvas
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+      const reducedQuery =
+        typeof window !== "undefined" && typeof window.matchMedia === "function"
+          ? window.matchMedia("(prefers-reduced-motion: reduce)")
+          : null;
 
-    const reducedQuery =
-      typeof window !== "undefined" && typeof window.matchMedia === "function"
-        ? window.matchMedia("(prefers-reduced-motion: reduce)")
-        : null;
+      const initialRect = canvas.getBoundingClientRect();
+      const controller = createEffortOrbitController({
+        canvas,
+        ctx,
+        initialParams: nextParams,
+        initialSize: { width: initialRect.width, height: initialRect.height },
+        getDevicePixelRatio: () => window.devicePixelRatio || 1,
+        isVisible: () => document.visibilityState === "visible",
+        isReducedMotion: () => reducedQuery?.matches ?? false,
+        requestFrame: (cb) => window.requestAnimationFrame(cb),
+        cancelFrame: (id) => window.cancelAnimationFrame(id),
+      });
 
-    const initialRect = canvas.getBoundingClientRect();
-    const controller = createEffortOrbitController({
-      canvas,
-      ctx,
-      initialParams: initialParamsRef.current,
-      initialSize: { width: initialRect.width, height: initialRect.height },
-      getDevicePixelRatio: () => window.devicePixelRatio || 1,
-      isVisible: () => document.visibilityState === "visible",
-      isReducedMotion: () => reducedQuery?.matches ?? false,
-      requestFrame: (cb) => window.requestAnimationFrame(cb),
-      cancelFrame: (id) => window.cancelAnimationFrame(id),
-    });
-    controllerRef.current = controller;
+      const observer =
+        typeof IntersectionObserver !== "undefined"
+          ? new IntersectionObserver((entries) => {
+              const first = entries[0];
+              if (!first) return;
+              controller.setIntersecting(first.isIntersecting);
+            })
+          : null;
+      observer?.observe(canvas);
 
-    const observer =
-      typeof IntersectionObserver !== "undefined"
-        ? new IntersectionObserver((entries) => {
-            const entry = entries[0];
-            if (!entry) return;
-            controller.setIntersecting(entry.isIntersecting);
-          })
-        : null;
-    observer?.observe(canvas);
+      const unobserveResize = observeResize(canvas, (entries) => {
+        const latest = entries.at(-1);
+        if (!latest) return;
+        controller.setSize(latest.contentRect.width, latest.contentRect.height);
+      });
 
-    const unobserveResize = observeResize(canvas, (entries) => {
-      const entry = entries.at(-1);
-      if (!entry) return;
-      controller.setSize(entry.contentRect.width, entry.contentRect.height);
-    });
+      const handleSync = () => controller.sync();
+      document.addEventListener("visibilitychange", handleSync);
+      reducedQuery?.addEventListener("change", handleSync);
 
-    const handleSync = () => controller.sync();
-    document.addEventListener("visibilitychange", handleSync);
-    reducedQuery?.addEventListener("change", handleSync);
+      entry = {
+        canvas,
+        controller,
+        disposeAll: () => {
+          controller.dispose();
+          observer?.disconnect();
+          unobserveResize();
+          document.removeEventListener("visibilitychange", handleSync);
+          reducedQuery?.removeEventListener("change", handleSync);
+        },
+      };
+      entryRef.current = entry;
+    }
 
+    const currentEntry = entry;
     return () => {
-      controllerRef.current = null;
-      controller.dispose();
-      observer?.disconnect();
-      unobserveResize();
-      document.removeEventListener("visibilitychange", handleSync);
-      reducedQuery?.removeEventListener("change", handleSync);
+      queueMicrotask(() => {
+        if (entryRef.current === currentEntry && !canvas.isConnected) {
+          currentEntry.disposeAll();
+          entryRef.current = null;
+        }
+      });
     };
-  }, []);
+  };
 
-  return <canvas ref={canvasRef} className={className} aria-hidden="true" />;
+  return <canvas ref={bindCanvas} className={className} aria-hidden="true" />;
 }
