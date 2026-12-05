@@ -13,12 +13,13 @@ usage() {
 Isolated Windows x64 release builder and branch sync helper.
 
 Usage:
-  scripts/fork-release-windows.sh --sync [--upstream]
+  scripts/fork-release-windows.sh --sync [--remote <remote> --branch <branch>] [--upstream]
   scripts/fork-release-windows.sh [--no-pull] [--ref <rev>] [--ignore-dirty] [--skip-checks] [--prepare-only] [--version <v>] [--marker <text>]
 
 Modes:
-  --sync           Fetch and merge origin/<branch> (and optionally --upstream) into a clean checkout without building.
+  --sync           Fetch and merge the current branch upstream into a clean checkout without building.
   --no-build       Alias for --sync.
+  --remote, --branch  With --sync, select a configured remote and branch together.
   --upstream       With --sync, also merge upstream main.
   --no-pull        Build the committed HEAD SHA in an isolated detached worktree without syncing (default in build mode).
   --ref <rev>      Build a specific committed revision in an isolated detached worktree.
@@ -67,6 +68,9 @@ resolve_node_bin() {
 
 mode="build"
 merge_upstream=0
+no_pull=0
+sync_remote=""
+sync_branch=""
 run_checks=1
 ignore_dirty=0
 prepare_only=0
@@ -83,9 +87,19 @@ while [[ $# -gt 0 ]]; do
       merge_upstream=1
       ;;
     --no-pull)
+      no_pull=1
+      ;;
+    --remote | --branch)
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { echo "missing value for $1" >&2; exit 2; }
+      if [[ "$1" == "--remote" ]]; then
+        sync_remote=$2
+      else
+        sync_branch=$2
+      fi
+      shift
       ;;
     --ref)
-      [[ $# -ge 2 ]] || { echo "missing value for --ref" >&2; exit 2; }
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { echo "missing value for --ref" >&2; exit 2; }
       target_ref=$2
       shift
       ;;
@@ -99,12 +113,12 @@ while [[ $# -gt 0 ]]; do
       prepare_only=1
       ;;
     --version)
-      [[ $# -ge 2 ]] || { echo "missing value for --version" >&2; exit 2; }
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { echo "missing value for --version" >&2; exit 2; }
       app_version=$2
       shift
       ;;
     --marker)
-      [[ $# -ge 2 ]] || { echo "missing value for --marker" >&2; exit 2; }
+      [[ $# -ge 2 && -n "$2" && "$2" != -* ]] || { echo "missing value for --marker" >&2; exit 2; }
       markers+=("$2")
       shift
       ;;
@@ -120,8 +134,18 @@ while [[ $# -gt 0 ]]; do
   shift
 done
 
-if [[ "$mode" == "build" && $merge_upstream -eq 1 ]]; then
-  echo "sync and build are separate steps; run with --sync --upstream first, then run the build" >&2
+if [[ "$mode" == "sync" ]]; then
+  if [[ -n "$target_ref" || -n "$app_version" || ${#markers[@]} -gt 0 ||
+        $prepare_only -eq 1 || $no_pull -eq 1 || $ignore_dirty -eq 1 || $run_checks -eq 0 ]]; then
+    echo "--sync cannot be combined with build options" >&2
+    exit 2
+  fi
+  if [[ -n "$sync_remote" && -z "$sync_branch" || -z "$sync_remote" && -n "$sync_branch" ]]; then
+    echo "--remote and --branch must be supplied together" >&2
+    exit 2
+  fi
+elif [[ $merge_upstream -eq 1 || -n "$sync_remote" || -n "$sync_branch" ]]; then
+  echo "--upstream, --remote and --branch require --sync" >&2
   exit 2
 fi
 
@@ -139,23 +163,30 @@ die() { printf '\033[1;31m[release] FAILED:\033[0m %s\n' "$*" >&2; exit 1; }
 
 work=$(mktemp -d "$TMPDIR/t3-fork-release.XXXXXXXX")
 build_wt=""
+merge_owned=0
 
 cleanup_worktree() {
   if [[ -n "$build_wt" && -e "$build_wt" ]]; then
-    git -C "$ROOT" worktree remove --force "$build_wt" >/dev/null 2>&1 || rm -rf -- "$build_wt"
-    git -C "$ROOT" worktree prune >/dev/null 2>&1 || true
+    git -C "$ROOT" worktree remove --force "$build_wt" || return 1
     build_wt=""
   fi
 }
 
 on_exit() {
   local rc=$?
-  cleanup_worktree
+  if [[ $merge_owned -eq 1 ]] && git -C "$ROOT" rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    git -C "$ROOT" merge --abort || warn "could not abort the merge in $ROOT"
+  fi
+  if ! cleanup_worktree; then
+    warn "could not remove the isolated worktree at $build_wt"
+    rc=1
+  fi
   if [[ $rc -ne 0 ]]; then
     warn "logs kept in $work"
   else
     rm -rf -- "$work"
   fi
+  exit "$rc"
 }
 trap on_exit EXIT
 
@@ -212,21 +243,23 @@ for path in sys.argv[1:]:
         print(f"  {path}: one side deleted it"); failed = True; continue
     base = json.loads(raw_base) if raw_base else {}
     ours, theirs = json.loads(raw_ours), json.loads(raw_theirs)
+    missing = object()
     merged, conflicts = {}, []
-    for k, v in ours.items():
-        if k in theirs:
-            t = theirs[k]
-            if t == v or k not in base or base[k] == t: merged[k] = v
-            elif base[k] == v: merged[k] = t
-            else: conflicts.append(k); merged[k] = v
-        elif k in base:
-            if base[k] != v: conflicts.append(k); merged[k] = v
+    for key in dict.fromkeys([*ours, *theirs, *base]):
+        original = base.get(key, missing)
+        local = ours.get(key, missing)
+        incoming = theirs.get(key, missing)
+        if local == incoming or incoming == original:
+            value = local
+        elif local == original:
+            value = incoming
         else:
-            merged[k] = v
-    for k, t in theirs.items():
-        if k not in merged and k not in ours and k not in base: merged[k] = t
+            conflicts.append(key)
+            continue
+        if value is not missing:
+            merged[key] = value
     if conflicts:
-        print(f"  {path}: {len(conflicts)} entries edited on both sides, e.g. {conflicts[:3]}"); failed = True; continue
+        print(f"  {path}: {len(conflicts)} conflicting entries, e.g. {conflicts[:3]}"); failed = True; continue
     seg_ours, seg_theirs = segments(raw_ours), segments(raw_theirs)
     parts = []
     for k, v in merged.items():
@@ -247,9 +280,10 @@ PY
 resolve_catalogs() {
   local catalogs=()
   local entry
-  while IFS= read -r entry; do
-    [[ -n "$entry" ]] && catalogs+=("$entry")
-  done < <(git diff --name-only --diff-filter=U | grep -E "$CATALOG_RE" || true)
+  git diff --name-only --diff-filter=U -z > "$work/unmerged"
+  while IFS= read -r -d '' entry; do
+    [[ "$entry" =~ $CATALOG_RE ]] && catalogs+=("$entry")
+  done < "$work/unmerged"
   if [[ ${#catalogs[@]} -gt 0 ]]; then
     python3 -I "$work/merge_catalog.py" "${catalogs[@]}"
   fi
@@ -257,7 +291,19 @@ resolve_catalogs() {
 
 run_sync() {
   check_git_state
-  [[ "$(git rev-parse --abbrev-ref HEAD)" == "$BRANCH" ]] || die "checkout is not on $BRANCH"
+  local current_branch remote source upstream
+  current_branch=$(git symbolic-ref --quiet --short HEAD) || die "sync requires a checked-out branch"
+  if [[ -n "$sync_remote" ]]; then
+    remote=$sync_remote
+    source=refs/heads/$sync_branch
+    git remote get-url -- "$remote" >/dev/null || die "unknown remote '$remote'"
+    git check-ref-format "$source" || die "invalid remote branch '$sync_branch'"
+  else
+    upstream=$(git rev-parse --symbolic-full-name '@{upstream}') \
+      || die "configure the branch upstream or pass --remote and --branch"
+    remote=$(git config --get "branch.$current_branch.remote")
+    source=$(git config --get "branch.$current_branch.merge")
+  fi
   [[ -z "$(git status --porcelain)" ]] || die "sync requires a clean checkout; commit or move uncommitted work first"
   check_node_version "$ROOT"
   write_catalog_merger
@@ -279,23 +325,33 @@ run_sync() {
       return
     fi
     log "$label: merging $(git rev-list --count HEAD.."$ref") commits"
+    merge_owned=1
     if ! git -c merge.renameLimit=20000 merge --no-ff --no-commit "$ref" >"$work/merge.log" 2>&1; then
-      resolve_catalogs || true
+      if ! git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+        tail -40 "$work/merge.log" >&2
+        die "$label: merge could not start"
+      fi
       local left
+      resolve_catalogs || true
       left=$(git diff --name-only --diff-filter=U)
       if [[ -n "$left" ]]; then
         printf '%s\n' "$left" | sed 's/^/    /' >&2
-        git merge --abort
-        die "$label: these files need a manual merge; nothing was changed"
+        merge_owned=0
+        die "$label: resolve the unmerged files and commit, or run git merge --abort"
       fi
     fi
-    run_logged merge-commit git commit -q -m "Merge $label into $BRANCH"
+    run_logged merge-commit git commit -q -m "Merge $label into $current_branch"
+    merge_owned=0
     log "$label: merged as $(git rev-parse --short HEAD)"
     merged_any=1
   }
 
-  git fetch -q origin "$BRANCH"
-  merge_ref "origin/$BRANCH" "remote-tracking branch 'origin/$BRANCH'"
+  if [[ "$remote" == "." ]]; then
+    merge_ref "$upstream" "$upstream"
+  else
+    git fetch -q --no-tags -- "$remote" "$source"
+    merge_ref FETCH_HEAD "$remote/${source#refs/heads/}"
+  fi
   if [[ $merge_upstream -eq 1 ]]; then
     git fetch -q "$UPSTREAM_URL" main
     merge_ref FETCH_HEAD "upstream/main ($(git rev-parse --short FETCH_HEAD))"
