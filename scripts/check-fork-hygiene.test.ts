@@ -7,6 +7,7 @@ import * as Path from "effect/Path";
 import {
   DEFAULT_BASELINE_PATH,
   extractJsTsComments,
+  parseUnifiedZeroDiff,
   runForkHygieneCheck,
   runGit,
   type ForkHygieneBaseline,
@@ -65,6 +66,71 @@ const makeFixtureRepo = Effect.fn("fixture.makeRepo")(function* () {
 
 it.layer(NodeServices.layer)("fork-hygiene checker", (it) => {
   describe("git and AST boundary fixtures", () => {
+    it("rejects malformed Git patch headers", () => {
+      expect(() =>
+        parseUnifiedZeroDiff(":100644 100644 abcd abce M\0test.ts\0\0diff --git invalid\n"),
+      ).toThrow("Unrecognized Git diff header");
+    });
+
+    it("checks the replacement patch when a Git path changes file type", () => {
+      const header = "diff --git a/file.ts b/file.ts\n";
+      const [file] = parseUnifiedZeroDiff(
+        ":120000 100644 abcd abce T\0file.ts\0\0" +
+          header +
+          "deleted file mode 120000\n@@ -1 +0,0 @@\n-old.ts\n" +
+          header +
+          "new file mode 100644\n@@ -0,0 +1 @@\n+export {};\n",
+      );
+      expect(file).toMatchObject({ path: "file.ts", oldPath: null, addedLines: new Set([1]) });
+    });
+
+    it.effect("checks TSX paths containing Git quote characters in every mode", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const file = 'apps/web/src/custom-dock/panel"\\\t\n页面.tsx';
+          yield* writeRepoFile(repo, file, "// @ts-nocheck\nexport const panel = <div />;\n");
+          const untracked = yield* runForkHygieneCheck({ repoRoot: repo, mode: "worktree" });
+          yield* gitChecked(repo, ["add", "--", file]);
+          const staged = yield* runForkHygieneCheck({ repoRoot: repo, mode: "staged" });
+          yield* gitChecked(repo, ["commit", "-qm", "add quoted TSX"]);
+          const committed = yield* runForkHygieneCheck({ repoRoot: repo, mode: "commit" });
+          for (const result of [untracked, staged, committed]) {
+            expect(result.ok).toBe(false);
+            expect(result.violations).toContainEqual(
+              expect.objectContaining({ path: file, kind: "a1-ts-directive" }),
+            );
+          }
+        }),
+      ),
+    );
+
+    it.effect("requires the trusted policy baseline unless explicitly bootstrapping", () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const repo = yield* makeFixtureRepo();
+          const beforePolicy = yield* runForkHygieneCheck({ repoRoot: repo, mode: "commit" });
+          const explicitMissing = yield* runForkHygieneCheck({
+            repoRoot: repo,
+            mode: "worktree",
+            trustedBaselineRef: "missing-ref",
+          });
+          for (const result of [beforePolicy, explicitMissing]) {
+            expect(result.ok).toBe(false);
+            expect(result.violations).toContainEqual(
+              expect.objectContaining({ kind: "missing-trusted-baseline" }),
+            );
+          }
+          const bootstrap = yield* runForkHygieneCheck({
+            repoRoot: repo,
+            mode: "commit",
+            allowBaselineExpansion: true,
+          });
+          expect(bootstrap.ok).toBe(true);
+        }),
+      ),
+    );
+
     it.effect("handles partial staging by reading only git index blobs in staged mode", () =>
       Effect.scoped(
         Effect.gen(function* () {

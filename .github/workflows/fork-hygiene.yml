@@ -26,12 +26,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Ensure origin/main base ref exists
+      - name: Fetch canonical upstream main
         run: |
-          if ! git rev-parse --verify origin/main^{commit} >/dev/null 2>&1; then
-            git fetch origin main:refs/remotes/origin/main
-          fi
-          git rev-parse --verify origin/main^{commit}
+          git fetch --no-tags https://github.com/pingdotgg/t3code.git +refs/heads/main:refs/remotes/fork-hygiene-upstream/main
+          git rev-parse --verify 'refs/remotes/fork-hygiene-upstream/main^{commit}'
 
       - name: Setup Vite+
         uses: ./.github/actions/setup-ci-deps
@@ -43,6 +41,9 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          APPROVED_POLICY_SHA: ${{ vars.FORK_HYGIENE_APPROVED_POLICY_SHA }}
+          UPSTREAM_REF: refs/remotes/fork-hygiene-upstream/main
         run: |
           trusted_ref=""
           if [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE_SHA" ]]; then
@@ -51,14 +52,45 @@ jobs:
             trusted_ref="$PUSH_BEFORE_SHA"
           fi
 
-          if [[ -n "$trusted_ref" ]] && git cat-file -e "${trusted_ref}:scripts/check-fork-hygiene.ts" 2>/dev/null; then
+          approved=false
+          if [[ "$APPROVED_POLICY_SHA" =~ ^[a-f0-9]{40}$ && "$APPROVED_POLICY_SHA" == "${PR_HEAD_SHA:-$GITHUB_SHA}" ]]; then
+            approved=true
+          fi
+
+          if [[ -n "$trusted_ref" ]] &&
+             git rev-parse --verify "$trusted_ref^{commit}" >/dev/null &&
+             git cat-file -e "$trusted_ref:scripts/check-fork-hygiene.ts" &&
+             git cat-file -e "$trusted_ref:scripts/fork-hygiene-core.ts" &&
+             git cat-file -e "$trusted_ref:scripts/fork-hygiene-baseline.json"; then
             trusted_dir=$(mktemp -d "$PWD/scripts/.trusted-hygiene.XXXXXXXX")
             trap 'rm -rf -- "$trusted_dir"' EXIT
-            git show "${trusted_ref}:scripts/check-fork-hygiene.ts" > "$trusted_dir/check-fork-hygiene.ts"
-            git show "${trusted_ref}:scripts/fork-hygiene-core.ts" > "$trusted_dir/fork-hygiene-core.ts"
-            node "$trusted_dir/check-fork-hygiene.ts" --repo-root "$PWD" --commit HEAD --base-ref origin/main --trusted-baseline-ref "$trusted_ref"
+            git show "$trusted_ref:scripts/check-fork-hygiene.ts" > "$trusted_dir/check-fork-hygiene.ts"
+            git show "$trusted_ref:scripts/fork-hygiene-core.ts" > "$trusted_dir/fork-hygiene-core.ts"
+            baseline_ref="$trusted_ref"
+            if [[ "$approved" == "true" ]]; then
+              baseline_ref="$APPROVED_POLICY_SHA"
+            fi
+            node "$trusted_dir/check-fork-hygiene.ts" --repo-root "$PWD" --commit HEAD --base-ref "$UPSTREAM_REF" --trusted-baseline-ref "$baseline_ref"
+          elif [[ "$EVENT_NAME" == "push" && "$approved" == "true" ]]; then
+            node scripts/check-fork-hygiene.ts --commit HEAD --base-ref "$UPSTREAM_REF" --bootstrap-baseline
           else
-            node scripts/check-fork-hygiene.ts --commit HEAD --base-ref origin/main
+            echo "::error::The protected base must contain the hygiene checker and baseline"
+            exit 1
+          fi
+
+      - name: Lint candidate source changes with Oxlint
+        run: |
+          paths_file=$(mktemp)
+          trap 'rm -f -- "$paths_file"' EXIT
+          git diff --no-renames --diff-filter=AMT --name-only -z refs/remotes/fork-hygiene-upstream/main...HEAD -- > "$paths_file"
+          sources=()
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              *.js|*.jsx|*.ts|*.tsx|*.mjs|*.mts|*.cjs|*.cts) sources+=("./$path") ;;
+            esac
+          done < "$paths_file"
+          if (( ${#sources[@]} )); then
+            vp lint -- "${sources[@]}"
           fi
 
       - name: Run fork hygiene and custom Oxlint rule tests
@@ -66,9 +98,11 @@ jobs:
           vp test run \
             scripts/check-fork-hygiene.test.ts \
             oxlint-plugin-t3code/rules/no-same-origin-script-iframe.test.ts \
-            oxlint-plugin-t3code/rules/no-bare-yield-now-in-tests.test.ts
+            oxlint-plugin-t3code/rules/no-bare-yield-now-in-tests.test.ts \
+            oxlint-plugin-t3code/rules/no-direct-web-storage.test.ts
 
       - name: Validate Windows release script
         run: |
           bash -n scripts/fork-release-windows.sh
           shellcheck scripts/fork-release-windows.sh
+          python3 -I scripts/fork-release-windows.test.py

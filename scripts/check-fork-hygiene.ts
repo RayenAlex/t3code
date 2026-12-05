@@ -18,7 +18,8 @@ interface CliArgs {
   readonly baseRef: string;
   readonly commitRef: string;
   readonly baselinePath: string;
-  readonly trustedBaselineRef: string | null | undefined;
+  readonly trustedBaselineRef: string | undefined;
+  readonly bootstrapBaseline: boolean;
   readonly writeBaseline: boolean;
   readonly json: boolean;
   readonly help: boolean;
@@ -30,7 +31,8 @@ function parseArgs(argv: ReadonlyArray<string>): CliArgs {
   let baseRef = DEFAULT_BASE_REF;
   let commitRef = "HEAD";
   let baselinePath = DEFAULT_BASELINE_PATH;
-  let trustedBaselineRef: string | null | undefined = undefined;
+  let trustedBaselineRef: string | undefined = undefined;
+  let bootstrapBaseline = false;
   let writeBaseline = false;
   let json = false;
   let help = false;
@@ -68,8 +70,8 @@ function parseArgs(argv: ReadonlyArray<string>): CliArgs {
       if (!next) throw new Error("--trusted-baseline-ref requires a value");
       trustedBaselineRef = next;
       index += 1;
-    } else if (arg === "--no-trusted-baseline") {
-      trustedBaselineRef = null;
+    } else if (arg === "--bootstrap-baseline") {
+      bootstrapBaseline = true;
     } else if (arg === "--write-baseline") {
       writeBaseline = true;
     } else if (arg === "--json") {
@@ -88,6 +90,7 @@ function parseArgs(argv: ReadonlyArray<string>): CliArgs {
     commitRef,
     baselinePath,
     trustedBaselineRef,
+    bootstrapBaseline,
     writeBaseline,
     json,
     help,
@@ -104,7 +107,7 @@ const program = Effect.gen(function* () {
   const args = parseArgs(process.argv.slice(2));
   if (args.help) {
     yield* Console.log(
-      "Usage: node scripts/check-fork-hygiene.ts [--staged | --worktree | --commit <rev>] [--repo-root <dir>] [--base-ref <ref>] [--baseline <path>] [--trusted-baseline-ref <ref>] [--write-baseline] [--json]",
+      "Usage: node scripts/check-fork-hygiene.ts [--staged | --worktree | --commit <rev>] [--repo-root <dir>] [--base-ref <ref>] [--baseline <path>] [--trusted-baseline-ref <ref>] [--bootstrap-baseline | --write-baseline] [--json]",
     );
     return;
   }
@@ -117,12 +120,16 @@ const program = Effect.gen(function* () {
     baseRef: args.baseRef,
     commitRef: args.commitRef,
     baselinePath: args.baselinePath,
-    trustedBaselineRef: args.writeBaseline ? null : args.trustedBaselineRef,
-    allowBaselineExpansion: args.writeBaseline,
+    trustedBaselineRef: args.trustedBaselineRef,
+    allowBaselineExpansion: args.writeBaseline || args.bootstrapBaseline,
   });
 
   if (args.writeBaseline) {
-    if (result.mergeBase === null) {
+    if (
+      result.violations.some(
+        (violation) => violation.kind === "missing-base-ref" || violation.kind === "invalid-diff",
+      )
+    ) {
       for (const violation of result.violations) {
         yield* Console.error(`fork-hygiene [${violation.kind}] ${violation.detail}`);
       }
