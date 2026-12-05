@@ -107,6 +107,7 @@ const resolveEnvironmentRequestContext = (
   environmentId: EnvironmentId,
   method: "GET" | "POST",
   pathAndQuery: string,
+  signal?: AbortSignal,
   rejectedAccessToken?: string,
 ): Promise<ResolvedRequestContext> =>
   Effect.runPromise(
@@ -216,6 +217,7 @@ const resolveEnvironmentRequestContext = (
                   environmentId,
                   method,
                   pathAndQuery,
+                  signal,
                   tokenToReject,
                 ),
             };
@@ -224,6 +226,7 @@ const resolveEnvironmentRequestContext = (
         ),
       ),
     ),
+    signal === undefined ? undefined : { signal },
   );
 
 function extractErrorPayload(body: unknown, status: number): SafeDataErrorPayload {
@@ -261,12 +264,19 @@ async function performFetch(
   environmentId: EnvironmentId,
   method: "GET" | "POST",
   pathAndQuery: string,
-  init?: { readonly body?: BodyInit; readonly headers?: Record<string, string> },
+  init?: {
+    readonly body?: BodyInit;
+    readonly headers?: Record<string, string>;
+    readonly signal?: AbortSignal;
+  },
 ): Promise<Response> {
+  const signal = init?.signal;
+  signal?.throwIfAborted();
   let ctx: ResolvedRequestContext;
   try {
-    ctx = await resolveEnvironmentRequestContext(environmentId, method, pathAndQuery);
+    ctx = await resolveEnvironmentRequestContext(environmentId, method, pathAndQuery, signal);
   } catch (cause) {
+    signal?.throwIfAborted();
     if (isSafeDataApiError(cause)) {
       throw cause;
     }
@@ -285,11 +295,13 @@ async function performFetch(
   }
 
   const runOnce = async (current: ResolvedRequestContext): Promise<Response> => {
+    signal?.throwIfAborted();
     try {
       return await globalThis.fetch(current.url, {
         method,
         credentials: current.credentials,
         redirect: "error",
+        ...(signal === undefined ? {} : { signal }),
         headers: {
           ...current.headers,
           ...init?.headers,
@@ -297,6 +309,7 @@ async function performFetch(
         ...(init?.body !== undefined ? { body: init.body } : {}),
       });
     } catch (cause) {
+      signal?.throwIfAborted();
       throw new SafeDataApiError({
         status: 0,
         code: "safe_data_daemon_unreachable",
@@ -316,7 +329,9 @@ async function performFetch(
       : undefined;
     if (rejectedToken) {
       const refreshed = await ctx.retryDpop(rejectedToken).catch(() => null);
+      signal?.throwIfAborted();
       if (refreshed) {
+        await response.body?.cancel();
         response = await runOnce(refreshed);
       }
     }
@@ -327,6 +342,7 @@ async function performFetch(
     try {
       parsed = await response.json();
     } catch {
+      signal?.throwIfAborted();
       parsed = null;
     }
     const payload = extractErrorPayload(parsed, response.status);
@@ -345,16 +361,21 @@ async function requestJson<T>(
   method: "GET" | "POST",
   pathAndQuery: string,
   jsonBody?: unknown,
+  signal?: AbortSignal,
 ): Promise<T> {
-  const init =
-    jsonBody === undefined
-      ? undefined
+  const init = {
+    ...(jsonBody === undefined
+      ? {}
       : {
           body: JSON.stringify(jsonBody),
           headers: { "content-type": "application/json" },
-        };
+        }),
+    ...(signal === undefined ? {} : { signal }),
+  };
   const response = await performFetch(environmentId, method, pathAndQuery, init);
-  return (await response.json()) as T;
+  const result: unknown = await response.json();
+  signal?.throwIfAborted();
+  return result as T;
 }
 
 export interface SafeDataClient {
@@ -367,6 +388,7 @@ export interface SafeDataClient {
     environmentId: EnvironmentId,
     datasetId: string,
     options?: { readonly sheet?: string; readonly limit?: number },
+    signal?: AbortSignal,
   ) => Promise<SafeDataDatasetPreviewResponse>;
   readonly updateDatasetPolicy: (
     environmentId: EnvironmentId,
@@ -386,21 +408,25 @@ export interface SafeDataClient {
       readonly limit?: number;
       readonly offset?: number;
     },
+    signal?: AbortSignal,
   ) => Promise<SafeDataRecordsListResponse>;
   readonly getRecord: (
     environmentId: EnvironmentId,
     recordId: string,
     source?: "all" | "db" | "xlsx",
+    signal?: AbortSignal,
   ) => Promise<SafeDataRecordDetailResponse>;
   readonly revealRecord: (
     environmentId: EnvironmentId,
     recordId: string,
     body: SafeDataRecordRevealRequest,
+    signal?: AbortSignal,
   ) => Promise<SafeDataRecordRevealResponse>;
   readonly allowRecord: (
     environmentId: EnvironmentId,
     recordId: string,
     body: SafeDataRecordAllowRequest,
+    signal?: AbortSignal,
   ) => Promise<SafeDataRecordAllowResponse>;
   readonly recordIntercept: (
     environmentId: EnvironmentId,
@@ -410,28 +436,34 @@ export interface SafeDataClient {
     environmentId: EnvironmentId,
     stagingId: string,
     options?: { readonly offset?: number; readonly limit?: number },
+    signal?: AbortSignal,
   ) => Promise<SafeDataStagingDiffResponse>;
   readonly approveCommitStaging: (
     environmentId: EnvironmentId,
     stagingId: string,
     body: SafeDataStagingApproveCommitRequest,
+    signal?: AbortSignal,
   ) => Promise<SafeDataStagingApproveCommitResponse>;
   readonly discardStaging: (
     environmentId: EnvironmentId,
     stagingId: string,
+    signal?: AbortSignal,
   ) => Promise<SafeDataStagingDiscardResponse>;
   readonly createExportTicket: (
     environmentId: EnvironmentId,
     exportId: string,
+    signal?: AbortSignal,
   ) => Promise<SafeDataExportTicketResponse>;
   readonly downloadExport: (
     environmentId: EnvironmentId,
     exportId: string,
     fallbackFilename?: string,
+    signal?: AbortSignal,
   ) => Promise<{ readonly filename: string }>;
   readonly viewBrowseJson: (
     environmentId: EnvironmentId,
     browseId: string,
+    signal?: AbortSignal,
   ) => Promise<SafeDataBrowseViewJsonResponse>;
 }
 
@@ -470,7 +502,7 @@ const liveSafeDataClient: SafeDataClient = {
     });
     return (await response.json()) as SafeDataDatasetSummary;
   },
-  previewDataset: (environmentId, datasetId, options) =>
+  previewDataset: (environmentId, datasetId, options, signal) =>
     requestJson(
       environmentId,
       "GET",
@@ -478,12 +510,14 @@ const liveSafeDataClient: SafeDataClient = {
         sheet: options?.sheet,
         limit: options?.limit,
       })}`,
+      undefined,
+      signal,
     ),
   updateDatasetPolicy: (environmentId, datasetId, policy) =>
     requestJson(environmentId, "POST", SAFE_DATA_ROUTES.updateDatasetPolicy(datasetId), policy),
   deleteDataset: (environmentId, datasetId) =>
     requestJson(environmentId, "POST", SAFE_DATA_ROUTES.deleteDataset(datasetId), {}),
-  listRecords: (environmentId, options) =>
+  listRecords: (environmentId, options, signal) =>
     requestJson(
       environmentId,
       "GET",
@@ -494,20 +528,24 @@ const liveSafeDataClient: SafeDataClient = {
         limit: options?.limit,
         offset: options?.offset,
       })}`,
+      undefined,
+      signal,
     ),
-  getRecord: (environmentId, recordId, source) =>
+  getRecord: (environmentId, recordId, source, signal) =>
     requestJson(
       environmentId,
       "GET",
       `${SAFE_DATA_ROUTES.getRecord(recordId)}${buildQuery({ source })}`,
+      undefined,
+      signal,
     ),
-  revealRecord: (environmentId, recordId, body) =>
-    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.revealRecord(recordId), body),
-  allowRecord: (environmentId, recordId, body) =>
-    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.allowRecord(recordId), body),
+  revealRecord: (environmentId, recordId, body, signal) =>
+    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.revealRecord(recordId), body, signal),
+  allowRecord: (environmentId, recordId, body, signal) =>
+    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.allowRecord(recordId), body, signal),
   recordIntercept: (environmentId, body) =>
     requestJson(environmentId, "POST", SAFE_DATA_ROUTES.interceptRecord, body),
-  getStagingDiff: (environmentId, stagingId, options) =>
+  getStagingDiff: (environmentId, stagingId, options, signal) =>
     requestJson(
       environmentId,
       "GET",
@@ -515,25 +553,35 @@ const liveSafeDataClient: SafeDataClient = {
         offset: options?.offset,
         limit: options?.limit,
       })}`,
+      undefined,
+      signal,
     ),
-  approveCommitStaging: (environmentId, stagingId, body) =>
-    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.approveCommitStaging(stagingId), body),
-  discardStaging: (environmentId, stagingId) =>
-    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.discardStaging(stagingId), {}),
-  createExportTicket: (environmentId, exportId) =>
-    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.createExportTicket(exportId), {}),
-  downloadExport: async (environmentId, exportId, fallbackFilename) => {
-    const ticket = await liveSafeDataClient.createExportTicket(environmentId, exportId);
+  approveCommitStaging: (environmentId, stagingId, body, signal) =>
+    requestJson(
+      environmentId,
+      "POST",
+      SAFE_DATA_ROUTES.approveCommitStaging(stagingId),
+      body,
+      signal,
+    ),
+  discardStaging: (environmentId, stagingId, signal) =>
+    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.discardStaging(stagingId), {}, signal),
+  createExportTicket: (environmentId, exportId, signal) =>
+    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.createExportTicket(exportId), {}, signal),
+  downloadExport: async (environmentId, exportId, fallbackFilename, signal) => {
+    const ticket = await liveSafeDataClient.createExportTicket(environmentId, exportId, signal);
     const response = await performFetch(
       environmentId,
       "GET",
       `${SAFE_DATA_ROUTES.downloadExport(exportId)}${buildQuery({ ticket: ticket.ticket })}`,
+      signal === undefined ? undefined : { signal },
     );
     const filename = parseDownloadFilename(
       response.headers.get("content-disposition"),
       fallbackFilename ?? `${exportId}.xlsx`,
     );
     const blob = await response.blob();
+    signal?.throwIfAborted();
     const url = URL.createObjectURL(blob);
     try {
       const anchor = document.createElement("a");
@@ -545,11 +593,13 @@ const liveSafeDataClient: SafeDataClient = {
     }
     return { filename };
   },
-  viewBrowseJson: (environmentId, browseId) =>
+  viewBrowseJson: (environmentId, browseId, signal) =>
     requestJson(
       environmentId,
       "GET",
       `${SAFE_DATA_ROUTES.viewBrowse(browseId)}${buildQuery({ format: "json" })}`,
+      undefined,
+      signal,
     ),
 };
 

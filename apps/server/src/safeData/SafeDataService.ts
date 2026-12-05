@@ -7,7 +7,6 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -28,6 +27,7 @@ import * as ServerSettings from "../serverSettings.ts";
 const DAEMON_START_TIMEOUT_MS = 10_000;
 const HEALTH_PROBE_TIMEOUT_MS = 2_000;
 const PROXY_REQUEST_TIMEOUT_MS = 60_000;
+const PROXY_BODY_IDLE_TIMEOUT_MS = 30_000;
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 
 export class SafeDataDisabledError extends Schema.TaggedError<SafeDataDisabledError>()(
@@ -92,8 +92,6 @@ export type SafeDataServiceError =
   | SafeDataDisabledError
   | SafeDataDaemonUnavailableError
   | SafeDataProxyError;
-
-export const isSafeDataProxyError = Schema.is(SafeDataProxyError);
 
 export interface SafeDataRuntimeTarget {
   readonly baseUrl: string;
@@ -261,7 +259,7 @@ const directProbeHealth = Effect.fn("SafeDataService.directProbeHealth")(functio
   httpClient: HttpClient.HttpClient,
   target: SafeDataRuntimeTarget,
 ) {
-  const response = yield* httpClient
+  const text = yield* HttpClient.withScope(httpClient)
     .execute(
       HttpClientRequest.get(`${target.baseUrl}/health`).pipe(
         HttpClientRequest.setHeaders({
@@ -271,14 +269,13 @@ const directProbeHealth = Effect.fn("SafeDataService.directProbeHealth")(functio
       ),
     )
     .pipe(
-      Effect.timeoutOption(Duration.millis(HEALTH_PROBE_TIMEOUT_MS)),
+      Effect.flatMap((response) => (response.status === 200 ? response.text : Effect.succeed(""))),
+      Effect.scoped,
+      Effect.timeoutOption(HEALTH_PROBE_TIMEOUT_MS),
       Effect.orElseSucceed(Option.none),
     );
-  if (Option.isNone(response) || response.value.status !== 200) {
-    return null;
-  }
-  const text = yield* response.value.text.pipe(Effect.orElseSucceed(() => ""));
-  const decoded = decodeHealthResponse(text);
+  if (Option.isNone(text)) return null;
+  const decoded = decodeHealthResponse(text.value);
   return Option.isSome(decoded) ? (decoded.value as SafeDataHealthResponse) : null;
 });
 
@@ -289,12 +286,13 @@ export class SafeDataService extends Context.Service<
     readonly health: Effect.Effect<SafeDataHealthResponse, SafeDataServiceError>;
     readonly forward: (
       input: SafeDataForwardInput,
-    ) => Effect.Effect<SafeDataForwardResponse, SafeDataServiceError>;
+    ) => Effect.Effect<SafeDataForwardResponse, SafeDataServiceError, Scope.Scope>;
   }
 >()("t3/safeData/SafeDataService") {}
 
 interface SafeDataServiceOptions {
   readonly startTimeoutMs?: number | undefined;
+  readonly proxyBodyIdleTimeoutMs?: number | undefined;
 }
 
 const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
@@ -507,25 +505,31 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
           )
         : baseReq;
 
-    const response = yield* loopbackHttp.execute(req).pipe(
-      Effect.timeoutOption(Duration.millis(PROXY_REQUEST_TIMEOUT_MS)),
-      Effect.mapError((cause) => new SafeDataProxyError({ reason: "upstream_error", cause })),
-      Effect.flatMap(
-        Option.match({
-          onNone: () => Effect.fail(new SafeDataProxyError({ reason: "upstream_error" })),
-          onSome: Effect.succeed,
+    const requestScope = yield* Scope.fork(yield* Effect.scope, "sequential");
+    const closeRequest = Scope.close(requestScope, Exit.void);
+    return yield* Effect.gen(function* () {
+      const response = yield* HttpClient.withScope(loopbackHttp)
+        .execute(req)
+        .pipe(
+          Effect.provideService(Scope.Scope, requestScope),
+          Effect.timeout(PROXY_REQUEST_TIMEOUT_MS),
+          Effect.mapError((cause) => new SafeDataProxyError({ reason: "upstream_error", cause })),
+        );
+      const status = response.status;
+      if (status >= 300 && status < 400) {
+        return yield* new SafeDataProxyError({ reason: "redirect_refused", statusCode: status });
+      }
+      const headers = sanitizeUpstreamResponseHeaders(response.headers);
+      const body = response.stream.pipe(
+        Stream.mapError((cause) => new SafeDataProxyError({ reason: "upstream_error", cause })),
+        Stream.timeoutOrElse({
+          duration: options?.proxyBodyIdleTimeoutMs ?? PROXY_BODY_IDLE_TIMEOUT_MS,
+          orElse: () => Stream.fail(new SafeDataProxyError({ reason: "upstream_error" })),
         }),
-      ),
-    );
-    const status = response.status;
-    if (status >= 300 && status < 400) {
-      return yield* new SafeDataProxyError({ reason: "redirect_refused", statusCode: status });
-    }
-    const headers = sanitizeUpstreamResponseHeaders(response.headers);
-    const body = response.stream.pipe(
-      Stream.mapError((cause) => new SafeDataProxyError({ reason: "upstream_error", cause })),
-    );
-    return { status, headers, body } satisfies SafeDataForwardResponse;
+        Stream.ensuring(closeRequest),
+      );
+      return { status, headers, body } satisfies SafeDataForwardResponse;
+    }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? closeRequest : Effect.void)));
   });
 
   const initial = yield* readSettings;
@@ -566,4 +570,7 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
   });
 });
 
-export const layer = Layer.effect(SafeDataService, makeWithOptions());
+export const layerWithOptions = (options?: SafeDataServiceOptions) =>
+  Layer.effect(SafeDataService, makeWithOptions(options));
+
+export const layer = layerWithOptions();

@@ -35,34 +35,49 @@ interface SafeDataRecordsFailure {
   readonly message: string;
 }
 
-export const safeDataRecordsAtom = Atom.family((environmentId: EnvironmentId) =>
+const safeDataRecordsAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make(
-    Effect.tryPromise({
-      try: async () => {
-        const response = await safeDataApi.listRecords(environmentId, { limit: 200 });
-        useSafeDatasetStore.getState().setRecordCount(environmentId, response.records.length);
-        return response.records;
-      },
-      catch: (error: unknown): SafeDataRecordsFailure => ({
-        unreachable: isSafeDataUnavailableError(error),
-        message:
-          isSafeDataApiError(error) || error instanceof Error
-            ? error.message
-            : m(msg("Could not load masking records.")),
-      }),
+    Effect.gen(function* () {
+      const countAtStart = useSafeDatasetStore.getState().recordCountByEnvironmentId[environmentId];
+      const { records } = yield* Effect.tryPromise({
+        try: (signal) => safeDataApi.listRecords(environmentId, { limit: 200 }, signal),
+        catch: (error: unknown): SafeDataRecordsFailure => ({
+          unreachable: isSafeDataUnavailableError(error),
+          message:
+            isSafeDataApiError(error) || error instanceof Error
+              ? error.message
+              : m(msg("Could not load masking records.")),
+        }),
+      });
+      const store = useSafeDatasetStore.getState();
+      if (store.recordCountByEnvironmentId[environmentId] === countAtStart) {
+        store.setRecordCount(environmentId, records.length);
+      }
+      return records;
     }),
   ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web:safe-data:records:${environmentId}`)),
 );
 
-export function MaskingRecordsPanel({
-  environmentId,
-  initialRecordId = null,
-  initialDatasetId = null,
-}: {
+interface MaskingRecordsPanelProps {
   readonly environmentId: EnvironmentId;
   readonly initialRecordId?: string | null;
   readonly initialDatasetId?: string | null;
-}) {
+}
+
+export function MaskingRecordsPanel(props: MaskingRecordsPanelProps) {
+  return (
+    <MaskingRecordsScope
+      key={JSON.stringify([props.environmentId, props.initialRecordId, props.initialDatasetId])}
+      {...props}
+    />
+  );
+}
+
+function MaskingRecordsScope({
+  environmentId,
+  initialRecordId = null,
+  initialDatasetId = null,
+}: MaskingRecordsPanelProps) {
   const gt = useGT();
   const resolveMsg = useMessages();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
@@ -72,16 +87,6 @@ export function MaskingRecordsPanel({
   const [sourceFilter, setSourceFilter] = useState<SafeDataSourceFilter>("all");
   const [searchQuery, setSearchQuery] = useState(initialDatasetId ?? "");
   const [activeRecordId, setActiveRecordId] = useState<string | null>(initialRecordId);
-
-  const [prevInitialKey, setPrevInitialKey] = useState(
-    `${initialRecordId ?? ""}:${initialDatasetId ?? ""}`,
-  );
-  const nextInitialKey = `${initialRecordId ?? ""}:${initialDatasetId ?? ""}`;
-  if (prevInitialKey !== nextInitialKey) {
-    setPrevInitialKey(nextInitialKey);
-    setActiveRecordId(initialRecordId);
-    setSearchQuery(initialDatasetId ?? "");
-  }
 
   const records = AsyncResult.getOrElse(recordsResult, () => EMPTY_RECORDS);
   const loading = recordsResult.waiting;
@@ -95,7 +100,7 @@ export function MaskingRecordsPanel({
   if (activeRecordId !== null) {
     return (
       <MaskingRecordDetail
-        key={activeRecordId}
+        key={JSON.stringify([environmentId, activeRecordId, sourceFilter, searchQuery])}
         environmentId={environmentId}
         recordId={activeRecordId}
         sourceFilter={sourceFilter}

@@ -3,6 +3,7 @@ import {
   ThreadId,
   type SafeDataAuditRecord,
   type SafeDataRecordDetailResponse,
+  type SafeDataRecordRevealResponse,
   type SafeDataStagingDiffResponse,
 } from "@t3tools/contracts";
 import { useEffect } from "react";
@@ -297,7 +298,11 @@ it("navigates two-level masking records with lazy RAM reveal, expired message, a
     ],
   };
 
+  const pendingReveal = Promise.withResolvers<SafeDataRecordRevealResponse>();
+  const pendingStaging = Promise.withResolvers<SafeDataStagingDiffResponse>();
+  let holdReveal = false;
   const revealRecord = vi.fn().mockImplementation(async (_envId, _recId, body) => {
+    if (holdReveal) return pendingReveal.promise;
     if (body.token === tokenPhone) {
       return {
         available: true,
@@ -366,7 +371,7 @@ it("navigates two-level masking records with lazy RAM reveal, expired message, a
       customTerms: [],
       sheets: [],
     }),
-    getStagingDiff: vi.fn().mockResolvedValue(stagingDiff),
+    getStagingDiff: vi.fn(() => pendingStaging.promise),
     revealRecord,
     allowRecord,
     approveCommitStaging,
@@ -404,9 +409,17 @@ it("navigates two-level masking records with lazy RAM reveal, expired message, a
     screen.container.querySelector(`[data-safe-allow-toggle="${tokenPhone}"]`)!,
   );
   await expect.poll(() => allowRecord.mock.calls.length).toBe(1);
-  expect(allowRecord).toHaveBeenCalledWith(envId, "rec_db", { token: tokenPhone, allowed: true });
+  expect(allowRecord).toHaveBeenCalledWith(
+    envId,
+    "rec_db",
+    { token: tokenPhone, allowed: true },
+    expect.any(AbortSignal),
+  );
 
   await userEvent.click(screen.container.querySelector('[data-safe-detail-next="true"]')!);
+  await expect.element(screen.getByText("Awaiting human approval")).toBeInTheDocument();
+  await expect.element(screen.getByText("ORD-1001")).not.toBeInTheDocument();
+  await act(() => pendingStaging.resolve(stagingDiff));
   await expect.element(screen.getByText("ORD-1001")).toBeInTheDocument();
   await expect.element(screen.getByText(/客户原始订单 ORD-1001/)).toBeInTheDocument();
 
@@ -419,9 +432,64 @@ it("navigates two-level masking records with lazy RAM reveal, expired message, a
       staging_hash: "deadbeef12345678",
       commit_id: expect.any(String),
     }),
+    expect.any(AbortSignal),
   );
 
   await expect.element(page.getByText("Committed rows")).not.toBeInTheDocument();
+  await screen.rerender(<MaskingRecordsPanel environmentId={envId} initialRecordId="rec_db" />);
+  await expect.element(screen.getByText("How it was masked")).toBeInTheDocument();
+  await userEvent.click(
+    screen.container.querySelector(`[data-safe-detection-card="${tokenPhone}"]`)!,
+  );
+  await expect.element(screen.getByText("13800138000").first()).toBeInTheDocument();
+
+  holdReveal = true;
+  await userEvent.click(
+    screen.container.querySelector(`[data-safe-detection-card="${tokenName}"]`)!,
+  );
+  const oldSignal = revealRecord.mock.lastCall?.[3] as AbortSignal;
+  expect(oldSignal.aborted).toBe(false);
+  const otherEnvironment = EnvironmentId.make("env-other-with-same-record");
+  await screen.rerender(
+    <MaskingRecordsPanel environmentId={otherEnvironment} initialRecordId="rec_db" />,
+  );
+  await expect.poll(() => oldSignal.aborted).toBe(true);
+  await expect.element(screen.getByText("How it was masked")).toBeInTheDocument();
+  await expect.element(screen.getByText("13800138000")).not.toBeInTheDocument();
+  await act(() =>
+    pendingReveal.resolve({
+      available: true,
+      token: tokenName,
+      kind: "NAME",
+      plaintext: "Old environment only",
+      reason: null,
+    }),
+  );
+  await expect.element(screen.getByText("Old environment only")).not.toBeInTheDocument();
+});
+
+it("cancels an obsolete list request and preserves the newer record count", async () => {
+  const oldEnvironment = EnvironmentId.make("env-old-list");
+  const newEnvironment = EnvironmentId.make("env-new-list");
+  const pending = Promise.withResolvers<Awaited<ReturnType<SafeDataClient["listRecords"]>>>();
+  const listRecords = vi.fn<SafeDataClient["listRecords"]>((environmentId) =>
+    environmentId === oldEnvironment
+      ? pending.promise
+      : Promise.resolve({ records: [], total: 0, source: "all" }),
+  );
+  using _mocks = usingSafeDataMocks({ listRecords });
+  await using screen = await render(<MaskingRecordsPanel environmentId={oldEnvironment} />);
+  await expect.poll(() => listRecords.mock.calls.length).toBe(1);
+  const oldSignal = listRecords.mock.calls[0]?.[2];
+  expect(oldSignal?.aborted).toBe(false);
+  await screen.rerender(<MaskingRecordsPanel environmentId={newEnvironment} />);
+  await expect.poll(() => oldSignal?.aborted).toBe(true);
+  await expect
+    .poll(() => useSafeDatasetStore.getState().recordCountByEnvironmentId[newEnvironment])
+    .toBe(0);
+  useSafeDatasetStore.getState().setRecordCount(oldEnvironment, 7);
+  await act(() => pending.resolve({ records: [], total: 0, source: "all" }));
+  expect(useSafeDatasetStore.getState().recordCountByEnvironmentId[oldEnvironment]).toBe(7);
 });
 
 it("routes .xlsx to SafeData vault, keeps .xlsx.txt ordinary, and enforces fail-closed on outage in useComposerAttachmentIntake", async () => {
@@ -751,5 +819,5 @@ it("auto-loads local plaintext table for xlsx_browse records and renders 0 bytes
   await expect.element(screen.getByText("sk-live-top-key-0001")).toBeInTheDocument();
   await expect.element(screen.getByText("400000")).toBeInTheDocument();
   await expect.element(screen.getByText("Read-only DuckDB SQL · local Vault")).toBeInTheDocument();
-  expect(viewBrowseJson).toHaveBeenCalledWith(envId, "brw_billing_1");
+  expect(viewBrowseJson).toHaveBeenCalledWith(envId, "brw_billing_1", expect.any(AbortSignal));
 });

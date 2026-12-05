@@ -3,10 +3,8 @@ import type {
   EnvironmentId,
   SafeDataAuditDetectionEntry,
   SafeDataBrowseViewJsonResponse,
-  SafeDataDatasetPreviewResponse,
   SafeDataRecordDetailResponse,
   SafeDataRecordRevealResponse,
-  SafeDataStagingDiffResponse,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
@@ -23,7 +21,7 @@ import {
   ShieldAlertIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { msg } from "gt-react";
 
 import { Button } from "~/components/ui/button";
@@ -32,10 +30,8 @@ import { toastManager } from "~/components/ui/toast";
 import { useClientSettings } from "~/hooks/useSettings";
 import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { isSafeDataApiError, safeDataApi } from "./api";
-import { safeDataRecordsAtom } from "./MaskingRecordsPanel";
 import {
   categoryDotColorClass,
   formatRecordLocations,
@@ -50,103 +46,91 @@ import {
   type SafeDataSourceFilter,
 } from "./recordsModel";
 
-interface LoadedMaskingRecordDetail {
-  readonly detail: SafeDataRecordDetailResponse;
-  readonly preview: SafeDataDatasetPreviewResponse | null;
-  readonly stagingDiff: SafeDataStagingDiffResponse | null;
-  readonly stagingDiffError: string | null;
-  readonly browseView: SafeDataBrowseViewJsonResponse | null;
-  readonly browseViewError: string | null;
-}
-
-async function fetchMaskingRecordBundle(
+type RecordScope = [
   environmentId: EnvironmentId,
   recordId: string,
   sourceFilter: SafeDataSourceFilter,
-): Promise<LoadedMaskingRecordDetail> {
-  let detail = await safeDataApi.getRecord(environmentId, recordId, sourceFilter);
-  let stagingDiff: SafeDataStagingDiffResponse | null = null;
-  let stagingDiffError: string | null = null;
-  let browseView: SafeDataBrowseViewJsonResponse | null = null;
-  let browseViewError: string | null = null;
-  let preview: SafeDataDatasetPreviewResponse | null = null;
+];
 
-  const stagingId = detail.staging?.staging_id ?? detail.staging_id;
-  const shouldLoadPreview =
-    detail.diffBlocks.length === 0 &&
-    detail.dataset_id !== null &&
-    detail.browse_id === null &&
-    detail.staging_id === null &&
-    detail.metadata.tool !== "xlsx_query_masked";
-
-  await Promise.all([
-    stagingId
-      ? safeDataApi
-          .getStagingDiff(environmentId, stagingId, { offset: 0, limit: 50 })
-          .then((diff) => {
-            stagingDiff = diff;
-          })
-          .catch((error: unknown) => {
-            stagingDiffError =
-              isSafeDataApiError(error) || error instanceof Error
-                ? error.message
-                : m(msg("Could not load staging plaintext diff."));
-          })
-      : Promise.resolve(),
-    detail.browse_id
-      ? safeDataApi
-          .viewBrowseJson(environmentId, detail.browse_id)
-          .then((view) => {
-            browseView = view;
-          })
-          .catch((error: unknown) => {
-            browseViewError =
-              isSafeDataApiError(error) || error instanceof Error
-                ? error.message
-                : m(msg("Browse snapshot not found or expired."));
-          })
-      : Promise.resolve(),
-    shouldLoadPreview && detail.dataset_id
-      ? safeDataApi
-          .previewDataset(environmentId, detail.dataset_id, { limit: 15 })
-          .then(async (datasetPreview) => {
-            preview = datasetPreview;
-            const hasDetectedSpans = datasetPreview.sheets.some((sheet) =>
-              sheet.rows.some((row) => Object.keys(row.spans).length > 0),
-            );
-            if (detail.detections.length === 0 && hasDetectedSpans) {
-              const refreshed = await safeDataApi
-                .getRecord(environmentId, recordId, sourceFilter)
-                .catch(() => null);
-              if (refreshed !== null) {
-                detail = refreshed;
-                appAtomRegistry.refresh(safeDataRecordsAtom(environmentId));
-              }
-            }
-          })
-          .catch(() => undefined)
-      : Promise.resolve(),
-  ]);
-
-  return { detail, preview, stagingDiff, stagingDiffError, browseView, browseViewError };
+function recordRequest<A>(
+  label: string,
+  load: (key: string, signal: AbortSignal) => Promise<A>,
+  fallback: () => string,
+) {
+  return Atom.family((key: string | null) => {
+    const request: Effect.Effect<A | null, string> =
+      key === null
+        ? Effect.succeed(null)
+        : Effect.tryPromise({
+            try: (signal) => load(key, signal),
+            catch: (error: unknown) =>
+              isSafeDataApiError(error) || error instanceof Error ? error.message : fallback(),
+          });
+    return Atom.make(request).pipe(
+      Atom.setIdleTTL(0),
+      Atom.withLabel(`web:safe-data:${label}:${key}`),
+    );
+  });
 }
 
-const safeDataRecordDetailAtom = Atom.family((key: string) => {
-  const [environmentId, recordId, sourceFilter] = JSON.parse(key) as [
-    EnvironmentId,
-    string,
-    SafeDataSourceFilter,
-  ];
-  return Atom.make(
-    Effect.tryPromise({
-      try: () => fetchMaskingRecordBundle(environmentId, recordId, sourceFilter),
-      catch: (error: unknown) =>
-        isSafeDataApiError(error) || error instanceof Error
-          ? error.message
-          : m(msg("Could not load masking record details.")),
-    }),
-  ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web:safe-data:record-detail:${key}`));
-});
+const recordDetailAtom = recordRequest(
+  "record-detail",
+  (key, signal) => {
+    const [environmentId, recordId, filter] = JSON.parse(key) as RecordScope;
+    return safeDataApi.getRecord(environmentId, recordId, filter, signal);
+  },
+  () => m(msg("Could not load masking record details.")),
+);
+
+const stagingDiffAtom = recordRequest(
+  "record-staging-diff",
+  (key, signal) => {
+    const [environmentId, , , stagingId] = JSON.parse(key) as [...RecordScope, string];
+    return safeDataApi.getStagingDiff(environmentId, stagingId, { offset: 0, limit: 50 }, signal);
+  },
+  () => m(msg("Could not load staging plaintext diff.")),
+);
+
+const browseViewAtom = recordRequest(
+  "record-browse-view",
+  (key, signal) => {
+    const [environmentId, , , browseId] = JSON.parse(key) as [...RecordScope, string];
+    return safeDataApi.viewBrowseJson(environmentId, browseId, signal);
+  },
+  () => m(msg("Browse snapshot not found or expired.")),
+);
+
+const datasetPreviewAtom = recordRequest(
+  "record-dataset-preview",
+  async (key, signal) => {
+    const [environmentId, recordId, filter, datasetId, missingDetections] = JSON.parse(key) as [
+      ...RecordScope,
+      string,
+      boolean,
+    ];
+    const preview = await safeDataApi.previewDataset(
+      environmentId,
+      datasetId,
+      { limit: 15 },
+      signal,
+    );
+    signal.throwIfAborted();
+    const hasDetectedSpans = preview.sheets.some((sheet) =>
+      sheet.rows.some((row) => Object.keys(row.spans).length > 0),
+    );
+    const detail =
+      missingDetections && hasDetectedSpans
+        ? await safeDataApi.getRecord(environmentId, recordId, filter, signal).catch(() => null)
+        : null;
+    signal.throwIfAborted();
+    return { preview, detail };
+  },
+  () => m(msg("Could not load masking record details.")),
+);
+
+function getRecordRequestError<A>(result: AsyncResult.AsyncResult<A, string>): string | null {
+  return result._tag === "Failure" ? String(Cause.squash(result.cause)) : null;
+}
 
 export function MaskingRecordDetail({
   environmentId,
@@ -166,35 +150,68 @@ export function MaskingRecordDetail({
   const gt = useGT();
   const resolveMsg = useMessages();
   const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
-  const detailResult = useAtomValue(
-    safeDataRecordDetailAtom(JSON.stringify([environmentId, recordId, sourceFilter])),
-  );
+  const recordScope: RecordScope = [environmentId, recordId, sourceFilter];
+  const detailResult = useAtomValue(recordDetailAtom(JSON.stringify(recordScope)));
   const loaded = AsyncResult.getOrElse(detailResult, () => null);
   const [detailOverride, setDetailOverride] = useState<SafeDataRecordDetailResponse | null>(null);
-  const [stagingDiffOverride, setStagingDiffOverride] = useState<
-    SafeDataStagingDiffResponse | null | undefined
-  >(undefined);
-  const [browseViewOverride, setBrowseViewOverride] = useState<
-    SafeDataBrowseViewJsonResponse | null | undefined
-  >(undefined);
+  const [browseViewOverride, setBrowseViewOverride] =
+    useState<SafeDataBrowseViewJsonResponse | null>(null);
   const [browseViewErrorOverride, setBrowseViewErrorOverride] = useState<string | null | undefined>(
     undefined,
   );
 
-  const detail = detailOverride ?? loaded?.detail ?? null;
-  const preview = loaded?.preview ?? null;
-  const stagingDiff =
-    stagingDiffOverride !== undefined ? stagingDiffOverride : (loaded?.stagingDiff ?? null);
-  const stagingDiffError = loaded?.stagingDiffError ?? null;
-  const browseView =
-    browseViewOverride !== undefined ? browseViewOverride : (loaded?.browseView ?? null);
+  const baseDetail = detailOverride ?? loaded;
+  const stagingId =
+    baseDetail?.status === "discarded"
+      ? null
+      : (baseDetail?.staging?.staging_id ?? baseDetail?.staging_id);
+  const browseId = baseDetail?.browse_id;
+  const previewDatasetId =
+    baseDetail &&
+    baseDetail.diffBlocks.length === 0 &&
+    browseId === null &&
+    baseDetail.staging_id === null &&
+    baseDetail.metadata.tool !== "xlsx_query_masked"
+      ? baseDetail.dataset_id
+      : null;
+
+  const stagingResult = useAtomValue(
+    stagingDiffAtom(stagingId ? JSON.stringify([...recordScope, stagingId]) : null),
+  );
+  const browseResult = useAtomValue(
+    browseViewAtom(browseId ? JSON.stringify([...recordScope, browseId]) : null),
+  );
+  const previewResult = useAtomValue(
+    datasetPreviewAtom(
+      previewDatasetId
+        ? JSON.stringify([...recordScope, previewDatasetId, loaded?.detections.length === 0])
+        : null,
+    ),
+  );
+
+  const previewBundle = AsyncResult.getOrElse(previewResult, () => null);
+  const detail = detailOverride ?? previewBundle?.detail ?? loaded;
+  const preview = previewBundle?.preview ?? null;
+  const stagingDiff = AsyncResult.getOrElse(stagingResult, () => null);
+  const stagingDiffError = getRecordRequestError(stagingResult);
+  const browseView = browseViewOverride ?? AsyncResult.getOrElse(browseResult, () => null);
   const browseViewError =
-    browseViewErrorOverride !== undefined
-      ? browseViewErrorOverride
-      : (loaded?.browseViewError ?? null);
+    browseViewErrorOverride === undefined
+      ? getRecordRequestError(browseResult)
+      : browseViewErrorOverride;
   const loading = detailResult.waiting && detail === null;
-  const loadError =
-    detailResult._tag === "Failure" ? String(Cause.squash(detailResult.cause)) : null;
+  const loadError = getRecordRequestError(detailResult);
+
+  const actionRequests = useRef<AbortController | null>(null);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Cancel record actions when their mounted scope closes.
+  useEffect(() => {
+    const controller = new AbortController();
+    actionRequests.current = controller;
+    return () => {
+      controller.abort();
+      actionRequests.current = null;
+    };
+  }, []);
 
   const [viewMode, setViewMode] = useState<SafeDataDetailViewMode>("split");
   const [selectedToken, setSelectedToken] = useState<string | null>(null);
@@ -209,18 +226,22 @@ export function MaskingRecordDetail({
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const requestReveal = (token: string) => {
-    if (!detail || !token || token in revealedByToken || revealingTokens.has(token)) return;
+    const signal = actionRequests.current?.signal;
+    if (!signal || !detail || !token || token in revealedByToken || revealingTokens.has(token))
+      return;
     setRevealingTokens((prev) => {
       const next = new Set(prev);
       next.add(token);
       return next;
     });
     void safeDataApi
-      .revealRecord(environmentId, detail.record_id, { token })
+      .revealRecord(environmentId, detail.record_id, { token }, signal)
       .then((res) => {
+        if (signal.aborted) return;
         setRevealedByToken((prev) => ({ ...prev, [token]: res }));
       })
       .catch((error: unknown) => {
+        if (signal.aborted) return;
         const message =
           isSafeDataApiError(error) || error instanceof Error
             ? error.message
@@ -233,6 +254,7 @@ export function MaskingRecordDetail({
         });
       })
       .finally(() => {
+        if (signal.aborted) return;
         setRevealingTokens((prev) => {
           const next = new Set(prev);
           next.delete(token);
@@ -247,21 +269,29 @@ export function MaskingRecordDetail({
   };
 
   const handleToggleAllow = (det: SafeDataAuditDetectionEntry) => {
-    if (!detail || actionBusy) return;
+    const signal = actionRequests.current?.signal;
+    if (!signal || !detail || actionBusy) return;
     setActionBusy(`allow:${det.token}`);
     void safeDataApi
-      .allowRecord(environmentId, detail.record_id, {
-        token: det.token,
-        allowed: !det.allowed,
-      })
+      .allowRecord(
+        environmentId,
+        detail.record_id,
+        {
+          token: det.token,
+          allowed: !det.allowed,
+        },
+        signal,
+      )
       .then((res) => {
+        if (signal.aborted) return;
         setDetailOverride((prev) => {
-          const base = prev ?? loaded?.detail ?? null;
-          return base ? { ...base, ...res.record } : base;
+          const base = prev ?? detail;
+          return { ...base, ...res.record };
         });
         onRecordMutated();
       })
       .catch((error: unknown) => {
+        if (signal.aborted) return;
         toastManager.add({
           type: "error",
           title: m(msg("Could not update allowlist")),
@@ -273,6 +303,7 @@ export function MaskingRecordDetail({
         });
       })
       .finally(() => {
+        if (signal.aborted) return;
         setActionBusy(null);
       });
   };
@@ -285,27 +316,37 @@ export function MaskingRecordDetail({
     stagingDiff.stagingId === detail.staging.staging_id;
 
   const handleApproveCommit = () => {
-    if (!detail || !detail.staging || !stagingDiffReady || !stagingDiff || actionBusy) return;
+    const signal = actionRequests.current?.signal;
+    if (!signal || !detail || !detail.staging || !stagingDiffReady || !stagingDiff || actionBusy)
+      return;
     const stagingId = stagingDiff.stagingId;
     setActionBusy("approve");
     void safeDataApi
-      .approveCommitStaging(environmentId, stagingId, {
-        staging_hash: stagingDiff.stagingHash,
-        ...(stagingDiff.commitId ? { commit_id: stagingDiff.commitId } : {}),
-      })
+      .approveCommitStaging(
+        environmentId,
+        stagingId,
+        {
+          staging_hash: stagingDiff.stagingHash,
+          ...(stagingDiff.commitId ? { commit_id: stagingDiff.commitId } : {}),
+        },
+        signal,
+      )
       .then((res) => {
+        if (signal.aborted) return;
         setActionNotice(
           res.alreadyCommitted
             ? m(msg`Already committed (${{ rows: res.rowsAffected }} rows)`)
             : m(msg`Atomically committed ${{ rows: res.rowsAffected }} rows`),
         );
         return safeDataApi
-          .getRecord(environmentId, detail.record_id, sourceFilter)
+          .getRecord(environmentId, detail.record_id, sourceFilter, signal)
           .then((fresh) => {
+            if (signal.aborted) return;
             setDetailOverride(fresh);
             onRecordMutated();
           })
           .catch(() => {
+            if (signal.aborted) return;
             onRecordMutated();
             toastManager.add({
               type: "warning",
@@ -320,6 +361,7 @@ export function MaskingRecordDetail({
           });
       })
       .catch((error: unknown) => {
+        if (signal.aborted) return;
         toastManager.add({
           type: "error",
           title: m(msg("Staging commit failed (rolled back)")),
@@ -331,27 +373,31 @@ export function MaskingRecordDetail({
         });
       })
       .finally(() => {
+        if (signal.aborted) return;
         setActionBusy(null);
       });
   };
 
   const handleDiscardStaging = () => {
-    if (!detail || !detail.staging || actionBusy) return;
+    const signal = actionRequests.current?.signal;
+    if (!signal || !detail || !detail.staging || actionBusy) return;
     const stagingId = detail.staging.staging_id;
     setActionBusy("discard");
     void safeDataApi
-      .discardStaging(environmentId, stagingId)
+      .discardStaging(environmentId, stagingId, signal)
       .then(() => {
+        if (signal.aborted) return;
         setActionNotice(m(msg("Staging discarded; target database untouched.")));
         return safeDataApi
-          .getRecord(environmentId, detail.record_id, sourceFilter)
+          .getRecord(environmentId, detail.record_id, sourceFilter, signal)
           .then((fresh) => {
+            if (signal.aborted) return;
             setDetailOverride(fresh);
-            setStagingDiffOverride(null);
             onRecordMutated();
           });
       })
       .catch((error: unknown) => {
+        if (signal.aborted) return;
         toastManager.add({
           type: "error",
           title: m(msg("Could not discard staging")),
@@ -363,19 +409,23 @@ export function MaskingRecordDetail({
         });
       })
       .finally(() => {
+        if (signal.aborted) return;
         setActionBusy(null);
       });
   };
 
   const handleDownloadExport = () => {
-    if (!detail?.export_id || actionBusy) return;
+    const signal = actionRequests.current?.signal;
+    if (!signal || !detail?.export_id || actionBusy) return;
     setActionBusy("download");
     void safeDataApi
-      .downloadExport(environmentId, detail.export_id, `${detail.export_id}.xlsx`)
+      .downloadExport(environmentId, detail.export_id, `${detail.export_id}.xlsx`, signal)
       .then(({ filename }) => {
+        if (signal.aborted) return;
         setActionNotice(m(msg`Downloaded ${{ filename }}`));
       })
       .catch((error: unknown) => {
+        if (signal.aborted) return;
         toastManager.add({
           type: "error",
           title: m(msg("Export download failed")),
@@ -387,22 +437,26 @@ export function MaskingRecordDetail({
         });
       })
       .finally(() => {
+        if (signal.aborted) return;
         setActionBusy(null);
       });
   };
 
   const handleOpenBrowseView = () => {
-    if (!detail?.browse_id || actionBusy) return;
+    const signal = actionRequests.current?.signal;
+    if (!signal || !detail?.browse_id || actionBusy) return;
     setActionBusy("browse");
     setBrowseViewErrorOverride(null);
     void safeDataApi
-      .viewBrowseJson(environmentId, detail.browse_id)
+      .viewBrowseJson(environmentId, detail.browse_id, signal)
       .then((data) => {
+        if (signal.aborted) return;
         setBrowseViewOverride(data);
         setBrowseViewErrorOverride(null);
         setActionNotice(m(msg`Loaded local plaintext table (${{ rows: data.rowCount }} rows)`));
       })
       .catch((error: unknown) => {
+        if (signal.aborted) return;
         const message =
           isSafeDataApiError(error) || error instanceof Error
             ? error.message
@@ -416,6 +470,7 @@ export function MaskingRecordDetail({
         });
       })
       .finally(() => {
+        if (signal.aborted) return;
         setActionBusy(null);
       });
   };
@@ -888,7 +943,12 @@ export function MaskingRecordDetail({
             </div>
           )}
 
-          {stagingDiffError ? (
+          {stagingResult.waiting ? (
+            <div className="flex items-center gap-2 text-sm text-muted-foreground">
+              <Spinner size="sm" aria-hidden="true" />
+              <T>Loading masking details…</T>
+            </div>
+          ) : stagingDiffError ? (
             <div className="mt-3 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive">
               <T>
                 Failed to load staging plaintext diff; approval is locked until diff loads:{" "}

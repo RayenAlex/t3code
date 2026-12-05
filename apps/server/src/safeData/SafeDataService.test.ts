@@ -3,6 +3,7 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -126,122 +127,155 @@ describe("SafeDataService and DocumentText guard", () => {
     ).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.live(
-    "discovers runtime.json, bypasses HTTP_PROXY on loopback, and refuses 3xx redirects",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const path = yield* Path.Path;
-          const server = yield* HttpServer.HttpServer;
-          const dataDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-safedata-runtime-" });
-          const panelToken = "panel_token_secret_0123456789abcdef0123456789abcdef";
-          const seenAuthHeaders: Array<string | undefined> = [];
-
-          yield* server.serve(
-            Effect.gen(function* () {
-              const request = yield* HttpServerRequest.HttpServerRequest;
-              seenAuthHeaders.push(request.headers.authorization);
-              if (request.url === "/health") {
-                if (request.headers.authorization !== `Bearer ${panelToken}`) {
-                  return HttpServerResponse.text(JSON.stringify({ detail: "unauthorized" }), {
-                    status: 401,
-                    headers: { "content-type": "application/json" },
-                  });
-                }
-                return HttpServerResponse.text(
-                  JSON.stringify({
-                    status: "ok",
-                    pid: process.pid,
-                    version: "0.1.0",
-                    started_at: "2026-12-04T00:00:00Z",
-                    role: "panel",
-                  }),
-                  { status: 200, headers: { "content-type": "application/json" } },
-                );
-              }
-              if (request.url === "/redirect-test") {
-                return HttpServerResponse.redirect("http://evil.example/", { status: 302 });
-              }
-              return HttpServerResponse.text(JSON.stringify({ ok: true }), {
-                status: 200,
-                headers: { "content-type": "application/json" },
-              });
-            }),
-          );
-
-          if (!NetAddress.isInetAddress(server.address)) {
-            return yield* Effect.die(new Error("Expected InetAddress"));
-          }
-
-          yield* fs.writeFileString(
-            path.join(dataDir, "runtime.json"),
-            JSON.stringify({
-              pid: process.pid,
-              host: "127.0.0.1",
-              port: server.address.port,
-              bridge_token: "bridge_token_secret_0123456789abcdef0123456789abcdef",
-              panel_token: panelToken,
-              started_at: "2026-12-04T00:00:00Z",
-              version: "0.1.0",
-              data_dir: dataDir,
-            }),
-          );
-
-          const layer = SafeDataService.layer.pipe(
-            Layer.provideMerge(
-              ServerSettings.layerTest({
-                safeData: {
-                  enabled: true,
-                  defaultTier: "L1",
-                  blockProtectedSpreadsheets: true,
-                  daemonEndpoint: "",
-                  daemonCommand: "",
-                  daemonDataDir: dataDir,
-                  daemonPort: null,
-                  autoStartDaemon: false,
-                },
-              }),
+  it.live("probes loopback directly, refuses redirects, and closes stalled response bodies", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const server = yield* HttpServer.HttpServer;
+        const dataDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-safedata-runtime-" });
+        const panelToken = "panel_token_secret_0123456789abcdef0123456789abcdef";
+        const seenAuthHeaders: Array<string | undefined> = [];
+        let stallHealth = false;
+        const healthClosed = yield* Deferred.make<void>();
+        const proxyClosed = yield* Deferred.make<void>();
+        const stalledJson = (closed: Deferred.Deferred<void>) =>
+          HttpServerResponse.stream(
+            Stream.make(new TextEncoder().encode('{"status":')).pipe(
+              Stream.concat(Stream.never),
+              Stream.ensuring(Deferred.succeed(closed, undefined)),
             ),
-            Layer.provideMerge(
-              Layer.succeed(HostProcess.Environment, {
-                ...process.env,
-                HTTP_PROXY: "http://127.0.0.1:1",
-                HTTPS_PROXY: "http://127.0.0.1:1",
-              }),
-            ),
-            Layer.provideMerge(NodeServices.layer),
+            { contentType: "application/json" },
           );
 
-          const result = yield* Effect.gen(function* () {
-            const service = yield* SafeDataService.SafeDataService;
-            const health = yield* service.health;
-            const okResp = yield* service.forward({
-              method: "GET",
-              upstreamPath: "/records",
-              headers: {},
+        yield* server.serve(
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            seenAuthHeaders.push(request.headers.authorization);
+            if (request.url === "/records-stall") return stalledJson(proxyClosed);
+            if (request.url === "/health") {
+              if (stallHealth) return stalledJson(healthClosed);
+              if (request.headers.authorization !== `Bearer ${panelToken}`) {
+                return HttpServerResponse.text(JSON.stringify({ detail: "unauthorized" }), {
+                  status: 401,
+                  headers: { "content-type": "application/json" },
+                });
+              }
+              return HttpServerResponse.text(
+                JSON.stringify({
+                  status: "ok",
+                  pid: process.pid,
+                  version: "0.1.0",
+                  started_at: "2026-12-04T00:00:00Z",
+                  role: "panel",
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            if (request.url === "/redirect-test") {
+              return HttpServerResponse.redirect("http://evil.example/", { status: 302 });
+            }
+            return HttpServerResponse.text(JSON.stringify({ ok: true }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
             });
-            const chunks = yield* okResp.body.pipe(Stream.runCollect);
-            const redirectError = yield* Effect.flip(
-              service.forward({
-                method: "GET",
-                upstreamPath: "/redirect-test",
-                headers: {},
-              }),
-            );
-            return { health, okStatus: okResp.status, chunks, redirectError };
-          }).pipe(Effect.provide(layer));
+          }),
+        );
 
-          expect(result.health.status).toBe("ok");
-          expect(result.okStatus).toBe(200);
-          expect(result.chunks.length).toBeGreaterThan(0);
-          expect(seenAuthHeaders.every((header) => header === `Bearer ${panelToken}`)).toBe(true);
-          expect(result.redirectError._tag).toBe("SafeDataProxyError");
-          if (result.redirectError._tag === "SafeDataProxyError") {
-            expect(result.redirectError.reason).toBe("redirect_refused");
-          }
-        }),
-      ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeHttpServer.layerTest))),
+        if (!NetAddress.isInetAddress(server.address)) {
+          return yield* Effect.die(new Error("Expected InetAddress"));
+        }
+
+        yield* fs.writeFileString(
+          path.join(dataDir, "runtime.json"),
+          JSON.stringify({
+            pid: process.pid,
+            host: "127.0.0.1",
+            port: server.address.port,
+            bridge_token: "bridge_token_secret_0123456789abcdef0123456789abcdef",
+            panel_token: panelToken,
+            started_at: "2026-12-04T00:00:00Z",
+            version: "0.1.0",
+            data_dir: dataDir,
+          }),
+        );
+
+        const layer = SafeDataService.layerWithOptions({ proxyBodyIdleTimeoutMs: 150 }).pipe(
+          Layer.provideMerge(
+            ServerSettings.layerTest({
+              safeData: {
+                enabled: true,
+                defaultTier: "L1",
+                blockProtectedSpreadsheets: true,
+                daemonEndpoint: "",
+                daemonCommand: "",
+                daemonDataDir: dataDir,
+                daemonPort: null,
+                autoStartDaemon: false,
+              },
+            }),
+          ),
+          Layer.provideMerge(
+            Layer.succeed(HostProcess.Environment, {
+              ...process.env,
+              HTTP_PROXY: "http://127.0.0.1:1",
+              HTTPS_PROXY: "http://127.0.0.1:1",
+            }),
+          ),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        const result = yield* Effect.gen(function* () {
+          const service = yield* SafeDataService.SafeDataService;
+          const health = yield* service.health;
+          const okResp = yield* service.forward({
+            method: "GET",
+            upstreamPath: "/records",
+            headers: {},
+          });
+          const chunks = yield* okResp.body.pipe(Stream.runCollect);
+          const redirectError = yield* Effect.flip(
+            service.forward({
+              method: "GET",
+              upstreamPath: "/redirect-test",
+              headers: {},
+            }),
+          );
+          const stalled = yield* service.forward({
+            method: "GET",
+            upstreamPath: "/records-stall",
+            headers: {},
+          });
+          expect(stalled.status).toBe(200);
+          const proxiedChunks: Uint8Array[] = [];
+          const proxyError = yield* stalled.body.pipe(
+            Stream.runForEach((chunk) => Effect.sync(() => void proxiedChunks.push(chunk))),
+            Effect.flip,
+          );
+          expect(proxyError.reason).toBe("upstream_error");
+          expect(new TextDecoder().decode(proxiedChunks[0])).toBe('{"status":');
+          yield* Deferred.await(proxyClosed).pipe(Effect.timeout("1 second"));
+
+          stallHealth = true;
+          const healthError = yield* service.ensureReady.pipe(
+            Effect.flip,
+            Effect.timeout("3 seconds"),
+          );
+          expect(healthError).toBeInstanceOf(SafeDataService.SafeDataDaemonUnavailableError);
+          yield* Deferred.await(healthClosed).pipe(Effect.timeout("1 second"));
+          return { health, okStatus: okResp.status, chunks, redirectError };
+        }).pipe(Effect.provide(layer));
+
+        expect(result.health.status).toBe("ok");
+        expect(result.okStatus).toBe(200);
+        expect(result.chunks.length).toBeGreaterThan(0);
+        expect(seenAuthHeaders.every((header) => header === `Bearer ${panelToken}`)).toBe(true);
+        expect(result.redirectError._tag).toBe("SafeDataProxyError");
+        if (result.redirectError._tag === "SafeDataProxyError") {
+          expect(result.redirectError.reason).toBe("redirect_refused");
+        }
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeHttpServer.layerTest))),
   );
 
   it.live("spawns a host-owned daemon outside ACP with PYTHONUTF8=1 when missing", () =>

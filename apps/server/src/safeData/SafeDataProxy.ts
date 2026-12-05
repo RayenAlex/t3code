@@ -253,17 +253,11 @@ const safeDataProxyHandler = Effect.gen(function* () {
     });
   }
 
-  return HttpServerResponse.stream(
-    proxied.body.pipe(
-      Stream.catchIf(SafeDataService.isSafeDataProxyError, () => Stream.empty),
-      Stream.orDie,
-    ),
-    {
-      status: proxied.status,
-      headers: responseHeaders,
-      ...(responseHeaders["content-type"] ? { contentType: responseHeaders["content-type"] } : {}),
-    },
-  );
+  return HttpServerResponse.stream(proxied.body.pipe(Stream.orDie), {
+    status: proxied.status,
+    headers: responseHeaders,
+    ...(responseHeaders["content-type"] ? { contentType: responseHeaders["content-type"] } : {}),
+  });
 }).pipe(
   Effect.catchTags({
     EnvironmentAuthInvalidError: HttpServerRespondable.toResponse,
