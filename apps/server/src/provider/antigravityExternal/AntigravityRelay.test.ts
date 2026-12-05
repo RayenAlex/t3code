@@ -187,14 +187,20 @@ function withRelay(
 }
 
 describe("isolated Cloud Code relay", () => {
-  it.live("denies direct Cloud Code and telemetry tunnels", () =>
+  it.live("denies non-OAuth CONNECT routes and browser-origin OAuth CONNECT", () =>
     withRelay(externalExecutor, async (endpoint, calls) => {
-      for (const path of [
-        "daily-cloudcode-pa.googleapis.com:443",
-        "telemetry.example.invalid:443",
-      ]) {
+      for (const [path, origin] of [
+        ["daily-cloudcode-pa.googleapis.com:443", undefined],
+        ["telemetry.example.invalid:443", undefined],
+        ["oauth2.googleapis.com:80", undefined],
+        ["oauth2.googleapis.com:443", "https://panel.example"],
+      ] as const) {
         const code = await new Promise<number | undefined>((resolve, reject) => {
-          const request = NodeHttp.request(new URL(endpoint).origin, { method: "CONNECT", path });
+          const request = NodeHttp.request(new URL(endpoint).origin, {
+            method: "CONNECT",
+            path,
+            ...(origin === undefined ? {} : { headers: { Origin: origin } }),
+          });
           request.once("connect", (response, socket) => {
             socket.destroy();
             resolve(response.statusCode);
@@ -295,10 +301,13 @@ describe("isolated Cloud Code relay", () => {
         const executorId = Object.keys(catalogue.models)[1]!;
         const count = await post(endpoint, "/v1internal:countTokens", request(executorId));
         expect(count.status).toBe(200);
-        expect(await count.json()).toMatchObject({ totalTokens: expect.any(Number) });
+        const estimated = await count.json();
         expect(calls).toHaveLength(1);
         const generated = await post(endpoint, "/v1internal:generateContent", request(executorId));
         expect(generated.status).toBe(200);
+        expect(estimated).toEqual({
+          totalTokens: Buffer.byteLength(JSON.stringify(calls[1]?.body)),
+        });
         expect(await generated.json()).toMatchObject({
           response: {
             candidates: [

@@ -553,6 +553,26 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
     }),
   );
 
+  it.effect("uses the installed desktop CLI fallback on macOS and Windows", () =>
+    Effect.gen(function* () {
+      const desktopPaths = [
+        ["darwin", "/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs"],
+        ["win32", "/LocalAppData/Programs/ZCode/resources/glm/zcode.cjs"],
+      ] as const;
+      const fs = makeMemoryFs(Object.fromEntries(desktopPaths.map(([, path]) => [path, ""])));
+      for (const [platform, cli] of desktopPaths) {
+        const resolved = yield* resolveZcodePaths({
+          settings: decodeSettings({}),
+          environment: { LOCALAPPDATA: "/LocalAppData" },
+          homeDirectory: "/home/tester",
+          platform,
+          nodeExecutable: "/usr/local/bin/node",
+        }).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.provide(Path.layer));
+        assert.equal(resolved.cliBinaryPath, cli);
+      }
+    }),
+  );
+
   it.effect(
     "uses resolveNodeExecutable rather than process.execPath for JS bridges in packaged mode",
     () =>

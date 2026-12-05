@@ -30,7 +30,10 @@ import {
 import { sseData, type RelayFrame } from "./RelayWire.ts";
 
 const cloudCodeOrigin = "https://daily-cloudcode-pa.googleapis.com";
-const authTunnelHosts = new Set(["oauth2.googleapis.com:443", "accounts.google.com:443"]);
+const oauthTunnelHostsByAuthority = new Map([
+  ["oauth2.googleapis.com:443", "oauth2.googleapis.com"],
+  ["accounts.google.com:443", "accounts.google.com"],
+]);
 const maxRequestBytes = 24 * 1024 * 1024;
 const maxControlBytes = 4 * 1024 * 1024;
 const maxActive = 32;
@@ -473,7 +476,7 @@ async function start(
       }
       const observe = (part: unknown) => ledger.record(projected.request.sessionId, owner, part);
 
-      const estimateTranslatedBodyUtf8Bytes = (translatedBody: unknown): number =>
+      const estimateTranslatedTokenUpperBound = (translatedBody: unknown): number =>
         Buffer.byteLength(JSON.stringify(translatedBody));
 
       const dispatchTranslatedSseBackend = async (options: {
@@ -492,7 +495,7 @@ async function start(
       }) => {
         if (route === "count") {
           writeJson(response, 200, {
-            totalTokens: estimateTranslatedBodyUtf8Bytes(options.translated.body),
+            totalTokens: estimateTranslatedTokenUpperBound(options.translated.body),
           });
           return;
         }
@@ -818,12 +821,12 @@ async function start(
   server.maxConnections = 96;
   server.on("connection", track);
   server.on("connect", (request, socket, firstBytes) => {
-    const target = request.url?.toLowerCase();
-    if (!target || !authTunnelHosts.has(target) || request.headers.origin !== undefined) {
+    const targetHost = oauthTunnelHostsByAuthority.get(request.url?.toLowerCase() ?? "");
+    if (!targetHost || request.headers.origin !== undefined) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
-    const tunnel = NodeNet.connect({ host: target.slice(0, -4), port: 443 });
+    const tunnel = NodeNet.connect({ host: targetHost, port: 443 });
     track(tunnel);
     socket.on("error", () => tunnel.destroy());
     socket.once("close", () => tunnel.destroy());

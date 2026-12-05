@@ -415,6 +415,20 @@ describe("ClaudeAdapterV2 runtime query policy", () => {
       ClaudeAdapterV2.resolveClaudeTaskProgressMode({ CLAUDE_CODE_ENABLE_TODO_TOOLS: "false" }),
       { mode: "disabled", enableTodoToolsEnv: false },
     );
+    assert.deepEqual(
+      ClaudeAdapterV2.resolveClaudeTaskProgressMode({
+        CLAUDE_CODE_ENABLE_TODO_TOOLS: "  NO  ",
+        CLAUDE_CODE_ENABLE_TASKS: "1",
+      }),
+      { mode: "disabled", enableTodoToolsEnv: false },
+    );
+    assert.deepEqual(
+      ClaudeAdapterV2.resolveClaudeTaskProgressMode({
+        CLAUDE_CODE_ENABLE_TODO_TOOLS: "1",
+        CLAUDE_CODE_ENABLE_TASKS: "FALSE",
+      }),
+      { mode: "todo_write", enableTodoToolsEnv: false },
+    );
   });
 
   it("makes a resumed Claude session wait for its MCP servers before the first request", () => {

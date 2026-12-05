@@ -233,6 +233,20 @@ describe("Antigravity process environment", () => {
     expect(personal.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
   });
 
+  it("keeps the real SSH marker for personal auth and disables interactive CLI updates", () => {
+    const sshConnection = "192.0.2.1 12345 192.0.2.2 22";
+    const spawn = buildAntigravityAcpSpawnInput({
+      installation: { executablePath: "/usr/bin/agy" },
+      profile,
+      cwd: "/project",
+      baseEnv: { SSH_CONNECTION: sshConnection, AGY_CLI_DISABLE_AUTO_UPDATE: "1" },
+      auth: { authMethod: "oauth-personal", apiKey: "", gcpProject: "", gcpLocation: "" },
+    });
+    expect(spawn.env?.SSH_CONNECTION).toBe(sshConnection);
+    expect(spawn.env?.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe("1");
+    expect(spawn.env?.AGY_CLI_DISABLE_AUTO_UPDATE).toBe("true");
+  });
+
   it.effect("keeps accounts separate even when instance IDs differ only by case", () =>
     Effect.gen(function* () {
       const first = yield* resolveAntigravityInstanceDirectories(
