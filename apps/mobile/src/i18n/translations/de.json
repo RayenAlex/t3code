@@ -917,6 +917,7 @@
     ["archivedCount"],
     " archiviert"
   ],
+  "48d819eee122a20e": "Server-Update erforderlich",
   "b8c3967e1a2dc2ea": "Speicher isoliert",
   "ec6dfb10449c5631": "Projektspeicher wird geladen…",
   "9bc4994415a952cd": "Keine archivierten Speichereinträge",
@@ -2503,7 +2504,7 @@
   "aafa0103b4417be4": "Für dieses Projekt explizit deaktiviert.",
   "7d4462a3c8b460cb": "Für dieses Projekt überschrieben.",
   "91cf62d2ac98ffe9": "Von der Umgebungseinstellung geerbt.",
-  "395d7976320d4e58": "Integrierter Standardwert (Aus) wird verwendet.",
+  "bd89944128830256": "Integrierter Standard (Auto) wird verwendet.",
   "11c522fba8ad066f": ["Erben (", ["mode"], ")"],
   "df0f648a4dd97400": "Umgebungsstandard für den Projektspeicher verwenden.",
   "96c0c5d0c4c0d964": "Projektspeicher durchsuchen",
@@ -4698,6 +4699,7 @@
   "c3ebf54d06929c29": [["label"], " aus"],
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Nutzung",
+  "88c67f948fc2492a": "Der Server dieser Umgebung unterstützt das Projektgedächtnis noch nicht. Aktualisiere den T3 Code-Server und starte ihn neu, um es zu aktivieren.",
   "a4656c0da1840e7b": [
     ["names"],
     " erfordert ",
@@ -11424,6 +11426,7 @@
   "8451b629b604f32b": [["width"], " Punkte breit"],
   "f5e7433b460e2114": "Projekt nicht hinzugefügt",
   "3b89afbe41e33667": "Ordnerpfad",
+  "f24e431bf1fe5f09": "Server-Update erforderlich",
   "2d7f6e7a5ec0529a": "Diese Verbindung hat keine Berechtigung für den Zugriff auf den Projektspeicher.",
   "d7bd130544150682": "Speicher isoliert",
   "3bf4af5f438fccba": "Keine archivierten Speichereinträge",

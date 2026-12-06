@@ -342,9 +342,9 @@ describe("server model preferences", () => {
 describe("project memory settings, contracts, and client RPC scopes", () => {
   const projectId = ProjectId.make("project-memory-a");
 
-  it("defaults projectMemoryMode to off and validates environment and project patches", () => {
+  it("defaults projectMemoryMode to auto and validates environment and project patches", () => {
     expect(DEFAULT_SERVER_SETTINGS.projectMemoryMode).toBe(DEFAULT_PROJECT_MEMORY_MODE);
-    expect(decodeServerSettings({}).projectMemoryMode).toBe("off");
+    expect(decodeServerSettings({}).projectMemoryMode).toBe("auto");
     expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).toContain("projectMemoryMode");
     expect(isNullableProjectSettingsOverride("projectMemoryMode")).toBe(false);
 

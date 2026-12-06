@@ -1,7 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
-import { isProjectMemoryAccessIsolated } from "@t3tools/client-runtime/project-memory";
+import {
+  isProjectMemoryAccessIsolated,
+  isProjectMemoryUnsupportedServerError,
+} from "@t3tools/client-runtime/project-memory";
 import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  DEFAULT_PROJECT_MEMORY_MODE,
+  type EnvironmentId,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { BookMarkedIcon, LockIcon, NetworkIcon } from "lucide-react";
 
@@ -41,9 +49,10 @@ export function ThreadDetailsProjectMemoryRow(props: {
       : null,
   );
   const summary = summaryQuery.data;
+  const serverUnsupported = isProjectMemoryUnsupportedServerError(summaryQuery.error);
   const fallbackMode = serverConfig?.settings
     ? resolveProjectMemoryMode(serverConfig.settings, props.projectId).mode
-    : "off";
+    : DEFAULT_PROJECT_MEMORY_MODE;
   const effectiveMode = summary?.mode ?? fallbackMode;
   const revision = summary?.revision ?? 0;
   const activeCount = summary?.activeCount ?? 0;
@@ -85,13 +94,15 @@ export function ThreadDetailsProjectMemoryRow(props: {
     });
   };
 
-  const statusLabel = isIsolated
-    ? isolationReason === "scratch_project"
-      ? gt`No project`
-      : gt`Guest isolated`
-    : effectiveMode === "off"
-      ? gt({ context: "project memory mode" })`Off`
-      : `v${revision}`;
+  const statusLabel = serverUnsupported
+    ? gt`Update server`
+    : isIsolated
+      ? isolationReason === "scratch_project"
+        ? gt`No project`
+        : gt`Guest isolated`
+      : effectiveMode === "off"
+        ? gt({ context: "project memory mode" })`Off`
+        : `v${revision}`;
 
   return (
     <ThreadDetailsSection
@@ -130,7 +141,7 @@ export function ThreadDetailsProjectMemoryRow(props: {
           </span>
           <span className="flex shrink-0 items-center gap-1 font-mono text-xs text-muted-foreground tabular-nums">
             <span>{statusLabel}</span>
-            {isIsolated ? (
+            {isIsolated || serverUnsupported ? (
               <LockIcon className="size-3.5 text-warning" aria-hidden />
             ) : effectiveMode !== "off" ? (
               <>
@@ -140,7 +151,7 @@ export function ThreadDetailsProjectMemoryRow(props: {
             ) : null}
           </span>
         </button>
-        {!isIsolated ? (
+        {!isIsolated && !serverUnsupported ? (
           <>
             <span className="h-4 w-px shrink-0 bg-border/60" aria-hidden />
             <SharedTooltipTrigger

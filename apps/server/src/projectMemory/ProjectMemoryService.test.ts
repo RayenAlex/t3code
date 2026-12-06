@@ -173,7 +173,7 @@ it.effect(
 
       const inherited = yield* memory.setMode({ projectId: proj1, mode: null });
       assert.equal(inherited.mode, "auto");
-      assert.equal(inherited.modeOrigin, "inherit");
+      assert.equal(inherited.modeOrigin, "default");
     }).pipe(Effect.provide(makeLayer())),
 );
 

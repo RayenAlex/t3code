@@ -898,6 +898,7 @@
     ["archivedCount"],
     " archived"
   ],
+  "48d819eee122a20e": "Server update required",
   "b8c3967e1a2dc2ea": "Memory isolated",
   "ec6dfb10449c5631": "Loading project memory…",
   "9bc4994415a952cd": "No archived memory entries",
@@ -2495,7 +2496,7 @@
   "aafa0103b4417be4": "Explicitly turned off for this project.",
   "7d4462a3c8b460cb": "Overridden for this project.",
   "91cf62d2ac98ffe9": "Inherited from environment setting.",
-  "395d7976320d4e58": "Using built-in default (Off).",
+  "bd89944128830256": "Using built-in default (Auto).",
   "11c522fba8ad066f": ["Inherit (", ["mode"], ")"],
   "df0f648a4dd97400": "Use the environment default for project memory.",
   "96c0c5d0c4c0d964": "Browse project memory",
@@ -4633,6 +4634,7 @@
   "c3ebf54d06929c29": [["label"], " Off"],
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Usage",
+  "88c67f948fc2492a": "This environment's server does not support project memory yet. Update and restart its T3 Code server to enable it.",
   "a4656c0da1840e7b": [
     "Using ",
     ["names"],
@@ -11201,6 +11203,7 @@
   "8451b629b604f32b": [["width"], " points wide"],
   "f5e7433b460e2114": "Project not added",
   "3b89afbe41e33667": "Folder path",
+  "f24e431bf1fe5f09": "Server update required",
   "2d7f6e7a5ec0529a": "This connection lacks permission to access project memory.",
   "d7bd130544150682": "Memory isolated",
   "3bf4af5f438fccba": "No archived memory entries",

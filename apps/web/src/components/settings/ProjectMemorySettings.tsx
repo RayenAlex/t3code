@@ -1,15 +1,21 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   canManageProjectMemory,
+  formatProjectMemoryErrorMessage,
   isProjectMemoryAccessIsolated,
+  isProjectMemoryUnsupportedServerError,
+  PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE,
 } from "@t3tools/client-runtime/project-memory";
 import {
   isAtomCommandInterrupted,
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import { PROJECT_MEMORY_MODES, type ProjectMemoryMode } from "@t3tools/contracts";
+import {
+  DEFAULT_PROJECT_MEMORY_MODE,
+  PROJECT_MEMORY_MODES,
+  type ProjectMemoryMode,
+} from "@t3tools/contracts";
 import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { RotateCcwIcon, Trash2Icon } from "lucide-react";
@@ -80,18 +86,23 @@ export function ProjectMemorySettings(props: {
   const fallbackResolved = serverConfig
     ? resolveProjectMemoryMode(serverConfig.settings, projectId)
     : null;
-  const effectiveMode: ProjectMemoryMode = summary?.mode ?? fallbackResolved?.mode ?? "off";
+  const effectiveMode: ProjectMemoryMode =
+    summary?.mode ?? fallbackResolved?.mode ?? DEFAULT_PROJECT_MEMORY_MODE;
   const modeOrigin = summary?.modeOrigin ?? fallbackResolved?.origin ?? "default";
   const explicitOff = summary?.explicitOff ?? fallbackResolved?.explicitOff ?? false;
+  const serverUnsupported = isProjectMemoryUnsupportedServerError(summaryQuery.error);
   const isolated =
     isScratch ||
     isProjectMemoryAccessIsolated(summary?.access) ||
     summary?.access.reason === "remote_environment";
 
-  const canEditMode = !isolated && canManageProjectMemory(canSetModePerm, summary?.access);
-  const canMutate = !isolated && canManageProjectMemory(canMutatePerm, summary?.access);
+  const canEditMode =
+    !serverUnsupported && !isolated && canManageProjectMemory(canSetModePerm, summary?.access);
+  const canMutate =
+    !serverUnsupported && !isolated && canManageProjectMemory(canMutatePerm, summary?.access);
   const selection: ModeSelection = modeOrigin === "project" ? effectiveMode : "inherit";
-  const envDefaultMode: ProjectMemoryMode = serverConfig?.settings.projectMemoryMode ?? "off";
+  const envDefaultMode: ProjectMemoryMode =
+    serverConfig?.settings.projectMemoryMode ?? DEFAULT_PROJECT_MEMORY_MODE;
 
   const reportError = (
     title: string,
@@ -101,9 +112,7 @@ export function ProjectMemorySettings(props: {
     toastManager.add({
       type: "error",
       title,
-      description:
-        errorDisplayMessage(error, resolveMessage) ??
-        (error instanceof Error ? error.message : gt`An error occurred.`),
+      description: formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
     });
   };
 
@@ -234,17 +243,19 @@ export function ProjectMemorySettings(props: {
     });
   };
 
-  const modeStatus = isolated
-    ? messages(
-        projectMemoryIsolationReasonLabel(isScratch ? "scratch_project" : summary?.access.reason),
-      )
-    : explicitOff
-      ? gt`Explicitly turned off for this project.`
-      : modeOrigin === "project"
-        ? gt`Overridden for this project.`
-        : modeOrigin === "inherit"
-          ? gt`Inherited from environment setting.`
-          : gt`Using built-in default (Off).`;
+  const modeStatus = serverUnsupported
+    ? messages(PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE)
+    : isolated
+      ? messages(
+          projectMemoryIsolationReasonLabel(isScratch ? "scratch_project" : summary?.access.reason),
+        )
+      : explicitOff
+        ? gt`Explicitly turned off for this project.`
+        : modeOrigin === "project"
+          ? gt`Overridden for this project.`
+          : modeOrigin === "inherit"
+            ? gt`Inherited from environment setting.`
+            : gt`Using built-in default (Auto).`;
 
   const activeCount = summary?.activeCount ?? 0;
   const archivedCount = summary?.archivedCount ?? 0;
@@ -312,13 +323,15 @@ export function ProjectMemorySettings(props: {
       <SettingsRow
         title={gt`Stored memory`}
         description={
-          isolated
-            ? messages(
-                projectMemoryIsolationReasonLabel(
-                  isScratch ? "scratch_project" : summary?.access.reason,
-                ),
-              )
-            : gt`Revision v${{ revision }} · ${{ activeCount }} active · ${{ archivedCount }} archived.`
+          serverUnsupported
+            ? messages(PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE)
+            : isolated
+              ? messages(
+                  projectMemoryIsolationReasonLabel(
+                    isScratch ? "scratch_project" : summary?.access.reason,
+                  ),
+                )
+              : gt`Revision v${{ revision }} · ${{ activeCount }} active · ${{ archivedCount }} archived.`
         }
         control={
           <div className="flex flex-wrap items-center justify-end gap-2">

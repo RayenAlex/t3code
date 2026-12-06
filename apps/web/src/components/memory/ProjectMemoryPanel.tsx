@@ -1,15 +1,18 @@
 import { useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
-  canManageProjectMemory,
+  formatProjectMemoryErrorMessage,
   isProjectMemoryAccessIsolated,
+  isProjectMemoryUnsupportedServerError,
   mergeProjectMemoryEntriesPage,
+  PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE,
+  canManageProjectMemory,
 } from "@t3tools/client-runtime/project-memory";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  DEFAULT_PROJECT_MEMORY_MODE,
   PROJECT_MEMORY_MODES,
   type EnvironmentId,
   type ProjectId,
@@ -215,8 +218,12 @@ export function ProjectMemoryPanel(props: ProjectMemoryPanelProps) {
     activeExtraPages !== null ? activeExtraPages.nextCursor : (firstPage?.nextCursor ?? null);
 
   const access = summary?.access ?? firstPage?.access ?? snapshotQuery.data?.access ?? null;
+  const serverUnsupported =
+    isProjectMemoryUnsupportedServerError(summaryQuery.error) ||
+    isProjectMemoryUnsupportedServerError(entriesQuery.error);
   const isolated = isProjectMemoryAccessIsolated(access) || access?.reason === "remote_environment";
-  const effectiveMode: ProjectMemoryMode = summary?.mode ?? firstPage?.mode ?? "off";
+  const effectiveMode: ProjectMemoryMode =
+    summary?.mode ?? firstPage?.mode ?? DEFAULT_PROJECT_MEMORY_MODE;
   const revision = summary?.revision ?? firstPage?.revision ?? 0;
   const generation = summary?.generation ?? firstPage?.generation ?? 0;
   const activeCount =
@@ -238,11 +245,14 @@ export function ProjectMemoryPanel(props: ProjectMemoryPanelProps) {
     INDEX: filterCounts.INDEX,
   };
 
-  const canEditMode = !isolated && canManageProjectMemory(canSetModePerm, access);
-  const canMutate = !isolated && canManageProjectMemory(canMutatePerm, access);
-  const canExportPreview = !isolated && canExportPreviewPerm;
-  const canExportManagedFile = !isolated && canExportManagedFilePerm;
-  const canImport = !isolated && canManageProjectMemory(canImportPerm, access);
+  const canEditMode =
+    !serverUnsupported && !isolated && canManageProjectMemory(canSetModePerm, access);
+  const canMutate =
+    !serverUnsupported && !isolated && canManageProjectMemory(canMutatePerm, access);
+  const canExportPreview = !serverUnsupported && !isolated && canExportPreviewPerm;
+  const canExportManagedFile = !serverUnsupported && !isolated && canExportManagedFilePerm;
+  const canImport =
+    !serverUnsupported && !isolated && canManageProjectMemory(canImportPerm, access);
 
   const focusEntryId = props.surface.focusEntryId ?? null;
   const focusedEntry =
@@ -271,9 +281,7 @@ export function ProjectMemoryPanel(props: ProjectMemoryPanelProps) {
     toastManager.add({
       type: "error",
       title,
-      description:
-        errorDisplayMessage(error, resolveMessage) ??
-        (error instanceof Error ? error.message : gt`An error occurred.`),
+      description: formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
     });
   };
 
@@ -550,7 +558,7 @@ export function ProjectMemoryPanel(props: ProjectMemoryPanelProps) {
             </Toggle>
           </ToggleGroup>
 
-          {entriesQuery.error ? (
+          {entriesQuery.error && !serverUnsupported ? (
             <span className="truncate text-2xs text-destructive-foreground">
               {entriesQuery.error}
             </span>
@@ -558,7 +566,18 @@ export function ProjectMemoryPanel(props: ProjectMemoryPanelProps) {
         </div>
       </div>
 
-      {!canRead ? (
+      {serverUnsupported ? (
+        <div
+          className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground"
+          data-memory-server-unsupported
+        >
+          <LockIcon className="size-5 text-warning" aria-hidden />
+          <p className="font-medium text-foreground">
+            <T>Server update required</T>
+          </p>
+          <p className="max-w-sm text-xs">{messages(PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE)}</p>
+        </div>
+      ) : !canRead ? (
         <div
           className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground"
           data-memory-permission-denied

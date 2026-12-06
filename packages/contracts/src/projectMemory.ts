@@ -19,7 +19,7 @@ import { ProviderInstanceId } from "./providerInstance.ts";
 export const PROJECT_MEMORY_MODES = ["off", "read-only", "auto"] as const;
 export const ProjectMemoryMode = Schema.Literals(PROJECT_MEMORY_MODES);
 export type ProjectMemoryMode = typeof ProjectMemoryMode.Type;
-export const DEFAULT_PROJECT_MEMORY_MODE: ProjectMemoryMode = "off";
+export const DEFAULT_PROJECT_MEMORY_MODE: ProjectMemoryMode = "auto";
 
 export const PROJECT_MEMORY_CATEGORIES = ["DECISIONS", "LESSONS", "INDEX"] as const;
 export const ProjectMemoryCategory = Schema.Literals(PROJECT_MEMORY_CATEGORIES);

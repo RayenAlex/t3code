@@ -1,16 +1,19 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   canManageProjectMemory,
+  formatProjectMemoryErrorMessage,
   isProjectMemoryAccessIsolated,
+  isProjectMemoryUnsupportedServerError,
   mergeProjectMemoryEntriesPage,
+  PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE,
 } from "@t3tools/client-runtime/project-memory";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  DEFAULT_PROJECT_MEMORY_MODE,
   PROJECT_MEMORY_MODES,
   type EnvironmentId,
   type ProjectId,
@@ -134,12 +137,17 @@ export function ProjectMemorySheet({ route }: StaticScreenProps<ProjectMemoryRou
     matchingExtra !== null ? matchingExtra.nextCursor : (firstPage?.nextCursor ?? null);
 
   const access = summary?.access ?? firstPage?.access ?? null;
+  const serverUnsupported =
+    isProjectMemoryUnsupportedServerError(summaryQuery.error) ||
+    isProjectMemoryUnsupportedServerError(listQuery.error);
   const isolated = isProjectMemoryAccessIsolated(access) || access?.reason === "remote_environment";
-  const effectiveMode: ProjectMemoryMode = summary?.mode ?? firstPage?.mode ?? "off";
+  const effectiveMode: ProjectMemoryMode =
+    summary?.mode ?? firstPage?.mode ?? DEFAULT_PROJECT_MEMORY_MODE;
   const revision = summary?.revision ?? firstPage?.revision ?? 0;
   const activeCount = summary?.activeCount ?? firstPage?.activeCount ?? 0;
   const archivedCount = summary?.archivedCount ?? firstPage?.archivedCount ?? 0;
-  const canEditMode = !isolated && canManageProjectMemory(canSetModePerm, access);
+  const canEditMode =
+    !serverUnsupported && !isolated && canManageProjectMemory(canSetModePerm, access);
 
   const handleModeChange = async (mode: ProjectMemoryMode) => {
     if (!canEditMode || isUpdatingMode || mode === effectiveMode) return;
@@ -154,8 +162,7 @@ export function ProjectMemorySheet({ route }: StaticScreenProps<ProjectMemoryRou
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
           gt`Could not update project memory mode`,
-          errorDisplayMessage(error, resolveMessage) ??
-            (error instanceof Error ? error.message : gt`An error occurred.`),
+          formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
         );
       }
       return;
@@ -191,8 +198,7 @@ export function ProjectMemorySheet({ route }: StaticScreenProps<ProjectMemoryRou
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
           gt`Could not load more memory entries`,
-          errorDisplayMessage(error, resolveMessage) ??
-            (error instanceof Error ? error.message : gt`An error occurred.`),
+          formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
         );
       }
       return;
@@ -256,7 +262,21 @@ export function ProjectMemorySheet({ route }: StaticScreenProps<ProjectMemoryRou
             ) : null}
           </View>
 
-          {!canRead ? (
+          {serverUnsupported ? (
+            <View className="items-center gap-2 rounded-2xl border border-border-subtle bg-grouped-card px-4 py-6">
+              <SymbolView
+                name="exclamationmark.shield"
+                size={22}
+                tintColorClassName="accent-foreground-muted"
+              />
+              <Text className="text-center text-sm font-t3-medium text-foreground">
+                <T>Server update required</T>
+              </Text>
+              <Text className="text-center text-sm text-foreground-muted">
+                {messages(PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE)}
+              </Text>
+            </View>
+          ) : !canRead ? (
             <View className="items-center gap-2 rounded-2xl border border-border-subtle bg-grouped-card px-4 py-6">
               <SymbolView
                 name="exclamationmark.shield"

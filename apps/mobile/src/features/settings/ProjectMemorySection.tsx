@@ -1,16 +1,22 @@
 import { useAtomValue } from "@effect/atom-react";
 import { useNavigation } from "@react-navigation/native";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   canManageProjectMemory,
+  formatProjectMemoryErrorMessage,
   isProjectMemoryAccessIsolated,
+  isProjectMemoryUnsupportedServerError,
+  PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE,
 } from "@t3tools/client-runtime/project-memory";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
-import { PROJECT_MEMORY_MODES, type ProjectMemoryMode } from "@t3tools/contracts";
+import {
+  DEFAULT_PROJECT_MEMORY_MODE,
+  PROJECT_MEMORY_MODES,
+  type ProjectMemoryMode,
+} from "@t3tools/contracts";
 import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
@@ -62,10 +68,12 @@ export function ProjectMemorySection(props: {
   const [isSavingMode, setIsSavingMode] = useState(false);
 
   const summary = summaryQuery.data;
+  const serverUnsupported = isProjectMemoryUnsupportedServerError(summaryQuery.error);
   const fallbackResolved = serverConfig
     ? resolveProjectMemoryMode(serverConfig.settings, member.id)
     : null;
-  const effectiveMode: ProjectMemoryMode = summary?.mode ?? fallbackResolved?.mode ?? "off";
+  const effectiveMode: ProjectMemoryMode =
+    summary?.mode ?? fallbackResolved?.mode ?? DEFAULT_PROJECT_MEMORY_MODE;
   const modeOrigin = summary?.modeOrigin ?? fallbackResolved?.origin ?? "default";
   const explicitOff = summary?.explicitOff ?? fallbackResolved?.explicitOff ?? false;
   const isolated =
@@ -73,25 +81,29 @@ export function ProjectMemorySection(props: {
     isProjectMemoryAccessIsolated(summary?.access) ||
     summary?.access.reason === "remote_environment";
 
-  const canEditMode = !isolated && canManageProjectMemory(canSetModePerm, summary?.access);
+  const canEditMode =
+    !serverUnsupported && !isolated && canManageProjectMemory(canSetModePerm, summary?.access);
   const selection: ModeSelection = modeOrigin === "project" ? effectiveMode : "inherit";
-  const envDefaultMode: ProjectMemoryMode = serverConfig?.settings.projectMemoryMode ?? "off";
+  const envDefaultMode: ProjectMemoryMode =
+    serverConfig?.settings.projectMemoryMode ?? DEFAULT_PROJECT_MEMORY_MODE;
 
   const activeCount = summary?.activeCount ?? 0;
   const archivedCount = summary?.archivedCount ?? 0;
   const revision = summary?.revision ?? 0;
 
-  const footerText = isolated
-    ? messages(
-        projectMemoryIsolationReasonLabel(isScratch ? "scratch_project" : summary?.access.reason),
-      )
-    : explicitOff
-      ? gt`Explicitly turned off for this project.`
-      : modeOrigin === "project"
-        ? gt`Overridden for this project.`
-        : modeOrigin === "inherit"
-          ? gt`Inherited from environment setting.`
-          : gt`Using built-in default (Off).`;
+  const footerText = serverUnsupported
+    ? messages(PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE)
+    : isolated
+      ? messages(
+          projectMemoryIsolationReasonLabel(isScratch ? "scratch_project" : summary?.access.reason),
+        )
+      : explicitOff
+        ? gt`Explicitly turned off for this project.`
+        : modeOrigin === "project"
+          ? gt`Overridden for this project.`
+          : modeOrigin === "inherit"
+            ? gt`Inherited from environment setting.`
+            : gt`Using built-in default (Auto).`;
 
   const applyMode = async (next: ModeSelection) => {
     if (!canEditMode || isSavingMode || next === selection) return;
@@ -109,8 +121,7 @@ export function ProjectMemorySection(props: {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
           gt`Could not update project memory mode`,
-          errorDisplayMessage(error, resolveMessage) ??
-            (error instanceof Error ? error.message : gt`An error occurred.`),
+          formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
         );
       }
       return;

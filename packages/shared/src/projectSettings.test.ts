@@ -368,35 +368,37 @@ describe("resolveWorktreeCleanup", () => {
 });
 
 describe("resolveProjectMemoryMode", () => {
-  it("distinguishes built-in default off, inherited environment mode, and explicit project off", () => {
-    // Default: environment off, no project override.
+  it("distinguishes built-in default auto, inherited environment mode, and explicit project off", () => {
+    // Default: environment auto, no project override.
     expect(
       resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId).settings.projectMemoryMode,
-    ).toBe("off");
+    ).toBe("auto");
     expect(resolveProjectMemoryMode(DEFAULT_SERVER_SETTINGS, projectId)).toEqual({
-      mode: "off",
+      mode: "auto",
       source: "environment",
       origin: "default",
       explicitOff: false,
     });
 
-    // Inherit: environment enabled, no project override.
-    const envAuto = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      projectMemoryMode: "auto",
+    // Inherit: environment set to non-default mode, no project override.
+    const envReadOnly = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectMemoryMode: "read-only",
     });
-    expect(resolveProjectSettings(envAuto, projectId).settings.projectMemoryMode).toBe("auto");
-    expect(resolveProjectSettings(envAuto, projectId).sources.projectMemoryMode).toBe(
+    expect(resolveProjectSettings(envReadOnly, projectId).settings.projectMemoryMode).toBe(
+      "read-only",
+    );
+    expect(resolveProjectSettings(envReadOnly, projectId).sources.projectMemoryMode).toBe(
       "environment",
     );
-    expect(resolveProjectMemoryMode(envAuto, projectId)).toEqual({
-      mode: "auto",
+    expect(resolveProjectMemoryMode(envReadOnly, projectId)).toEqual({
+      mode: "read-only",
       source: "environment",
       origin: "inherit",
       explicitOff: false,
     });
 
     // Explicit off: overrides an active environment mode only for that project.
-    const explicitOff = applyServerSettingsPatch(envAuto, {
+    const explicitOff = applyServerSettingsPatch(envReadOnly, {
       projectSettingsOverrides: {
         [projectId]: { projectMemoryMode: "off" },
       },
@@ -412,13 +414,13 @@ describe("resolveProjectMemoryMode", () => {
       explicitOff: true,
     });
     expect(resolveProjectMemoryMode(explicitOff, otherProjectId)).toEqual({
-      mode: "auto",
+      mode: "read-only",
       source: "environment",
       origin: "inherit",
       explicitOff: false,
     });
 
-    // Explicit off survives when environment starts at default off and later flips to auto.
+    // Explicit off survives when environment starts at default auto and later flips to read-only.
     const pinnedOffOnDefaultEnv = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       projectSettingsOverrides: {
         [projectId]: { projectMemoryMode: "off" },

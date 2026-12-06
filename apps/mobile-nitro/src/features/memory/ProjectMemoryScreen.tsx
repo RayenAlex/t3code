@@ -1,9 +1,11 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   canManageProjectMemory,
+  formatProjectMemoryErrorMessage,
   isProjectMemoryAccessIsolated,
+  isProjectMemoryUnsupportedServerError,
   mergeProjectMemoryEntriesPage,
+  PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE,
 } from "@t3tools/client-runtime/project-memory";
 import {
   isAtomCommandInterrupted,
@@ -11,6 +13,7 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import {
+  DEFAULT_PROJECT_MEMORY_MODE,
   PROJECT_MEMORY_MODES,
   type ProjectMemoryEntry,
   type ProjectMemoryMode,
@@ -59,17 +62,23 @@ function entryFileLabel(relativePath: string, line?: number): string {
   return line === undefined ? relativePath : `${relativePath}:${line}`;
 }
 
+function isUnsupportedResult(result: AsyncResult.AsyncResult<unknown, unknown>): boolean {
+  return (
+    result._tag === "Failure" &&
+    !Cause.hasInterruptsOnly(result.cause) &&
+    isProjectMemoryUnsupportedServerError(Cause.squash(result.cause))
+  );
+}
+
 function formatQueryError(result: AsyncResult.AsyncResult<unknown, unknown>): string | null {
   if (result._tag !== "Failure") return null;
   if (Cause.hasInterruptsOnly(result.cause)) {
     return mNow(msg("The connection dropped before this finished."));
   }
-  const error = Cause.squash(result.cause);
-  return (
-    errorDisplayMessage(error, mNow) ??
-    (error instanceof Error && error.message.trim().length > 0
-      ? error.message
-      : mNow(msg("The environment request failed.")))
+  return formatProjectMemoryErrorMessage(
+    Cause.squash(result.cause),
+    mNow,
+    mNow(msg("The environment request failed.")),
   );
 }
 
@@ -132,12 +141,15 @@ export function ProjectMemoryScreen() {
     matchingExtra !== null ? matchingExtra.nextCursor : (firstPage?.nextCursor ?? null);
 
   const access = summary?.access ?? firstPage?.access ?? null;
+  const serverUnsupported = isUnsupportedResult(summaryResult) || isUnsupportedResult(listResult);
   const isolated = isProjectMemoryAccessIsolated(access) || access?.reason === "remote_environment";
-  const effectiveMode: ProjectMemoryMode = summary?.mode ?? firstPage?.mode ?? "off";
+  const effectiveMode: ProjectMemoryMode =
+    summary?.mode ?? firstPage?.mode ?? DEFAULT_PROJECT_MEMORY_MODE;
   const revision = summary?.revision ?? firstPage?.revision ?? 0;
   const activeCount = summary?.activeCount ?? firstPage?.activeCount ?? 0;
   const archivedCount = summary?.archivedCount ?? firstPage?.archivedCount ?? 0;
-  const canEditMode = !isolated && canManageProjectMemory(canSetModePerm, access);
+  const canEditMode =
+    !serverUnsupported && !isolated && canManageProjectMemory(canSetModePerm, access);
 
   const refreshAll = () => {
     setExtraPageState(null);
@@ -163,8 +175,7 @@ export function ProjectMemoryScreen() {
         const error = squashAtomCommandFailure(result);
         alert(
           mNow(msg("Could not update project memory mode")),
-          errorDisplayMessage(error, mNow) ??
-            (error instanceof Error ? error.message : mNow(msg("An error occurred."))),
+          formatProjectMemoryErrorMessage(error, mNow, mNow(msg("An error occurred."))),
         );
       }
       return;
@@ -195,8 +206,7 @@ export function ProjectMemoryScreen() {
         const error = squashAtomCommandFailure(result);
         alert(
           mNow(msg("Could not load more memory entries")),
-          errorDisplayMessage(error, mNow) ??
-            (error instanceof Error ? error.message : mNow(msg("An error occurred."))),
+          formatProjectMemoryErrorMessage(error, mNow, mNow(msg("An error occurred."))),
         );
       }
       return;
@@ -294,7 +304,28 @@ export function ProjectMemoryScreen() {
         </View>
       </GroupedSection>
 
-      {!canRead ? (
+      {serverUnsupported ? (
+        <GroupedSection>
+          <View
+            layout={{
+              alignItems: "center",
+              gap: 8,
+              paddingLeft: 18,
+              paddingRight: 18,
+              paddingTop: 22,
+              paddingBottom: 22,
+            }}
+          >
+            <Icon name="lock.fill" size={22} color={theme.muted} />
+            <Text fontSize={15} fontWeight="medium" color={theme.foreground} textAlign="center">
+              {m(msg("Server update required"))}
+            </Text>
+            <Text fontSize={14} color={theme.secondary} textAlign="center" numberOfLines={0}>
+              {m(PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE)}
+            </Text>
+          </View>
+        </GroupedSection>
+      ) : !canRead ? (
         <GroupedSection>
           <View
             layout={{

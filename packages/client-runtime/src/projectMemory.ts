@@ -19,9 +19,11 @@ import {
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import { msg, type M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "./connection/registry.ts";
 import * as EnvironmentSupervisor from "./connection/supervisor.ts";
+import { errorDisplayMessage } from "./errors/translatable.ts";
 import {
   type AtomCommandResult,
   createAtomCommandScheduler,
@@ -55,6 +57,51 @@ const REVISION_SIGNAL_IDLE_TTL_MS = 10 * 60_000;
 export interface ProjectMemoryTarget<Input> {
   readonly environmentId: EnvironmentId;
   readonly input: Input;
+}
+
+const UNKNOWN_PROJECT_MEMORY_RPC_RE = /Unknown request tag:\s*projectMemory\./i;
+
+export const PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE = msg(
+  "This environment's server does not support project memory yet. Update and restart its T3 Code server to enable it.",
+);
+
+export function isProjectMemoryUnsupportedServerError(error: unknown): boolean {
+  if (typeof error === "string") {
+    return UNKNOWN_PROJECT_MEMORY_RPC_RE.test(error);
+  }
+  if (error instanceof Error) {
+    return (
+      UNKNOWN_PROJECT_MEMORY_RPC_RE.test(error.message) ||
+      (error.cause !== undefined && isProjectMemoryUnsupportedServerError(error.cause))
+    );
+  }
+  if (error !== null && typeof error === "object") {
+    const candidate = error as { readonly message?: unknown; readonly cause?: unknown };
+    if (
+      typeof candidate.message === "string" &&
+      UNKNOWN_PROJECT_MEMORY_RPC_RE.test(candidate.message)
+    ) {
+      return true;
+    }
+    if (candidate.cause !== undefined) {
+      return isProjectMemoryUnsupportedServerError(candidate.cause);
+    }
+  }
+  return false;
+}
+
+export function formatProjectMemoryErrorMessage(
+  error: unknown,
+  resolve: M,
+  fallback: string,
+): string {
+  if (isProjectMemoryUnsupportedServerError(error)) {
+    return resolve(PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE);
+  }
+  return (
+    errorDisplayMessage(error, resolve) ??
+    (error instanceof Error && error.message.trim().length > 0 ? error.message : fallback)
+  );
 }
 
 function isProjectMemorySourceIsolationReason(
