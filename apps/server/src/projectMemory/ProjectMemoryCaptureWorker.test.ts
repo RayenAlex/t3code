@@ -2202,3 +2202,69 @@ it.effect(
       ).pipe(Effect.provide(layer));
     }),
 );
+
+it.effect(
+  "authorizes the configured textGenerationModelSelection when a run comes from a different provider instance",
+  () =>
+    Effect.gen(function* () {
+      const layer = makeCaptureWorkerHarness({
+        extractProjectMemory: () =>
+          Effect.succeed({
+            entries: [
+              {
+                category: "DECISIONS",
+                title: "Cross-provider capture works",
+                body: "Background capture uses the configured text generation provider.",
+                tags: ["capture"],
+                files: [],
+                supersedesEntryId: null,
+              },
+            ],
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const captureService = yield* CheckpointCaptureService.CheckpointCaptureServiceV2;
+        const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+        const projectId = ProjectId.make("project:cross-provider-capture");
+        const threadId = ThreadId.make("thread:cross-provider-capture");
+        const runId = RunId.make("run:cross-provider-capture");
+        const seeded = yield* seedCaptureScenario({ projectId, threadId, runId });
+
+        // Simulate a run authored on a different provider instance than `textGenerationModelSelection` (`codex`).
+        yield* sql`
+          UPDATE orchestration_v2_projection_runs
+          SET provider = 'antigravity', provider_instance_id = 'antigravity_3'
+          WHERE run_id = ${runId}
+        `;
+        yield* sql`
+          UPDATE orchestration_v2_projection_threads
+          SET default_provider = 'antigravity_3'
+          WHERE thread_id = ${threadId}
+        `;
+
+        yield* captureService.execute({
+          threadId,
+          runId,
+          scopeId: seeded.scopeId,
+        });
+
+        yield* worker.drain();
+
+        const task = yield* worker.getTask({
+          taskId: ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId),
+        });
+        assert.isTrue(Option.isSome(task));
+        if (Option.isSome(task)) {
+          assert.equal(task.value.status, "completed");
+        }
+
+        const entries = yield* memory.listEntries({ projectId, status: "active" });
+        assert.equal(entries.entries.length, 1);
+        assert.equal(entries.entries[0]?.title, "Cross-provider capture works");
+      }).pipe(Effect.provide(layer));
+    }),
+);

@@ -21,8 +21,10 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import { forkParked } from "../serverActivation.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as ProjectMemoryAccessPolicy from "./ProjectMemoryAccessPolicy.ts";
 import * as ProjectMemoryExtractor from "./ProjectMemoryExtractor.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
@@ -349,6 +351,9 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
   const projectMemory = yield* ProjectMemoryService.ProjectMemoryService;
   const accessPolicy = yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
   const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+  const serverSettings = Option.getOrUndefined(
+    yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+  );
   const sharedSignal = Option.getOrUndefined(
     yield* Effect.serviceOption(ProjectMemoryCaptureSignal),
   );
@@ -594,6 +599,17 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
     }
 
     const checkpointArgs = checkpointInputFromTask(task);
+    let extractionAuthorization = options.extractionAuthorization;
+    if (extractionAuthorization === undefined && serverSettings !== undefined) {
+      const settingsResult = yield* serverSettings.getSettings.pipe(Effect.result);
+      if (Result.isSuccess(settingsResult)) {
+        const configuredInstanceId = resolveProjectSettings(settingsResult.success, task.projectId)
+          .settings.textGenerationModelSelection.instanceId;
+        extractionAuthorization = {
+          allowedProviderInstanceIds: [configuredInstanceId],
+        };
+      }
+    }
 
     for (let recompute = 0; recompute <= maxCasRecomputes; recompute++) {
       const extractResult = yield* extractor
@@ -603,9 +619,9 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
           threadId: task.threadId,
           runId: task.runId,
           ...checkpointArgs,
-          ...(options.extractionAuthorization === undefined
+          ...(extractionAuthorization === undefined
             ? {}
-            : { authorization: options.extractionAuthorization }),
+            : { authorization: extractionAuthorization }),
           ...(options.includeConversationSummary === undefined
             ? {}
             : { includeConversationSummary: options.includeConversationSummary }),
