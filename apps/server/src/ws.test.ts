@@ -3530,15 +3530,43 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
         ),
     }),
     Layer.mock(Workflows.Workflows)({
-      get: (runId) =>
-        runId === workflowRun.runId
-          ? Effect.succeed({
-              run: workflowRun,
-              steps: [workflowStep],
-              references: [],
-              questions: [],
-            })
-          : Effect.fail(new Workflows.WorkflowRunNotFoundError({ runId })),
+      get: (runId) => {
+        if (runId === workflowRun.runId) {
+          return Effect.succeed({
+            run: workflowRun,
+            steps: [workflowStep],
+            references: [],
+            questions: [],
+          });
+        }
+        if (runId === "prd-run-1") {
+          return Effect.succeed({
+            run: {
+              ...workflowRun,
+              runId: "prd-run-1",
+              workflow: "prd-discussion",
+              status: "running",
+            },
+            steps: [workflowStep],
+            references: [],
+            questions: [],
+          });
+        }
+        if (runId === "steward-run-1") {
+          return Effect.succeed({
+            run: {
+              ...workflowRun,
+              runId: "steward-run-1",
+              workflow: "chief-steward",
+              status: "running",
+            },
+            steps: [workflowStep],
+            references: [],
+            questions: [],
+          });
+        }
+        return Effect.fail(new Workflows.WorkflowRunNotFoundError({ runId }));
+      },
       start: (workflow, input, options) =>
         Effect.sync(() => {
           calls.push({ start: { workflow, input, options } });
@@ -3946,5 +3974,145 @@ it.effect(
       });
       assert.deepEqual(execStarted, { runId: "prd-run-1" });
       assert.equal(execCalls.length, 1);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "WS workflow RPCs enforce chief-steward SC scope, server-derived signal channel, and chief-steward store prefix",
+  () =>
+    Effect.gen(function* () {
+      const opCalls: Array<unknown> = [];
+      const operator = yield* makeWorkflowClient(
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        opCalls,
+      );
+
+      // Starting chief-steward unconditionally requires AuthSourceControlWriteScope.
+      const missingScScope = yield* operator[WS_METHODS.workflowsStart]({
+        workflow: "chief-steward",
+        input: { requirement: "ship memory v2", project: "/workspace/prd" },
+        idempotencyKey: "k-steward-denied",
+      }).pipe(Effect.flip);
+      assert.equal(missingScScope._tag, "EnvironmentAuthorizationError");
+
+      // Non-whitelisted run workflow ("release") and missing runId cannot receive WS signals.
+      const nonWhitelistedSignal = yield* operator[WS_METHODS.workflowsSignal]({
+        runId: "run-1",
+        messageId: "m-release",
+        value: { text: "hi" },
+      }).pipe(Effect.flip);
+      assert.equal(nonWhitelistedSignal._tag, "WorkflowRequestError");
+
+      const missingRunSignal = yield* operator[WS_METHODS.workflowsSignal]({
+        runId: "run-does-not-exist",
+        messageId: "m-missing",
+        value: { text: "hi" },
+      }).pipe(Effect.flip);
+      assert.equal(missingRunSignal._tag, "WorkflowRequestError");
+
+      // Signal on chief-steward run derives workflow="chief-steward" and channel="chief-steward:interject:<runId>".
+      const stewardSignal = yield* operator[WS_METHODS.workflowsSignal]({
+        runId: "steward-run-1",
+        messageId: "msg-steward-1",
+        value: { text: "keep compatibility" },
+        ...({ channel: "prd-discussion:interject:steward-run-1", wait: "gate/1" } as object),
+      });
+      assert.deepEqual(stewardSignal, { delivery: "delivered" });
+
+      // Store prefix allows chief-steward/ reads and writes, but rejects bare chief-steward/ keys.
+      const listed = yield* operator[WS_METHODS.workflowsStored]({
+        prefix: "chief-steward/team-config/",
+      });
+      assert.deepEqual(listed, {
+        entries: [
+          {
+            key: "chief-steward/team-config/pm",
+            value: { label: "PM" },
+            etag: "etag-1",
+          },
+        ],
+      });
+
+      for (const badKey of ["chief-steward/", "chief-steward/   "]) {
+        const setErr = yield* operator[WS_METHODS.workflowsStoreSet]({
+          key: badKey,
+          value: { version: 1 },
+          expectedEtag: null,
+        }).pipe(Effect.flip);
+        assert.equal(setErr._tag, "WorkflowRequestError");
+      }
+
+      const stored = yield* operator[WS_METHODS.workflowsStoreSet]({
+        key: "chief-steward/team-config/default",
+        value: { version: 1 },
+        expectedEtag: null,
+      });
+      assert.deepEqual(stored, {
+        status: "updated",
+        key: "chief-steward/team-config/default",
+        value: { version: 1 },
+        etag: "etag-2",
+      });
+
+      assert.deepEqual(opCalls, [
+        {
+          signalActiveRun: {
+            runId: "steward-run-1",
+            workflow: "chief-steward",
+            channel: "chief-steward:interject:steward-run-1",
+            value: { text: "keep compatibility" },
+            options: {
+              id: "msg-steward-1",
+              answeredBy: "Pixel 9",
+              answeredBySession: AuthSessionId.make("workflow-test"),
+            },
+          },
+        },
+        { stored: "chief-steward/team-config/" },
+        {
+          storeSetCas: {
+            key: "chief-steward/team-config/default",
+            value: { version: 1 },
+            expectedEtag: null,
+          },
+        },
+      ]);
+
+      // With AuthSourceControlWriteScope, chief-steward start validates project/mode and succeeds.
+      const stewardCalls: Array<unknown> = [];
+      const stewardClient = yield* makeWorkflowClient(
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthSourceControlWriteScope],
+        stewardCalls,
+      );
+      for (const badInput of [
+        { requirement: "x", project: "/workspace/unknown" },
+        { requirement: "x", project: "/workspace/prd", autoMerge: true },
+        { requirement: "x", project: "/workspace/prd", fullAuto: true },
+        { requirement: "x", project: "/workspace/prd", interactionMode: "plan" },
+      ]) {
+        const rejected = yield* stewardClient[WS_METHODS.workflowsStart]({
+          workflow: "chief-steward",
+          input: badInput,
+          idempotencyKey: "k-steward-bad",
+        }).pipe(Effect.flip);
+        assert.equal(rejected._tag, "WorkflowRequestError");
+      }
+
+      const stewardStarted = yield* stewardClient[WS_METHODS.workflowsStart]({
+        workflow: "chief-steward",
+        input: { requirement: "deliver memory v2", project: "proj-prd" },
+        idempotencyKey: "k-steward-ok",
+        version: 1,
+      });
+      assert.deepEqual(stewardStarted, { runId: "prd-run-1" });
+      assert.deepEqual(stewardCalls, [
+        {
+          start: {
+            workflow: "chief-steward",
+            input: { requirement: "deliver memory v2", project: "proj-prd" },
+            options: { idempotencyKey: "k-steward-ok", version: 1 },
+          },
+        },
+      ]);
     }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

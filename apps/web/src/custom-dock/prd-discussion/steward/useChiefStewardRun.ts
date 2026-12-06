@@ -1,0 +1,481 @@
+import {
+  EnvironmentId,
+  ThreadId,
+  type WorkflowQuestion,
+  type WorkflowRun,
+  type WorkflowRunDetail,
+  type WorkflowStep,
+} from "@t3tools/contracts";
+import * as Option from "effect/Option";
+
+import { useEnvironmentQuery } from "../../../state/query";
+import { serverEnvironment } from "../../../state/server";
+import { useDockCopy } from "../../host/panelContext";
+import {
+  decodeStewardAlignQuestionOption,
+  decodeStewardAlignViewOption,
+  decodeStewardBuildViewOption,
+  decodeStewardDecisionQuestionOption,
+  decodeStewardDesignViewOption,
+  decodeStewardPlanOption,
+  decodeStewardRecoverQuestionOption,
+  decodeStewardReportViewOption,
+  decodeStewardRunResultOption,
+  decodeStewardSignoffQuestionOption,
+  decodeStewardView,
+  type StewardAlignQuestionData,
+  type StewardAlignViewPayload,
+  type StewardBuildStepEntry,
+  type StewardBuildViewPayload,
+  type StewardDecisionQuestionData,
+  type StewardDesignViewPayload,
+  type StewardDynamicPlan,
+  type StewardJourneyStage,
+  type StewardRecoverQuestionData,
+  type StewardReportViewPayload,
+  type StewardRunPhase,
+  type StewardRunResult,
+  type StewardSignoffQuestionData,
+  type StewardTeamConfig,
+} from "./stewardSchemas";
+import {
+  formatModelShortLabel,
+  parseStewardStepName,
+  reassembleStewardViewStages,
+} from "./stewardSteps";
+
+export type StewardActiveGate =
+  | {
+      readonly kind: "align";
+      readonly question: WorkflowQuestion;
+      readonly data: StewardAlignQuestionData | null;
+    }
+  | {
+      readonly kind: "decision";
+      readonly question: WorkflowQuestion;
+      readonly data: StewardDecisionQuestionData | null;
+    }
+  | {
+      readonly kind: "signoff";
+      readonly question: WorkflowQuestion;
+      readonly data: StewardSignoffQuestionData | null;
+    }
+  | {
+      readonly kind: "recover";
+      readonly question: WorkflowQuestion;
+      readonly data: StewardRecoverQuestionData | null;
+    };
+
+export interface StewardRosterMemberState {
+  readonly key: string;
+  readonly badgeCode: string;
+  readonly roleKind: "steward" | "reviewer" | "coder" | "auditor";
+  readonly seatId: string;
+  readonly modelLabel: string;
+  readonly status: "idle" | "running" | "waiting_user" | "done" | "queued" | "failed";
+  readonly doing: string;
+  readonly threadId: ThreadId | null;
+  readonly environmentId: EnvironmentId;
+  readonly startedAtMs: number;
+}
+
+export interface ParsedChiefStewardRun {
+  readonly run: WorkflowRun;
+  readonly detail: WorkflowRunDetail | null;
+  readonly isPending: boolean;
+  readonly error: string | null;
+  readonly phase: StewardRunPhase;
+  readonly currentJourneyStage: StewardJourneyStage;
+  readonly plan: StewardDynamicPlan | null;
+  readonly align: StewardAlignViewPayload | null;
+  readonly design: StewardDesignViewPayload | null;
+  readonly build: StewardBuildViewPayload | null;
+  readonly report: StewardReportViewPayload | null;
+  readonly result: StewardRunResult | null;
+  readonly activeGate: StewardActiveGate | null;
+  readonly activeThreadsByStep: ReadonlyMap<
+    string,
+    {
+      readonly stepName: string;
+      readonly threadId: ThreadId | null;
+      readonly environmentId: EnvironmentId;
+      readonly startedAtMs: number;
+    }
+  >;
+  readonly roster: ReadonlyArray<StewardRosterMemberState>;
+}
+
+function classifyGateQuestion(question: WorkflowQuestion): StewardActiveGate {
+  const kindRaw = typeof question.kind === "string" ? question.kind : "";
+  const reqData =
+    typeof question.request === "object" && question.request !== null
+      ? (question.request as { readonly data?: unknown }).data
+      : undefined;
+
+  if (kindRaw === "align" || question.name.startsWith("align/confirm/")) {
+    const decoded = decodeStewardAlignQuestionOption(reqData);
+    return {
+      kind: "align",
+      question,
+      data: Option.isSome(decoded) ? decoded.value : null,
+    };
+  }
+  if (kindRaw === "decision" || question.name.startsWith("decision/")) {
+    const decoded = decodeStewardDecisionQuestionOption(reqData);
+    return {
+      kind: "decision",
+      question,
+      data: Option.isSome(decoded) ? decoded.value : null,
+    };
+  }
+  if (kindRaw === "signoff" || question.name.startsWith("signoff/")) {
+    const decoded = decodeStewardSignoffQuestionOption(reqData);
+    return {
+      kind: "signoff",
+      question,
+      data: Option.isSome(decoded) ? decoded.value : null,
+    };
+  }
+  const decoded = decodeStewardRecoverQuestionOption(reqData);
+  return {
+    kind: "recover",
+    question,
+    data: Option.isSome(decoded) ? decoded.value : null,
+  };
+}
+
+function parseStepStartMs(step: WorkflowStep | undefined, fallbackRunStartIso: string): number {
+  const stepMs = step ? Date.parse(step.startedAt) : Number.NaN;
+  if (Number.isFinite(stepMs)) return stepMs;
+  const runMs = Date.parse(fallbackRunStartIso);
+  return Number.isFinite(runMs) ? runMs : 0;
+}
+
+function derivePhase(params: {
+  readonly run: WorkflowRun;
+  readonly align: StewardAlignViewPayload | null;
+  readonly design: StewardDesignViewPayload | null;
+  readonly build: StewardBuildViewPayload | null;
+  readonly report: StewardReportViewPayload | null;
+  readonly activeGate: StewardActiveGate | null;
+  readonly steps: ReadonlyArray<WorkflowStep>;
+}): StewardRunPhase {
+  if (params.run.status === "completed") return "done";
+  if (params.run.status === "cancelled" || params.run.status === "stopped") return "cancelled";
+
+  if (params.activeGate?.kind === "signoff" || params.report !== null) {
+    return "report";
+  }
+  if (params.build !== null || params.steps.some((step) => step.name.startsWith("build/"))) {
+    return "build";
+  }
+  if (
+    params.activeGate?.kind === "decision" ||
+    params.design !== null ||
+    params.align?.confirmed === true ||
+    params.steps.some((step) => step.name.startsWith("design/"))
+  ) {
+    return "design";
+  }
+  return "align";
+}
+
+function phaseToJourneyStage(phase: StewardRunPhase): StewardJourneyStage {
+  if (phase === "done") return "report";
+  if (phase === "cancelled") return "build";
+  return phase;
+}
+
+function findLatestStepForKinds(
+  steps: ReadonlyArray<WorkflowStep>,
+  predicate: (name: string) => boolean,
+): WorkflowStep | null {
+  let latest: WorkflowStep | null = null;
+  for (const step of steps) {
+    if (predicate(step.name)) latest = step;
+  }
+  return latest;
+}
+
+function resolveBuildStepMatch(stepKey: StewardBuildStepEntry["key"], stepName: string): boolean {
+  const parsed = parseStewardStepName(stepName);
+  if (parsed === null) return false;
+  switch (stepKey) {
+    case "implement":
+      return parsed.kind === "build_implement";
+    case "ce_tests":
+      return parsed.kind === "build_ce_tests";
+    case "runtime_verify":
+      return parsed.kind === "build_runtime_verify";
+    case "spec_audit":
+      return parsed.kind === "build_spec_audit";
+  }
+}
+
+function parseChiefStewardRunDetail(input: {
+  readonly environmentId: EnvironmentId;
+  readonly run: WorkflowRun;
+  readonly detail: WorkflowRunDetail | null;
+  readonly openQuestions?: ReadonlyArray<WorkflowQuestion>;
+  readonly teamConfig: StewardTeamConfig;
+  readonly copy: ReturnType<typeof useDockCopy>;
+  readonly isPending: boolean;
+  readonly error: string | null;
+}): ParsedChiefStewardRun {
+  const { copy } = input;
+  const steps = input.detail?.steps ?? [];
+  const reassembled = reassembleStewardViewStages(steps);
+
+  const plan = decodeStewardView(reassembled.stages.plan?.data, decodeStewardPlanOption);
+  const align = decodeStewardView(reassembled.stages.align?.data, decodeStewardAlignViewOption);
+  const design = decodeStewardView(reassembled.stages.design?.data, decodeStewardDesignViewOption);
+  const build = decodeStewardView(reassembled.stages.build?.data, decodeStewardBuildViewOption);
+  const report = decodeStewardView(reassembled.stages.report?.data, decodeStewardReportViewOption);
+
+  const decodedResult =
+    input.run.result !== null
+      ? decodeStewardRunResultOption(input.run.result)
+      : Option.none<StewardRunResult>();
+  const result = Option.isSome(decodedResult) ? decodedResult.value : null;
+
+  const detailQuestions = input.detail?.questions;
+  const questions = (
+    detailQuestions && detailQuestions.length > 0 ? detailQuestions : (input.openQuestions ?? [])
+  ).filter((q) => q.runId === input.run.runId);
+  const activeQuestion = questions[0] ?? null;
+  const activeGate = activeQuestion !== null ? classifyGateQuestion(activeQuestion) : null;
+
+  const phase = derivePhase({
+    run: input.run,
+    align,
+    design,
+    build,
+    report,
+    activeGate,
+    steps,
+  });
+
+  const activeThreadsByStep = new Map<
+    string,
+    {
+      readonly stepName: string;
+      readonly threadId: ThreadId | null;
+      readonly environmentId: EnvironmentId;
+      readonly startedAtMs: number;
+    }
+  >();
+
+  for (const key of ["implement", "ce_tests", "runtime_verify", "spec_audit"] as const) {
+    const matched = findLatestStepForKinds(steps, (name) => resolveBuildStepMatch(key, name));
+    const viewEntry = build?.steps.find((s) => s.key === key);
+    const rawThreadId = matched?.threadId ?? viewEntry?.threadId ?? null;
+    const envId = matched?.environmentId
+      ? EnvironmentId.make(matched.environmentId)
+      : input.environmentId;
+    activeThreadsByStep.set(key, {
+      stepName: matched?.name ?? key,
+      threadId: rawThreadId ? ThreadId.make(rawThreadId) : null,
+      environmentId: envId,
+      startedAtMs: parseStepStartMs(matched ?? undefined, input.run.startedAt),
+    });
+  }
+
+  const effectiveTeam = input.teamConfig;
+  const reviewers =
+    effectiveTeam.reviewers && effectiveTeam.reviewers.length >= 2
+      ? effectiveTeam.reviewers
+      : input.teamConfig.reviewers;
+
+  const stewardStep = findLatestStepForKinds(
+    steps,
+    (name) =>
+      name.startsWith("align/brief/") ||
+      name.startsWith("design/tla/") ||
+      name.startsWith("design/synthesis/"),
+  );
+  const stewardRunning = stewardStep?.status === "running" && input.run.endedAt === null;
+
+  const coderStep = findLatestStepForKinds(
+    steps,
+    (name) =>
+      name.startsWith("build/implement/") ||
+      name.startsWith("build/ce-tests/") ||
+      name.startsWith("build/runtime-verify/"),
+  );
+  const coderRunning = coderStep?.status === "running" && input.run.endedAt === null;
+
+  const auditorStep = findLatestStepForKinds(steps, (name) => name.startsWith("build/spec-audit/"));
+  const auditorRunning = auditorStep?.status === "running" && input.run.endedAt === null;
+
+  const roster: Array<StewardRosterMemberState> = [
+    {
+      key: "steward",
+      badgeCode: copy.stewardAvatarChar,
+      roleKind: "steward",
+      seatId: "steward",
+      modelLabel: formatModelShortLabel(effectiveTeam.steward, copy.stewardConfigModelPlaceholder),
+      status:
+        phase === "done"
+          ? "done"
+          : activeGate !== null
+            ? "waiting_user"
+            : stewardRunning
+              ? "running"
+              : phase === "cancelled"
+                ? "failed"
+                : "running",
+      doing:
+        phase === "done"
+          ? copy.stewardRosterDoingStewardDone
+          : activeGate !== null
+            ? copy.stewardRosterDoingStewardWaiting
+            : phase === "build"
+              ? copy.stewardRosterDoingStewardBuild
+              : copy.stewardRosterDoingStewardDefault,
+      threadId: stewardStep?.threadId ? ThreadId.make(stewardStep.threadId) : null,
+      environmentId: stewardStep?.environmentId
+        ? EnvironmentId.make(stewardStep.environmentId)
+        : input.environmentId,
+      startedAtMs: parseStepStartMs(stewardStep ?? undefined, input.run.startedAt),
+    },
+    ...reviewers.map((seat, idx): StewardRosterMemberState => {
+      const letter = String.fromCharCode(65 + idx);
+      const revStep = findLatestStepForKinds(
+        steps,
+        (name) =>
+          (name.startsWith(`design/proposal/`) && name.includes(`/${seat.id}`)) ||
+          (name.startsWith(`design/cross-review/`) && name.includes(`/${seat.id}`)),
+      );
+      const revRunning = revStep?.status === "running" && input.run.endedAt === null;
+      const revDone =
+        phase === "build" ||
+        phase === "report" ||
+        phase === "done" ||
+        design !== null ||
+        revStep?.status === "completed";
+      return {
+        key: `reviewer:${seat.id}`,
+        badgeCode: letter,
+        roleKind: "reviewer",
+        seatId: seat.id,
+        modelLabel: formatModelShortLabel(seat.model, copy.stewardConfigModelPlaceholder),
+        status: revRunning ? "running" : revDone ? "done" : "queued",
+        doing: revRunning
+          ? copy.stewardRosterDoingReviewerRunning
+          : revDone
+            ? copy.stewardRosterDoingReviewerDone
+            : copy.stewardRosterDoingReviewerQueued,
+        threadId: revStep?.threadId ? ThreadId.make(revStep.threadId) : null,
+        environmentId: revStep?.environmentId
+          ? EnvironmentId.make(revStep.threadId ? revStep.environmentId : input.environmentId)
+          : input.environmentId,
+        startedAtMs: parseStepStartMs(revStep ?? undefined, input.run.startedAt),
+      };
+    }),
+    {
+      key: "coder",
+      badgeCode: copy.stewardRosterBadgeCoder,
+      roleKind: "coder",
+      seatId: "coder",
+      modelLabel: formatModelShortLabel(effectiveTeam.coder, copy.stewardConfigModelPlaceholder),
+      status:
+        phase === "report" || phase === "done"
+          ? "done"
+          : coderRunning
+            ? "running"
+            : coderStep?.status === "failed"
+              ? "failed"
+              : "queued",
+      doing:
+        phase === "report" || phase === "done"
+          ? copy.stewardRosterDoingCoderDone
+          : coderRunning
+            ? copy.stewardRosterDoingCoderRunning
+            : phase === "build"
+              ? copy.stewardRosterDoingCoderBuild
+              : copy.stewardRosterDoingCoderQueued,
+      threadId: coderStep?.threadId ? ThreadId.make(coderStep.threadId) : null,
+      environmentId: coderStep?.environmentId
+        ? EnvironmentId.make(coderStep.environmentId)
+        : input.environmentId,
+      startedAtMs: parseStepStartMs(coderStep ?? undefined, input.run.startedAt),
+    },
+    {
+      key: "auditor",
+      badgeCode: copy.stewardRosterBadgeAuditor,
+      roleKind: "auditor",
+      seatId: "auditor",
+      modelLabel: formatModelShortLabel(effectiveTeam.auditor, copy.stewardConfigModelPlaceholder),
+      status:
+        phase === "report" || phase === "done" || build?.auditPassedSha
+          ? "done"
+          : auditorRunning
+            ? "running"
+            : auditorStep?.status === "failed"
+              ? "failed"
+              : "queued",
+      doing:
+        phase === "report" || phase === "done" || build?.auditPassedSha
+          ? copy.stewardRosterDoingAuditorDone
+          : auditorRunning
+            ? copy.stewardRosterDoingAuditorRunning
+            : copy.stewardRosterDoingAuditorQueued,
+      threadId: auditorStep?.threadId ? ThreadId.make(auditorStep.threadId) : null,
+      environmentId: auditorStep?.environmentId
+        ? EnvironmentId.make(auditorStep.environmentId)
+        : input.environmentId,
+      startedAtMs: parseStepStartMs(auditorStep ?? undefined, input.run.startedAt),
+    },
+  ];
+
+  return {
+    run: input.run,
+    detail: input.detail,
+    isPending: input.isPending,
+    error: input.error,
+    phase,
+    currentJourneyStage: phaseToJourneyStage(phase),
+    plan,
+    align,
+    design,
+    build,
+    report,
+    result,
+    activeGate,
+    activeThreadsByStep,
+    roster,
+  };
+}
+
+export function useChiefStewardRun(options: {
+  readonly environmentId: EnvironmentId | null;
+  readonly run: WorkflowRun | null;
+  readonly openQuestions?: ReadonlyArray<WorkflowQuestion>;
+  readonly teamConfig: StewardTeamConfig;
+  readonly active: boolean;
+}): ParsedChiefStewardRun | null {
+  const copy = useDockCopy();
+  const detailQuery = useEnvironmentQuery(
+    options.active && options.environmentId !== null && options.run !== null
+      ? serverEnvironment.workflowRun({
+          environmentId: options.environmentId,
+          input: { runId: options.run.runId },
+        })
+      : null,
+  );
+
+  if (options.environmentId === null || options.run === null) {
+    return null;
+  }
+
+  return parseChiefStewardRunDetail({
+    environmentId: options.environmentId,
+    run: options.run,
+    detail: detailQuery.data,
+    ...(options.openQuestions === undefined ? {} : { openQuestions: options.openQuestions }),
+    teamConfig: options.teamConfig,
+    copy,
+    isPending: detailQuery.isPending,
+    error: detailQuery.error,
+  });
+}

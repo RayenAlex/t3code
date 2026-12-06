@@ -1,0 +1,2714 @@
+// Self-contained T3 Code workflow definition: chief-steward@1
+// No relative or package imports: WorkflowRuntime injects T3, Effect, Schema, Option, Duration, Schedule on globalThis.
+
+type WorkspaceStrategyValue =
+  | { readonly type: "root"; readonly branch?: string }
+  | { readonly type: "existing_worktree"; readonly worktreePath: string; readonly branch?: string }
+  | {
+      readonly type: "worktree";
+      readonly baseRef: string;
+      readonly branch?: string;
+      readonly startFromOrigin?: boolean;
+    };
+
+interface AgentCallOptions {
+  readonly brief: string;
+  readonly title?: string;
+  readonly returns?: unknown;
+  readonly model?: ModelSpecValue;
+  readonly project?: string;
+  readonly environment?: string;
+  readonly thread?: AgentThreadHandle;
+  readonly workspace?: WorkspaceStrategyValue;
+  readonly timeout?: string;
+}
+
+declare const T3: {
+  readonly workflow: (
+    name: string,
+    options: {
+      readonly version: number;
+      readonly payload: unknown;
+      readonly returns?: unknown;
+      readonly resumeAfter?: ReadonlyArray<string>;
+      readonly asks?: Readonly<Record<string, string>>;
+      readonly concurrency?: number;
+    },
+    body: (payload: any, run: { readonly id: string }) => any,
+  ) => any;
+  readonly step: ((
+    name: string,
+    options: { readonly returns: unknown; readonly retry?: { readonly times: number } },
+    code: any,
+  ) => any) & {
+    readonly try: (
+      name: string,
+      options: { readonly returns: unknown; readonly retry?: { readonly times: number } },
+      code: any,
+    ) => any;
+  };
+  readonly agent: ((name: string, options: AgentCallOptions) => any) & {
+    readonly try: (name: string, options: AgentCallOptions) => any;
+  };
+  readonly ask: (
+    name: string,
+    options: {
+      readonly title: string;
+      readonly choices: ReadonlyArray<
+        string | { readonly value: string; readonly description?: string; readonly requireReason?: boolean }
+      >;
+      readonly kind?: string;
+      readonly data?: unknown;
+      readonly links?: ReadonlyArray<{ readonly label: string; readonly url: string }>;
+      readonly timeout?: string;
+    },
+  ) => any;
+  readonly wait: (
+    name: string,
+    options: {
+      readonly returns: unknown;
+      readonly timeout?: string;
+      readonly channel?: string;
+    },
+  ) => any;
+  readonly stop: (reason: string) => any;
+  readonly title: (value: string) => any;
+  readonly tags: (values: ReadonlyArray<string>) => any;
+};
+
+declare const Effect: {
+  readonly gen: <A>(body: () => Generator<any, A, any>) => any;
+  readonly all: (effects: ReadonlyArray<any>, options?: { readonly concurrency?: number }) => any;
+  readonly sync: <A>(thunk: () => A) => any;
+  readonly succeed: <A>(value: A) => any;
+  readonly fail: (error: unknown) => any;
+};
+
+declare const Schema: {
+  readonly String: any;
+  readonly Number: any;
+  readonly Boolean: any;
+  readonly Null: any;
+  readonly Void: any;
+  readonly Unknown: any;
+  readonly Json: any;
+  readonly Array: (item: any) => any;
+  readonly Union: (members: ReadonlyArray<any>) => any;
+  readonly Literals: (literals: ReadonlyArray<string>) => any;
+  readonly NullOr: (item: any) => any;
+  readonly optional: (item: any) => any;
+  readonly Struct: (fields: Record<string, any>) => any;
+};
+
+declare const Option: {
+  readonly isNone: (opt: any) => boolean;
+  readonly isSome: (opt: any) => boolean;
+};
+
+declare const Duration: {
+  readonly fromInput: (input: unknown) => any;
+};
+
+interface ModelOptionEntry {
+  readonly id: string;
+  readonly value: string | boolean;
+}
+
+interface ModelSpecValue {
+  readonly instanceId: string;
+  readonly model: string;
+  readonly options?: ReadonlyArray<ModelOptionEntry> | undefined;
+}
+
+interface ReviewerSeat {
+  readonly id: string;
+  readonly label: string;
+  readonly model?: ModelSpecValue | undefined;
+}
+
+interface AgentThreadHandle {
+  readonly threadId: string;
+  readonly environment?: string | undefined;
+}
+
+interface ViewChunkValue {
+  readonly stage: string;
+  readonly rev: number;
+  readonly chunkIndex: number;
+  readonly totalChunks: number;
+  readonly encoding: "json-slice";
+  readonly slice: string;
+  readonly sourceThreadIds: ReadonlyArray<string>;
+}
+
+interface InterjectionSignalValue {
+  readonly text: string;
+  readonly author?: string | undefined;
+  readonly messageId?: string | undefined;
+  readonly seatModelOverride?: {
+    readonly seatRole: string;
+    readonly model: ModelSpecValue;
+  } | undefined;
+}
+
+// ============================================================================
+// Constants & Bounds (100% aligned with ChiefSteward.tla & chief-steward-spec)
+// ============================================================================
+
+const WORKFLOW_NAME = "chief-steward";
+const WORKFLOW_VERSION = 1;
+const INTERJECT_CHANNEL_PREFIX = "chief-steward:interject:";
+const VIEW_CHUNK_MAX_JSON_CHARS = 6_500;
+
+const MAX_ALIGN = 2;
+const MAX_DESIGN_REV = 2;
+const MAX_TLA_ATTEMPT = 3;
+const MAX_RUNTIME_FIX = 3;
+const MAX_AUDIT_CYCLE = 2;
+const MAX_RECOVER_PER_STEP = 6;
+const MAX_DRAIN_PER_CHECKPOINT = 20;
+
+const DEFAULT_AGENT_TIMEOUT = "30 minutes";
+const DEFAULT_GATE_TIMEOUT = "7 days";
+const DEFAULT_DRAIN_SECONDS = 2;
+const DEFAULT_BASE_REF = "HEAD";
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+// ============================================================================
+// Pure Helpers
+// ============================================================================
+
+function truncateTextSafely(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  if (maxChars <= 1) return text.slice(0, Math.max(0, maxChars));
+  let end = maxChars - 1;
+  const code = text.charCodeAt(end - 1);
+  if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  return `${text.slice(0, Math.max(0, end))}…`;
+}
+
+function safeSliceEnd(text: string, targetEnd: number): number {
+  if (targetEnd >= text.length) return text.length;
+  if (targetEnd <= 0) return 0;
+  const code = text.charCodeAt(targetEnd - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    return targetEnd - 1;
+  }
+  return targetEnd;
+}
+
+function isValidGitSha(sha: unknown): sha is string {
+  return typeof sha === "string" && GIT_SHA_RE.test(sha.trim());
+}
+
+function deriveRunShortId(runId: string): string {
+  const cleaned = runId.replace(/[^a-zA-Z0-9]/g, "").toLowerCase();
+  return (cleaned || "run").slice(0, 12);
+}
+
+function deriveStewardWorktreeBranch(runId: string): string {
+  return `chief-steward/${deriveRunShortId(runId)}`;
+}
+
+function toModelKey(model: ModelSpecValue | undefined): string {
+  if (model === undefined) return "__default__";
+  const instanceId = model.instanceId.trim();
+  const modelName = model.model.trim();
+  if (instanceId === "" && modelName === "") return "__default__";
+  return `${instanceId}\0${modelName}`;
+}
+
+function formatModelDisplay(model: ModelSpecValue | undefined): string {
+  if (model === undefined) return "环境默认模型";
+  return `${model.model} (${model.instanceId})`;
+}
+
+function sameModelSpec(
+  left: ModelSpecValue | undefined,
+  right: ModelSpecValue | undefined,
+): boolean {
+  if (left === undefined && right === undefined) return true;
+  if (left === undefined || right === undefined) return false;
+  if (left.instanceId !== right.instanceId || left.model !== right.model) return false;
+  const leftOpts = [...(left.options ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+  const rightOpts = [...(right.options ?? [])].sort((a, b) => a.id.localeCompare(b.id));
+  if (leftOpts.length !== rightOpts.length) return false;
+  for (let i = 0; i < leftOpts.length; i++) {
+    if (leftOpts[i]!.id !== rightOpts[i]!.id || leftOpts[i]!.value !== rightOpts[i]!.value) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function validateModelSpec(label: string, raw: unknown): ModelSpecValue {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error(`${label} must be a ModelSpec object.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  const instanceId = typeof obj.instanceId === "string" ? obj.instanceId.trim() : "";
+  const model = typeof obj.model === "string" ? obj.model.trim() : "";
+  if (instanceId === "" || model === "") {
+    throw new Error(`${label} requires non-empty instanceId and model.`);
+  }
+  const options = Array.isArray(obj.options)
+    ? obj.options
+        .filter((entry) => typeof entry === "object" && entry !== null)
+        .map((entry) => {
+          const item = entry as Record<string, unknown>;
+          return {
+            id: typeof item.id === "string" ? item.id.trim() : "",
+            value:
+              typeof item.value === "boolean"
+                ? item.value
+                : typeof item.value === "string"
+                  ? item.value.trim()
+                  : "",
+          };
+        })
+        .filter((entry) => entry.id !== "" && entry.value !== "")
+    : undefined;
+  return {
+    instanceId,
+    model,
+    ...(options && options.length > 0 ? { options } : {}),
+  };
+}
+
+function parseSwitchModelReason(
+  reason: unknown,
+): { readonly ok: true; readonly model: ModelSpecValue } | { readonly ok: false; readonly err: string } {
+  if (typeof reason !== "string" || reason.trim() === "") {
+    return { ok: false, err: "switch_model requires a ModelSpec JSON string." };
+  }
+  try {
+    const parsed = JSON.parse(reason.trim());
+    return { ok: true, model: validateModelSpec("switch_model", parsed) };
+  } catch (cause) {
+    return { ok: false, err: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
+function chunkJsonForView(
+  stage: string,
+  rev: number,
+  data: unknown,
+  sourceThreadIds: ReadonlyArray<string>,
+  maxJsonChars: number = VIEW_CHUNK_MAX_JSON_CHARS,
+): ReadonlyArray<ViewChunkValue> {
+  const rawJson = JSON.stringify(data) ?? "null";
+  const uniqueThreadIds = [
+    ...new Set(sourceThreadIds.filter((id) => typeof id === "string" && id.length > 0)),
+  ];
+
+  const fits = (chunkIndex: number, totalPlaceholder: number, slice: string): boolean => {
+    const candidate: ViewChunkValue = {
+      stage,
+      rev,
+      chunkIndex,
+      totalChunks: totalPlaceholder,
+      encoding: "json-slice",
+      slice,
+      sourceThreadIds: uniqueThreadIds,
+    };
+    return JSON.stringify(candidate).length <= maxJsonChars;
+  };
+
+  const slices: Array<string> = [];
+  let cursor = 0;
+  const totalPlaceholder = 999_999;
+
+  while (cursor < rawJson.length) {
+    const chunkIndex = slices.length;
+    const remaining = rawJson.length - cursor;
+    if (fits(chunkIndex, totalPlaceholder, rawJson.slice(cursor))) {
+      slices.push(rawJson.slice(cursor));
+      cursor = rawJson.length;
+      break;
+    }
+    let low = 1;
+    let high = Math.min(remaining, maxJsonChars);
+    let best = 0;
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const end = safeSliceEnd(rawJson, cursor + mid);
+      const len = end - cursor;
+      if (len <= 0) {
+        low = mid + 1;
+        continue;
+      }
+      if (fits(chunkIndex, totalPlaceholder, rawJson.slice(cursor, end))) {
+        best = len;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    if (best <= 0) {
+      throw new Error(`Unable to fit view chunk for stage "${stage}" rev ${rev}.`);
+    }
+    slices.push(rawJson.slice(cursor, cursor + best));
+    cursor += best;
+  }
+
+  if (slices.length === 0) {
+    slices.push("null");
+  }
+
+  const totalChunks = slices.length;
+  return slices.map((slice, chunkIndex) => ({
+    stage,
+    rev,
+    chunkIndex,
+    totalChunks,
+    encoding: "json-slice" as const,
+    slice,
+    sourceThreadIds: uniqueThreadIds,
+  }));
+}
+
+function normalizeTeam(rawTeam: any): {
+  readonly steward?: ModelSpecValue | undefined;
+  readonly coder?: ModelSpecValue | undefined;
+  readonly auditor?: ModelSpecValue | undefined;
+  readonly reviewers: ReadonlyArray<ReviewerSeat>;
+} {
+  const steward = rawTeam?.steward ? validateModelSpec("team.steward", rawTeam.steward) : undefined;
+  const coder = rawTeam?.coder ? validateModelSpec("team.coder", rawTeam.coder) : undefined;
+  const auditor = rawTeam?.auditor ? validateModelSpec("team.auditor", rawTeam.auditor) : undefined;
+  const rawReviewers = Array.isArray(rawTeam?.reviewers) ? rawTeam.reviewers : null;
+
+  if (rawReviewers !== null) {
+    if (rawReviewers.length < 2 || rawReviewers.length > 4) {
+      throw new Error(
+        `team.reviewers must contain between 2 and 4 seats, got ${rawReviewers.length}.`,
+      );
+    }
+    const seenIds = new Set<string>();
+    const reviewers = rawReviewers.map((entry: any, idx: number) => {
+      const rawId = typeof entry?.id === "string" ? entry.id.trim() : "";
+      const sanitizedId = rawId.replace(/[^a-zA-Z0-9_-]+/g, "-") || `arch-${idx + 1}`;
+      const id = seenIds.has(sanitizedId) ? `${sanitizedId}-${idx + 1}` : sanitizedId;
+      seenIds.add(id);
+      const label =
+        typeof entry?.label === "string" && entry.label.trim() !== ""
+          ? entry.label.trim()
+          : `架构席 ${String.fromCharCode(65 + idx)}`;
+      return {
+        id,
+        label,
+        ...(entry?.model ? { model: validateModelSpec(`team.reviewers[${idx}]`, entry.model) } : {}),
+      };
+    });
+    return { steward, coder, auditor, reviewers };
+  }
+
+  return {
+    steward,
+    coder,
+    auditor,
+    reviewers: [
+      { id: "arch-a", label: "架构席 A" },
+      { id: "arch-b", label: "架构席 B" },
+    ],
+  };
+}
+
+function normalizePayload(payload: any) {
+  const requirement = typeof payload?.requirement === "string" ? payload.requirement.trim() : "";
+  if (requirement === "") {
+    throw new Error("requirement must be a non-empty string.");
+  }
+  const project = typeof payload?.project === "string" ? payload.project.trim() : "";
+  if (project === "") {
+    throw new Error("project must be a non-empty string.");
+  }
+  const baseRef =
+    typeof payload?.baseRef === "string" && payload.baseRef.trim() !== ""
+      ? payload.baseRef.trim()
+      : DEFAULT_BASE_REF;
+  const startFromOrigin = Boolean(payload?.startFromOrigin);
+  const agentTimeout =
+    typeof payload?.agentTimeout === "string" && payload.agentTimeout.trim() !== ""
+      ? payload.agentTimeout.trim()
+      : DEFAULT_AGENT_TIMEOUT;
+  if (typeof Duration !== "undefined" && typeof Duration.fromInput === "function") {
+    const parsed = Duration.fromInput(agentTimeout);
+    if (typeof Option !== "undefined" && Option.isNone(parsed)) {
+      throw new Error(`Invalid agentTimeout duration: ${agentTimeout}`);
+    }
+  }
+  const drainSeconds =
+    typeof payload?.drainSeconds === "number" &&
+    Number.isInteger(payload.drainSeconds) &&
+    payload.drainSeconds >= 1 &&
+    payload.drainSeconds <= 60
+      ? payload.drainSeconds
+      : DEFAULT_DRAIN_SECONDS;
+
+  const attachedThreads = Array.isArray(payload?.attachedThreads)
+    ? payload.attachedThreads
+        .filter((t: any) => typeof t?.threadId === "string" && t.threadId.trim() !== "")
+        .slice(0, 12)
+        .map((t: any) => ({
+          threadId: String(t.threadId).trim(),
+          ...(typeof t.environmentId === "string" && t.environmentId.trim() !== ""
+            ? { environmentId: t.environmentId.trim() }
+            : {}),
+          title: typeof t.title === "string" && t.title.trim() !== "" ? t.title.trim() : String(t.threadId),
+        }))
+    : [];
+
+  const attachedFiles = Array.isArray(payload?.attachedFiles)
+    ? payload.attachedFiles
+        .filter((f: any) => typeof f?.name === "string" && f.name.trim() !== "")
+        .slice(0, 20)
+        .map((f: any) => ({
+          name: String(f.name).trim(),
+          kind: typeof f.kind === "string" && f.kind.trim() !== "" ? f.kind.trim() : "file",
+          ...(typeof f.summary === "string" && f.summary.trim() !== ""
+            ? { summary: truncateTextSafely(f.summary.trim(), 1_500) }
+            : {}),
+        }))
+    : [];
+
+  return {
+    requirement,
+    project,
+    baseRef,
+    startFromOrigin,
+    agentTimeout,
+    drainSeconds,
+    team: normalizeTeam(payload?.team),
+    attachedThreads,
+    attachedFiles,
+  };
+}
+
+// ============================================================================
+// Effect Schemas
+// ============================================================================
+
+const ModelOptionValueSchema = Schema.Union([Schema.String, Schema.Boolean]);
+
+const ModelSpecSchema = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  options: Schema.optional(
+    Schema.Array(Schema.Struct({ id: Schema.String, value: ModelOptionValueSchema })),
+  ),
+});
+
+const ReviewerInputSchema = Schema.Struct({
+  id: Schema.String,
+  label: Schema.optional(Schema.String),
+  model: Schema.optional(ModelSpecSchema),
+});
+
+const PayloadSchema = Schema.Struct({
+  requirement: Schema.String,
+  project: Schema.String,
+  baseRef: Schema.optional(Schema.String),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+  agentTimeout: Schema.optional(Schema.String),
+  drainSeconds: Schema.optional(Schema.Number),
+  attachedThreads: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: Schema.String,
+        environmentId: Schema.optional(Schema.String),
+        title: Schema.String,
+      }),
+    ),
+  ),
+  attachedFiles: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        kind: Schema.String,
+        summary: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+  team: Schema.optional(
+    Schema.Struct({
+      steward: Schema.optional(ModelSpecSchema),
+      coder: Schema.optional(ModelSpecSchema),
+      auditor: Schema.optional(ModelSpecSchema),
+      reviewers: Schema.optional(Schema.Array(ReviewerInputSchema)),
+    }),
+  ),
+});
+
+const RunInitSchema = Schema.Struct({
+  startedAtMs: Schema.Number,
+  startedAtIso: Schema.String,
+  worktreeBranch: Schema.String,
+  reviewerIds: Schema.Array(Schema.String),
+});
+
+const ViewChunkSchema = Schema.Struct({
+  stage: Schema.String,
+  rev: Schema.Number,
+  chunkIndex: Schema.Number,
+  totalChunks: Schema.Number,
+  encoding: Schema.Literals(["json-slice"]),
+  slice: Schema.String,
+  sourceThreadIds: Schema.Array(Schema.String),
+});
+
+const InterjectionSignalSchema = Schema.Struct({
+  text: Schema.String,
+  author: Schema.optional(Schema.String),
+  messageId: Schema.optional(Schema.String),
+  seatModelOverride: Schema.optional(
+    Schema.Struct({
+      seatRole: Schema.String,
+      model: ModelSpecSchema,
+    }),
+  ),
+});
+
+const AlignBriefOutputSchema = Schema.Struct({
+  summary: Schema.String,
+  goalPoints: Schema.Array(Schema.String),
+  assumptions: Schema.Array(Schema.String),
+  outOfScope: Schema.Array(Schema.String),
+  crossReview: Schema.Boolean,
+  formalVerify: Schema.Boolean,
+  tlaScope: Schema.optional(Schema.String),
+  verifyPlan: Schema.Array(Schema.String),
+  planRationale: Schema.String,
+});
+
+const ProposalOutputSchema = Schema.Struct({
+  summary: Schema.String,
+  architectureHighlights: Schema.Array(Schema.String),
+  risksFound: Schema.Array(Schema.String),
+  recommendations: Schema.Array(Schema.String),
+});
+
+const CrossReviewOutputSchema = Schema.Struct({
+  summary: Schema.String,
+  interceptedRisks: Schema.Array(
+    Schema.Struct({
+      title: Schema.String,
+      detail: Schema.String,
+    }),
+  ),
+  consensusPoints: Schema.Array(Schema.String),
+  openBusinessQuestions: Schema.Array(Schema.String),
+});
+
+const TlaAttemptOutputSchema = Schema.Struct({
+  converged: Schema.Boolean,
+  statesChecked: Schema.Number,
+  summary: Schema.String,
+  counterexamples: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      mitigation: Schema.String,
+    }),
+  ),
+  mitigationsApplied: Schema.Array(Schema.String),
+});
+
+const DesignSynthesisOutputSchema = Schema.Struct({
+  headline: Schema.String,
+  crossReviewBullet: Schema.String,
+  formalVerifyBullet: Schema.optional(Schema.String),
+  interceptedRisksCount: Schema.Number,
+  highlights: Schema.Array(
+    Schema.Struct({
+      title: Schema.String,
+      detail: Schema.String,
+    }),
+  ),
+  decisionPrompt: Schema.String,
+  decisionRationale: Schema.String,
+  decisionOptions: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      title: Schema.String,
+      badge: Schema.optional(Schema.String),
+      recommended: Schema.Boolean,
+      description: Schema.String,
+    }),
+  ),
+  implementationBrief: Schema.String,
+});
+
+const BuildImplementOutputSchema = Schema.Struct({
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  commitSha: Schema.String,
+  workingTreeClean: Schema.Boolean,
+  summary: Schema.String,
+  filesChanged: Schema.Array(Schema.String),
+  subStepsSummary: Schema.Array(Schema.String),
+});
+
+const BuildCeTestsOutputSchema = Schema.Struct({
+  commitSha: Schema.String,
+  workingTreeClean: Schema.Boolean,
+  allPassed: Schema.Boolean,
+  summary: Schema.String,
+  testFiles: Schema.Array(Schema.String),
+  coveredCaseIds: Schema.Array(Schema.String),
+});
+
+const BuildRuntimeVerifyOutputSchema = Schema.Struct({
+  passed: Schema.Boolean,
+  commitSha: Schema.String,
+  workingTreeClean: Schema.Boolean,
+  ceTestsIncludedPassed: Schema.Boolean,
+  summary: Schema.String,
+  scenarioChecks: Schema.Array(
+    Schema.Struct({
+      label: Schema.String,
+      passed: Schema.Boolean,
+    }),
+  ),
+  fixSummary: Schema.optional(Schema.String),
+});
+
+const BuildSpecAuditOutputSchema = Schema.Struct({
+  approved: Schema.Boolean,
+  reviewedCommitSha: Schema.String,
+  summary: Schema.String,
+  findings: Schema.Array(Schema.String),
+  auditHighlights: Schema.Array(Schema.String),
+});
+
+const DeliverGateSchema = Schema.Struct({
+  deliveredSha: Schema.String,
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  signoffChoice: Schema.String,
+  deliveredAtIso: Schema.String,
+});
+
+const GitSnapshotCheckSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  headSha: Schema.NullOr(Schema.String),
+  clean: Schema.Boolean,
+  error: Schema.NullOr(Schema.String),
+});
+
+interface WorktreeGitSnapshotResult {
+  readonly ok: boolean;
+  readonly headSha: string | null;
+  readonly clean: boolean;
+  readonly error: string | null;
+}
+
+function inspectWorktreeGitOnDisk(targetWorktreePath: string): WorktreeGitSnapshotResult {
+  const injected = (globalThis as unknown as {
+    readonly __chiefStewardGitInspector?: (cwd: string) => WorktreeGitSnapshotResult;
+  }).__chiefStewardGitInspector;
+  if (typeof injected === "function") {
+    return injected(targetWorktreePath);
+  }
+  const getBuiltin = (process as unknown as {
+    readonly getBuiltinModule?: (id: string) => any;
+  }).getBuiltinModule;
+  const cp = typeof getBuiltin === "function" ? getBuiltin("node:child_process") : undefined;
+  if (!cp || typeof cp.execFileSync !== "function") {
+    return {
+      ok: false,
+      headSha: null,
+      clean: false,
+      error: "无法调用 node:child_process 执行磁盘 Git 状态核验。",
+    };
+  }
+  try {
+    const runGit = (args: ReadonlyArray<string>): string =>
+      String(
+        cp.execFileSync("git", [...args], {
+          cwd: targetWorktreePath,
+          encoding: "utf8",
+          stdio: ["ignore", "pipe", "pipe"],
+        }),
+      ).trim();
+    const headSha = runGit(["rev-parse", "HEAD"]);
+    const porcelain = runGit(["status", "--porcelain"]);
+    return {
+      ok: isValidGitSha(headSha),
+      headSha: isValidGitSha(headSha) ? headSha : null,
+      clean: porcelain === "",
+      error: isValidGitSha(headSha) ? null : `Git HEAD 非法：${headSha}`,
+    };
+  } catch (cause) {
+    return {
+      ok: false,
+      headSha: null,
+      clean: false,
+      error: cause instanceof Error ? cause.message : String(cause),
+    };
+  }
+}
+
+const ReportAssembleSchema = Schema.Struct({
+  cycle: Schema.Number,
+  allPassed: Schema.Boolean,
+  filesChangedCount: Schema.Number,
+  interceptedCount: Schema.Number,
+});
+
+const ResultSchema = Schema.Struct({
+  version: Schema.Number,
+  runId: Schema.String,
+  project: Schema.String,
+  requirement: Schema.String,
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  deliveredSha: Schema.String,
+  signoffChoice: Schema.String,
+  actualWriters: Schema.Array(Schema.String),
+  auditorModelKey: Schema.String,
+  cycle: Schema.Number,
+});
+
+// ============================================================================
+// Workflow Definition: chief-steward@1
+// ============================================================================
+
+T3.workflow(
+  WORKFLOW_NAME,
+  {
+    version: WORKFLOW_VERSION,
+    payload: PayloadSchema,
+    returns: ResultSchema,
+    resumeAfter: [],
+    asks: {
+      align: "需求目标确认",
+      decision: "关键业务拍板",
+      signoff: "交付成果签收",
+      recover: "异常处理介入",
+    },
+  },
+  (rawPayload, run) =>
+    Effect.gen(function* () {
+      const config = normalizePayload(rawPayload);
+      const interjectChannel = `${INTERJECT_CHANNEL_PREFIX}${run.id}`;
+      const worktreeBranch = deriveStewardWorktreeBranch(run.id);
+
+      // UniqueStepNames runtime guard inside one execution pass
+      const claimedStepNames = new Set<string>();
+      const guardStepName = (name: string): string => {
+        if (claimedStepNames.has(name)) {
+          throw new Error(`Duplicate step name attempted in chief-steward run: ${name}`);
+        }
+        claimedStepNames.add(name);
+        return name;
+      };
+
+      // Step 0: Deterministic run initialization
+      const initRecord = (yield* T3.step(
+        guardStepName("run/init"),
+        { returns: RunInitSchema },
+        Effect.sync(() => {
+          const startedAtMs = Date.now();
+          return {
+            startedAtMs,
+            startedAtIso: new Date(startedAtMs).toISOString(),
+            worktreeBranch,
+            reviewerIds: config.team.reviewers.map((r) => r.id),
+          };
+        }),
+      )) as {
+        readonly startedAtMs: number;
+        readonly startedAtIso: string;
+        readonly worktreeBranch: string;
+      };
+
+      yield* T3.title(`大总管：${truncateTextSafely(config.requirement, 72)}`);
+      yield* T3.tags(["chief-steward", "v1"]);
+
+      // Mutable workflow state reconstructed deterministically on replay
+      let stewardModel = config.team.steward;
+      let coderModel = config.team.coder;
+      let auditorModel = config.team.auditor;
+      const reviewerModels: Array<ModelSpecValue | undefined> = config.team.reviewers.map(
+        (r) => r.model,
+      );
+
+      let stewardThread: AgentThreadHandle | undefined;
+      let coderThread: AgentThreadHandle | undefined;
+      let auditorThread: AgentThreadHandle | undefined;
+      const reviewerThreads: Array<AgentThreadHandle | undefined> = config.team.reviewers.map(
+        () => undefined,
+      );
+
+      const viewRevs: Record<string, number> = {
+        plan: 0,
+        align: 0,
+        design: 0,
+        build: 0,
+        report: 0,
+      };
+
+      const writeViewChunks = (
+        stage: "plan" | "align" | "design" | "build" | "report",
+        data: unknown,
+        sourceThreadIds: ReadonlyArray<string>,
+      ) =>
+        Effect.gen(function* () {
+          const nextRev = (viewRevs[stage] ?? 0) + 1;
+          viewRevs[stage] = nextRev;
+          const chunks = chunkJsonForView(
+            stage,
+            nextRev,
+            data,
+            sourceThreadIds,
+            VIEW_CHUNK_MAX_JSON_CHARS,
+          );
+          for (const chunk of chunks) {
+            yield* T3.step(
+              guardStepName(`view/${stage}/r${nextRev}/chunk/${chunk.chunkIndex}`),
+              { returns: ViewChunkSchema },
+              Effect.succeed(chunk),
+            );
+          }
+          return nextRev;
+        });
+
+      const pendingInterjections: Array<InterjectionSignalValue> = [];
+      let interjectClosed = false;
+
+      const applyModelOverride = (override: NonNullable<InterjectionSignalValue["seatModelOverride"]>) => {
+        if (override.seatRole === "steward") {
+          stewardModel = override.model;
+          stewardThread = undefined;
+        } else if (override.seatRole === "coder") {
+          coderModel = override.model;
+          coderThread = undefined;
+        } else if (override.seatRole === "auditor") {
+          auditorModel = override.model;
+          auditorThread = undefined;
+        } else {
+          const idx = config.team.reviewers.findIndex((r) => r.id === override.seatRole);
+          if (idx >= 0) {
+            reviewerModels[idx] = override.model;
+            reviewerThreads[idx] = undefined;
+          }
+        }
+      };
+
+      const drainInterjections = (
+        checkpointId: string,
+        options?: { readonly allowModelOverride?: boolean },
+      ) =>
+        Effect.gen(function* () {
+          if (interjectClosed) return [] as ReadonlyArray<InterjectionSignalValue>;
+          const allowOverride = options?.allowModelOverride !== false;
+          const drained: Array<InterjectionSignalValue> = [];
+          for (let k = 1; k <= MAX_DRAIN_PER_CHECKPOINT; k++) {
+            const received = yield* T3.wait(guardStepName(`${checkpointId}/drain/${k}`), {
+              channel: interjectChannel,
+              returns: InterjectionSignalSchema,
+              timeout: `${config.drainSeconds} seconds`,
+            });
+            if (Option.isNone(received)) {
+              break;
+            }
+            const item = received.value as InterjectionSignalValue;
+            drained.push(item);
+            pendingInterjections.push(item);
+            if (allowOverride && item.seatModelOverride !== undefined) {
+              applyModelOverride(item.seatModelOverride);
+            }
+          }
+          return drained;
+        });
+
+      const verifyWorktreeGitStep = (
+        stepName: string,
+        targetPath: string,
+        expectedSha: string | null,
+      ) =>
+        Effect.gen(function* () {
+          const snap = (yield* T3.step(
+            guardStepName(`git-check/${stepName}`),
+            { returns: GitSnapshotCheckSchema },
+            Effect.sync(() => inspectWorktreeGitOnDisk(targetPath)),
+          )) as WorktreeGitSnapshotResult;
+          if (!snap.ok || snap.headSha === null) {
+            return {
+              ok: false as const,
+              headSha: snap.headSha,
+              clean: false,
+              error: snap.error ?? "无法读取隔离工作区的真实 Git HEAD。",
+            };
+          }
+          if (!snap.clean) {
+            return {
+              ok: false as const,
+              headSha: snap.headSha,
+              clean: false,
+              error: "磁盘 Git 核验发现隔离工作区存在未提交或未跟踪改动（working tree is dirty）。",
+            };
+          }
+          if (expectedSha !== null && snap.headSha !== expectedSha) {
+            return {
+              ok: false as const,
+              headSha: snap.headSha,
+              clean: true,
+              error: `磁盘真实 HEAD（${snap.headSha}）与声明提交（${expectedSha}）不一致。`,
+            };
+          }
+          return {
+            ok: true as const,
+            headSha: snap.headSha,
+            clean: true,
+            error: null,
+          };
+        });
+
+      const formatInterjectionBriefBlock = (): string => {
+        if (pendingInterjections.length === 0) return "";
+        const items = pendingInterjections
+          .slice(-8)
+          .map((item, idx) => `${idx + 1}. ${item.author ? `[${item.author}] ` : ""}${item.text}`)
+          .join("\n");
+        return `\n\n用户最新补充意见（必须吸收落实）：\n${items}`;
+      };
+
+      // Per-step recovery counter map (Inv_BoundedLoops: <= 6 per failedStepPath)
+      const recoverCounts = new Map<string, number>();
+
+      const askRecovery = (params: {
+        readonly failedStepPath: string;
+        readonly stage: string;
+        readonly failureReason: string;
+        readonly failedThread?: AgentThreadHandle | undefined;
+        readonly currentModel?: ModelSpecValue | undefined;
+        readonly seatRole?: string | undefined;
+        readonly forbidModelKeys?: ReadonlyArray<string> | undefined;
+        readonly previousError?: string | undefined;
+      }) =>
+        Effect.gen(function* () {
+          const prevCount = recoverCounts.get(params.failedStepPath) ?? 0;
+          if (prevCount >= MAX_RECOVER_PER_STEP) {
+            return yield* T3.stop(
+              `步骤 ${params.failedStepPath} 已达到人工恢复上限（${MAX_RECOVER_PER_STEP} 次）：${params.failureReason}`,
+            );
+          }
+          const k = prevCount + 1;
+          recoverCounts.set(params.failedStepPath, k);
+
+          const recoverName = guardStepName(`recover/${params.failedStepPath}/${k}`);
+          const answer = yield* T3.ask(recoverName, {
+            title: `需要你协助处理：${params.stage} 遇到阻塞`,
+            kind: "recover",
+            choices: [
+              { value: "retry_same", description: "原模型重试当前工作" },
+              {
+                value: "switch_model",
+                description: "更换一位模型接手处理",
+                requireReason: true,
+              },
+              { value: "human_takeover", description: "我已手动处理好，继续下一步" },
+              { value: "abort", description: "先中止本次任务" },
+            ],
+            timeout: DEFAULT_GATE_TIMEOUT,
+            data: {
+              recoverStep: recoverName,
+              failedStepPath: params.failedStepPath,
+              attemptCount: k,
+              maxRecover: MAX_RECOVER_PER_STEP,
+              stage: params.stage,
+              seatRole: params.seatRole ?? null,
+              failureReason: truncateTextSafely(params.failureReason, 800),
+              failedThreadId: params.failedThread?.threadId ?? null,
+              failedEnvironment: params.failedThread?.environment ?? null,
+              currentModel: params.currentModel ?? null,
+              forbidModelKeys: params.forbidModelKeys ?? [],
+              canSkip: false,
+              canRollback: false,
+              ...(params.previousError === undefined ? {} : { previousError: params.previousError }),
+            },
+          });
+
+          if (Option.isNone(answer)) {
+            return yield* T3.stop(`恢复确认超时：${params.failedStepPath}`);
+          }
+          return answer.value as { readonly choice: string; readonly reason?: string };
+        });
+
+      const runAgentWithRecover = (params: {
+        readonly baseStepName: string;
+        readonly stage: string;
+        readonly seatRole: string;
+        readonly initialModel: ModelSpecValue | undefined;
+        readonly initialThread?: AgentThreadHandle | undefined;
+        readonly validateResult?: (value: Record<string, any>) => string | null;
+        readonly verifyOnDisk?: (ctx: {
+          readonly value: Record<string, any>;
+          readonly stepName: string;
+        }) => any;
+        readonly buildOptions: (ctx: {
+          readonly activeModel: ModelSpecValue | undefined;
+          readonly activeThread: AgentThreadHandle | undefined;
+          readonly modelSwitched: boolean;
+          readonly attempt: number;
+        }) => AgentCallOptions;
+        readonly onAttemptModel?: (model: ModelSpecValue | undefined) => void;
+      }) =>
+        Effect.gen(function* () {
+          let activeModel = params.initialModel;
+          let activeThread = params.initialThread;
+          let modelSwitched = false;
+
+          for (let attempt = 0; attempt <= MAX_RECOVER_PER_STEP; attempt++) {
+            const stepName = guardStepName(
+              attempt === 0 ? params.baseStepName : `${params.baseStepName}/retry/${attempt}`,
+            );
+            params.onAttemptModel?.(activeModel);
+            const opts = params.buildOptions({ activeModel, activeThread, modelSwitched, attempt });
+            const res = (yield* T3.agent.try(stepName, opts)) as
+              | {
+                  readonly outcome: "done";
+                  readonly value: Record<string, any>;
+                  readonly thread: AgentThreadHandle;
+                }
+              | {
+                  readonly outcome: "failed";
+                  readonly reason: string;
+                  readonly thread?: AgentThreadHandle;
+                };
+
+            let failureReason: string | null = res.outcome === "failed" ? res.reason : null;
+            if (res.outcome === "done" && params.validateResult) {
+              failureReason = params.validateResult(res.value);
+            }
+            if (res.outcome === "done" && failureReason === null && params.verifyOnDisk) {
+              failureReason = (yield* params.verifyOnDisk({
+                value: res.value,
+                stepName,
+              })) as string | null;
+            }
+
+            if (res.outcome === "done" && failureReason === null) {
+              return {
+                value: res.value,
+                thread: res.thread,
+                model: activeModel,
+              };
+            }
+
+            const failedThread = res.thread ?? activeThread;
+            let previousError: string | undefined;
+            while (true) {
+              const decision = (yield* askRecovery({
+                failedStepPath: params.baseStepName,
+                stage: params.stage,
+                failureReason: failureReason ?? "执行未通过校验",
+                failedThread,
+                currentModel: activeModel,
+                seatRole: params.seatRole,
+                previousError,
+              })) as { readonly choice: string; readonly reason?: string };
+
+              if (decision.choice === "abort") {
+                return yield* T3.stop(`用户中止于 ${params.baseStepName}：${failureReason ?? ""}`);
+              }
+              if (decision.choice === "retry_same" || decision.choice === "human_takeover") {
+                activeThread = failedThread;
+                break;
+              }
+              if (decision.choice === "switch_model") {
+                const parsed = parseSwitchModelReason(decision.reason);
+                if (!parsed.ok) {
+                  previousError = parsed.err;
+                  continue;
+                }
+                activeModel = parsed.model;
+                activeThread = undefined;
+                modelSwitched = true;
+                break;
+              }
+            }
+          }
+
+          return yield* T3.stop(`步骤 ${params.baseStepName} 超出最大重试次数。`);
+        });
+
+      // ======================================================================
+      // Phase 1: Align (bounded by MAX_ALIGN = 2)
+      // ======================================================================
+      let alignConfirmed = false;
+      let alignRound = 1;
+      let alignBrief: Record<string, any> | null = null;
+      let dynamicPlan: {
+        readonly crossReview: boolean;
+        readonly formalVerify: boolean;
+        readonly tlaScope: string;
+        readonly verifyPlan: ReadonlyArray<string>;
+        readonly rationale: string;
+      } = {
+        crossReview: true,
+        formalVerify: false,
+        tlaScope: "",
+        verifyPlan: ["vp test run", "vp run check:changed"],
+        rationale: "",
+      };
+
+      const contextAttachmentsSummary = [
+        config.attachedThreads.length > 0
+          ? `引用会话：\n${config.attachedThreads.map((t) => `- ${t.title} (${t.threadId})`).join("\n")}`
+          : "",
+        config.attachedFiles.length > 0
+          ? `附件信息：\n${config.attachedFiles.map((f) => `- ${f.name} [${f.kind}]${f.summary ? `: ${f.summary}` : ""}`).join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      while (!alignConfirmed && alignRound <= MAX_ALIGN) {
+        const currentAlignRound = alignRound;
+        const alignBriefBrief = [
+          "你是「研发大总管（Chief Steward）」，现在处于第 1 步「对齐你的需求」。",
+          "请用纯粹、清晰、面向业务决策者的人话（禁止输出代码、命令行、JSON 或技术栈术语），向用户复述你理解的真实目标，并制定后台协同策略。",
+          "",
+          `用户原始需求：${config.requirement}`,
+          contextAttachmentsSummary ? `\n${contextAttachmentsSummary}` : "",
+          formatInterjectionBriefBlock(),
+          "",
+          "请评估：",
+          "1. summary：一句话总结你要带队交付的目标（人话）。",
+          "2. goalPoints：3-5 条具体目标要点（人话）。",
+          "3. assumptions：关键前提或默认边界。",
+          "4. outOfScope：明确这次不做的范围，避免过度设计。",
+          "5. crossReview：是否需要多模型并行设计并交叉挑刺（复杂功能/架构改动建议 true）。",
+          "6. formalVerify：是否存在并发/状态机/资金/安全边界风险需要做数学状态机穷举（TLC）验证。",
+          "7. tlaScope：若 formalVerify 为 true，说明要验真的核心状态边界。",
+          "8. verifyPlan：编码后需要跑哪些端到端或自动化检验（内部计划供执行使用）。",
+          "9. planRationale：用一句人话向用户解释为什么采用这套团队验证策略。",
+        ].join("\n");
+
+        const briefOutcome = (yield* runAgentWithRecover({
+          baseStepName: `align/brief/${currentAlignRound}`,
+          stage: "需求对齐",
+          seatRole: "steward",
+          initialModel: stewardModel,
+          initialThread: stewardThread,
+          buildOptions: ({ activeModel, activeThread }) =>
+            activeThread !== undefined
+              ? {
+                  thread: activeThread,
+                  brief: alignBriefBrief,
+                  timeout: config.agentTimeout,
+                  returns: AlignBriefOutputSchema,
+                }
+              : {
+                  project: config.project,
+                  title: `大总管 · 需求对齐 R${currentAlignRound}`,
+                  brief: alignBriefBrief,
+                  ...(activeModel !== undefined ? { model: activeModel } : {}),
+                  workspace: { type: "root" },
+                  timeout: config.agentTimeout,
+                  returns: AlignBriefOutputSchema,
+                },
+        })) as any;
+
+        stewardThread = briefOutcome.thread;
+        stewardModel = briefOutcome.model;
+        alignBrief = briefOutcome.value;
+
+        dynamicPlan = {
+          crossReview: Boolean(alignBrief!.crossReview),
+          formalVerify: Boolean(alignBrief!.formalVerify),
+          tlaScope: String(alignBrief!.tlaScope ?? ""),
+          verifyPlan: Array.isArray(alignBrief!.verifyPlan) ? alignBrief!.verifyPlan : [],
+          rationale: String(alignBrief!.planRationale ?? ""),
+        };
+
+        yield* writeViewChunks(
+          "plan",
+          {
+            round: currentAlignRound,
+            ...dynamicPlan,
+          },
+          stewardThread ? [stewardThread.threadId] : [],
+        );
+
+        yield* writeViewChunks(
+          "align",
+          {
+            round: currentAlignRound,
+            requirement: config.requirement,
+            project: config.project,
+            confirmed: false,
+            summary: String(alignBrief!.summary ?? ""),
+            goalPoints: alignBrief!.goalPoints ?? [],
+            assumptions: alignBrief!.assumptions ?? [],
+            outOfScope: alignBrief!.outOfScope ?? [],
+            plan: dynamicPlan,
+            attachedThreads: config.attachedThreads,
+            attachedFiles: config.attachedFiles,
+            threadId: stewardThread?.threadId ?? null,
+          },
+          stewardThread ? [stewardThread.threadId] : [],
+        );
+
+        const confirmChoices =
+          currentAlignRound < MAX_ALIGN
+            ? [
+                { value: "confirm", description: "理解准确，开始带队设计与把关" },
+                { value: "revise", description: "需要补充或调整需求重点", requireReason: true },
+                { value: "cancel", description: "取消本次任务" },
+              ]
+            : [
+                { value: "confirm", description: "理解准确，开始带队设计与把关" },
+                { value: "cancel", description: "取消本次任务" },
+              ];
+
+        const alignAsk = yield* T3.ask(guardStepName(`align/confirm/${currentAlignRound}`), {
+          title: `大总管复述确认（第 ${currentAlignRound} 轮）`,
+          kind: "align",
+          choices: confirmChoices,
+          timeout: DEFAULT_GATE_TIMEOUT,
+          data: {
+            round: currentAlignRound,
+            maxRounds: MAX_ALIGN,
+            summary: String(alignBrief!.summary ?? ""),
+            goalPoints: alignBrief!.goalPoints ?? [],
+            assumptions: alignBrief!.assumptions ?? [],
+            outOfScope: alignBrief!.outOfScope ?? [],
+            planRationale: dynamicPlan.rationale,
+          },
+        });
+
+        yield* drainInterjections(`align/confirm/${currentAlignRound}`);
+
+        if (Option.isNone(alignAsk)) {
+          return yield* T3.stop("需求确认已超时。");
+        }
+        const alignChoice = String(alignAsk.value.choice ?? "");
+        const alignReason =
+          typeof alignAsk.value.reason === "string" ? alignAsk.value.reason.trim() : "";
+
+        if (alignChoice === "cancel") {
+          return yield* T3.stop("用户已取消本次任务。");
+        }
+        if (alignChoice === "revise" && currentAlignRound < MAX_ALIGN) {
+          if (alignReason !== "") {
+            pendingInterjections.push({ text: alignReason, author: "user" });
+          }
+          alignRound += 1;
+          continue;
+        }
+        if (alignChoice === "confirm") {
+          if (alignReason !== "") {
+            pendingInterjections.push({ text: alignReason, author: "user" });
+          }
+          alignConfirmed = true;
+          yield* writeViewChunks(
+            "align",
+            {
+              round: currentAlignRound,
+              requirement: config.requirement,
+              project: config.project,
+              confirmed: true,
+              summary: String(alignBrief!.summary ?? ""),
+              goalPoints: alignBrief!.goalPoints ?? [],
+              assumptions: alignBrief!.assumptions ?? [],
+              outOfScope: alignBrief!.outOfScope ?? [],
+              plan: dynamicPlan,
+              attachedThreads: config.attachedThreads,
+              attachedFiles: config.attachedFiles,
+              threadId: stewardThread?.threadId ?? null,
+            },
+            stewardThread ? [stewardThread.threadId] : [],
+          );
+          break;
+        }
+        return yield* T3.stop(`需求确认收到未知选项：${alignChoice}`);
+      }
+
+      if (!alignConfirmed || alignBrief === null) {
+        return yield* T3.stop("未能完成需求对齐确认，任务停止。");
+      }
+
+      // ======================================================================
+      // Phase 2: Design & Formal Verification (bounded by MAX_DESIGN_REV = 2)
+      // ======================================================================
+      let decisionApproved = false;
+      let designRev = 1;
+      let hasCE = false;
+      let approvedOptionId = "";
+      let approvedBusinessNote = "";
+      let implementationBrief = "";
+      let interceptedRisksCount = 0;
+      let designThreadIds: Array<string> = [];
+      let ceChecklist: Array<{ readonly id: string; readonly title: string; readonly mitigation: string }> = [];
+
+      while (!decisionApproved && designRev <= MAX_DESIGN_REV) {
+        const rev = designRev;
+        const interjectBlock = formatInterjectionBriefBlock();
+
+        // 2.1 Parallel independent architectural proposals (2..4 reviewers)
+        const proposalOutcomes = (yield* Effect.all(
+          config.team.reviewers.map((seat, idx) =>
+            runAgentWithRecover({
+              baseStepName: `design/proposal/${rev}/${seat.id}`,
+              stage: "架构设计",
+              seatRole: seat.id,
+              initialModel: reviewerModels[idx],
+              initialThread: reviewerThreads[idx],
+              buildOptions: ({ activeModel, activeThread }) => {
+                const brief = [
+                  `你是「${seat.label}」，请从独立视角为以下已对齐需求提出技术设计方案，并提前识别并发、数据一致性、权限边界和回归隐患。`,
+                  `对齐目标：${alignBrief!.summary}`,
+                  `目标要点：${(alignBrief!.goalPoints ?? []).join("；")}`,
+                  `不做的范围：${(alignBrief!.outOfScope ?? []).join("；")}`,
+                  interjectBlock,
+                ].join("\n");
+                return activeThread !== undefined
+                  ? {
+                      thread: activeThread,
+                      brief,
+                      timeout: config.agentTimeout,
+                      returns: ProposalOutputSchema,
+                    }
+                  : {
+                      project: config.project,
+                      title: `${seat.label} · 独立设计 R${rev}`,
+                      brief,
+                      ...(activeModel !== undefined ? { model: activeModel } : {}),
+                      workspace: { type: "root" },
+                      timeout: config.agentTimeout,
+                      returns: ProposalOutputSchema,
+                    };
+              },
+            }),
+          ),
+          { concurrency: config.team.reviewers.length },
+        )) as ReadonlyArray<{
+          readonly value: Record<string, any>;
+          readonly thread: AgentThreadHandle;
+          readonly model: ModelSpecValue | undefined;
+        }>;
+
+        const proposalsSummary = proposalOutcomes.map((out, idx) => {
+          reviewerThreads[idx] = out.thread;
+          reviewerModels[idx] = out.model;
+          return {
+            seatId: config.team.reviewers[idx]!.id,
+            label: config.team.reviewers[idx]!.label,
+            proposal: out.value,
+          };
+        });
+
+        // 2.2 Optional cross-review
+        const crossReviews: Array<Record<string, any>> = [];
+        if (dynamicPlan.crossReview) {
+          const crossOutcomes = (yield* Effect.all(
+            config.team.reviewers.map((seat, idx) =>
+              runAgentWithRecover({
+                baseStepName: `design/cross-review/${rev}/${seat.id}`,
+                stage: "交叉挑刺",
+                seatRole: seat.id,
+                initialModel: reviewerModels[idx],
+                initialThread: reviewerThreads[idx],
+                buildOptions: ({ activeModel, activeThread }) => {
+                  const othersText = proposalsSummary
+                    .filter((p) => p.seatId !== seat.id)
+                    .map((p) => `【${p.label}方案】${JSON.stringify(p.proposal)}`)
+                    .join("\n\n");
+                  const brief = [
+                    `你是「${seat.label}」，请交叉审阅其他席位的设计方案，找出遗漏隐患、竞态条件、不兼容性或过度复杂处。`,
+                    othersText,
+                  ].join("\n\n");
+                  return activeThread !== undefined
+                    ? {
+                        thread: activeThread,
+                        brief,
+                        timeout: config.agentTimeout,
+                        returns: CrossReviewOutputSchema,
+                      }
+                    : {
+                        project: config.project,
+                        title: `${seat.label} · 交叉评审 R${rev}`,
+                        brief,
+                        ...(activeModel !== undefined ? { model: activeModel } : {}),
+                        workspace: { type: "root" },
+                        timeout: config.agentTimeout,
+                        returns: CrossReviewOutputSchema,
+                      };
+                },
+              }),
+            ),
+            { concurrency: config.team.reviewers.length },
+          )) as ReadonlyArray<{
+            readonly value: Record<string, any>;
+            readonly thread: AgentThreadHandle;
+            readonly model: ModelSpecValue | undefined;
+          }>;
+
+          for (let idx = 0; idx < crossOutcomes.length; idx++) {
+            reviewerThreads[idx] = crossOutcomes[idx]!.thread;
+            reviewerModels[idx] = crossOutcomes[idx]!.model;
+            crossReviews.push(crossOutcomes[idx]!.value);
+          }
+        }
+
+        // 2.3 Optional formal verification (TLA+/TLC, bounded by MAX_TLA_ATTEMPT = 3)
+        let tlaConverged = false;
+        let tlaStatesChecked = 0;
+        const revCounterexamples: Array<{ readonly id: string; readonly title: string; readonly mitigation: string }> = [];
+        let tlaSummary = "";
+
+        if (dynamicPlan.formalVerify) {
+          for (let tlaAttempt = 1; tlaAttempt <= MAX_TLA_ATTEMPT; tlaAttempt++) {
+            const tlaOutcome = (yield* runAgentWithRecover({
+              baseStepName: `design/tla/${rev}/${tlaAttempt}`,
+              stage: "并发数学验真",
+              seatRole: "steward",
+              initialModel: stewardModel,
+              initialThread: stewardThread,
+              buildOptions: ({ activeModel, activeThread }) => {
+                const brief = [
+                  `第 ${rev} 版设计第 ${tlaAttempt} 次数学状态机验真（只读建模与校验，不改正式源码）。`,
+                  `验真焦点：${dynamicPlan.tlaScope || alignBrief!.summary}`,
+                  `交叉评审发现：${JSON.stringify(crossReviews)}`,
+                  revCounterexamples.length > 0
+                    ? `此前已发现的反例：${JSON.stringify(revCounterexamples)}`
+                    : "",
+                  "若本机有 TLC 可运行状态穷举；否则做穷举式不变量推演。记录所有抓到的反例与修复规约，并说明是否已收敛。",
+                ].join("\n\n");
+                return activeThread !== undefined
+                  ? {
+                      thread: activeThread,
+                      brief,
+                      timeout: config.agentTimeout,
+                      returns: TlaAttemptOutputSchema,
+                    }
+                  : {
+                      project: config.project,
+                      title: `大总管 · 数学验真 R${rev}.${tlaAttempt}`,
+                      brief,
+                      ...(activeModel !== undefined ? { model: activeModel } : {}),
+                      workspace: { type: "root" },
+                      timeout: config.agentTimeout,
+                      returns: TlaAttemptOutputSchema,
+                    };
+              },
+            })) as any;
+
+            stewardThread = tlaOutcome.thread;
+            stewardModel = tlaOutcome.model;
+            const tlaVal = tlaOutcome.value;
+            tlaStatesChecked = Math.max(tlaStatesChecked, Number(tlaVal.statesChecked ?? 0));
+            tlaSummary = String(tlaVal.summary ?? "");
+            if (Array.isArray(tlaVal.counterexamples)) {
+              for (const ce of tlaVal.counterexamples) {
+                if (ce?.id && !revCounterexamples.some((existing) => existing.id === ce.id)) {
+                  revCounterexamples.push({
+                    id: String(ce.id),
+                    title: String(ce.title ?? ce.id),
+                    mitigation: String(ce.mitigation ?? ""),
+                  });
+                }
+              }
+            }
+            if (Boolean(tlaVal.converged)) {
+              tlaConverged = true;
+              break;
+            }
+          }
+        }
+
+        hasCE = revCounterexamples.length > 0;
+        ceChecklist = revCounterexamples;
+
+        // 2.4 Steward synthesizes everything into pure human language + 1 business decision
+        const synthOutcome = (yield* runAgentWithRecover({
+          baseStepName: `design/synthesis/${rev}`,
+          stage: "大总管汇总拍板单",
+          seatRole: "steward",
+          initialModel: stewardModel,
+          initialThread: stewardThread,
+          buildOptions: ({ activeModel, activeThread }) => {
+            const brief = [
+              "请将所有多模型方案、交叉挑刺和数学验真结果，翻译成【纯人话高管播报】。",
+              "红线：headline、crossReviewBullet、formalVerifyBullet、highlights、decisionPrompt、decisionOptions 绝对禁止出现命令行、JSON、文件名、内部 API 名或技术黑话！",
+              "只有 implementationBrief 是给下一阶段编码模型看的完整技术任务书。",
+              `各席位方案与评审：${JSON.stringify({ proposalsSummary, crossReviews })}`,
+              dynamicPlan.formalVerify
+                ? `数学验真结论：converged=${tlaConverged}, states=${tlaStatesChecked}, counterexamples=${JSON.stringify(revCounterexamples)}, summary=${tlaSummary}`
+                : "本任务未启用数学状态机验真。",
+              "",
+              "请提供 2-3 个清晰的业务决策选项（例如产品默认行为或范围取舍），标明 1 个推荐选项。",
+            ].join("\n\n");
+            return activeThread !== undefined
+              ? {
+                  thread: activeThread,
+                  brief,
+                  timeout: config.agentTimeout,
+                  returns: DesignSynthesisOutputSchema,
+                }
+              : {
+                  project: config.project,
+                  title: `大总管 · 设计汇报汇总 R${rev}`,
+                  brief,
+                  ...(activeModel !== undefined ? { model: activeModel } : {}),
+                  workspace: { type: "root" },
+                  timeout: config.agentTimeout,
+                  returns: DesignSynthesisOutputSchema,
+                };
+          },
+        })) as any;
+
+        stewardThread = synthOutcome.thread;
+        stewardModel = synthOutcome.model;
+        const synth = synthOutcome.value;
+        interceptedRisksCount = Number(synth.interceptedRisksCount ?? 0);
+        implementationBrief = String(synth.implementationBrief ?? "");
+        designThreadIds = [
+          ...(stewardThread ? [stewardThread.threadId] : []),
+          ...reviewerThreads.map((t) => t?.threadId ?? "").filter(Boolean),
+        ];
+
+        const designHighlights = [
+          {
+            title: "架构交叉把关",
+            detail: String(synth.crossReviewBullet ?? ""),
+          },
+          ...(synth.formalVerifyBullet
+            ? [{ title: "并发数学穷举", detail: String(synth.formalVerifyBullet) }]
+            : []),
+          ...(Array.isArray(synth.highlights) ? synth.highlights : []),
+        ];
+
+        const baseDesignView = {
+          revision: rev,
+          crossReviewDone: dynamicPlan.crossReview,
+          formalVerifyDone: dynamicPlan.formalVerify,
+          formalConverged: tlaConverged,
+          statesChecked: tlaStatesChecked,
+          interceptedRisksCount,
+          zeroCodeTouched: true,
+          headline: String(synth.headline ?? "交叉评审与设计把关已完成"),
+          highlights: designHighlights,
+          decisionQuestion: {
+            prompt: String(synth.decisionPrompt ?? "请确认是否按此方案进入隔离分支开发？"),
+            rationale: String(synth.decisionRationale ?? ""),
+            options: Array.isArray(synth.decisionOptions) && synth.decisionOptions.length > 0
+              ? synth.decisionOptions
+              : [
+                  {
+                    id: "recommended",
+                    title: "采用团队推荐方案（推荐）",
+                    badge: "省心",
+                    recommended: true,
+                    description: "按交叉评审收敛后的最稳妥方案立即开始隔离分支开发。",
+                  },
+                ],
+          },
+          selectedOptionId: null as string | null,
+          approved: false,
+          threadIds: designThreadIds,
+        };
+
+        yield* writeViewChunks("design", baseDesignView, designThreadIds);
+
+        const decisionChoices =
+          rev < MAX_DESIGN_REV
+            ? [
+                { value: "approve", description: "按所选业务拍板开始编码" },
+                { value: "revise_design", description: "打回团队调整设计方向", requireReason: true },
+                { value: "cancel", description: "中止任务" },
+              ]
+            : [
+                { value: "approve", description: "按所选业务拍板开始编码" },
+                { value: "cancel", description: "中止任务" },
+              ];
+
+        const decisionAsk = yield* T3.ask(guardStepName(`decision/${rev}`), {
+          title: String(synth.decisionPrompt ?? "方案业务拍板确认"),
+          kind: "decision",
+          choices: decisionChoices,
+          timeout: DEFAULT_GATE_TIMEOUT,
+          data: {
+            revision: rev,
+            maxRevisions: MAX_DESIGN_REV,
+            prompt: baseDesignView.decisionQuestion.prompt,
+            rationale: baseDesignView.decisionQuestion.rationale,
+            options: baseDesignView.decisionQuestion.options,
+          },
+        });
+
+        yield* drainInterjections(`decision/${rev}`);
+
+        if (Option.isNone(decisionAsk)) {
+          return yield* T3.stop("设计拍板等待超时。");
+        }
+        const decChoice = String(decisionAsk.value.choice ?? "");
+        const decReason =
+          typeof decisionAsk.value.reason === "string" ? decisionAsk.value.reason.trim() : "";
+
+        if (decChoice === "cancel") {
+          return yield* T3.stop("用户在设计拍板阶段中止了任务。");
+        }
+        if (decChoice === "revise_design" && rev < MAX_DESIGN_REV) {
+          if (decReason !== "") {
+            pendingInterjections.push({ text: decReason, author: "user" });
+          }
+          designRev += 1;
+          continue;
+        }
+        if (decChoice === "approve") {
+          approvedOptionId = decReason || String(baseDesignView.decisionQuestion.options[0]?.id ?? "recommended");
+          approvedBusinessNote = decReason;
+          decisionApproved = true;
+          yield* writeViewChunks(
+            "design",
+            {
+              ...baseDesignView,
+              selectedOptionId: approvedOptionId,
+              approved: true,
+            },
+            designThreadIds,
+          );
+          break;
+        }
+        return yield* T3.stop(`设计拍板收到未知选项：${decChoice}`);
+      }
+
+      if (!alignConfirmed || !decisionApproved) {
+        return yield* T3.stop("未完成需求确认或设计拍板，禁止进入编码阶段。");
+      }
+
+      // ======================================================================
+      // Phase 3: Build & Verify Loop (bounded by MAX_AUDIT_CYCLE = 2)
+      // ======================================================================
+      const actualWriters = new Set<string>();
+      let worktreePath: string | null = null;
+      let currentBranch = initRecord.worktreeBranch;
+      let currentCommitSha: string | null = null;
+      let treeClean = false;
+      let ceTestsPassedSha: string | null = null;
+      let runtimePassedSha: string | null = null;
+      let auditPassedSha: string | null = null;
+      let settledCycle = 1;
+      let latestBuildFilesChanged: Array<string> = [];
+      let latestBuildSummary = "";
+      let latestVerifyHighlights: Array<string> = [];
+      let latestAuditSummary = "";
+      let latestAuditHighlights: Array<string> = [];
+      let reworkFindings: Array<string> = [];
+
+      const publishBuildView = (params: {
+        readonly cycle: number;
+        readonly fixRound: number;
+        readonly implementState: {
+          readonly status: "pending" | "running" | "completed" | "failed";
+          readonly summary: string;
+          readonly threadId?: string | null;
+          readonly modelLabel?: string | null;
+          readonly subSteps?: ReadonlyArray<{ readonly id: string; readonly label: string; readonly status: string }>;
+        };
+        readonly ceState: {
+          readonly status: "pending" | "running" | "completed" | "failed" | "skipped";
+          readonly summary: string;
+          readonly threadId?: string | null;
+          readonly modelLabel?: string | null;
+        };
+        readonly verifyState: {
+          readonly status: "pending" | "running" | "completed" | "failed";
+          readonly summary: string;
+          readonly threadId?: string | null;
+          readonly modelLabel?: string | null;
+          readonly subSteps?: ReadonlyArray<{ readonly id: string; readonly label: string; readonly status: string }>;
+        };
+        readonly auditState: {
+          readonly status: "pending" | "running" | "completed" | "failed" | "rework";
+          readonly summary: string;
+          readonly threadId?: string | null;
+          readonly modelLabel?: string | null;
+        };
+      }) => {
+        const threadIds = [
+          params.implementState.threadId,
+          params.ceState.threadId,
+          params.verifyState.threadId,
+          params.auditState.threadId,
+        ].filter((id): id is string => typeof id === "string" && id.length > 0);
+        return writeViewChunks(
+          "build",
+          {
+            cycle: params.cycle,
+            fixRound: params.fixRound,
+            worktreePath,
+            branch: currentBranch,
+            commitSha: currentCommitSha,
+            workingTreeClean: treeClean,
+            hasCounterexamples: hasCE,
+            actualWriters: [...actualWriters],
+            ceTestsPassedSha,
+            runtimePassedSha,
+            auditPassedSha,
+            steps: [
+              {
+                key: "implement",
+                status: params.implementState.status,
+                summary: params.implementState.summary,
+                threadId: params.implementState.threadId ?? null,
+                modelLabel: params.implementState.modelLabel ?? formatModelDisplay(coderModel),
+                subSteps: params.implementState.subSteps ?? [],
+              },
+              {
+                key: "ce_tests",
+                status: params.ceState.status,
+                summary: params.ceState.summary,
+                threadId: params.ceState.threadId ?? null,
+                modelLabel: params.ceState.modelLabel ?? formatModelDisplay(coderModel),
+              },
+              {
+                key: "runtime_verify",
+                status: params.verifyState.status,
+                summary: params.verifyState.summary,
+                threadId: params.verifyState.threadId ?? null,
+                modelLabel: params.verifyState.modelLabel ?? formatModelDisplay(coderModel),
+                subSteps: params.verifyState.subSteps ?? [],
+              },
+              {
+                key: "spec_audit",
+                status: params.auditState.status,
+                summary: params.auditState.summary,
+                threadId: params.auditState.threadId ?? null,
+                modelLabel: params.auditState.modelLabel ?? formatModelDisplay(auditorModel),
+              },
+            ],
+          },
+          threadIds,
+        );
+      };
+
+      for (let cycle = 1; cycle <= MAX_AUDIT_CYCLE; cycle++) {
+        settledCycle = cycle;
+        yield* drainInterjections(`build/${cycle}/pre`);
+
+        // Reset cycle verification receipts before implementation commits
+        ceTestsPassedSha = null;
+        runtimePassedSha = null;
+        auditPassedSha = null;
+        treeClean = false;
+
+        yield* publishBuildView({
+          cycle,
+          fixRound: 0,
+          implementState: {
+            status: "running",
+            summary:
+              cycle === 1
+                ? "正在隔离分支上按定稿方案编码，不触碰你当前工作区。"
+                : "正在根据终审意见在隔离分支上完成返工修复。",
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+          },
+          ceState: {
+            status: hasCE ? "pending" : "skipped",
+            summary: hasCE
+              ? `等待编码完成后，把前面查出的 ${ceChecklist.length} 个隐患固化为永久单测。`
+              : "前面数学验真未产生额外反例，此项已自动免除。",
+          },
+          verifyState: {
+            status: "pending",
+            summary: "等待前序步骤完成后执行全套实测与项目体检。",
+          },
+          auditState: {
+            status: "pending",
+            summary: "等实测绿灯后，由未参与写代码的异构模型做独立终审。",
+          },
+        });
+
+        // 3.1 build/implement/<cycle>
+        const implBrief = [
+          `你现在是编码执行官（第 ${cycle} 轮），请在隔离 worktree 分支中完成编码与基础自测。`,
+          `核心目标：${alignBrief.summary}`,
+          `用户拍板选项：${approvedOptionId}${approvedBusinessNote ? `（补充：${approvedBusinessNote}）` : ""}`,
+          `详细技术任务书：\n${implementationBrief}`,
+          reworkFindings.length > 0 ? `上一轮异构终审必须修复的问题：\n${reworkFindings.join("\n")}` : "",
+          formatInterjectionBriefBlock(),
+          "",
+          "硬性收尾要求：",
+          "1. 所有改动必须全部 git add + git commit 提交到当前 worktree 分支，确保 git status 工作树完全干净（workingTreeClean: true）。",
+          "2. 返回真实的 worktreePath、branch 与最新 40 位或完整 commitSha。",
+          "3. summary 与 subStepsSummary 用纯人话说明完成了什么（禁止堆原始命令）。",
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const implOutcome = (yield* runAgentWithRecover({
+          baseStepName: `build/implement/${cycle}`,
+          stage: "隔离分支编码",
+          seatRole: "coder",
+          initialModel: coderModel,
+          initialThread: coderThread,
+          onAttemptModel: (m) => {
+            actualWriters.add(toModelKey(m));
+          },
+          validateResult: (val) => {
+            if (typeof val.worktreePath !== "string" || val.worktreePath.trim() === "") {
+              return "缺少隔离工作区路径（worktreePath）。";
+            }
+            if (typeof val.branch !== "string" || val.branch.trim() === "") {
+              return "缺少分支名称（branch）。";
+            }
+            if (!isValidGitSha(val.commitSha)) {
+              return `提交记录格式非法（commitSha=${String(val.commitSha)}）。`;
+            }
+            if (val.workingTreeClean !== true) {
+              return "工作树尚有未提交改动（workingTreeClean 必须为 true）。";
+            }
+            return null;
+          },
+          verifyOnDisk: ({ value, stepName }) =>
+            Effect.gen(function* () {
+              const check = yield* verifyWorktreeGitStep(
+                stepName,
+                String(value.worktreePath).trim(),
+                String(value.commitSha).trim(),
+              );
+              return check.ok ? null : check.error;
+            }),
+          buildOptions: ({ activeModel, activeThread, attempt }) => {
+            if (activeThread !== undefined) {
+              return {
+                thread: activeThread,
+                brief: implBrief,
+                timeout: config.agentTimeout,
+                returns: BuildImplementOutputSchema,
+              };
+            }
+            const attemptBranch =
+              attempt === 0 ? worktreeBranch : `${worktreeBranch}-r${attempt}`;
+            return {
+              project: config.project,
+              title: `编码官 · 隔离分支开发 C${cycle}`,
+              brief: implBrief,
+              ...(activeModel !== undefined ? { model: activeModel } : {}),
+              workspace:
+                worktreePath !== null
+                  ? {
+                      type: "existing_worktree" as const,
+                      worktreePath,
+                      branch: currentBranch,
+                    }
+                  : {
+                      type: "worktree" as const,
+                      baseRef: config.baseRef,
+                      branch: attemptBranch,
+                      ...(config.startFromOrigin ? { startFromOrigin: true } : {}),
+                    },
+              timeout: config.agentTimeout,
+              returns: BuildImplementOutputSchema,
+            };
+          },
+        })) as any;
+
+        coderThread = implOutcome.thread;
+        coderModel = implOutcome.model;
+        actualWriters.add(toModelKey(coderModel));
+
+        worktreePath = String(implOutcome.value.worktreePath).trim();
+        currentBranch = String(implOutcome.value.branch).trim();
+        currentCommitSha = String(implOutcome.value.commitSha).trim();
+        treeClean = true;
+        ceTestsPassedSha = null;
+        runtimePassedSha = null;
+        auditPassedSha = null;
+        latestBuildSummary = String(implOutcome.value.summary ?? "已完成独立分支代码实现");
+        latestBuildFilesChanged = Array.isArray(implOutcome.value.filesChanged)
+          ? implOutcome.value.filesChanged.map(String)
+          : [];
+
+        // 3.2 build/ce-tests/<cycle> (only if hasCE)
+        if (hasCE) {
+          yield* publishBuildView({
+            cycle,
+            fixRound: 0,
+            implementState: {
+              status: "completed",
+              summary: latestBuildSummary,
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            ceState: {
+              status: "running",
+              summary: `正在把 ${ceChecklist.length} 个并发反例固化为零 sleep 的自动化防线测试。`,
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            verifyState: {
+              status: "pending",
+              summary: "等待并发反例防线测试通过后启动实测。",
+            },
+            auditState: {
+              status: "pending",
+              summary: "等待实测绿灯后进行异构终审。",
+            },
+          });
+
+          const ceBrief = [
+            `请在隔离 worktree（${worktreePath}，分支 ${currentBranch}）中将以下并发/边界反例固化为零 sleep 的确定性单元测试并跑通：`,
+            JSON.stringify(ceChecklist),
+            "完成后必须 git add + git commit 提交改动并确认工作树干净（workingTreeClean: true）且 allPassed: true。",
+          ].join("\n\n");
+
+          const ceOutcome = (yield* runAgentWithRecover({
+            baseStepName: `build/ce-tests/${cycle}`,
+            stage: "并发反例防线测试",
+            seatRole: "coder",
+            initialModel: coderModel,
+            initialThread: coderThread,
+            onAttemptModel: (m) => {
+              actualWriters.add(toModelKey(m));
+            },
+            validateResult: (val) => {
+              if (!isValidGitSha(val.commitSha)) return "缺少有效的 commitSha。";
+              if (val.workingTreeClean !== true) return "反例测试完成后工作树未保持干净。";
+              if (val.allPassed !== true) return "反例防线单测尚未全部通过。";
+              return null;
+            },
+            verifyOnDisk: ({ value, stepName }) =>
+              Effect.gen(function* () {
+                const check = yield* verifyWorktreeGitStep(
+                  stepName,
+                  worktreePath!,
+                  String(value.commitSha).trim(),
+                );
+                return check.ok ? null : check.error;
+              }),
+            buildOptions: ({ activeModel, activeThread }) =>
+              activeThread !== undefined
+                ? {
+                    thread: activeThread,
+                    brief: ceBrief,
+                    timeout: config.agentTimeout,
+                    returns: BuildCeTestsOutputSchema,
+                  }
+                : {
+                    project: config.project,
+                    title: `编码官 · 反例固化测试 C${cycle}`,
+                    brief: ceBrief,
+                    ...(activeModel !== undefined ? { model: activeModel } : {}),
+                    workspace: {
+                      type: "existing_worktree" as const,
+                      worktreePath: worktreePath!,
+                      branch: currentBranch,
+                    },
+                    timeout: config.agentTimeout,
+                    returns: BuildCeTestsOutputSchema,
+                  },
+          })) as any;
+
+          coderThread = ceOutcome.thread;
+          coderModel = ceOutcome.model;
+          actualWriters.add(toModelKey(coderModel));
+
+          const nextSha = String(ceOutcome.value.commitSha).trim();
+          if (nextSha !== currentCommitSha) {
+            currentCommitSha = nextSha;
+            runtimePassedSha = null;
+            auditPassedSha = null;
+          }
+          treeClean = true;
+          ceTestsPassedSha = currentCommitSha;
+        }
+
+        // 3.3 build/runtime-verify/<cycle>/<fixRound> (0..MAX_RUNTIME_FIX = 3)
+        if (hasCE && ceTestsPassedSha !== currentCommitSha) {
+          return yield* T3.stop("并发反例防线尚未在当前提交快照上通过校验。");
+        }
+
+        let runtimePassed = false;
+        let lastFixRound = 0;
+
+        for (let fixRound = 0; fixRound <= MAX_RUNTIME_FIX; fixRound++) {
+          lastFixRound = fixRound;
+          if (!treeClean || !isValidGitSha(currentCommitSha)) {
+            return yield* T3.stop("工作树状态异常或缺少有效提交快照，拒绝执行实测。");
+          }
+
+          yield* publishBuildView({
+            cycle,
+            fixRound,
+            implementState: {
+              status: "completed",
+              summary: latestBuildSummary,
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            ceState: {
+              status: hasCE ? "completed" : "skipped",
+              summary: hasCE
+                ? `已将 ${ceChecklist.length} 个并发反例固化为永久自动防线并通过。`
+                : "前面数学验真未产生额外反例，此项已自动免除。",
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            verifyState: {
+              status: "running",
+              summary:
+                fixRound === 0
+                  ? "正在跑全套真实 AI 场景实测、类型检查与项目体检。"
+                  : `正在执行第 ${fixRound}/${MAX_RUNTIME_FIX} 轮自动修复并复测。`,
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            auditState: {
+              status: "pending",
+              summary: "等待实测全绿后由异构模型独立验收。",
+            },
+          });
+
+          const verifyBrief = [
+            `现在进行第 ${cycle} 轮运行时验证与项目质量体检（第 ${fixRound}/${MAX_RUNTIME_FIX} 次）。`,
+            `工作区：${worktreePath}（分支 ${currentBranch}，当前提交 ${currentCommitSha}）。`,
+            `必跑验证计划：${dynamicPlan.verifyPlan.join("、")}`,
+            hasCE ? "注意：必须同时确保前面固化的 CE 反例单测全数通过（ceTestsIncludedPassed: true）。" : "",
+            fixRound < MAX_RUNTIME_FIX
+              ? "如遇测试、类型、i18n 或 lint 失败，直接在隔离 worktree 内修复并 git commit 干净提交；若全部通过请设 passed: true 且 workingTreeClean: true。"
+              : "这是最后 1 轮自动修复机会，务必核实全部验证通过并保证工作树干净。",
+            formatInterjectionBriefBlock(),
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+
+          const verifyOutcome = (yield* runAgentWithRecover({
+            baseStepName: `build/runtime-verify/${cycle}/${fixRound}`,
+            stage: "真实场景实测与体检",
+            seatRole: "coder",
+            initialModel: coderModel,
+            initialThread: coderThread,
+            onAttemptModel: (m) => {
+              actualWriters.add(toModelKey(m));
+            },
+            validateResult: (val) => {
+              if (!isValidGitSha(val.commitSha)) return "缺少有效的 commitSha。";
+              if (val.workingTreeClean !== true) return "验证后工作树必须保持干净（已提交所有修复）。";
+              if (val.passed === true && hasCE && val.ceTestsIncludedPassed !== true) {
+                return "存在数学验真反例时，必须确认反例单测随当前提交一同通过。";
+              }
+              return null;
+            },
+            verifyOnDisk: ({ value, stepName }) =>
+              Effect.gen(function* () {
+                const check = yield* verifyWorktreeGitStep(
+                  stepName,
+                  worktreePath!,
+                  String(value.commitSha).trim(),
+                );
+                return check.ok ? null : check.error;
+              }),
+            buildOptions: ({ activeModel, activeThread }) =>
+              activeThread !== undefined
+                ? {
+                    thread: activeThread,
+                    brief: verifyBrief,
+                    timeout: config.agentTimeout,
+                    returns: BuildRuntimeVerifyOutputSchema,
+                  }
+                : {
+                    project: config.project,
+                    title: `编码官 · 实测体检 C${cycle}.F${fixRound}`,
+                    brief: verifyBrief,
+                    ...(activeModel !== undefined ? { model: activeModel } : {}),
+                    workspace: {
+                      type: "existing_worktree" as const,
+                      worktreePath: worktreePath!,
+                      branch: currentBranch,
+                    },
+                    timeout: config.agentTimeout,
+                    returns: BuildRuntimeVerifyOutputSchema,
+                  },
+          })) as any;
+
+          coderThread = verifyOutcome.thread;
+          coderModel = verifyOutcome.model;
+          actualWriters.add(toModelKey(coderModel));
+
+          const nextSha = String(verifyOutcome.value.commitSha).trim();
+          if (nextSha !== currentCommitSha) {
+            currentCommitSha = nextSha;
+            auditPassedSha = null;
+            if (hasCE) {
+              ceTestsPassedSha =
+                verifyOutcome.value.ceTestsIncludedPassed === true ? currentCommitSha : null;
+            }
+          }
+          treeClean = true;
+
+          latestVerifyHighlights = Array.isArray(verifyOutcome.value.scenarioChecks)
+            ? verifyOutcome.value.scenarioChecks.map(
+                (c: any) => `${c.passed ? "✓" : "✗"} ${String(c.label ?? "")}`,
+              )
+            : [];
+
+          if (
+            verifyOutcome.value.passed === true &&
+            (!hasCE || verifyOutcome.value.ceTestsIncludedPassed === true)
+          ) {
+            if (hasCE) {
+              ceTestsPassedSha = currentCommitSha;
+            }
+            runtimePassedSha = currentCommitSha;
+            runtimePassed = true;
+            break;
+          }
+        }
+
+        if (!runtimePassed) {
+          // Bounded loop exhausted: ask user via recover gate instead of infinite auto-fix!
+          let exhaustedErrHint: string | undefined;
+          let shouldContinueNextCycle = false;
+          while (true) {
+            const exhaustedDecision = (yield* askRecovery({
+              failedStepPath: `build/runtime-verify/${cycle}/${lastFixRound}`,
+              stage: "自动修复复测已达 3 轮上限",
+              failureReason:
+                cycle < MAX_AUDIT_CYCLE
+                  ? "自动修复 3 轮后实测或体检仍未全部通过，可换模型重试、原模型进入下一返工轮、手动处理或中止。"
+                  : "自动修复与返工轮次均已达上限，仅可中止后人工检查分支。",
+              failedThread: coderThread,
+              currentModel: coderModel,
+              seatRole: "coder",
+              previousError: exhaustedErrHint,
+            })) as { readonly choice: string; readonly reason?: string };
+
+            if (exhaustedDecision.choice === "abort") {
+              return yield* T3.stop("自动修复已达上限，用户中止交付。");
+            }
+            if (exhaustedDecision.choice === "switch_model") {
+              const parsed = parseSwitchModelReason(exhaustedDecision.reason);
+              if (!parsed.ok) {
+                exhaustedErrHint = parsed.err;
+                continue;
+              }
+              if (cycle >= MAX_AUDIT_CYCLE) {
+                return yield* T3.stop("已达返工轮次上限，请检查隔离分支后重新发起任务。");
+              }
+              coderModel = parsed.model;
+              coderThread = undefined;
+              reworkFindings = ["自动修复 3 轮未通过，用户已更换编码模型接手下一轮修复与全量复测。"];
+              shouldContinueNextCycle = true;
+              break;
+            }
+            if (
+              exhaustedDecision.choice === "retry_same" ||
+              exhaustedDecision.choice === "human_takeover"
+            ) {
+              if (cycle >= MAX_AUDIT_CYCLE) {
+                return yield* T3.stop("已达返工轮次上限，请检查隔离分支后重新发起任务。");
+              }
+              reworkFindings =
+                exhaustedDecision.choice === "human_takeover"
+                  ? ["用户已在隔离分支手动处理实测阻塞，请复核提交与全部检验。"]
+                  : ["自动修复 3 轮未通过，用户要求原模型进入下一返工轮重新排查并修复。"];
+              shouldContinueNextCycle = true;
+              break;
+            }
+          }
+          if (shouldContinueNextCycle) {
+            continue;
+          }
+        }
+
+        // 3.4 build/spec-audit/<cycle> — Enforce Inv_AuditIndependence BEFORE launching!
+        while (actualWriters.has(toModelKey(auditorModel))) {
+          const collisionDecision = (yield* askRecovery({
+            failedStepPath: `build/spec-audit/${cycle}`,
+            stage: "异构终审席位冲突拦截",
+            failureReason: `当前异构终审官（${formatModelDisplay(auditorModel)}）曾在本轮参与过代码或测试编写，为确保终审独立性，必须更换一位未参与编码的模型。`,
+            currentModel: auditorModel,
+            seatRole: "auditor",
+            forbidModelKeys: [...actualWriters],
+          })) as { readonly choice: string; readonly reason?: string };
+
+          if (collisionDecision.choice === "abort") {
+            return yield* T3.stop("异构终审席位冲突，用户中止任务。");
+          }
+          if (collisionDecision.choice === "switch_model") {
+            const parsed = parseSwitchModelReason(collisionDecision.reason);
+            if (parsed.ok) {
+              auditorModel = parsed.model;
+              auditorThread = undefined;
+            }
+          }
+        }
+
+        yield* publishBuildView({
+          cycle,
+          fixRound: lastFixRound,
+          implementState: {
+            status: "completed",
+            summary: latestBuildSummary,
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+          },
+          ceState: {
+            status: hasCE ? "completed" : "skipped",
+            summary: hasCE
+              ? `已将 ${ceChecklist.length} 个并发反例固化为永久自动防线并通过。`
+              : "前面数学验真未产生额外反例，此项已自动免除。",
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+          },
+          verifyState: {
+            status: "completed",
+            summary: "全部自动化检验、场景实测与质量体检已通过。",
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+            subSteps: latestVerifyHighlights.map((label, idx) => ({
+              id: `chk-${idx}`,
+              label,
+              status: "done",
+            })),
+          },
+          auditState: {
+            status: "running",
+            summary: "正在由未参与写代码的异构模型对照设计契约逐条独立验收。",
+            threadId: auditorThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(auditorModel),
+          },
+        });
+
+        const auditBaseStep = `build/spec-audit/${cycle}`;
+        let auditApproved = false;
+        let auditResultVal: Record<string, any> | null = null;
+
+        // Custom audit loop that strictly preserves AuditIndependence even if switch_model is chosen on failure
+        for (let attempt = 0; attempt <= MAX_RECOVER_PER_STEP; attempt++) {
+          while (actualWriters.has(toModelKey(auditorModel))) {
+            const collision = (yield* askRecovery({
+              failedStepPath: auditBaseStep,
+              stage: "异构终审席位冲突拦截",
+              failureReason: `所选终审模型（${formatModelDisplay(auditorModel)}）曾参与写代码，请换选一位完全未参与编码的模型。`,
+              currentModel: auditorModel,
+              seatRole: "auditor",
+              forbidModelKeys: [...actualWriters],
+            })) as { readonly choice: string; readonly reason?: string };
+            if (collision.choice === "abort") {
+              return yield* T3.stop("终审独立性校验未通过，用户中止。");
+            }
+            if (collision.choice === "switch_model") {
+              const parsed = parseSwitchModelReason(collision.reason);
+              if (parsed.ok) {
+                auditorModel = parsed.model;
+                auditorThread = undefined;
+              }
+            }
+          }
+
+          const auditStepName = guardStepName(
+            attempt === 0 ? auditBaseStep : `${auditBaseStep}/retry/${attempt}`,
+          );
+          const auditBrief = [
+            `你是「异构终审官」（只读验收，严禁修改任何代码），现在对第 ${cycle} 轮开发成果进行终审。`,
+            `工作区：${worktreePath}（分支 ${currentBranch}，唯一待审提交 ${currentCommitSha}）。`,
+            `用户目标：${alignBrief.summary}`,
+            `详细契约与任务书：\n${implementationBrief}`,
+            `必须核对：1) 代码与设计契约逐条对齐；2) 无破坏性回归；3) reviewedCommitSha 必须精确等于 ${currentCommitSha}。`,
+            "summary 与 auditHighlights 请用纯人话表达。",
+          ].join("\n\n");
+
+          const auditAttempt = (yield* T3.agent.try(
+            auditStepName,
+            auditorThread !== undefined
+              ? {
+                  thread: auditorThread,
+                  brief: auditBrief,
+                  timeout: config.agentTimeout,
+                  returns: BuildSpecAuditOutputSchema,
+                }
+              : {
+                  project: config.project,
+                  title: `异构终审官 · 独立验收 C${cycle}`,
+                  brief: auditBrief,
+                  ...(auditorModel !== undefined ? { model: auditorModel } : {}),
+                  workspace: {
+                    type: "existing_worktree" as const,
+                    worktreePath: worktreePath!,
+                    branch: currentBranch,
+                  },
+                  timeout: config.agentTimeout,
+                  returns: BuildSpecAuditOutputSchema,
+                },
+          )) as any;
+
+          let auditFailure: string | null =
+            auditAttempt.outcome === "failed" ? auditAttempt.reason : null;
+          if (auditAttempt.outcome === "done") {
+            const reviewed = String(auditAttempt.value.reviewedCommitSha ?? "").trim();
+            if (reviewed !== currentCommitSha) {
+              auditFailure = `终审核验的提交（${reviewed}）与当前最新提交（${currentCommitSha}）不一致。`;
+            } else {
+              const diskCheck = yield* verifyWorktreeGitStep(
+                auditStepName,
+                worktreePath!,
+                currentCommitSha,
+              );
+              if (!diskCheck.ok) {
+                auditFailure = diskCheck.error;
+              }
+            }
+          }
+
+          if (auditAttempt.outcome === "done" && auditFailure === null) {
+            auditorThread = auditAttempt.thread;
+            auditResultVal = auditAttempt.value;
+            auditApproved = Boolean(auditResultVal!.approved);
+            break;
+          }
+
+          let errHint: string | undefined;
+          while (true) {
+            const decision = (yield* askRecovery({
+              failedStepPath: auditBaseStep,
+              stage: "异构终审",
+              failureReason: auditFailure ?? "终审未完成",
+              failedThread: auditAttempt.thread ?? auditorThread,
+              currentModel: auditorModel,
+              seatRole: "auditor",
+              forbidModelKeys: [...actualWriters],
+              previousError: errHint,
+            })) as { readonly choice: string; readonly reason?: string };
+
+            if (decision.choice === "abort") {
+              return yield* T3.stop("异构终审异常，用户中止交付。");
+            }
+            if (decision.choice === "retry_same" || decision.choice === "human_takeover") {
+              auditorThread = auditAttempt.thread ?? auditorThread;
+              break;
+            }
+            if (decision.choice === "switch_model") {
+              const parsed = parseSwitchModelReason(decision.reason);
+              if (!parsed.ok) {
+                errHint = parsed.err;
+                continue;
+              }
+              if (actualWriters.has(toModelKey(parsed.model))) {
+                errHint = "所选模型曾参与写代码，必须更换为未写过代码的独立模型。";
+                continue;
+              }
+              auditorModel = parsed.model;
+              auditorThread = undefined;
+              break;
+            }
+          }
+        }
+
+        if (auditResultVal === null) {
+          return yield* T3.stop("异构终审超出恢复次数限制。");
+        }
+
+        latestAuditSummary = String(auditResultVal.summary ?? "");
+        latestAuditHighlights = Array.isArray(auditResultVal.auditHighlights)
+          ? auditResultVal.auditHighlights.map(String)
+          : [];
+
+        if (auditApproved) {
+          auditPassedSha = currentCommitSha;
+          yield* publishBuildView({
+            cycle,
+            fixRound: lastFixRound,
+            implementState: {
+              status: "completed",
+              summary: latestBuildSummary,
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            ceState: {
+              status: hasCE ? "completed" : "skipped",
+              summary: hasCE
+                ? `已将 ${ceChecklist.length} 个并发反例固化为永久自动防线并通过。`
+                : "前面数学验真未产生额外反例，此项已自动免除。",
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            verifyState: {
+              status: "completed",
+              summary: "全部自动化检验、场景实测与质量体检已通过。",
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            auditState: {
+              status: "completed",
+              summary: latestAuditSummary || "异构终审已逐条核对完毕，实现与定稿方案完全对齐。",
+              threadId: auditorThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(auditorModel),
+            },
+          });
+          break;
+        }
+
+        // Spec audit requested rework
+        reworkFindings = Array.isArray(auditResultVal.findings)
+          ? auditResultVal.findings.map(String)
+          : ["异构终审指出实现存在偏离，请根据反馈完成返工。"];
+
+        if (cycle >= MAX_AUDIT_CYCLE) {
+          return yield* T3.stop(
+            `已达返工轮次上限（${MAX_AUDIT_CYCLE} 轮），异构终审仍未通过：${reworkFindings.join("；")}`,
+          );
+        }
+
+        yield* publishBuildView({
+          cycle,
+          fixRound: lastFixRound,
+          implementState: {
+            status: "completed",
+            summary: latestBuildSummary,
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+          },
+          ceState: {
+            status: hasCE ? "completed" : "skipped",
+            summary: hasCE
+              ? `第 ${cycle} 轮反例单测已完成，返工后将针对新提交重新校验。`
+              : "前面数学验真未产生额外反例，此项已自动免除。",
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+          },
+          verifyState: {
+            status: "completed",
+            summary: "第 1 轮实测已通过，返工提交后将重新执行全套复测。",
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+          },
+          auditState: {
+            status: "rework",
+            summary: `异构终审提出 ${reworkFindings.length} 项改进意见，正在进入第 ${cycle + 1} 轮返工修复。`,
+            threadId: auditorThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(auditorModel),
+          },
+        });
+      }
+
+      if (
+        !treeClean ||
+        !isValidGitSha(currentCommitSha) ||
+        runtimePassedSha !== currentCommitSha ||
+        auditPassedSha !== currentCommitSha ||
+        (hasCE && ceTestsPassedSha !== currentCommitSha) ||
+        actualWriters.has(toModelKey(auditorModel))
+      ) {
+        return yield* T3.stop("验收证据链不完整或工作树未干净，拒绝进入交付汇报。");
+      }
+
+      // ======================================================================
+      // Phase 4: Report, Signoff & Gated Delivery (Inv_EvidenceFreshness + Inv_InterjectionNoSilentLoss)
+      // ======================================================================
+      const assembled = (yield* T3.step(
+        guardStepName(`report/assemble/${settledCycle}`),
+        { returns: ReportAssembleSchema },
+        Effect.succeed({
+          cycle: settledCycle,
+          allPassed: true,
+          filesChangedCount: latestBuildFilesChanged.length,
+          interceptedCount: interceptedRisksCount + ceChecklist.length,
+        }),
+      )) as {
+        readonly cycle: number;
+        readonly allPassed: boolean;
+        readonly filesChangedCount: number;
+        readonly interceptedCount: number;
+      };
+
+      const trustCards = [
+        {
+          key: "logic",
+          label: "逻辑与并发",
+          statusLabel: "全部通过",
+          detail: hasCE
+            ? `已拦截并设防 ${ceChecklist.length} 个并发边界`
+            : "核心逻辑与不变量校验通过",
+          passed: true,
+        },
+        {
+          key: "behavior",
+          label: "真实 AI 行为",
+          statusLabel: "全部达标",
+          detail: latestVerifyHighlights[0] ?? "端到端行为场景与契约校验达标",
+          passed: true,
+        },
+        {
+          key: "hygiene",
+          label: "隐私与体检",
+          statusLabel: "全部绿灯",
+          detail: "类型检查、代码规范、多语言及工作区均已通过",
+          passed: true,
+        },
+        {
+          key: "audit",
+          label: "异构模型终审",
+          statusLabel: "一致通过",
+          detail: latestAuditHighlights[0] ?? "独立异构模型确认与定稿方案完全对齐",
+          passed: true,
+        },
+      ];
+
+      const reportBaseView = {
+        cycle: assembled.cycle,
+        allPassed: true,
+        delivered: false,
+        deliveredSha: null as string | null,
+        commitSha: currentCommitSha,
+        worktreePath,
+        branch: currentBranch,
+        filesChangedCount: assembled.filesChangedCount,
+        interceptedCount: assembled.interceptedCount,
+        trustCards,
+        highlights: [
+          latestBuildSummary,
+          ...(latestAuditSummary ? [latestAuditSummary] : []),
+        ].filter(Boolean),
+        changedFiles: latestBuildFilesChanged,
+        residualRisks: [] as ReadonlyArray<string>,
+        signoffChoice: null as string | null,
+      };
+
+      const reportThreadIds = [
+        ...(coderThread ? [coderThread.threadId] : []),
+        ...(auditorThread ? [auditorThread.threadId] : []),
+      ];
+
+      yield* writeViewChunks("report", reportBaseView, reportThreadIds);
+
+      const signoffAsk = yield* T3.ask(guardStepName(`signoff/${settledCycle}`), {
+        title: "全部验收已绿灯，请确认签收交付",
+        kind: "signoff",
+        choices: [
+          { value: "accept_pr", description: "满意，签收并保留分支准备提交评审" },
+          { value: "accept_local", description: "满意，签收并保留在本地隔离分支" },
+          { value: "cancel", description: "暂不签收，中止交付" },
+        ],
+        timeout: DEFAULT_GATE_TIMEOUT,
+        data: {
+          cycle: settledCycle,
+          branch: currentBranch,
+          worktreePath,
+          commitSha: currentCommitSha,
+          filesChangedCount: assembled.filesChangedCount,
+          interceptedCount: assembled.interceptedCount,
+        },
+      });
+
+      if (Option.isNone(signoffAsk)) {
+        return yield* T3.stop("签收确认超时，未执行最终交付。");
+      }
+
+      let signoffChoice = String(signoffAsk.value.choice ?? "");
+      if (signoffChoice !== "accept_pr" && signoffChoice !== "accept_local") {
+        return yield* T3.stop("用户未签收交付，分支结果已安全保留在隔离工作区。");
+      }
+
+      // Atomic drain before closing interjections (Inv_InterjectionNoSilentLoss)
+      const lateInterjections = yield* drainInterjections(`signoff/${settledCycle}/final`, {
+        allowModelOverride: false,
+      });
+      if (lateInterjections.length > 0) {
+        const lateConfirm = yield* T3.ask(guardStepName(`signoff/${settledCycle}/late-check`), {
+          title: `收到 ${lateInterjections.length} 条补充插话，是否仍按当前状态签收？`,
+          kind: "signoff",
+          choices: [
+            { value: "confirm_deliver", description: "已阅，仍按当前绿灯版本签收交付" },
+            { value: "abort", description: "暂停交付，我要先处理补充意见" },
+          ],
+          timeout: DEFAULT_GATE_TIMEOUT,
+          data: {
+            cycle: settledCycle,
+            lateInterjections: lateInterjections.map((x) => x.text),
+          },
+        });
+        const extraLate = yield* drainInterjections(`signoff/${settledCycle}/late-final`, {
+          allowModelOverride: false,
+        });
+        if (extraLate.length > 0) {
+          return yield* T3.stop(
+            `签收确认期间又收到 ${extraLate.length} 条新插话，为避免静默丢失已暂停交付。`,
+          );
+        }
+        if (Option.isNone(lateConfirm) || lateConfirm.value.choice !== "confirm_deliver") {
+          return yield* T3.stop("收到用户最新插话，已暂停最终交付。");
+        }
+      }
+      interjectClosed = true;
+
+      // Final Gated Delivery Step (enforces all 5 TLA+ invariants + real disk git verification right before commit)
+      const delivery = (yield* T3.step(
+        guardStepName(`report/deliver/${settledCycle}`),
+        { returns: DeliverGateSchema },
+        Effect.sync(() => {
+          if (!alignConfirmed || !decisionApproved) {
+            throw new Error("Inv_EvidenceFreshnessAndGatedDelivery violated: align/decision missing.");
+          }
+          if (!treeClean || !isValidGitSha(currentCommitSha) || !worktreePath) {
+            throw new Error("Inv_EvidenceFreshnessAndGatedDelivery violated: dirty tree or missing commitSha.");
+          }
+          const finalDiskCheck = inspectWorktreeGitOnDisk(worktreePath);
+          if (!finalDiskCheck.ok || !finalDiskCheck.clean || finalDiskCheck.headSha !== currentCommitSha) {
+            throw new Error(
+              `Inv_EvidenceFreshnessAndGatedDelivery violated: disk git check failed (${finalDiskCheck.error ?? `clean=${String(finalDiskCheck.clean)} head=${String(finalDiskCheck.headSha)} expected=${currentCommitSha}`}).`,
+            );
+          }
+          if (runtimePassedSha !== currentCommitSha || auditPassedSha !== currentCommitSha) {
+            throw new Error("Inv_EvidenceFreshnessAndGatedDelivery violated: stale verification SHA.");
+          }
+          if (hasCE && ceTestsPassedSha !== currentCommitSha) {
+            throw new Error("Inv_EvidenceFreshnessAndGatedDelivery violated: stale CE test SHA.");
+          }
+          if (actualWriters.has(toModelKey(auditorModel))) {
+            throw new Error("Inv_AuditIndependence violated: auditor participated in writing code.");
+          }
+          if (!interjectClosed) {
+            throw new Error("Inv_InterjectionNoSilentLoss violated: interjections not closed.");
+          }
+          return {
+            deliveredSha: currentCommitSha,
+            worktreePath,
+            branch: currentBranch,
+            signoffChoice,
+            deliveredAtIso: new Date().toISOString(),
+          };
+        }),
+      )) as {
+        readonly deliveredSha: string;
+        readonly worktreePath: string;
+        readonly branch: string;
+        readonly signoffChoice: string;
+        readonly deliveredAtIso: string;
+      };
+
+      yield* writeViewChunks(
+        "report",
+        {
+          ...reportBaseView,
+          delivered: true,
+          deliveredSha: delivery.deliveredSha,
+          signoffChoice: delivery.signoffChoice,
+          deliveredAtIso: delivery.deliveredAtIso,
+        },
+        reportThreadIds,
+      );
+
+      return {
+        version: WORKFLOW_VERSION,
+        runId: run.id,
+        project: config.project,
+        requirement: config.requirement,
+        worktreePath: delivery.worktreePath,
+        branch: delivery.branch,
+        deliveredSha: delivery.deliveredSha,
+        signoffChoice: delivery.signoffChoice,
+        actualWriters: [...actualWriters],
+        auditorModelKey: toModelKey(auditorModel),
+        cycle: settledCycle,
+      };
+    }),
+);

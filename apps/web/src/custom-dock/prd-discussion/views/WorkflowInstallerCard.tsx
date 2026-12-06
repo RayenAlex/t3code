@@ -16,8 +16,8 @@ import { cn } from "../../../lib/utils";
 import { useDockCopy } from "../../host/panelContext";
 import { useWorkflowInstaller, type WorkflowInstallerState } from "../hooks/useWorkflowInstaller";
 import {
-  PRD_DISCUSSION_WORKFLOW_FILENAME,
-  PRD_DISCUSSION_WORKFLOW_SOURCE,
+  PRD_DISCUSSION_BUNDLE,
+  type BundledWorkflowSpec,
   computeLineDiff,
 } from "../workflow/bundledWorkflow";
 
@@ -26,10 +26,12 @@ export interface WorkflowInstallerCardProps {
   readonly workflowsEnabled: boolean;
   readonly installed: boolean;
   readonly compact?: boolean;
+  readonly target?: BundledWorkflowSpec | undefined;
 }
 
 function formatInstallerError(
   state: Extract<WorkflowInstallerState, { readonly kind: "error" }>,
+  targetFilename: string,
   copy: ReturnType<typeof useDockCopy>,
 ): string {
   switch (state.code) {
@@ -43,7 +45,7 @@ function formatInstallerError(
       return copy.prdInstallSingleModeBlocked
         .replace("{file}", state.existingFileName ?? "unknown")
         .replace("{directory}", state.directory ?? "")
-        .replace("{target}", PRD_DISCUSSION_WORKFLOW_FILENAME);
+        .replace("{target}", targetFilename);
     case "duplicate_workflow":
       return copy.prdInstallDuplicateWorkflow
         .replace("{file}", state.conflictingFileName ?? "")
@@ -62,12 +64,15 @@ export function WorkflowInstallerCard({
   workflowsEnabled,
   installed,
   compact = false,
+  target,
 }: WorkflowInstallerCardProps) {
+  const activeTarget = target ?? PRD_DISCUSSION_BUNDLE;
   const copy = useDockCopy();
   const installer = useWorkflowInstaller({
     environmentId,
     workflowsEnabled,
     enabled: true,
+    target: activeTarget,
   });
 
   const { state, busy, canReadDefinitions, canSaveDefinition } = installer;
@@ -75,9 +80,7 @@ export function WorkflowInstallerCard({
     workflowsEnabled && environmentId !== null && (!canReadDefinitions || !canSaveDefinition);
 
   const diffResult =
-    state.kind === "diff_confirm"
-      ? computeLineDiff(state.remoteSource, PRD_DISCUSSION_WORKFLOW_SOURCE)
-      : null;
+    state.kind === "diff_confirm" ? computeLineDiff(state.remoteSource, activeTarget.source) : null;
 
   return (
     <div className="flex flex-col gap-2" data-prd-workflow-installer="">
@@ -130,7 +133,7 @@ export function WorkflowInstallerCard({
         >
           <div className="flex items-start gap-1.5 font-medium">
             <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <span>{formatInstallerError(state, copy)}</span>
+            <span>{formatInstallerError(state, activeTarget.filename, copy)}</span>
           </div>
           {state.problems.length > 0 && (
             <ul className="list-disc space-y-0.5 pl-5 text-2xs">

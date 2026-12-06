@@ -1,12 +1,36 @@
 import type { WorkflowDefinitionFiles, WorkflowDefinitionProblem } from "@t3tools/contracts";
+import chiefStewardWorkflowTemplate from "./chief-steward.template.txt?raw";
 import prdDiscussionWorkflowTemplate from "./prd-discussion.template.txt?raw";
 
+export interface BundledWorkflowSpec {
+  readonly id: string;
+  readonly filename: string;
+  readonly targetVersions: ReadonlyArray<string>;
+  readonly source: string;
+}
+
 export const PRD_DISCUSSION_WORKFLOW_FILENAME = "prd-discussion.ts";
-export const PRD_DISCUSSION_TARGET_VERSIONS: ReadonlyArray<string> = [
+const PRD_DISCUSSION_TARGET_VERSIONS: ReadonlyArray<string> = [
   "prd-discussion@1",
   "prd-discussion@2",
 ];
 export const PRD_DISCUSSION_WORKFLOW_SOURCE = prdDiscussionWorkflowTemplate;
+export const PRD_DISCUSSION_BUNDLE: BundledWorkflowSpec = {
+  id: "prd-discussion",
+  filename: PRD_DISCUSSION_WORKFLOW_FILENAME,
+  targetVersions: PRD_DISCUSSION_TARGET_VERSIONS,
+  source: PRD_DISCUSSION_WORKFLOW_SOURCE,
+};
+
+const CHIEF_STEWARD_WORKFLOW_FILENAME = "chief-steward.ts";
+const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = ["chief-steward@1"];
+export const CHIEF_STEWARD_WORKFLOW_SOURCE = chiefStewardWorkflowTemplate;
+export const CHIEF_STEWARD_BUNDLE: BundledWorkflowSpec = {
+  id: "chief-steward",
+  filename: CHIEF_STEWARD_WORKFLOW_FILENAME,
+  targetVersions: CHIEF_STEWARD_TARGET_VERSIONS,
+  source: CHIEF_STEWARD_WORKFLOW_SOURCE,
+};
 
 export type WorkflowInstallInspection =
   | {

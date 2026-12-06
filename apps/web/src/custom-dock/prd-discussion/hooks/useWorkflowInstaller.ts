@@ -20,9 +20,8 @@ import { serverEnvironment } from "../../../state/server";
 import { useEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import {
-  PRD_DISCUSSION_TARGET_VERSIONS,
-  PRD_DISCUSSION_WORKFLOW_FILENAME,
-  PRD_DISCUSSION_WORKFLOW_SOURCE,
+  PRD_DISCUSSION_BUNDLE,
+  type BundledWorkflowSpec,
   inspectWorkflowInstallTarget,
   verifyInstalledReadback,
 } from "../workflow/bundledWorkflow";
@@ -112,7 +111,9 @@ export function useWorkflowInstaller(options: {
   readonly environmentId: EnvironmentId | null;
   readonly workflowsEnabled: boolean;
   readonly enabled: boolean;
+  readonly target?: BundledWorkflowSpec | undefined;
 }) {
+  const target = options.target ?? PRD_DISCUSSION_BUNDLE;
   const registry = useContext(RegistryContext);
   const canReadDefinitions = useEnvironmentScope(options.environmentId, AuthFilesystemReadScope);
   const canOperateTerminalScope = useEnvironmentScope(
@@ -137,15 +138,16 @@ export function useWorkflowInstaller(options: {
 
   const definitionQuery = useEnvironmentQuery(queryAtom);
   const saveDefinition = useAtomCommand(serverEnvironment.saveWorkflowDefinition, {
-    label: "prd-discussion save-definition",
+    label: `${target.id} save-definition`,
     reportFailure: false,
   });
 
+  const targetKey = `${options.environmentId ?? "none"}::${target.id}`;
   const [state, setState] = useState<WorkflowInstallerState>({ kind: "idle" });
-  const [trackedEnvId, setTrackedEnvId] = useState<EnvironmentId | null>(options.environmentId);
+  const [trackedTargetKey, setTrackedTargetKey] = useState<string>(targetKey);
 
-  if (trackedEnvId !== options.environmentId) {
-    setTrackedEnvId(options.environmentId);
+  if (trackedTargetKey !== targetKey) {
+    setTrackedTargetKey(targetKey);
     setState({ kind: "idle" });
   }
 
@@ -176,7 +178,7 @@ export function useWorkflowInstaller(options: {
       environmentId,
       input: {
         name: fileName,
-        source: PRD_DISCUSSION_WORKFLOW_SOURCE,
+        source: target.source,
       },
     });
     if (saveResult._tag === "Failure") {
@@ -223,7 +225,7 @@ export function useWorkflowInstaller(options: {
     const verification = verifyInstalledReadback(
       readbackFetch.data,
       fileName,
-      PRD_DISCUSSION_TARGET_VERSIONS,
+      target.targetVersions,
     );
     if (!verification.ok) {
       const detail = verification.fileMissing
@@ -255,9 +257,9 @@ export function useWorkflowInstaller(options: {
   ): Promise<void> => {
     const inspection = inspectWorkflowInstallTarget(
       filesResult,
-      PRD_DISCUSSION_WORKFLOW_SOURCE,
-      PRD_DISCUSSION_WORKFLOW_FILENAME,
-      PRD_DISCUSSION_TARGET_VERSIONS,
+      target.source,
+      target.filename,
+      target.targetVersions,
     );
 
     switch (inspection.kind) {
@@ -280,14 +282,11 @@ export function useWorkflowInstaller(options: {
         });
         return;
       case "already_up_to_date":
-        if (
-          previousDiff !== undefined &&
-          previousDiff.remoteSource !== PRD_DISCUSSION_WORKFLOW_SOURCE
-        ) {
+        if (previousDiff !== undefined && previousDiff.remoteSource !== target.source) {
           setState({
             kind: "diff_confirm",
             fileName: inspection.fileName,
-            remoteSource: PRD_DISCUSSION_WORKFLOW_SOURCE,
+            remoteSource: target.source,
             revision: filesResult.revision,
             remoteChanged: true,
           });
