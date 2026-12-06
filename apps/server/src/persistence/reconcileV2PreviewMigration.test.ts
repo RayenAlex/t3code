@@ -111,6 +111,9 @@ describe("V2 preview upgrade", () => {
         [130, "CleanMessageSearchIndex"],
         [131, "ProjectMemory"],
         [132, "ProjectMemoryFrozenSnapshotProviderThread"],
+        [133, "WorkflowRunResultPreviews"],
+        [134, "DropCommandReceiptSequenceIndex"],
+        [135, "StripStoredToolOutputImageBytes"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);
