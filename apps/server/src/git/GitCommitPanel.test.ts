@@ -101,6 +101,103 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
     }),
   );
 
+  it.effect("force-deletes unmerged branches while still protecting dirty worktrees", () =>
+    Effect.gen(function* () {
+      const { cwd, parent, path, panel, git, put } = yield* fixture;
+      yield* git(["switch", "-c", "unmerged"]);
+      yield* git(["commit", "--allow-empty", "-m", "Only on unmerged"]);
+      yield* git(["switch", "main"]);
+
+      const before = yield* panel.inspect({ cwd });
+      const unmergedRef = "refs/heads/unmerged";
+      const unmergedOid = before.refs.find(({ name }) => name === unmergedRef)!.oid;
+
+      const safeError = yield* Effect.flip(
+        panel.apply({
+          cwd,
+          indexVersion: before.indexVersion,
+          action: { kind: "deleteBranch", ref: unmergedRef, target: unmergedOid },
+        }),
+      );
+      assert.include(safeError.detail, "not fully merged into this checkout");
+
+      const forced = yield* panel.apply({
+        cwd,
+        indexVersion: before.indexVersion,
+        action: { kind: "deleteBranch", ref: unmergedRef, target: unmergedOid, force: true },
+      });
+      assert.strictEqual(forced.outcome, "branch_deleted");
+      assert.isFalse((yield* panel.inspect({ cwd })).refs.some(({ name }) => name === unmergedRef));
+
+      yield* git(["branch", "upstream-base"]);
+      yield* git(["switch", "-c", "ahead-of-upstream"]);
+      yield* git(["branch", "--set-upstream-to=upstream-base", "ahead-of-upstream"]);
+      yield* git(["commit", "--allow-empty", "-m", "Ahead of upstream"]);
+      yield* git(["switch", "main"]);
+      yield* git(["merge", "--ff-only", "ahead-of-upstream"]);
+
+      const beforeUpstream = yield* panel.inspect({ cwd });
+      const upstreamRef = "refs/heads/ahead-of-upstream";
+      const upstreamOid = beforeUpstream.refs.find(({ name }) => name === upstreamRef)!.oid;
+      const upstreamError = yield* Effect.flip(
+        panel.apply({
+          cwd,
+          indexVersion: beforeUpstream.indexVersion,
+          action: { kind: "deleteBranch", ref: upstreamRef, target: upstreamOid },
+        }),
+      );
+      assert.include(upstreamError.detail, "not fully merged into its upstream");
+      assert.strictEqual(
+        (yield* panel.apply({
+          cwd,
+          indexVersion: beforeUpstream.indexVersion,
+          action: { kind: "deleteBranch", ref: upstreamRef, target: upstreamOid, force: true },
+        })).outcome,
+        "branch_deleted",
+      );
+
+      const linked = path.join(parent, "linked-unmerged");
+      yield* git(["worktree", "add", "-b", "linked-unmerged", linked, "HEAD"]);
+      yield* git(["commit", "--allow-empty", "-m", "Unmerged on linked"], linked);
+      yield* put("tracked.txt", "dirty\n", linked);
+
+      const dirtySnap = yield* panel.inspect({ cwd });
+      const linkedRef = "refs/heads/linked-unmerged";
+      const linkedOid = dirtySnap.refs.find(({ name }) => name === linkedRef)!.oid;
+      const dirtyError = yield* Effect.flip(
+        panel.apply({
+          cwd,
+          indexVersion: dirtySnap.indexVersion,
+          action: {
+            kind: "deleteBranch",
+            ref: linkedRef,
+            target: linkedOid,
+            detachWorktreePath: linked,
+            force: true,
+          },
+        }),
+      );
+      assert.include(dirtyError.detail, "clean");
+
+      yield* git(["restore", "--", "tracked.txt"], linked);
+      const cleanSnap = yield* panel.inspect({ cwd });
+      const detachedForce = yield* panel.apply({
+        cwd,
+        indexVersion: cleanSnap.indexVersion,
+        action: {
+          kind: "deleteBranch",
+          ref: linkedRef,
+          target: linkedOid,
+          detachWorktreePath: linked,
+          force: true,
+        },
+      });
+      assert.strictEqual(detachedForce.outcome, "branch_deleted");
+      assert.isNull((yield* panel.inspect({ cwd, worktreePath: linked })).branch);
+      assert.isFalse((yield* panel.inspect({ cwd })).refs.some(({ name }) => name === linkedRef));
+    }),
+  );
+
   it.effect("deletes a merged branch after detaching its clean linked worktree", () =>
     Effect.gen(function* () {
       const { cwd, parent, path, panel, git, put, fs } = yield* fixture;

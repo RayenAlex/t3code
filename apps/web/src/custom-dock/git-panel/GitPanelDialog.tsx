@@ -177,6 +177,10 @@ function GitPanelWorkspace({
   const [runningAction, setRunningAction] = useState<GitPanelApplyInput["action"]["kind"] | null>(
     null,
   );
+  const [forceDeleteFallback, setForceDeleteFallback] = useState<{
+    readonly ref: string;
+    readonly oid: string;
+  } | null>(null);
   const working = runningAction !== null;
   const [confirmAbort, setConfirmAbort] = useState(false);
   const workingRef = useRef(false);
@@ -279,6 +283,7 @@ function GitPanelWorkspace({
     workingRef.current = true;
     setRunningAction(action.kind);
     setNotified(null);
+    setForceDeleteFallback(null);
     setConfirmAbort(false);
     await applyCommand({
       environmentId,
@@ -287,11 +292,19 @@ function GitPanelWorkspace({
       .then((result) => {
         let selectionOverride: { readonly selection: DiffSelection | null } | undefined;
         if (AsyncResult.isFailure(result)) {
+          const text = formatEnvironmentQueryError(result.cause);
           setNotified({
             kind: action.kind,
-            text: formatEnvironmentQueryError(result.cause),
+            text,
             error: true,
           });
+          if (
+            action.kind === "deleteBranch" &&
+            action.force !== true &&
+            (text.includes("not fully merged") || text.includes("must be merged"))
+          ) {
+            setForceDeleteFallback({ ref: action.ref, oid: action.target });
+          }
         } else if (AsyncResult.isSuccess(result)) {
           const { outcome } = result.value;
           if (outcome === "committed") {
@@ -534,19 +547,25 @@ function GitPanelWorkspace({
                 mergeNotice={mergeNotice ? operationNotice : null}
                 canFetch={writable}
                 canDelete={writable && !merging}
+                forceDeleteFallback={forceDeleteFallback}
+                onDismissForceDeleteFallback={() => setForceDeleteFallback(null)}
                 onRef={(branch) => {
-                  if (branch !== previewedBranch) setNotified(null);
+                  if (branch !== previewedBranch) {
+                    setNotified(null);
+                    setForceDeleteFallback(null);
+                  }
                   setPreviewedBranch(branch);
                 }}
                 onCommit={(oid) => pickSelection({ kind: "commit", oid })}
                 onFetch={(ref) => void run({ kind: "fetchBranch", ref })}
                 onMerge={(ref, target) => void run({ kind: "merge", ref, target })}
-                onDelete={({ name, oid }, detachWorktreePath) =>
+                onDelete={({ name, oid }, { detachWorktreePath, force }) =>
                   void run({
                     kind: "deleteBranch",
                     ref: name,
                     target: oid,
                     ...(detachWorktreePath === undefined ? {} : { detachWorktreePath }),
+                    ...(force ? { force: true } : {}),
                   })
                 }
               />

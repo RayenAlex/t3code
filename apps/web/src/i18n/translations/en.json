@@ -4133,6 +4133,7 @@
   "305873990baf4738": "Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.",
   "305dbd9eab931373": "Remove header",
   "3061e50bc3dcb4ed": "This task was deleted or belongs to a different project. Check your project filter.",
+  "30623ff11617ad43": "Safe deletion was refused because this branch is not fully merged. Force deleting removes the local branch reference anyway.",
   "306462f7543ee037": "Composer: Send and Start New Thread",
   "3067f0998a85baff": ["Open ", ["login"], "'s profile"],
   "306998211e8d0b54": "Instrumented application I/O",
@@ -9026,6 +9027,24 @@
   "648e1a87627b7bf8": "Stop the computer from going to sleep while agents are working, and let it sleep once they finish. Closing a laptop lid still puts it to sleep.",
   "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
   "6498bf7f6fb1554a": "Username",
+  "649b42e73ef61cd9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "This branch has ",
+          ["count"],
+          " commit not merged into the current branch. Force deleting removes the local branch reference."
+        ],
+        "other": [
+          "This branch has ",
+          ["count"],
+          " commits not merged into the current branch. Force deleting removes the local branch reference."
+        ]
+      }
+    ]
+  ],
   "649cf2b56d20bc6c": "Repositories appear here once this thread changes them.",
   "64a465553433ba09": "Remove project",
   "64a47e3d433dc74c": "Denying…",
@@ -10919,6 +10938,7 @@
   "774af37e90d640ec": "The host refused it. Check that you have write access, or that you opened it.",
   "774b2047d6fe4a53": "Check details are out of date.",
   "775104da56d9c000": "Enter path (e.g. ~/projects/my-app)",
+  "775aa4a25372cc08": "Force delete branch",
   "775c4a4f12684201": "Needs your input",
   "7761fa9716fb211b": "Pasted text is too large for this message",
   "77653142b03d1f67": "Run automatically on worktree creation",
@@ -19856,6 +19876,7 @@
   "d810ec7c6078968a": ["Delete ", ["name"]],
   "d8110806b37e275e": "Could not create thread",
   "d818fe0e2e529c56": "API estimate",
+  "d81b53bd9a694d67": "This branch has more than 80 commits not merged into the current branch. Force deleting removes the local branch reference.",
   "d81dc62319ba223e": "Main view",
   "d83ad0e030e11756": "Project created",
   "d8429a8868b599d8": "The system keyring could not be accessed. Make sure your desktop keyring is running and unlocked, then retry.",

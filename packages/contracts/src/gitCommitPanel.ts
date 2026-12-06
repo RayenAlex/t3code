@@ -116,6 +116,7 @@ export const GitPanelApplyInput = Schema.Struct({
       ref: LocalBranchRef,
       target: ObjectId,
       detachWorktreePath: Schema.optional(FilePath),
+      force: Schema.optional(Schema.Boolean),
     }),
     Schema.Struct({ kind: Schema.Literal("abortMerge") }),
     Schema.Struct({ kind: Schema.Literal("push") }),

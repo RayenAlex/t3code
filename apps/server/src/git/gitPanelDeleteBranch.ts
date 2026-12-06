@@ -35,6 +35,7 @@ export interface GitPanelDeleteBranchDeps {
   readonly deleteLocalBranch: (input: {
     readonly cwd: string;
     readonly refName: string;
+    readonly force?: boolean;
   }) => Effect.Effect<void, GitCommandError>;
   readonly panelError: (cwd: string, detail: string) => GitCommandError;
 }
@@ -68,6 +69,7 @@ export const deleteGitPanelBranch = Effect.fn("GitCommitPanel.deleteBranch")(fun
   if (refName === current.branch) {
     return yield* panelError(cwd, "The current branch cannot be deleted.");
   }
+  const force = action.force === true;
   const hasReviewedTip = readRefs(cwd).pipe(
     Effect.map((refs) =>
       refs.some(({ name, oid }) => name === action.ref && oid === action.target),
@@ -78,14 +80,59 @@ export const deleteGitPanelBranch = Effect.fn("GitCommitPanel.deleteBranch")(fun
     "The selected branch changed or no longer exists. Refresh before deleting it.",
   );
   if (!(yield* hasReviewedTip)) return yield* staleBranch;
-  const remove = deleteLocalBranch({ cwd, refName }).pipe(
-    Effect.mapError((error) =>
-      error.detail === "git branch delete failed"
-        ? panelError(
-            cwd,
-            "Git refused to delete the branch. Check that it is merged and not checked out in any worktree.",
-          )
-        : error,
+  const mergedInto = (commit: string) =>
+    run(cwd, ["merge-base", "--is-ancestor", action.target, commit], {
+      allowNonZeroExit: true,
+    }).pipe(Effect.map(({ exitCode }) => exitCode === 0));
+  const readUpstreamCommit = Effect.gen(function* () {
+    const raw = yield* optionalStdout(cwd, [
+      "for-each-ref",
+      "--format=%(refname)%00%(upstream)",
+      "refs/heads/",
+    ]);
+    if (raw === null) return null;
+    for (const line of raw.split(/\r?\n/)) {
+      const [name, upstreamRef] = line.split("\0");
+      if (name === action.ref && upstreamRef) {
+        return yield* optionalStdout(cwd, [
+          "rev-parse",
+          "--verify",
+          "--quiet",
+          `${upstreamRef}^{commit}`,
+        ]);
+      }
+    }
+    return null;
+  });
+  const diagnoseDeleteRefusal = Effect.gen(function* () {
+    if (force) {
+      return panelError(
+        cwd,
+        "Git refused to delete the branch. Check that it is not checked out in any worktree.",
+      );
+    }
+    if (current.head !== null && !(yield* mergedInto(current.head))) {
+      return panelError(
+        cwd,
+        "The branch is not fully merged into this checkout. Use force delete to remove it anyway.",
+      );
+    }
+    const upstream = yield* readUpstreamCommit;
+    if (upstream !== null && !(yield* mergedInto(upstream))) {
+      return panelError(
+        cwd,
+        "The branch is not fully merged into its upstream. Use force delete to remove it anyway.",
+      );
+    }
+    return panelError(
+      cwd,
+      "Git refused to delete the branch. Check that it is merged and not checked out in any worktree.",
+    );
+  });
+  const remove = deleteLocalBranch({ cwd, refName, ...(force ? { force: true } : {}) }).pipe(
+    Effect.catchIf(
+      (error) => error.detail === "git branch delete failed",
+      () => diagnoseDeleteRefusal.pipe(Effect.flatMap(Effect.fail)),
     ),
   );
   if (linked === null) {
@@ -104,24 +151,22 @@ export const deleteGitPanelBranch = Effect.fn("GitCommitPanel.deleteBranch")(fun
         "Detaching requires a clean linked worktree with no Git operation in progress.",
       );
     }
-    const mergedInto = (commit: string) =>
-      run(cwd, ["merge-base", "--is-ancestor", action.target, commit], {
-        allowNonZeroExit: true,
-      }).pipe(Effect.map(({ exitCode }) => exitCode === 0));
-    if (current.head === null || !(yield* mergedInto(current.head))) {
-      return yield* panelError(
-        cwd,
-        "The branch must be merged into this checkout before detaching it.",
-      );
-    }
-    const upstream = yield* optionalStdout(linked, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      "@{upstream}^{commit}",
-    ]);
-    if (upstream !== null && !(yield* mergedInto(upstream))) {
-      return yield* panelError(cwd, "The branch is not fully merged into its upstream.");
+    if (!force) {
+      if (current.head === null || !(yield* mergedInto(current.head))) {
+        return yield* panelError(
+          cwd,
+          "The branch must be merged into this checkout before detaching it.",
+        );
+      }
+      const upstream = yield* optionalStdout(linked, [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "@{upstream}^{commit}",
+      ]);
+      if (upstream !== null && !(yield* mergedInto(upstream))) {
+        return yield* panelError(cwd, "The branch is not fully merged into its upstream.");
+      }
     }
     if (!(yield* hasReviewedTip)) return yield* staleBranch;
     yield* Effect.gen(function* () {

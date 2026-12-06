@@ -4155,6 +4155,7 @@
   "305873990baf4738": "Threads in der Seitenleiste in Projektordnern gruppieren. Angeheftete Threads bleiben oben, Zurückgestellte und Erledigte bleiben unter den Ordnern.",
   "305dbd9eab931373": "Header entfernen",
   "3061e50bc3dcb4ed": "Diese Aufgabe wurde gelöscht oder gehört zu einem anderen Projekt. Prüfe deinen Projektfilter.",
+  "30623ff11617ad43": "Das sichere Löschen wurde abgelehnt, da dieser Branch nicht vollständig zusammengeführt ist. Durch erzwungenes Löschen wird die lokale Branch-Referenz dennoch entfernt.",
   "306462f7543ee037": "Eingabefeld: Senden und neuen Thread starten",
   "3067f0998a85baff": ["Profil von ", ["login"], " öffnen"],
   "306998211e8d0b54": "Instrumentierte Anwendungs-I/O",
@@ -9139,6 +9140,24 @@
   "648e1a87627b7bf8": "Verhindern, dass der Computer in den Ruhezustand wechselt, während Agenten arbeiten, und ihn danach wieder schlafen lassen. Das Zuklappen eines Laptops versetzt ihn trotzdem in den Ruhezustand.",
   "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
   "6498bf7f6fb1554a": "Benutzername",
+  "649b42e73ef61cd9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Dieser Branch hat ",
+          ["count"],
+          " Commit, der nicht in den aktuellen Branch zusammengeführt wurde. Durch erzwungenes Löschen wird die lokale Branch-Referenz entfernt."
+        ],
+        "other": [
+          "Dieser Branch hat ",
+          ["count"],
+          " Commits, die nicht in den aktuellen Branch zusammengeführt wurden. Durch erzwungenes Löschen wird die lokale Branch-Referenz entfernt."
+        ]
+      }
+    ]
+  ],
   "649cf2b56d20bc6c": "Repositorys erscheinen hier, sobald dieser Thread sie ändert.",
   "64a465553433ba09": "Projekt entfernen",
   "64a47e3d433dc74c": "Wird abgelehnt…",
@@ -11074,6 +11093,7 @@
   "774af37e90d640ec": "Der Host hat es abgelehnt. Prüfe, ob du Schreibzugriff hast oder ihn selbst geöffnet hast.",
   "774b2047d6fe4a53": "Die Check-Details sind veraltet.",
   "775104da56d9c000": "Pfad eingeben (z. B. ~/projects/my-app)",
+  "775aa4a25372cc08": "Branch zwangsweise löschen",
   "775c4a4f12684201": "Braucht deine Eingabe",
   "7761fa9716fb211b": "Der eingefügte Text ist zu groß für diese Nachricht",
   "77653142b03d1f67": "Beim Erstellen eines Worktrees automatisch ausführen",
@@ -20160,6 +20180,7 @@
   "d810ec7c6078968a": [["name"], " löschen"],
   "d8110806b37e275e": "Thread konnte nicht erstellt werden",
   "d818fe0e2e529c56": "API-Schätzung",
+  "d81b53bd9a694d67": "Dieser Branch hat mehr als 80 Commits, die nicht in den aktuellen Branch zusammengeführt wurden. Durch erzwungenes Löschen wird die lokale Branch-Referenz entfernt.",
   "d81dc62319ba223e": "Hauptansicht",
   "d83ad0e030e11756": "Projekt erstellt",
   "d8429a8868b599d8": "Auf den System-Schlüsselbund konnte nicht zugegriffen werden. Stelle sicher, dass der Schlüsselbund deines Desktops läuft und entsperrt ist, und versuche es dann erneut.",

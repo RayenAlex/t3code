@@ -4148,6 +4148,7 @@
   "305873990baf4738": "Gruppera trådar i sidofältet i projektmappar. Fästa trådar ligger överst, och Snoozade och Klara ligger under mapparna.",
   "305dbd9eab931373": "Ta bort rubrik",
   "3061e50bc3dcb4ed": "Uppgiften har tagits bort eller tillhör ett annat projekt. Kontrollera projektfiltret.",
+  "30623ff11617ad43": "Säker borttagning nekades eftersom den här grenen inte är helt sammanslagen. Tvingad borttagning tar ändå bort den lokala grenreferensen.",
   "306462f7543ee037": "Inmatningsfält: skicka och starta ny tråd",
   "3067f0998a85baff": ["Öppna profilen för ", ["login"]],
   "306998211e8d0b54": "Instrumenterad I/O i applikationen",
@@ -9069,6 +9070,24 @@
   "648e1a87627b7bf8": "Hindra datorn från att gå i viloläge medan agenter arbetar, och låt den vila när de är klara. Att stänga locket på en bärbar dator försätter den ändå i viloläge.",
   "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
   "6498bf7f6fb1554a": "Användarnamn",
+  "649b42e73ef61cd9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Den här grenen har ",
+          ["count"],
+          " commit som inte har slagits samman med den aktuella grenen. Tvingad borttagning tar bort den lokala grenreferensen."
+        ],
+        "other": [
+          "Den här grenen har ",
+          ["count"],
+          " commits som inte har slagits samman med den aktuella grenen. Tvingad borttagning tar bort den lokala grenreferensen."
+        ]
+      }
+    ]
+  ],
   "649cf2b56d20bc6c": "Repon visas här när den här tråden ändrar dem.",
   "64a465553433ba09": "Ta bort projekt",
   "64a47e3d433dc74c": "Nekar…",
@@ -10974,6 +10993,7 @@
   "774af37e90d640ec": "Värden nekade. Kontrollera att du har skrivåtkomst eller att det var du som öppnade den.",
   "774b2047d6fe4a53": "Kontrolldetaljerna är inaktuella.",
   "775104da56d9c000": "Ange sökväg (t.ex. ~/projects/my-app)",
+  "775aa4a25372cc08": "Tvinga borttagning av gren",
   "775c4a4f12684201": "Behöver din input",
   "7761fa9716fb211b": "Den inklistrade texten är för stor för det här meddelandet",
   "77653142b03d1f67": "Kör automatiskt när en worktree skapas",
@@ -19975,6 +19995,7 @@
   "d810ec7c6078968a": ["Ta bort ", ["name"]],
   "d8110806b37e275e": "Kunde inte skapa tråd",
   "d818fe0e2e529c56": "API-uppskattning",
+  "d81b53bd9a694d67": "Den här grenen har fler än 80 commits som inte har slagits samman med den aktuella grenen. Tvingad borttagning tar bort den lokala grenreferensen.",
   "d81dc62319ba223e": "Huvudvy",
   "d83ad0e030e11756": "Projektet skapades",
   "d8429a8868b599d8": "Systemets nyckelring kunde inte nås. Kontrollera att skrivbordets nyckelring körs och är upplåst och försök sedan igen.",

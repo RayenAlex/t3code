@@ -4153,6 +4153,7 @@
   "305873990baf4738": "Agrupa los hilos de la barra lateral en carpetas de proyecto. Los hilos fijados quedan arriba, y Pospuestos y Resueltos quedan debajo de las carpetas.",
   "305dbd9eab931373": "Quitar encabezado",
   "3061e50bc3dcb4ed": "Esta tarea se eliminó o pertenece a otro proyecto. Revisa el filtro de proyectos.",
+  "30623ff11617ad43": "Se rechazó la eliminación segura porque esta rama no está completamente fusionada. Forzar la eliminación quitará igualmente la referencia local de la rama.",
   "306462f7543ee037": "Cuadro de mensaje: enviar e iniciar un hilo nuevo",
   "3067f0998a85baff": ["Abrir el perfil de ", ["login"]],
   "306998211e8d0b54": "E/S instrumentada de la aplicación",
@@ -9124,6 +9125,24 @@
   "648e1a87627b7bf8": "Evita que el equipo entre en reposo mientras los agentes trabajan y deja que lo haga cuando terminen. Cerrar la tapa de un portátil lo pone en reposo igualmente.",
   "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
   "6498bf7f6fb1554a": "Nombre de usuario",
+  "649b42e73ef61cd9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Esta rama tiene ",
+          ["count"],
+          " commit sin fusionar en la rama actual. Forzar la eliminación quitará la referencia local de la rama."
+        ],
+        "other": [
+          "Esta rama tiene ",
+          ["count"],
+          " commits sin fusionar en la rama actual. Forzar la eliminación quitará la referencia local de la rama."
+        ]
+      }
+    ]
+  ],
   "649cf2b56d20bc6c": "Los repositorios aparecen aquí cuando este hilo los modifica.",
   "64a465553433ba09": "Quitar proyecto",
   "64a47e3d433dc74c": "Denegando…",
@@ -11049,6 +11068,7 @@
   "774af37e90d640ec": "El host lo rechazó. Comprueba que tienes acceso de escritura o que la abriste tú.",
   "774b2047d6fe4a53": "Los detalles de las comprobaciones están desactualizados.",
   "775104da56d9c000": "Introduce la ruta (p. ej., ~/projects/my-app)",
+  "775aa4a25372cc08": "Forzar eliminación de rama",
   "775c4a4f12684201": "Necesita tu respuesta",
   "7761fa9716fb211b": "El texto pegado es demasiado grande para este mensaje",
   "77653142b03d1f67": "Ejecutar automáticamente al crear el worktree",
@@ -20102,6 +20122,7 @@
   "d810ec7c6078968a": ["Eliminar ", ["name"]],
   "d8110806b37e275e": "No se pudo crear el hilo",
   "d818fe0e2e529c56": "Estimación de API",
+  "d81b53bd9a694d67": "Esta rama tiene más de 80 commits sin fusionar en la rama actual. Forzar la eliminación quitará la referencia local de la rama.",
   "d81dc62319ba223e": "Vista principal",
   "d83ad0e030e11756": "Proyecto creado",
   "d8429a8868b599d8": "No se pudo acceder al llavero del sistema. Asegúrate de que el llavero de tu escritorio está en ejecución y desbloqueado y vuelve a intentarlo.",

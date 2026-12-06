@@ -4157,6 +4157,7 @@
   "305873990baf4738": "Agrupa as threads da barra lateral em pastas de projeto. As threads fixadas ficam no topo, e Adiadas e Concluídas ficam abaixo das pastas.",
   "305dbd9eab931373": "Remover cabeçalho",
   "3061e50bc3dcb4ed": "Esta tarefa foi excluída ou pertence a outro projeto. Verifique o filtro de projeto.",
+  "30623ff11617ad43": "A exclusão segura foi recusada porque esta branch não está totalmente mesclada. Forçar a exclusão removerá a referência local da branch mesmo assim.",
   "306462f7543ee037": "Editor: enviar e iniciar nova thread",
   "3067f0998a85baff": ["Abrir o perfil de ", ["login"]],
   "306998211e8d0b54": "E/S instrumentada do aplicativo",
@@ -9111,6 +9112,24 @@
   "648e1a87627b7bf8": "Impede que o computador entre em repouso enquanto os agentes trabalham e permite o repouso quando terminam. Fechar a tampa do notebook ainda o coloca em repouso.",
   "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
   "6498bf7f6fb1554a": "Nome de usuário",
+  "649b42e73ef61cd9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Esta branch tem ",
+          ["count"],
+          " commit não mesclado na branch atual. Forçar a exclusão remove a referência local da branch."
+        ],
+        "other": [
+          "Esta branch tem ",
+          ["count"],
+          " commits não mesclados na branch atual. Forçar a exclusão remove a referência local da branch."
+        ]
+      }
+    ]
+  ],
   "649cf2b56d20bc6c": "Os repositórios aparecem aqui quando esta thread os altera.",
   "64a465553433ba09": "Remover projeto",
   "64a47e3d433dc74c": "Negando…",
@@ -11039,6 +11058,7 @@
   "774af37e90d640ec": "O host recusou. Verifique se você tem acesso de gravação ou se foi você quem o abriu.",
   "774b2047d6fe4a53": "Os detalhes das verificações estão desatualizados.",
   "775104da56d9c000": "Informe o caminho (ex.: ~/projects/my-app)",
+  "775aa4a25372cc08": "Forçar exclusão da branch",
   "775c4a4f12684201": "Precisa da sua resposta",
   "7761fa9716fb211b": "O texto colado é grande demais para esta mensagem",
   "77653142b03d1f67": "Executar automaticamente ao criar um worktree",
@@ -20110,6 +20130,7 @@
   "d810ec7c6078968a": ["Excluir ", ["name"]],
   "d8110806b37e275e": "Não foi possível criar a thread",
   "d818fe0e2e529c56": "Estimativa da API",
+  "d81b53bd9a694d67": "Esta branch tem mais de 80 commits não mesclados na branch atual. Forçar a exclusão remove a referência local da branch.",
   "d81dc62319ba223e": "Visualização principal",
   "d83ad0e030e11756": "Projeto criado",
   "d8429a8868b599d8": "Não foi possível acessar o keyring do sistema. Verifique se o keyring da área de trabalho está em execução e desbloqueado e tente novamente.",

@@ -31,6 +31,8 @@ export function GitPanelHistory({
   mergeNotice,
   canFetch,
   canDelete,
+  forceDeleteFallback,
+  onDismissForceDeleteFallback,
   onRef,
   onCommit,
   onMerge,
@@ -49,11 +51,19 @@ export function GitPanelHistory({
   readonly mergeNotice: ReactNode;
   readonly canFetch: boolean;
   readonly canDelete: boolean;
+  readonly forceDeleteFallback: { readonly ref: string; readonly oid: string } | null;
+  readonly onDismissForceDeleteFallback: () => void;
   readonly onRef: (viewingRef: string | undefined) => void;
   readonly onCommit: (oid: string) => void;
   readonly onMerge: (viewingRef: string, oid: string) => void;
   readonly onFetch: (viewingRef: string) => void;
-  readonly onDelete: (branch: GitPanelRef, detachWorktreePath: string | undefined) => void;
+  readonly onDelete: (
+    branch: GitPanelRef,
+    options: {
+      readonly detachWorktreePath: string | undefined;
+      readonly force: boolean;
+    },
+  ) => void;
 }) {
   const checkedOut = snapshot.branch === null ? null : `refs/heads/${snapshot.branch}`;
   const selected = viewingRef ?? checkedOut;
@@ -64,6 +74,7 @@ export function GitPanelHistory({
   const [deleteCandidate, setDeleteCandidate] = useState<{
     branch: GitPanelRef;
     detachWorktreePath: string | undefined;
+    force: boolean;
   } | null>(null);
   const deletePromptId = useId();
   const localBranch = source?.name.startsWith("refs/heads/") ? source : null;
@@ -77,13 +88,37 @@ export function GitPanelHistory({
   const detachWorktreePath =
     !isCurrentBranch && linkedCheckout?.changed === 0 ? linkedCheckout.path : undefined;
   const deleteBlocked = isCurrentBranch || (occupiedIndex >= 0 && detachWorktreePath === undefined);
-  const confirming =
+  const logMatchesBranch =
     localBranch !== null &&
-    deleteCandidate?.branch.name === localBranch.name &&
-    deleteCandidate.branch.oid === localBranch.oid &&
-    deleteCandidate.detachWorktreePath === detachWorktreePath;
+    log !== null &&
+    log.target === localBranch.oid &&
+    log.head === snapshot.head;
+  const unmergedCommitCount = logMatchesBranch ? log.commits.length : 0;
+  const hasMoreUnmerged = logMatchesBranch && log.more;
+  const fallbackForceDelete =
+    localBranch !== null &&
+    forceDeleteFallback !== null &&
+    forceDeleteFallback.ref === localBranch.name &&
+    forceDeleteFallback.oid === localBranch.oid;
+  const requiresForceDelete = unmergedCommitCount > 0 || fallbackForceDelete;
+  const waitingForBranchLog =
+    localBranch !== null && logError === null && (pending || !logMatchesBranch);
+  const activeDelete =
+    localBranch === null || deleteBlocked
+      ? null
+      : deleteCandidate !== null &&
+          deleteCandidate.branch.name === localBranch.name &&
+          deleteCandidate.branch.oid === localBranch.oid &&
+          deleteCandidate.detachWorktreePath === detachWorktreePath &&
+          deleteCandidate.force === requiresForceDelete
+        ? deleteCandidate
+        : fallbackForceDelete
+          ? { branch: localBranch, detachWorktreePath, force: true }
+          : null;
+  const confirming = activeDelete !== null;
   function selectBranch(branch: string | undefined) {
     setDeleteCandidate(null);
+    onDismissForceDeleteFallback();
     onRef(branch);
   }
   const target = log?.target;
@@ -140,12 +175,21 @@ export function GitPanelHistory({
             <Button
               variant="destructive-outline"
               size="sm-pill"
-              disabled={!canDelete || deleteBlocked}
+              disabled={!canDelete || deleteBlocked || waitingForBranchLog}
               aria-expanded={confirming}
               aria-controls={deletePromptId}
-              onClick={() =>
-                setDeleteCandidate(confirming ? null : { branch: localBranch, detachWorktreePath })
-              }
+              onClick={() => {
+                if (confirming) {
+                  setDeleteCandidate(null);
+                  onDismissForceDeleteFallback();
+                } else {
+                  setDeleteCandidate({
+                    branch: localBranch,
+                    detachWorktreePath,
+                    force: requiresForceDelete,
+                  });
+                }
+              }}
             >
               <Trash2Icon />
               {copy.deleteBranch}
@@ -167,22 +211,38 @@ export function GitPanelHistory({
             : copy.branchOccupied}
         </p>
       )}
-      {confirming && deleteCandidate !== null && (
+      {activeDelete !== null && (
         <div
           id={deletePromptId}
           className="mt-3 rounded-xl border border-destructive/30 bg-destructive/5 p-2.5 text-xs wrap-anywhere"
         >
           <p className="font-medium">
-            {copy.deleteBranchQuestion(branchName(deleteCandidate.branch.name))}
+            {copy.deleteBranchQuestion(branchName(activeDelete.branch.name))}
           </p>
           <p className="mt-1 text-muted-foreground">{copy.deleteBranchDescription}</p>
-          {deleteCandidate.detachWorktreePath !== undefined && (
+          {activeDelete.force && (
+            <p className="mt-1 font-medium text-destructive-foreground">
+              {unmergedCommitCount > 0
+                ? hasMoreUnmerged
+                  ? copy.unmergedManyDeleteWarning
+                  : copy.unmergedDeleteWarning(unmergedCommitCount)
+                : copy.forceDeleteRetryDescription}
+            </p>
+          )}
+          {activeDelete.detachWorktreePath !== undefined && (
             <p className="mt-1 text-muted-foreground">
-              {copy.detachWorktreeDescription(deleteCandidate.detachWorktreePath)}
+              {copy.detachWorktreeDescription(activeDelete.detachWorktreePath)}
             </p>
           )}
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button size="xs" variant="outline" onClick={() => setDeleteCandidate(null)}>
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={() => {
+                setDeleteCandidate(null);
+                onDismissForceDeleteFallback();
+              }}
+            >
               {copy.cancel}
             </Button>
             <Button
@@ -191,10 +251,14 @@ export function GitPanelHistory({
               disabled={!canDelete || deleteBlocked}
               onClick={() => {
                 setDeleteCandidate(null);
-                onDelete(deleteCandidate.branch, deleteCandidate.detachWorktreePath);
+                onDismissForceDeleteFallback();
+                onDelete(activeDelete.branch, {
+                  detachWorktreePath: activeDelete.detachWorktreePath,
+                  force: activeDelete.force,
+                });
               }}
             >
-              {copy.confirmDeletion}
+              {activeDelete.force ? copy.forceDeleteBranch : copy.confirmDeletion}
             </Button>
           </div>
         </div>

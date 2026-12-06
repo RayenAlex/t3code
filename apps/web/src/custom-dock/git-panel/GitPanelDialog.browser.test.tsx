@@ -282,3 +282,156 @@ it("disables remote refresh and explains when a remote tracking branch has no co
   await expect.element(page.getByText("No new commits to merge.")).toBeVisible();
   expect(appliedActions).toEqual([]);
 });
+
+it("warns and force-deletes unmerged branches and offers force retry after upstream refusal", async () => {
+  await page.viewport(1280, 800);
+  const thread = threadWithHistory("git-panel-force-delete", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+
+  const repoCwd = "/workspace/force-delete";
+  const unmergedRef = "refs/heads/feature/unmerged";
+  const unmergedOid = "3".repeat(40);
+  const upstreamRef = "refs/heads/feature/upstream-ahead";
+  const upstreamOid = "4".repeat(40);
+  const deletedRefs = new Set<string>();
+  const appliedActions: GitPanelApplyInput["action"][] = [];
+
+  using _inspect = answerRpc(WS_METHODS.gitPanelInspect, () =>
+    Effect.sync<GitPanelSnapshot>(() => ({
+      ...makeSnapshot(false),
+      path: repoCwd,
+      files: [],
+      refs: [
+        { name: "refs/heads/main", oid: HEAD_OID },
+        ...(!deletedRefs.has(unmergedRef) ? [{ name: unmergedRef, oid: unmergedOid }] : []),
+        ...(!deletedRefs.has(upstreamRef) ? [{ name: upstreamRef, oid: upstreamOid }] : []),
+      ],
+      worktrees: [{ path: repoCwd, branch: "main", changed: 0, conflicts: 0 }],
+    })),
+  );
+
+  using _log = answerRpc(WS_METHODS.gitPanelLog, (input: { readonly ref?: string }) =>
+    Effect.succeed<GitPanelLog>(
+      input.ref === unmergedRef
+        ? {
+            head: HEAD_OID,
+            target: unmergedOid,
+            commits: [
+              {
+                oid: unmergedOid,
+                parents: [HEAD_OID],
+                author: "Dev",
+                date: "2026-01-02T00:00:00Z",
+                subject: "Second unmerged commit",
+              },
+              {
+                oid: "5".repeat(40),
+                parents: [HEAD_OID],
+                author: "Dev",
+                date: "2026-01-01T12:00:00Z",
+                subject: "First unmerged commit",
+              },
+            ],
+            more: false,
+          }
+        : input.ref === upstreamRef
+          ? { head: HEAD_OID, target: upstreamOid, commits: [], more: false }
+          : {
+              head: HEAD_OID,
+              target: HEAD_OID,
+              commits: [
+                {
+                  oid: HEAD_OID,
+                  parents: [],
+                  author: "Dev",
+                  date: "2026-01-01T00:00:00Z",
+                  subject: "Initial commit",
+                },
+              ],
+              more: false,
+            },
+    ),
+  );
+
+  using _diff = answerRpc(WS_METHODS.gitPanelDiff, () =>
+    Effect.succeed<GitPanelDiff>({ patch: "", truncated: false }),
+  );
+
+  using _apply = answerRpc(WS_METHODS.gitPanelApply, (input: GitPanelApplyInput) =>
+    Effect.suspend(() => {
+      appliedActions.push(input.action);
+      if (input.action.kind === "deleteBranch") {
+        if (input.action.ref === upstreamRef && input.action.force !== true) {
+          return Effect.fail(
+            new GitCommandError({
+              operation: "GitCommitPanel",
+              command: "git",
+              cwd: repoCwd,
+              detail:
+                "The branch is not fully merged into its upstream. Use force delete to remove it anyway.",
+            }),
+          );
+        }
+        deletedRefs.add(input.action.ref);
+        return Effect.succeed<GitPanelApplyResult>({ path: input.cwd, outcome: "branch_deleted" });
+      }
+      return Effect.succeed<GitPanelApplyResult>({ path: input.cwd, outcome: "updated" });
+    }),
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _screen = await render(
+    <>
+      <AppRoot router={router} />
+      <Dialog open>
+        <GitPanelDialog
+          environmentId={ENVIRONMENT_ID}
+          cwd={repoCwd}
+          worktreePath={undefined}
+          onSelectWorktree={vi.fn()}
+        />
+      </Dialog>
+    </>,
+    { router: false },
+  );
+
+  await page.getByRole("button", { name: "feature/unmerged" }).click();
+  await expect.element(page.getByText("Second unmerged commit")).toBeVisible();
+  await page.getByRole("button", { name: "Delete branch" }).click();
+  await expect
+    .element(
+      page.getByText(
+        "This branch has 2 commits not merged into the current branch. Force deleting removes the local branch reference.",
+      ),
+    )
+    .toBeVisible();
+  await page.getByRole("button", { name: "Force delete branch" }).click();
+  await expect.element(page.getByText("Local branch deleted.")).toBeVisible();
+
+  await page.getByRole("button", { name: "feature/upstream-ahead" }).click();
+  await expect.element(page.getByText("No new commits to merge.")).toBeVisible();
+  await page.getByRole("button", { name: "Delete branch" }).click();
+  await page.getByRole("button", { name: "Confirm deletion" }).click();
+  await expect
+    .element(
+      page.getByText(
+        "Safe deletion was refused because this branch is not fully merged. Force deleting removes the local branch reference anyway.",
+      ),
+    )
+    .toBeVisible();
+  await page.getByRole("button", { name: "Force delete branch" }).click();
+  await expect.element(page.getByText("Local branch deleted.")).toBeVisible();
+
+  expect(appliedActions).toEqual([
+    { kind: "deleteBranch", ref: unmergedRef, target: unmergedOid, force: true },
+    { kind: "deleteBranch", ref: upstreamRef, target: upstreamOid },
+    { kind: "deleteBranch", ref: upstreamRef, target: upstreamOid, force: true },
+  ]);
+});

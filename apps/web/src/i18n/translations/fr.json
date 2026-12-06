@@ -4178,6 +4178,7 @@
   "305873990baf4738": "Regroupe les fils de la barre latérale dans des dossiers de projet. Les fils épinglés restent en haut, les fils reportés et clos restent sous les dossiers.",
   "305dbd9eab931373": "Retirer l’en-tête",
   "3061e50bc3dcb4ed": "Cette tâche a été supprimée ou appartient à un autre projet. Vérifiez votre filtre de projet.",
+  "30623ff11617ad43": "La suppression sécurisée a été refusée car cette branche n’est pas entièrement fusionnée. La suppression forcée supprimera tout de même la référence locale de la branche.",
   "306462f7543ee037": "Zone de saisie : envoyer et démarrer un nouveau fil",
   "3067f0998a85baff": ["Ouvrir le profil de ", ["login"]],
   "306998211e8d0b54": "E/S applicatives instrumentées",
@@ -9166,6 +9167,24 @@
   "648e1a87627b7bf8": "Empêche l’ordinateur de se mettre en veille pendant que les agents travaillent, puis le laisse se mettre en veille quand ils ont terminé. Fermer le capot d’un portable le met quand même en veille.",
   "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
   "6498bf7f6fb1554a": "Nom d’utilisateur",
+  "649b42e73ef61cd9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [
+          "Cette branche contient ",
+          ["count"],
+          " commit non fusionné dans la branche actuelle. La suppression forcée supprimera la référence locale de la branche."
+        ],
+        "other": [
+          "Cette branche contient ",
+          ["count"],
+          " commits non fusionnés dans la branche actuelle. La suppression forcée supprimera la référence locale de la branche."
+        ]
+      }
+    ]
+  ],
   "649cf2b56d20bc6c": "Les dépôts apparaissent ici dès que ce fil les modifie.",
   "64a465553433ba09": "Retirer le projet",
   "64a47e3d433dc74c": "Refus…",
@@ -11105,6 +11124,7 @@
   "774af37e90d640ec": "L’hôte a refusé. Vérifiez que vous avez l’accès en écriture, ou que vous en êtes l’auteur.",
   "774b2047d6fe4a53": "Les détails des checks ne sont plus à jour.",
   "775104da56d9c000": "Saisissez un chemin (ex. ~/projects/my-app)",
+  "775aa4a25372cc08": "Forcer la suppression de la branche",
   "775c4a4f12684201": "Attend votre réponse",
   "7761fa9716fb211b": "Le texte collé est trop long pour ce message",
   "77653142b03d1f67": "Exécuter automatiquement à la création d’un worktree",
@@ -20190,6 +20210,7 @@
   "d810ec7c6078968a": ["Supprimer ", ["name"]],
   "d8110806b37e275e": "Impossible de créer le fil",
   "d818fe0e2e529c56": "Estimation API",
+  "d81b53bd9a694d67": "Cette branche contient plus de 80 commits non fusionnés dans la branche actuelle. La suppression forcée supprimera la référence locale de la branche.",
   "d81dc62319ba223e": "Vue principale",
   "d83ad0e030e11756": "Projet créé",
   "d8429a8868b599d8": "Impossible d’accéder au trousseau du système. Vérifiez que le trousseau de votre bureau est lancé et déverrouillé, puis réessayez.",

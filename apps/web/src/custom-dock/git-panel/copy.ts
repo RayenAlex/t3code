@@ -56,6 +56,17 @@ export function useGitPanelCopy() {
     deleteBranch: gt`Delete branch`,
     deleteBranchQuestion: (branch: string) => gt`Delete branch ${{ branch }}?`,
     deleteBranchDescription: gt`This only deletes the local branch. The remote branch is not affected.`,
+    unmergedDeleteWarning: (count: number) =>
+      gt`${plural(
+        { count },
+        {
+          one: part`This branch has ${{ count }} commit not merged into the current branch. Force deleting removes the local branch reference.`,
+          other: part`This branch has ${{ count }} commits not merged into the current branch. Force deleting removes the local branch reference.`,
+        },
+      )}`,
+    unmergedManyDeleteWarning: gt`This branch has more than 80 commits not merged into the current branch. Force deleting removes the local branch reference.`,
+    forceDeleteRetryDescription: gt`Safe deletion was refused because this branch is not fully merged. Force deleting removes the local branch reference anyway.`,
+    forceDeleteBranch: gt`Force delete branch`,
     branchOccupied: gt`A branch checked out in a worktree cannot be deleted.`,
     cleanWorktreeBeforeDelete: gt`Commit or clear changes in the linked worktree before deleting this branch.`,
     detachWorktreeDescription: (path: string) =>
