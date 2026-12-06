@@ -74,9 +74,10 @@ export type CustomDockThreadSnapshot = {
 export type CustomDockPanelDefinition = {
   id: string;
   title: string;
-  icon: "activity" | "globe" | "prototype";
+  icon: "activity" | "globe" | "prototype" | "discussion";
   order?: number;
   renderPanel: (snapshot: CustomDockThreadSnapshot) => ReactNode;
+  renderIdlePanel?: () => ReactNode;
   renderComposerBar?: (snapshot: CustomDockThreadSnapshot) => ReactNode;
 };
 export type ExternalWebPanelConfig = {

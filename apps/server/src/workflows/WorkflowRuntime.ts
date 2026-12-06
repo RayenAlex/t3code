@@ -707,6 +707,9 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     signal: Effect.fn("Workflows.signal")(function* (...input) {
       return yield* (yield* current).signal(...input);
     }),
+    signalActiveRun: Effect.fn("Workflows.signalActiveRun")(function* (...input) {
+      return yield* (yield* current).signalActiveRun(...input);
+    }),
     answer: Effect.fn("Workflows.answer")(function* (...input) {
       return yield* (yield* current).answer(...input);
     }),
@@ -758,6 +761,12 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     }),
     storeDelete: Effect.fn("Workflows.storeDelete")(function* (...input) {
       return yield* (yield* current).storeDelete(...input);
+    }),
+    storeSetCas: Effect.fn("Workflows.storeSetCas")(function* (...input) {
+      return yield* (yield* current).storeSetCas(...input);
+    }),
+    storeDeleteCas: Effect.fn("Workflows.storeDeleteCas")(function* (...input) {
+      return yield* (yield* current).storeDeleteCas(...input);
     }),
     // Every reload starts a watcher over on a whole list, which is where the definition rides.
     watch: followed((live) => live.watch).pipe(
@@ -980,6 +989,9 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     signal: Effect.fn("Workflows.signal")(function* (...input) {
       return yield* (yield* current).signal(...input);
     }),
+    signalActiveRun: Effect.fn("Workflows.signalActiveRun")(function* (...input) {
+      return yield* (yield* current).signalActiveRun(...input);
+    }),
     answer: Effect.fn("Workflows.answer")(function* (...input) {
       return yield* (yield* current).answer(...input);
     }),
@@ -1030,6 +1042,12 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     }),
     storeDelete: Effect.fn("Workflows.storeDelete")(function* (...input) {
       return yield* (yield* current).storeDelete(...input);
+    }),
+    storeSetCas: Effect.fn("Workflows.storeSetCas")(function* (...input) {
+      return yield* (yield* current).storeSetCas(...input);
+    }),
+    storeDeleteCas: Effect.fn("Workflows.storeDeleteCas")(function* (...input) {
+      return yield* (yield* current).storeDeleteCas(...input);
     }),
     watch: followed((service) => service.watch),
     counts: followed((service) => service.counts),

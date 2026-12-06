@@ -1,0 +1,67 @@
+[data-prd-room-layout] {
+  display: grid;
+  grid-template-columns: 268px minmax(0, 1fr) 278px;
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 1160px) {
+  [data-prd-room-layout] {
+    grid-template-columns: 224px minmax(0, 1fr) 236px;
+  }
+}
+
+@media (max-width: 767px) {
+  [data-prd-room-layout] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+[data-prd-round-divider] {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 4px 0;
+}
+
+[data-prd-round-divider]::before,
+[data-prd-round-divider]::after {
+  content: "";
+  flex: 1 1 0%;
+  height: 1px;
+  background: var(--border);
+}
+
+[data-prd-stance-dot] {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+[data-prd-stance-dot="support"] {
+  background: var(--dot-color);
+  border: 1.5px solid var(--dot-color);
+}
+
+[data-prd-stance-dot="oppose"] {
+  background: transparent;
+  border: 2px solid var(--dot-color);
+}
+
+[data-prd-stance-dot="neutral"] {
+  background: transparent;
+  border: 1.5px dashed var(--dot-color);
+}
+
+[data-prd-bubble][data-bubble-devil="true"] {
+  border-left: 3px solid var(--destructive);
+  background: color-mix(in srgb, var(--destructive) 4%, var(--card));
+}
+
+[data-prd-bubble][data-bubble-changed="true"] {
+  border-color: color-mix(in srgb, var(--success) 48%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--success) 20%, transparent);
+}

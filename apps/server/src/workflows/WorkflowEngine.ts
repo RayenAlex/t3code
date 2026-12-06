@@ -1233,6 +1233,118 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       return yield* signalWait(address, value, options);
     },
   );
+  const rejectInactiveRun = (
+    runId: string,
+    workflow: string,
+    outcome:
+      | { readonly outcome: "not_found" }
+      | { readonly outcome: "wrong_workflow"; readonly actualWorkflow: string }
+      | { readonly outcome: "ended"; readonly status: WorkflowStore.WorkflowRunStatus },
+  ): Effect.Effect<never, WorkflowRunNotFoundError | WorkflowInputError> => {
+    if (outcome.outcome === "not_found") {
+      return Effect.fail(new WorkflowRunNotFoundError({ runId }));
+    }
+    if (outcome.outcome === "wrong_workflow") {
+      return Effect.fail(
+        new WorkflowInputError({
+          problem: `Workflow run ${runId} belongs to ${outcome.actualWorkflow}, not ${workflow}.`,
+        }),
+      );
+    }
+    return Effect.fail(
+      new WorkflowInputError({
+        problem: `Workflow run ${runId} has already ended (${outcome.status}).`,
+      }),
+    );
+  };
+  const signalActiveRun: Workflows["Service"]["signalActiveRun"] = Effect.fn(
+    "Workflows.signalActiveRun",
+  )(function* (runId, workflow, channel, value, options) {
+    const address = { workflow, channel } as const;
+    const valueJson = WorkflowStore.jsonText(value);
+    const woke = { expired: false, value };
+    const arrived: WorkflowStore.SignalSender = {
+      answeredBy: options.answeredBy,
+      answeredBySession: options.answeredBySession,
+      answeredAt: DateTime.formatIso(yield* DateTime.now),
+    };
+    let sender = (yield* store.mailSender(options.id)) ?? arrived;
+    while (true) {
+      const wait = yield* store.waitAtRunChannel(runId, workflow, channel);
+      if (wait === undefined) break;
+      if (yield* store.queuesForPlace(wait.run_id, wait.name)) {
+        return yield* notForQueue(wait.name);
+      }
+      const answered = yield* answerOf(wait, value, sender);
+      const schema = WorkflowStore.jsonValue(wait.schema_json) as Record<string, Schema.Json>;
+      const checked = yield* checkOutput(
+        schema,
+        answered === undefined ? valueJson : WorkflowStore.jsonText(answered.value),
+      );
+      if (Result.isFailure(checked)) {
+        return yield* new WorkflowInputError({
+          problem: `The value does not fit what ${wait.name} waits for. ${rejectionText(checked.failure)}`,
+        });
+      }
+      const claim = yield* store.waitSignalledIfActive(
+        runId,
+        workflow,
+        wait.name,
+        answered ?? woke,
+        options.id,
+      );
+      if (claim.outcome === "claimed") {
+        // Wake strictly after waitSignalledIfActive commits its SQLite transaction.
+        yield* wake(wait, answered ?? woke);
+        return "delivered" as const;
+      }
+      if (claim.outcome === "already_delivered") return "already_delivered" as const;
+      if (claim.outcome === "already_claimed") continue;
+      return yield* rejectInactiveRun(runId, workflow, claim);
+    }
+    const ttl = Duration.fromInputUnsafe(options.ttl ?? DEFAULT_SIGNAL_TTL);
+    const now = yield* DateTime.now;
+    const expiresAt = Duration.isFinite(ttl)
+      ? DateTime.formatIso(DateTime.addDuration(now, ttl))
+      : Duration.isNegative(ttl)
+        ? DateTime.formatIso(now)
+        : "9999-12-31T23:59:59.999Z";
+    const buffered = yield* store.mailPutIfActive({
+      runId,
+      workflow,
+      signalId: options.id,
+      address,
+      valueJson,
+      expiresAt,
+      sender,
+    });
+    if (buffered.outcome === "already_delivered") return "already_delivered" as const;
+    if (buffered.outcome !== "buffered") {
+      return yield* rejectInactiveRun(runId, workflow, buffered);
+    }
+    sender = (yield* store.mailSender(options.id)) ?? sender;
+    while (true) {
+      const late = yield* store.waitAtRunChannel(runId, workflow, channel);
+      if (late === undefined) return "buffered" as const;
+      if (yield* store.queuesForPlace(late.run_id, late.name)) {
+        yield* store.mailDelete(options.id);
+        return yield* notForQueue(late.name);
+      }
+      const schema = WorkflowStore.jsonValue(late.schema_json) as Record<string, Schema.Json>;
+      const answered = stamped(late, value, sender) ?? woke;
+      if (Result.isFailure(yield* checkOutput(schema, WorkflowStore.jsonText(answered.value)))) {
+        return "buffered" as const;
+      }
+      const outcome = yield* store.mailDeliver(options.id, late.run_id, late.name, answered);
+      if (outcome === "delivered") {
+        yield* wake(late, answered);
+        return "delivered" as const;
+      }
+      if (outcome === "claimed") continue;
+      if (yield* store.signalSeen(options.id)) return "delivered" as const;
+      return yield* new WorkflowInputError({ problem: "Buffered signal expired or was removed." });
+    }
+  });
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value, answeredBy) {
       const wait = yield* store.waitAt({ runId, wait: name });
@@ -1456,6 +1568,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ),
     deliver,
     signal,
+    signalActiveRun,
     answer,
     resume,
     cancel,
@@ -1558,16 +1671,27 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     questions,
     counts,
     stored: Effect.fn("Workflows.stored")(function* (prefix) {
-      return (yield* keyValues.list(prefix)).map((row) => ({
-        key: row.key,
-        value: WorkflowStore.jsonValue(row.valueJson),
-      }));
+      return (yield* keyValues.list(prefix)).map((row) => {
+        const unwrapped = WorkflowStore.unwrapCasStoreValue(row.valueJson);
+        return {
+          key: row.key,
+          value: unwrapped.value,
+          etag: unwrapped.etag,
+        };
+      });
     }),
     storeSet: Effect.fn("Workflows.storeSet")(function* (key, value) {
       yield* keyValues.set(key, WorkflowStore.jsonText(value));
     }),
     storeDelete: Effect.fn("Workflows.storeDelete")(function* (key) {
       yield* keyValues.delete(key);
+    }),
+    storeSetCas: Effect.fn("Workflows.storeSetCas")(function* (key, value, expectedEtag) {
+      const nextEtag = yield* random.uuidV4();
+      return yield* store.storeSetCas(key, value, expectedEtag, nextEtag);
+    }),
+    storeDeleteCas: Effect.fn("Workflows.storeDeleteCas")(function* (key, expectedEtag) {
+      return yield* store.storeDeleteCas(key, expectedEtag);
     }),
     watch,
     sweep: Effect.all([sweep, recoverCancels], { concurrency: 2, discard: true }),

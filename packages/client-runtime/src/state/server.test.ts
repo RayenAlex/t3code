@@ -1,4 +1,6 @@
 import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
   EnvironmentId,
   ServerSelfUpdateError,
   ProviderInstanceId,
@@ -37,6 +39,7 @@ import {
 import * as EnvironmentRegistry from "../connection/registry.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import { RpcPermissionGuard } from "../rpc/client.ts";
+import * as RpcHttp from "../rpc/http.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -60,6 +63,7 @@ import {
 } from "./server.ts";
 import { errorDisplayMessage, errorI18nMessage } from "../errors/translatable.ts";
 import { runAtomCommand } from "./runtime.ts";
+import { createEnvironmentSessionAtoms } from "./session.ts";
 
 const CONFIG = {
   availableEditors: [],
@@ -1100,6 +1104,231 @@ describe("launcher update resume", () => {
         expect(update.state()).toMatchObject({ status: "running", stage: "resuming" });
         yield* TestClock.adjust("1 minute");
         expect(update.state()).toMatchObject({ status: "idle" });
+      }),
+  );
+});
+
+describe("workflow controlled RPC commands", () => {
+  it.effect(
+    "enforces read/operate scopes and deduplicates signalWorkflowRun by messageId rather than runId",
+    () =>
+      Effect.gen(function* () {
+        const calls: Array<{ readonly method: string; readonly input: unknown }> = [];
+        const gateA = yield* Deferred.make<void>();
+        const gateB = yield* Deferred.make<void>();
+        const enteredA = yield* Deferred.make<void>();
+        const enteredB = yield* Deferred.make<void>();
+        let grantedScopes: Array<
+          typeof AuthOrchestrationReadScope | typeof AuthOrchestrationOperateScope
+        > = [AuthOrchestrationReadScope];
+
+        const prepared: PreparedConnection = {
+          environmentId: TARGET.environmentId,
+          label: TARGET.label,
+          httpBaseUrl: "https://environment.example.test",
+          socketUrl: "wss://environment.example.test/ws",
+          httpAuthorization: { _tag: "Bearer", token: "bearer-token" },
+          target: TARGET,
+        };
+        const client = {
+          [WS_METHODS.workflowsSignal]: (input: { readonly messageId: string }) =>
+            Effect.gen(function* () {
+              calls.push({ method: WS_METHODS.workflowsSignal, input });
+              if (input.messageId === "msg-a") {
+                yield* Deferred.succeed(enteredA, undefined);
+                yield* Deferred.await(gateA);
+              } else if (input.messageId === "msg-b") {
+                yield* Deferred.succeed(enteredB, undefined);
+                yield* Deferred.await(gateB);
+              }
+              return { delivery: "delivered" as const };
+            }),
+          [WS_METHODS.workflowsStored]: (input: unknown) =>
+            Effect.sync(() => {
+              calls.push({ method: WS_METHODS.workflowsStored, input });
+              return { entries: [] };
+            }),
+          [WS_METHODS.workflowsStart]: (input: unknown) =>
+            Effect.sync(() => {
+              calls.push({ method: WS_METHODS.workflowsStart, input });
+              return { runId: "prd-1" };
+            }),
+        } as unknown as WsRpcProtocolClient;
+
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: yield* SubscriptionRef.make(Option.some(session(client))),
+          prepared: yield* SubscriptionRef.make(Option.some(prepared)),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        });
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const runStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["runStream"] = (
+          _id,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          runStream,
+          followStream: runStream,
+          stateChanges: () => Stream.never,
+          retryNow: () => Effect.void,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+
+        const runtime = Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
+            RpcHttp.layerRemoteHttpClient(async () =>
+              Response.json({
+                authenticated: true,
+                auth: {
+                  policy: "remote-reachable",
+                  bootstrapMethods: [],
+                  sessionMethods: [],
+                  sessionCookieName: "t3_session",
+                },
+                scopes: grantedScopes,
+                permissions: grantedScopes,
+              }),
+            ),
+            Layer.succeed(Persistence.EnvironmentCacheStore, {
+              loadServerConfig: () => Effect.succeedNone,
+            } as unknown as Persistence.EnvironmentCacheStore["Service"]),
+          ),
+        );
+        const atoms = createServerEnvironmentAtoms(runtime, {
+          initialConfigValueAtom: () => Atom.make(CONFIG),
+        });
+        const sessionAtom = createEnvironmentSessionAtoms(runtime).sessionStateAtom(
+          TARGET.environmentId,
+        );
+        const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+          Effect.sync(() => value.dispose()),
+        );
+        registry.mount(sessionAtom);
+
+        expect(atoms.workflowsStored.requiredScopes({ prefix: "prd-discussion/roles/" })).toEqual([
+          AuthOrchestrationReadScope,
+        ]);
+        expect(
+          atoms.startWorkflowRun.requiredScopes({
+            workflow: "prd-discussion",
+            input: {},
+            idempotencyKey: "k1",
+          }),
+        ).toEqual([AuthOrchestrationOperateScope]);
+        expect(
+          atoms.signalWorkflowRun.requiredScopes({
+            runId: "run-1",
+            messageId: "msg-a",
+            value: { text: "hi" },
+          }),
+        ).toEqual([AuthOrchestrationOperateScope]);
+        expect(
+          atoms.setWorkflowStoreEntry.requiredScopes({
+            key: "prd-discussion/roles/pm",
+            value: {},
+            expectedEtag: null,
+          }),
+        ).toEqual([AuthOrchestrationOperateScope]);
+        expect(
+          atoms.deleteWorkflowStoreEntry.requiredScopes({
+            key: "prd-discussion/roles/pm",
+            expectedEtag: "etag-1",
+          }),
+        ).toEqual([AuthOrchestrationOperateScope]);
+
+        // Read-only grant allows workflowsStored but denies operate write commands.
+        yield* AtomRegistry.getResult(registry, sessionAtom, { suspendOnWaiting: false });
+        expect(registry.get(atoms.workflowsStored.permissionAtom(TARGET.environmentId))).toBe(true);
+        expect(registry.get(atoms.signalWorkflowRun.permissionAtom(TARGET.environmentId))).toBe(
+          false,
+        );
+
+        const storedExit = yield* Effect.promise(() =>
+          runAtomCommand(
+            registry,
+            atoms.workflowsStored,
+            { environmentId: TARGET.environmentId, input: { prefix: "prd-discussion/roles/" } },
+            { reportFailure: false, reportDefect: false },
+          ),
+        );
+        expect(storedExit._tag).toBe("Success");
+
+        const deniedSignal = yield* Effect.promise(() =>
+          runAtomCommand(
+            registry,
+            atoms.signalWorkflowRun,
+            {
+              environmentId: TARGET.environmentId,
+              input: { runId: "run-1", messageId: "msg-denied", value: { text: "no" } },
+            },
+            { reportFailure: false, reportDefect: false },
+          ),
+        );
+        expect(deniedSignal._tag).toBe("Failure");
+
+        // Grant operate scope, refresh session, and verify signalWorkflowRun deduplicates by messageId, not runId.
+        grantedScopes = [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+        registry.refresh(sessionAtom);
+        yield* AtomRegistry.getResult(registry, sessionAtom, { suspendOnWaiting: true });
+        expect(registry.get(atoms.signalWorkflowRun.permissionAtom(TARGET.environmentId))).toBe(
+          true,
+        );
+
+        // Concurrent signals on the same runId with different messageIds both run in flight,
+        // while a duplicate of the same messageId coalesces via singleFlight.
+        const firstA = runAtomCommand(
+          registry,
+          atoms.signalWorkflowRun,
+          {
+            environmentId: TARGET.environmentId,
+            input: { runId: "run-1", messageId: "msg-a", value: { text: "A" } },
+          },
+          { reportFailure: false, reportDefect: false },
+        );
+        yield* Deferred.await(enteredA);
+
+        const dupA = runAtomCommand(
+          registry,
+          atoms.signalWorkflowRun,
+          {
+            environmentId: TARGET.environmentId,
+            input: { runId: "run-1", messageId: "msg-a", value: { text: "A" } },
+          },
+          { reportFailure: false, reportDefect: false },
+        );
+        const firstB = runAtomCommand(
+          registry,
+          atoms.signalWorkflowRun,
+          {
+            environmentId: TARGET.environmentId,
+            input: { runId: "run-1", messageId: "msg-b", value: { text: "B" } },
+          },
+          { reportFailure: false, reportDefect: false },
+        );
+        // Reaching enteredB while gateA is still closed proves msg-b did not coalesce or block on run-1.
+        yield* Deferred.await(enteredB);
+
+        yield* Deferred.succeed(gateA, undefined);
+        yield* Deferred.succeed(gateB, undefined);
+
+        const [exitA, exitDupA, exitB] = yield* Effect.promise(() =>
+          Promise.all([firstA, dupA, firstB]),
+        );
+        expect(exitA._tag).toBe("Success");
+        expect(exitDupA._tag).toBe("Success");
+        expect(exitB._tag).toBe("Success");
+
+        const signalCalls = calls.filter((entry) => entry.method === WS_METHODS.workflowsSignal);
+        expect(signalCalls).toHaveLength(2);
+        expect(
+          signalCalls.map((entry) => (entry.input as { messageId: string }).messageId),
+        ).toEqual(["msg-a", "msg-b"]);
       }),
   );
 });

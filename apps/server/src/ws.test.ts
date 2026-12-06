@@ -57,6 +57,7 @@ import * as Exit from "effect/Exit";
 import * as Cause from "effect/Cause";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
@@ -3441,6 +3442,11 @@ it.effect("ACP session RPCs list a thread missing its history and repair it on i
 
 const workflowTags = [
   WS_METHODS.workflowsGet,
+  WS_METHODS.workflowsStart,
+  WS_METHODS.workflowsSignal,
+  WS_METHODS.workflowsStored,
+  WS_METHODS.workflowsStoreSet,
+  WS_METHODS.workflowsStoreDelete,
   WS_METHODS.workflowsAnswer,
   WS_METHODS.workflowsResume,
   WS_METHODS.workflowsCancel,
@@ -3509,6 +3515,20 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
           { current: true, client: { label: "Pixel 9", deviceType: "mobile" } },
         ] as never),
     }),
+    Layer.mock(ProjectService.ProjectService)({
+      getByWorkspaceRoot: (workspaceRoot) =>
+        Effect.succeed(
+          workspaceRoot === "/workspace/prd"
+            ? Option.some({ id: ProjectId.make("proj-prd"), workspaceRoot } as never)
+            : Option.none(),
+        ),
+      getById: (projectId) =>
+        Effect.succeed(
+          projectId === ProjectId.make("proj-prd")
+            ? Option.some({ id: projectId, workspaceRoot: "/workspace/prd" } as never)
+            : Option.none(),
+        ),
+    }),
     Layer.mock(Workflows.Workflows)({
       get: (runId) =>
         runId === workflowRun.runId
@@ -3519,6 +3539,31 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
               questions: [],
             })
           : Effect.fail(new Workflows.WorkflowRunNotFoundError({ runId })),
+      start: (workflow, input, options) =>
+        Effect.sync(() => {
+          calls.push({ start: { workflow, input, options } });
+          return { runId: "prd-run-1" };
+        }),
+      signalActiveRun: (runId, workflow, channel, value, options) =>
+        Effect.sync(() => {
+          calls.push({ signalActiveRun: { runId, workflow, channel, value, options } });
+          return "delivered" as const;
+        }),
+      stored: (prefix) =>
+        Effect.sync(() => {
+          calls.push({ stored: prefix });
+          return [{ key: `${prefix}pm`, value: { label: "PM" }, etag: "etag-1" }];
+        }),
+      storeSetCas: (key, value, expectedEtag) =>
+        Effect.sync(() => {
+          calls.push({ storeSetCas: { key, value, expectedEtag } });
+          return { status: "updated" as const, key, value, etag: "etag-2" };
+        }),
+      storeDeleteCas: (key, expectedEtag) =>
+        Effect.sync(() => {
+          calls.push({ storeDeleteCas: { key, expectedEtag } });
+          return { status: "deleted" as const, key };
+        }),
       answer: (runId, name, value, answeredBy) =>
         Effect.sync(() => calls.push({ answer: [runId, name], value, answeredBy })),
       resume: (runId) => Effect.sync(() => calls.push({ resume: runId })),
@@ -3667,4 +3712,239 @@ it.effect("a session that can only read sees a workflow run but cannot steer it"
     );
     assert.deepEqual(calls, []);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
+);
+
+it.effect(
+  "WS workflow RPCs enforce scopes, prd-discussion whitelist, project/mode checks, server channel, and store prefix isolation",
+  () =>
+    Effect.gen(function* () {
+      // 1. Read-only session can read prd-discussion/ store entries, but cannot start/signal/write/delete.
+      const readCalls: Array<unknown> = [];
+      const reader = yield* makeWorkflowClient([AuthOrchestrationReadScope], readCalls);
+      const readEntries = yield* reader[WS_METHODS.workflowsStored]({
+        prefix: "prd-discussion/roles/",
+      });
+      assert.deepEqual(readEntries, {
+        entries: [{ key: "prd-discussion/roles/pm", value: { label: "PM" }, etag: "etag-1" }],
+      });
+      const readRefused = yield* Effect.all([
+        reader[WS_METHODS.workflowsStart]({
+          workflow: "prd-discussion",
+          input: { requirement: "x", project: "/workspace/prd" },
+          idempotencyKey: "k-read",
+        }).pipe(Effect.flip),
+        reader[WS_METHODS.workflowsSignal]({
+          runId: "prd-run-1",
+          messageId: "m-1",
+          value: { text: "hi" },
+        }).pipe(Effect.flip),
+        reader[WS_METHODS.workflowsStoreSet]({
+          key: "prd-discussion/roles/pm",
+          value: { label: "PM" },
+          expectedEtag: null,
+        }).pipe(Effect.flip),
+        reader[WS_METHODS.workflowsStoreDelete]({
+          key: "prd-discussion/roles/pm",
+          expectedEtag: "etag-1",
+        }).pipe(Effect.flip),
+      ]);
+      assert.deepEqual(
+        readRefused.map((error) => error._tag),
+        Array.from({ length: 4 }, () => "EnvironmentAuthorizationError"),
+      );
+      assert.deepEqual(readCalls, [{ stored: "prd-discussion/roles/" }]);
+
+      // 2. Operate session enforces start whitelist, project accessibility, mode checks, channel construction, and prefix guardrails.
+      const opCalls: Array<unknown> = [];
+      const operator = yield* makeWorkflowClient(
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        opCalls,
+      );
+
+      // Non-whitelisted workflow is blocked over WS RPC (unlike direct CLI / Workflows.start).
+      const nonWhitelisted = yield* operator[WS_METHODS.workflowsStart]({
+        workflow: "release",
+        input: { project: "/workspace/prd" },
+        idempotencyKey: "k-rel",
+      }).pipe(Effect.flip);
+      assert.equal(nonWhitelisted._tag, "WorkflowRequestError");
+
+      // Unregistered project path and id are blocked.
+      const badPath = yield* operator[WS_METHODS.workflowsStart]({
+        workflow: "prd-discussion",
+        input: { requirement: "x", project: "/workspace/unknown" },
+        idempotencyKey: "k-bad-path",
+      }).pipe(Effect.flip);
+      assert.equal(badPath._tag, "WorkflowRequestError");
+
+      const badProjectId = yield* operator[WS_METHODS.workflowsStart]({
+        workflow: "prd-discussion",
+        input: { requirement: "x", project: "proj-missing" },
+        idempotencyKey: "k-bad-id",
+      }).pipe(Effect.flip);
+      assert.equal(badProjectId._tag, "WorkflowRequestError");
+
+      // Disallowed unattended modes and interactionMode="plan" are rejected.
+      for (const badInput of [
+        { requirement: "x", project: "/workspace/prd", autoMerge: true },
+        { requirement: "x", project: "/workspace/prd", fullAuto: true },
+        { requirement: "x", project: "/workspace/prd", mode: "full_auto" },
+        { requirement: "x", project: "/workspace/prd", mode: "unknown_mode" },
+        { requirement: "x", project: "/workspace/prd", interactionMode: "plan" },
+      ]) {
+        const rejected = yield* operator[WS_METHODS.workflowsStart]({
+          workflow: "prd-discussion",
+          input: badInput,
+          idempotencyKey: "k-bad-mode",
+        }).pipe(Effect.flip);
+        assert.equal(rejected._tag, "WorkflowRequestError");
+      }
+
+      // Execution mode requires AuthSourceControlWriteScope.
+      const missingScScope = yield* operator[WS_METHODS.workflowsStart]({
+        workflow: "prd-discussion",
+        input: { requirement: "x", project: "/workspace/prd", mode: "execute" },
+        idempotencyKey: "k-exec-denied",
+      }).pipe(Effect.flip);
+      assert.equal(missingScScope._tag, "EnvironmentAuthorizationError");
+
+      // Store prefix isolation: non-prd-discussion prefixes and reserved release-state keys are rejected.
+      for (const badPrefix of ["", "other/", "prd-discussion", "../prd-discussion/"]) {
+        const err = yield* operator[WS_METHODS.workflowsStored]({ prefix: badPrefix }).pipe(
+          Effect.flip,
+        );
+        assert.equal(err._tag, "WorkflowRequestError");
+      }
+      for (const badKey of [
+        "other/key",
+        "prd-discussion/",
+        "prd-discussion/   ",
+        "prd-discussion/release-state/run-1",
+      ]) {
+        const setErr = yield* operator[WS_METHODS.workflowsStoreSet]({
+          key: badKey,
+          value: { ok: true },
+          expectedEtag: null,
+        }).pipe(Effect.flip);
+        assert.equal(setErr._tag, "WorkflowRequestError");
+        const delErr = yield* operator[WS_METHODS.workflowsStoreDelete]({
+          key: badKey,
+          expectedEtag: "etag-1",
+        }).pipe(Effect.flip);
+        assert.equal(delErr._tag, "WorkflowRequestError");
+      }
+      const emptyEtagDel = yield* operator[WS_METHODS.workflowsStoreDelete]({
+        key: "prd-discussion/roles/pm",
+        expectedEtag: "   ",
+      }).pipe(Effect.flip);
+      assert.equal(emptyEtagDel._tag, "WorkflowRequestError");
+
+      // Empty signal runId or messageId rejected; none of the rejected calls reached Workflows service.
+      const emptySignal = yield* operator[WS_METHODS.workflowsSignal]({
+        runId: " ",
+        messageId: "m-1",
+        value: { text: "x" },
+      }).pipe(Effect.flip);
+      assert.equal(emptySignal._tag, "WorkflowRequestError");
+      assert.deepEqual(opCalls, []);
+
+      // Valid start (by workspaceRoot and by projectId), signal (server-derived channel), and CAS store ops succeed.
+      const startedByPath = yield* operator[WS_METHODS.workflowsStart]({
+        workflow: "prd-discussion",
+        input: { requirement: "add tags", project: "/workspace/prd", mode: "discuss" },
+        idempotencyKey: "k-ok-1",
+        version: 2,
+      });
+      assert.deepEqual(startedByPath, { runId: "prd-run-1" });
+
+      const startedById = yield* operator[WS_METHODS.workflowsStart]({
+        workflow: "prd-discussion",
+        input: { requirement: "add tags", project: "proj-prd" },
+        idempotencyKey: "k-ok-2",
+      });
+      assert.deepEqual(startedById, { runId: "prd-run-1" });
+
+      // Even if a caller attaches extra fields, server enforces workflow="prd-discussion" and channel="prd-discussion:interject:<runId>".
+      const signalled = yield* operator[WS_METHODS.workflowsSignal]({
+        runId: "prd-run-1",
+        messageId: "msg-42",
+        value: { text: "challenge assumptions" },
+        ...({ channel: "hijack:channel", wait: "gate/1" } as object),
+      });
+      assert.deepEqual(signalled, { delivery: "delivered" });
+
+      const setRes = yield* operator[WS_METHODS.workflowsStoreSet]({
+        key: "prd-discussion/roles/pm",
+        value: { label: "PM" },
+        expectedEtag: null,
+      });
+      assert.deepEqual(setRes, {
+        status: "updated",
+        key: "prd-discussion/roles/pm",
+        value: { label: "PM" },
+        etag: "etag-2",
+      });
+      const delRes = yield* operator[WS_METHODS.workflowsStoreDelete]({
+        key: "prd-discussion/roles/pm",
+        expectedEtag: "etag-2",
+      });
+      assert.deepEqual(delRes, { status: "deleted", key: "prd-discussion/roles/pm" });
+
+      assert.deepEqual(opCalls, [
+        {
+          start: {
+            workflow: "prd-discussion",
+            input: { requirement: "add tags", project: "/workspace/prd", mode: "discuss" },
+            options: { idempotencyKey: "k-ok-1", version: 2 },
+          },
+        },
+        {
+          start: {
+            workflow: "prd-discussion",
+            input: { requirement: "add tags", project: "proj-prd" },
+            options: { idempotencyKey: "k-ok-2" },
+          },
+        },
+        {
+          signalActiveRun: {
+            runId: "prd-run-1",
+            workflow: "prd-discussion",
+            channel: "prd-discussion:interject:prd-run-1",
+            value: { text: "challenge assumptions" },
+            options: {
+              id: "msg-42",
+              answeredBy: "Pixel 9",
+              answeredBySession: AuthSessionId.make("workflow-test"),
+            },
+          },
+        },
+        {
+          storeSetCas: {
+            key: "prd-discussion/roles/pm",
+            value: { label: "PM" },
+            expectedEtag: null,
+          },
+        },
+        {
+          storeDeleteCas: {
+            key: "prd-discussion/roles/pm",
+            expectedEtag: "etag-2",
+          },
+        },
+      ]);
+
+      // 3. Execution mode succeeds when session also holds AuthSourceControlWriteScope.
+      const execCalls: Array<unknown> = [];
+      const executor = yield* makeWorkflowClient(
+        [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthSourceControlWriteScope],
+        execCalls,
+      );
+      const execStarted = yield* executor[WS_METHODS.workflowsStart]({
+        workflow: "prd-discussion",
+        input: { requirement: "ship", project: "/workspace/prd", mode: "execute" },
+        idempotencyKey: "k-exec-ok",
+      });
+      assert.deepEqual(execStarted, { runId: "prd-run-1" });
+      assert.equal(execCalls.length, 1);
+    }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );

@@ -3730,3 +3730,292 @@ it.effect("one run moving sends a watcher an update about that run, not the whol
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect(
+  "WorkflowEngine storeSetCas and storeDeleteCas enforce non-reusable UUID etag CAS and prevent delete-recreate ABA",
+  () =>
+    Effect.gen(function* () {
+      const { boot } = yield* harness();
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+          const key = "prd-discussion/roles/architect";
+          const legacyKey = "prd-discussion/release-state/run-1";
+
+          // Legacy non-CAS write stays readable with etag: null and fails closed on CAS mutation.
+          yield* workflows.storeSet(legacyKey, { state: "checking" });
+          const created = yield* workflows.storeSetCas(
+            key,
+            { name: "Architect", version: 1 },
+            null,
+          );
+          assert.equal(created.status, "updated");
+          if (created.status !== "updated") return;
+          assert.isAbove(created.etag.length, 0);
+
+          const listed = yield* workflows.stored("prd-discussion/");
+          assert.deepStrictEqual(listed, [
+            { key: legacyKey, value: { state: "checking" }, etag: null },
+            { key, value: { name: "Architect", version: 1 }, etag: created.etag },
+          ]);
+
+          // Concurrent CAS update competition: exactly 1 succeeds, others receive conflict with fresh etag.
+          const races = yield* Effect.all(
+            Array.from({ length: 5 }, (_, index) =>
+              workflows.storeSetCas(key, { name: `Architect-${index}`, version: 2 }, created.etag),
+            ),
+            { concurrency: "unbounded" },
+          );
+          const winners = races.filter((result) => result.status === "updated");
+          const conflicts = races.filter((result) => result.status === "conflict");
+          assert.equal(winners.length, 1);
+          assert.equal(conflicts.length, 4);
+          const winner = winners[0]!;
+          assert.notEqual(winner.etag, created.etag);
+          for (const conflict of conflicts) {
+            assert.equal(conflict.currentEtag, winner.etag);
+            assert.deepStrictEqual(conflict.currentValue, winner.value);
+          }
+
+          // Delete -> recreate -> stale client holding pre-delete etag cannot overwrite or delete (ABA).
+          assert.deepStrictEqual(yield* workflows.storeDeleteCas(key, winner.etag), {
+            status: "deleted",
+            key,
+          });
+          const recreated = yield* workflows.storeSetCas(
+            key,
+            { name: "Recreated Architect", version: 1 },
+            null,
+          );
+          assert.equal(recreated.status, "updated");
+          if (recreated.status !== "updated") return;
+          assert.notEqual(recreated.etag, created.etag);
+          assert.notEqual(recreated.etag, winner.etag);
+
+          const staleWrite = yield* workflows.storeSetCas(
+            key,
+            { name: "Stale ABA Writer" },
+            winner.etag,
+          );
+          assert.deepStrictEqual(staleWrite, {
+            status: "conflict",
+            key,
+            currentEtag: recreated.etag,
+            currentValue: { name: "Recreated Architect", version: 1 },
+          });
+          const staleDelete = yield* workflows.storeDeleteCas(key, winner.etag);
+          assert.deepStrictEqual(staleDelete, {
+            status: "conflict",
+            key,
+            currentEtag: recreated.etag,
+            currentValue: { name: "Recreated Architect", version: 1 },
+          });
+
+          // CLI / direct path can still read arbitrary prefixes while Workflows.off refuses CAS ops.
+          yield* workflows.storeSet("cli-only/flag", { enabled: true });
+          assert.deepStrictEqual(yield* workflows.stored("cli-only/"), [
+            { key: "cli-only/flag", value: { enabled: true }, etag: null },
+          ]);
+          const offRefused = yield* Workflows.off.storeSetCas(key, {}, null).pipe(Effect.flip);
+          assert.equal(offRefused._tag, "WorkflowInputError");
+        }),
+        [],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "WorkflowEngine signalActiveRun checks ownership and terminal state atomically and commits before waking",
+  () =>
+    Effect.gen(function* () {
+      const timeline = yield* Ref.make<Array<string>>([]);
+      const allowSecondWait = yield* Deferred.make<void>();
+      const Interjection = Schema.Struct({ text: Schema.String });
+      const prdWorkflow = workflow(
+        "prd-discussion",
+        {
+          version: 1,
+          payload: Schema.Struct({ mode: Schema.Literals(["wait-now", "wait-later"]) }),
+          returns: Schema.Struct({ received: Schema.String }),
+        },
+        (payload, run) =>
+          Effect.gen(function* () {
+            const channel = `prd-discussion:interject:${run.id}`;
+            if (payload.mode === "wait-later") {
+              yield* step(
+                "hold-before-wait",
+                { returns: Schema.Null },
+                Deferred.await(allowSecondWait).pipe(Effect.as(null)),
+              );
+            }
+            const incoming = yield* wait("drain/1", {
+              channel,
+              returns: Interjection,
+            });
+            yield* step(
+              "record-woken",
+              { returns: Schema.Null },
+              Ref.update(timeline, (all) => [...all, `woken:${run.id}`]).pipe(Effect.as(null)),
+            );
+            return { received: Option.isSome(incoming) ? incoming.value.text : "" };
+          }),
+      );
+      const otherWorkflow = workflow(
+        "other-wf",
+        { version: 1, payload: Schema.Struct({}), returns: Schema.Null },
+        () =>
+          Effect.gen(function* () {
+            yield* wait("hold", { returns: Schema.Null });
+            return null;
+          }),
+      );
+
+      const trackedStore = Layer.effect(
+        WorkflowStore.WorkflowStore,
+        Effect.map(WorkflowStore.make, (inner) =>
+          WorkflowStore.WorkflowStore.of({
+            ...inner,
+            waitSignalledIfActive: (...args) =>
+              inner
+                .waitSignalledIfActive(...args)
+                .pipe(
+                  Effect.tap((result) =>
+                    result.outcome === "claimed"
+                      ? Ref.update(timeline, (all) => [...all, `committed:${args[0]}`])
+                      : Effect.void,
+                  ),
+                ),
+          }),
+        ),
+      );
+
+      const { boot, database } = yield* harness(trackedStore);
+      const countMail = (signalId: string) =>
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const rows =
+            yield* sql`SELECT signal_id FROM workflow_mail WHERE signal_id = ${signalId}`;
+          return rows.length;
+        }).pipe(Effect.provide(database));
+
+      yield* boot(
+        Effect.gen(function* () {
+          const workflows = yield* Workflows.Workflows;
+
+          // 1. Active wait: delivered once, committed strictly before wake resumes workflow.
+          const { runId: liveRunId } = yield* workflows.start(
+            "prd-discussion",
+            { mode: "wait-now" },
+            { idempotencyKey: "live-1" },
+          );
+          yield* workflows.waitFor(liveRunId, status("waiting"));
+
+          const delivered = yield* workflows.signalActiveRun(
+            liveRunId,
+            "prd-discussion",
+            `prd-discussion:interject:${liveRunId}`,
+            { text: "focus on auth" },
+            { id: "msg-1" },
+          );
+          assert.equal(delivered, "delivered");
+
+          const finished = yield* workflows.waitFor(liveRunId, status("completed"));
+          assert.deepStrictEqual(finished.result, { received: "focus on auth" });
+          const events = yield* Ref.get(timeline);
+          assert.deepStrictEqual(
+            events.filter((entry) => entry.endsWith(`:${liveRunId}`)),
+            [`committed:${liveRunId}`, `woken:${liveRunId}`],
+          );
+
+          // 2. Ended run rejects new signals and writes zero rows to workflow_mail.
+          const endedErr = yield* workflows
+            .signalActiveRun(
+              liveRunId,
+              "prd-discussion",
+              `prd-discussion:interject:${liveRunId}`,
+              { text: "too late" },
+              { id: "msg-after-end" },
+            )
+            .pipe(Effect.flip);
+          assert.equal(endedErr._tag, "WorkflowInputError");
+          assert.equal(yield* countMail("msg-after-end"), 0);
+
+          // 3. Unknown runId and wrong workflow run are rejected.
+          const missingErr = yield* workflows
+            .signalActiveRun(
+              "non-existent-run",
+              "prd-discussion",
+              "prd-discussion:interject:non-existent-run",
+              { text: "hi" },
+              { id: "msg-missing" },
+            )
+            .pipe(Effect.flip);
+          assert.equal(missingErr._tag, "WorkflowRunNotFoundError");
+
+          const { runId: otherRunId } = yield* workflows.start(
+            "other-wf",
+            {},
+            { idempotencyKey: "other-1" },
+          );
+          yield* workflows.waitFor(otherRunId, status("waiting"));
+          const wrongWfErr = yield* workflows
+            .signalActiveRun(
+              otherRunId,
+              "prd-discussion",
+              `prd-discussion:interject:${otherRunId}`,
+              { text: "cross-wf" },
+              { id: "msg-cross-wf" },
+            )
+            .pipe(Effect.flip);
+          assert.equal(wrongWfErr._tag, "WorkflowInputError");
+
+          // 4. Active run before wait opens: buffers cleanly, retries are idempotent, then delivers when wait opens.
+          const { runId: bufferedRunId } = yield* workflows.start(
+            "prd-discussion",
+            { mode: "wait-later" },
+            { idempotencyKey: "buf-1" },
+          );
+          const buffered = yield* workflows.signalActiveRun(
+            bufferedRunId,
+            "prd-discussion",
+            `prd-discussion:interject:${bufferedRunId}`,
+            { text: "buffered note" },
+            { id: "msg-buffered" },
+          );
+          assert.equal(buffered, "buffered");
+          yield* Deferred.succeed(allowSecondWait, undefined);
+          const bufferedDone = yield* workflows.waitFor(bufferedRunId, status("completed"));
+          assert.deepStrictEqual(bufferedDone.result, { received: "buffered note" });
+
+          // 5. Concurrent race between signalActiveRun and cancel: no post-cancel mail leak.
+          const { runId: cancelRaceId } = yield* workflows.start(
+            "prd-discussion",
+            { mode: "wait-now" },
+            { idempotencyKey: "cancel-race-1" },
+          );
+          yield* workflows.waitFor(cancelRaceId, status("waiting"));
+          const [signalOutcome] = yield* Effect.all(
+            [
+              workflows
+                .signalActiveRun(
+                  cancelRaceId,
+                  "prd-discussion",
+                  `prd-discussion:interject:${cancelRaceId}`,
+                  { text: "race-cancel" },
+                  { id: "msg-cancel-race" },
+                )
+                .pipe(Effect.exit),
+              workflows.cancel(cancelRaceId, "user cancelled"),
+            ],
+            { concurrency: "unbounded" },
+          );
+          if (Exit.isFailure(signalOutcome)) {
+            assert.equal(yield* countMail("msg-cancel-race"), 0);
+          } else {
+            assert.include(["delivered", "buffered"], signalOutcome.value);
+          }
+        }),
+        [prdWorkflow, otherWorkflow],
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);

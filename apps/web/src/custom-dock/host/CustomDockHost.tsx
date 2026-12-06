@@ -9,7 +9,16 @@ import type {
   ServerProvider,
   UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
-import { Activity, ChevronDown, ChevronUp, Globe, PanelRight, PencilRuler, X } from "lucide-react";
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Globe,
+  MessagesSquare,
+  PanelRight,
+  PencilRuler,
+  X,
+} from "lucide-react";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useStore } from "zustand";
 
@@ -32,11 +41,15 @@ import { createRunHistory } from "../core/historyDb";
 import { latestDockRun, isTerminalRun, timestampMs } from "../core/runStructure";
 import { deriveLiveStreamTps } from "../core/outputRate";
 import { deriveDockSnapshot, rememberDockRuns } from "../core/threadObserver";
+import { panelDefinition as externalWebPanel } from "../panels/external-web";
+import { ExternalPanelFrame, ExternalWebSettings } from "../panels/external-web";
+import { panelDefinition as prdDiscussionPanel } from "../prd-discussion/panel/PrdDiscussionDockPanel";
 import {
-  ExternalPanelFrame,
-  ExternalWebSettings,
-  panelDefinition as externalWebPanel,
-} from "../panels/external-web";
+  closeDiscussionShell,
+  discussionShellStore,
+  openDiscussionShell,
+} from "../prd-discussion/store/discussionShellStore";
+import { DiscussionShell } from "../prd-discussion/views/DiscussionShell";
 import { panelDefinition as prototypeStudioPanel } from "../panels/prototype-studio";
 import { ComposerTaskPlan, panelDefinition as sessionGlancePanel } from "../panels/session-glance";
 import { PrototypePolicyCapsule } from "../prototype/PrototypePolicyCapsule";
@@ -58,10 +71,12 @@ const icons = {
   activity: Activity,
   globe: Globe,
   prototype: PencilRuler,
+  discussion: MessagesSquare,
 };
 const BUILT_IN_PANELS: readonly CustomDockPanelDefinition[] = [
   sessionGlancePanel,
   prototypeStudioPanel,
+  prdDiscussionPanel,
   externalWebPanel,
 ];
 const noRef = () => null;
@@ -71,6 +86,7 @@ const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
 const GLANCE = "session-glance";
 const EXTERNAL = "external-web";
 const PROTOTYPE = "prototype-studio";
+const PRD_DISCUSSION = "prd-discussion";
 const DRAWER = "t3-custom-dock-drawer";
 const COMPOSER_STACK = '[data-chat-composer-stack="true"]';
 
@@ -111,6 +127,7 @@ function dockPanels(
 function panelTitle(panel: CustomDockPanelDefinition, copy: ReturnType<typeof useDockCopy>) {
   if (panel.id === GLANCE) return copy.glance;
   if (panel.id === EXTERNAL) return copy.external;
+  if (panel.id === PRD_DISCUSSION) return copy.prdDiscussionTitle;
   return panel.id === PROTOTYPE ? copy.prototypes : panel.title;
 }
 
@@ -143,10 +160,14 @@ function subscribeDockShortcut(): () => void {
     } else if (
       event.key === "Escape" &&
       event.target instanceof Element &&
-      event.target.closest(`#${DRAWER}`) &&
       !event.target.closest("input,textarea,[contenteditable]")
     ) {
-      closeDrawer();
+      if (discussionShellStore.getState().open) {
+        event.preventDefault();
+        closeDiscussionShell();
+      } else if (event.target.closest(`#${DRAWER}`)) {
+        closeDrawer();
+      }
     }
   }
   window.addEventListener("keydown", keydown);
@@ -317,6 +338,8 @@ function DockDrawer({ scope }: { readonly scope: ScopedThreadRef | null }) {
           >
             {runtime.snapshot ? (
               active.renderPanel(runtime.snapshot)
+            ) : active.renderIdlePanel ? (
+              active.renderIdlePanel()
             ) : active.id !== EXTERNAL && !external.some((panel) => panel.id === active.id) ? (
               <p className="p-4 text-sm text-muted-foreground">
                 {scope ? copy.loading : copy.noThread}
@@ -354,6 +377,15 @@ function Launcher({
       >
         <Activity />
         {copy.glance}
+      </Button>
+      <Button
+        size="sm-pill"
+        variant="ghost"
+        aria-label={copy.prdOpenStudio}
+        onClick={() => openDiscussionShell()}
+      >
+        <MessagesSquare />
+        {copy.prdDiscussionShort}
       </Button>
       {restore && (
         <Button size="xs" variant="ghost" onClick={onRestore}>
@@ -633,6 +665,7 @@ function DockSurfaces({
         </RightRailTaskPortal>
       )}
       {scope && <PrototypeStudio key={threadKey(scope)} scope={scope} />}
+      <DiscussionShell router={router} />
       <ComposerAnchorPortal
         threadActive={scope !== null && composer}
         fallback={<Launcher restore={collapsed} onRestore={restore} />}

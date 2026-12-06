@@ -380,6 +380,99 @@ export const WorkflowRunCancelInput = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 
+export const WorkflowStartInput = Schema.Struct({
+  workflow: Schema.String,
+  input: Schema.Json,
+  idempotencyKey: Schema.String,
+  version: Schema.optional(Schema.Number),
+  subject: Schema.optional(WorkflowRunSubject),
+});
+export type WorkflowStartInput = typeof WorkflowStartInput.Type;
+
+export const WorkflowStartResult = Schema.Struct({
+  runId: Schema.String,
+});
+export type WorkflowStartResult = typeof WorkflowStartResult.Type;
+
+export const WorkflowInterjectSignalInput = Schema.Struct({
+  runId: Schema.String,
+  messageId: Schema.String,
+  value: Schema.Json,
+});
+export type WorkflowInterjectSignalInput = typeof WorkflowInterjectSignalInput.Type;
+
+export const WorkflowSignalDelivery = Schema.Literals([
+  "delivered",
+  "buffered",
+  "already_delivered",
+]);
+export type WorkflowSignalDelivery = typeof WorkflowSignalDelivery.Type;
+
+export const WorkflowInterjectSignalResult = Schema.Struct({
+  delivery: WorkflowSignalDelivery,
+});
+export type WorkflowInterjectSignalResult = typeof WorkflowInterjectSignalResult.Type;
+
+export const WorkflowStoreEntry = Schema.Struct({
+  key: Schema.String,
+  value: Schema.Json,
+  etag: Schema.NullOr(Schema.String),
+});
+export type WorkflowStoreEntry = typeof WorkflowStoreEntry.Type;
+
+export const WorkflowStoreListInput = Schema.Struct({
+  prefix: Schema.String,
+});
+export type WorkflowStoreListInput = typeof WorkflowStoreListInput.Type;
+
+export const WorkflowStoreListResult = Schema.Struct({
+  entries: Schema.Array(WorkflowStoreEntry),
+});
+export type WorkflowStoreListResult = typeof WorkflowStoreListResult.Type;
+
+export const WorkflowStoreSetInput = Schema.Struct({
+  key: Schema.String,
+  value: Schema.Json,
+  expectedEtag: Schema.NullOr(Schema.String),
+});
+export type WorkflowStoreSetInput = typeof WorkflowStoreSetInput.Type;
+
+export const WorkflowStoreSetResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("updated"),
+    key: Schema.String,
+    value: Schema.Json,
+    etag: Schema.String,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("conflict"),
+    key: Schema.String,
+    currentEtag: Schema.NullOr(Schema.String),
+    currentValue: Schema.NullOr(Schema.Json),
+  }),
+]);
+export type WorkflowStoreSetResult = typeof WorkflowStoreSetResult.Type;
+
+export const WorkflowStoreDeleteInput = Schema.Struct({
+  key: Schema.String,
+  expectedEtag: Schema.String,
+});
+export type WorkflowStoreDeleteInput = typeof WorkflowStoreDeleteInput.Type;
+
+export const WorkflowStoreDeleteResult = Schema.Union([
+  Schema.Struct({
+    status: Schema.Literal("deleted"),
+    key: Schema.String,
+  }),
+  Schema.Struct({
+    status: Schema.Literal("conflict"),
+    key: Schema.String,
+    currentEtag: Schema.NullOr(Schema.String),
+    currentValue: Schema.NullOr(Schema.Json),
+  }),
+]);
+export type WorkflowStoreDeleteResult = typeof WorkflowStoreDeleteResult.Type;
+
 export class WorkflowRequestError extends Schema.TaggedError<WorkflowRequestError>()(
   "WorkflowRequestError",
   { message: Schema.String },

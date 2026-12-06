@@ -12,7 +12,7 @@ import {
   type PullRequestListCursors,
   PullRequestListEntry,
   type PullRequestListState,
-  type PullRequestMergeMethod,
+  PullRequestMergeMethod,
   type PullRequestRef,
   PositiveInt,
   ProjectId,
@@ -33,6 +33,13 @@ import {
   normalizeThreadPullRequestKey,
   threadPullRequestsOf,
 } from "../sourceControl/threadPullRequests.ts";
+import {
+  AtomicMergeCapability,
+  getAtomicMergeCapability,
+  isExactHeadShaMatch,
+  normalizeExpectedHeadSha,
+  supportsAtomicExpectedHeadSha,
+} from "./atomicMergeCapability.ts";
 import { issueReference, noteReference, pullRequestReference } from "./runReferences.ts";
 import { isProjectPath } from "./WorkflowAgents.ts";
 import type { ReferenceInput } from "./WorkflowStore.ts";
@@ -41,6 +48,16 @@ export class WorkflowForgeError extends Schema.TaggedError<WorkflowForgeError>()
   "WorkflowForgeError",
   {
     reason: Schema.String,
+    code: Schema.optional(
+      Schema.Literals([
+        "atomic_head_sha_unsupported",
+        "head_sha_drift",
+        "invalid_expected_head_sha",
+      ]),
+    ),
+    requireManualConfirmation: Schema.optional(Schema.Boolean),
+    provider: Schema.optional(Schema.String),
+    mergeMethod: Schema.optional(PullRequestMergeMethod),
     cause: Schema.optional(Schema.Defect()),
   },
 ) {
@@ -48,6 +65,8 @@ export class WorkflowForgeError extends Schema.TaggedError<WorkflowForgeError>()
     return this.reason;
   }
 }
+
+export { AtomicMergeCapability, getAtomicMergeCapability, supportsAtomicExpectedHeadSha };
 
 /** What an issue trigger gives its run, and what `issues.list` returns rows of. */
 export const Issue = IssueListEntry;
@@ -328,7 +347,10 @@ export class WorkflowForge extends Context.Service<
       readonly act: (
         pullRequest: PullRequestAddress,
         action: PullRequestAction,
-        options?: { readonly mergeMethod?: PullRequestMergeMethod | undefined },
+        options?: {
+          readonly mergeMethod?: PullRequestMergeMethod | undefined;
+          readonly expectedHeadSha?: string | undefined;
+        },
       ) => Effect.Effect<void, WorkflowForgeError>;
     };
   }
@@ -603,11 +625,58 @@ export const layer = Layer.effect(
         }),
         act: Effect.fn("WorkflowForge.pullRequests.act")(function* (pullRequest, action, options) {
           const ref = yield* pullRequestRef(pullRequest);
+          let verifiedHeadSha: string | undefined;
+          if (options?.expectedHeadSha !== undefined) {
+            const expectedHeadSha = normalizeExpectedHeadSha(options.expectedHeadSha);
+            if (expectedHeadSha === undefined) {
+              return yield* new WorkflowForgeError({
+                reason: "expectedHeadSha must be a non-empty commit SHA.",
+                code: "invalid_expected_head_sha",
+              });
+            }
+            const detail = yield* pullRequests.detail({ ...ref, allowStale: false }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  new WorkflowForgeError({
+                    reason: "Could not read the pull request before atomic action",
+                    cause,
+                  }),
+              ),
+            );
+            if (action === "merge" || action === "enable-auto-merge") {
+              const capability = getAtomicMergeCapability({
+                provider: detail.provider,
+                action,
+                mergeMethod: options.mergeMethod,
+              });
+              if (!capability.supported) {
+                return yield* new WorkflowForgeError({
+                  reason: capability.reason,
+                  code: "atomic_head_sha_unsupported",
+                  requireManualConfirmation: true,
+                  provider: detail.provider,
+                  mergeMethod: capability.mergeMethod,
+                });
+              }
+            }
+            if (
+              !isExactHeadShaMatch(detail.headSha, expectedHeadSha) ||
+              detail.headSha === undefined
+            ) {
+              return yield* new WorkflowForgeError({
+                reason: `Pull request head SHA drifted: expected ${expectedHeadSha}, found ${detail.headSha ?? "unknown"}.`,
+                code: "head_sha_drift",
+                provider: detail.provider,
+              });
+            }
+            verifiedHeadSha = detail.headSha;
+          }
           yield* pullRequests
             .runAction({
               ...ref,
               action,
               ...(options?.mergeMethod === undefined ? {} : { mergeMethod: options.mergeMethod }),
+              ...(verifiedHeadSha === undefined ? {} : { expectedHeadSha: verifiedHeadSha }),
             })
             .pipe(
               Effect.mapError(

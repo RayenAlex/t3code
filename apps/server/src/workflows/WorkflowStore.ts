@@ -8,6 +8,8 @@ import {
   type WorkflowRunReference,
   WorkflowRunStatus,
   type WorkflowRunSubject,
+  type WorkflowStoreDeleteResult,
+  type WorkflowStoreSetResult,
   WorkflowStep,
 } from "@t3tools/contracts";
 import { splitsSurrogatePair } from "@t3tools/shared/assistantCitations";
@@ -136,6 +138,35 @@ interface ReferenceRow {
 // Rows keep JSON as text. Everything stored was a JSON value when it was written.
 export const jsonText = (value: Schema.Json): string => JSON.stringify(value);
 export const jsonValue = (text: string): Schema.Json => JSON.parse(text) as Schema.Json;
+
+const CAS_ENVELOPE_KEY = "__t3WorkflowCasEnvelope";
+interface CasStoreEnvelope {
+  readonly [CAS_ENVELOPE_KEY]: 1;
+  readonly etag: string;
+  readonly value: Schema.Json;
+}
+const isCasStoreEnvelope = (parsed: unknown): parsed is CasStoreEnvelope =>
+  typeof parsed === "object" &&
+  parsed !== null &&
+  !Array.isArray(parsed) &&
+  Object.keys(parsed).length === 3 &&
+  (parsed as Record<string, unknown>)[CAS_ENVELOPE_KEY] === 1 &&
+  typeof (parsed as Record<string, unknown>).etag === "string" &&
+  ((parsed as Record<string, unknown>).etag as string).length > 0 &&
+  Object.hasOwn(parsed, "value");
+
+const wrapCasStoreValue = (value: Schema.Json, etag: string): string =>
+  jsonText({ [CAS_ENVELOPE_KEY]: 1, etag, value });
+
+export const unwrapCasStoreValue = (
+  valueJson: string,
+): { readonly value: Schema.Json; readonly etag: string | null } => {
+  const parsed = jsonValue(valueJson);
+  if (isCasStoreEnvelope(parsed)) {
+    return { value: parsed.value, etag: parsed.etag };
+  }
+  return { value: parsed, etag: null };
+};
 
 // A list shows a run's result as one line, so a larger one is sent as that line alone.
 const LISTED_RESULT_BYTES = 2_000;
@@ -342,6 +373,21 @@ export class WorkflowStore extends Context.Service<
       woke: Schema.Json,
       signalId?: string,
     ) => Effect.Effect<boolean>;
+    /** Atomically checks run ownership and non-terminal status before claiming an open wait. */
+    readonly waitSignalledIfActive: (
+      runId: string,
+      workflow: string,
+      name: string,
+      woke: Schema.Json,
+      signalId?: string,
+    ) => Effect.Effect<
+      | { readonly outcome: "claimed" }
+      | { readonly outcome: "already_claimed" }
+      | { readonly outcome: "already_delivered" }
+      | { readonly outcome: "not_found" }
+      | { readonly outcome: "wrong_workflow"; readonly actualWorkflow: string }
+      | { readonly outcome: "ended"; readonly status: WorkflowRunStatus }
+    >;
     /** Waits claimed a while ago whose runs are still not past them: their wake is redone. */
     readonly waitsToWake: Effect.Effect<ReadonlyArray<WaitRow>>;
     /** The run's waits that were claimed and are still open, whose wakes a resume sends. */
@@ -421,6 +467,12 @@ export class WorkflowStore extends Context.Service<
     /** The threads of agent steps still running in this run, with each step's own turn. */
     readonly runningThreads: (runId: string) => Effect.Effect<ReadonlyArray<RunningThread>>;
     readonly waitAt: (address: SignalAddress) => Effect.Effect<WaitRow | undefined>;
+    /** Earliest open wait on `channel` owned specifically by `runId` of `workflow`. */
+    readonly waitAtRunChannel: (
+      runId: string,
+      workflow: string,
+      channel: string,
+    ) => Effect.Effect<WaitRow | undefined>;
     /** Every open wait on `key`, in one workflow or in all of them. */
     readonly waitsOn: (
       key: string,
@@ -467,6 +519,34 @@ export class WorkflowStore extends Context.Service<
       /** Kept beside the value, never in it: the wait that takes the signal may be a question. */
       readonly sender: SignalSender;
     }) => Effect.Effect<void>;
+    /** Atomically checks run ownership and non-terminal status before buffering a signal. */
+    readonly mailPutIfActive: (mail: {
+      readonly runId: string;
+      readonly workflow: string;
+      readonly signalId: string;
+      readonly address: SignalAddress;
+      readonly valueJson: string;
+      readonly expiresAt: string;
+      readonly sender: SignalSender;
+    }) => Effect.Effect<
+      | { readonly outcome: "buffered" }
+      | { readonly outcome: "already_delivered" }
+      | { readonly outcome: "not_found" }
+      | { readonly outcome: "wrong_workflow"; readonly actualWorkflow: string }
+      | { readonly outcome: "ended"; readonly status: WorkflowRunStatus }
+    >;
+    /** Atomic CAS upsert on `workflow_store` using a non-reusable UUID etag inside `value_json`. */
+    readonly storeSetCas: (
+      key: string,
+      value: Schema.Json,
+      expectedEtag: string | null,
+      freshEtag: string,
+    ) => Effect.Effect<WorkflowStoreSetResult>;
+    /** Atomic CAS delete on `workflow_store` using the UUID etag inside `value_json`. */
+    readonly storeDeleteCas: (
+      key: string,
+      expectedEtag: string,
+    ) => Effect.Effect<WorkflowStoreDeleteResult>;
     /** The oldest signal kept for any of these addresses, but `passed`. It stays until `mailDelete`. */
     readonly mailNext: (
       addresses: ReadonlyArray<SignalAddress>,
@@ -1200,6 +1280,69 @@ export const make = Effect.gen(function* () {
           Effect.tap((taken) => (taken ? PubSub.publish(changes, runId) : Effect.void)),
         ),
     ),
+    waitSignalledIfActive: Effect.fn("WorkflowStore.waitSignalledIfActive")(
+      function* (runId, workflow, name, woke, signalId) {
+        let at = "";
+        const result = yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const runs = yield* sql<{
+                readonly workflow: string;
+                readonly status: WorkflowRunStatus;
+                readonly ended_at: string | null;
+              }>`
+              SELECT workflow, status, ended_at FROM workflow_runs WHERE run_id = ${runId}
+            `;
+              const run = runs[0];
+              if (run === undefined) return { outcome: "not_found" as const };
+              if (run.workflow !== workflow) {
+                return { outcome: "wrong_workflow" as const, actualWorkflow: run.workflow };
+              }
+              if (run.ended_at !== null) {
+                return { outcome: "ended" as const, status: run.status };
+              }
+              if (signalId !== undefined) {
+                const seen = yield* sql`
+                SELECT 1 FROM workflow_signals WHERE signal_id = ${signalId}
+              `;
+                if (seen.length > 0) return { outcome: "already_delivered" as const };
+              }
+              at = yield* now;
+              const taken = yield* sql`
+              UPDATE workflow_waits SET signalled_at = ${at}, woke_json = ${jsonText(woke)}
+              WHERE run_id = ${runId} AND name = ${name} AND workflow = ${workflow}
+                AND signalled_at IS NULL
+              RETURNING name
+            `;
+              if (taken.length === 0) return { outcome: "already_claimed" as const };
+              if (signalId !== undefined) {
+                const receipt = yield* sql`
+                INSERT INTO workflow_signals (signal_id, kept_until)
+                VALUES (${signalId}, MAX(${yield* idsKeptUntil}, COALESCE(
+                  (SELECT expires_at FROM workflow_mail WHERE signal_id = ${signalId}), ''
+                )))
+                ON CONFLICT (signal_id) DO NOTHING
+                RETURNING signal_id
+              `;
+                if (receipt.length === 0) return yield* Effect.fail("seen" as const);
+              }
+              return { outcome: "claimed" as const };
+            }),
+          )
+          .pipe(
+            Effect.catchIf(
+              (error) => error === "seen",
+              () => Effect.succeed({ outcome: "already_delivered" as const }),
+            ),
+            Effect.orDie,
+          );
+        if (result.outcome === "claimed") {
+          yield* questionClaimed(runId, name, woke, at);
+          yield* PubSub.publish(changes, runId);
+        }
+        return result;
+      },
+    ),
     waitsToWake: Effect.gen(function* () {
       const before = DateTime.formatIso(
         DateTime.subtractDuration(yield* DateTime.now, WAKE_REDONE_AFTER),
@@ -1508,6 +1651,17 @@ export const make = Effect.gen(function* () {
       ).pipe(Effect.orDie);
       return rows[0];
     }),
+    waitAtRunChannel: Effect.fn("WorkflowStore.waitAtRunChannel")(
+      function* (runId, workflow, channel) {
+        const rows = yield* sql<WaitRow>`
+        SELECT ${waitColumns} FROM workflow_waits
+        WHERE run_id = ${runId} AND workflow = ${workflow} AND key = ${channel}
+          AND signalled_at IS NULL
+        ORDER BY opened_at LIMIT 1
+      `.pipe(Effect.orDie);
+        return rows[0];
+      },
+    ),
     waitsOn: Effect.fn("WorkflowStore.waitsOn")(function* (key, workflow) {
       return yield* sql<WaitRow>`
         SELECT ${waitColumns} FROM workflow_waits
@@ -1674,6 +1828,122 @@ export const make = Effect.gen(function* () {
               WHERE signal_id = ${mail.signalId} AND kept_until < ${mail.expiresAt}
             `,
           ),
+        )
+        .pipe(Effect.orDie);
+    }),
+    mailPutIfActive: Effect.fn("WorkflowStore.mailPutIfActive")(function* (mail) {
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const runs = yield* sql<{
+              readonly workflow: string;
+              readonly status: WorkflowRunStatus;
+              readonly ended_at: string | null;
+            }>`
+              SELECT workflow, status, ended_at FROM workflow_runs WHERE run_id = ${mail.runId}
+            `;
+            const run = runs[0];
+            if (run === undefined) return { outcome: "not_found" as const };
+            if (run.workflow !== mail.workflow) {
+              return { outcome: "wrong_workflow" as const, actualWorkflow: run.workflow };
+            }
+            if (run.ended_at !== null) {
+              return { outcome: "ended" as const, status: run.status };
+            }
+            const seen = yield* sql`
+              SELECT 1 FROM workflow_signals WHERE signal_id = ${mail.signalId}
+            `;
+            if (seen.length > 0) return { outcome: "already_delivered" as const };
+            yield* sql`
+              INSERT INTO workflow_mail (signal_id, address, value_json, expires_at, sender_json)
+              VALUES (
+                ${mail.signalId}, ${mailAddress(mail.address)}, ${mail.valueJson},
+                ${mail.expiresAt}, ${senderText(mail.sender)}
+              )
+              ON CONFLICT (signal_id) DO NOTHING
+            `;
+            yield* sql`
+              UPDATE workflow_signals SET kept_until = ${mail.expiresAt}
+              WHERE signal_id = ${mail.signalId} AND kept_until < ${mail.expiresAt}
+            `;
+            return { outcome: "buffered" as const };
+          }),
+        )
+        .pipe(Effect.orDie);
+    }),
+    storeSetCas: Effect.fn("WorkflowStore.storeSetCas")(
+      function* (key, value, expectedEtag, freshEtag) {
+        const at = yield* now;
+        return yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const rows = yield* sql<{ readonly value_json: string }>`
+              SELECT value_json FROM workflow_store WHERE key = ${key}
+            `;
+              const row = rows[0];
+              if (row === undefined) {
+                if (expectedEtag !== null) {
+                  return {
+                    status: "conflict" as const,
+                    key,
+                    currentEtag: null,
+                    currentValue: null,
+                  };
+                }
+                yield* sql`
+                INSERT INTO workflow_store (key, value_json, updated_at)
+                VALUES (${key}, ${wrapCasStoreValue(value, freshEtag)}, ${at})
+              `;
+                return { status: "updated" as const, key, value, etag: freshEtag };
+              }
+              const current = unwrapCasStoreValue(row.value_json);
+              if (current.etag === null || expectedEtag !== current.etag) {
+                return {
+                  status: "conflict" as const,
+                  key,
+                  currentEtag: current.etag,
+                  currentValue: current.value,
+                };
+              }
+              yield* sql`
+              UPDATE workflow_store
+              SET value_json = ${wrapCasStoreValue(value, freshEtag)}, updated_at = ${at}
+              WHERE key = ${key}
+            `;
+              return { status: "updated" as const, key, value, etag: freshEtag };
+            }),
+          )
+          .pipe(Effect.orDie);
+      },
+    ),
+    storeDeleteCas: Effect.fn("WorkflowStore.storeDeleteCas")(function* (key, expectedEtag) {
+      return yield* sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const rows = yield* sql<{ readonly value_json: string }>`
+              SELECT value_json FROM workflow_store WHERE key = ${key}
+            `;
+            const row = rows[0];
+            if (row === undefined) {
+              return {
+                status: "conflict" as const,
+                key,
+                currentEtag: null,
+                currentValue: null,
+              };
+            }
+            const current = unwrapCasStoreValue(row.value_json);
+            if (current.etag === null || expectedEtag !== current.etag) {
+              return {
+                status: "conflict" as const,
+                key,
+                currentEtag: current.etag,
+                currentValue: current.value,
+              };
+            }
+            yield* sql`DELETE FROM workflow_store WHERE key = ${key}`;
+            return { status: "deleted" as const, key };
+          }),
         )
         .pipe(Effect.orDie);
     }),

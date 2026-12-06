@@ -871,3 +871,281 @@ it.effect("a run paused again before its places came back keeps nobody waiting",
     }),
   ),
 );
+
+it.effect(
+  "storeSetCas and storeDeleteCas handle concurrent CAS races and fail closed on non-CAS rows",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const sql = yield* SqlClient.SqlClient;
+        const key = "prd-discussion/roles/reviewer";
+
+        // Concurrent create race: only one writer succeeds with expectedEtag = null.
+        const createResults = yield* Effect.all(
+          Array.from({ length: 6 }, (_, index) =>
+            store.storeSetCas(key, { label: `Reviewer ${index}` }, null, `etag-create-${index}`),
+          ),
+          { concurrency: "unbounded" },
+        );
+        const createWinners = createResults.filter((result) => result.status === "updated");
+        const createConflicts = createResults.filter((result) => result.status === "conflict");
+        assert.equal(createWinners.length, 1);
+        assert.equal(createConflicts.length, 5);
+        const firstWinner = createWinners[0]!;
+        for (const conflict of createConflicts) {
+          assert.equal(conflict.currentEtag, firstWinner.etag);
+          assert.deepStrictEqual(conflict.currentValue, firstWinner.value);
+        }
+
+        // Concurrent update race with the same expectedEtag: exactly one writer wins.
+        const updateResults = yield* Effect.all(
+          Array.from({ length: 6 }, (_, index) =>
+            store.storeSetCas(
+              key,
+              { label: `Updated ${index}` },
+              firstWinner.etag,
+              `etag-update-${index}`,
+            ),
+          ),
+          { concurrency: "unbounded" },
+        );
+        const updateWinners = updateResults.filter((result) => result.status === "updated");
+        const updateConflicts = updateResults.filter((result) => result.status === "conflict");
+        assert.equal(updateWinners.length, 1);
+        assert.equal(updateConflicts.length, 5);
+        const secondWinner = updateWinners[0]!;
+        assert.notEqual(secondWinner.etag, firstWinner.etag);
+        for (const conflict of updateConflicts) {
+          assert.equal(conflict.currentEtag, secondWinner.etag);
+          assert.deepStrictEqual(conflict.currentValue, secondWinner.value);
+        }
+
+        // Concurrent update vs delete with the same expectedEtag: exactly one wins.
+        const [updateAttempt, deleteAttempt] = yield* Effect.all(
+          [
+            store.storeSetCas(key, { label: "Late update" }, secondWinner.etag, "etag-late"),
+            store.storeDeleteCas(key, secondWinner.etag),
+          ],
+          { concurrency: "unbounded" },
+        );
+        const winners = [
+          updateAttempt.status === "updated",
+          deleteAttempt.status === "deleted",
+        ].filter(Boolean);
+        assert.equal(winners.length, 1);
+
+        // Legacy / non-CAS row (e.g. written by workflow T3.store.entry) must fail closed on CAS ops.
+        const reservedKey = "prd-discussion/release-state/run-legacy";
+        yield* sql`
+        INSERT INTO workflow_store (key, value_json, updated_at)
+        VALUES (${reservedKey}, ${WorkflowStore.jsonText({ state: "checking" })}, '2026-01-01T00:00:00.000Z')
+      `;
+        const clobberNull = yield* store.storeSetCas(
+          reservedKey,
+          { state: "tampered" },
+          null,
+          "etag-tamper",
+        );
+        assert.deepStrictEqual(clobberNull, {
+          status: "conflict",
+          key: reservedKey,
+          currentEtag: null,
+          currentValue: { state: "checking" },
+        });
+        const deleteLegacy = yield* store.storeDeleteCas(reservedKey, "etag-tamper");
+        assert.deepStrictEqual(deleteLegacy, {
+          status: "conflict",
+          key: reservedKey,
+          currentEtag: null,
+          currentValue: { state: "checking" },
+        });
+      }),
+    ),
+);
+
+it.effect(
+  "storeSetCas and storeDeleteCas prevent delete-recreate ABA with non-reusable etags",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const key = "prd-discussion/presets/default";
+
+        const created = yield* store.storeSetCas(key, { name: "v1" }, null, "uuid-1");
+        assert.equal(created.status, "updated");
+        if (created.status !== "updated") return;
+
+        const deleted = yield* store.storeDeleteCas(key, created.etag);
+        assert.deepStrictEqual(deleted, { status: "deleted", key });
+
+        // Recreating the same key gets a brand-new etag; stale client holding `uuid-1` is rejected.
+        const recreated = yield* store.storeSetCas(key, { name: "recreated" }, null, "uuid-2");
+        assert.equal(recreated.status, "updated");
+        if (recreated.status !== "updated") return;
+        assert.notEqual(recreated.etag, created.etag);
+
+        const abaSet = yield* store.storeSetCas(
+          key,
+          { name: "stale-aba-write" },
+          created.etag,
+          "uuid-3",
+        );
+        assert.deepStrictEqual(abaSet, {
+          status: "conflict",
+          key,
+          currentEtag: recreated.etag,
+          currentValue: { name: "recreated" },
+        });
+
+        const abaDelete = yield* store.storeDeleteCas(key, created.etag);
+        assert.deepStrictEqual(abaDelete, {
+          status: "conflict",
+          key,
+          currentEtag: recreated.etag,
+          currentValue: { name: "recreated" },
+        });
+      }),
+    ),
+);
+
+it.effect(
+  "waitSignalledIfActive and mailPutIfActive enforce ownership, active state, and race atomically with runEnded",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const sql = yield* SqlClient.SqlClient;
+
+        yield* store.runStarted({
+          runId: "prd-1",
+          workflow: "prd-discussion",
+          version: 1,
+          engineTag: "prd-discussion@1",
+          idempotencyKey: "k1",
+          input: {},
+        });
+        yield* store.runStarted({
+          runId: "other-1",
+          workflow: "release",
+          version: 1,
+          engineTag: "release@1",
+          idempotencyKey: "k2",
+          input: {},
+        });
+
+        // Unknown run and wrong workflow are rejected with zero writes.
+        assert.deepStrictEqual(
+          yield* store.mailPutIfActive({
+            runId: "missing",
+            workflow: "prd-discussion",
+            signalId: "sig-missing",
+            address: { workflow: "prd-discussion", channel: "prd-discussion:interject:missing" },
+            valueJson: WorkflowStore.jsonText({ text: "hi" }),
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            sender,
+          }),
+          { outcome: "not_found" },
+        );
+        assert.deepStrictEqual(
+          yield* store.mailPutIfActive({
+            runId: "other-1",
+            workflow: "prd-discussion",
+            signalId: "sig-wrong-wf",
+            address: { workflow: "prd-discussion", channel: "prd-discussion:interject:other-1" },
+            valueJson: WorkflowStore.jsonText({ text: "hi" }),
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            sender,
+          }),
+          { outcome: "wrong_workflow", actualWorkflow: "release" },
+        );
+
+        // Active run wait claim succeeds once, then reports already_delivered on duplicate signalId.
+        yield* store.waitOpened({
+          runId: "prd-1",
+          name: "drain/1",
+          workflow: "prd-discussion",
+          key: "prd-discussion:interject:prd-1",
+          token: "tok-1",
+          schemaJson: WorkflowStore.jsonText({ type: "object" }),
+          requestJson: null,
+          watchJson: null,
+          deadline: null,
+        });
+        assert.deepStrictEqual(
+          yield* store.waitSignalledIfActive(
+            "prd-1",
+            "prd-discussion",
+            "drain/1",
+            { expired: false, value: { text: "ping" } },
+            "sig-1",
+          ),
+          { outcome: "claimed" },
+        );
+        assert.deepStrictEqual(
+          yield* store.waitSignalledIfActive(
+            "prd-1",
+            "prd-discussion",
+            "drain/1",
+            { expired: false, value: { text: "ping" } },
+            "sig-1",
+          ),
+          { outcome: "already_delivered" },
+        );
+        assert.deepStrictEqual(
+          yield* store.mailPutIfActive({
+            runId: "prd-1",
+            workflow: "prd-discussion",
+            signalId: "sig-1",
+            address: { workflow: "prd-discussion", channel: "prd-discussion:interject:prd-1" },
+            valueJson: WorkflowStore.jsonText({ text: "ping" }),
+            expiresAt: "2099-01-01T00:00:00.000Z",
+            sender,
+          }),
+          { outcome: "already_delivered" },
+        );
+
+        // Concurrent race between runEnded and mailPutIfActive across multiple runs.
+        for (let i = 0; i < 10; i++) {
+          const raceRunId = `race-${i}`;
+          const signalId = `race-sig-${i}`;
+          yield* store.runStarted({
+            runId: raceRunId,
+            workflow: "prd-discussion",
+            version: 1,
+            engineTag: "prd-discussion@1",
+            idempotencyKey: raceRunId,
+            input: {},
+          });
+          const [ended, put] = yield* Effect.all(
+            [
+              store.runEnded(raceRunId, "completed", null, { ok: true }),
+              store.mailPutIfActive({
+                runId: raceRunId,
+                workflow: "prd-discussion",
+                signalId,
+                address: {
+                  workflow: "prd-discussion",
+                  channel: `prd-discussion:interject:${raceRunId}`,
+                },
+                valueJson: WorkflowStore.jsonText({ text: "race" }),
+                expiresAt: "2099-01-01T00:00:00.000Z",
+                sender,
+              }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          assert.isTrue(ended);
+          const mailRows =
+            yield* sql`SELECT signal_id FROM workflow_mail WHERE signal_id = ${signalId}`;
+          if (put.outcome === "ended") {
+            assert.equal(put.status, "completed");
+            assert.equal(mailRows.length, 0);
+          } else {
+            assert.deepStrictEqual(put, { outcome: "buffered" });
+            assert.equal(mailRows.length, 1);
+          }
+        }
+      }),
+    ),
+);
