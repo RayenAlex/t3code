@@ -599,7 +599,11 @@ export function NewDiscussionModal(props: NewDiscussionModalProps) {
                         }}
                       >
                         <SelectTrigger size="sm" data-prd-nd-project-select="">
-                          <SelectValue />
+                          <SelectValue>
+                            {selectedProjectOption
+                              ? `${selectedProjectOption.name} (${selectedProjectOption.cwd})`
+                              : (projectOptions[0]?.cwd ?? "")}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectPopup>
                           {projectOptions.map((project) => (
@@ -707,7 +711,9 @@ export function NewDiscussionModal(props: NewDiscussionModalProps) {
                             }}
                           >
                             <SelectTrigger size="xs" data-prd-nd-moderator-select="">
-                              <SelectValue />
+                              <SelectValue>
+                                {moderatorRoleEntry?.role.label ?? draft.moderatorRoleId}
+                              </SelectValue>
                             </SelectTrigger>
                             <SelectPopup>
                               {store.roles.map((entry) => (

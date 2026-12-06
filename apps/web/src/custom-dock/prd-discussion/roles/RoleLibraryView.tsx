@@ -1100,7 +1100,11 @@ export function RoleLibraryView(props: RoleLibraryViewProps) {
                         }}
                       >
                         <SelectTrigger size="sm">
-                          <SelectValue />
+                          <SelectValue>
+                            {store.roles.find(
+                              (entry) => entry.role.id === presetDraft.moderatorRole,
+                            )?.role.label ?? presetDraft.moderatorRole}
+                          </SelectValue>
                         </SelectTrigger>
                         <SelectPopup>
                           {store.roles.map((entry) => (
