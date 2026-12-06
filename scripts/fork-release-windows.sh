@@ -6,6 +6,7 @@ BRANCH=${BRANCH:-custom-dock-base}
 UPSTREAM_URL=${UPSTREAM_URL:-https://github.com/pingdotgg/t3code.git}
 UPDATE_REPOSITORY=${UPDATE_REPOSITORY:-RayenAlex/t3code}
 REGISTRY=${REGISTRY:-https://registry.npmjs.org/}
+RELEASE_DIR_NAME=${RELEASE_DIR_NAME:-windows-x64-latest}
 CATALOG_RE='^apps/[^/]+/src/i18n/translations/[^/]+\.json$'
 
 usage() {
@@ -169,6 +170,7 @@ die() { printf '\033[1;31m[release] FAILED:\033[0m %s\n' "$*" >&2; exit 1; }
 
 work=$(mktemp -d "$TMPDIR/t3-fork-release.XXXXXXXX")
 build_wt=""
+staging_out=""
 merge_owned=0
 
 cleanup_worktree() {
@@ -182,6 +184,10 @@ on_exit() {
   local rc=$?
   if [[ $merge_owned -eq 1 ]] && git -C "$ROOT" rev-parse -q --verify MERGE_HEAD >/dev/null; then
     git -C "$ROOT" merge --abort || warn "could not abort the merge in $ROOT"
+  fi
+  if [[ -n "$staging_out" && -e "$staging_out" ]]; then
+    rm -rf -- "$staging_out"
+    staging_out=""
   fi
   if ! cleanup_worktree; then
     warn "could not remove the isolated worktree at $build_wt"
@@ -387,6 +393,40 @@ run_sync() {
   fi
 }
 
+publish_latest_release() {
+  local stage_dir=$1 final_dir=$2
+  local release_root="$ROOT/release"
+  local prev_backup=""
+  if [[ -e "$final_dir" ]]; then
+    prev_backup=$(mktemp -d "$release_root/.windows-x64-previous.XXXXXXXX")
+    mv -- "$final_dir" "$prev_backup/old"
+  fi
+  if ! mv -- "$stage_dir" "$final_dir"; then
+    if [[ -n "$prev_backup" && -e "$prev_backup/old" ]]; then
+      mv -- "$prev_backup/old" "$final_dir" || warn "could not restore previous release at $final_dir"
+      rm -rf -- "$prev_backup"
+    fi
+    die "failed to publish release to $final_dir"
+  fi
+  staging_out=""
+  if [[ -n "$prev_backup" && -e "$prev_backup" ]]; then
+    rm -rf -- "$prev_backup"
+  fi
+
+  local entry base
+  shopt -s nullglob dotglob
+  for entry in "$release_root"/*; do
+    [[ "$entry" == "$final_dir" ]] && continue
+    base=$(basename "$entry")
+    case "$base" in
+      windows-x64-* | .windows-x64-staging.* | .windows-x64-previous.* | T3-Code-*-x64.exe | T3-Code-*-x64.exe.blockmap | builder-debug.yml | nightly.yml)
+        rm -rf -- "$entry"
+        ;;
+    esac
+  done
+  shopt -u nullglob dotglob
+}
+
 run_build() {
   check_git_state
   local ref_spec=${target_ref:-HEAD}
@@ -445,10 +485,11 @@ run_build() {
   markers=("$app_version" "${markers[@]}")
 
   mkdir -p "$ROOT/release"
-  local short_sha out
-  short_sha=$(git rev-parse --short=10 HEAD)
-  out=$(mktemp -d "$ROOT/release/windows-x64-wsl-fork-feed-${short_sha}.XXXXXXXX")
-  log "building $app_version ($build_sha) into ${out#"$ROOT"/}"
+  local final_out="$ROOT/release/$RELEASE_DIR_NAME"
+  staging_out=$(mktemp -d "$ROOT/release/.windows-x64-staging.XXXXXXXX")
+  chmod 755 "$staging_out"
+  local out="$staging_out"
+  log "building $app_version ($build_sha) into ${final_out#"$ROOT"/}"
 
   log "1/5 server and web bundle"
   run_logged server-build vp run --filter t3 build
@@ -539,6 +580,10 @@ with open(manifest_path, "w", encoding="utf-8", newline="\n") as fh:
     json.dump(payload, fh, indent=2)
     fh.write("\n")
 PY
+
+  publish_latest_release "$staging_out" "$final_out"
+  out="$final_out"
+  installer="$out/T3-Code-$app_version-x64.exe"
 
   local installer_sha256
   installer_sha256=$(python3 -I - "$installer" <<'PY'
