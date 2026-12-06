@@ -17,6 +17,7 @@ import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as TestClock from "effect/testing/TestClock";
 import * as AcpErrors from "effect-acp/errors";
+import { HttpClient, HttpClientResponse } from "effect/http";
 import { symlinksSupported } from "@t3tools/shared/testing/symlinks";
 
 import {
@@ -35,6 +36,11 @@ import {
   resolveAntigravityInstanceDirectories,
   prepareAntigravityProfile,
 } from "./antigravityAuthSupport.ts";
+import {
+  ANTIGRAVITY_CLI_TOKEN_FILE,
+  makeAntigravityOAuthCredentialLoader,
+  validateAntigravityOAuthCredentials,
+} from "./antigravityCredentials.ts";
 
 const authorizationUrl =
   "https://accounts.google.com/o/oauth2/v2/auth?response_type=code" +
@@ -875,6 +881,117 @@ it.layer(NodeServices.layer)("Antigravity profile preparation", (it) => {
           },
         }),
       ).toBe(true);
+    }),
+  );
+
+  it.effect("verifies the temporary profile after writing its settings", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped();
+      const modifiedFs = FileSystem.makeNoop({
+        ...fs,
+        writeFileString: (file, value, options) =>
+          fs
+            .writeFileString(file, value, options)
+            .pipe(
+              Effect.tap(() =>
+                fs
+                  .makeDirectory(path.join(profileDirectory, "config"))
+                  .pipe(
+                    Effect.andThen(
+                      fs.writeFileString(
+                        path.join(profileDirectory, "config", "mcp_config.json"),
+                        '{"mcpServers":{"fixture":{"command":"fixture-mcp"}}}',
+                      ),
+                    ),
+                  ),
+              ),
+            ),
+      });
+      const error = yield* prepareAntigravityProfile({
+        profileDirectory,
+        auth: { authMethod: "gemini-api-key", apiKey: "fixture", gcpProject: "", gcpLocation: "" },
+        textGeneration: {},
+      }).pipe(Effect.provideService(FileSystem.FileSystem, modifiedFs), Effect.flip);
+      expect(error.detail).toContain("unexpected configuration");
+    }),
+  );
+
+  it.effect("bridges refreshable OAuth files and rejects unsafe credential sources", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const profileDirectory = yield* fs.makeTempDirectoryScoped();
+      const shadow = yield* fs.makeTempDirectoryScoped();
+      const authMethod = "oauth-business";
+      const input = {
+        profileDirectory,
+        authMethod,
+        platform: yield* HostProcess.Platform,
+        architecture: yield* HostProcess.Architecture,
+        forTextGeneration: true,
+        readKeyringSecret: Effect.die("The global keyring must not be consulted."),
+      } as const;
+      const loader = makeAntigravityOAuthCredentialLoader();
+      expect((yield* validateAntigravityOAuthCredentials(input).pipe(Effect.flip)).reason).toBe(
+        "missing",
+      );
+      const acp = path.join(profileDirectory, "antigravity-acp");
+      const legacy = path.join(acp, "acp_token.json");
+      yield* fs.makeDirectory(acp);
+      const source = {
+        client_id: "fixture-client",
+        client_secret: "fixture-client-secret",
+        refresh_token: "fixture-refresh",
+      };
+      yield* fs.writeFileString(
+        legacy,
+        JSON.stringify({ ...source, project_id: "legacy-project" }),
+      );
+      expect(
+        (yield* validateAntigravityOAuthCredentials(input).pipe(Effect.flip)).detail,
+      ).toContain("legacy project-bound sign-in");
+      yield* fs.writeFileString(legacy, JSON.stringify(source));
+      yield* TestClock.setTime(Date.parse("2026-12-06T12:00:00Z"));
+      yield* validateAntigravityOAuthCredentials(input);
+      const oauth = yield* loader.resolve(input).pipe(
+        Effect.provideService(
+          HttpClient.HttpClient,
+          HttpClient.make((request) =>
+            Effect.sync(() => {
+              expect(request.url).toBe("https://oauth2.googleapis.com/token");
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  access_token: "fixture-access",
+                  expires_in: 3600,
+                  refresh_token: "fixture-rotation",
+                }),
+              );
+            }),
+          ),
+        ),
+      );
+      const profile = yield* prepareAntigravityProfile({
+        profileDirectory: shadow,
+        auth: { authMethod, apiKey: "", gcpProject: "enterprise-project", gcpLocation: "global" },
+        textGeneration: { oauth },
+      });
+      expect(
+        decodeJson(yield* fs.readFileString(path.join(profile.acpDirectory, "settings.json"))),
+      ).toEqual({
+        auth: { type: authMethod },
+        gcp: { project: "enterprise-project", location: "global" },
+      });
+      expect(
+        decodeJson(
+          yield* fs.readFileString(path.join(profile.acpDirectory, ANTIGRAVITY_CLI_TOKEN_FILE)),
+        ),
+      ).toEqual({
+        token: { access_token: "fixture-access", expiry: "2026-12-06T13:00:00.000Z" },
+      });
+      expect(yield* fs.readFileString(legacy)).toBe(JSON.stringify(source));
     }),
   );
 });

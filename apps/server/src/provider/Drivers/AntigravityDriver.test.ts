@@ -41,6 +41,7 @@ import {
   ANTIGRAVITY_AUTH_STDOUT_PREFIX,
   resolveAntigravityInstanceDirectories,
 } from "../antigravityAuthSupport.ts";
+import { ANTIGRAVITY_CLI_TOKEN_FILE } from "../antigravityCredentials.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ModelManifest from "../ModelManifest.ts";
@@ -107,6 +108,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     readonly installState?: ProviderInstallState;
     /** The states an install started by `start` passes through, the first one included. */
     readonly installSteps?: ReadonlyArray<ProviderInstallState>;
+    readonly globalConfig?: boolean;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -124,6 +126,33 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
   const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}`;
+  const userHome = path.join(root, "home");
+  yield* fs.makeDirectory(userHome);
+  const hooks = '{"hooks":{"SessionStart":[{"command":"fixture-hook"}]}}';
+  const mcp = '{"mcpServers":{"example":{"command":"fixture-mcp"}}}';
+  if (options.globalConfig) {
+    const globalConfig = path.join(userHome, ".gemini", "config");
+    yield* fs.makeDirectory(path.join(globalConfig, "skills"), { recursive: true });
+    yield* fs.writeFileString(path.join(globalConfig, "hooks.json"), hooks);
+    yield* fs.writeFileString(path.join(globalConfig, "mcp_config.json"), mcp);
+    const profileConfig = path.join(profileDirectory, "config");
+    yield* fs.makeDirectory(profileConfig, { recursive: true });
+    yield* fs.writeFileString(path.join(profileConfig, "hooks.json"), hooks);
+  }
+  const writeCliToken = Effect.fn("AntigravityDriverTest.writeCliToken")(function* (
+    sourceProfile: string,
+    expiry = "2099-01-01T00:00:00Z",
+  ) {
+    const directory = path.join(sourceProfile, "antigravity-acp");
+    const tokenPath = path.join(directory, ANTIGRAVITY_CLI_TOKEN_FILE);
+    const original = JSON.stringify({
+      token: { access_token: "fixture-access", refresh_token: "fixture-refresh", expiry },
+      id_token_email: "fixture@example.com",
+    });
+    yield* fs.makeDirectory(directory, { recursive: true });
+    yield* fs.writeFileString(tokenPath, original);
+    return { tokenPath, original };
+  });
 
   const agentExecutables = new Set<string>();
   const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
@@ -195,6 +224,13 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     forceFileStorage: string | undefined;
     credentialKeys: ReadonlyArray<string>;
     geminiApiKey: string | undefined;
+    shadow?: {
+      readonly entries: ReadonlyArray<string>;
+      readonly authEntries: ReadonlyArray<string>;
+      readonly settings: unknown;
+      readonly token: string | undefined;
+      readonly tokenMode: number | undefined;
+    };
     agent: boolean;
     handle: ChildProcessSpawner.ChildProcessHandle;
   }> = [];
@@ -256,25 +292,48 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     Effect.gen(function* () {
       if (command._tag !== "StandardCommand")
         return yield* Effect.die("Unexpected process pipeline.");
-      const handle = yield* spawner.spawn(command);
       const environment = command.options.env ?? {};
       const env = (name: string) => {
         const value = environment[name];
         return Redacted.isRedacted(value) ? Redacted.value(value) : value;
       };
+      const geminiHome = env("GEMINI_HOME");
+      const agent = agentExecutables.has(command.command);
+      const shadow = yield* Effect.gen(function* () {
+        if (
+          !agent ||
+          !geminiHome ||
+          !path.basename(geminiHome).startsWith("t3-antigravity-text-profile-")
+        )
+          return;
+        const authDir = path.join(geminiHome, "antigravity-acp");
+        const tokenPath = path.join(authDir, ANTIGRAVITY_CLI_TOKEN_FILE);
+        const hasToken = yield* fs.exists(tokenPath);
+        return {
+          entries: yield* fs.readDirectory(geminiHome),
+          authEntries: yield* fs.readDirectory(authDir),
+          settings: JSON.parse(
+            yield* fs.readFileString(path.join(authDir, "settings.json")),
+          ) as unknown,
+          token: hasToken ? yield* fs.readFileString(tokenPath) : undefined,
+          tokenMode: hasToken ? (yield* fs.stat(tokenPath)).mode & 0o777 : undefined,
+        };
+      });
+      const handle = yield* spawner.spawn(command);
       launches.push({
         command: command.command,
         args: command.args.map(String),
         cwd: command.options.cwd,
         extendEnv: command.options.extendEnv,
         environment: Object.fromEntries(Object.keys(environment).map((name) => [name, env(name)])),
-        profileDirectory: env("GEMINI_HOME"),
+        profileDirectory: geminiHome,
         forceFileStorage: env("AGY_ACP_FORCE_FILE_STORAGE"),
         credentialKeys: Object.keys(environment).filter((key) =>
           blockedCredentialKeys.has(key.toUpperCase()),
         ),
         geminiApiKey: env("GEMINI_API_KEY"),
-        agent: agentExecutables.has(command.command),
+        ...(shadow === undefined ? {} : { shadow }),
+        agent,
         handle,
       });
       return handle;
@@ -307,6 +366,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       { name: "GOOGLE_GENAI_USE_VERTEXAI", value: "true" },
       { name: "GEMINI_HOME", value: "/must-not-be-used" },
       { name: "BROWSER", value: "must-not-run" },
+      { name: "HOME", value: userHome },
+      { name: "USERPROFILE", value: userHome },
       ...(options.environment ?? []),
     ].map((variable) => ({ ...variable, sensitive: false })),
   }).pipe(
@@ -327,6 +388,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       yield* launch.handle.exitCode.pipe(Effect.ignore);
       expect(yield* launch.handle.isRunning).toBe(false);
       if (launch.cwd) expect(yield* fs.exists(launch.cwd)).toBe(false);
+      if (launch.shadow && launch.profileDirectory) {
+        expect(yield* fs.exists(launch.profileDirectory)).toBe(false);
+      }
     }
   });
   return {
@@ -336,6 +400,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     fs,
     path,
     profileDirectory,
+    writeCliToken,
     directories,
     instancePath,
     first,
@@ -386,10 +451,17 @@ const layerTest = ProviderHostLive.layer.pipe(
 
 it.layer(layerTest)("AntigravityDriver", (it) => {
   it.effect.skipIf(windowsHost)(
-    "refreshes the selected executable and limits form capabilities to chat",
+    "refreshes and preserves chat configuration while generating text in a clean OAuth profile",
     () =>
       Effect.gen(function* () {
-        const h = yield* makeHarness();
+        const h = yield* makeHarness({
+          globalConfig: true,
+          environment: [
+            { name: "T3_ACP_SESSION_ID", value: "047c42f6-607b-44db-bfbe-f83b67e9e8b1" },
+            { name: "T3_ACP_PROMPT_RESPONSE_TEXT", value: '{"title":"Fixture title"}' },
+          ],
+        });
+        const { tokenPath, original } = yield* h.writeCliToken(h.profileDirectory);
         yield* h.refresh();
         const snapshot = yield* h.instance.snapshot.getSnapshot;
         expect(snapshot.status).toBe("ready");
@@ -448,13 +520,42 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             .map((request) => request.params?.mcpServers),
         ).toEqual([[], []]);
         yield* h.assertClosed;
-        yield* h.instance.textGeneration
-          .generateThreadTitle({
+        expect(
+          yield* h.instance.textGeneration.generateThreadTitle({
             cwd: h.profileDirectory,
             message: "Name this thread",
             modelSelection: { instanceId: h.instance.instanceId, model: "gemini-test-low" },
-          })
-          .pipe(Effect.ignore);
+          }),
+        ).toEqual({ title: "Fixture title" });
+        const textLaunch = h.launches.at(-1);
+        if (!textLaunch?.profileDirectory || !textLaunch.shadow) {
+          return yield* Effect.die("The text helper did not use an isolated profile.");
+        }
+        expect(textLaunch.args).toEqual([
+          "acp",
+          "--gemini-dir",
+          textLaunch.profileDirectory,
+          "--app-data-dir",
+          "antigravity-acp",
+        ]);
+        expect(textLaunch.profileDirectory).not.toBe(textLaunch.cwd);
+        expect(textLaunch.shadow).toEqual({
+          entries: ["antigravity-acp"],
+          authEntries: expect.arrayContaining(["settings.json", ANTIGRAVITY_CLI_TOKEN_FILE]),
+          settings: { auth: { type: "oauth-personal" } },
+          token: JSON.stringify({
+            token: { access_token: "fixture-access", expiry: "2099-01-01T00:00:00.000Z" },
+          }),
+          tokenMode: 0o600,
+        });
+        expect(yield* h.fs.exists(textLaunch.profileDirectory)).toBe(false);
+        expect(yield* h.fs.readFileString(tokenPath)).toBe(original);
+        expect(yield* h.fs.readDirectory(h.path.join(h.profileDirectory, "config"))).toEqual(
+          expect.arrayContaining(["mcp_config.json", "hooks.json", "skills"]),
+        );
+        expect(
+          (yield* h.readRequests).slice(requests.length).map((request) => request.method),
+        ).toEqual(expect.not.arrayContaining(["auth/login"]));
         const workspace = yield* h.fs.makeTempDirectoryScoped({ prefix: "t3-ag-chat-" });
         const threadId = ThreadId.make("thread-antigravity-capabilities");
         const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
@@ -672,6 +773,66 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(h.acquisitions).toHaveLength(2);
         expect(h.releases).toEqual([h.first.version, h.signedOut.version]);
         yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "keeps text generation unavailable without a usable OAuth token",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        yield* h.refresh();
+        const generate = h.instance.textGeneration.generateThreadTitle({
+          cwd: h.profileDirectory,
+          message: "Name this thread",
+          modelSelection: { instanceId: h.instance.instanceId, model: "gemini-test-low" },
+        });
+        expect((yield* h.instance.snapshot.getSnapshot).supportsTextGeneration).toBe(false);
+        const launches = h.launches.length;
+        expect((yield* generate.pipe(Effect.flip)).detail).toContain("file-backed OAuth");
+        yield* h.writeCliToken(h.profileDirectory, "1970-01-01T00:00:00Z");
+        expect((yield* h.instance.snapshot.refresh).supportsTextGeneration).toBe(false);
+        expect((yield* generate.pipe(Effect.flip)).detail).toContain("has expired");
+        expect(h.launches).toHaveLength(launches);
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "uses the instance API key in the isolated helper environment",
+    () =>
+      Effect.gen(function* () {
+        for (const [authMethod, key] of [
+          ["gemini-api-key", "GEMINI_API_KEY"],
+          ["agent-platform", "GOOGLE_API_KEY"],
+        ] as const) {
+          const h = yield* makeHarness({
+            config: { authMethod, apiKey: "fixture-api-key" },
+            environment: [
+              { name: "T3_ACP_SESSION_ID", value: "047c42f6-607b-44db-bfbe-f83b67e9e8b1" },
+              { name: "T3_ACP_PROMPT_RESPONSE_TEXT", value: '{"title":"Fixture title"}' },
+            ],
+          });
+          yield* h.refresh();
+          expect((yield* h.instance.snapshot.getSnapshot).supportsTextGeneration).toBe(true);
+          expect(
+            yield* h.instance.textGeneration.generateThreadTitle({
+              cwd: h.profileDirectory,
+              message: "Name this thread",
+              modelSelection: { instanceId: h.instance.instanceId, model: "gemini-test-low" },
+            }),
+          ).toEqual({ title: "Fixture title" });
+          const launch = h.launches.at(-1);
+          expect(launch?.credentialKeys).toEqual([key]);
+          expect(launch?.environment[key]).toBe("fixture-api-key");
+          expect(launch?.shadow).toEqual({
+            entries: ["antigravity-acp"],
+            authEntries: ["settings.json"],
+            settings: { auth: { type: authMethod } },
+            token: undefined,
+            tokenMode: undefined,
+          });
+          yield* h.assertClosed;
+        }
       }),
   );
 
@@ -1128,7 +1289,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
   );
 
   it.effect.skipIf(windowsHost)(
-    "derives relay NO_PROXY dynamically from configured local/LAN non-Google hosts",
+    "preserves relay routing and uses only the relay instance's OAuth profile for text",
     () =>
       Effect.gen(function* () {
         const host = yield* ProviderHost.ProviderHost;
@@ -1199,7 +1360,11 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             relayExecutorBaseUrl: "https://models.example/v1",
             relayExecutorWireApi: "responses",
           },
-          environment: [{ name: "NO_PROXY", value: "172.16.0.5:4000,*.googleapis.com" }],
+          environment: [
+            { name: "NO_PROXY", value: "172.16.0.5:4000,*.googleapis.com" },
+            { name: "T3_ACP_SESSION_ID", value: "047c42f6-607b-44db-bfbe-f83b67e9e8b1" },
+            { name: "T3_ACP_PROMPT_RESPONSE_TEXT", value: '{"title":"Fixture title"}' },
+          ],
         }).pipe(
           Effect.provideService(ProviderHost.ProviderHost, {
             ...host,
@@ -1211,9 +1376,18 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
           }),
         );
 
+        const direct = yield* h.writeCliToken(h.profileDirectory);
         yield* h.refresh();
+        const title = h.instance.textGeneration.generateThreadTitle({
+          cwd: h.profileDirectory,
+          message: "Name this thread",
+          modelSelection: { instanceId: h.instance.instanceId, model: "gemini-test-low" },
+        });
+        expect((yield* h.instance.snapshot.getSnapshot).supportsTextGeneration).toBe(false);
+        expect((yield* title.pipe(Effect.flip)).detail).toContain("file-backed OAuth");
         const agentLaunch = h.launches.find((launch) => launch.agent);
-        expect(agentLaunch).toBeDefined();
+        if (!agentLaunch?.profileDirectory) return yield* Effect.die("Missing relay profile.");
+        expect(agentLaunch.profileDirectory).not.toBe(h.profileDirectory);
         const noProxy = agentLaunch?.environment.NO_PROXY ?? "";
         const entries = noProxy.split(",");
         expect(entries).toEqual(
@@ -1235,6 +1409,16 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(noProxy).not.toContain("googleapis.com");
         expect(noProxy).not.toContain("public-mcp.example.com");
         expect(noProxy).not.toContain("models.example");
+        const relay = yield* h.writeCliToken(agentLaunch.profileDirectory);
+        expect((yield* h.instance.snapshot.refresh).supportsTextGeneration).toBe(true);
+        expect(yield* title).toEqual({ title: "Fixture title" });
+        const textLaunch = h.launches.at(-1);
+        expect(textLaunch?.shadow?.token).toBeDefined();
+        expect(textLaunch?.args.slice(4)).toEqual(agentLaunch.args.slice(4));
+        expect(textLaunch?.environment.HTTPS_PROXY).toBe(agentLaunch.environment.HTTPS_PROXY);
+        expect(textLaunch?.environment.NO_PROXY).toBe(noProxy);
+        expect(yield* h.fs.readFileString(direct.tokenPath)).toBe(direct.original);
+        expect(yield* h.fs.readFileString(relay.tokenPath)).toBe(relay.original);
         yield* h.assertClosed;
       }),
   );
