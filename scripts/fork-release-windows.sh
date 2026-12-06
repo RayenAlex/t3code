@@ -41,17 +41,19 @@ resolve_node_bin() {
       return 0
     fi
   fi
+  local required=""
+  if [[ -f "$ROOT/package.json" ]]; then
+    required=$(sed -nE 's/.*"node"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$ROOT/package.json" | head -1)
+  fi
   local found
   if found=$(command -v node 2>/dev/null); then
-    dirname "$found"
-    return 0
+    if [[ -z "$required" ]] || [[ "$("$found" -p 'process.versions.node' 2>/dev/null || true)" == "$required" ]]; then
+      dirname "$found"
+      return 0
+    fi
   fi
   local vp_root="$HOME/.local/share/vite-plus/js_runtime/node"
   if [[ -d "$vp_root" ]]; then
-    local required=""
-    if [[ -f "$ROOT/package.json" ]]; then
-      required=$(sed -nE 's/.*"node"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$ROOT/package.json" | head -1)
-    fi
     if [[ -n "$required" && -x "$vp_root/$required/bin/node" ]]; then
       printf '%s\n' "$vp_root/$required/bin"
       return 0
@@ -62,6 +64,10 @@ resolve_node_bin() {
       dirname "$candidate"
       return 0
     fi
+  fi
+  if [[ -n "${found:-}" ]]; then
+    dirname "$found"
+    return 0
   fi
   return 1
 }
@@ -466,6 +472,10 @@ run_build() {
   [[ -s "$runtime" ]] || die "runtime archive missing"
 
   log "5/5 Windows installer"
+  local win_monitor_rel="native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe"
+  [[ -s "$ROOT/$win_monitor_rel" ]] || die "cached Windows resource monitor missing at $ROOT/$win_monitor_rel"
+  mkdir -p "$(dirname "$build_wt/$win_monitor_rel")"
+  cp "$ROOT/$win_monitor_rel" "$build_wt/$win_monitor_rel"
   run_logged desktop-build node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64 \
     --build-version "$app_version" --wsl-runtime "$runtime" --output-dir "$out"
   local installer="$out/T3-Code-$app_version-x64.exe"
