@@ -62,6 +62,7 @@
   "ee013911cb499b1e": "Verknüpfte Pull Requests",
   "ee6c5844f9bfa854": "Mit Gast teilen",
   "338147cdb95ab166": "Auf einem anderen Rechner fortsetzen",
+  "41c78e5f7adb11e2": "Projektspeicher",
   "73ec94623d406aa9": "Ohne Projekt fortfahren",
   "498701a5b08b60f0": "Thread in ein Projekt verschieben",
   "a2b6a9bf7a33afb7": "Projektordner ändern",
@@ -105,6 +106,24 @@
   "34cdfb23f52ff218": "Wähle zuerst ein Projekt.",
   "a2a632e48a4cb54c": "Dieses Projekt ist noch nicht geladen.",
   "8ad88d03b55218b9": "In dieser Umgebung ist kein Modell verfügbar.",
+  "59e61e665099eea4": "Aus",
+  "4e9632c0e1b723b3": "Schreibgeschützt",
+  "fe4fed2d3fded5ff": "Automatisch",
+  "9b0d69dc16755d85": "Projektspeicher weder einfügen noch erfassen.",
+  "2e42f270c1f3168c": "Vorhandenen Projektspeicher in neue Züge einfügen, ohne neue Einträge zu erfassen.",
+  "621ccc7c7d8deeee": "Projektspeicher einfügen und Entscheidungen, Erkenntnisse sowie Indexeinträge asynchron erfassen.",
+  "6905226d5949df0e": "Entscheidungen",
+  "e11283845e2ee940": "Erkenntnisse",
+  "20d088dcf01c8b7b": "Index",
+  "2be8d07ebdb789ca": "Alle",
+  "962223d5086a5055": "Archiviert",
+  "fb7a00c0de11011c": "Gast-Freigabe-Threads können Projektspeicher weder lesen, einfügen noch erfassen.",
+  "dbfa07df63a827c7": "Durch Webhooks ausgelöste Threads sind vom Projektspeicher isoliert.",
+  "bd2ffc55ad892787": "Aufgaben verknüpfter Umgebungen sind vom Projektspeicher isoliert.",
+  "94478db34b43bd0d": "Temporäre Threads ohne Projekt verwenden keinen Projektspeicher.",
+  "7f7ed04379e98cb0": "Projektspeicher ist nur in lokalen Umgebungen aktiviert.",
+  "b0a0c24f46890bce": "Diese Verbindung hat keine Berechtigung für den Zugriff auf den Projektspeicher.",
+  "d65f40f5e7b2fae3": "Dieser Thread ist vom Projektspeicher isoliert.",
   "adfbaeb670de7c00": "Entwürfe bleiben in dieser Sitzung erhalten, konnten aber nicht auf diesem Gerät gespeichert werden.",
   "fc1c573f44c6329b": "Der Thread konnte nicht gestartet werden.",
   "09c44e6aaef78c23": "Der Pull Request konnte nicht ausgecheckt werden.",
@@ -328,18 +347,6 @@
   "79be67c8885af022": "Neu verbinden",
   "d3525873a1d4f72a": "Neuer Tab",
   "25ac3bfd75b701a9": ["Neues Gerät bei ", ["environment"], " angemeldet"],
-  "eafabd7f251f7a5b": [
-    "Neues Gerät bei ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Umgebung"],
-        "other": [["count"], " Umgebungen"]
-      }
-    ],
-    " angemeldet"
-  ],
   "dc169b011b0738a6": [
     ["device"],
     " hat sich über ",
@@ -358,25 +365,6 @@
     " sich über ",
     ["product"],
     " verbunden. Warst du das nicht, entferne sie in T3 Code auf diesem Computer unter Einstellungen → Zugriff."
-  ],
-  "264a434905bff2fe": [
-    ["device"],
-    " hat sich über ",
-    ["product"],
-    " verbunden. Warst du das nicht, entferne es in T3 Code auf jedem Computer unter Einstellungen → Zugriff."
-  ],
-  "6d9f3fb9c7f97392": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " Gerät hat"],
-        "other": [["count"], " Geräte haben"]
-      }
-    ],
-    " sich über ",
-    ["product"],
-    " verbunden. Warst du das nicht, entferne sie in T3 Code auf jedem Computer unter Einstellungen → Zugriff."
   ],
   "1b724aa461039271": "Ablehnen",
   "24cb27df6ff1c9fc": "Genehmigen",
@@ -917,6 +905,25 @@
   "1d6d1bc6b624d711": "Als Markdown kopieren",
   "83d282f3430621a8": "Bild-URL kopieren",
   "63be85f17b77b3ff": "Bild-URLs kopieren",
+  "958e48310991ec15": "Projektspeichermodus konnte nicht aktualisiert werden",
+  "4f6f8b15315d1da7": "Ein Fehler ist aufgetreten.",
+  "c2e518c0526189af": "Weitere Speichereinträge konnten nicht geladen werden",
+  "983401866fec6e2d": [
+    "v",
+    ["revision"],
+    " · ",
+    ["activeCount"],
+    " aktiv · ",
+    ["archivedCount"],
+    " archiviert"
+  ],
+  "b8c3967e1a2dc2ea": "Speicher isoliert",
+  "ec6dfb10449c5631": "Projektspeicher wird geladen…",
+  "9bc4994415a952cd": "Keine archivierten Speichereinträge",
+  "f9c9de9af744e333": "Noch keine Projektspeichereinträge",
+  "a461a0a8db2f60d4": "Stellen Sie den Projektspeicher auf Schreibgeschützt oder Automatisch, um Entscheidungen, Erkenntnisse und Indexnotizen über Threads hinweg zu teilen.",
+  "deeb6e612b2a8573": "Verifizierte Entscheidungen, Erkenntnisse und Indexnotizen erscheinen hier als schreibgeschütztes Markdown.",
+  "ee46afaceede2e48": ["v", ["revision"]],
   "b88b311fbef74019": "Beaufsichtigt",
   "1d90e83ff6260ec8": "Änderungen automatisch annehmen",
   "bad8d825cfbc6c4c": "Auto",
@@ -924,14 +931,14 @@
   "c64ab020a8d1c210": "Modell",
   "aaefb2f83f151149": "Standard",
   "0487e070e5500e83": "Veraltet",
+  "7c8d8879807f87f4": "Weniger anzeigen",
+  "31339673e5f0d894": "Mehr anzeigen",
   "9102cb0042528fe0": "Laufzeit",
   "7ea4418c69b344ce": "Optionen",
   "3affeaee1763fbcb": "Favoriten",
   "64f1aeaf473ec492": "Keine passenden Modelle",
   "7aad45683a1c4096": "Keine Lieblingsmodelle",
   "d6fc8b1c41dc890e": "Keine verfügbaren Modelle",
-  "056a7d2d40da10d3": "Nur Favoriten",
-  "3810eda57e4cf9bb": "Veraltete Modelle anzeigen",
   "c5d0d5f1f2266b17": "Modell suchen",
   "8c56b3d0091c0616": "aktuell",
   "7b40332712128cb9": "Worktree",
@@ -1007,7 +1014,6 @@
   "10f33cd033e597a3": [["environment"], " hat noch keine Projekte."],
   "a74eb96e6aa6c0f0": "Woran sollen wir arbeiten?",
   "c36c23be384f23a0": "Frag irgendwas",
-  "4f6f8b15315d1da7": "Ein Fehler ist aufgetreten.",
   "60bbf444f2350154": "Klonen konnte nicht abgebrochen werden",
   "2722434ea4c58f16": "Klonen konnte nicht wiederholt werden",
   "ee5d3169444bf0f9": "Projekt konnte nicht entfernt werden",
@@ -1503,8 +1509,6 @@
   "aab252b6f21fd9e3": "Bearbeiten",
   "a23adc330fb9a3a3": "Weniger anzeigen",
   "c269e209043238c5": "Mehr anzeigen",
-  "7c8d8879807f87f4": "Weniger anzeigen",
-  "31339673e5f0d894": "Mehr anzeigen",
   "9ff8fea51677383d": "Checks abgeschlossen",
   "157fff4c984665e4": "Checks fehlgeschlagen",
   "e4069c27c3532b77": "Checks laufen",
@@ -2496,6 +2500,13 @@
   "4f45df35356752d3": "Deine Nachricht erreicht den Agenten sofort und ändert, woran er arbeitet.",
   "c6b68b5251170cac": "Während der Agent läuft",
   "d0d51de28c6c1199": "Langes Drücken auf Senden, das einmalig die andere Option verwendet, ist noch nicht verfügbar.",
+  "aafa0103b4417be4": "Für dieses Projekt explizit deaktiviert.",
+  "7d4462a3c8b460cb": "Für dieses Projekt überschrieben.",
+  "91cf62d2ac98ffe9": "Von der Umgebungseinstellung geerbt.",
+  "395d7976320d4e58": "Integrierter Standardwert (Aus) wird verwendet.",
+  "11c522fba8ad066f": ["Erben (", ["mode"], ")"],
+  "df0f648a4dd97400": "Umgebungsstandard für den Projektspeicher verwenden.",
+  "96c0c5d0c4c0d964": "Projektspeicher durchsuchen",
   "b752d257b98e76e8": "Git-Repository",
   "bf3283f05a785a2d": "Ordner",
   "e9e59cea46148bff": "Fehlt",
@@ -2537,6 +2548,7 @@
   "8ae0bbf23e82945a": "Checkouts",
   "a7e28cc09bb85621": "Checkout entfernen",
   "9d1ed461ed54d833": ["Repositorys · ", ["environment"]],
+  "432dcb035dc005b7": ["Projektspeicher · ", ["environment"]],
   "538d8a4caf440163": "Wähle eine verbundene Umgebung.",
   "70637b2572ccdabd": "Eingeschränkte Berechtigungen",
   "edfb4e1dda239c75": [
@@ -2895,6 +2907,8 @@
   "92163b55f329fb76": "checkouts",
   "f415917ac79f4005": "projekt löschen",
   "14667782b208ab22": "anheften",
+  "e2e81c75d9270baa": "projektspeicher",
+  "9e09d40ef2078af9": "speicher",
   "56dd442cf27bf0b9": "archivieren",
   "4dea9f4f2a3499b3": "pull requests",
   "0be5e0749250664d": "agenten-credits",
@@ -6071,6 +6085,66 @@
       {
         "one": ["Versucht, das Design ", ["count"], "-mal festzulegen"],
         "other": ["Versucht, das Design ", ["count"], "-mal festzulegen"]
+      }
+    ]
+  ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["MCP-Server ", ["count"], "-mal geprüft"],
+        "other": ["MCP-Server ", ["count"], "-mal geprüft"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, MCP-Server ", ["count"], "-mal zu prüfen"],
+        "other": ["Versucht, MCP-Server ", ["count"], "-mal zu prüfen"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["", ["count"], " MCP-Server eingerichtet"],
+        "other": ["", ["count"], " MCP-Server eingerichtet"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], " MCP-Server einzurichten"],
+        "other": ["Versucht, ", ["count"], " MCP-Server einzurichten"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["", ["count"], " MCP-Server entfernt"],
+        "other": ["", ["count"], " MCP-Server entfernt"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], " MCP-Server zu entfernen"],
+        "other": ["Versucht, ", ["count"], " MCP-Server zu entfernen"]
       }
     ]
   ],
@@ -9692,6 +9766,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "MCP-Server aufgelistet",
+        "declined": "Auflisten der MCP-Server abgelehnt",
+        "failed": "MCP-Server konnten nicht aufgelistet werden",
+        "inProgress": "MCP-Server werden aufgelistet",
+        "other": "MCP-Server werden aufgelistet",
+        "stopped": "Auflisten der MCP-Server abgebrochen"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "MCP-Server eingerichtet",
+        "declined": "Einrichten des MCP-Servers abgelehnt",
+        "failed": "MCP-Server konnte nicht eingerichtet werden",
+        "inProgress": "MCP-Server wird eingerichtet",
+        "other": "MCP-Server wird eingerichtet",
+        "stopped": "Einrichten des MCP-Servers abgebrochen"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "MCP-Server entfernt",
+        "declined": "Entfernen des MCP-Servers abgelehnt",
+        "failed": "MCP-Server konnte nicht entfernt werden",
+        "inProgress": "MCP-Server wird entfernt",
+        "other": "MCP-Server wird entfernt",
+        "stopped": "Entfernen des MCP-Servers abgebrochen"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -10102,6 +10218,9 @@
   "4dd1e2dd1d52ded5": "Umgebungseinstellungen aktualisieren",
   "ed540e076c53684e": "Designs lesen",
   "d2adc348f98c2ee6": "Design festlegen",
+  "97c5edf5963a188d": "MCP-Server auflisten",
+  "eb9a5eca00ab1289": "MCP-Server einrichten",
+  "8c543c73a3b7c3f5": "MCP-Server entfernen",
   "5d0073f8f89c6872": "Projekt-Thread starten",
   "4409a4deca3eda41": "Projekte auflisten",
   "f9e808763f69d497": "Projekt lesen",
@@ -10971,6 +11090,37 @@
   "607d719bf7cd6933": [["environment"], " aktivieren"],
   "a35685d9ad9de747": "Verknüpfte Cloud-Umgebungen werden geladen.",
   "91ca3ba7b2f9d6b6": "Keine weiteren verknüpften Cloud-Umgebungen.",
+  "eafabd7f251f7a5b": [
+    "Neues Gerät bei ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Umgebung"],
+        "other": [["count"], " Umgebungen"]
+      }
+    ],
+    " angemeldet"
+  ],
+  "264a434905bff2fe": [
+    ["device"],
+    " hat sich über ",
+    ["product"],
+    " verbunden. Warst du das nicht, entferne es in T3 Code auf jedem Computer unter Einstellungen → Zugriff."
+  ],
+  "6d9f3fb9c7f97392": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Gerät hat"],
+        "other": [["count"], " Geräte haben"]
+      }
+    ],
+    " sich über ",
+    ["product"],
+    " verbunden. Warst du das nicht, entferne sie in T3 Code auf jedem Computer unter Einstellungen → Zugriff."
+  ],
   "30da3cd3e5597bc9": "Was du versuchen kannst",
   "561f8e3097bf9636": ["Details für ", ["environment"], " einklappen"],
   "e3bd74271920fc48": ["Details für ", ["environment"], " ausklappen"],
@@ -11274,6 +11424,13 @@
   "8451b629b604f32b": [["width"], " Punkte breit"],
   "f5e7433b460e2114": "Projekt nicht hinzugefügt",
   "3b89afbe41e33667": "Ordnerpfad",
+  "2d7f6e7a5ec0529a": "Diese Verbindung hat keine Berechtigung für den Zugriff auf den Projektspeicher.",
+  "d7bd130544150682": "Speicher isoliert",
+  "3bf4af5f438fccba": "Keine archivierten Speichereinträge",
+  "ec9c293987078b80": "Noch keine Projektspeichereinträge",
+  "0ec796efdee113fc": "Stellen Sie den Projektspeicher auf Schreibgeschützt oder Automatisch, um Entscheidungen, Erkenntnisse und Indexnotizen über Threads hinweg zu teilen.",
+  "e20132c2152868a8": "Verifizierte Entscheidungen, Erkenntnisse und Indexnotizen erscheinen hier als schreibgeschütztes Markdown.",
+  "9e0e71048f2e77ca": "Archiviert",
   "d9d9a3d7a0cf8739": ["PR #", ["number"]],
   "a648ff3ea5ccb1f3": "Kopieren fehlgeschlagen",
   "3446540566683f55": "Eine Person erwähnen",
@@ -11840,6 +11997,7 @@
   "cc6d88f9820517a8": "Aktualisiere die Desktop-App auf diesem Rechner.",
   "41b67c1c5549c994": [["product"], " auf diesem Rechner aktualisieren und neu starten."],
   "3ca016f9b59fd6a9": "Anbieterstatus aktualisiert.",
+  "c7be3e865037c746": "Modelle werden geladen...",
   "765b349b61bb515d": "Diese Umgebung ist auf diesem Gerät nicht mehr gespeichert.",
   "7489306a36fff015": "Verbinde diese Umgebung, um sie zu verwalten.",
   "3acb3ded546dd009": [
@@ -11931,6 +12089,7 @@
   "16bc6f6dc21e6167": "Wähle eine verbundene Umgebung.",
   "229961ee1c32a532": "Eingeschränkte Berechtigungen",
   "7cc151a4ae532ee7": "Konfiguriere einen Anbieter mit In-App-Anmeldung in den Einstellungen im Web oder auf dem Desktop.",
+  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop.",
   "4072ed310308636f": [
     "Gib den Code ",
     {
@@ -12723,13 +12882,16 @@
   "eb063890f20c2cbb": "Katalog",
   "a146ee1d9ef69ff7": "Ausgeblendete Modelle verwalten",
   "645c4ef157beeaf7": "Modelle konnten nicht aktualisiert werden",
+  "400940172fcf922f": ["Modelle für ", ["provider"], " werden geladen..."],
   "8f650c2c0ab967fd": "Reasoning wird per Prompt gesteuert",
   "0492d000917ad57f": "Dein Prompt enthält „ultrathink“ im Text. Entferne es, um diese Option zu ändern.",
   "cd31d4062208981f": "Alle Anbieter",
   "fd0e3dabf28f6c06": "Thread-Einstellungen",
   "92482884b20a2264": "Thread-Einstellungen abbrechen",
   "686ff5c5493e3e5b": "Modellfilter",
+  "056a7d2d40da10d3": "Nur Favoriten",
   "c1899370994a56c8": "Anbieter",
+  "3810eda57e4cf9bb": "Veraltete Modelle anzeigen",
   "6981a79a41fb2188": "Speichern",
   "58ca2fa0558f5710": "Fertig",
   "44e006e05711cd76": "Option",
@@ -13471,113 +13633,5 @@
   "1ab119761e56e578": "Legt helle und dunkle Darstellung fest",
   "24acaf6376f08666": ["Design ", ["theme"]],
   "fc81bc22e1922b68": ["Darstellung ", ["mode"]],
-  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt.",
-  "8c543c73a3b7c3f5": "MCP-Server entfernen",
-  "97c5edf5963a188d": "MCP-Server auflisten",
-  "aef5df95b3f3c660": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["MCP-Server ", ["count"], "-mal geprüft"],
-        "other": ["MCP-Server ", ["count"], "-mal geprüft"]
-      }
-    ]
-  ],
-  "51963f5d0bd9ccdf": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "MCP-Server aufgelistet",
-        "declined": "Auflisten der MCP-Server abgelehnt",
-        "failed": "MCP-Server konnten nicht aufgelistet werden",
-        "inProgress": "MCP-Server werden aufgelistet",
-        "other": "MCP-Server werden aufgelistet",
-        "stopped": "Auflisten der MCP-Server abgebrochen"
-      }
-    ]
-  ],
-  "b4bd920198f2446f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["", ["count"], " MCP-Server entfernt"],
-        "other": ["", ["count"], " MCP-Server entfernt"]
-      }
-    ]
-  ],
-  "eb9a5eca00ab1289": "MCP-Server einrichten",
-  "e6cda34a73899236": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "MCP-Server eingerichtet",
-        "declined": "Einrichten des MCP-Servers abgelehnt",
-        "failed": "MCP-Server konnte nicht eingerichtet werden",
-        "inProgress": "MCP-Server wird eingerichtet",
-        "other": "MCP-Server wird eingerichtet",
-        "stopped": "Einrichten des MCP-Servers abgebrochen"
-      }
-    ]
-  ],
-  "e9b9f9db57cc859f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["", ["count"], " MCP-Server eingerichtet"],
-        "other": ["", ["count"], " MCP-Server eingerichtet"]
-      }
-    ]
-  ],
-  "5ab61492f25b40ff": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "MCP-Server entfernt",
-        "declined": "Entfernen des MCP-Servers abgelehnt",
-        "failed": "MCP-Server konnte nicht entfernt werden",
-        "inProgress": "MCP-Server wird entfernt",
-        "other": "MCP-Server wird entfernt",
-        "stopped": "Entfernen des MCP-Servers abgebrochen"
-      }
-    ]
-  ],
-  "f80b4b6d124f8863": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Versucht, ", ["count"], " MCP-Server einzurichten"],
-        "other": ["Versucht, ", ["count"], " MCP-Server einzurichten"]
-      }
-    ]
-  ],
-  "b9a1b086b2f18ed6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Versucht, ", ["count"], " MCP-Server zu entfernen"],
-        "other": ["Versucht, ", ["count"], " MCP-Server zu entfernen"]
-      }
-    ]
-  ],
-  "888e374f90f72c5c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Versucht, MCP-Server ", ["count"], "-mal zu prüfen"],
-        "other": ["Versucht, MCP-Server ", ["count"], "-mal zu prüfen"]
-      }
-    ]
-  ],
-  "c7be3e865037c746": "Modelle werden geladen...",
-  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop.",
-  "400940172fcf922f": ["Modelle für ", ["provider"], " werden geladen..."]
+  "8d545d54c0a9e950": "Die Befehle, Bearbeitungen und Suchen ausblenden, die Agenten ausführen. „Erfolgreiche ausblenden“ behält Fehler. „Zen“ zeigt nur endgültige Antworten. Genehmigungen, Fragen und Fehler werden immer angezeigt."
 }

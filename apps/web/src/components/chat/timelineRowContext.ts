@@ -11,6 +11,8 @@ import {
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2TurnItem,
+  type ProjectMemoryEntry,
+  type ProjectMemoryEntryId,
   type RunAttemptId,
   type ScopedThreadRef,
   type ServerProviderSkill,
@@ -105,6 +107,8 @@ export interface TimelineRowSharedState {
   onRetryWorkspacePreparation: ((runId: RunId) => void) | null;
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
+  projectMemoryEntriesByRunId?: ReadonlyMap<RunId, ReadonlyArray<ProjectMemoryEntry>> | undefined;
+  onOpenProjectMemoryEntry?: ((entryId: ProjectMemoryEntryId) => void) | undefined;
   workGroupViewState: WorkGroupViewState;
 }
 

@@ -131,7 +131,10 @@ import * as PortScanner from "../../preview/PortScanner.ts";
 import { getCodexServiceTierOptionValue } from "../../codexModelOptions.ts";
 import { ServerConfig } from "../../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { buildCodexAdditionalContext } from "../../provider/CodexDeveloperInstructions.ts";
+import {
+  buildCodexAdditionalContext,
+  formatCodexUntrustedAppContextEntries,
+} from "../../provider/CodexDeveloperInstructions.ts";
 import {
   describeMcpElicitation,
   toMcpElicitationResponse,
@@ -1017,9 +1020,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
           ].find(isCodexCyberAccessProgram);
     // MCP-written app context must be quoted user input, not developer instructions.
     const appContext = Object.fromEntries(
-      (input.appContext ?? []).map((entry) => [
+      formatCodexUntrustedAppContextEntries(input.appContext ?? []).map((entry) => [
         entry.key,
-        { kind: "untrusted" as const, value: entry.text },
+        { kind: "untrusted" as const, value: entry.value },
       ]),
     );
     const t3Context =
@@ -9060,6 +9063,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             return withStartupPhase(session);
           },
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          compactionPreservesAppContext: () => compactionKeepsAdditionalContext,
           canReuseContextUsage: canReuseCodexContextUsage,
           normalizeThreadLoadModelSelection: normalizeCodexThreadLoadModelSelection,
           // Exec sessions, background terminals and subagents all live in the app-server process.
@@ -9389,9 +9393,9 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               // turn/steer takes no additionalContext, so notes the thread has not been sent go
               // as quoted user input, the way restoreAdditionalContext resends them.
               const sentContext = (yield* Ref.get(additionalContextByThread)).get(threadId);
-              const unsentNotes = (turnInput.appContext ?? []).filter(
-                (entry) => sentContext?.[entry.key]?.value !== entry.text,
-              );
+              const unsentNotes = formatCodexUntrustedAppContextEntries(
+                turnInput.appContext ?? [],
+              ).filter((entry) => sentContext?.[entry.key]?.value !== entry.value);
               // Register before sending: Codex can record the steer before it answers the request.
               const clientUserMessageId = turnInput.message.messageId;
               const pendingSteers = (activeTurn.pendingSteers ??= new Map());
@@ -9412,7 +9416,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                   input: [
                     ...unsentNotes.map((entry) => ({
                       type: "text" as const,
-                      text: `<external_${entry.key}>${entry.text}</external_${entry.key}>`,
+                      text: `<external_${entry.key}>${entry.value}</external_${entry.key}>`,
                     })),
                     ...codexInput,
                   ],
@@ -9434,7 +9438,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                     ...Object.fromEntries(
                       unsentNotes.map((entry) => [
                         entry.key,
-                        { kind: "untrusted" as const, value: entry.text },
+                        { kind: "untrusted" as const, value: entry.value },
                       ]),
                     ),
                   });

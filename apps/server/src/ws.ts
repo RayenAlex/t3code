@@ -42,6 +42,8 @@ import {
   AuthAccessStreamError,
   type AuthAccessStreamEvent,
   AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
@@ -95,6 +97,16 @@ import {
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   ProjectMutationError,
+  type ProjectId,
+  ProjectMemoryError,
+  PROJECT_MEMORY_MAX_PAGE_LIMIT,
+  PROJECT_MEMORY_MAX_RESPONSE_BYTES,
+  type ProjectMemoryAccessDenialReason,
+  type ProjectMemoryAccessSummary,
+  type ProjectMemoryGetFrozenSnapshotResult,
+  ProjectMemoryListEntriesResult,
+  type ProjectMemorySummary,
+  utf8ByteLength,
   ProviderUploadFeedbackError,
   ProviderSetupError,
   RelayClientInstallFailedError,
@@ -251,6 +263,8 @@ import { linkCreatedPullRequest } from "./git/linkCreatedPullRequest.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
+import * as ProjectMemoryAccessPolicy from "./projectMemory/ProjectMemoryAccessPolicy.ts";
+import * as ProjectMemoryService from "./projectMemory/ProjectMemoryService.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
@@ -1549,6 +1563,66 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
   },
 );
 
+const encodeProjectMemoryListEntriesJson = Schema.encodeSync(
+  Schema.fromJsonString(ProjectMemoryListEntriesResult),
+);
+
+function blockedProjectMemorySummary(
+  projectId: ProjectId,
+  access: ProjectMemoryAccessSummary,
+): ProjectMemorySummary {
+  return {
+    projectId,
+    mode: "off",
+    modeOrigin: "default",
+    explicitOff: false,
+    revision: 0,
+    generation: 0,
+    activeCount: 0,
+    archivedCount: 0,
+    categoryCounts: { DECISIONS: 0, LESSONS: 0, INDEX: 0 },
+    canRestoreClear: false,
+    access,
+    updatedAt: null,
+  };
+}
+
+function blockedProjectMemoryListEntries(
+  projectId: ProjectId,
+  access: ProjectMemoryAccessSummary,
+): ProjectMemoryListEntriesResult {
+  return {
+    projectId,
+    mode: "off",
+    modeOrigin: "default",
+    revision: 0,
+    generation: 0,
+    entries: [],
+    nextCursor: null,
+    totalCount: 0,
+    activeCount: 0,
+    archivedCount: 0,
+    categoryCounts: { DECISIONS: 0, LESSONS: 0, INDEX: 0 },
+    truncated: false,
+    access,
+    updatedAt: null,
+  };
+}
+
+function blockedProjectMemoryFrozenSnapshot(
+  projectId: ProjectId,
+  threadId: ThreadId,
+  access: ProjectMemoryAccessSummary,
+): ProjectMemoryGetFrozenSnapshotResult {
+  return {
+    projectId,
+    threadId,
+    mode: "off",
+    access,
+    snapshot: null,
+  };
+}
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -1657,6 +1731,119 @@ export const layerWsRpc = (
       const keybindings = yield* Keybindings.Keybindings;
       const featureFlags = yield* FeatureFlags.FeatureFlags;
       const environmentTheme = yield* EnvironmentTheme.EnvironmentThemeService;
+      const projectMemory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectMemoryAccessPolicy = yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
+      const callerScopes = new Set<AuthEnvironmentScope>(currentSession.scopes);
+      const readAccessDenied = (projectId: ProjectId, reason: ProjectMemoryAccessDenialReason) =>
+        new ProjectMemoryError({
+          code: "access_denied",
+          message: `Project memory access denied (${reason}).`,
+          projectId,
+          denialReason: reason,
+        });
+      const isSourceIsolationReason = (reason: ProjectMemoryAccessDenialReason | null): boolean =>
+        reason === "guest_share" ||
+        reason === "external_webhook" ||
+        reason === "link_origin" ||
+        reason === "scratch_project";
+      const authorizeProjectMemoryManage = (
+        projectId: ProjectId,
+        requiredScope: AuthEnvironmentScope,
+      ) =>
+        projectMemoryAccessPolicy.assertAccess({
+          operation: "rpc_manage",
+          projectId,
+          route: "ws",
+          callerScopes,
+          requiredScope,
+        });
+      const getProjectMemorySummary = Effect.fn("ws.projectMemory.getSummary")(function* (
+        input: Parameters<typeof projectMemory.getSummary>[0],
+      ) {
+        const evaluation = yield* projectMemoryAccessPolicy.evaluateAccess({
+          operation: "rpc_read",
+          projectId: input.projectId,
+          threadId: input.threadId,
+          route: "ws",
+          callerScopes,
+          requiredScope: AuthOrchestrationReadScope,
+        });
+        if (evaluation.access.decision === "blocked" && evaluation.access.reason !== "mode_off") {
+          const reason = evaluation.access.reason ?? "unknown_project";
+          if (isSourceIsolationReason(reason)) {
+            return blockedProjectMemorySummary(input.projectId, evaluation.access);
+          }
+          return yield* readAccessDenied(input.projectId, reason);
+        }
+        return yield* projectMemory.getSummary(input);
+      });
+      const listProjectMemoryEntries = Effect.fn("ws.projectMemory.listEntries")(function* (
+        input: Parameters<typeof projectMemory.listEntries>[0],
+      ) {
+        if (
+          input.limit !== undefined &&
+          (!Number.isInteger(input.limit) ||
+            input.limit < 1 ||
+            input.limit > PROJECT_MEMORY_MAX_PAGE_LIMIT)
+        ) {
+          return yield* new ProjectMemoryError({
+            code: "budget_exceeded",
+            message: `Project memory page limit must be between 1 and ${PROJECT_MEMORY_MAX_PAGE_LIMIT}.`,
+            projectId: input.projectId,
+          });
+        }
+        const evaluation = yield* projectMemoryAccessPolicy.evaluateAccess({
+          operation: "rpc_read",
+          projectId: input.projectId,
+          threadId: input.threadId,
+          route: "ws",
+          callerScopes,
+          requiredScope: AuthOrchestrationReadScope,
+        });
+        if (evaluation.access.decision === "blocked" && evaluation.access.reason !== "mode_off") {
+          const reason = evaluation.access.reason ?? "unknown_project";
+          if (isSourceIsolationReason(reason)) {
+            return blockedProjectMemoryListEntries(input.projectId, evaluation.access);
+          }
+          return yield* readAccessDenied(input.projectId, reason);
+        }
+        const result = yield* projectMemory.listEntries(input);
+        if (
+          utf8ByteLength(encodeProjectMemoryListEntriesJson(result)) >
+          PROJECT_MEMORY_MAX_RESPONSE_BYTES
+        ) {
+          return yield* new ProjectMemoryError({
+            code: "budget_exceeded",
+            message: `Project memory list response exceeds ${PROJECT_MEMORY_MAX_RESPONSE_BYTES} bytes.`,
+            projectId: input.projectId,
+          });
+        }
+        return result;
+      });
+      const getProjectMemoryFrozenSnapshot = Effect.fn("ws.projectMemory.getFrozenSnapshot")(
+        function* (input: Parameters<typeof projectMemory.getFrozenSnapshot>[0]) {
+          const evaluation = yield* projectMemoryAccessPolicy.evaluateAccess({
+            operation: "rpc_read",
+            projectId: input.projectId,
+            threadId: input.threadId,
+            route: "ws",
+            callerScopes,
+            requiredScope: AuthOrchestrationReadScope,
+          });
+          if (evaluation.access.decision === "blocked" && evaluation.access.reason !== "mode_off") {
+            const reason = evaluation.access.reason ?? "unknown_project";
+            if (isSourceIsolationReason(reason)) {
+              return blockedProjectMemoryFrozenSnapshot(
+                input.projectId,
+                input.threadId,
+                evaluation.access,
+              );
+            }
+            return yield* readAccessDenied(input.projectId, reason);
+          }
+          return yield* projectMemory.getFrozenSnapshot(input);
+        },
+      );
       const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
@@ -4086,6 +4273,51 @@ export const layerWsRpc = (
               Stream.concat(Stream.make(latest), changes),
             ),
           ),
+        [WS_METHODS.projectMemoryGetSummary]: getProjectMemorySummary,
+        [WS_METHODS.projectMemoryListEntries]: listProjectMemoryEntries,
+        [WS_METHODS.projectMemoryGetFrozenSnapshot]: getProjectMemoryFrozenSnapshot,
+        [WS_METHODS.projectMemorySetMode]: (input) =>
+          authorizeProjectMemoryManage(input.projectId, AuthSettingsWriteScope).pipe(
+            Effect.andThen(() => projectMemory.setMode(input)),
+          ),
+        [WS_METHODS.projectMemoryArchiveEntry]: (input) =>
+          authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
+            Effect.andThen(() => projectMemory.archive(input)),
+          ),
+        [WS_METHODS.projectMemoryRestoreEntry]: (input) =>
+          authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
+            Effect.andThen(() => projectMemory.restore(input)),
+          ),
+        [WS_METHODS.projectMemoryClear]: (input) =>
+          authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
+            Effect.andThen(() => projectMemory.clear(input)),
+          ),
+        [WS_METHODS.projectMemoryRestoreCleared]: (input) =>
+          authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
+            Effect.andThen(() => projectMemory.restoreCleared(input)),
+          ),
+        [WS_METHODS.projectMemoryPurge]: (input) =>
+          authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
+            Effect.andThen(() => projectMemory.purge(input)),
+          ),
+        [WS_METHODS.projectMemoryExportMarkdown]: (input) =>
+          authorizeProjectMemoryManage(
+            input.projectId,
+            input.writeManagedFile === true
+              ? AuthOrchestrationOperateScope
+              : AuthOrchestrationReadScope,
+          ).pipe(
+            Effect.tap(() =>
+              callerScopes.has(AuthOrchestrationReadScope)
+                ? Effect.void
+                : Effect.fail(readAccessDenied(input.projectId, "insufficient_scope")),
+            ),
+            Effect.andThen(() => projectMemory.exportMarkdown(input)),
+          ),
+        [WS_METHODS.projectMemoryImportMarkdown]: (input) =>
+          authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
+            Effect.andThen(() => projectMemory.importMarkdown(input)),
+          ),
       });
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
       const otherHandlers: Pick<typeof handlers, Exclude<ServerWsRpc, SplitWsRpc>["_tag"]> =
@@ -4121,6 +4353,8 @@ export const layer = Layer.unwrap(
     const peerThreadRelay = yield* PeerThreadRelay.PeerThreadRelay;
     const peerClientPairing = yield* PeerClientPairing.PeerClientPairing;
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
+    const projectMemory = yield* ProjectMemoryService.ProjectMemoryService;
+    const projectMemoryAccessPolicy = yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -4200,51 +4434,52 @@ export const layer = Layer.unwrap(
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.
-              Layer.provide(DefectReporter.layer),
-              Layer.provide(AcpRegistrySessions.layer),
-              Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
-              // Installs outlive the connection that started them and lock across clients.
               Layer.provide(
-                Layer.succeed(
-                  ProviderMaintenanceRunner.ProviderMaintenanceRunner,
-                  providerMaintenanceRunner,
-                ),
-              ),
-              Layer.provide(Layer.succeed(NpmRelease.NpmRelease, npmRelease)),
-              Layer.provide(Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate)),
-              Layer.provide(Layer.succeed(AgyMonitorService.AgyMonitorService, agyMonitor)),
-              // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
-              Layer.provide(Layer.succeed(PullRequestService.PullRequestService, pullRequests)),
-              Layer.provide(Layer.succeed(IssueService.IssueService, issues)),
-              Layer.provide(Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues)),
-              Layer.provide(
-                Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
-              ),
-              Layer.provide(OtlpEndpointCheck.layer),
-              Layer.provide(
-                Layer.succeed(
-                  PullRequestReviewGuideService.PullRequestReviewGuideService,
-                  reviewGuides,
-                ),
-              ),
-              Layer.provide(Layer.succeed(PeerLinks.PeerLinks, peerLinks)),
-              Layer.provide(Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests)),
-              Layer.provide(Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay)),
-              Layer.provide(Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing)),
-              Layer.provide(Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff)),
-              Layer.provide(
-                SourceControlDiscovery.layer.pipe(
-                  Layer.provide(
-                    SourceControlProviderRegistry.layer.pipe(
-                      Layer.provide(SourceControlBuiltInDrivers.layer),
-                      Layer.provideMerge(GitVcsDriver.layer),
-                      Layer.provide(
-                        VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
+                Layer.mergeAll(
+                  DefectReporter.layer,
+                  AcpRegistrySessions.layer,
+                  OtlpEndpointCheck.layer,
+                  // Installs outlive the connection that started them and lock across clients.
+                  Layer.succeed(
+                    ProviderMaintenanceRunner.ProviderMaintenanceRunner,
+                    providerMaintenanceRunner,
+                  ),
+                  Layer.succeed(NpmRelease.NpmRelease, npmRelease),
+                  Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate),
+                  Layer.succeed(AgyMonitorService.AgyMonitorService, agyMonitor),
+                  // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
+                  Layer.succeed(PullRequestService.PullRequestService, pullRequests),
+                  Layer.succeed(IssueService.IssueService, issues),
+                  Layer.succeed(ThreadIssueService.ThreadIssueService, threadIssues),
+                  Layer.succeed(IssueTrackerConnections.IssueTrackerConnections, issueTrackers),
+                  Layer.succeed(
+                    PullRequestReviewGuideService.PullRequestReviewGuideService,
+                    reviewGuides,
+                  ),
+                  Layer.succeed(PeerLinks.PeerLinks, peerLinks),
+                  Layer.succeed(PeerLinkRequests.PeerLinkRequests, peerLinkRequests),
+                  Layer.succeed(PeerThreadRelay.PeerThreadRelay, peerThreadRelay),
+                  Layer.succeed(PeerClientPairing.PeerClientPairing, peerClientPairing),
+                  Layer.succeed(ThreadHandoff.ThreadHandoff, threadHandoff),
+                  Layer.succeed(ProjectMemoryService.ProjectMemoryService, projectMemory),
+                  Layer.succeed(
+                    ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy,
+                    projectMemoryAccessPolicy,
+                  ),
+                  SourceControlDiscovery.layer.pipe(
+                    Layer.provide(
+                      SourceControlProviderRegistry.layer.pipe(
+                        Layer.provide(SourceControlBuiltInDrivers.layer),
+                        Layer.provideMerge(GitVcsDriver.layer),
+                        Layer.provide(
+                          VcsDriverRegistry.layer.pipe(Layer.provide(VcsProjectConfig.layer)),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
+              Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
             ),
           ),
         );

@@ -113,6 +113,7 @@ export function handoffBudget(input: {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly nativeContextEstimate: number;
   readonly modelContextWindow?: number | undefined;
+  readonly additionalContextBytes?: number | undefined;
 }): number {
   const usage = input.providerThread.contextUsage;
   const window = Math.min(
@@ -122,7 +123,9 @@ export function handoffBudget(input: {
   );
   const native = usage?.usedTokens ?? input.nativeContextEstimate;
   const current =
-    Buffer.byteLength(JSON.stringify(input.userText)) + attachmentTokenAllowance(input.attachments);
+    Buffer.byteLength(JSON.stringify(input.userText)) +
+    attachmentTokenAllowance(input.attachments) +
+    Math.max(0, input.additionalContextBytes ?? 0);
   // A measured native session keeps compacting on its own, so it needs room for one turn, not a
   // quarter of its window. Small windows would otherwise reserve all of themselves for work.
   const workReserve = Math.min(

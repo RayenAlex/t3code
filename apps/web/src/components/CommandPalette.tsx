@@ -264,7 +264,10 @@ import {
   CommandPaletteThreadQueryContext,
   useCommandPaletteThreadItems,
 } from "./CommandPaletteThreadItems";
-import { useCommandPaletteSettingsItems } from "./CommandPaletteSettingsItems";
+import {
+  useCommandPaletteProjectMemoryItems,
+  useCommandPaletteSettingsItems,
+} from "./CommandPaletteSettingsItems";
 import { useCommandPaletteThemeItems } from "./CommandPaletteThemeItems";
 import {
   PORT_FORWARD_GROUP_PREFIX,
@@ -556,6 +559,21 @@ function OpenCommandPaletteDialog(props: {
   const activeThreadServerConfig = useServerConfigs().get(
     activeThread?.environmentId ?? ("" as EnvironmentId),
   );
+  const activeThreadProject = activeThread
+    ? (projects.find(
+        (project) =>
+          project.environmentId === activeThread.environmentId &&
+          project.id === activeThread.projectId,
+      ) ?? null)
+    : null;
+  const projectMemoryItems = useCommandPaletteProjectMemoryItems({
+    threadRef: activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+    projectId: activeThreadProject?.id ?? null,
+    projectTitle: activeThreadProject?.title ?? null,
+    isScratchProject:
+      activeThreadProject !== null &&
+      isScratchProject(activeThreadProject, activeThreadServerConfig?.scratchWorkspaceRoot ?? null),
+  });
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
@@ -1987,6 +2005,10 @@ function OpenCommandPaletteDialog(props: {
         });
       },
     });
+  }
+
+  if (projectMemoryItems.length > 0) {
+    actionItems.push(...projectMemoryItems);
   }
 
   const rootGroups = buildRootGroups({ actionItems, recentThreadItems }, messages);

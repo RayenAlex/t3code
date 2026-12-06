@@ -59,6 +59,7 @@
   "ee013911cb499b1e": "Länkade pull requests",
   "ee6c5844f9bfa854": "Dela med en gäst",
   "338147cdb95ab166": "Fortsätt på en annan dator",
+  "41c78e5f7adb11e2": "Projektminne",
   "73ec94623d406aa9": "Fortsätt utan projekt",
   "498701a5b08b60f0": "Flytta tråden till ett projekt",
   "a2b6a9bf7a33afb7": "Byt projektmapp",
@@ -98,6 +99,24 @@
   "34cdfb23f52ff218": "Välj ett projekt först.",
   "a2a632e48a4cb54c": "Projektet har inte lästs in än.",
   "8ad88d03b55218b9": "Ingen modell är tillgänglig i den här miljön.",
+  "59e61e665099eea4": "Av",
+  "4e9632c0e1b723b3": "Skrivskyddat",
+  "fe4fed2d3fded5ff": "Auto",
+  "9b0d69dc16755d85": "Injicera eller fånga inte projektminne.",
+  "2e42f270c1f3168c": "Injicera befintligt projektminne i nya turer utan att fånga nya poster.",
+  "621ccc7c7d8deeee": "Injicera projektminne och fånga beslut, lärdomar och indexposter asynkront.",
+  "6905226d5949df0e": "Beslut",
+  "e11283845e2ee940": "Lärdomar",
+  "20d088dcf01c8b7b": "Index",
+  "2be8d07ebdb789ca": "Alla",
+  "962223d5086a5055": "Arkiverade",
+  "fb7a00c0de11011c": "Gästdelade trådar kan inte läsa, injicera eller fånga projektminne.",
+  "dbfa07df63a827c7": "Trådar som utlöses av webhook är isolerade från projektminne.",
+  "bd2ffc55ad892787": "Uppgifter i länkade miljöer är isolerade från projektminne.",
+  "94478db34b43bd0d": "Tillfälliga trådar utan projekt använder inte projektminne.",
+  "7f7ed04379e98cb0": "Projektminne är endast aktiverat i lokala miljöer.",
+  "b0a0c24f46890bce": "Den här anslutningen saknar behörighet för projektminne.",
+  "d65f40f5e7b2fae3": "Den här tråden är isolerad från projektminne.",
   "adfbaeb670de7c00": "Utkasten behålls i den här sessionen men kunde inte sparas på den här enheten.",
   "fc1c573f44c6329b": "Tråden kunde inte startas.",
   "09c44e6aaef78c23": "Pull requesten kunde inte checkas ut.",
@@ -320,17 +339,6 @@
   "79be67c8885af022": "Återanslut",
   "d3525873a1d4f72a": "Ny flik",
   "25ac3bfd75b701a9": ["Ny enhet inloggad på ", ["environment"]],
-  "eafabd7f251f7a5b": [
-    "Ny enhet inloggad på ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " miljö"],
-        "other": [["count"], " miljöer"]
-      }
-    ]
-  ],
   "dc169b011b0738a6": [
     ["device"],
     " anslöt via ",
@@ -349,25 +357,6 @@
     " anslöt via ",
     ["product"],
     ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i T3 Code på den datorn."
-  ],
-  "264a434905bff2fe": [
-    ["device"],
-    " anslöt via ",
-    ["product"],
-    ". Om det inte var du, ta bort den under Inställningar → Åtkomst i T3 Code på varje dator."
-  ],
-  "6d9f3fb9c7f97392": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " enhet"],
-        "other": [["count"], " enheter"]
-      }
-    ],
-    " anslöt via ",
-    ["product"],
-    ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i T3 Code på varje dator."
   ],
   "1b724aa461039271": "Neka",
   "24cb27df6ff1c9fc": "Godkänn",
@@ -896,6 +885,25 @@
   "1d6d1bc6b624d711": "Kopiera som Markdown",
   "83d282f3430621a8": "Kopiera bild-URL",
   "63be85f17b77b3ff": "Kopiera bild-URL:er",
+  "958e48310991ec15": "Kunde inte uppdatera läget för projektminne",
+  "4f6f8b15315d1da7": "Ett fel uppstod.",
+  "c2e518c0526189af": "Kunde inte läsa in fler minnesposter",
+  "983401866fec6e2d": [
+    "v",
+    ["revision"],
+    " · ",
+    ["activeCount"],
+    " aktiva · ",
+    ["archivedCount"],
+    " arkiverade"
+  ],
+  "b8c3967e1a2dc2ea": "Minne isolerat",
+  "ec6dfb10449c5631": "Läser in projektminne…",
+  "9bc4994415a952cd": "Inga arkiverade minnesposter",
+  "f9c9de9af744e333": "Inga projektminnesposter ännu",
+  "a461a0a8db2f60d4": "Ändra projektminnet till Skrivskyddat eller Auto för att dela beslut, lärdomar och indexanteckningar mellan trådar.",
+  "deeb6e612b2a8573": "Verifierade beslut, lärdomar och indexanteckningar visas här som skrivskyddad Markdown.",
+  "ee46afaceede2e48": ["v", ["revision"]],
   "b88b311fbef74019": "Övervakat",
   "1d90e83ff6260ec8": "Godkänn ändringar automatiskt",
   "bad8d825cfbc6c4c": "Auto",
@@ -903,14 +911,14 @@
   "c64ab020a8d1c210": "Modell",
   "aaefb2f83f151149": "Standard",
   "0487e070e5500e83": "Äldre",
+  "7c8d8879807f87f4": "Visa färre",
+  "31339673e5f0d894": "Visa fler",
   "9102cb0042528fe0": "Körläge",
   "7ea4418c69b344ce": "Alternativ",
   "3affeaee1763fbcb": "Favoriter",
   "64f1aeaf473ec492": "Inga matchande modeller",
   "7aad45683a1c4096": "Inga favoritmodeller",
   "d6fc8b1c41dc890e": "Inga tillgängliga modeller",
-  "056a7d2d40da10d3": "Endast favoriter",
-  "3810eda57e4cf9bb": "Visa äldre modeller",
   "c5d0d5f1f2266b17": "Hitta en modell",
   "8c56b3d0091c0616": "aktuell",
   "7b40332712128cb9": "worktree",
@@ -986,7 +994,6 @@
   "10f33cd033e597a3": [["environment"], " har inga projekt än."],
   "a74eb96e6aa6c0f0": "Vad ska vi jobba med?",
   "c36c23be384f23a0": "Fråga vad som helst",
-  "4f6f8b15315d1da7": "Ett fel uppstod.",
   "60bbf444f2350154": "Det gick inte att avbryta kloningen",
   "2722434ea4c58f16": "Det gick inte att försöka klona igen",
   "ee5d3169444bf0f9": "Det gick inte att ta bort projektet",
@@ -1491,8 +1498,6 @@
   "aab252b6f21fd9e3": "Redigera",
   "a23adc330fb9a3a3": "Visa mindre",
   "c269e209043238c5": "Visa mer",
-  "7c8d8879807f87f4": "Visa färre",
-  "31339673e5f0d894": "Visa fler",
   "9ff8fea51677383d": "Kontrollerna är klara",
   "157fff4c984665e4": "Kontroller misslyckas",
   "e4069c27c3532b77": "Kontrollerna körs",
@@ -2504,6 +2509,13 @@
   "4f45df35356752d3": "Ditt meddelande når agenten direkt och ändrar det den arbetar med.",
   "c6b68b5251170cac": "Medan agenten körs",
   "d0d51de28c6c1199": "Långtryck på skicka, som använder det andra alternativet en gång, är inte tillgängligt än.",
+  "aafa0103b4417be4": "Explicit avstängt för det här projektet.",
+  "7d4462a3c8b460cb": "Åsidosatt för det här projektet.",
+  "91cf62d2ac98ffe9": "Ärvt från miljöinställningen.",
+  "395d7976320d4e58": "Använder inbyggd standard (Av).",
+  "11c522fba8ad066f": ["Ärv (", ["mode"], ")"],
+  "df0f648a4dd97400": "Använd miljöns standardinställning för projektminne.",
+  "96c0c5d0c4c0d964": "Bläddra i projektminne",
   "b752d257b98e76e8": "Git-repo",
   "bf3283f05a785a2d": "Mapp",
   "e9e59cea46148bff": "Saknas",
@@ -2545,6 +2557,7 @@
   "8ae0bbf23e82945a": "Utcheckningar",
   "a7e28cc09bb85621": "Ta bort utcheckning",
   "9d1ed461ed54d833": ["Repon · ", ["environment"]],
+  "432dcb035dc005b7": ["Projektminne · ", ["environment"]],
   "538d8a4caf440163": "Välj en ansluten miljö.",
   "70637b2572ccdabd": "Begränsade behörigheter",
   "edfb4e1dda239c75": [
@@ -2899,6 +2912,8 @@
   "92163b55f329fb76": "utcheckningar",
   "f415917ac79f4005": "ta bort projekt",
   "14667782b208ab22": "fäst",
+  "e2e81c75d9270baa": "projektminne",
+  "9e09d40ef2078af9": "minne",
   "56dd442cf27bf0b9": "arkivera",
   "4dea9f4f2a3499b3": "pull requests",
   "0be5e0749250664d": "agentmedförfattare",
@@ -6051,6 +6066,66 @@
       {
         "one": ["Försökte välja tema ", ["count"], " gång"],
         "other": ["Försökte välja tema ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Kontrollerade MCP-servrar ", ["count"], " gång"],
+        "other": ["Kontrollerade MCP-servrar ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte kontrollera MCP-servrar ", ["count"], " gång"],
+        "other": ["Försökte kontrollera MCP-servrar ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Konfigurerade ", ["count"], " MCP-server"],
+        "other": ["Konfigurerade ", ["count"], " MCP-servrar"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte konfigurera ", ["count"], " MCP-server"],
+        "other": ["Försökte konfigurera ", ["count"], " MCP-servrar"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tog bort ", ["count"], " MCP-server"],
+        "other": ["Tog bort ", ["count"], " MCP-servrar"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte ta bort ", ["count"], " MCP-server"],
+        "other": ["Försökte ta bort ", ["count"], " MCP-servrar"]
       }
     ]
   ],
@@ -9592,6 +9667,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Listade MCP-servrar",
+        "declined": "Avböjde att lista MCP-servrar",
+        "failed": "Kunde inte lista MCP-servrar",
+        "inProgress": "Listar MCP-servrar",
+        "other": "Listar MCP-servrar",
+        "stopped": "Slutade lista MCP-servrar"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Konfigurerade en MCP-server",
+        "declined": "Avböjde att konfigurera en MCP-server",
+        "failed": "Kunde inte konfigurera en MCP-server",
+        "inProgress": "Konfigurerar en MCP-server",
+        "other": "Konfigurerar en MCP-server",
+        "stopped": "Slutade konfigurera en MCP-server"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Tog bort en MCP-server",
+        "declined": "Avböjde att ta bort en MCP-server",
+        "failed": "Kunde inte ta bort en MCP-server",
+        "inProgress": "Tar bort en MCP-server",
+        "other": "Tar bort en MCP-server",
+        "stopped": "Slutade ta bort en MCP-server"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -10002,6 +10119,9 @@
   "4dd1e2dd1d52ded5": "Uppdatera miljöinställningar",
   "ed540e076c53684e": "Läs teman",
   "d2adc348f98c2ee6": "Välj tema",
+  "97c5edf5963a188d": "Lista MCP-servrar",
+  "eb9a5eca00ab1289": "Konfigurera en MCP-server",
+  "8c543c73a3b7c3f5": "Ta bort en MCP-server",
   "5d0073f8f89c6872": "Starta en projekttråd",
   "4409a4deca3eda41": "Lista projekt",
   "f9e808763f69d497": "Läs ett projekt",
@@ -10859,6 +10979,36 @@
   "607d719bf7cd6933": ["Aktivera ", ["environment"]],
   "a35685d9ad9de747": "Läser in länkade molnmiljöer.",
   "91ca3ba7b2f9d6b6": "Inga ytterligare länkade molnmiljöer.",
+  "eafabd7f251f7a5b": [
+    "Ny enhet inloggad på ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " miljö"],
+        "other": [["count"], " miljöer"]
+      }
+    ]
+  ],
+  "264a434905bff2fe": [
+    ["device"],
+    " anslöt via ",
+    ["product"],
+    ". Om det inte var du, ta bort den under Inställningar → Åtkomst i T3 Code på varje dator."
+  ],
+  "6d9f3fb9c7f97392": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " enhet"],
+        "other": [["count"], " enheter"]
+      }
+    ],
+    " anslöt via ",
+    ["product"],
+    ". Om det inte var du, ta bort dem under Inställningar → Åtkomst i T3 Code på varje dator."
+  ],
   "30da3cd3e5597bc9": "Vad du kan prova",
   "561f8e3097bf9636": ["Fäll ihop detaljer för ", ["environment"]],
   "e3bd74271920fc48": ["Fäll ut detaljer för ", ["environment"]],
@@ -11163,6 +11313,13 @@
   "8451b629b604f32b": [["width"], " punkter bred"],
   "f5e7433b460e2114": "Projektet lades inte till",
   "3b89afbe41e33667": "Sökväg till mappen",
+  "2d7f6e7a5ec0529a": "Den här anslutningen saknar behörighet för projektminne.",
+  "d7bd130544150682": "Minne isolerat",
+  "3bf4af5f438fccba": "Inga arkiverade minnesposter",
+  "ec9c293987078b80": "Inga projektminnesposter ännu",
+  "0ec796efdee113fc": "Ändra projektminnet till Skrivskyddat eller Auto för att dela beslut, lärdomar och indexanteckningar mellan trådar.",
+  "e20132c2152868a8": "Verifierade beslut, lärdomar och indexanteckningar visas här som skrivskyddad Markdown.",
+  "9e0e71048f2e77ca": "Arkiverade",
   "d9d9a3d7a0cf8739": ["PR #", ["number"]],
   "a648ff3ea5ccb1f3": "Kunde inte kopiera",
   "3446540566683f55": "Nämn en användare",
@@ -11719,6 +11876,7 @@
   "cc6d88f9820517a8": "Uppdatera skrivbordsappen på den här datorn.",
   "41b67c1c5549c994": ["Uppdatera och starta om ", ["product"], " på den här datorn."],
   "3ca016f9b59fd6a9": "Leverantörsstatusen uppdaterades.",
+  "c7be3e865037c746": "Laddar modeller...",
   "765b349b61bb515d": "Miljön är inte längre sparad på den här enheten.",
   "7489306a36fff015": "Anslut miljön för att hantera den.",
   "3acb3ded546dd009": [
@@ -11810,6 +11968,7 @@
   "16bc6f6dc21e6167": "Välj en ansluten miljö.",
   "229961ee1c32a532": "Begränsade behörigheter",
   "7cc151a4ae532ee7": "Konfigurera en leverantör med inloggning i appen under Inställningar på webben eller skrivbordet.",
+  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop.",
   "4072ed310308636f": [
     "Ange koden ",
     {
@@ -12579,13 +12738,16 @@
   "eb063890f20c2cbb": "Katalog",
   "a146ee1d9ef69ff7": "Hantera dolda modeller",
   "645c4ef157beeaf7": "Kunde inte uppdatera modeller",
+  "400940172fcf922f": ["Laddar modeller för ", ["provider"], "..."],
   "8f650c2c0ab967fd": "Resonerande styrs av prompten",
   "0492d000917ad57f": "Din prompt innehåller ”ultrathink” i texten. Ta bort det för att ändra det här alternativet.",
   "cd31d4062208981f": "Alla leverantörer",
   "fd0e3dabf28f6c06": "Trådinställningar",
   "92482884b20a2264": "Avbryt trådinställningar",
   "686ff5c5493e3e5b": "Modellfilter",
+  "056a7d2d40da10d3": "Endast favoriter",
   "c1899370994a56c8": "Leverantör",
+  "3810eda57e4cf9bb": "Visa äldre modeller",
   "6981a79a41fb2188": "Spara",
   "58ca2fa0558f5710": "Klar",
   "44e006e05711cd76": "Alternativ",
@@ -13291,113 +13453,5 @@
   "1ab119761e56e578": "Anger både ljust och mörkt utseende",
   "24acaf6376f08666": ["Temat ", ["theme"]],
   "fc81bc22e1922b68": ["Utseende ", ["mode"]],
-  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid.",
-  "8c543c73a3b7c3f5": "Ta bort en MCP-server",
-  "97c5edf5963a188d": "Lista MCP-servrar",
-  "aef5df95b3f3c660": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Kontrollerade MCP-servrar ", ["count"], " gång"],
-        "other": ["Kontrollerade MCP-servrar ", ["count"], " gånger"]
-      }
-    ]
-  ],
-  "51963f5d0bd9ccdf": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Listade MCP-servrar",
-        "declined": "Avböjde att lista MCP-servrar",
-        "failed": "Kunde inte lista MCP-servrar",
-        "inProgress": "Listar MCP-servrar",
-        "other": "Listar MCP-servrar",
-        "stopped": "Slutade lista MCP-servrar"
-      }
-    ]
-  ],
-  "b4bd920198f2446f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tog bort ", ["count"], " MCP-server"],
-        "other": ["Tog bort ", ["count"], " MCP-servrar"]
-      }
-    ]
-  ],
-  "eb9a5eca00ab1289": "Konfigurera en MCP-server",
-  "e6cda34a73899236": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Konfigurerade en MCP-server",
-        "declined": "Avböjde att konfigurera en MCP-server",
-        "failed": "Kunde inte konfigurera en MCP-server",
-        "inProgress": "Konfigurerar en MCP-server",
-        "other": "Konfigurerar en MCP-server",
-        "stopped": "Slutade konfigurera en MCP-server"
-      }
-    ]
-  ],
-  "e9b9f9db57cc859f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Konfigurerade ", ["count"], " MCP-server"],
-        "other": ["Konfigurerade ", ["count"], " MCP-servrar"]
-      }
-    ]
-  ],
-  "5ab61492f25b40ff": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Tog bort en MCP-server",
-        "declined": "Avböjde att ta bort en MCP-server",
-        "failed": "Kunde inte ta bort en MCP-server",
-        "inProgress": "Tar bort en MCP-server",
-        "other": "Tar bort en MCP-server",
-        "stopped": "Slutade ta bort en MCP-server"
-      }
-    ]
-  ],
-  "f80b4b6d124f8863": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Försökte konfigurera ", ["count"], " MCP-server"],
-        "other": ["Försökte konfigurera ", ["count"], " MCP-servrar"]
-      }
-    ]
-  ],
-  "b9a1b086b2f18ed6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Försökte ta bort ", ["count"], " MCP-server"],
-        "other": ["Försökte ta bort ", ["count"], " MCP-servrar"]
-      }
-    ]
-  ],
-  "888e374f90f72c5c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Försökte kontrollera MCP-servrar ", ["count"], " gång"],
-        "other": ["Försökte kontrollera MCP-servrar ", ["count"], " gånger"]
-      }
-    ]
-  ],
-  "c7be3e865037c746": "Laddar modeller...",
-  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop.",
-  "400940172fcf922f": ["Laddar modeller för ", ["provider"], "..."]
+  "8d545d54c0a9e950": "Dölj kommandon, redigeringar och sökningar som agenter kör. Dölj lyckade behåller misslyckanden. Zen visar bara slutliga svar. Godkännanden, frågor och fel visas alltid."
 }

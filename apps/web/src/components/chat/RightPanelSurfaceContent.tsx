@@ -39,6 +39,9 @@ const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
+const ProjectMemoryPanel = lazy(() =>
+  import("../memory/ProjectMemoryPanel").then((module) => ({ default: module.ProjectMemoryPanel })),
+);
 
 type RightPanelTerminalProps = Omit<
   PersistentThreadTerminalPanelProps,
@@ -66,6 +69,14 @@ interface RightPanelFileProps {
   readonly onPendingChange: (relativePath: string, pending: boolean) => void;
 }
 
+interface RightPanelProjectMemoryProps {
+  readonly projectId: ProjectId | null;
+  readonly projectName: string | null;
+  readonly isServerThread?: boolean;
+  readonly onOpenFile: (relativePath: string, revealLine?: number) => void;
+  readonly onOpenDiff: (checkpointRef?: string | null) => void;
+}
+
 export function RightPanelSurfaceContent(props: {
   readonly surface: RightPanelSurface | null;
   readonly activeSurfaceId: string | null;
@@ -88,6 +99,7 @@ export function RightPanelSurfaceContent(props: {
   readonly pullRequest: RightPanelPullRequestProps;
   readonly issuesSupported: boolean;
   readonly files: RightPanelFileProps;
+  readonly projectMemory: RightPanelProjectMemoryProps;
   readonly sideChatParentPanel: SideChatParentPanel;
 }) {
   const { surface, threadRef, visible, onCloseSurface } = props;
@@ -268,6 +280,23 @@ export function RightPanelSurfaceContent(props: {
               props.onCloseSurface(surface);
               useRightPanelStore.getState().show(threadRef);
             }}
+          />
+        </Suspense>
+      );
+    case "project-memory":
+      return (
+        <Suspense fallback={null}>
+          <ProjectMemoryPanel
+            key={`${surface.environmentId ?? props.environmentId}:${surface.projectId ?? props.projectMemory.projectId ?? "none"}`}
+            surface={surface}
+            threadRef={threadRef}
+            isServerThread={props.projectMemory.isServerThread ?? true}
+            environmentId={props.environmentId}
+            projectId={props.projectMemory.projectId}
+            projectName={props.projectMemory.projectName}
+            visible={visible && props.activeSurfaceId === surface.id}
+            onOpenFile={props.projectMemory.onOpenFile}
+            onOpenDiff={props.projectMemory.onOpenDiff}
           />
         </Suspense>
       );

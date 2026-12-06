@@ -45,6 +45,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import {
+  BookMarked,
   Bot,
   CircleDotIcon,
   Smartphone,
@@ -176,6 +177,8 @@ export interface RightPanelTabsProps {
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
+  /** Absent where project memory is not offered. */
+  onAddProjectMemory?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -185,6 +188,7 @@ export interface RightPanelTabsProps {
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
+  projectMemoryAvailable?: boolean;
   sideChatAvailable?: boolean;
   /** Overrides the default reason while side chats are available but cannot start. */
   sideChatDisabledReason?: string | null;
@@ -214,6 +218,7 @@ const SURFACE_DISABLED_REASONS = {
   pullRequest: msg("This thread's branch has no pull request yet."),
   pullRequests: msg("This thread has no linked items."),
   device: msg("Devices are only available from a thread."),
+  projectMemory: msg("Project memory is only available for local project threads."),
   sideChat: msg("Side chats start after the first message."),
 } as const;
 
@@ -240,6 +245,7 @@ const SURFACE_UNAVAILABLE_HINTS = {
   pullRequest: msg("No pull request on this branch yet."),
   pullRequests: msg("No linked items available."),
   device: msg("Available from a thread."),
+  projectMemory: msg("Available for local project threads."),
   sideChat: msg("Available after the first message."),
 } as const;
 
@@ -360,6 +366,8 @@ function RightPanelEmptyState(props: {
   onAddPullRequest: () => void;
   onAddPullRequests: () => void;
   onAddDevice: () => void;
+  /** Absent where project memory is not offered. */
+  onAddProjectMemory?: (() => void) | undefined;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
   browserAvailable: boolean;
@@ -369,6 +377,7 @@ function RightPanelEmptyState(props: {
   pullRequestAvailable: boolean;
   pullRequestsAvailable: boolean;
   deviceAvailable: boolean;
+  projectMemoryAvailable?: boolean;
   sideChatAvailable: boolean;
   sideChatDisabledReason: string | null;
 }) {
@@ -434,6 +443,19 @@ function RightPanelEmptyState(props: {
       disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
       onClick: props.onAddDevice,
     },
+    ...(props.onAddProjectMemory
+      ? [
+          {
+            label: msg("Project memory"),
+            description: msg("Browse project-level decisions, lessons, and star graph."),
+            icon: BookMarked,
+            shortcut: "K",
+            available: props.projectMemoryAvailable === true,
+            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.projectMemory),
+            onClick: props.onAddProjectMemory,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -647,6 +669,8 @@ function surfaceTitle(
       return resolve(msg("Thread"));
     case "workflow-run":
       return surface.title;
+    case "project-memory":
+      return resolve(msg("Project memory"));
     case "linked-thread":
       return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "preview": {
@@ -745,6 +769,8 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
+    case "project-memory":
+      return <BookMarked className="size-3 shrink-0 text-success" />;
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1336,6 +1362,18 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
       disabledReason: messages(SURFACE_DISABLED_REASONS.device),
       onClick: props.onAddDevice,
     },
+    ...(props.onAddProjectMemory
+      ? [
+          {
+            label: msg("Project memory"),
+            icon: BookMarked,
+            shortcut: "K",
+            available: props.projectMemoryAvailable === true,
+            disabledReason: messages(SURFACE_DISABLED_REASONS.projectMemory),
+            onClick: props.onAddProjectMemory,
+          },
+        ]
+      : []),
     ...(props.onAddSideChat
       ? [
           {
@@ -1851,6 +1889,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequest={props.onAddPullRequest}
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
+            onAddProjectMemory={props.onAddProjectMemory}
             onAddSideChat={props.onAddSideChat}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
@@ -1859,6 +1898,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             pullRequestAvailable={props.pullRequestAvailable}
             pullRequestsAvailable={props.pullRequestsAvailable}
             deviceAvailable={props.deviceAvailable}
+            projectMemoryAvailable={props.projectMemoryAvailable === true}
             sideChatAvailable={props.sideChatAvailable === true}
             sideChatDisabledReason={props.sideChatDisabledReason ?? null}
           />

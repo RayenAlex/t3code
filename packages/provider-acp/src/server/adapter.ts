@@ -196,9 +196,27 @@ type AcpAppContextEntry = NonNullable<
   ProviderAdapter.ProviderAdapterV2TurnInput["appContext"]
 >[number];
 
+function escapeAcpXmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+}
+
+function neutralizeAcpExternalTag(text: string, key: string): string {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`</?external_${escapedKey}(?=[\\s>/]|$)`, "gi"), (match) =>
+    match.replace("<", "&lt;"),
+  );
+}
+
 function formatAcpAppContextEntry(entry: AcpAppContextEntry): string {
-  const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
-  return `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`;
+  const safeKey = escapeAcpXmlAttribute(entry.key);
+  const updatedAt =
+    entry.updatedAt === undefined ? "" : ` updated_at="${escapeAcpXmlAttribute(entry.updatedAt)}"`;
+  const safeText = neutralizeAcpExternalTag(entry.text, safeKey);
+  return `<external_${safeKey}${updatedAt}>${safeText}</external_${safeKey}>`;
 }
 
 function unsentAcpAppContext(
@@ -3115,6 +3133,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
         const deliveredAppContext = yield* Ref.make(new Map<string, ReadonlyMap<string, string>>());
         // Unique markers keep delayed prompt completions from clearing later compactions.
         const compactionMarkers = yield* Ref.make(new Map<string, symbol>());
+        // Persists redelivery demand across runtime teardown/restart until appContext commits again.
+        const unacknowledgedRedeliverySessions = yield* Ref.make(new Set<string>());
         // ACP may patch a completed compaction again; each compaction id marks its session once.
         const completedCompactionIds = yield* Ref.make(new Set<string>());
         // The next prompt in a compacted session resends T3's instructions and runtime notes.
@@ -3134,6 +3154,9 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           }
           yield* Ref.update(compactionMarkers, (current) =>
             new Map(current).set(sessionId, Symbol()),
+          );
+          yield* Ref.update(unacknowledgedRedeliverySessions, (current) =>
+            new Set(current).add(sessionId),
           );
           yield* Ref.update(deliveredAppContext, (current) => {
             if (!current.has(sessionId)) return current;
@@ -11227,6 +11250,8 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
             Effect.onError(() => reportStartupPhase(undefined)),
           );
           yield* Ref.set(runtimeRestartRequired, false);
+          const previousDeliveredSessions = [...(yield* Ref.get(deliveredAppContext)).keys()];
+          const previousActiveSession = yield* Ref.get(activeSessionId);
           yield* Ref.set(activeSessionId, null);
           yield* Ref.set(activeSessionSetup, null);
           yield* resetPublishedCatalogKey;
@@ -11237,6 +11262,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           yield* Ref.set(promptRuntimeInstructions, new Map());
           yield* Ref.set(deliveredAppContext, new Map());
           yield* Ref.set(compactionMarkers, new Map());
+          if (previousDeliveredSessions.length > 0 || previousActiveSession !== null) {
+            yield* Ref.update(unacknowledgedRedeliverySessions, (current) => {
+              const updated = new Set(current);
+              for (const id of previousDeliveredSessions) updated.add(id);
+              if (previousActiveSession !== null) updated.add(previousActiveSession);
+              return updated;
+            });
+          }
           yield* Ref.set(completedCompactionIds, new Set());
           yield* Ref.set(snapshot, emptySnapshotState());
           return true;
@@ -11269,6 +11302,12 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
               input.context.nativeThreadId,
               mergeAcpAppContext(current.get(input.context.nativeThreadId), freshEntries),
             );
+            return updated;
+          });
+          yield* Ref.update(unacknowledgedRedeliverySessions, (current) => {
+            if (!current.has(input.context.nativeThreadId)) return current;
+            const updated = new Set(current);
+            updated.delete(input.context.nativeThreadId);
             return updated;
           });
         });
@@ -12432,6 +12471,14 @@ export const makeAcpAdapterV2 = Effect.fn("makeAcpAdapterV2")(function* (
           },
           canResumeAfterRestart: canLoadSession || canResumeSession,
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          needsAppContextRedelivery: Effect.fn("AcpAdapterV2.needsAppContextRedelivery")(
+            function* (providerThread) {
+              const sessionId = providerThread.nativeThreadRef?.nativeId;
+              if (sessionId == null) return false;
+              if ((yield* Ref.get(compactionMarkers)).has(sessionId)) return true;
+              return (yield* Ref.get(unacknowledgedRedeliverySessions)).has(sessionId);
+            },
+          ),
           ...(flavor.getModelContextWindow === undefined
             ? {}
             : {

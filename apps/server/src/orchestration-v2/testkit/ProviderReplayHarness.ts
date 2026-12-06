@@ -60,6 +60,8 @@ import * as ProviderTurnControlService from "../ProviderTurnControlService.ts";
 import * as ProviderTurnStartService from "../ProviderTurnStartService.ts";
 import * as ProviderTurnStartServiceTestkit from "../ProviderTurnStartService.testkit.ts";
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
+import * as ProjectMemoryAccessPolicy from "../../projectMemory/ProjectMemoryAccessPolicy.ts";
+import * as ProjectMemoryService from "../../projectMemory/ProjectMemoryService.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "../RunExecutionService.ts";
 import * as RunFinalizationService from "../RunFinalizationService.ts";
@@ -462,6 +464,10 @@ export function layerWithRegistry<Error>(
       ),
     ),
   );
+  const layerProjectMemoryProvided = Layer.mergeAll(
+    ProjectMemoryService.layer,
+    ProjectMemoryAccessPolicy.layer,
+  ).pipe(Layer.provide(Layer.mergeAll(layerDatabase, layerServerConfig, layerServerSettings)));
   const layerProviderSwitchServiceProvided = ProviderSwitchService.layer.pipe(
     Layer.provide(layerProvidedRegistry),
   );
@@ -469,6 +475,7 @@ export function layerWithRegistry<Error>(
     Layer.provide(
       Layer.mergeAll(
         McpAppModelContext.layerEmpty,
+        layerProjectMemoryProvided,
         PreviewAgentActivity.layer,
         layerCheckpointServiceProvided,
         layerEventSinkProvided,
@@ -485,6 +492,7 @@ export function layerWithRegistry<Error>(
       Layer.mergeAll(
         layerContextHandoffServiceProvided,
         layerEventSinkProvided,
+        layerProjectMemoryProvided,
         IdAllocator.layer,
         layerStores,
         layerProviderSessionManagerProvided,
@@ -509,6 +517,7 @@ export function layerWithRegistry<Error>(
       Layer.mergeAll(
         layerEventSinkProvided,
         McpAppModelContext.layerEmpty,
+        layerProjectMemoryProvided,
         layerStores,
         layerProviderSessionManagerProvided,
       ),

@@ -530,6 +530,31 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
+import {
+  ProjectMemoryArchiveEntryInput,
+  ProjectMemoryArchiveEntryResult,
+  ProjectMemoryClearInput,
+  ProjectMemoryClearResult,
+  ProjectMemoryError,
+  ProjectMemoryExportMarkdownInput,
+  ProjectMemoryExportMarkdownResult,
+  ProjectMemoryGetFrozenSnapshotInput,
+  ProjectMemoryGetFrozenSnapshotResult,
+  ProjectMemoryGetSummaryInput,
+  ProjectMemoryImportMarkdownInput,
+  ProjectMemoryImportMarkdownResult,
+  ProjectMemoryListEntriesInput,
+  ProjectMemoryListEntriesResult,
+  ProjectMemoryPurgeInput,
+  ProjectMemoryPurgeResult,
+  ProjectMemoryRestoreClearedInput,
+  ProjectMemoryRestoreClearedResult,
+  ProjectMemoryRestoreEntryInput,
+  ProjectMemoryRestoreEntryResult,
+  ProjectMemorySetModeInput,
+  ProjectMemorySetModeResult,
+  ProjectMemorySummary,
+} from "./projectMemory.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -543,6 +568,18 @@ export const WS_METHODS = {
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
   threadsMoveWorkspace: "threads.moveWorkspace",
+
+  projectMemoryGetSummary: "projectMemory.getSummary",
+  projectMemoryListEntries: "projectMemory.listEntries",
+  projectMemoryGetFrozenSnapshot: "projectMemory.getFrozenSnapshot",
+  projectMemorySetMode: "projectMemory.setMode",
+  projectMemoryArchiveEntry: "projectMemory.archiveEntry",
+  projectMemoryRestoreEntry: "projectMemory.restoreEntry",
+  projectMemoryClear: "projectMemory.clear",
+  projectMemoryRestoreCleared: "projectMemory.restoreCleared",
+  projectMemoryPurge: "projectMemory.purge",
+  projectMemoryExportMarkdown: "projectMemory.exportMarkdown",
+  projectMemoryImportMarkdown: "projectMemory.importMarkdown",
 
   shellOpenInEditor: "shell.openInEditor",
 
@@ -2737,6 +2774,74 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
   stream: true,
 });
 
+const ProjectMemoryRpcError = Schema.Union([ProjectMemoryError, EnvironmentAuthorizationError]);
+
+const WsProjectMemoryGetSummaryRpc = Rpc.make(WS_METHODS.projectMemoryGetSummary, {
+  payload: ProjectMemoryGetSummaryInput,
+  success: ProjectMemorySummary,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryListEntriesRpc = Rpc.make(WS_METHODS.projectMemoryListEntries, {
+  payload: ProjectMemoryListEntriesInput,
+  success: ProjectMemoryListEntriesResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryGetFrozenSnapshotRpc = Rpc.make(WS_METHODS.projectMemoryGetFrozenSnapshot, {
+  payload: ProjectMemoryGetFrozenSnapshotInput,
+  success: ProjectMemoryGetFrozenSnapshotResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemorySetModeRpc = Rpc.make(WS_METHODS.projectMemorySetMode, {
+  payload: ProjectMemorySetModeInput,
+  success: ProjectMemorySetModeResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryArchiveEntryRpc = Rpc.make(WS_METHODS.projectMemoryArchiveEntry, {
+  payload: ProjectMemoryArchiveEntryInput,
+  success: ProjectMemoryArchiveEntryResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryRestoreEntryRpc = Rpc.make(WS_METHODS.projectMemoryRestoreEntry, {
+  payload: ProjectMemoryRestoreEntryInput,
+  success: ProjectMemoryRestoreEntryResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryClearRpc = Rpc.make(WS_METHODS.projectMemoryClear, {
+  payload: ProjectMemoryClearInput,
+  success: ProjectMemoryClearResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryRestoreClearedRpc = Rpc.make(WS_METHODS.projectMemoryRestoreCleared, {
+  payload: ProjectMemoryRestoreClearedInput,
+  success: ProjectMemoryRestoreClearedResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryPurgeRpc = Rpc.make(WS_METHODS.projectMemoryPurge, {
+  payload: ProjectMemoryPurgeInput,
+  success: ProjectMemoryPurgeResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryExportMarkdownRpc = Rpc.make(WS_METHODS.projectMemoryExportMarkdown, {
+  payload: ProjectMemoryExportMarkdownInput,
+  success: ProjectMemoryExportMarkdownResult,
+  error: ProjectMemoryRpcError,
+});
+
+const WsProjectMemoryImportMarkdownRpc = Rpc.make(WS_METHODS.projectMemoryImportMarkdown, {
+  payload: ProjectMemoryImportMarkdownInput,
+  success: ProjectMemoryImportMarkdownResult,
+  error: ProjectMemoryRpcError,
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -2917,6 +3022,17 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
+  WsProjectMemoryGetSummaryRpc,
+  WsProjectMemoryListEntriesRpc,
+  WsProjectMemoryGetFrozenSnapshotRpc,
+  WsProjectMemorySetModeRpc,
+  WsProjectMemoryArchiveEntryRpc,
+  WsProjectMemoryRestoreEntryRpc,
+  WsProjectMemoryClearRpc,
+  WsProjectMemoryRestoreClearedRpc,
+  WsProjectMemoryPurgeRpc,
+  WsProjectMemoryExportMarkdownRpc,
+  WsProjectMemoryImportMarkdownRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,

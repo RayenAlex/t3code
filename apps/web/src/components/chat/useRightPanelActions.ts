@@ -176,6 +176,33 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     useRightPanelStore.getState().openFile(activeThreadRef, relativePath);
   };
   const openFileSurfaceStable = useStableCallback(openFileSurface);
+  const addProjectMemorySurface = () => {
+    if (!activeThreadRef || !activeProject) return;
+    useRightPanelStore.getState().openProjectMemory(activeThreadRef, {
+      environmentId: activeThreadRef.environmentId,
+      projectId: activeProject.id,
+      activeTab: "markdown",
+      markdownSubView: "rendered",
+    });
+  };
+  const addProjectMemorySurfaceStable = useStableCallback(addProjectMemorySurface);
+  const openFileFromProjectMemory = (relativePath: string, revealLine?: number) => {
+    if (!activeThreadRef || !activeProject) return;
+    useRightPanelStore.getState().openFile(activeThreadRef, relativePath, revealLine);
+  };
+  const openFileFromProjectMemoryStable = useStableCallback(openFileFromProjectMemory);
+  const openDiffFromProjectMemory = (checkpointRef?: string | null) => {
+    if (!activeThreadRef || !diffAvailable) return;
+    const trimmedRef = checkpointRef?.trim();
+    if (trimmedRef) {
+      useDiffPanelStore.getState().selectCommit(activeThreadRef, trimmedRef, null);
+    } else {
+      useDiffPanelStore.getState().selectGitScope(activeThreadRef, "branch");
+    }
+    useRightPanelStore.getState().open(activeThreadRef, "diff");
+    onDiffPanelOpen?.();
+  };
+  const openDiffFromProjectMemoryStable = useStableCallback(openDiffFromProjectMemory);
   const closePreviewPanel = () => {
     if (activeThreadRef) {
       const source = panelSurfaceMiniPlayerSource(activeRightPanelSurface);
@@ -349,6 +376,7 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
     addFilesSurfaceStable,
+    addProjectMemorySurfaceStable,
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     closePreviewPanelStable,
@@ -360,6 +388,8 @@ export function useRightPanelActions(input: RightPanelActionsInput) {
     onOpenToolDiffStable,
     onToggleDiffStable,
     openChangesFromThreadPanelStable,
+    openDiffFromProjectMemoryStable,
+    openFileFromProjectMemoryStable,
     openFileSurfaceStable,
     toggleRightPanelMaximizedStable,
     toggleRightPanelStable,

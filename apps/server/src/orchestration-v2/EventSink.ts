@@ -39,6 +39,10 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import {
+  invalidateMovedThreadFrozenSnapshotsInTx,
+  revertRolledBackRunsInTx,
+} from "../projectMemory/ProjectMemoryService.ts";
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
   "EventSinkWriteError",
@@ -221,6 +225,13 @@ export interface EventSinkV2Shape {
     };
     /** Like writeWithEffects' updateDelegatedCompletionOnly, for this run's run.updated only. */
     readonly updateDelegatedCompletionOnlyRunId?: RunId;
+    /** Runs inside the same SQLite transaction after events & projections apply when committed. */
+    readonly onCommitInTransaction?: (context: {
+      readonly sql: SqlClient.SqlClient;
+      readonly storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>;
+    }) => Effect.Effect<void, unknown>;
+    /** Runs after the SQLite transaction commits when committed is true. */
+    readonly afterCommit?: Effect.Effect<void>;
   }) => Effect.Effect<
     {
       readonly receipt: CommandReceiptStore.CommandReceiptV2;
@@ -466,6 +477,42 @@ const layerBase: Layer.Layer<
           const batch = yield* CurrentProviderBatch;
           if (batch !== undefined) batch.projectedSequence = sequence;
           else yield* recordProjectedSequence(sequence);
+        }
+        const rolledBackByThread = new Map<
+          ThreadId,
+          { readonly runIds: Set<RunId>; readonly occurredAt: DateTime.Utc }
+        >();
+        for (const stored of storedEvents) {
+          if (
+            stored.event.type === "run.updated" &&
+            stored.event.payload.status === "rolled_back"
+          ) {
+            const existing = rolledBackByThread.get(stored.event.threadId);
+            if (existing === undefined) {
+              rolledBackByThread.set(stored.event.threadId, {
+                runIds: new Set([stored.event.payload.id]),
+                occurredAt: stored.event.occurredAt,
+              });
+            } else {
+              existing.runIds.add(stored.event.payload.id);
+            }
+          }
+        }
+        for (const [threadId, batch] of rolledBackByThread) {
+          yield* revertRolledBackRunsInTx(sql, {
+            threadId,
+            runIds: [...batch.runIds],
+            now: DateTime.formatIso(batch.occurredAt),
+          });
+        }
+        for (const stored of storedEvents) {
+          if (stored.event.type === "thread.metadata-updated") {
+            yield* invalidateMovedThreadFrozenSnapshotsInTx(sql, {
+              threadId: stored.event.threadId,
+              projectId: stored.event.payload.projectId,
+              now: DateTime.formatIso(stored.event.occurredAt),
+            });
+          }
         }
         // Read lineage here, on the connection this transaction holds; see makeRunOutcomeRecorder.
         return yield* runOutcomes.prepare(storedEvents);
@@ -890,6 +937,9 @@ const layerBase: Layer.Layer<
                   threadId: input.threadId,
                   ...input.cancelUnsettledEffects,
                 });
+          if (input.onCommitInTransaction !== undefined) {
+            yield* input.onCommitInTransaction({ sql, storedEvents });
+          }
           return { receipt, storedEvents, outcomes, committed: true as const, cancelledEffectIds };
         }),
         (result) =>
@@ -899,6 +949,9 @@ const layerBase: Layer.Layer<
               yield* effectOutbox.notifyAvailable(input.effects.length);
             }
             if (result.committed) yield* publishStoredEvents(result.storedEvents, result.outcomes);
+            if (result.committed && input.afterCommit !== undefined) {
+              yield* input.afterCommit;
+            }
           }),
       );
       return {

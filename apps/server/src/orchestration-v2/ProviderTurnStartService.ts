@@ -55,6 +55,9 @@ import {
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
+import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
+import * as ProjectMemoryDelivery from "../projectMemory/ProjectMemoryDelivery.ts";
+import * as ProjectMemoryService from "../projectMemory/ProjectMemoryService.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
@@ -436,6 +439,14 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const projectMemory = yield* Effect.serviceOption(ProjectMemoryService.ProjectMemoryService);
+    const projectMemoryAccessPolicy = yield* Effect.serviceOption(
+      ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy,
+    );
+    const projectMemoryDeps: ProjectMemoryDelivery.ProjectMemoryDeliveryDeps = {
+      projectMemory,
+      accessPolicy: projectMemoryAccessPolicy,
+    };
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1607,6 +1618,23 @@ export const layer: Layer.Layer<
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
+            const additionalContextBytes =
+              yield* ProjectMemoryDelivery.estimateTurnProjectMemoryBytes(projectMemoryDeps, {
+                projectId: projection.thread.projectId,
+                threadId: projection.thread.id,
+                providerThread: loadedProviderThread,
+                session,
+                message: {
+                  text: providerMessage.text,
+                  attachments: providerMessage.attachments,
+                  createdBy: message.createdBy,
+                  creationSource: message.creationSource,
+                  ...(message.scheduledTaskId === undefined
+                    ? {}
+                    : { scheduledTaskId: message.scheduledTaskId }),
+                },
+                freshContext: run.freshContext === true,
+              });
             return handoffBudget({
               tokenCap,
               modelContextWindow,
@@ -1617,6 +1645,7 @@ export const layer: Layer.Layer<
                 budgetProviderThread.contextUsage?.usedTokens === undefined
                   ? yield* nativeContextEstimate
                   : 0,
+              additionalContextBytes,
             });
           }),
         };
@@ -2498,6 +2527,32 @@ export const layer: Layer.Layer<
       if (!runningWrite.committed) {
         return;
       }
+      const turnMessageForMemory = {
+        text: providerMessage.text,
+        attachments: providerMessage.attachments,
+        createdBy: message.createdBy,
+        creationSource: message.creationSource,
+        ...(message.scheduledTaskId === undefined
+          ? {}
+          : { scheduledTaskId: message.scheduledTaskId }),
+      };
+      yield* ProjectMemoryDelivery.handleClearSlashCommandForProjectMemory(projectMemoryDeps, {
+        projectId: projection.thread.projectId,
+        threadId: projection.thread.id,
+        providerThread: runningProviderThread,
+        message: turnMessageForMemory,
+      });
+      if (!(manualResume && unsentResumeMessage === undefined)) {
+        yield* ProjectMemoryDelivery.prepareTurnProjectMemoryDelivery(projectMemoryDeps, {
+          projectId: projection.thread.projectId,
+          threadId: projection.thread.id,
+          providerThread: runningProviderThread,
+          session,
+          message: turnMessageForMemory,
+          freshContext: run.freshContext === true,
+          markInFlight: false,
+        });
+      }
       // Delegated (app_owned) children run their own runs; routing them here ingests their items twice.
       const routableSubagents = projection.subagents.filter(
         (subagent) =>
@@ -2770,7 +2825,34 @@ export const layer: Layer.Layer<
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
           };
-          yield* startWithHandoffs({ ...turnInput, providerThread: recoveredThread });
+          const recoveredMemory = yield* ProjectMemoryDelivery.prepareTurnProjectMemoryDelivery(
+            projectMemoryDeps,
+            {
+              projectId: projection.thread.projectId,
+              threadId: projection.thread.id,
+              providerThread: recoveredThread,
+              session,
+              message: {
+                ...turnInput.message,
+                text: providerMessage.text,
+              },
+              freshContext: run.freshContext === true,
+              markInFlight: true,
+            },
+          );
+          const baseAppContext = (turnInput.appContext ?? []).filter(
+            (entry) => entry.key !== ProjectMemoryDelivery.PROJECT_MEMORY_APP_CONTEXT_KEY,
+          );
+          const recoveredAppContext = ProjectMemoryDelivery.mergeProjectMemoryIntoAppContext(
+            baseAppContext,
+            recoveredMemory.entry,
+          );
+          const { appContext: _previousAppContext, ...turnInputWithoutAppContext } = turnInput;
+          yield* startWithHandoffs({
+            ...turnInputWithoutAppContext,
+            providerThread: recoveredThread,
+            ...(recoveredAppContext.length === 0 ? {} : { appContext: recoveredAppContext }),
+          });
           return recoveredThread;
         },
         Effect.mapError((cause) =>

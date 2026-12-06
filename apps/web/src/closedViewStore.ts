@@ -118,6 +118,22 @@ const isClosedViewEntry = (entry: unknown): entry is ClosedViewEntry => {
         typeof surface.runId === "string" &&
         typeof surface.title === "string"
       );
+    case "project-memory":
+      return (
+        surface.id === "project-memory" &&
+        (surface.activeTab === "markdown" || surface.activeTab === "graph") &&
+        (surface.markdownSubView === "rendered" ||
+          surface.markdownSubView === "raw" ||
+          surface.markdownSubView === "snapshot") &&
+        (surface.environmentId === undefined || typeof surface.environmentId === "string") &&
+        (surface.projectId === undefined || typeof surface.projectId === "string") &&
+        (surface.focusEntryId === undefined ||
+          surface.focusEntryId === null ||
+          typeof surface.focusEntryId === "string") &&
+        (surface.selectedNodeId === undefined ||
+          surface.selectedNodeId === null ||
+          typeof surface.selectedNodeId === "string")
+      );
     default:
       return false;
   }

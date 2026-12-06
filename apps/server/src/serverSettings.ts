@@ -1,9 +1,11 @@
 import {
+  DEFAULT_PROJECT_MEMORY_MODE,
   DEFAULT_SERVER_SETTINGS,
   type McpServerName,
   type McpServerProjectOverride,
   ModelSelection,
   ProjectId,
+  type ProjectMemoryMode,
   ProjectScript,
   PROVIDER_DISPLAY_NAMES,
   keepUnknownOverrideKeys,
@@ -302,6 +304,48 @@ function setProjectMcpServer(
   };
 }
 
+/**
+ * Sets or clears one project's `projectMemoryMode` override without disturbing other project keys.
+ * `null` clears the override to inherit the environment setting; `"off"` stores an explicit off.
+ */
+function setProjectMemoryModeOverride(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  mode: ProjectMemoryMode | null,
+): ServerSettings {
+  const entry = settings.projectSettingsOverrides[projectId];
+  if (mode === null) {
+    if (entry === undefined || !Object.hasOwn(entry, "projectMemoryMode")) {
+      return settings;
+    }
+    const { projectMemoryMode: _removed, ...rest } = entry;
+    if (Object.keys(rest).length === 0) {
+      const { [projectId]: _dropped, ...otherProjects } = settings.projectSettingsOverrides;
+      return {
+        ...settings,
+        projectSettingsOverrides: otherProjects,
+      };
+    }
+    return {
+      ...settings,
+      projectSettingsOverrides: {
+        ...settings.projectSettingsOverrides,
+        [projectId]: rest,
+      },
+    };
+  }
+  return {
+    ...settings,
+    projectSettingsOverrides: {
+      ...settings.projectSettingsOverrides,
+      [projectId]: {
+        ...entry,
+        projectMemoryMode: mode,
+      },
+    },
+  };
+}
+
 const secretProviderConfigGuards = new Map(
   secretProviderDefinitions.definitions.map((definition) => [
     definition.kind as string,
@@ -384,6 +428,12 @@ export class ServerSettingsService extends Context.Service<
       server: McpServerProjectOverride | null,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** One project's memory mode override (`null` inherits environment; `"off"` explicitly disables). */
+    readonly updateProjectMemoryMode: (
+      projectId: ProjectId,
+      mode: ProjectMemoryMode | null,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
@@ -452,6 +502,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     updateProjectMcpServer: (projectId, name, server) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
+      ),
+    updateProjectMemoryMode: (projectId, mode) =>
+      updateTestSettings((currentSettings) =>
+        Effect.succeed(setProjectMemoryModeOverride(currentSettings, projectId, mode)),
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
@@ -641,6 +695,7 @@ function decodeSettingsFile(
           defaultRuntimeMode: "approval-required",
           sidebarAutoSettleAfterDays: null,
           sidebarAutoSettleOnMerge: false,
+          projectMemoryMode: DEFAULT_PROJECT_MEMORY_MODE,
         };
   return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
 }
@@ -1747,6 +1802,10 @@ const make = Effect.gen(function* () {
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
+      ),
+    updateProjectMemoryMode: (projectId, mode) =>
+      updateAndPersistSettings({}, (current) =>
+        Effect.succeed(setProjectMemoryModeOverride(current, projectId, mode)),
       ),
     withSettingsSnapshot,
     get streamChanges() {

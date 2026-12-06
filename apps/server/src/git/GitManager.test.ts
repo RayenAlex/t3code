@@ -317,6 +317,7 @@ function createTextGeneration(
     generateReviewGuide: () => Effect.succeed({ stops: [] }),
     generateTranscriptionPostProcessing: () =>
       Effect.succeed({ transcription: "processed transcript" }),
+    extractProjectMemory: () => Effect.succeed({ entries: [] }),
     ...overrides,
   };
 
@@ -368,6 +369,7 @@ function createTextGeneration(
     generateReviewGuide: (input) => implementation.generateReviewGuide(input),
     generateTranscriptionPostProcessing: (input) =>
       implementation.generateTranscriptionPostProcessing(input),
+    extractProjectMemory: (input) => implementation.extractProjectMemory(input),
   };
 }
 

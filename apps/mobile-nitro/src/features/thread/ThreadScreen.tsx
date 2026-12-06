@@ -60,6 +60,7 @@ import type { DetailRoutes } from "../../routes.ts";
 import { useThreadDevicePreviewCount } from "../../state/device.ts";
 import { useCanMoveThreads } from "../../state/peerLinks.ts";
 import { useServerBrowserEnabled, useThreadServerBrowserTabCount } from "../../state/preview.ts";
+import { projectMemoryEnvironment } from "../../state/projectMemory.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { preferencesAtom, readPreferences, savePreferences } from "../../state/preferences.ts";
@@ -70,6 +71,7 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
+  projectAtomOrNone,
   threadEnvironment,
   visitThread,
 } from "../../state/threads.ts";
@@ -481,6 +483,12 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       : {}),
   });
   const canShareWithGuest = useCanShareWithGuest(environmentId);
+  const threadProject = useAtomValue(projectAtomOrNone(environmentId, projectId));
+  const canReadProjectMemory = useAtomValue(
+    projectMemoryEnvironment.permissions.canRead(environmentId),
+  );
+  const canOpenProjectMemory =
+    canReadProjectMemory && threadProject !== null && threadProject.isScratch !== true;
   const linkedPullRequests = shell?.pullRequests?.length ?? 0;
   const m = useMessages();
   const locale = useLocale();
@@ -505,6 +513,22 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
               msg`${plural({ count: linkedPullRequests }, { other: part`${{ count: linkedPullRequests }} linked` })}`,
             ),
             onPress: () => navigation.push("ThreadPullRequests", threadRef),
+          },
+        ]
+      : []),
+    ...(canOpenProjectMemory
+      ? [
+          {
+            id: "thread-project-memory",
+            title: m(msg("Project memory")),
+            icon: "brain",
+            onPress: () =>
+              navigation.push("ProjectMemory", {
+                environmentId,
+                projectId: threadProject.id,
+                threadId,
+                projectTitle: threadProject.title,
+              }),
           },
         ]
       : []),

@@ -1,0 +1,676 @@
+import {
+  PROJECT_MEMORY_MAX_PAGE_LIMIT,
+  PROJECT_MEMORY_MAX_SEARCH_QUERY_CHARS,
+  WS_METHODS,
+  type EnvironmentId,
+  type IsoDateTime,
+  type ProjectId,
+  type ProjectMemoryAccessDenialReason,
+  type ProjectMemoryAccessSummary,
+  type ProjectMemoryCategoryCounts,
+  type ProjectMemoryEntry,
+  type ProjectMemoryGetFrozenSnapshotInput,
+  type ProjectMemoryGetSummaryInput,
+  type ProjectMemoryListEntriesInput,
+  type ProjectMemoryListEntriesResult,
+  type ProjectMemoryMode,
+  type ProjectMemoryModeOrigin,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Effect from "effect/Effect";
+import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+
+import type { EnvironmentRegistry } from "./connection/registry.ts";
+import * as EnvironmentSupervisor from "./connection/supervisor.ts";
+import {
+  type AtomCommandResult,
+  createAtomCommandScheduler,
+  createEnvironmentQueryAtomFamily,
+  createEnvironmentRpcCommand,
+  squashAtomCommandFailure,
+} from "./state/runtime.ts";
+
+const PROJECT_MEMORY_SOURCE_ISOLATION_REASONS = [
+  "guest_share",
+  "external_webhook",
+  "link_origin",
+  "scratch_project",
+] as const;
+
+const SOURCE_ISOLATION_REASON_SET: ReadonlySet<ProjectMemoryAccessDenialReason> = new Set(
+  PROJECT_MEMORY_SOURCE_ISOLATION_REASONS,
+);
+
+const EMPTY_CATEGORY_COUNTS: ProjectMemoryCategoryCounts = {
+  DECISIONS: 0,
+  LESSONS: 0,
+  INDEX: 0,
+};
+
+const QUERY_STALE_TIME_MS = 15_000;
+const QUERY_IDLE_TTL_MS = 2 * 60_000;
+// Outlives the query idle TTL so a mutation while unmounted still invalidates cached queries on remount.
+const REVISION_SIGNAL_IDLE_TTL_MS = 10 * 60_000;
+
+export interface ProjectMemoryTarget<Input> {
+  readonly environmentId: EnvironmentId;
+  readonly input: Input;
+}
+
+function isProjectMemorySourceIsolationReason(
+  reason: ProjectMemoryAccessDenialReason | null | undefined,
+): boolean {
+  return reason != null && SOURCE_ISOLATION_REASON_SET.has(reason);
+}
+
+export function isProjectMemoryAccessIsolated(
+  access: ProjectMemoryAccessSummary | null | undefined,
+): boolean {
+  return access?.decision === "blocked" && isProjectMemorySourceIsolationReason(access.reason);
+}
+
+/**
+ * Mode-only denials (`mode_off`, `mode_read_only`) still permit management actions such as
+ * enabling memory, clearing, restoring, or importing; source isolation and scope denials do not.
+ */
+export function canManageProjectMemory(
+  permitted: boolean,
+  access?: ProjectMemoryAccessSummary | null,
+): boolean {
+  if (!permitted) return false;
+  if (access == null || access.decision === "allowed") return true;
+  return access.reason === "mode_off" || access.reason === "mode_read_only";
+}
+
+function clampPageLimit(limit: number): number {
+  if (!Number.isFinite(limit)) return 1;
+  return Math.min(Math.max(Math.trunc(limit), 1), PROJECT_MEMORY_MAX_PAGE_LIMIT);
+}
+
+export function normalizeProjectMemoryListInput(
+  input: ProjectMemoryListEntriesInput,
+): ProjectMemoryListEntriesInput {
+  const trimmedSearch = input.search?.trim().slice(0, PROJECT_MEMORY_MAX_SEARCH_QUERY_CHARS);
+  return {
+    projectId: input.projectId,
+    ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+    ...(input.status === undefined ? {} : { status: input.status }),
+    ...(input.category === undefined ? {} : { category: input.category }),
+    ...(trimmedSearch === undefined || trimmedSearch.length === 0 ? {} : { search: trimmedSearch }),
+    ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+    ...(input.limit === undefined ? {} : { limit: clampPageLimit(input.limit) }),
+  };
+}
+
+function compareProjectMemoryEntries(left: ProjectMemoryEntry, right: ProjectMemoryEntry): number {
+  if (left.updatedAt !== right.updatedAt) {
+    return left.updatedAt > right.updatedAt ? -1 : 1;
+  }
+  if (left.revision !== right.revision) {
+    return right.revision - left.revision;
+  }
+  if (left.id !== right.id) {
+    return left.id > right.id ? -1 : 1;
+  }
+  return 0;
+}
+
+/**
+ * Merges a continuation page over held entries, deduplicating by entry id (incoming wins)
+ * while preserving the server's `updatedAt DESC, revision DESC, id DESC` order.
+ */
+export function mergeProjectMemoryEntriesPage(
+  held: ReadonlyArray<ProjectMemoryEntry>,
+  incoming: ReadonlyArray<ProjectMemoryEntry>,
+): ReadonlyArray<ProjectMemoryEntry> {
+  if (held.length === 0) return incoming;
+  if (incoming.length === 0) return held;
+  const byId = new Map<string, ProjectMemoryEntry>();
+  for (const entry of held) byId.set(entry.id, entry);
+  for (const entry of incoming) byId.set(entry.id, entry);
+  return [...byId.values()].sort(compareProjectMemoryEntries);
+}
+
+function pageSeed(page: ProjectMemoryListEntriesResult | null): string | null {
+  if (page === null) return null;
+  return `${page.revision}:${page.generation}:${page.nextCursor ?? ""}`;
+}
+
+export interface ProjectMemoryPagerView {
+  readonly entries: ReadonlyArray<ProjectMemoryEntry>;
+  readonly firstPage: ProjectMemoryListEntriesResult | null;
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+  readonly totalCount: number;
+  readonly activeCount: number;
+  readonly archivedCount: number;
+  readonly categoryCounts: ProjectMemoryCategoryCounts;
+  readonly revision: number;
+  readonly generation: number;
+  readonly mode: ProjectMemoryMode | null;
+  readonly modeOrigin: ProjectMemoryModeOrigin | null;
+  readonly access: ProjectMemoryAccessSummary | null;
+  readonly truncated: boolean;
+  readonly updatedAt: IsoDateTime | null;
+  readonly staleRevision: boolean;
+  readonly isInitialLoading: boolean;
+  readonly isRefreshing: boolean;
+  readonly isLoadingMore: boolean;
+  readonly canLoadMore: boolean;
+  readonly error: unknown;
+}
+
+interface ProjectMemoryPagerContinuation {
+  readonly seed: string;
+  readonly entries: ReadonlyArray<ProjectMemoryEntry>;
+  readonly latestPage: ProjectMemoryListEntriesResult;
+}
+
+interface ProjectMemoryPagerState {
+  readonly continuation: ProjectMemoryPagerContinuation | null;
+  readonly loadingMore: boolean;
+  readonly refreshing: boolean;
+  readonly refreshes: number;
+  readonly loadMoreError: unknown;
+}
+
+const INITIAL_PAGER_STATE: ProjectMemoryPagerState = {
+  continuation: null,
+  loadingMore: false,
+  refreshing: false,
+  refreshes: 0,
+  loadMoreError: null,
+};
+
+export function createProjectMemoryPager<E>(
+  firstPageAtom: Atom.Atom<AsyncResult.AsyncResult<ProjectMemoryListEntriesResult, E>>,
+) {
+  const state = Atom.make<ProjectMemoryPagerState>(INITIAL_PAGER_STATE);
+  const derived = Atom.make((get) => {
+    const firstResult = get(firstPageAtom);
+    const firstPage = AsyncResult.getOrElse(firstResult, () => null);
+    const current = get(state);
+    const seed = pageSeed(firstPage);
+    const continuation =
+      seed !== null && current.continuation?.seed === seed ? current.continuation : null;
+    const latestPage = continuation?.latestPage ?? firstPage;
+    const nextCursor = latestPage?.nextCursor ?? null;
+    const unavailable = firstResult.waiting || current.refreshing || current.loadingMore;
+    const firstPageError = firstResult._tag === "Failure" ? Cause.squash(firstResult.cause) : null;
+    return {
+      firstResult,
+      firstPage,
+      seed,
+      continuation,
+      latestPage,
+      nextCursor,
+      unavailable,
+      current,
+      firstPageError,
+    };
+  });
+
+  const view = Atom.make((get): ProjectMemoryPagerView => {
+    const {
+      firstResult,
+      firstPage,
+      continuation,
+      latestPage,
+      nextCursor,
+      unavailable,
+      current,
+      firstPageError,
+    } = get(derived);
+    const entries =
+      firstPage === null
+        ? []
+        : continuation === null
+          ? firstPage.entries
+          : mergeProjectMemoryEntriesPage(firstPage.entries, continuation.entries);
+    const staleRevision =
+      firstPage !== null &&
+      continuation !== null &&
+      (continuation.latestPage.revision !== firstPage.revision ||
+        continuation.latestPage.generation !== firstPage.generation);
+    return {
+      entries,
+      firstPage,
+      nextCursor,
+      hasMore: nextCursor !== null,
+      totalCount: latestPage?.totalCount ?? 0,
+      activeCount: latestPage?.activeCount ?? 0,
+      archivedCount: latestPage?.archivedCount ?? 0,
+      categoryCounts: latestPage?.categoryCounts ?? EMPTY_CATEGORY_COUNTS,
+      revision: latestPage?.revision ?? 0,
+      generation: latestPage?.generation ?? 0,
+      mode: latestPage?.mode ?? null,
+      modeOrigin: latestPage?.modeOrigin ?? null,
+      access: latestPage?.access ?? null,
+      truncated: latestPage?.truncated ?? false,
+      updatedAt: latestPage?.updatedAt ?? null,
+      staleRevision,
+      isInitialLoading: firstPage === null && firstResult.waiting,
+      isRefreshing: (firstPage !== null && firstResult.waiting) || current.refreshing,
+      isLoadingMore: current.loadingMore,
+      canLoadMore: nextCursor !== null && !unavailable,
+      error: firstPageError ?? current.loadMoreError,
+    };
+  });
+
+  return {
+    view,
+    reset(registry: AtomRegistry.AtomRegistry) {
+      const current = registry.get(state);
+      registry.set(state, {
+        ...INITIAL_PAGER_STATE,
+        refreshes: current.refreshes + 1,
+      });
+    },
+    async refresh(registry: AtomRegistry.AtomRegistry, read: () => Promise<unknown>) {
+      const current = registry.get(state);
+      if (current.refreshing) return;
+      registry.set(state, { ...current, refreshing: true, loadMoreError: null });
+      let succeeded = false;
+      try {
+        await read();
+        const result = registry.get(firstPageAtom);
+        succeeded = result._tag === "Success" && !result.waiting;
+      } finally {
+        const latest = registry.get(state);
+        registry.set(
+          state,
+          succeeded
+            ? {
+                ...latest,
+                continuation: null,
+                refreshing: false,
+                refreshes: latest.refreshes + 1,
+                loadMoreError: null,
+              }
+            : { ...latest, refreshing: false },
+        );
+      }
+    },
+    async loadMore(
+      registry: AtomRegistry.AtomRegistry,
+      readPage: (
+        cursor: string,
+      ) => Promise<AtomCommandResult<ProjectMemoryListEntriesResult, unknown>>,
+    ) {
+      const { seed, continuation, nextCursor, unavailable } = registry.get(derived);
+      if (seed === null || nextCursor === null || unavailable) return;
+      const current = registry.get(state);
+      registry.set(state, { ...current, loadingMore: true, loadMoreError: null });
+      try {
+        const result = await readPage(nextCursor);
+        const latest = registry.get(state);
+        if (latest.refreshes !== current.refreshes) return;
+        const currentSeed = pageSeed(
+          AsyncResult.getOrElse(registry.get(firstPageAtom), () => null),
+        );
+        if (currentSeed !== seed) return;
+        if (result._tag === "Failure") {
+          registry.set(state, {
+            ...latest,
+            loadingMore: false,
+            loadMoreError: squashAtomCommandFailure(result),
+          });
+          return result;
+        }
+        const mergedContinuation = mergeProjectMemoryEntriesPage(
+          continuation?.entries ?? [],
+          result.value.entries,
+        );
+        registry.set(state, {
+          ...latest,
+          loadingMore: false,
+          loadMoreError: null,
+          continuation: {
+            seed,
+            entries: mergedContinuation,
+            latestPage: result.value,
+          },
+        });
+        return result;
+      } catch (error) {
+        const latest = registry.get(state);
+        if (latest.refreshes === current.refreshes) {
+          registry.set(state, { ...latest, loadingMore: false, loadMoreError: error });
+        }
+        throw error;
+      } finally {
+        const latest = registry.get(state);
+        if (latest.loadingMore) {
+          registry.set(state, { ...latest, loadingMore: false });
+        }
+      }
+    },
+  };
+}
+
+function projectSignalKey(environmentId: EnvironmentId, projectId: ProjectId): string {
+  return JSON.stringify([environmentId, projectId]);
+}
+
+function normalizeSummaryInput(input: ProjectMemoryGetSummaryInput): ProjectMemoryGetSummaryInput {
+  return {
+    projectId: input.projectId,
+    ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+  };
+}
+
+function normalizeFrozenSnapshotInput(
+  input: ProjectMemoryGetFrozenSnapshotInput,
+): ProjectMemoryGetFrozenSnapshotInput {
+  return {
+    projectId: input.projectId,
+    threadId: input.threadId,
+    ...(input.providerInstanceId === undefined
+      ? {}
+      : { providerInstanceId: input.providerInstanceId }),
+  };
+}
+
+export function createProjectMemoryEnvironmentAtoms<R, E>(
+  runtime: Atom.AtomRuntime<EnvironmentRegistry | R, E>,
+) {
+  const commandScheduler = createAtomCommandScheduler();
+  const projectRevisionFamily = Atom.family((key: string) =>
+    Atom.make(0).pipe(
+      Atom.setIdleTTL(REVISION_SIGNAL_IDLE_TTL_MS),
+      Atom.withLabel(`environment-data:project-memory:revision-signal:${key}`),
+    ),
+  );
+
+  const projectRevisionAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
+    projectRevisionFamily(projectSignalKey(environmentId, projectId));
+
+  const invalidateProject = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+  ) => {
+    const signal = projectRevisionAtom(environmentId, projectId);
+    registry.set(signal, registry.get(signal) + 1);
+  };
+
+  const invalidateOnMutationSuccess = (
+    target: {
+      readonly environmentId: EnvironmentId;
+      readonly input: { readonly projectId: ProjectId };
+    },
+    registry: AtomRegistry.AtomRegistry,
+  ) =>
+    Effect.sync(() => {
+      invalidateProject(registry, target.environmentId, target.input.projectId);
+    });
+
+  const serialPerProject = {
+    mode: "serial" as const,
+    key: ({
+      environmentId,
+      input,
+    }: {
+      readonly environmentId: EnvironmentId;
+      readonly input: { readonly projectId: ProjectId };
+    }) => projectSignalKey(environmentId, input.projectId),
+  };
+
+  const getSummaryCommand = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:get-summary",
+    tag: WS_METHODS.projectMemoryGetSummary,
+    concurrency: {
+      mode: "singleFlight",
+      key: ({ environmentId, input }) =>
+        JSON.stringify([environmentId, normalizeSummaryInput(input)]),
+    },
+  });
+
+  const getSummary = {
+    ...getSummaryCommand,
+    run: (
+      registry: AtomRegistry.AtomRegistry,
+      target: ProjectMemoryTarget<ProjectMemoryGetSummaryInput>,
+    ) =>
+      getSummaryCommand.run(registry, {
+        environmentId: target.environmentId,
+        input: normalizeSummaryInput(target.input),
+      }),
+  };
+
+  const listEntriesCommand = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:list-entries",
+    tag: WS_METHODS.projectMemoryListEntries,
+    concurrency: {
+      mode: "singleFlight",
+      key: ({ environmentId, input }) =>
+        JSON.stringify([environmentId, normalizeProjectMemoryListInput(input)]),
+    },
+  });
+
+  const listEntries = {
+    ...listEntriesCommand,
+    run: (
+      registry: AtomRegistry.AtomRegistry,
+      target: ProjectMemoryTarget<ProjectMemoryListEntriesInput>,
+    ) =>
+      listEntriesCommand.run(registry, {
+        environmentId: target.environmentId,
+        input: normalizeProjectMemoryListInput(target.input),
+      }),
+  };
+
+  const getFrozenSnapshotCommand = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:get-frozen-snapshot",
+    tag: WS_METHODS.projectMemoryGetFrozenSnapshot,
+    concurrency: {
+      mode: "singleFlight",
+      key: ({ environmentId, input }) =>
+        JSON.stringify([environmentId, normalizeFrozenSnapshotInput(input)]),
+    },
+  });
+
+  const getFrozenSnapshot = {
+    ...getFrozenSnapshotCommand,
+    run: (
+      registry: AtomRegistry.AtomRegistry,
+      target: ProjectMemoryTarget<ProjectMemoryGetFrozenSnapshotInput>,
+    ) =>
+      getFrozenSnapshotCommand.run(registry, {
+        environmentId: target.environmentId,
+        input: normalizeFrozenSnapshotInput(target.input),
+      }),
+  };
+
+  const readRefreshSignalFamily = Atom.family((key: string) => {
+    const [environmentId, projectId] = JSON.parse(key) as [EnvironmentId, ProjectId];
+    const revision = projectRevisionFamily(key);
+    const permitted = getSummary.permissionAtom(environmentId);
+    return Atom.make((get) => `${get(revision)}:${get(permitted) ? 1 : 0}`).pipe(
+      Atom.setIdleTTL(REVISION_SIGNAL_IDLE_TTL_MS),
+      Atom.withLabel(`environment-data:project-memory:read-signal:${environmentId}:${projectId}`),
+    );
+  });
+
+  const readRefreshSignalAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
+    readRefreshSignalFamily(projectSignalKey(environmentId, projectId));
+
+  const summaryQuery = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:project-memory:summary",
+    staleTimeMs: QUERY_STALE_TIME_MS,
+    idleTtlMs: QUERY_IDLE_TTL_MS,
+    refreshTrigger: ({ environmentId, input }: ProjectMemoryTarget<ProjectMemoryGetSummaryInput>) =>
+      readRefreshSignalAtom(environmentId, input.projectId),
+    execute: Effect.fnUntraced(function* (input: ProjectMemoryGetSummaryInput) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      const {
+        target: { environmentId },
+      } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return yield* getSummary.run(registry, { environmentId, input });
+    }),
+  });
+
+  const entriesPageQuery = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:project-memory:entries-page",
+    staleTimeMs: QUERY_STALE_TIME_MS,
+    idleTtlMs: QUERY_IDLE_TTL_MS,
+    refreshTrigger: ({
+      environmentId,
+      input,
+    }: ProjectMemoryTarget<ProjectMemoryListEntriesInput>) =>
+      readRefreshSignalAtom(environmentId, input.projectId),
+    execute: Effect.fnUntraced(function* (input: ProjectMemoryListEntriesInput) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      const {
+        target: { environmentId },
+      } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return yield* listEntries.run(registry, { environmentId, input });
+    }),
+  });
+
+  const frozenSnapshotQuery = createEnvironmentQueryAtomFamily(runtime, {
+    label: "environment-data:project-memory:frozen-snapshot",
+    staleTimeMs: QUERY_STALE_TIME_MS,
+    idleTtlMs: QUERY_IDLE_TTL_MS,
+    refreshTrigger: ({
+      environmentId,
+      input,
+    }: ProjectMemoryTarget<ProjectMemoryGetFrozenSnapshotInput>) =>
+      readRefreshSignalAtom(environmentId, input.projectId),
+    execute: Effect.fnUntraced(function* (input: ProjectMemoryGetFrozenSnapshotInput) {
+      const registry = yield* AtomRegistry.AtomRegistry;
+      const {
+        target: { environmentId },
+      } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+      return yield* getFrozenSnapshot.run(registry, { environmentId, input });
+    }),
+  });
+
+  const setMode = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:set-mode",
+    tag: WS_METHODS.projectMemorySetMode,
+    scheduler: commandScheduler,
+    concurrency: serialPerProject,
+    onSuccess: invalidateOnMutationSuccess,
+  });
+
+  const archiveEntry = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:archive-entry",
+    tag: WS_METHODS.projectMemoryArchiveEntry,
+    scheduler: commandScheduler,
+    concurrency: serialPerProject,
+    onSuccess: invalidateOnMutationSuccess,
+  });
+
+  const restoreEntry = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:restore-entry",
+    tag: WS_METHODS.projectMemoryRestoreEntry,
+    scheduler: commandScheduler,
+    concurrency: serialPerProject,
+    onSuccess: invalidateOnMutationSuccess,
+  });
+
+  const clear = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:clear",
+    tag: WS_METHODS.projectMemoryClear,
+    scheduler: commandScheduler,
+    concurrency: serialPerProject,
+    onSuccess: invalidateOnMutationSuccess,
+  });
+
+  const restoreCleared = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:restore-cleared",
+    tag: WS_METHODS.projectMemoryRestoreCleared,
+    scheduler: commandScheduler,
+    concurrency: serialPerProject,
+    onSuccess: invalidateOnMutationSuccess,
+  });
+
+  const purge = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:purge",
+    tag: WS_METHODS.projectMemoryPurge,
+    scheduler: commandScheduler,
+    concurrency: serialPerProject,
+    onSuccess: invalidateOnMutationSuccess,
+  });
+
+  const exportMarkdown = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:export-markdown",
+    tag: WS_METHODS.projectMemoryExportMarkdown,
+    scheduler: commandScheduler,
+    concurrency: {
+      mode: "singleFlight",
+      key: ({ environmentId, input }) => JSON.stringify([environmentId, input]),
+    },
+  });
+
+  const importMarkdown = createEnvironmentRpcCommand(runtime, {
+    label: "environment-data:project-memory:import-markdown",
+    tag: WS_METHODS.projectMemoryImportMarkdown,
+    scheduler: commandScheduler,
+    concurrency: serialPerProject,
+    onSuccess: invalidateOnMutationSuccess,
+  });
+
+  const summary = (
+    target: ProjectMemoryTarget<ProjectMemoryGetSummaryInput>,
+    mountScope?: string,
+  ) =>
+    summaryQuery(
+      { environmentId: target.environmentId, input: normalizeSummaryInput(target.input) },
+      mountScope,
+    );
+
+  const entriesPage = (
+    target: ProjectMemoryTarget<ProjectMemoryListEntriesInput>,
+    mountScope?: string,
+  ) =>
+    entriesPageQuery(
+      {
+        environmentId: target.environmentId,
+        input: normalizeProjectMemoryListInput(target.input),
+      },
+      mountScope,
+    );
+
+  const frozenSnapshot = (
+    target: ProjectMemoryTarget<ProjectMemoryGetFrozenSnapshotInput>,
+    mountScope?: string,
+  ) =>
+    frozenSnapshotQuery(
+      { environmentId: target.environmentId, input: normalizeFrozenSnapshotInput(target.input) },
+      mountScope,
+    );
+
+  return {
+    summary,
+    entriesPage,
+    frozenSnapshot,
+    getSummary,
+    listEntries,
+    getFrozenSnapshot,
+    setMode,
+    archiveEntry,
+    restoreEntry,
+    clear,
+    restoreCleared,
+    purge,
+    exportMarkdown,
+    importMarkdown,
+    invalidateProject,
+    projectRevisionAtom: (environmentId: EnvironmentId, projectId: ProjectId): Atom.Atom<number> =>
+      projectRevisionAtom(environmentId, projectId),
+    permissions: {
+      canRead: (environmentId: EnvironmentId | null) => getSummary.permissionAtom(environmentId),
+      canSetMode: (environmentId: EnvironmentId | null) => setMode.permissionAtom(environmentId),
+      canMutate: (environmentId: EnvironmentId | null) =>
+        archiveEntry.permissionAtom(environmentId),
+      canExportPreview: (environmentId: EnvironmentId | null, projectId: ProjectId) =>
+        exportMarkdown.permissionAtom(environmentId, { projectId, writeManagedFile: false }),
+      canExportManagedFile: (environmentId: EnvironmentId | null, projectId: ProjectId) =>
+        exportMarkdown.permissionAtom(environmentId, { projectId, writeManagedFile: true }),
+      canImport: (environmentId: EnvironmentId | null) =>
+        importMarkdown.permissionAtom(environmentId),
+    },
+  };
+}

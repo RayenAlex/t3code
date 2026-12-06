@@ -34,10 +34,33 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "project-memory",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
 export type PullRequestDetailTab = "summary" | "guide" | "timeline" | "code";
+export type ProjectMemoryPanelTab = "markdown" | "graph";
+export type ProjectMemoryMarkdownSubView = "rendered" | "raw" | "snapshot";
+
+export interface ProjectMemorySurface {
+  id: "project-memory";
+  kind: "project-memory";
+  environmentId?: string;
+  projectId?: string;
+  activeTab: ProjectMemoryPanelTab;
+  markdownSubView: ProjectMemoryMarkdownSubView;
+  focusEntryId?: string | null;
+  selectedNodeId?: string | null;
+}
+
+export interface OpenProjectMemoryOptions {
+  environmentId?: string;
+  projectId?: string;
+  activeTab?: ProjectMemoryPanelTab;
+  markdownSubView?: ProjectMemoryMarkdownSubView;
+  focusEntryId?: string | null;
+  selectedNodeId?: string | null;
+}
 
 export interface DeviceTabTarget {
   hostId: string;
@@ -119,7 +142,8 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
-    };
+    }
+  | ProjectMemorySurface;
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
 
@@ -245,6 +269,16 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     target: { environmentId: string; runId: string; title: string },
   ) => void;
+  openProjectMemory: (ref: ScopedThreadRef, options?: OpenProjectMemoryOptions) => void;
+  updateProjectMemorySurface: (
+    ref: ScopedThreadRef,
+    patch: Partial<
+      Pick<
+        ProjectMemorySurface,
+        "activeTab" | "markdownSubView" | "focusEntryId" | "selectedNodeId"
+      >
+    >,
+  ) => void;
   setPullRequestDetailTab: (
     ref: ScopedThreadRef,
     surfaceId: string,
@@ -341,8 +375,63 @@ const singletonSurface = (
       return { id: "pull-requests", kind };
     case "device":
       return { id: "device", kind };
+    case "project-memory":
+      return projectMemorySurface();
   }
 };
+
+export function projectMemorySurface(options?: OpenProjectMemoryOptions): ProjectMemorySurface {
+  return {
+    id: "project-memory",
+    kind: "project-memory",
+    ...(typeof options?.environmentId === "string" && options.environmentId.length > 0
+      ? { environmentId: options.environmentId }
+      : {}),
+    ...(typeof options?.projectId === "string" && options.projectId.length > 0
+      ? { projectId: options.projectId }
+      : {}),
+    activeTab: options?.activeTab === "graph" ? "graph" : "markdown",
+    markdownSubView:
+      options?.markdownSubView === "raw" || options?.markdownSubView === "snapshot"
+        ? options.markdownSubView
+        : "rendered",
+    ...(options?.focusEntryId !== undefined ? { focusEntryId: options.focusEntryId } : {}),
+    ...(options?.selectedNodeId !== undefined ? { selectedNodeId: options.selectedNodeId } : {}),
+  };
+}
+
+function decodeProjectMemorySurface(surface: object): ProjectMemorySurface {
+  const candidate = surface as Record<string, unknown>;
+  const activeTab: ProjectMemoryPanelTab = candidate.activeTab === "graph" ? "graph" : "markdown";
+  const markdownSubView: ProjectMemoryMarkdownSubView =
+    candidate.markdownSubView === "raw" || candidate.markdownSubView === "snapshot"
+      ? candidate.markdownSubView
+      : "rendered";
+  const environmentId =
+    typeof candidate.environmentId === "string" && candidate.environmentId.length > 0
+      ? candidate.environmentId
+      : undefined;
+  const projectId =
+    typeof candidate.projectId === "string" && candidate.projectId.length > 0
+      ? candidate.projectId
+      : undefined;
+  const focusEntryId =
+    candidate.focusEntryId === null || typeof candidate.focusEntryId === "string"
+      ? candidate.focusEntryId
+      : undefined;
+  const selectedNodeId =
+    candidate.selectedNodeId === null || typeof candidate.selectedNodeId === "string"
+      ? candidate.selectedNodeId
+      : undefined;
+  return projectMemorySurface({
+    ...(environmentId === undefined ? {} : { environmentId }),
+    ...(projectId === undefined ? {} : { projectId }),
+    activeTab,
+    markdownSubView,
+    ...(focusEntryId === undefined ? {} : { focusEntryId }),
+    ...(selectedNodeId === undefined ? {} : { selectedNodeId }),
+  });
+}
 
 const browserSurface = (tabId: string | null): RightPanelSurface =>
   tabId
@@ -780,6 +869,13 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         }),
                       ];
                     }
+                    if (surface.kind === "project-memory") {
+                      const savedId: unknown = (surface as { id?: unknown }).id;
+                      const decoded = decodeProjectMemorySurface(surface);
+                      if (decoded.id !== savedId) renamedSurfaceIds.set(savedId, decoded.id);
+                      savedIdOf.set(decoded, savedId);
+                      return [decoded];
+                    }
                     if (surface.kind !== "terminal") return [surface];
                     if (
                       !("resourceId" in surface) ||
@@ -1115,6 +1211,80 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
             };
           }),
         ),
+      openProjectMemory: (ref, options) =>
+        set((state) =>
+          userAction(state, scopedThreadKey(ref), (current) => {
+            const existing = current.surfaces.find(
+              (entry): entry is ProjectMemorySurface =>
+                entry.id === "project-memory" && entry.kind === "project-memory",
+            );
+            const surface = projectMemorySurface({
+              ...(existing?.environmentId === undefined
+                ? {}
+                : { environmentId: existing.environmentId }),
+              ...(existing?.projectId === undefined ? {} : { projectId: existing.projectId }),
+              ...(existing ? { activeTab: existing.activeTab } : {}),
+              ...(existing ? { markdownSubView: existing.markdownSubView } : {}),
+              ...(existing?.focusEntryId === undefined
+                ? {}
+                : { focusEntryId: existing.focusEntryId }),
+              ...(existing?.selectedNodeId === undefined
+                ? {}
+                : { selectedNodeId: existing.selectedNodeId }),
+              ...options,
+            });
+            const next = upsertSurface(current, surface);
+            return existing
+              ? {
+                  ...next,
+                  surfaces: next.surfaces.map((entry) =>
+                    entry.id === "project-memory" ? surface : entry,
+                  ),
+                }
+              : next;
+          }),
+        ),
+      updateProjectMemorySurface: (ref, patch) =>
+        set((state) => {
+          const threadKey = scopedThreadKey(rightPanelHostRef(ref));
+          const existing = state.byThreadKey[threadKey]?.surfaces.find(
+            (surface): surface is ProjectMemorySurface =>
+              surface.id === "project-memory" && surface.kind === "project-memory",
+          );
+          if (!existing) return state;
+          const nextSurface = projectMemorySurface({
+            ...(existing.environmentId === undefined
+              ? {}
+              : { environmentId: existing.environmentId }),
+            ...(existing.projectId === undefined ? {} : { projectId: existing.projectId }),
+            activeTab: patch.activeTab ?? existing.activeTab,
+            markdownSubView: patch.markdownSubView ?? existing.markdownSubView,
+            ...(patch.focusEntryId !== undefined
+              ? { focusEntryId: patch.focusEntryId }
+              : existing.focusEntryId === undefined
+                ? {}
+                : { focusEntryId: existing.focusEntryId }),
+            ...(patch.selectedNodeId !== undefined
+              ? { selectedNodeId: patch.selectedNodeId }
+              : existing.selectedNodeId === undefined
+                ? {}
+                : { selectedNodeId: existing.selectedNodeId }),
+          });
+          if (
+            nextSurface.activeTab === existing.activeTab &&
+            nextSurface.markdownSubView === existing.markdownSubView &&
+            nextSurface.focusEntryId === existing.focusEntryId &&
+            nextSurface.selectedNodeId === existing.selectedNodeId
+          ) {
+            return state;
+          }
+          return automaticUpdate(state, threadKey, (current) => ({
+            ...current,
+            surfaces: current.surfaces.map((surface) =>
+              surface.id === "project-memory" ? nextSurface : surface,
+            ),
+          }));
+        }),
       setPullRequestDetailTab: (ref, surfaceId, detailTab) =>
         set((state) => {
           const threadKey = scopedThreadKey(ref);

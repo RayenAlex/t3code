@@ -346,6 +346,17 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "project-memory",
+    title: msg("Project memory"),
+    to: "/settings/projects",
+    scope: "project",
+    searchTerms: [
+      msg(
+        "memory decisions lessons index star graph markdown off read-only auto clear restore purge",
+      ),
+    ],
+  },
+  {
     id: "default-model",
     title: msg("Default model"),
     to: "/settings/threads",
@@ -423,7 +434,7 @@ const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
     searchTerms: [
       msg(
-        "customize show hide panel card environment editor scripts branch pull request git changes servers automations lineage usage limits 5 hour weekly quota tokens context window",
+        "customize show hide panel card environment editor scripts branch pull request git changes servers automations lineage project memory usage limits 5 hour weekly quota tokens context window",
       ),
     ],
   },

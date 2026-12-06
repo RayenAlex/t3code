@@ -386,6 +386,8 @@ function settingsSections(input: {
             msg({ context: "settings search keyword" })`checkouts`,
             msg({ context: "settings search keyword" })`delete project`,
             msg({ context: "settings search keyword" })`pin`,
+            msg({ context: "settings search keyword" })`project memory`,
+            msg({ context: "settings search keyword" })`memory`,
             msg({ context: "settings search keyword" })`archive`,
           ],
           open: openPage("Projects"),

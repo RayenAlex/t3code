@@ -681,4 +681,109 @@ describe("rightPanelStore", () => {
     expect(surfaceIds()).toEqual(["terminal:term-1", "diff", "browser:tab-a", "browser:tab-b"]);
     expect(store.getUserActionRevision(refA)).toBe(revision);
   });
+
+  it("opens, updates, closes, and migrates the project-memory surface", () => {
+    const store = useRightPanelStore.getState();
+    store.openProjectMemory(refA, {
+      environmentId: "env-1",
+      projectId: "proj-1",
+      activeTab: "markdown",
+      markdownSubView: "rendered",
+      focusEntryId: "mem-1",
+    });
+
+    expect(selectActiveRightPanel(useRightPanelStore.getState().byThreadKey, refA)).toBe(
+      "project-memory",
+    );
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "project-memory",
+      kind: "project-memory",
+      environmentId: "env-1",
+      projectId: "proj-1",
+      activeTab: "markdown",
+      markdownSubView: "rendered",
+      focusEntryId: "mem-1",
+    });
+
+    // Reopening into graph tab preserves project identity and existing markdown subview.
+    store.openProjectMemory(refA, { activeTab: "graph", selectedNodeId: "node-core" });
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "project-memory",
+      kind: "project-memory",
+      environmentId: "env-1",
+      projectId: "proj-1",
+      activeTab: "graph",
+      markdownSubView: "rendered",
+      focusEntryId: "mem-1",
+      selectedNodeId: "node-core",
+    });
+
+    // In-panel tab/subview switches update without inflating userActionRevision.
+    const revisionBeforeUpdate = store.getUserActionRevision(refA);
+    store.updateProjectMemorySurface(refA, {
+      activeTab: "markdown",
+      markdownSubView: "snapshot",
+      focusEntryId: null,
+    });
+    expect(store.getUserActionRevision(refA)).toBe(revisionBeforeUpdate);
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "project-memory",
+      kind: "project-memory",
+      environmentId: "env-1",
+      projectId: "proj-1",
+      activeTab: "markdown",
+      markdownSubView: "snapshot",
+      focusEntryId: null,
+      selectedNodeId: "node-core",
+    });
+
+    // Closing records the tab in closedViewStore.
+    store.closeSurface(refA, "project-memory");
+    expect(useClosedViewStore.getState().entries[0]).toMatchObject({
+      kind: "panel-tab",
+      surface: {
+        id: "project-memory",
+        kind: "project-memory",
+        activeTab: "markdown",
+        markdownSubView: "snapshot",
+      },
+    });
+
+    // Persisted migration sanitizes invalid tab/subview values and normalizes id.
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "project-memory:stale",
+          surfaces: [
+            {
+              id: "project-memory:stale",
+              kind: "project-memory",
+              environmentId: "env-1",
+              projectId: "proj-1",
+              activeTab: "invalid-tab",
+              markdownSubView: "invalid-sub",
+              focusEntryId: 123,
+              selectedNodeId: "node-1",
+            },
+          ],
+        },
+      },
+    });
+    expect(selectThreadRightPanelState(migrated.byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "project-memory",
+      surfaces: [
+        {
+          id: "project-memory",
+          kind: "project-memory",
+          environmentId: "env-1",
+          projectId: "proj-1",
+          activeTab: "markdown",
+          markdownSubView: "rendered",
+          selectedNodeId: "node-1",
+        },
+      ],
+    });
+  });
 });

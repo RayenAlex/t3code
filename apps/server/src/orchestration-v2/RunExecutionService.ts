@@ -42,6 +42,9 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
+import * as ProjectMemoryDelivery from "../projectMemory/ProjectMemoryDelivery.ts";
+import * as ProjectMemoryService from "../projectMemory/ProjectMemoryService.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -740,6 +743,14 @@ export const layer: Layer.Layer<
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const projectMemory = yield* Effect.serviceOption(ProjectMemoryService.ProjectMemoryService);
+    const projectMemoryAccessPolicy = yield* Effect.serviceOption(
+      ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy,
+    );
+    const projectMemoryDeps: ProjectMemoryDelivery.ProjectMemoryDeliveryDeps = {
+      projectMemory,
+      accessPolicy: projectMemoryAccessPolicy,
+    };
 
     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
       function* (input: {
@@ -1228,6 +1239,20 @@ export const layer: Layer.Layer<
           ),
         );
         if (responseStreamingMode === null) {
+          if (
+            ProjectMemoryDelivery.isProjectMemoryEligibleTurn({
+              message: input.message,
+              resume: input.resume,
+            })
+          ) {
+            yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+              projectId: input.appThread.projectId,
+              threadId: input.run.threadId,
+              providerThread: input.providerThread,
+              deliveryState: "dropped",
+              onlyIfCurrentStateIn: ["pending"],
+            });
+          }
           return;
         }
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
@@ -1382,8 +1407,27 @@ export const layer: Layer.Layer<
           // as interrupted. The completed write refuses in the same transaction
           // as a stored Stop request, so a racing Stop stays authoritative.
           const handedOff = terminal.status === "interrupted" && (yield* workspaceHandedOff);
-          if (!handedOff || !(yield* writeTerminal({ ...terminal, status: "completed" }))) {
+          const handedOffCompleted =
+            handedOff && (yield* writeTerminal({ ...terminal, status: "completed" }));
+          if (!handedOffCompleted) {
             yield* writeTerminal(terminal);
+          }
+          if (
+            ProjectMemoryDelivery.isProjectMemoryEligibleTurn({
+              message: input.message,
+              resume: input.resume,
+            })
+          ) {
+            const accepted =
+              (handedOffCompleted || terminal.status === "completed") &&
+              terminal.promptDropped !== true;
+            yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+              projectId: input.appThread.projectId,
+              threadId: input.run.threadId,
+              providerThread,
+              deliveryState: accepted ? "accepted" : "dropped",
+              onlyIfCurrentStateIn: ["pending"],
+            });
           }
           if (isRunOwnedSubagentTerminalStatus(terminal.status) && !childTurnsContinue(terminal)) {
             yield* Ref.set(openRunOwnedSubagents, emptyOpenRunOwnedSubagentProjection());
@@ -2017,6 +2061,21 @@ export const layer: Layer.Layer<
           }
           if (
             event.type === "turn_item.updated" &&
+            event.turnItem.type === "compaction" &&
+            event.turnItem.status === "completed" &&
+            (event.turnItem.providerThreadId === null ||
+              event.turnItem.providerThreadId === input.providerThread.id)
+          ) {
+            yield* ProjectMemoryDelivery.markProjectMemoryCompacted(projectMemoryDeps, {
+              projectId: input.appThread.projectId,
+              threadId: input.run.threadId,
+              providerThread: yield* Ref.get(latestProviderThread),
+              compactionPreservesAppContext:
+                input.session.compactionPreservesAppContext?.() === true,
+            });
+          }
+          if (
+            event.type === "turn_item.updated" &&
             event.turnItem.providerTurnId === (yield* Ref.get(eventRouting)).rootProviderTurnId
           ) {
             yield* Ref.update(latestTurnItemOrdinal, (current) =>
@@ -2302,6 +2361,29 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
+        yield* ProjectMemoryDelivery.handleClearSlashCommandForProjectMemory(projectMemoryDeps, {
+          projectId: input.appThread.projectId,
+          threadId: input.run.threadId,
+          providerThread: input.providerThread,
+          message: input.message,
+        });
+        const preparedProjectMemory = yield* ProjectMemoryDelivery.prepareTurnProjectMemoryDelivery(
+          projectMemoryDeps,
+          {
+            projectId: input.appThread.projectId,
+            threadId: input.run.threadId,
+            providerThread: input.providerThread,
+            session: input.session,
+            message: input.message,
+            freshContext: input.run.freshContext === true,
+            resume: input.resume === true,
+            markInFlight: true,
+          },
+        );
+        const combinedAppContext = ProjectMemoryDelivery.mergeProjectMemoryIntoAppContext(
+          appContext,
+          preparedProjectMemory.entry,
+        );
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2322,7 +2404,7 @@ export const layer: Layer.Layer<
           message: input.message,
           modelSelection: input.modelSelection,
           runtimePolicy: input.runtimePolicy,
-          ...(appContext.length === 0 ? {} : { appContext }),
+          ...(combinedAppContext.length === 0 ? {} : { appContext: combinedAppContext }),
         };
         // Check after the context read: ingestion can settle the run while
         // it awaits. A failed ownership read fails the start below.
@@ -2331,6 +2413,31 @@ export const layer: Layer.Layer<
             ? Exit.succeed(true)
             : yield* Effect.exit(input.shouldStartProviderTurn());
         if (Exit.isSuccess(shouldStart) && !shouldStart.value) {
+          if (preparedProjectMemory.mutatedToPending && preparedProjectMemory.snapshot !== null) {
+            yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+              environmentId: preparedProjectMemory.snapshot.environmentId,
+              projectId: preparedProjectMemory.snapshot.projectId,
+              threadId: input.run.threadId,
+              providerThread: input.providerThread,
+              deliveryState: preparedProjectMemory.previousDeliveryState ?? "dropped",
+              expectedRevision: preparedProjectMemory.snapshot.revision,
+              expectedGeneration: preparedProjectMemory.snapshot.generation,
+              onlyIfCurrentStateIn: ["pending"],
+            });
+          } else if (
+            ProjectMemoryDelivery.isProjectMemoryEligibleTurn({
+              message: input.message,
+              resume: input.resume,
+            })
+          ) {
+            yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+              projectId: input.appThread.projectId,
+              threadId: input.run.threadId,
+              providerThread: input.providerThread,
+              deliveryState: "dropped",
+              onlyIfCurrentStateIn: ["pending"],
+            });
+          }
           yield* Fiber.interrupt(providerEventFiber);
           return;
         }
@@ -2401,6 +2508,25 @@ export const layer: Layer.Layer<
             }).pipe(
               Effect.andThen(Fiber.interrupt(providerEventFiber)),
               Effect.andThen(Ref.get(latestProviderThread)),
+              Effect.tap((providerThread) =>
+                Effect.gen(function* () {
+                  if (
+                    !(yield* Ref.get(rootRunFinalized)) &&
+                    ProjectMemoryDelivery.isProjectMemoryEligibleTurn({
+                      message: input.message,
+                      resume: input.resume,
+                    })
+                  ) {
+                    yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+                      projectId: input.appThread.projectId,
+                      threadId: input.run.threadId,
+                      providerThread,
+                      deliveryState: "dropped",
+                      onlyIfCurrentStateIn: ["pending"],
+                    });
+                  }
+                }),
+              ),
               Effect.flatMap((providerThread) =>
                 Ref.get(latestTurnItemOrdinal).pipe(
                   Effect.flatMap((latestItemOrdinal) =>

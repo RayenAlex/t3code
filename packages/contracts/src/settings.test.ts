@@ -3,6 +3,23 @@ import * as Schema from "effect/Schema";
 
 import { type CommandId, ProjectId } from "./baseSchemas.ts";
 import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+} from "./auth.ts";
+import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
+import {
+  DEFAULT_PROJECT_MEMORY_MODE,
+  PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES,
+  PROJECT_MEMORY_MAX_IMPORT_BYTES,
+  PROJECT_MEMORY_MAX_PAGE_LIMIT,
+  ProjectMemoryEntry,
+  ProjectMemoryEntryId,
+  ProjectMemoryImportMarkdownInput,
+  ProjectMemoryListEntriesInput,
+} from "./projectMemory.ts";
+import { WS_METHODS } from "./rpc.ts";
+import {
   ProviderDriverKind,
   ProviderInstanceEnvironment,
   ProviderInstanceId,
@@ -11,7 +28,10 @@ import {
   ClientSettingsSchema,
   ClaudeSettings,
   DEFAULT_SERVER_SETTINGS,
+  isNullableProjectSettingsOverride,
+  PROJECT_SCOPED_SERVER_SETTING_KEYS,
   requiredScopesForProjectMutation,
+  requiredScopesForServerSettingsPatch,
   resolveIdleCompaction,
   resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
@@ -316,5 +336,150 @@ describe("server model preferences", () => {
     const input = { favorites: [], providerModelPreferences: {} };
     expect(encodeServerSettings(decodeServerSettings(input))).toMatchObject(input);
     expect(decodeServerSettingsPatch(input)).toEqual(input);
+  });
+});
+
+describe("project memory settings, contracts, and client RPC scopes", () => {
+  const projectId = ProjectId.make("project-memory-a");
+
+  it("defaults projectMemoryMode to off and validates environment and project patches", () => {
+    expect(DEFAULT_SERVER_SETTINGS.projectMemoryMode).toBe(DEFAULT_PROJECT_MEMORY_MODE);
+    expect(decodeServerSettings({}).projectMemoryMode).toBe("off");
+    expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).toContain("projectMemoryMode");
+    expect(isNullableProjectSettingsOverride("projectMemoryMode")).toBe(false);
+
+    for (const mode of ["off", "read-only", "auto"] as const) {
+      expect(decodeServerSettingsPatch({ projectMemoryMode: mode })).toEqual({
+        projectMemoryMode: mode,
+      });
+      expect(
+        decodeServerSettingsPatch({
+          projectSettingsOverrides: { [projectId]: { projectMemoryMode: mode } },
+        }).projectSettingsOverrides?.[projectId],
+      ).toEqual({ projectMemoryMode: mode });
+    }
+
+    expect(() => decodeServerSettingsPatch({ projectMemoryMode: "invalid" })).toThrow();
+    expect(() =>
+      decodeServerSettingsPatch({
+        projectSettingsOverrides: { [projectId]: { projectMemoryMode: "invalid" } },
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeServerSettingsPatch({
+        projectSettingsOverrides: { [projectId]: { projectMemoryMode: null } },
+      }),
+    ).toThrow();
+
+    expect(requiredScopesForServerSettingsPatch({ projectMemoryMode: "auto" })).toEqual([
+      AuthSettingsWriteScope,
+    ]);
+    expect(
+      requiredScopesForServerSettingsPatch({
+        projectSettingsOverrides: { [projectId]: { projectMemoryMode: "off" } },
+      }),
+    ).toEqual([AuthSettingsWriteScope]);
+  });
+
+  it("validates active and archived memory entries and hard limits", () => {
+    const decodeEntry = Schema.decodeUnknownSync(ProjectMemoryEntry);
+    const base = {
+      id: ProjectMemoryEntryId.make("mem-1"),
+      projectId,
+      category: "DECISIONS" as const,
+      title: "Use SQLite transactions",
+      body: "Commit revisions and receipts in one transaction.",
+      tags: ["sqlite"],
+      files: [{ relativePath: "apps/server/src/projectMemory/ProjectMemoryService.ts", line: 12 }],
+      source: {
+        kind: "capture" as const,
+        projectId,
+        capturedAt: "2026-12-05T00:00:00.000Z",
+      },
+      revision: 1,
+      generation: 1,
+      createdAt: "2026-12-05T00:00:00.000Z",
+      updatedAt: "2026-12-05T00:00:00.000Z",
+    };
+
+    expect(decodeEntry({ ...base, status: "active" }).status).toBe("active");
+    expect(
+      decodeEntry({
+        ...base,
+        status: "archived",
+        archivedAt: "2026-12-05T01:00:00.000Z",
+        archiveReason: "manual",
+      }).status,
+    ).toBe("archived");
+
+    // Multi-byte UTF-8 body exceeding byte limit must fail even under char limit.
+    expect(() =>
+      decodeEntry({
+        ...base,
+        status: "active",
+        body: "中".repeat(Math.floor(PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES / 3) + 1),
+      }),
+    ).toThrow();
+
+    const decodeListInput = Schema.decodeUnknownSync(ProjectMemoryListEntriesInput);
+    expect(decodeListInput({ projectId, limit: PROJECT_MEMORY_MAX_PAGE_LIMIT }).limit).toBe(
+      PROJECT_MEMORY_MAX_PAGE_LIMIT,
+    );
+    expect(() =>
+      decodeListInput({ projectId, limit: PROJECT_MEMORY_MAX_PAGE_LIMIT + 1 }),
+    ).toThrow();
+    expect(() => decodeListInput({ projectId, limit: 0 })).toThrow();
+
+    const decodeImportInput = Schema.decodeUnknownSync(ProjectMemoryImportMarkdownInput);
+    expect(() => decodeImportInput({ projectId, markdown: "# Memory" })).toThrow();
+    expect(() =>
+      decodeImportInput({
+        projectId,
+        expectedRevision: 1,
+        markdown: "a".repeat(PROJECT_MEMORY_MAX_IMPORT_BYTES + 1),
+      }),
+    ).toThrow();
+  });
+
+  it("declares client-guarded scopes for every project memory RPC", () => {
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryGetSummary]).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryListEntries]).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryGetFrozenSnapshot]).toBe(
+      AuthOrchestrationReadScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemorySetMode]).toBe(AuthSettingsWriteScope);
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryArchiveEntry]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryRestoreEntry]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryClear]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryRestoreCleared]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryPurge]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryImportMarkdown]).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.projectMemoryExportMarkdown, {
+        projectId,
+      }),
+    ).toEqual([AuthOrchestrationReadScope]);
+    expect(
+      clientRpcRequiredScopes(WS_METHODS.projectMemoryExportMarkdown, {
+        projectId,
+        writeManagedFile: true,
+      }),
+    ).toEqual([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
   });
 });

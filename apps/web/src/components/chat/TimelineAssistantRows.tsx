@@ -22,6 +22,7 @@ import { formatChatTimestampTooltip, formatDayAwareTimestamp } from "../../times
 import { readThreadTurnItems } from "../../state/entities";
 import { useV2ItemSupport } from "../../state/v2ItemSupport";
 import { renderCustomDockPrototypeRow } from "../../custom-dock/prototype/PrototypeCard";
+import { ThreadMemoryCaptureChip } from "./ThreadMemoryCaptureChip";
 import { TimelineRowCtx, TimelineRowActivityCtx, type TimelineRow } from "./timelineRowContext";
 import { MESSAGE_HEADING_LEVEL, MessageAuthorHeading } from "./TimelineRowParts";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
@@ -80,13 +81,21 @@ export function AssistantTimelineRow({ row }: { row: Extract<TimelineRow, { kind
           </div>
         ) : null}
         {row.showAssistantMeta ? (
-          <AssistantMessageMeta
-            className="mt-1.5"
-            projectedItem={row.projectedItem}
-            message={row.message}
-            showCopyButton={row.showAssistantCopyButton}
-            copyStreaming={row.assistantCopyStreaming}
-          />
+          <>
+            {row.projectedItem ? (
+              <ThreadMemoryCaptureChip
+                runId={row.projectedItem.item.runId}
+                status={row.projectedItem.item.status}
+              />
+            ) : null}
+            <AssistantMessageMeta
+              className="mt-1.5"
+              projectedItem={row.projectedItem}
+              message={row.message}
+              showCopyButton={row.showAssistantCopyButton}
+              copyStreaming={row.assistantCopyStreaming}
+            />
+          </>
         ) : null}
       </div>
     </>
@@ -186,6 +195,12 @@ export function AssistantMetaTimelineRow({
 }) {
   return (
     <div className="px-1">
+      {row.projectedItem ? (
+        <ThreadMemoryCaptureChip
+          runId={row.projectedItem.item.runId}
+          status={row.projectedItem.item.status}
+        />
+      ) : null}
       <AssistantMessageMeta
         className="mt-0.5"
         projectedItem={row.projectedItem}

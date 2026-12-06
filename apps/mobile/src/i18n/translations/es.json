@@ -59,6 +59,7 @@
   "ee013911cb499b1e": "Pull requests vinculadas",
   "ee6c5844f9bfa854": "Compartir con un invitado",
   "338147cdb95ab166": "Continuar en otra máquina",
+  "41c78e5f7adb11e2": "Memoria del proyecto",
   "73ec94623d406aa9": "Continuar sin proyecto",
   "498701a5b08b60f0": "Mover el hilo a un proyecto",
   "a2b6a9bf7a33afb7": "Cambiar la carpeta del proyecto",
@@ -98,6 +99,24 @@
   "34cdfb23f52ff218": "Elige primero un proyecto.",
   "a2a632e48a4cb54c": "Este proyecto aún no se ha cargado.",
   "8ad88d03b55218b9": "No hay ningún modelo disponible en este entorno.",
+  "59e61e665099eea4": "Desactivado",
+  "4e9632c0e1b723b3": "Solo lectura",
+  "fe4fed2d3fded5ff": "Automático",
+  "9b0d69dc16755d85": "No inyectar ni capturar memoria del proyecto.",
+  "2e42f270c1f3168c": "Inyectar la memoria existente del proyecto en nuevos turnos sin capturar nuevos elementos.",
+  "621ccc7c7d8deeee": "Inyectar la memoria del proyecto y capturar de forma asíncrona decisiones, lecciones y elementos de índice.",
+  "6905226d5949df0e": "Decisiones",
+  "e11283845e2ee940": "Lecciones",
+  "20d088dcf01c8b7b": "Índice",
+  "2be8d07ebdb789ca": "Todas",
+  "962223d5086a5055": "Archivadas",
+  "fb7a00c0de11011c": "Los hilos compartidos con invitados no pueden leer, inyectar ni capturar memoria del proyecto.",
+  "dbfa07df63a827c7": "Los hilos activados por webhook están aislados de la memoria del proyecto.",
+  "bd2ffc55ad892787": "Las tareas de entornos vinculados están aisladas de la memoria del proyecto.",
+  "94478db34b43bd0d": "Los hilos temporales sin proyecto no usan memoria del proyecto.",
+  "7f7ed04379e98cb0": "La memoria del proyecto solo está habilitada en entornos locales.",
+  "b0a0c24f46890bce": "Esta conexión no tiene permiso para acceder a la memoria del proyecto.",
+  "d65f40f5e7b2fae3": "Este hilo está aislado de la memoria del proyecto.",
   "adfbaeb670de7c00": "Los borradores se conservan en esta sesión, pero no se pudieron guardar en este dispositivo.",
   "fc1c573f44c6329b": "No se pudo iniciar el hilo.",
   "09c44e6aaef78c23": "No se pudo hacer checkout de la pull request.",
@@ -317,17 +336,6 @@
   "79be67c8885af022": "Volver a conectar",
   "d3525873a1d4f72a": "Nueva pestaña",
   "25ac3bfd75b701a9": ["Nuevo dispositivo conectado a ", ["environment"]],
-  "eafabd7f251f7a5b": [
-    "Nuevo dispositivo conectado a ",
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " entorno"],
-        "other": [["count"], " entornos"]
-      }
-    ]
-  ],
   "dc169b011b0738a6": [
     ["device"],
     " se conectó a través de ",
@@ -346,25 +354,6 @@
     " a través de ",
     ["product"],
     ". Si no fuiste tú, quítalos en Ajustes → Acceso en T3 Code en ese ordenador."
-  ],
-  "264a434905bff2fe": [
-    ["device"],
-    " se conectó a través de ",
-    ["product"],
-    ". Si no fuiste tú, quítalo en Ajustes → Acceso en T3 Code en cada ordenador."
-  ],
-  "6d9f3fb9c7f97392": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " dispositivo se conectó"],
-        "other": [["count"], " dispositivos se conectaron"]
-      }
-    ],
-    " a través de ",
-    ["product"],
-    ". Si no fuiste tú, quítalos en Ajustes → Acceso en T3 Code en cada ordenador."
   ],
   "1b724aa461039271": "Denegar",
   "24cb27df6ff1c9fc": "Aprobar",
@@ -902,6 +891,25 @@
   "1d6d1bc6b624d711": "Copiar como Markdown",
   "83d282f3430621a8": "Copiar URL de la imagen",
   "63be85f17b77b3ff": "Copiar URL de imágenes",
+  "958e48310991ec15": "No se pudo actualizar el modo de memoria del proyecto",
+  "4f6f8b15315d1da7": "Se produjo un error.",
+  "c2e518c0526189af": "No se pudieron cargar más entradas de memoria",
+  "983401866fec6e2d": [
+    "v",
+    ["revision"],
+    " · ",
+    ["activeCount"],
+    " activas · ",
+    ["archivedCount"],
+    " archivadas"
+  ],
+  "b8c3967e1a2dc2ea": "Memoria aislada",
+  "ec6dfb10449c5631": "Cargando memoria del proyecto…",
+  "9bc4994415a952cd": "No hay entradas de memoria archivadas",
+  "f9c9de9af744e333": "Aún no hay entradas de memoria del proyecto",
+  "a461a0a8db2f60d4": "Cambia la memoria del proyecto a Solo lectura o Automático para usar decisiones, lecciones y notas de índice compartidas entre hilos.",
+  "deeb6e612b2a8573": "Las decisiones, lecciones y notas de índice verificadas aparecerán aquí en Markdown de solo lectura.",
+  "ee46afaceede2e48": ["v", ["revision"]],
   "b88b311fbef74019": "Supervisado",
   "1d90e83ff6260ec8": "Aceptar ediciones automáticamente",
   "bad8d825cfbc6c4c": "Automático",
@@ -909,14 +917,14 @@
   "c64ab020a8d1c210": "Modelo",
   "aaefb2f83f151149": "Predeterminado",
   "0487e070e5500e83": "Antiguo",
+  "7c8d8879807f87f4": "Mostrar menos",
+  "31339673e5f0d894": "Mostrar más",
   "9102cb0042528fe0": "Modo de ejecución",
   "7ea4418c69b344ce": "Opciones",
   "3affeaee1763fbcb": "Favoritos",
   "64f1aeaf473ec492": "No hay modelos coincidentes",
   "7aad45683a1c4096": "No hay modelos favoritos",
   "d6fc8b1c41dc890e": "No hay modelos disponibles",
-  "056a7d2d40da10d3": "Solo favoritos",
-  "3810eda57e4cf9bb": "Mostrar modelos antiguos",
   "c5d0d5f1f2266b17": "Buscar un modelo",
   "8c56b3d0091c0616": "actual",
   "7b40332712128cb9": "worktree",
@@ -992,7 +1000,6 @@
   "10f33cd033e597a3": [["environment"], " aún no tiene proyectos."],
   "a74eb96e6aa6c0f0": "¿En qué trabajamos?",
   "c36c23be384f23a0": "Pregunta lo que quieras",
-  "4f6f8b15315d1da7": "Se produjo un error.",
   "60bbf444f2350154": "No se pudo cancelar la clonación",
   "2722434ea4c58f16": "No se pudo reintentar la clonación",
   "ee5d3169444bf0f9": "No se pudo quitar el proyecto",
@@ -1501,8 +1508,6 @@
   "aab252b6f21fd9e3": "Editar",
   "a23adc330fb9a3a3": "Mostrar menos",
   "c269e209043238c5": "Mostrar más",
-  "7c8d8879807f87f4": "Mostrar menos",
-  "31339673e5f0d894": "Mostrar más",
   "9ff8fea51677383d": "Comprobaciones completadas",
   "157fff4c984665e4": "Comprobaciones con fallos",
   "e4069c27c3532b77": "Comprobaciones en curso",
@@ -2526,6 +2531,13 @@
   "4f45df35356752d3": "Tu mensaje llega al agente al instante y cambia aquello en lo que está trabajando.",
   "c6b68b5251170cac": "Mientras el agente trabaja",
   "d0d51de28c6c1199": "Mantener pulsado Enviar, que usa la otra opción una vez, aún no está disponible.",
+  "aafa0103b4417be4": "Desactivado explícitamente para este proyecto.",
+  "7d4462a3c8b460cb": "Anulado para este proyecto.",
+  "91cf62d2ac98ffe9": "Heredado de la configuración del entorno.",
+  "395d7976320d4e58": "Usando el valor predeterminado integrado (Desactivado).",
+  "11c522fba8ad066f": ["Heredar (", ["mode"], ")"],
+  "df0f648a4dd97400": "Usar el valor predeterminado del entorno para la memoria del proyecto.",
+  "96c0c5d0c4c0d964": "Explorar memoria del proyecto",
   "b752d257b98e76e8": "Repositorio Git",
   "bf3283f05a785a2d": "Carpeta",
   "e9e59cea46148bff": "No encontrada",
@@ -2567,6 +2579,7 @@
   "8ae0bbf23e82945a": "Checkouts",
   "a7e28cc09bb85621": "Quitar checkout",
   "9d1ed461ed54d833": ["Repositorios · ", ["environment"]],
+  "432dcb035dc005b7": ["Memoria del proyecto · ", ["environment"]],
   "538d8a4caf440163": "Selecciona un entorno conectado.",
   "70637b2572ccdabd": "Permisos limitados",
   "edfb4e1dda239c75": [
@@ -2925,6 +2938,8 @@
   "92163b55f329fb76": "checkouts",
   "f415917ac79f4005": "eliminar proyecto",
   "14667782b208ab22": "fijar",
+  "e2e81c75d9270baa": "memoria del proyecto",
+  "9e09d40ef2078af9": "memoria",
   "56dd442cf27bf0b9": "archivar",
   "4dea9f4f2a3499b3": "pull requests",
   "0be5e0749250664d": "créditos de agentes",
@@ -6092,6 +6107,66 @@
       {
         "one": ["Intentó cambiar el tema ", ["count"], " vez"],
         "other": ["Intentó cambiar el tema ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Revisó los servidores MCP ", ["count"], " vez"],
+        "other": ["Revisó los servidores MCP ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó revisar los servidores MCP ", ["count"], " vez"],
+        "other": ["Intentó revisar los servidores MCP ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Configuró ", ["count"], " servidor MCP"],
+        "other": ["Configuró ", ["count"], " servidores MCP"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó configurar ", ["count"], " servidor MCP"],
+        "other": ["Intentó configurar ", ["count"], " servidores MCP"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Quitó ", ["count"], " servidor MCP"],
+        "other": ["Quitó ", ["count"], " servidores MCP"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Intentó quitar ", ["count"], " servidor MCP"],
+        "other": ["Intentó quitar ", ["count"], " servidores MCP"]
       }
     ]
   ],
@@ -9657,6 +9732,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Listó los servidores MCP",
+        "declined": "Se rechazó listar los servidores MCP",
+        "failed": "No se pudieron listar los servidores MCP",
+        "inProgress": "Listando servidores MCP",
+        "other": "Listando servidores MCP",
+        "stopped": "Se detuvo el listado de servidores MCP"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Configuró un servidor MCP",
+        "declined": "Se rechazó configurar un servidor MCP",
+        "failed": "No se pudo configurar un servidor MCP",
+        "inProgress": "Configurando un servidor MCP",
+        "other": "Configurando un servidor MCP",
+        "stopped": "Se detuvo la configuración de un servidor MCP"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Quitó un servidor MCP",
+        "declined": "Se rechazó quitar un servidor MCP",
+        "failed": "No se pudo quitar un servidor MCP",
+        "inProgress": "Quitando un servidor MCP",
+        "other": "Quitando un servidor MCP",
+        "stopped": "Se detuvo la eliminación de un servidor MCP"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -10067,6 +10184,9 @@
   "4dd1e2dd1d52ded5": "Actualizar las preferencias del entorno",
   "ed540e076c53684e": "Leer los temas",
   "d2adc348f98c2ee6": "Cambiar el tema",
+  "97c5edf5963a188d": "Listar servidores MCP",
+  "eb9a5eca00ab1289": "Configurar un servidor MCP",
+  "8c543c73a3b7c3f5": "Quitar un servidor MCP",
   "5d0073f8f89c6872": "Abrir un hilo de proyecto",
   "4409a4deca3eda41": "Listar proyectos",
   "f9e808763f69d497": "Leer un proyecto",
@@ -10944,6 +11064,36 @@
   "607d719bf7cd6933": ["Activar ", ["environment"]],
   "a35685d9ad9de747": "Cargando entornos en la nube vinculados.",
   "91ca3ba7b2f9d6b6": "No hay más entornos en la nube vinculados.",
+  "eafabd7f251f7a5b": [
+    "Nuevo dispositivo conectado a ",
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " entorno"],
+        "other": [["count"], " entornos"]
+      }
+    ]
+  ],
+  "264a434905bff2fe": [
+    ["device"],
+    " se conectó a través de ",
+    ["product"],
+    ". Si no fuiste tú, quítalo en Ajustes → Acceso en T3 Code en cada ordenador."
+  ],
+  "6d9f3fb9c7f97392": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " dispositivo se conectó"],
+        "other": [["count"], " dispositivos se conectaron"]
+      }
+    ],
+    " a través de ",
+    ["product"],
+    ". Si no fuiste tú, quítalos en Ajustes → Acceso en T3 Code en cada ordenador."
+  ],
   "30da3cd3e5597bc9": "Qué probar",
   "561f8e3097bf9636": ["Contraer los detalles de ", ["environment"]],
   "e3bd74271920fc48": ["Expandir los detalles de ", ["environment"]],
@@ -11244,6 +11394,13 @@
   "8451b629b604f32b": [["width"], " puntos de ancho"],
   "f5e7433b460e2114": "No se añadió el proyecto",
   "3b89afbe41e33667": "Ruta de la carpeta",
+  "2d7f6e7a5ec0529a": "Esta conexión no tiene permiso para acceder a la memoria del proyecto.",
+  "d7bd130544150682": "Memoria aislada",
+  "3bf4af5f438fccba": "No hay entradas de memoria archivadas",
+  "ec9c293987078b80": "Aún no hay entradas de memoria del proyecto",
+  "0ec796efdee113fc": "Cambia la memoria del proyecto a Solo lectura o Automático para usar decisiones, lecciones y notas de índice compartidas entre hilos.",
+  "e20132c2152868a8": "Las decisiones, lecciones y notas de índice verificadas aparecerán aquí en Markdown de solo lectura.",
+  "9e0e71048f2e77ca": "Archivadas",
   "d9d9a3d7a0cf8739": ["PR #", ["number"]],
   "a648ff3ea5ccb1f3": "No se pudo copiar",
   "3446540566683f55": "Mencionar a un usuario",
@@ -11819,6 +11976,7 @@
   "cc6d88f9820517a8": "Actualiza la app de escritorio en esta máquina.",
   "41b67c1c5549c994": ["Actualiza y reinicia ", ["product"], " en esta máquina."],
   "3ca016f9b59fd6a9": "Estado de los proveedores actualizado.",
+  "c7be3e865037c746": "Cargando modelos...",
   "765b349b61bb515d": "Este entorno ya no está guardado en este dispositivo.",
   "7489306a36fff015": "Conecta este entorno para gestionarlo.",
   "3acb3ded546dd009": [
@@ -11910,6 +12068,7 @@
   "16bc6f6dc21e6167": "Selecciona un entorno conectado.",
   "229961ee1c32a532": "Permisos limitados",
   "7cc151a4ae532ee7": "Configura un proveedor con inicio de sesión en la app en los ajustes de la web o el escritorio.",
+  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop.",
   "4072ed310308636f": [
     "Introduce el código ",
     {
@@ -12682,13 +12841,16 @@
   "eb063890f20c2cbb": "Catálogo",
   "a146ee1d9ef69ff7": "Gestionar modelos ocultos",
   "645c4ef157beeaf7": "No se pudieron actualizar los modelos",
+  "400940172fcf922f": ["Cargando modelos para ", ["provider"], "..."],
   "8f650c2c0ab967fd": "Razonamiento controlado por el prompt",
   "0492d000917ad57f": "Tu prompt contiene \"ultrathink\" en el texto. Quítalo para cambiar esta opción.",
   "cd31d4062208981f": "Todos los proveedores",
   "fd0e3dabf28f6c06": "Ajustes del hilo",
   "92482884b20a2264": "Cancelar ajustes del hilo",
   "686ff5c5493e3e5b": "Filtros de modelos",
+  "056a7d2d40da10d3": "Solo favoritos",
   "c1899370994a56c8": "Proveedor",
+  "3810eda57e4cf9bb": "Mostrar modelos antiguos",
   "6981a79a41fb2188": "Guardar",
   "58ca2fa0558f5710": "Hecho",
   "44e006e05711cd76": "Opción",
@@ -13433,113 +13595,5 @@
   "1ab119761e56e578": "Define las apariencias clara y oscura",
   "24acaf6376f08666": ["Tema ", ["theme"]],
   "fc81bc22e1922b68": ["Apariencia ", ["mode"]],
-  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran.",
-  "8c543c73a3b7c3f5": "Quitar un servidor MCP",
-  "97c5edf5963a188d": "Listar servidores MCP",
-  "aef5df95b3f3c660": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Revisó los servidores MCP ", ["count"], " vez"],
-        "other": ["Revisó los servidores MCP ", ["count"], " veces"]
-      }
-    ]
-  ],
-  "51963f5d0bd9ccdf": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Listó los servidores MCP",
-        "declined": "Se rechazó listar los servidores MCP",
-        "failed": "No se pudieron listar los servidores MCP",
-        "inProgress": "Listando servidores MCP",
-        "other": "Listando servidores MCP",
-        "stopped": "Se detuvo el listado de servidores MCP"
-      }
-    ]
-  ],
-  "b4bd920198f2446f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Quitó ", ["count"], " servidor MCP"],
-        "other": ["Quitó ", ["count"], " servidores MCP"]
-      }
-    ]
-  ],
-  "eb9a5eca00ab1289": "Configurar un servidor MCP",
-  "e6cda34a73899236": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Configuró un servidor MCP",
-        "declined": "Se rechazó configurar un servidor MCP",
-        "failed": "No se pudo configurar un servidor MCP",
-        "inProgress": "Configurando un servidor MCP",
-        "other": "Configurando un servidor MCP",
-        "stopped": "Se detuvo la configuración de un servidor MCP"
-      }
-    ]
-  ],
-  "e9b9f9db57cc859f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Configuró ", ["count"], " servidor MCP"],
-        "other": ["Configuró ", ["count"], " servidores MCP"]
-      }
-    ]
-  ],
-  "5ab61492f25b40ff": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Quitó un servidor MCP",
-        "declined": "Se rechazó quitar un servidor MCP",
-        "failed": "No se pudo quitar un servidor MCP",
-        "inProgress": "Quitando un servidor MCP",
-        "other": "Quitando un servidor MCP",
-        "stopped": "Se detuvo la eliminación de un servidor MCP"
-      }
-    ]
-  ],
-  "f80b4b6d124f8863": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Intentó configurar ", ["count"], " servidor MCP"],
-        "other": ["Intentó configurar ", ["count"], " servidores MCP"]
-      }
-    ]
-  ],
-  "b9a1b086b2f18ed6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Intentó quitar ", ["count"], " servidor MCP"],
-        "other": ["Intentó quitar ", ["count"], " servidores MCP"]
-      }
-    ]
-  ],
-  "888e374f90f72c5c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Intentó revisar los servidores MCP ", ["count"], " vez"],
-        "other": ["Intentó revisar los servidores MCP ", ["count"], " veces"]
-      }
-    ]
-  ],
-  "c7be3e865037c746": "Cargando modelos...",
-  "c83719d0db6fa21e": "Mixed model routing is enabled. Conversation text and handoff summaries can reach Google and the external provider. Manage this setting in web or desktop.",
-  "400940172fcf922f": ["Cargando modelos para ", ["provider"], "..."]
+  "8d545d54c0a9e950": "Oculta los comandos, ediciones y búsquedas que ejecutan los agentes. Ocultar las correctas mantiene los fallos. Zen solo muestra las respuestas finales. Las aprobaciones, preguntas y errores siempre se muestran."
 }

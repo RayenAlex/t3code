@@ -3755,6 +3755,16 @@ const unseenClaudeAppContext = (
   return appContext.filter((entry) => seen?.get(entry.key) !== digests.get(entry.key));
 };
 
+const escapeClaudeXmlAttribute = (value: string): string =>
+  value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+const neutralizeClaudeExternalTag = (text: string, key: string): string => {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return text.replace(new RegExp(`</?external_${escapedKey}(?=[\\s>/]|$)`, "gi"), (match) =>
+    match.replace("<", "&lt;"),
+  );
+};
+
 // MCP app notes are app-written, so they go as quoted user input like Codex's untrusted context.
 // A slash command runs only when it opens a plain-text prompt; its note waits for the next turn.
 // Returns `message` itself when it adds nothing.
@@ -3768,10 +3778,15 @@ const withClaudeAppContext = (
     return message;
   }
   const contextBlocks = appContext.map((entry) => {
-    const updatedAt = entry.updatedAt === undefined ? "" : ` updated_at="${entry.updatedAt}"`;
+    const safeKey = escapeClaudeXmlAttribute(entry.key);
+    const updatedAt =
+      entry.updatedAt === undefined
+        ? ""
+        : ` updated_at="${escapeClaudeXmlAttribute(entry.updatedAt)}"`;
+    const safeText = neutralizeClaudeExternalTag(entry.text, safeKey);
     return {
       type: "text" as const,
-      text: `<external_${entry.key}${updatedAt}>${entry.text}</external_${entry.key}>`,
+      text: `<external_${safeKey}${updatedAt}>${safeText}</external_${safeKey}>`,
     };
   });
   const bytes = Buffer.byteLength(encodeClaudeJson(contextBlocks));
@@ -6979,6 +6994,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
         // Digests of MCP app notes already in each native session's history, by key. Cleared when it
         // compacts; persisted in native metadata so a restarted server does not resend them.
         const deliveredAppContext = new Map<string, ReadonlyMap<string, string>>();
+        const unacknowledgedCompactionSessions = new Set<string>();
         const latestPlanByKind = yield* Ref.make(new Map<string, OrchestrationV2PlanArtifact>());
         // Claude 5 task tools edit one list per native session, across turns.
         const taskListsByNativeThread = yield* Ref.make(
@@ -10667,6 +10683,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
           }
           if (input.status === "completed" && input.context.appContextOffered !== undefined) {
             deliveredAppContext.set(input.context.nativeThreadId, input.context.appContextOffered);
+            unacknowledgedCompactionSessions.delete(input.context.nativeThreadId);
           }
           // A live Claude still runs a steer queued at a completed result, and Stop drops them unread
           // with a notice below. A steer whose process exited stays pending: nothing can read it now,
@@ -12633,6 +12650,12 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
 
           // Every trigger discards the conversation, so reset whatever the trigger is.
           if (message.type === "conversation_reset") {
+            if (
+              (deliveredAppContext.get(context.nativeThreadId)?.size ?? 0) > 0 ||
+              context.appContextOffered !== undefined
+            ) {
+              unacknowledgedCompactionSessions.add(context.nativeThreadId);
+            }
             deliveredAppContext.set(context.nativeThreadId, new Map());
             context.appContextOffered = undefined;
             if (context.streamUsage !== null) context.streamUsage.usage = null;
@@ -12704,6 +12727,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               budget.compacting = null;
               yield* persistAttachmentBudget(context.nativeThreadId);
             }
+            unacknowledgedCompactionSessions.add(context.nativeThreadId);
             deliveredAppContext.set(context.nativeThreadId, new Map());
             context.appContextOffered = undefined;
             if (context.streamUsage !== null) context.streamUsage.usage = null;
@@ -16114,6 +16138,11 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             return phase === undefined ? session : { ...session, startupPhase: phase };
           },
           getModelContextWindow: (selection) => claudeContextWindow(selection) ?? undefined,
+          needsAppContextRedelivery: (providerThread) =>
+            Effect.sync(() => {
+              const nativeThreadId = providerThread.nativeThreadRef?.nativeId;
+              return nativeThreadId != null && unacknowledgedCompactionSessions.has(nativeThreadId);
+            }),
           events: Stream.fromEffectRepeat(Queue.take(events)),
           backgroundTasksEndWithProcess: true,
           hasPendingBackgroundWork: Effect.gen(function* () {
@@ -16695,6 +16724,9 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               const nativeThreadId = yield* getNativeThreadId(rollbackInput.providerThread);
               yield* closeLiveQueryForNativeThread(nativeThreadId);
               // The rewound history may no longer hold the turns that carried app notes.
+              if ((deliveredAppContext.get(nativeThreadId)?.size ?? 0) > 0) {
+                unacknowledgedCompactionSessions.add(nativeThreadId);
+              }
               deliveredAppContext.set(nativeThreadId, new Map());
               const now = yield* DateTime.now;
               const resumeSessionAt = yield* resolveClaudeRollbackResumeSessionAt(rollbackInput);

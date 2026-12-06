@@ -1701,6 +1701,66 @@
       }
     ]
   ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Kontrollerade MCP-servrar ", ["count"], " gång"],
+        "other": ["Kontrollerade MCP-servrar ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte kontrollera MCP-servrar ", ["count"], " gång"],
+        "other": ["Försökte kontrollera MCP-servrar ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Konfigurerade ", ["count"], " MCP-server"],
+        "other": ["Konfigurerade ", ["count"], " MCP-servrar"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte konfigurera ", ["count"], " MCP-server"],
+        "other": ["Försökte konfigurera ", ["count"], " MCP-servrar"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tog bort ", ["count"], " MCP-server"],
+        "other": ["Tog bort ", ["count"], " MCP-servrar"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte ta bort ", ["count"], " MCP-server"],
+        "other": ["Försökte ta bort ", ["count"], " MCP-servrar"]
+      }
+    ]
+  ],
   "615176df27d7c853": [
     [
       "count",
@@ -5281,6 +5341,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Listade MCP-servrar",
+        "declined": "Avböjde att lista MCP-servrar",
+        "failed": "Kunde inte lista MCP-servrar",
+        "inProgress": "Listar MCP-servrar",
+        "other": "Listar MCP-servrar",
+        "stopped": "Slutade lista MCP-servrar"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Konfigurerade en MCP-server",
+        "declined": "Avböjde att konfigurera en MCP-server",
+        "failed": "Kunde inte konfigurera en MCP-server",
+        "inProgress": "Konfigurerar en MCP-server",
+        "other": "Konfigurerar en MCP-server",
+        "stopped": "Slutade konfigurera en MCP-server"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Tog bort en MCP-server",
+        "declined": "Avböjde att ta bort en MCP-server",
+        "failed": "Kunde inte ta bort en MCP-server",
+        "inProgress": "Tar bort en MCP-server",
+        "other": "Tar bort en MCP-server",
+        "stopped": "Slutade ta bort en MCP-server"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -5710,6 +5812,9 @@
   "4dd1e2dd1d52ded5": "Uppdatera miljöinställningar",
   "ed540e076c53684e": "Läs teman",
   "d2adc348f98c2ee6": "Välj tema",
+  "97c5edf5963a188d": "Lista MCP-servrar",
+  "eb9a5eca00ab1289": "Konfigurera en MCP-server",
+  "8c543c73a3b7c3f5": "Ta bort en MCP-server",
   "5d0073f8f89c6872": "Starta en projekttråd",
   "4409a4deca3eda41": "Lista projekt",
   "f9e808763f69d497": "Läs ett projekt",
@@ -6435,6 +6540,7 @@
   "04c97ae61f290b83": "Sidochattar startar efter det första meddelandet.",
   "48b6684ebd5e0190": "Tillgängligt när trådens worktree har konfigurerats.",
   "f8abce94738017ae": "Det gick inte att komprimera kontexten.",
+  "b5c3bd0f05b3cde3": "Chatten kan inte ta emot inmatning just nu.",
   "a4207f6bc2774754": [
     [
       "count",
@@ -6619,6 +6725,21 @@
   "69154433587763c0": "Inga matchande åtgärder.",
   "90c3a382ecefa0ce": "Inga matchande kommandon, projekt eller trådar.",
   "55d9530a0a1374e0": ["Inställningar · ", ["section"]],
+  "958e48310991ec15": "Kunde inte uppdatera läget för projektminne",
+  "374f50ee6996f0c6": "Projektminnet ärver nu miljöns standardinställning",
+  "1c048748671ebd79": ["Projektminne inställt på ", ["mode"]],
+  "d442dd52cd54bc7f": "Öppna projektminne",
+  "81e224cae6dad8e9": "Öppna projektminnets stjärngraf",
+  "60a3494aa8f9f249": "Ställ in projektminnesläge",
+  "c3500018f83011ed": "Projektminnesläge",
+  "87f9d53ea4daae1b": "Ärv miljöstandard",
+  "42242bb17d7e5952": "Rensa projektminne",
+  "1bd3cfe2f97aed05": "Arkivera alla aktiva projektminnesposter för det här projektet? Du kan återställa dem senare.",
+  "2affbf7f85e2e650": "Kunde inte rensa projektminnet",
+  "d503166283cba1b5": "Aktivt projektminne rensat",
+  "aac84ff7a03494ee": "Återställ rensat projektminne",
+  "962a22c70ec392ad": "Kunde inte återställa rensat projektminne",
+  "8a79606e945c3e69": "Rensat projektminne återställt",
   "0462710704f77d56": "System",
   "4aba6b8ab9dc0484": "Ljust",
   "cfa1cbe98de1978a": "Mörkt",
@@ -7521,12 +7642,14 @@
   "8bd90cda18ebade3": "Den här trådens gren har ingen pull request än.",
   "a6eca6c52b605d23": "Den här tråden har inga länkade objekt.",
   "7c0ef22b4d86d3b2": "Enheter är bara tillgängliga från en tråd.",
+  "736f4d72a877b342": "Projektminne är endast tillgängligt för lokala projekttrådar.",
   "55c60f20f43cc38d": "Finns bara i skrivbordsappen.",
   "867cd06c54968cc5": "Tillgängligt när ett projekt är öppet.",
   "087a6522627d7159": "Tillgängligt för Git-repon.",
   "73b40c54f292b3df": "Ingen pull request på den här grenen än.",
   "e5fd2e5bc474f6f6": "Inga länkade objekt tillgängliga.",
   "386a6a7a91f8971f": "Tillgängligt från en tråd.",
+  "a583c29ad5537f1e": "Tillgängligt för lokala projekttrådar.",
   "a431afada3e32d25": "Tillgängligt efter det första meddelandet.",
   "e16e8202786b7d0a": "Slå på ljudet för fliken",
   "b9a80f392159f169": "Stäng av ljudet för fliken",
@@ -7537,6 +7660,8 @@
   "3b14d39c5094189f": "Länkade objekt",
   "1764defd1d3b1deb": "Enhet",
   "c3117cc485d775d5": "Titta på en iOS-simulator eller Android-emulator.",
+  "41c78e5f7adb11e2": "Projektminne",
+  "bca7c99ad3b131ac": "Bläddra bland projektbeslut, lärdomar och stjärngrafen.",
   "e00d3a5841d2ccdc": "Ställ en sidofråga medan tråden fortsätter arbeta.",
   "39727ba5f67a4a40": ["Tråd på ", ["label"]],
   "f95dc5670367329e": "behöver godkännande",
@@ -8938,6 +9063,314 @@
     },
     " för att ändra dess inställningar."
   ],
+  "3642015c968a825d": "Record not found.",
+  "fb2f09c83133834f": "Original value expired",
+  "a9cb154c425f538e": "Allowlisted (unmasked)",
+  "3ae2764eb7296192": ["Reveal original value for ", ["_gt_1"]],
+  "3b27c6a2c696f9f7": "Full table stays local; model receives zero data rows",
+  "22b4da4f7fdf4d83": "Query result stays local; model receives only opaque browse ID",
+  "95a0c7db69b29699": "Blocked before ordinary attachment write or plaintext extraction",
+  "46c3250ad14dd35f": "Only changed columns and sample rows shown",
+  "7f3f00f5e06f37bf": "Original",
+  "c60365ff462874ce": "Model view",
+  "ebe2fff8a6e26f9b": "Compare",
+  "047b81600c74d466": "Could not load staging plaintext diff.",
+  "453ae359488d27e2": "Browse snapshot not found or expired.",
+  "7829076293b617b0": "Could not load masking record details.",
+  "167004269ea2b40f": "Could not reveal original value.",
+  "49746ec4f1915d07": "Reveal failed",
+  "270e76bcb5209964": "Could not update allowlist",
+  "66aefb72cb8fa407": "Failed to update allowlist rule.",
+  "5c86ea1278bc27cb": ["Already committed (", ["rows"], " rows)"],
+  "2fedd92ce70c1c51": ["Atomically committed ", ["rows"], " rows"],
+  "56dd098949e88d6c": "Committed, but details failed to refresh",
+  "8b126e50071d2c3f": "The database commit succeeded. Reload this record to see the updated summary.",
+  "e873c69a6a733fb2": "Staging commit failed (rolled back)",
+  "1ed7811a7fd590b0": "Atomic commit failed; target table was untouched.",
+  "43dff4ca6fe432c7": "Staging discarded; target database untouched.",
+  "8c0351bbc40d0e08": "Could not discard staging",
+  "6e5e64ec46285094": "Failed to discard staged table.",
+  "caadde23762211f7": ["Downloaded ", ["filename"]],
+  "9efa4bb0e75bc94c": "Export download failed",
+  "3faf8d95a7cf292d": "Could not download exported workbook.",
+  "d1656329d99dc1f7": ["Loaded local plaintext table (", ["rows"], " rows)"],
+  "cfc20c6ba4ca0c3a": "Could not open local view",
+  "309cc08b3b5e0ded": "Loading masking details…",
+  "204a4fcc3fbc6c33": "Back to masking records",
+  "aa39c8d4b0caedfb": "Previous",
+  "28a1f6c957d0c3ef": "Masked content",
+  "de9f24fb7a8c7dca": "Read-only DuckDB SQL · local Vault",
+  "183566755a78cb3c": "Read-only SQL · SET TRANSACTION READ ONLY",
+  "c8391e0177eb1da5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows"
+  ],
+  "127e29a1f4a0f219": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sensitive fields"
+  ],
+  "3f858a9d2266dcc2": "0 bytes sent to model",
+  "076b2cf3131a72ac": "Local host artifact",
+  "39be5a2b288185a4": "Payload returned to model",
+  "a70d1aa74d95200b": [
+    "Failed to load staging plaintext diff; approval is locked until diff loads:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f25411cd7071e822": [
+    "Staging plaintext preview · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ".",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8fa00634b0572c32": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · hash",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "e9e86e164456f8af": "Source row",
+  "90cea967483b5e13": "No staged rows available to preview.",
+  "b876dbf3db678ffc": [
+    "Local plaintext view unavailable: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6ceadeb77b85276f": [
+    "Local plaintext viewer · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " rows)"
+  ],
+  "1da987b63e79f45d": "Unchanged rows & audit metadata",
+  "46fe702f1f15bbda": [
+    "Staging ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ready for human review before atomic commit"
+  ],
+  "a387da23db0b6ad7": "Single-origin streaming download (Web / Desktop / WSL2 / Mobile)",
+  "4c23ff1b29645c66": "Local plaintext viewer (never sent back to model)",
+  "1dce24661115eb5b": "Download .xlsx",
+  "df780a8b5b9c6b91": "View local plaintext table",
+  "97585565390197f6": "Kasta",
+  "5e00cc4a381ba3d0": "Approve & atomic commit",
+  "9abc22826a7e4ff5": "How it was masked",
+  "b3585b3bea9a4c65": "0 bytes egress",
+  "a2bc523b7e94e4a2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " items · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " hits"
+  ],
+  "975bbd4c5c12acbc": "No placeholder tokens recorded for this operation.",
+  "e6f0ec42d703779c": "Original value expired (daemon restarted or evicted)",
+  "72352d038501ce61": "Detector",
+  "3af2ade82accd529": "Location",
+  "204167c06dc9fb6e": "Status",
+  "89eb2e3d1d904130": "Allowlisted",
+  "cc56385c4822c684": "Expired",
+  "7dec00855ea2a635": "Masked",
+  "0e39547cff8339ca": "Re-mask this term",
+  "1ac3a4df00be3baa": "Stop masking this",
+  "b07fb0a120a1c7fa": "Original values live only in RAM on this machine: revealed only when selected or focused, and cleared when the daemon restarts. Persistent audit logs store only categories, locations, and counts.",
+  "e2adb2688348e461": "Safe Data & Masking Records",
+  "6486a1e4f6f44009": "Safe Data & Masking Audit",
+  "e45e9be889b734fc": "Inspect masked database queries, zero-egress exports, and pending spreadsheet staging diffs.",
+  "46694a7bc1cbc864": ["All (", ["count"], ")"],
+  "0b159c4922d78f8a": ["Database (", ["count"], ")"],
+  "232ea27e6f908ce0": ["Spreadsheets (", ["count"], ")"],
+  "959fd64088aa40fb": "Search table, file, or agent…",
+  "b274ad7fc74b7fc7": "Search masking records",
+  "2c620885eabc6c43": "0 bytes egress",
+  "86f0376da04c51af": [["count"], " masked"],
+  "d4bbeb96bccce896": "Could not load masking records.",
+  "01714569d018e3f0": "Masking records",
+  "d47ae17f72187a3a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " records · unified database & spreadsheet audit"
+  ],
+  "893bb44a7b9c9094": "Uppdatera",
+  "01beb0dc9ef8f566": "Safe Data daemon is unreachable (fail-closed)",
+  "f5a8f99ea6536879": "Failed to load masking records",
+  "9bbecec926c3b695": "Försök igen",
+  "c317fa79a76d4963": "Source",
+  "5b769b9c5abca7d6": "Masking summary",
+  "a7e123393293f75d": "Status & time",
+  "a1b1455b274ee146": "Loading audit records…",
+  "f4a0b4cd4d345a42": "No matching masking records found.",
+  "68794bb47bc19d1e": "Click any record to inspect field-by-field masking details or approve staging",
+  "73aa9ffdfd3f59ce": "Original values stay in local RAM only · zero plaintext persisted on disk",
+  "206b5a978f4c8f74": "L1 · Zero-egress (DuckDB local only)",
+  "83a14d426abdb7f8": "L2 · Cascade 5-layer masked extraction",
+  "0a77ddf85b5716ad": "Route .xlsx spreadsheets through the isolated local safe-data-daemon and block plain attachment uploads (fail-closed when unreachable).",
+  "e6731b12d24a4422": "Reset Safe Data protection to default",
+  "6193cff7e185d603": "Enable Safe Data protection",
+  "0b0f3505ec747996": "Daemon unreachable (fail-closed)",
+  "289db4b194e312e3": "Default security tier for newly ingested .xlsx workbooks. L1 keeps 100% of real data offline; L2 enables 5-layer masked Q-LLM extraction.",
+  "e22ca382f77a915a": "Reset default tier to L1",
+  "8da9ed435535b29f": "Default Safe Data tier",
+  "0fa092681e94336f": "Block .xls and .csv files from ordinary attachments and @file mentions when Safe Data protection is active.",
+  "c01471ad276c7375": "Reset spreadsheet blocking to default",
+  "195b3af08f2111d6": "Block .xls and .csv spreadsheets",
+  "e00c989021baa51c": "Automatically start and supervise safe-data-daemon on the host outside ACP process trees.",
+  "7f8dcbb549f2b9f7": "Auto-start safe-data-daemon",
+  "81c848f2afd94de3": "Daemon overrides",
+  "b01acc8425fbbee4": "Daemon endpoint",
+  "298db070dbf14664": "Optional loopback HTTP override (e.g. http://127.0.0.1:8765). Leave empty to discover runtime.json automatically.",
+  "d952e8a5331a5793": "Daemon executable",
+  "a4e310570d9a12fe": "Optional custom command or path for safe-data-daemon.",
+  "51ee3a64e6c3af34": "Daemon data directory",
+  "0abfb2cd4c7c1800": "Optional OS-native Vault & runtime.json directory (avoid /mnt/c under WSL2).",
+  "c2fc982cfd20959f": "OS default application support directory",
+  "477bbb5461965203": "Daemon port",
+  "75a8fb10be8869d2": "Optional loopback port when starting safe-data-daemon. Leave blank for automatic port selection.",
+  "bad8d825cfbc6c4c": "Auto",
+  "8385d7754eaa6b83": "Daemon unreachable",
+  "957df1de3aa8a1b9": "Connect an environment to configure Safe Data protection and masking records.",
+  "bff685f89a051108": "Open masking records",
+  "bf337bde4910c013": "Checking safe-data-daemon…",
+  "cdcb1a50e604406b": [
+    "Daemon online · PID ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · v",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "4ecbe85f7c82f1e3": "Check",
+  "8217d60e651fec2b": "Remove and purge Vault dataset",
+  "1219b3ee11e28f60": "Could not switch dataset tier.",
+  "ab792889d4c8369f": "Failed to update dataset mode",
+  "209dfa2915c55801": "Could not delete dataset from local Vault.",
+  "ce50afb02b81df19": "Could not clean up safe dataset",
+  "263a494fb0461214": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · L1 zero-egress"
+  ],
+  "3c2f98e245068211": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " masked"
+  ],
+  "2d6fbaed3d281561": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · L2 cascade"
+  ],
+  "b724bae3d548714c": "Switch between L1 (zero-egress) and L2 (masked extraction)",
+  "b90e87f4b7125237": "Detaljer",
+  "48408bfd82fae1b5": "Safe spreadsheet (.xlsx)",
+  "b1b24ddbd356a922": "Open masking records",
+  "b779a0f7e4942901": "Upload sensitive .xlsx directly to local safe-data-daemon (default L1)",
+  "3d96f2567bfcae57": "Safe Sheet",
+  "20c2637b29ef5f82": [
+    "Masking records (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "476a57e17c2af7ab": "Target environment registry is not ready; request blocked (Fail-Closed).",
+  "62ff349838304c16": "Target environment connection is not ready; request blocked to avoid uploading to the wrong server.",
+  "3e2c6b3cf0b1852d": "Remote environment DPoP signer is unavailable; request blocked (Fail-Closed).",
+  "09b52cf915173f77": ["Safe Data request failed (HTTP ", ["status"], ")."],
+  "87602b9c3b6645b2": "Could not resolve target environment credentials; request blocked (Fail-Closed).",
+  "9993f84a3cdd681c": "Could not reach Safe Data service.",
+  "64cffb1a7513cf10": [
+    "'",
+    ["name"],
+    "' is blocked in Safe Data protection mode. Convert it to .xlsx and upload via the Safe Spreadsheet shield instead."
+  ],
+  "f377f0eedebe0333": "Protected spreadsheet blocked",
+  "4c4bf94e223ca1b4": "Use Safe Spreadsheet instead of @file",
+  "c357d5e5a2dab6de": [
+    "'",
+    ["name"],
+    "' cannot be referenced directly via @file while Safe Data protection is active. Drop it into the composer or use the Safe Spreadsheet button."
+  ],
+  "4912b9b150c78153": [
+    "'",
+    ["name"],
+    "' is blocked by Safe Data protection. Convert it to .xlsx and ingest it through the Safe Spreadsheet button."
+  ],
+  "6cefbf422e07e887": ["Safe dataset ready: ", ["name"]],
+  "d0f3144d78de1228": [["rows"], " rows · L1 zero-egress Vault isolated"],
+  "87d0b694c6535ff5": [["rows"], " rows · L2 cascade masking ready"],
+  "a804255f5df96db1": "Safe Data ingestion failed.",
+  "9866730c24d9b7b8": [
+    "Safe Data daemon is unreachable. '",
+    ["name"],
+    "' was blocked (fail-closed) and not uploaded as a plain attachment."
+  ],
+  "8b658214b949d701": "Safe Data daemon unreachable (fail-closed)",
+  "e14687414d864545": ["Could not ingest '", ["name"], "'"],
+  "c37b8bdfd4b4a0f7": "Masked",
+  "feda9c282e466ca6": "Ready to download",
+  "de491e22da68e077": "Pending approval",
+  "23d4f128be98b54f": "Committed",
+  "3cbc97f9fabbdbea": "Discarded",
+  "e2409a74e480d0c1": "Blocked",
+  "64c5fd18084ce859": "Local view",
   "886648d451e3a22e": "Förhandsvisning finns bara i skrivbordsappen",
   "5941315e5a7107f4": "Öppna T3 Code i skrivbordsappen för att använda förhandsvisningen i appen.",
   "ea57f4b5a0a6b25f": [
@@ -9002,6 +9435,19 @@
     " når den redan."
   ],
   "c318521a16601632": "Den här miljön går inte att nå just nu. Försök igen när den har anslutit igen.",
+  "59e61e665099eea4": "Av",
+  "4e9632c0e1b723b3": "Skrivskyddat",
+  "fe4fed2d3fded5ff": "Auto",
+  "9b0d69dc16755d85": "Injicera eller fånga inte projektminne.",
+  "2e42f270c1f3168c": "Injicera befintligt projektminne i nya turer utan att fånga nya poster.",
+  "621ccc7c7d8deeee": "Injicera projektminne och fånga beslut, lärdomar och indexposter asynkront.",
+  "fb7a00c0de11011c": "Gästdelade trådar kan inte läsa, injicera eller fånga projektminne.",
+  "dbfa07df63a827c7": "Trådar som utlöses av webhook är isolerade från projektminne.",
+  "bd2ffc55ad892787": "Uppgifter i länkade miljöer är isolerade från projektminne.",
+  "94478db34b43bd0d": "Tillfälliga trådar utan projekt använder inte projektminne.",
+  "7f7ed04379e98cb0": "Projektminne är endast aktiverat i lokala miljöer.",
+  "b0a0c24f46890bce": "Den här anslutningen saknar behörighet för projektminne.",
+  "d65f40f5e7b2fae3": "Den här tråden är isolerad från projektminne.",
   "e08b80d1dd34d864": "Det gick inte att läsa in refs.",
   "ee22957b5fbb641a": "Den här anslutningen kan inte söka i värdens filer.",
   "41641060bcd240e1": ["Sökningen är begränsad till ", ["count"], " tecken."],
@@ -9219,7 +9665,6 @@
   "014fa4b777e09303": "Väntar",
   "d3287679a6193a80": "Körs",
   "2188eee8f81b0f51": "Öppna subagent",
-  "b90e87f4b7125237": "Detaljer",
   "16dc67f5429d8bae": "Bakgrundsarbete",
   "cd4d7b3556bc9fdf": "Den inklistrade bilden har inte kopierats klart. Klistra in igen om en stund.",
   "3a630343c380cc91": "Terminalutdata kan inte läggas till i ett svar på en fråga.",
@@ -9627,6 +10072,8 @@
   "ddb7e6f8ce99e657": "Bara den som kan köra agenter på den här datorn kan skicka eller avböja rapporten.",
   "03c1eb603c112f47": "Skicka inte",
   "653405e4ed498d9f": "Skicka",
+  "a2d36524ccd2b5fb": ["Rader ", ["lineStart"], "–", ["lineEnd"]],
+  "f63fb71a692af97e": "Filinnehåll",
   "a74ff7b09cc64019": [
     [
       "count",
@@ -9859,8 +10306,10 @@
       "v": "v"
     }
   ],
-  "03266c0790a8be16": ["Inloggad på ", ["server"]],
   "247271111f0b1553": ["Logga in på ", ["server"]],
+  "03266c0790a8be16": ["Inloggad på ", ["server"]],
+  "f52e87345a345e4a": [["server"], " behöver en inloggning i T3 Code"],
+  "40444c5493b45927": "Agenten behöver den här inloggningen för att använda servern. Du slutför den i webbläsaren.",
   "8aecbd38f1facf71": "Godkänn åtkomsten i webbläsaren. Den öppnar sedan en sida som kanske inte laddas: kopiera sidans adress och klistra in den här.",
   "2281dc87b05d4a4c": "Startar inloggningen…",
   "f91296e641fed934": "Öppna inloggningssidan",
@@ -9877,7 +10326,6 @@
       "v": "v"
     }
   ],
-  "9bbecec926c3b695": "Försök igen",
   "de5331276861cb54": "Kopiera meddelande",
   "4e61e6a74e395adc": [
     [
@@ -9968,6 +10416,7 @@
     ]
   ],
   "08434be2072a0dad": "Inga favoriter än",
+  "c7be3e865037c746": "Laddar modeller...",
   "a6979d1580d6e58e": "Söker projektmodeller...",
   "1c0ea80db888744e": "Inga modeller hittades",
   "1b4fa45dbaca4b1d": "Leverantörsinställningar",
@@ -9984,7 +10433,6 @@
   "4740c38b2edd194d": "Endast läsning. De här subagenterna kan inte ta emot meddelanden.",
   "5a0125dd9241cdec": "Läser in…",
   "292cccd1075abd6e": "Leverantören har ingen uppgift om vilka subagenter det här anropet startade.",
-  "893bb44a7b9c9094": "Uppdatera",
   "9c1ae7fa9c9b2d0d": "Tidigare steg visas inte.",
   "19074843c7d134dc": "Ingen transkription än.",
   "fa0f26ad5ff3153c": "Öppna",
@@ -10078,6 +10526,7 @@
     ]
   ],
   "95fcf13ff18f4fd5": "Modellväljaren är inaktiverad",
+  "400940172fcf922f": ["Laddar modeller för ", ["provider"], "..."],
   "3c51037d13118ac9": [
     "Öppna leverantörskonfigurationen för att installera ",
     ["provider"],
@@ -10190,7 +10639,6 @@
   "80c1884a08d542b2": "avbruten",
   "a004925201ea5f96": ["Terminalutdrag, ", ["label"]],
   "f983c86e40757526": ["Rad ", ["lineStart"]],
-  "a2d36524ccd2b5fb": ["Rader ", ["lineStart"], "–", ["lineEnd"]],
   "5ab46cb99970414f": "Inspelad terminalutdata",
   "557a3ede45db441c": ["Terminalutdrag, ", ["label"], ", utgånget"],
   "ebd68575d384a0ee": [
@@ -10484,6 +10932,11 @@
   ],
   "159ddd0d146a0f22": "Bevakar: agenten vaknar när kontrollerna är klara, någon kommenterar eller grenen får konflikter. Klicka för att sluta.",
   "1cbc8b5db51b4c77": "Merga",
+  "b25bf630bfc62588": "Projektminne isolerat",
+  "2f6e15e6e3330768": "Gäst isolerad",
+  "43e93d0f5e7090fa": "Öppna stjärngraf",
+  "a080582b0b529b95": "Projektminne",
+  "185e29153da33222": "Graf",
   "9f6da3c4955bdd3a": "Inte påbörjad",
   "8e87a705b94895b2": "Pågår",
   "923f23c203c37117": "Uppgifter",
@@ -10575,6 +11028,16 @@
   "70821a606b7a7b4f": "Stoppa hela arbetsflödet",
   "14172f88d51d8511": "Misslyckad",
   "2a61b633ec5035a5": "Inga agenter än",
+  "609693c8de122a13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Fångade +", ["count"], " projektminnespost · Visa"],
+        "other": ["Fångade +", ["count"], " projektminnesposter · Visa"]
+      }
+    ]
+  ],
   "46a1f59b084a6fbe": "Startar",
   "9d5919ee08628e3e": "Körs",
   "e5a415ec6e6134ad": "I kö",
@@ -10701,7 +11164,9 @@
   "2e428efbedf8ca48": "Föregående omgång",
   "97997b64983b4f64": "Nästa omgång",
   "570979af44ad1b2d": "Användarmeddelande",
+  "bf36d8efed56c9d9": "Drop files to inspect: .xlsx enters Safe Data Shield",
   "f7e17fa98210e03d": "Släpp filer för att bifoga",
+  "48bb29ef00e2da8d": "Streams directly to local safe-data-daemon (L1) · skips ordinary attachments & .xlsx.txt",
   "05d9e1b5134052c8": "Rulla till slutet",
   "c9abb1f1d73b02f5": "Godkännande av kommando",
   "7b3d8a0f4282aa0f": "Kommando",
@@ -12138,7 +12603,6 @@
   "9b06e8601b5b3727": "Kopiera omnämnande",
   "b0e67819483ba238": "Det gick inte att kopiera omnämnandet",
   "95acc5776c80a51d": "Öppna en chatt för det här projektet och försök igen.",
-  "b5c3bd0f05b3cde3": "Chatten kan inte ta emot inmatning just nu.",
   "da538f16f19de0d3": "Läser in…",
   "4a60f865b23293c1": ["Sök filer i ", ["projectName"]],
   "2a318dcf1e4415f9": [["error"], " Klicka för att försöka igen."],
@@ -12173,7 +12637,6 @@
       }
     ]
   ],
-  "f63fb71a692af97e": "Filinnehåll",
   "ae286e68c57057fb": "Kunde inte läsa filen",
   "ef170ae189520528": "Det gick inte att läsa in förhandsvisningen av filen.",
   "bc03e11dd5872fd5": "Det gick inte att läsa in bilden från arbetsytan.",
@@ -12798,6 +13261,155 @@
   "c437138069a08cb9": "Den här bilden är för stor eller saknar användbara mått. Försök spara den i stället.",
   "4f4ef19ac038646d": "Det går inte att kopiera bilder i den här webbläsaren.",
   "d884ad0270324bcf": "Bilden kunde inte konverteras till PNG.",
+  "77885ded62843051": ["Vald fil överskrider importgränsen på ", ["limit"], "."],
+  "ee46afaceede2e48": ["v", ["revision"]],
+  "36514f79e3e45b42": "Hanterad Markdown för projektminne",
+  "79ddcbe0f32f66c6": "<!-- t3-project-memory:v1 ... -->\n## DECISIONS\n### [entry-id] Titel",
+  "151458b207738173": "Importera hanterad Markdown",
+  "822c79c0d45f6c59": [
+    "Klistra in exporterad projektminnes-Markdown eller ladda en .md-fil. Förväntad revision v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " verifieras atomiskt innan ändringar tillämpas."
+  ],
+  "6b76aed521a09798": "Slå samman",
+  "84635a399b8c0592": "Ersätt aktiva",
+  "8ce04ebfcefbc4b9": "Välj .md-fil",
+  "ccb96bc75fc3b7aa": "Befintliga aktiva poster som inte finns i importen arkiveras.",
+  "5164bd6d9eed2061": "Nya eller uppdaterade poster slås samman utan att befintliga aktiva poster arkiveras.",
+  "9dafa153e6ea7dde": "Markdown överskrider högsta tillåtna importstorlek.",
+  "f207560eef7a6e83": "Importerar…",
+  "4ad8dea7aea79830": "Importera Markdown",
+  "e614f5fa74be80aa": "Projektminneskategorier",
+  "3492b9c28eb592e7": "Markdown-visningsläge",
+  "aed372236a4f35a5": "Filtrera projektminnesposter",
+  "5013b4c821cee69e": "Filtrera efter titel, innehåll, tagg eller fil…",
+  "5fb6a424f631925a": ["v", ["revision"], " · ", ["mode"]],
+  "9afe670e16c30a6b": "Kort",
+  "884b2040d6c01d82": "Rå",
+  "2c3e3556f1a944aa": "Fryst ögonblicksbild",
+  "e6f0cf49d1e43fdf": "Förhandsvisning av hanterad Markdown för vald kategori",
+  "d2e985a998caf45d": "Skrivskyddad ej betrodd kontext fryst för den här tråden",
+  "ef56a248a4766b5d": "Återställ rensade",
+  "02fe5d5cf65088db": "Exportera .md",
+  "3d39eb63f48240de": "Spara hanterad",
+  "e30b840393c5dc4c": "Importera",
+  "c9a9b0c098cf3406": "Inga minnesposter matchar ditt aktuella filter.",
+  "d6944222aa3617ff": "Inga arkiverade projektminnesposter.",
+  "d367cb034c2588d0": "Inga aktiva poster i den här kategorin ännu.",
+  "1ec8eb9dc2aab3f6": "Stjärngraf",
+  "4fc630d6b2bf647f": "Återställ",
+  "c6e1d4f94545dc5a": "Arkivera",
+  "fcbce7a967704a9e": "Diff",
+  "612aa299a2b444bd": "Läser in fler…",
+  "49b3da8d721b74cc": "Läs in fler poster",
+  "35e6a3f0a96bd8eb": "Kopiera Markdown",
+  "1699ded41b7a74df": "Trådens appContext-ögonblicksbild",
+  "ebaf241b2b1d67a1": "Läser in fryst ögonblicksbild…",
+  "ad0e26464343ba3a": "Projektminnet är avstängt. Ingen ögonblicksbild injiceras i appContext.",
+  "b2c98faeef45701b": "Ingen fryst ögonblicksbild för den här tråden ännu. En revision fryses när tråden startar en tur med aktivt projektminne.",
+  "619bceb71040beb8": "Kunde inte arkivera minnesposten",
+  "15f936562f2e92e5": ["Arkiverade minnespost (v", ["revision"], ")"],
+  "51bd6d6df9d953e5": "Kunde inte återställa minnesposten",
+  "2ea2a4aa07619bf4": ["Återställde minnespost (v", ["revision"], ")"],
+  "b26af7b1982f20bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Återställde ", ["count"], " minnespost"],
+        "other": ["Återställde ", ["count"], " minnesposter"]
+      }
+    ]
+  ],
+  "8af93213d9331831": "Kunde inte exportera projektminne",
+  "2937838a6a375369": "Sparade hanterad projektminnes-Markdown",
+  "0d204703ea90dba4": ["Exporterade ", ["fileName"]],
+  "8212e6355bd421ff": "Förberedde Markdown-export av projektminne",
+  "ad47e17fcfd5f604": "Kunde inte importera projektminnes-Markdown",
+  "9dcbdbda4a404c8c": [
+    "Lade till ",
+    ["added"],
+    ", arkiverade ",
+    ["archived"],
+    ", hoppade över ",
+    ["skipped"],
+    "."
+  ],
+  "23a5f7fab453b463": ["Importerade projektminne (v", ["revision"], ")"],
+  "c2e518c0526189af": "Kunde inte läsa in fler minnesposter",
+  "1b860f77fd99f982": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aktiv"],
+        "other": [["count"], " aktiva"]
+      }
+    ]
+  ],
+  "4a7f2a4c22fdb491": "Projektminnesvy",
+  "c600468e76908339": "Öppna en projekttråd för att bläddra i projektminnet.",
+  "bbccd6326e47083f": "Markdown-resurser",
+  "e8bb79d36f2beaf2": "Projektminne ej tillgängligt",
+  "5801afa949416512": "Projektminne isolerat",
+  "b10b943893683412": [
+    [
+      "nodes",
+      "plural",
+      {
+        "one": [["nodes"], " nod"],
+        "other": [["nodes"], " noder"]
+      }
+    ],
+    " · ",
+    [
+      "links",
+      "plural",
+      {
+        "one": [["links"], " länk"],
+        "other": [["links"], " länkar"]
+      }
+    ]
+  ],
+  "4b005211395b6b8d": "Stjärnlänkstopologi för projektminne",
+  "ba1b32529e8b6bec": "Beslut / Skapade",
+  "a4c17b5348e3d236": "Lärdomar / Ersätter",
+  "327cac2f9972faf5": "Index / Återanvända",
+  "9e0e71048f2e77ca": "Arkiverade",
+  "b3430705667d89ce": "Visar den senaste begränsade topologidelen för snabb och deterministisk rendering.",
+  "e19bde1cc468310d": "Öppna i Markdown",
+  "b18b65ac8e77b913": "Skapade minnesposter",
+  "8824a7cdc91d4566": "Återanvända via fryst ögonblicksbild",
+  "d962a9ef5b34eb18": "Inga länkade minnesposter registrerade för den här tråden ännu.",
+  "52dd77819012cd03": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " projektkärna"
+  ],
+  "4628a7c891169a5c": "Central projektminneslagring delad mellan behöriga lokala trådar och leverantörer.",
+  "6905226d5949df0e": "Beslut",
+  "e11283845e2ee940": "Lärdomar",
+  "20d088dcf01c8b7b": "Index",
+  "eb6db0e82d25a163": "Arkiverade",
+  "e97fe8f60680fd63": "Väntar på leverans",
+  "a11bcd2267064984": "Levererad",
+  "c9a18b4c24136ff1": "Kasserad",
+  "52a51f61747e2fa8": "Kan levereras igen efter komprimering",
+  "d756b1789eccf776": "Arkiverad manuellt",
+  "62db0df2e7a250c9": "Ersatt",
+  "2099ebab24a9faa1": "Rensad",
+  "af7ab1964359993e": "Borttagen p.g.a. budget",
+  "aef01a1cf2752138": "Återställd vid återgång",
+  "475c4c931ec06067": "Ersatt av import",
+  "f68bddf1e5686714": "Fångad",
+  "ee98e60d90d9ac51": "Explicit anteckning",
+  "fb29ebc48e4c7e32": "Manuell",
+  "9da9910111507026": "Importerad",
   "4c55f95d7bf70897": "Kunde inte läsa inställningarna",
   "a88b5d1676f9a308": "Ansluter fortfarande",
   "a57764994115b134": "Dina sparade inställningar kunde inte läsas in.",
@@ -15484,6 +16096,37 @@
   "b35256ca61016104": "Lägg till källa",
   "52814dd6f7d0a15c": "Lägg till hubb",
   "27b770d3402abfa2": "Avancerat",
+  "2f3ddf8e8258bdc5": "Orchestrator relay",
+  "4839ce82d95017e0": "Experimental. Use a separate Antigravity instance and sign in to Google again.",
+  "9bafb22ea75b35df": "External only",
+  "03a6a9b653ecb831": "Google + external (advanced)",
+  "8b072d1d204745fd": "External API",
+  "2a8fbfc83ba4491b": "Google account catalog",
+  "c18296b4888865b5": "Connected T3 agent",
+  "1456417bdfbcfabd": "Chat Completions",
+  "55b074acbd0f2179": "Responses",
+  "fa18a51bf5bc6457": "Planner source",
+  "b7f292596bc62dff": "Planner model ID",
+  "6c5cce058576f631": "Planner API base URL",
+  "25acf53e2394d44e": "Planner API key",
+  "6423717766a356ff": "Planner API format",
+  "d62363bca0bb4a52": "Planner reasoning effort",
+  "86e03c149270bdb0": "Executor source",
+  "c9776a932f387cfa": "Executor agent",
+  "2abe097ef9040991": "Executor model ID",
+  "b92f8031d3fd6594": "Executor API base URL",
+  "4217bc429a6b7a6e": "Executor API key",
+  "a2f737de9008f187": "Executor API format",
+  "f89fc7f910a5e6b2": "Executor reasoning effort",
+  "58ba73dfb62a6396": "Enable this provider instance in Settings to use it.",
+  "cc125b2e85372f9a": "This provider does not expose a direct model API for Orchestrator relay.",
+  "34937bca841eba45": "Requires a Claude API key or custom API endpoint.",
+  "8ecf5e1311f69987": "Use a Google account or Gemini API key Antigravity instance.",
+  "715fc680ab38d8f9": "Switch Orchestrator relay to Google + external to use a Google account Antigravity instance.",
+  "85317dd61de277f8": "Executor model",
+  "3ac7452065d174ea": "Choose a model from a connected Claude (API key or custom endpoint), Codex, Antigravity, Grok, or model API provider.",
+  "676c16285c9bd2c0": "Mixed model routing is enabled",
+  "4411dea08f6ab0d6": "Google and the external provider can receive conversation text and handoff summaries. Tool traces do not cross providers, but summaries may still contain sensitive content.",
   "2f0c483a5aea8b35": "Grafik",
   "e1ade8e1d15f6e0d": "Nightly-grafik",
   "e37677a15b1dc4dc": "Dev-grafik",
@@ -15804,7 +16447,6 @@
   ],
   "2860d54cde04d33f": "Importerar cookies",
   "81149d282e60295a": "Det här kan ta en stund.",
-  "f207560eef7a6e83": "Importerar…",
   "cc8e87df9bd2d18f": [
     "Kontrollerar ",
     {
@@ -17190,6 +17832,8 @@
   "bb45f1f3e73b1a88": "Blandat",
   "1fdf38562bbcf86e": "Visa ett förutsagt nästa meddelande i det tomma inmatningsfältet efter en omgång med Claude eller Codex. Tab använder det. Varje förslag är en extra cachad begäran i ditt abonnemang. Kräver Codex 0.165+. Claude-trådar uppdateras vid omstart.",
   "ab8c13ed56c1c28b": "Föreslå nästa prompt",
+  "4674823505f89562": "Agenter når HTTP MCP-servrar via T3 Code, som loggar in på dem och håller inloggningen borta från agentens konfiguration. Servrar som är inloggade någon annanstans loggar in här igen. Öppna trådar byter när deras agent startar om.",
+  "889c35cc22f62748": "MCP-gateway",
   "a9a30551ce8c448f": "Simlock-enhetsvärdar",
   "852caba091be79ab": "På en Mac klonas nya worktrees från en utcheckning som cachas i T3-hemmappen i stället för att varje fil skrivs. Använder Gits vanliga utcheckning när det inte går. Om du stänger av det tas cachen bort.",
   "eaa192350a5a77de": "Snabb utcheckning av worktree",
@@ -17374,6 +18018,79 @@
   "e23483a27292247a": "T3 Code startar om och börjar köra en server på den här datorn igen.",
   "ad4c0dc7cb149010": "Starta om och stäng av",
   "6cf55bab5d92fa90": "Starta om och aktivera",
+  "812728ee5d190d12": "Magpie-kvot",
+  "ad579b702fe3ed59": "Nyckeln har sparats",
+  "e76cd3a269d01fc2": "Visar GLM- eller GPT-kvoten som cachats av Magpie. Sparandet ändrar inte modellernas dirigering.",
+  "37a190f7a614890d": "Visa GLM-kvot",
+  "586ed97939f2d9c4": "Magpie-gatewayens URL",
+  "8118d18df10f9f95": "Kvotleverantör i Magpie",
+  "29f27605f6492ec7": "Magpie-kontonamn (valfritt)",
+  "61728be68d9f1968": "Använd ett prenumerationskort i stället för ett plankort",
+  "321768506d0f1a66": "GLM-modellalias (kommaseparerade)",
+  "50da9833accd7700": "Visa GPT-kvot",
+  "7a23600f76153af8": "GPT-kvoten läses från den valda leverantörens kort i denna Magpie-gateway. Ange leverantörens ID, till exempel cpa, eller lämna det tomt för den inbyggda Codex-prenumerationen.",
+  "2a1fd9bb151e2b28": "Magpie-leverantörs-ID för GPT (valfritt)",
+  "b4119642f63ecd65": "GPT-proxyns adress (valfritt)",
+  "81c5e6f92bb16739": "Om GPT-förfrågningar går via en separat proxy, ange dess adress utan /v1. Kvoten hämtas fortfarande från Magpie-gatewayen ovan.",
+  "531062b4f6530db5": "GPT-kontonamn i Magpie (valfritt)",
+  "25abe03e3a72e677": "GPT-modellalias (kommaseparerade)",
+  "e24e5591c72f196f": "Magpie-gatewaynyckel (om den krävs)",
+  "e0f012688b7a3eb3": "Rensa sparad nyckel",
+  "a430af90722b0830": "Spara Magpie-inställningar",
+  "46d479d1b152442f": [["server"], " sparades"],
+  "d4a54e392cc7b9aa": [["server"], " lades till"],
+  "f59c4eab59b5c8dd": "Lägg till en MCP-server",
+  "d3262164682ff1f5": ["Redigera ", ["server"]],
+  "66436082d2f0231b": ["Lägg till ", ["server"], " i T3 Code"],
+  "8c7e8e15a62e2dea": "Hur T3 Code når den",
+  "b9c4c7d3dfe7987e": "Klientregistrering",
+  "e97d4e7821636f8b": "Sparat. Skriv för att ersätta det.",
+  "29dd981bf838aad1": "Bara om klienten har en",
+  "a09e9567c6f08d66": ["T3 Code behåller inte de här inställningarna: ", ["settings"], "."],
+  "be21b2f58d2e4c60": "Rubriknamn",
+  "1894118c5ac15892": "Variabelnamn",
+  "3bcdb4aa83c99ebf": "Värde",
+  "427ae6ae4b00ea39": ["Värde för rubriken ", ["name"]],
+  "9d81377ebcc1ad8c": ["Värde för ", ["name"]],
+  "305dbd9eab931373": "Ta bort rubrik",
+  "a8f1086a51ee475d": "Ta bort variabel",
+  "6c0859dc1af3b156": "Alla agenter får den från T3 Code. Agentens egen konfiguration förblir som den är.",
+  "c6441dec648218e1": "Alla agenter i den här miljön får den.",
+  "dc634d8a4725cea7": "URL",
+  "4b38d6d240fa28ea": "Argument, ett per rad",
+  "6447d18e36447191": "Rubriker",
+  "9cdd790f59a62a8e": "Miljövariabler",
+  "c9ecf66bcd100d79": "Lägg till rubrik",
+  "68a76cecbc1e0b6d": "Lägg till variabel",
+  "51084dc8b78ed141": [
+    "Skriv ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "${NAME}"
+    },
+    " för att läsa ett värde från miljöns variabler i stället för att spara det här."
+  ],
+  "8bc4b2121710b2ea": "Klientregistrering",
+  "5f35cdb6701a255d": "Automatisk",
+  "503855211a14e0ae": "Manuell",
+  "f119b08bc6441449": "Använd en klient du registrerat hos servern, för servrar som Googles som inte låter T3 Code registrera en.",
+  "86e96d05466345ab": "T3 Code registrerar själv en klient när servern loggar in med OAuth och tillåter det.",
+  "43c1f0f9ff920a00": "Klient-ID",
+  "c684ff9c409fc8c0": "Klienthemlighet",
+  "2645be659a9140fb": "Utfärdare, om det inte är serverns egen",
+  "7cdd2d273988c65d": "Tokenslutpunkt, om den inte finns på utfärdarens adress",
+  "27b44316eab62b46": "Lägg till server",
+  "47ad995f980033f7": "T3 Code har redan en server med det här namnet.",
+  "d5ae1220fef464ca": "Använd gemener, siffror, - och _, och börja med en bokstav.",
+  "b8f689eb90bde889": "Ange kommandot som startar servern.",
+  "5997d8db800cf069": "Ange serverns URL.",
+  "eed34bc76fe74838": "Ange en http://- eller https://-URL.",
+  "7c9b0b2119661b39": "Ange klient-ID:t du registrerade.",
+  "c2ac0eee8da337ef": "Ge den ett namn utan mellanslag.",
+  "25a4a012dd886310": "Det här namnet används redan ovan.",
+  "00d8e3b4b0df9b81": "Ange ett värde eller ta bort det.",
+  "5528dc2da8d80128": "Hemlig",
   "cf6dd5eb5d624b4b": "Mikrofoner, föredragen först",
   "77ed3a8ee4c895f3": ["Flytta upp ", ["name"]],
   "efea9381e4240de0": ["Flytta ned ", ["name"]],
@@ -17541,6 +18258,45 @@
   "cd2acbace965052d": "En eller två bokstäver eller siffror.",
   "fc10b8da35c8560e": "Eller klistra in valfri emoji",
   "4051af9bdf152942": "Spara ikon",
+  "216f3e2177f68a8d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Rensade ", ["count"], " aktiv minnespost"],
+        "other": ["Rensade ", ["count"], " aktiva minnesposter"]
+      }
+    ]
+  ],
+  "226ed14ed605d3b2": [
+    "Ta bort alla aktiva och arkiverade projektminnesposter för \"",
+    ["title"],
+    "\" permanent? Detta går inte att ångra."
+  ],
+  "81c9b703d765006c": "Kunde inte rensa projektminnet permanent",
+  "a4b2fcc48329e485": "Projektminnet rensades permanent",
+  "aafa0103b4417be4": "Explicit avstängt för det här projektet.",
+  "7d4462a3c8b460cb": "Åsidosatt för det här projektet.",
+  "91cf62d2ac98ffe9": "Ärvt från miljöinställningen.",
+  "395d7976320d4e58": "Använder inbyggd standard (Av).",
+  "d8f208797d496988": "Minnesläge",
+  "fc1dfac4b4e83439": "Dela verifierade beslut, lärdomar och indexanteckningar mellan trådar i det här projektet.",
+  "1e9588854eff4f34": "Återställ projektminnesläget till att ärva miljöstandard",
+  "11c522fba8ad066f": ["Ärv (", ["mode"], ")"],
+  "001d41262c886488": ["För närvarande ", ["mode"], "."],
+  "c9a902061561cafa": "Lagrat minne",
+  "a2de259857204798": [
+    "Revision v",
+    ["revision"],
+    " · ",
+    ["activeCount"],
+    " aktiva · ",
+    ["archivedCount"],
+    " arkiverade."
+  ],
+  "d189491185c52fa0": "Ärv miljöstandard",
+  "56a2fa5f08648065": "Rensa aktiva",
+  "35cec76a847c2a32": "Ta bort permanent",
   "b752d257b98e76e8": "Git-repo",
   "bf3283f05a785a2d": "Mapp",
   "e9e59cea46148bff": "Saknas",
@@ -17763,7 +18519,6 @@
   "35ec87449559ba42": "Konfiguration",
   "7785b9c923092c58": "Körmiljö",
   "245c4473a9c5c88f": "Modeller",
-  "68a76cecbc1e0b6d": "Lägg till variabel",
   "e141c49816ed7a1f": "Åsidosatt för det här projektet",
   "efdd729d1ffcfa07": [
     "Autentiserad som",
@@ -17834,6 +18589,8 @@
   "f3208165e06efd92": "Flytta ned",
   "b6ad307ba765d6f4": "Redigera namn och alternativ",
   "082c6baa31baf1c7": "Ta bort anpassad modell",
+  "285cd2680c4a80ae": "Sökväg till ACP-brygga",
+  "6af967066ac7091b": "Sökväg till ZCode CLI",
   "6dd647ab5f06aad0": "Startargument",
   "1133859d617c8eea": "Sökväg för CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Komprimera automatiskt efter",
@@ -17869,6 +18626,8 @@
   "1bcc50cc8d8214f3": "Valfritt ID för ACP-autentiseringsmetod. Som standard väljs den första metoden som agenten hanterar.",
   "cea6169a06d7fac8": "Sökväg till fx-binären. Alla fx-instanser på den här datorn delar dess fx-inloggning.",
   "49c842ce00271970": "Sökväg till Kiro CLI-binären.",
+  "5f3d875054828cb6": "Sökväg till zcode-acp-server, ett startskript eller en ACP-kompatibel ZCode CLI. Lämna tomt för automatisk identifiering.",
+  "1392abc4ca589036": "Valfri sökväg till zcode eller zcode.cjs. Lämna tomt för automatisk identifiering från ZCode Desktop eller WSL Source Server.",
   "8c50f508a32ef536": "Sökväg till Muse Code-binären i den här miljön. Logga in med muse login på den värden.",
   "55c5e772a15a272b": "Sökväg till OpenCode-binären.",
   "a52641d13d0ce376": "Lämna tomt för att låta T3 Code starta servern vid behov.",
@@ -19037,7 +19796,20 @@
   "df39fd80b3b9e7e7": "Sökresultat i inställningar",
   "be82bbfef472ab44": "Inga inställningar hittades",
   "6dc60d2bf74253b3": "Visa alla navigeringsposter",
+  "4ffc7bec32e0b867": ["Navigeringsposter: ", ["enabled"], " av ", ["total"], " på"],
   "e164e8883d084536": "Välj länkarna i sidofältet. Inställningar visas alltid. Sparas på den här enheten.",
+  "7d79f3ae32610465": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " på"
+  ],
   "f9f538bd9cc68303": "Välj vad sidofältets trådkort visar och var.",
   "333f3ccf5decfe2b": "Återställ sidofältets trådrader till standard",
   "5493cf82a84deb83": [["item"], " borttagen."],
@@ -19849,7 +20621,6 @@
       }
     }
   ],
-  "97585565390197f6": "Kasta",
   "9d751177d2dfe094": "Anslut",
   "1be0173cb31a7f78": "Använd den",
   "55691ca2a2110600": "Trådtitlar och annan genererad text",
@@ -20224,21 +20995,48 @@
   "fa7d4ad3c25e571f": "Välj vad kortet med tråddetaljer visar. På kortet högerklickar du för den här listan eller drar ett objekt för att flytta det.",
   "924e03e2b25540c1": "Återställ tråddetaljer till standard",
   "6376ba05eace0f70": ["Tråddetaljer: ", ["enabled"], " av ", ["total"], " på"],
-  "7d79f3ae32610465": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " av ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " på"
-  ],
   "101fae6e491fcc9e": "Läggs till i prompten för nya och omgenererade trådtitlar.",
   "c8d5543577ecec87": "Återställ instruktioner för trådtitlar till standard",
   "4a1a459e284d0d3e": "Håll titlarna till några ord. Börja med huvudämnet.",
+  "66029954dc3532cb": "MCP-servrar",
+  "f0636125267e255b": ["Kunde inte logga ut från ", ["server"]],
+  "7f29049c25857579": ["Utloggad från ", ["server"]],
+  "50c4ca8304c74866": ["Det gick inte att ta bort ", ["server"]],
+  "e63d54d19bfab6c5": [["server"], " togs bort"],
+  "3945df5ce3096fc9": ["Logga ut från ", ["server"]],
+  "ca1bdac0c5379462": ["Kontrollera ", ["server"], " igen"],
+  "4f9386d0bebc066a": ["Mer för ", ["server"]],
+  "68175de4e6df4d1d": ["Ta bort ", ["server"], "?"],
+  "ed16b7112186fcee": "Hittade i dina agenter",
+  "ac0e43322ffe0fa7": "Visa servrar från",
+  "7146ffd6532f52e0": ["Redan i T3 Code. Från ", ["agents"], "."],
+  "2df577e0378886e8": ["Använder SSE, som T3 Code inte stöder. Från ", ["agents"], "."],
+  "79f1be4f3baf28e9": ["Från ", ["agents"], "."],
+  "d7bf7c4fdd617190": "Kontrollerar dina MCP-servrar …",
+  "0b5843cf39b250c2": "Kunde inte kontrollera dina MCP-servrar",
+  "91024f68f8908901": "Inga MCP-servrar",
+  "cdbde8a55afbeccc": "Lägg till en här, eller från servrarna dina agenter använder nedan.",
+  "ce3e67b64d87bb9c": "Loggar ut …",
+  "b8754f7527d78d38": "Agenterna slutar få den från T3 Code, och T3 Code loggar ut från den.",
+  "e1c877654d08f0ac": "Agenterna slutar få den från T3 Code.",
+  "e9527838e38b52d1": "Avstängd i inställningarna. T3 Code har kvar inloggningen.",
+  "3c68f10b11e4853c": "Avstängd i inställningarna.",
+  "17362e8085667426": "Körs på den här datorn; agenter startar den själva.",
+  "03e5beb5c9f04c32": "Okrypterad HTTP till en annan dator; T3 Code skickar ingen inloggning dit.",
+  "473f599abfbde3ca": "Inloggad. Slå på Labs → MCP-gateway så att agenter kan använda den.",
+  "541922f7002fad01": "Slå på Labs → MCP-gateway för att logga in här.",
+  "3813b5c58b2276b0": "Inloggad. Alla agenter når den via T3 Code.",
+  "b693502ec1a40dde": "Loggar in med OAuth. Logga in en gång så kan alla agenter använda den.",
+  "42c76af5160f47ba": "Kunde inte nå den för att kontrollera inloggning.",
+  "eda816c2b93ad4bc": "Använder rubrikerna som anges här. Alla agenter får den.",
+  "881e38e7ede78c94": "Behöver ingen inloggning. Alla agenter får den.",
+  "a50daba49bf3deeb": "Servrar som dina agenter läser in från sina egna konfigurationer. Lägg till en i T3 Code så får alla agenter den, med en enda inloggning som T3 Code håller. Agentens egen konfiguration förblir som den är.",
+  "7d15dc75ec276b91": "Läser dina agenters konfigurationer …",
+  "14f96c8b70800339": "Det gick inte att läsa dina agenters konfigurationer",
+  "afa0931235ed3081": "Inga MCP-servrar hittades",
+  "4002187b09b9de57": "Varken Claude, Codex, Grok Build, Kiro, Antigravity eller fx anger någon i sin konfiguration.",
+  "3a47c1420ef44a91": "Alla agenter",
+  "11d647aba8edc375": "Lägg till i T3 Code",
   "885c3f0f158e54e3": "Systemets teckensnitt med fast bredd",
   "fcb3d30a4941a9ff": "Återställ gränssnittets typsnitt till standard",
   "cd06083d34011f56": "Allt utanför kodblock och terminalen.",
@@ -20364,7 +21162,6 @@
   "35ed9ff75aeec07f": "Auto använder miljöns GPU om den har en.",
   "8ba0ddb6979fa0a7": "Kunde inte ändra maskinvara för transkribering",
   "b39569de40146057": "Maskinvara för transkribering",
-  "bad8d825cfbc6c4c": "Auto",
   "5c46bffea2df776d": "Vald GPU",
   "41672160686ac197": "Ladda ur modellen",
   "df473787d3255703": "Frigör modellens minne i miljön när den har varit inaktiv.",
@@ -20538,6 +21335,7 @@
   "0e32cc7d63961210": "Hittades inte",
   "f07b905ec4f8c3cb": "CLI:t hittades inte i PATH.",
   "08edaeb8f59af541": ["Inte autentiserad · ", ["method"]],
+  "3df40fe6ba60863d": "Ansluter för att ladda tillgängliga modeller.",
   "95ed222ecd6d69b3": "Installerad · Inloggning inte kontrollerad",
   "969c6dfdfacd5f51": "Behöver åtgärdas",
   "847d799e8022d258": "Leverantören är installerad, men servern kunde inte verifiera den helt.",
@@ -20613,9 +21411,11 @@
   "057b5e3a90013be0": "Diffar och pull requests",
   "6cc80e231e32f6d3": "Kortkommandon",
   "c1d65ff684515b18": "Schemalagda uppgifter",
+  "6d094f19f872ffda": "Verktyg",
   "d539069ef50b4453": "Versionshantering och ärenden",
   "e3c934558953f8ae": "Delning och åtkomst",
   "cb42df13dee0dc91": "Hemligheter",
+  "18dc9d065b9d6145": "Safe Data",
   "bc8eac5a8919c85d": "Underhåll",
   "65be55ab7a5695a0": "Labs",
   "b9048fe222bb7936": "Om",
@@ -20637,6 +21437,7 @@
   "f16215f14985b810": "modell arbetsyta miljöer projekt arv utcheckning checkout",
   "7044ba9a74911be1": "Projektöversikt",
   "cb8537abe04821da": "namn ikon emoji bild utcheckning ta bort radera",
+  "cc6ad787e7bfefc8": "minne projektminne beslut lärdomar index stjärngraf markdown av skrivskyddat auto rensa återställ ta bort",
   "6a8eb002d70c2a5f": "Standardmodell",
   "467875da50db85b7": "ny tråd projekt leverantör resonemang ansträngning reasoning effort",
   "7faaa0f1c83fec5b": "reserv agent leverantör slut på användning nya trådar fallback",
@@ -20650,7 +21451,7 @@
   "621bd3cfb98d4ac9": "röd grön blå orange tillägg borttagningar ändringar antal palett färgblind",
   "a85e5014889a9732": "bred full bredd kolumn layout meddelanden inmatningsfält skärm",
   "43641551d79f7e37": "bred full bredd inbäddad sida rendera diagram instrumentpanel artefakt centrerad",
-  "817c75fd131771b6": "anpassa visa dölj panel kort miljö redigerare skript gren pull request git ändringar servrar automatiseringar härkomst användning gränser 5 timmar vecka kvot token kontextfönster",
+  "f64139019b22c227": "anpassa visa dölj panel kort miljö redigerare skript gren pull request git ändringar servrar automatiseringar härkomst projektminne användningsgränser 5 timmar veckokvot tokens kontextfönster",
   "b5c67211f1634ede": "anpassa layout sidofält tråd rad kort gren worktree miljö dator projekt pull request ärenden terminaler agenter dölj flytta",
   "a9c3ac6e1ee4a822": "resonemang ansträngning tänkande staplar diagram ord etikett nivå inmatningsfält",
   "d588ba32a73e7116": "latex tex katex ekvationer formler markdown",
@@ -20679,6 +21480,7 @@
   "250a9fc4b7e8bbda": "beta arbetsflöde workflow beständiga körningar automatisering steg schema webhook mapp",
   "ad9c3407cab83d7a": "arbetsflöde historik lagring ta bort gamla överhoppade körningar webhook workflow history retention skipped runs",
   "7e4e0b984dd8e00d": "beta tabb autokomplettering förutsäg nästa meddelande claude codex spöktext",
+  "68cb5aca87d53d1d": "beta mcp server gateway logga in oauth token claude codex anslutning proxy",
   "6c09c8eca7fa5da8": "Simlock-enhetsvärdar (alfa)",
   "f64cfb78d6194173": "beta alpha simlock callstack simulator emulator ios android pool lån gateway",
   "53893f6abff70b43": "beta snabb worktree utcheckning klon apfs copy-on-write cache macos hastighet",
@@ -20719,6 +21521,7 @@
   "6aa85bf2d9d5f5e1": "enter retur command ctrl flera rader prompt ny rad inmatningsfält",
   "f4746c09bca05263": "kö styr om pågående omgång skicka standardbeteende inmatningsfält",
   "638e14382e89a758": "subagent sidochatt länkad tråd klick högerpanel sidopanel huvudvy kommando ctrl mittenklick",
+  "47a6b8b0a2d576f7": "installerade cli versioner nyare tillgänglig codex claude cursor grok fx kiro zcode opencode",
   "e53f6cbec5550e10": "återuppta pågående aktiv avbrutet arbete omstart starta om dator krasch skrivbord uppdatering automatiskt",
   "613eaeb9848690c9": "caffeinate viloläge förhindra håll vaken ström laptop lock förhindra",
   "97da9f198299a802": "balanserad prestanda batterisparläge avancerat git fetch leverantör hälsa uppdatera värd ström övervakning inaktiv policy",
@@ -20757,12 +21560,15 @@
   "712489f7d888b1d7": "Fångstljud",
   "6cd876a197a18762": "Fångstblink",
   "5984818f07f6decd": "Fångstanimeringar",
+  "4e8b665be43851b3": "agenter cli codex claude cursor grok fx kiro zcode opencode antigravity google logga in logga ut installera prenumeration instanser autentisering api-nyckel modeller konfiguration binär sökväg konfigurationskatalog codex_home skugghem slutpunkt argument miljövariabler visningsnamn accentfärg anpassad favorit dold automatisk komprimering inbyggda sessioner importera återuppta",
   "c7d523a8080278d1": "Användningsleverantörer",
   "5adabd515ad931c3": "användningskällor CLIProxyAPI CLI-proxy hubb kvot prenumeration gränser hanteringsnyckel lägg till ta bort",
   "9064800223f7e641": "Textgeneratorer",
   "4789486105d5b4aa": "modell api api-nyckel openai openrouter anthropic ollama lm studio anpassad slutpunkt bas-url trådtitlar commit-meddelanden",
   "ba742ef27be1950e": "Intervall för hälsokontroll",
   "17705d2a5c2f4986": "uppdatera tillgänglighet versioner autentiseringsstatus modeller bakgrundskontroller sekunder av",
+  "d0a704131bf21945": "verktyg tools mcp server lägg till redigera ta bort logga in logga ut oauth gateway koppling token återkalla",
+  "152ac21fae301582": "importera mcp servrar claude codex grok cursor kiro antigravity konfiguration",
   "9218dce2812c9f0d": "tillåt inaktivera aktivera öppna styr förhandsvisning verktyg sessioner projekt åsidosätt",
   "81aca3de1b2118ca": "enhetsvärdar ssh fjärr mac mini identitet nyckel anslutning eas expo moln simlock pool gateway lokala simulatorer",
   "13af20be1cca2a7e": "Agenter kan använda enheter",
@@ -20823,6 +21629,12 @@
   "59dec694d3e79544": "1password valv autentiseringsuppgifter api-nyckel",
   "1530004d22f67c92": "Lägg till hemlighetsleverantör",
   "f1d6eafab620f7a8": "nytt 1password valv op cli konto",
+  "832bf5736f4a3224": "Safe Data & spreadsheet shield",
+  "3a23b97b560abc35": "xlsx spreadsheet masking daemon vault duckdb staging diff",
+  "39a25d40717511af": "xlsx spreadsheet masking fail closed safe data daemon",
+  "c7444512ae894d4b": "L1 zero egress L2 cascade masking",
+  "aa5db063677514a6": "xls csv spreadsheet guard fail closed",
+  "5741d1e0e382f983": "safe data daemon host process lifecycle",
   "3ef2f40a87c9dfca": "Arkiverade trådar",
   "bdf0ae3b21ae39bf": "återställ öppna igen borttagen historik projekt",
   "848e3a957d60d93d": "Ge värden en etikett.",
@@ -22216,6 +23028,143 @@
     },
     "."
   ],
+  "84173d68900b5a55": "Meddelanden",
+  "af8cf253663d2106": "Systemprompt",
+  "d4d1dccfcf1729bb": "Systemverktyg",
+  "9a471246c0b75e69": "Underagenter",
+  "60b330d6c0b5f65c": "Insticksprogram",
+  "69d042662a1105f7": "Övrig belastning",
+  "efe68a5abe55a3c9": "MCP-verktyg",
+  "fdd84b7633150ae6": "Regler",
+  "588501302ca0fc0d": "Återstående utrymme",
+  "c4bb41d6889156a4": "Kontextanvändning har inte rapporterats",
+  "b29e8a539f3e812e": [["seconds"], " s"],
+  "ac8e04e23d34f3d7": ["Totalt: ", ["tokens"]],
+  "23e3e9405b161a8a": ["Cacheträffar: ", ["percentage"]],
+  "4c50081ed0d936d5": [["value"], " tok/s"],
+  "c8b8a4fd85fa6bc9": ["Öppna underagentens tråd: ", ["title"]],
+  "559b9c2584333c37": "Visa",
+  "3312f33a544c6c6d": "Uppskattad fördelning",
+  "8a9394b136ebdadd": "Slutförda komprimeringar i inläst historik",
+  "0fc07d884769dacc": ["Komprimeringar: ", ["count"]],
+  "025668f0c4f395a8": "Kapacitet har inte rapporterats",
+  "46adf3e2929ebf1b": [["percentage"], " använt"],
+  "be101384bea46c29": "Uppskattning baserad på synliga poster. Övrig belastning omfattar oklassificerade token. Ett streck betyder att data saknas.",
+  "0a511854c1e32541": "Leverantören har ännu inte rapporterat kontextanvändning.",
+  "95674ece475f74d4": ["Genomsnitt för omgången: ", ["rate"]],
+  "df6530d5cc2be09f": "Tröskel för automatisk komprimering har inte rapporterats",
+  "9633c72472562817": ["Tröskel för automatisk komprimering: ", ["tokens"], " token"],
+  "06cb2db5c2384d66": [
+    "Tröskel för automatisk komprimering: ",
+    ["tokens"],
+    " (",
+    ["percentage"],
+    ")"
+  ],
+  "a68d5d74846411f7": "Komprimera kontext",
+  "c3e7ec29f92d4bb8": "Kontext för senaste underagenter",
+  "646cae5fb577d69f": "Kontextfönster: ingen användning rapporterad",
+  "8367e3452c0a54b2": ["Kontextfönster: ", ["tokens"], " token använda"],
+  "76960f1973a98eec": ["Kontextfönster: ", ["percentage"], " använt"],
+  "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " token"],
+  "f31d19ef9ce949b7": ["Svarshastighet efter första texten: ", ["rate"]],
+  "7d42d4555b9959e7": ["Uppskattad utmatningshastighet: ", ["rate"]],
+  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
+  "ea517ef0a9cabd09": [
+    "Turn output rate (tools, waits, and first-token wait excluded): ",
+    ["rate"]
+  ],
+  "ea01a586b5019c7c": "Git Log",
+  "340f7db728996cde": "Git commit panel",
+  "3447090fecfdb7ab": "Open Git commit panel",
+  "3fa5ccf7f939867e": "Ej committat",
+  "fd7d1c4fb536b9be": "Rent",
+  "216d880304388d5d": "Synkad",
+  "2a5b46633ed3a5ad": "Förbered, committa och slå samman",
+  "d37befab4902326e": "Grenar och commithistorik",
+  "f63229b7ad9091cf": "Öppna",
+  "49e0cb0b61cbb88e": "Review, stage, commit, or merge. Switching worktrees does not change this thread.",
+  "3edcf81a21fa42dc": "Worktrees",
+  "d0c82f41bf8855d5": "Main checkout",
+  "c9e6aed44ce565f8": "Linked worktree",
+  "431fb4e663dc1adf": "Reading Git state…",
+  "1b796534b89a52d2": "Worktree unavailable",
+  "f988eec402403dc1": [["count"], " ahead"],
+  "b3a15e5437e5f323": [["count"], " behind"],
+  "017b025f6639d642": "No upstream",
+  "0ad6e26fba455611": "Changed files",
+  "0096ad82b84123a7": "Staged",
+  "3b945f0472f0f102": "Unstaged",
+  "bb3ddcea45c6b907": "Untracked",
+  "16168a57b56cd61b": "Merge conflicts",
+  "218512663e5c76f8": "This worktree is clean.",
+  "c52b9ea8200ae289": "Stage all",
+  "5236f71e52c5637e": "Unstage all",
+  "667be825b872299d": "Stage",
+  "784127aa04604643": "Unstage",
+  "33ae40df96570f82": "Diff preview",
+  "e437cdff6e06bb5b": "Select a file or commit to see its diff.",
+  "ea56be2015b97d19": "No text diff to display.",
+  "99dc26b0e52c742a": "Only the beginning of this large diff is shown.",
+  "5e3776175c9746a6": "No line counts (for example, a binary file)",
+  "ee97d9388a5da031": "Commit message",
+  "735cc2ed859e3193": "Describe what changed…",
+  "d9b1a95ed5a714e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Commit ", ["count"], " file"],
+        "other": ["Commit ", ["count"], " files"]
+      }
+    ]
+  ],
+  "879da281b06c1348": "Commit merge resolution",
+  "a93d9fd4e8d31240": "Local branches",
+  "57d7f960dee2cefc": "Remote branches",
+  "499f5e0160bec5ab": "Current branch",
+  "6508ad00aeac9b09": "This only deletes the local branch. The remote branch is not affected.",
+  "f8aa4a910c5f632e": "A branch checked out in a worktree cannot be deleted.",
+  "5226e33316b9a081": "Checka in eller rensa ändringarna i det länkade arbetsträdet innan du tar bort grenen.",
+  "2e405fd188dc3bec": [
+    "Det länkade arbetsträdet i ",
+    ["path"],
+    " stannar på sin aktuella commit med frånkopplat HEAD. Filerna behålls."
+  ],
+  "e12a0e83457bf9ca": "Confirm deletion",
+  "dbe18657a4ed2e34": "Local branch deleted.",
+  "00a445627122014e": "Commit history",
+  "655781b98a759766": "Incoming commits",
+  "0d57b651d5ba45a7": "No commits yet.",
+  "1ba81c9833de88de": "No new commits to merge.",
+  "ada9dc7e9cb30442": "No incoming commits in the local tracking branch. Refresh it to check for remote updates.",
+  "fba8c0997f785001": "Den här spårningsgrenen har ingen konfigurerad Git-fjärr och kan inte uppdateras.",
+  "8f5ff82380557e8c": "Refresh remote branch",
+  "13d300e9a0c1acc6": "Remote branch refreshed. No changes were merged.",
+  "8382c8bf4300582f": "Showing the latest 80 commits.",
+  "6ace1cb2f3f4571a": "Merge selected branch",
+  "ce15ccbda505f083": "Fetch and merge",
+  "d88dbb43e2dac36d": "Push current branch",
+  "fb05cf42d9a7cd17": "Running Git operation…",
+  "9f60d476e93911d6": "Checka in de ändringar som finns i Git-indexet eller ta bort dem från indexet före sammanslagningen.",
+  "1af470c5a031a50a": "Merge in progress",
+  "0470591f0e10b7a5": "Resolve conflicts in your editor, then stage the files and commit. You can also abort the merge.",
+  "2a8bddf82a69366c": "Review the index and enter a message to complete the merge.",
+  "73ec9004e2219b86": "Abort merge",
+  "5c1f4986dc784bb0": "Aborting discards this merge and any uncommitted resolutions. Select again to confirm.",
+  "7defa4efdd2d11b6": "Confirm abort",
+  "b6c131a8d9a4739e": "Finish the in-progress rebase, cherry-pick, or revert in the terminal first.",
+  "b0de734e2d71c29f": "This connection can view, but cannot change, Git state.",
+  "6260eb8b6134571e": "Index updated.",
+  "aa7c5fda74b94a32": "Commit created.",
+  "b7ee71425e952a09": "Merge completed.",
+  "4866c5ad1542f1e4": "The merge has conflicts. Resolve the marked files.",
+  "1ad367afb7634697": "The branch moved. Review the refreshed incoming commits before merging.",
+  "fcf9ee335c06a85f": "Current branch pushed.",
+  "d0b631cd51eb2efd": "Already up to date.",
+  "072972e812ae87b6": "Merge aborted.",
+  "2e2369d7bcde3f87": "Lodrätt streck: jämn användningstakt",
+  "caa8f2e602d36351": ["Uppdaterad ", ["time"]],
   "7196a691b6f6f9c1": [
     "Begäran till den primära miljön misslyckades under ",
     ["operation"],
@@ -22379,719 +23328,5 @@
   "8a7fde7c3ead39fc": "Granskningsguiden är klar",
   "6d7f7e9d1c304fbf": "Granskningsguiden misslyckades",
   "3c0251c48f1b09b1": "Öppna guiden",
-  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide",
-  "4674823505f89562": "Agenter når HTTP MCP-servrar via T3 Code, som loggar in på dem och håller inloggningen borta från agentens konfiguration. Servrar som är inloggade någon annanstans loggar in här igen. Öppna trådar byter när deras agent startar om.",
-  "889c35cc22f62748": "MCP-gateway",
-  "68cb5aca87d53d1d": "beta mcp server gateway logga in oauth token claude codex anslutning proxy",
-  "f0636125267e255b": ["Kunde inte logga ut från ", ["server"]],
-  "7f29049c25857579": ["Utloggad från ", ["server"]],
-  "3945df5ce3096fc9": ["Logga ut från ", ["server"]],
-  "d7bf7c4fdd617190": "Kontrollerar dina MCP-servrar …",
-  "0b5843cf39b250c2": "Kunde inte kontrollera dina MCP-servrar",
-  "91024f68f8908901": "Inga MCP-servrar",
-  "ce3e67b64d87bb9c": "Loggar ut …",
-  "17362e8085667426": "Körs på den här datorn; agenter startar den själva.",
-  "03e5beb5c9f04c32": "Okrypterad HTTP till en annan dator; T3 Code skickar ingen inloggning dit.",
-  "473f599abfbde3ca": "Inloggad. Slå på Labs → MCP-gateway så att agenter kan använda den.",
-  "541922f7002fad01": "Slå på Labs → MCP-gateway för att logga in här.",
-  "6d094f19f872ffda": "Verktyg",
-  "e9527838e38b52d1": "Avstängd i inställningarna. T3 Code har kvar inloggningen.",
-  "3c68f10b11e4853c": "Avstängd i inställningarna.",
-  "46d479d1b152442f": [["server"], " sparades"],
-  "d4a54e392cc7b9aa": [["server"], " lades till"],
-  "f59c4eab59b5c8dd": "Lägg till en MCP-server",
-  "d3262164682ff1f5": ["Redigera ", ["server"]],
-  "66436082d2f0231b": ["Lägg till ", ["server"], " i T3 Code"],
-  "8c7e8e15a62e2dea": "Hur T3 Code når den",
-  "a09e9567c6f08d66": ["T3 Code behåller inte de här inställningarna: ", ["settings"], "."],
-  "be21b2f58d2e4c60": "Rubriknamn",
-  "1894118c5ac15892": "Variabelnamn",
-  "e97d4e7821636f8b": "Sparat. Skriv för att ersätta det.",
-  "3bcdb4aa83c99ebf": "Värde",
-  "427ae6ae4b00ea39": ["Värde för rubriken ", ["name"]],
-  "9d81377ebcc1ad8c": ["Värde för ", ["name"]],
-  "305dbd9eab931373": "Ta bort rubrik",
-  "a8f1086a51ee475d": "Ta bort variabel",
-  "6c0859dc1af3b156": "Alla agenter får den från T3 Code. Agentens egen konfiguration förblir som den är.",
-  "c6441dec648218e1": "Alla agenter i den här miljön får den.",
-  "dc634d8a4725cea7": "URL",
-  "4b38d6d240fa28ea": "Argument, ett per rad",
-  "6447d18e36447191": "Rubriker",
-  "9cdd790f59a62a8e": "Miljövariabler",
-  "c9ecf66bcd100d79": "Lägg till rubrik",
-  "51084dc8b78ed141": [
-    "Skriv ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "${NAME}"
-    },
-    " för att läsa ett värde från miljöns variabler i stället för att spara det här."
-  ],
-  "27b44316eab62b46": "Lägg till server",
-  "47ad995f980033f7": "T3 Code har redan en server med det här namnet.",
-  "d5ae1220fef464ca": "Använd gemener, siffror, - och _, och börja med en bokstav.",
-  "b8f689eb90bde889": "Ange kommandot som startar servern.",
-  "5997d8db800cf069": "Ange serverns URL.",
-  "eed34bc76fe74838": "Ange en http://- eller https://-URL.",
-  "c2ac0eee8da337ef": "Ge den ett namn utan mellanslag.",
-  "25a4a012dd886310": "Det här namnet används redan ovan.",
-  "00d8e3b4b0df9b81": "Ange ett värde eller ta bort det.",
-  "5528dc2da8d80128": "Hemlig",
-  "66029954dc3532cb": "MCP-servrar",
-  "ed16b7112186fcee": "Hittade i dina agenter",
-  "50c4ca8304c74866": ["Det gick inte att ta bort ", ["server"]],
-  "e63d54d19bfab6c5": [["server"], " togs bort"],
-  "4f9386d0bebc066a": ["Mer för ", ["server"]],
-  "68175de4e6df4d1d": ["Ta bort ", ["server"], "?"],
-  "7146ffd6532f52e0": ["Redan i T3 Code. Från ", ["agents"], "."],
-  "2df577e0378886e8": ["Använder SSE, som T3 Code inte stöder. Från ", ["agents"], "."],
-  "79f1be4f3baf28e9": ["Från ", ["agents"], "."],
-  "cdbde8a55afbeccc": "Lägg till en här, eller från servrarna dina agenter använder nedan.",
-  "b8754f7527d78d38": "Agenterna slutar få den från T3 Code, och T3 Code loggar ut från den.",
-  "e1c877654d08f0ac": "Agenterna slutar få den från T3 Code.",
-  "7d15dc75ec276b91": "Läser dina agenters konfigurationer …",
-  "14f96c8b70800339": "Det gick inte att läsa dina agenters konfigurationer",
-  "afa0931235ed3081": "Inga MCP-servrar hittades",
-  "4002187b09b9de57": "Varken Claude, Codex, Grok Build, Kiro, Antigravity eller fx anger någon i sin konfiguration.",
-  "11d647aba8edc375": "Lägg till i T3 Code",
-  "d0a704131bf21945": "verktyg tools mcp server lägg till redigera ta bort logga in logga ut oauth gateway koppling token återkalla",
-  "152ac21fae301582": "importera mcp servrar claude codex grok cursor kiro antigravity konfiguration",
-  "ca1bdac0c5379462": ["Kontrollera ", ["server"], " igen"],
-  "3813b5c58b2276b0": "Inloggad. Alla agenter når den via T3 Code.",
-  "b693502ec1a40dde": "Loggar in med OAuth. Logga in en gång så kan alla agenter använda den.",
-  "42c76af5160f47ba": "Kunde inte nå den för att kontrollera inloggning.",
-  "eda816c2b93ad4bc": "Använder rubrikerna som anges här. Alla agenter får den.",
-  "881e38e7ede78c94": "Behöver ingen inloggning. Alla agenter får den.",
-  "29dd981bf838aad1": "Bara om klienten har en",
-  "43c1f0f9ff920a00": "Klient-ID",
-  "c684ff9c409fc8c0": "Klienthemlighet",
-  "2645be659a9140fb": "Utfärdare, om det inte är serverns egen",
-  "7cdd2d273988c65d": "Tokenslutpunkt, om den inte finns på utfärdarens adress",
-  "7c9b0b2119661b39": "Ange klient-ID:t du registrerade.",
-  "b9c4c7d3dfe7987e": "Klientregistrering",
-  "8bc4b2121710b2ea": "Klientregistrering",
-  "5f35cdb6701a255d": "Automatisk",
-  "503855211a14e0ae": "Manuell",
-  "f119b08bc6441449": "Använd en klient du registrerat hos servern, för servrar som Googles som inte låter T3 Code registrera en.",
-  "86e96d05466345ab": "T3 Code registrerar själv en klient när servern loggar in med OAuth och tillåter det.",
-  "ac0e43322ffe0fa7": "Visa servrar från",
-  "a50daba49bf3deeb": "Servrar som dina agenter läser in från sina egna konfigurationer. Lägg till en i T3 Code så får alla agenter den, med en enda inloggning som T3 Code håller. Agentens egen konfiguration förblir som den är.",
-  "3a47c1420ef44a91": "Alla agenter",
-  "40444c5493b45927": "Agenten behöver den här inloggningen för att använda servern. Du slutför den i webbläsaren.",
-  "f52e87345a345e4a": [["server"], " behöver en inloggning i T3 Code"],
-  "8c543c73a3b7c3f5": "Ta bort en MCP-server",
-  "97c5edf5963a188d": "Lista MCP-servrar",
-  "aef5df95b3f3c660": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Kontrollerade MCP-servrar ", ["count"], " gång"],
-        "other": ["Kontrollerade MCP-servrar ", ["count"], " gånger"]
-      }
-    ]
-  ],
-  "51963f5d0bd9ccdf": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Listade MCP-servrar",
-        "declined": "Avböjde att lista MCP-servrar",
-        "failed": "Kunde inte lista MCP-servrar",
-        "inProgress": "Listar MCP-servrar",
-        "other": "Listar MCP-servrar",
-        "stopped": "Slutade lista MCP-servrar"
-      }
-    ]
-  ],
-  "b4bd920198f2446f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tog bort ", ["count"], " MCP-server"],
-        "other": ["Tog bort ", ["count"], " MCP-servrar"]
-      }
-    ]
-  ],
-  "eb9a5eca00ab1289": "Konfigurera en MCP-server",
-  "e6cda34a73899236": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Konfigurerade en MCP-server",
-        "declined": "Avböjde att konfigurera en MCP-server",
-        "failed": "Kunde inte konfigurera en MCP-server",
-        "inProgress": "Konfigurerar en MCP-server",
-        "other": "Konfigurerar en MCP-server",
-        "stopped": "Slutade konfigurera en MCP-server"
-      }
-    ]
-  ],
-  "e9b9f9db57cc859f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Konfigurerade ", ["count"], " MCP-server"],
-        "other": ["Konfigurerade ", ["count"], " MCP-servrar"]
-      }
-    ]
-  ],
-  "5ab61492f25b40ff": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Tog bort en MCP-server",
-        "declined": "Avböjde att ta bort en MCP-server",
-        "failed": "Kunde inte ta bort en MCP-server",
-        "inProgress": "Tar bort en MCP-server",
-        "other": "Tar bort en MCP-server",
-        "stopped": "Slutade ta bort en MCP-server"
-      }
-    ]
-  ],
-  "f80b4b6d124f8863": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Försökte konfigurera ", ["count"], " MCP-server"],
-        "other": ["Försökte konfigurera ", ["count"], " MCP-servrar"]
-      }
-    ]
-  ],
-  "b9a1b086b2f18ed6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Försökte ta bort ", ["count"], " MCP-server"],
-        "other": ["Försökte ta bort ", ["count"], " MCP-servrar"]
-      }
-    ]
-  ],
-  "888e374f90f72c5c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Försökte kontrollera MCP-servrar ", ["count"], " gång"],
-        "other": ["Försökte kontrollera MCP-servrar ", ["count"], " gånger"]
-      }
-    ]
-  ],
-  "4ffc7bec32e0b867": ["Navigeringsposter: ", ["enabled"], " av ", ["total"], " på"],
-  "3642015c968a825d": "Record not found.",
-  "fb2f09c83133834f": "Original value expired",
-  "a9cb154c425f538e": "Allowlisted (unmasked)",
-  "3ae2764eb7296192": ["Reveal original value for ", ["_gt_1"]],
-  "3b27c6a2c696f9f7": "Full table stays local; model receives zero data rows",
-  "22b4da4f7fdf4d83": "Query result stays local; model receives only opaque browse ID",
-  "95a0c7db69b29699": "Blocked before ordinary attachment write or plaintext extraction",
-  "46c3250ad14dd35f": "Only changed columns and sample rows shown",
-  "7f3f00f5e06f37bf": "Original",
-  "c60365ff462874ce": "Model view",
-  "ebe2fff8a6e26f9b": "Compare",
-  "047b81600c74d466": "Could not load staging plaintext diff.",
-  "453ae359488d27e2": "Browse snapshot not found or expired.",
-  "7829076293b617b0": "Could not load masking record details.",
-  "167004269ea2b40f": "Could not reveal original value.",
-  "49746ec4f1915d07": "Reveal failed",
-  "270e76bcb5209964": "Could not update allowlist",
-  "66aefb72cb8fa407": "Failed to update allowlist rule.",
-  "5c86ea1278bc27cb": ["Already committed (", ["rows"], " rows)"],
-  "2fedd92ce70c1c51": ["Atomically committed ", ["rows"], " rows"],
-  "56dd098949e88d6c": "Committed, but details failed to refresh",
-  "8b126e50071d2c3f": "The database commit succeeded. Reload this record to see the updated summary.",
-  "e873c69a6a733fb2": "Staging commit failed (rolled back)",
-  "1ed7811a7fd590b0": "Atomic commit failed; target table was untouched.",
-  "43dff4ca6fe432c7": "Staging discarded; target database untouched.",
-  "8c0351bbc40d0e08": "Could not discard staging",
-  "6e5e64ec46285094": "Failed to discard staged table.",
-  "caadde23762211f7": ["Downloaded ", ["filename"]],
-  "9efa4bb0e75bc94c": "Export download failed",
-  "3faf8d95a7cf292d": "Could not download exported workbook.",
-  "d1656329d99dc1f7": ["Loaded local plaintext table (", ["rows"], " rows)"],
-  "cfc20c6ba4ca0c3a": "Could not open local view",
-  "309cc08b3b5e0ded": "Loading masking details…",
-  "204a4fcc3fbc6c33": "Back to masking records",
-  "aa39c8d4b0caedfb": "Previous",
-  "28a1f6c957d0c3ef": "Masked content",
-  "de9f24fb7a8c7dca": "Read-only DuckDB SQL · local Vault",
-  "183566755a78cb3c": "Read-only SQL · SET TRANSACTION READ ONLY",
-  "c8391e0177eb1da5": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows"
-  ],
-  "127e29a1f4a0f219": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " sensitive fields"
-  ],
-  "3f858a9d2266dcc2": "0 bytes sent to model",
-  "076b2cf3131a72ac": "Local host artifact",
-  "39be5a2b288185a4": "Payload returned to model",
-  "a70d1aa74d95200b": [
-    "Failed to load staging plaintext diff; approval is locked until diff loads:",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "f25411cd7071e822": [
-    "Staging plaintext preview · ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ".",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "8fa00634b0572c32": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · hash",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "e9e86e164456f8af": "Source row",
-  "90cea967483b5e13": "No staged rows available to preview.",
-  "b876dbf3db678ffc": [
-    "Local plaintext view unavailable: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "6ceadeb77b85276f": [
-    "Local plaintext viewer · ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " rows)"
-  ],
-  "1da987b63e79f45d": "Unchanged rows & audit metadata",
-  "46fe702f1f15bbda": [
-    "Staging ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ready for human review before atomic commit"
-  ],
-  "a387da23db0b6ad7": "Single-origin streaming download (Web / Desktop / WSL2 / Mobile)",
-  "4c23ff1b29645c66": "Local plaintext viewer (never sent back to model)",
-  "1dce24661115eb5b": "Download .xlsx",
-  "df780a8b5b9c6b91": "View local plaintext table",
-  "5e00cc4a381ba3d0": "Approve & atomic commit",
-  "9abc22826a7e4ff5": "How it was masked",
-  "b3585b3bea9a4c65": "0 bytes egress",
-  "a2bc523b7e94e4a2": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " items · ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " hits"
-  ],
-  "975bbd4c5c12acbc": "No placeholder tokens recorded for this operation.",
-  "e6f0ec42d703779c": "Original value expired (daemon restarted or evicted)",
-  "72352d038501ce61": "Detector",
-  "3af2ade82accd529": "Location",
-  "204167c06dc9fb6e": "Status",
-  "89eb2e3d1d904130": "Allowlisted",
-  "cc56385c4822c684": "Expired",
-  "7dec00855ea2a635": "Masked",
-  "0e39547cff8339ca": "Re-mask this term",
-  "1ac3a4df00be3baa": "Stop masking this",
-  "b07fb0a120a1c7fa": "Original values live only in RAM on this machine: revealed only when selected or focused, and cleared when the daemon restarts. Persistent audit logs store only categories, locations, and counts.",
-  "e2adb2688348e461": "Safe Data & Masking Records",
-  "6486a1e4f6f44009": "Safe Data & Masking Audit",
-  "e45e9be889b734fc": "Inspect masked database queries, zero-egress exports, and pending spreadsheet staging diffs.",
-  "46694a7bc1cbc864": ["All (", ["count"], ")"],
-  "0b159c4922d78f8a": ["Database (", ["count"], ")"],
-  "232ea27e6f908ce0": ["Spreadsheets (", ["count"], ")"],
-  "959fd64088aa40fb": "Search table, file, or agent…",
-  "b274ad7fc74b7fc7": "Search masking records",
-  "2c620885eabc6c43": "0 bytes egress",
-  "86f0376da04c51af": [["count"], " masked"],
-  "d4bbeb96bccce896": "Could not load masking records.",
-  "01714569d018e3f0": "Masking records",
-  "d47ae17f72187a3a": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " records · unified database & spreadsheet audit"
-  ],
-  "01beb0dc9ef8f566": "Safe Data daemon is unreachable (fail-closed)",
-  "f5a8f99ea6536879": "Failed to load masking records",
-  "c317fa79a76d4963": "Source",
-  "5b769b9c5abca7d6": "Masking summary",
-  "a7e123393293f75d": "Status & time",
-  "a1b1455b274ee146": "Loading audit records…",
-  "f4a0b4cd4d345a42": "No matching masking records found.",
-  "68794bb47bc19d1e": "Click any record to inspect field-by-field masking details or approve staging",
-  "73aa9ffdfd3f59ce": "Original values stay in local RAM only · zero plaintext persisted on disk",
-  "206b5a978f4c8f74": "L1 · Zero-egress (DuckDB local only)",
-  "83a14d426abdb7f8": "L2 · Cascade 5-layer masked extraction",
-  "0a77ddf85b5716ad": "Route .xlsx spreadsheets through the isolated local safe-data-daemon and block plain attachment uploads (fail-closed when unreachable).",
-  "e6731b12d24a4422": "Reset Safe Data protection to default",
-  "6193cff7e185d603": "Enable Safe Data protection",
-  "0b0f3505ec747996": "Daemon unreachable (fail-closed)",
-  "289db4b194e312e3": "Default security tier for newly ingested .xlsx workbooks. L1 keeps 100% of real data offline; L2 enables 5-layer masked Q-LLM extraction.",
-  "e22ca382f77a915a": "Reset default tier to L1",
-  "8da9ed435535b29f": "Default Safe Data tier",
-  "0fa092681e94336f": "Block .xls and .csv files from ordinary attachments and @file mentions when Safe Data protection is active.",
-  "c01471ad276c7375": "Reset spreadsheet blocking to default",
-  "195b3af08f2111d6": "Block .xls and .csv spreadsheets",
-  "e00c989021baa51c": "Automatically start and supervise safe-data-daemon on the host outside ACP process trees.",
-  "7f8dcbb549f2b9f7": "Auto-start safe-data-daemon",
-  "81c848f2afd94de3": "Daemon overrides",
-  "b01acc8425fbbee4": "Daemon endpoint",
-  "298db070dbf14664": "Optional loopback HTTP override (e.g. http://127.0.0.1:8765). Leave empty to discover runtime.json automatically.",
-  "d952e8a5331a5793": "Daemon executable",
-  "a4e310570d9a12fe": "Optional custom command or path for safe-data-daemon.",
-  "51ee3a64e6c3af34": "Daemon data directory",
-  "0abfb2cd4c7c1800": "Optional OS-native Vault & runtime.json directory (avoid /mnt/c under WSL2).",
-  "c2fc982cfd20959f": "OS default application support directory",
-  "477bbb5461965203": "Daemon port",
-  "75a8fb10be8869d2": "Optional loopback port when starting safe-data-daemon. Leave blank for automatic port selection.",
-  "8385d7754eaa6b83": "Daemon unreachable",
-  "957df1de3aa8a1b9": "Connect an environment to configure Safe Data protection and masking records.",
-  "bff685f89a051108": "Open masking records",
-  "bf337bde4910c013": "Checking safe-data-daemon…",
-  "cdcb1a50e604406b": [
-    "Daemon online · PID ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · v",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "4ecbe85f7c82f1e3": "Check",
-  "8217d60e651fec2b": "Remove and purge Vault dataset",
-  "1219b3ee11e28f60": "Could not switch dataset tier.",
-  "ab792889d4c8369f": "Failed to update dataset mode",
-  "209dfa2915c55801": "Could not delete dataset from local Vault.",
-  "ce50afb02b81df19": "Could not clean up safe dataset",
-  "263a494fb0461214": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · L1 zero-egress"
-  ],
-  "3c2f98e245068211": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows ·",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " masked"
-  ],
-  "2d6fbaed3d281561": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · L2 cascade"
-  ],
-  "b724bae3d548714c": "Switch between L1 (zero-egress) and L2 (masked extraction)",
-  "48408bfd82fae1b5": "Safe spreadsheet (.xlsx)",
-  "b1b24ddbd356a922": "Open masking records",
-  "b779a0f7e4942901": "Upload sensitive .xlsx directly to local safe-data-daemon (default L1)",
-  "3d96f2567bfcae57": "Safe Sheet",
-  "20c2637b29ef5f82": [
-    "Masking records (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ")"
-  ],
-  "476a57e17c2af7ab": "Target environment registry is not ready; request blocked (Fail-Closed).",
-  "62ff349838304c16": "Target environment connection is not ready; request blocked to avoid uploading to the wrong server.",
-  "3e2c6b3cf0b1852d": "Remote environment DPoP signer is unavailable; request blocked (Fail-Closed).",
-  "09b52cf915173f77": ["Safe Data request failed (HTTP ", ["status"], ")."],
-  "87602b9c3b6645b2": "Could not resolve target environment credentials; request blocked (Fail-Closed).",
-  "9993f84a3cdd681c": "Could not reach Safe Data service.",
-  "64cffb1a7513cf10": [
-    "'",
-    ["name"],
-    "' is blocked in Safe Data protection mode. Convert it to .xlsx and upload via the Safe Spreadsheet shield instead."
-  ],
-  "f377f0eedebe0333": "Protected spreadsheet blocked",
-  "4c4bf94e223ca1b4": "Use Safe Spreadsheet instead of @file",
-  "c357d5e5a2dab6de": [
-    "'",
-    ["name"],
-    "' cannot be referenced directly via @file while Safe Data protection is active. Drop it into the composer or use the Safe Spreadsheet button."
-  ],
-  "4912b9b150c78153": [
-    "'",
-    ["name"],
-    "' is blocked by Safe Data protection. Convert it to .xlsx and ingest it through the Safe Spreadsheet button."
-  ],
-  "6cefbf422e07e887": ["Safe dataset ready: ", ["name"]],
-  "d0f3144d78de1228": [["rows"], " rows · L1 zero-egress Vault isolated"],
-  "87d0b694c6535ff5": [["rows"], " rows · L2 cascade masking ready"],
-  "a804255f5df96db1": "Safe Data ingestion failed.",
-  "9866730c24d9b7b8": [
-    "Safe Data daemon is unreachable. '",
-    ["name"],
-    "' was blocked (fail-closed) and not uploaded as a plain attachment."
-  ],
-  "8b658214b949d701": "Safe Data daemon unreachable (fail-closed)",
-  "e14687414d864545": ["Could not ingest '", ["name"], "'"],
-  "c37b8bdfd4b4a0f7": "Masked",
-  "feda9c282e466ca6": "Ready to download",
-  "de491e22da68e077": "Pending approval",
-  "23d4f128be98b54f": "Committed",
-  "3cbc97f9fabbdbea": "Discarded",
-  "e2409a74e480d0c1": "Blocked",
-  "64c5fd18084ce859": "Local view",
-  "c7be3e865037c746": "Laddar modeller...",
-  "400940172fcf922f": ["Laddar modeller för ", ["provider"], "..."],
-  "bf36d8efed56c9d9": "Drop files to inspect: .xlsx enters Safe Data Shield",
-  "48bb29ef00e2da8d": "Streams directly to local safe-data-daemon (L1) · skips ordinary attachments & .xlsx.txt",
-  "2f3ddf8e8258bdc5": "Orchestrator relay",
-  "4839ce82d95017e0": "Experimental. Use a separate Antigravity instance and sign in to Google again.",
-  "9bafb22ea75b35df": "External only",
-  "03a6a9b653ecb831": "Google + external (advanced)",
-  "8b072d1d204745fd": "External API",
-  "2a8fbfc83ba4491b": "Google account catalog",
-  "c18296b4888865b5": "Connected T3 agent",
-  "1456417bdfbcfabd": "Chat Completions",
-  "55b074acbd0f2179": "Responses",
-  "fa18a51bf5bc6457": "Planner source",
-  "b7f292596bc62dff": "Planner model ID",
-  "6c5cce058576f631": "Planner API base URL",
-  "25acf53e2394d44e": "Planner API key",
-  "6423717766a356ff": "Planner API format",
-  "d62363bca0bb4a52": "Planner reasoning effort",
-  "86e03c149270bdb0": "Executor source",
-  "c9776a932f387cfa": "Executor agent",
-  "2abe097ef9040991": "Executor model ID",
-  "b92f8031d3fd6594": "Executor API base URL",
-  "4217bc429a6b7a6e": "Executor API key",
-  "a2f737de9008f187": "Executor API format",
-  "f89fc7f910a5e6b2": "Executor reasoning effort",
-  "58ba73dfb62a6396": "Enable this provider instance in Settings to use it.",
-  "cc125b2e85372f9a": "This provider does not expose a direct model API for Orchestrator relay.",
-  "34937bca841eba45": "Requires a Claude API key or custom API endpoint.",
-  "8ecf5e1311f69987": "Use a Google account or Gemini API key Antigravity instance.",
-  "715fc680ab38d8f9": "Switch Orchestrator relay to Google + external to use a Google account Antigravity instance.",
-  "85317dd61de277f8": "Executor model",
-  "3ac7452065d174ea": "Choose a model from a connected Claude (API key or custom endpoint), Codex, Antigravity, Grok, or model API provider.",
-  "676c16285c9bd2c0": "Mixed model routing is enabled",
-  "4411dea08f6ab0d6": "Google and the external provider can receive conversation text and handoff summaries. Tool traces do not cross providers, but summaries may still contain sensitive content.",
-  "812728ee5d190d12": "Magpie-kvot",
-  "ad579b702fe3ed59": "Nyckeln har sparats",
-  "e76cd3a269d01fc2": "Visar GLM- eller GPT-kvoten som cachats av Magpie. Sparandet ändrar inte modellernas dirigering.",
-  "37a190f7a614890d": "Visa GLM-kvot",
-  "586ed97939f2d9c4": "Magpie-gatewayens URL",
-  "8118d18df10f9f95": "Kvotleverantör i Magpie",
-  "29f27605f6492ec7": "Magpie-kontonamn (valfritt)",
-  "61728be68d9f1968": "Använd ett prenumerationskort i stället för ett plankort",
-  "321768506d0f1a66": "GLM-modellalias (kommaseparerade)",
-  "50da9833accd7700": "Visa GPT-kvot",
-  "7a23600f76153af8": "GPT-kvoten läses från den valda leverantörens kort i denna Magpie-gateway. Ange leverantörens ID, till exempel cpa, eller lämna det tomt för den inbyggda Codex-prenumerationen.",
-  "2a1fd9bb151e2b28": "Magpie-leverantörs-ID för GPT (valfritt)",
-  "b4119642f63ecd65": "GPT-proxyns adress (valfritt)",
-  "81c5e6f92bb16739": "Om GPT-förfrågningar går via en separat proxy, ange dess adress utan /v1. Kvoten hämtas fortfarande från Magpie-gatewayen ovan.",
-  "531062b4f6530db5": "GPT-kontonamn i Magpie (valfritt)",
-  "25abe03e3a72e677": "GPT-modellalias (kommaseparerade)",
-  "e24e5591c72f196f": "Magpie-gatewaynyckel (om den krävs)",
-  "e0f012688b7a3eb3": "Rensa sparad nyckel",
-  "a430af90722b0830": "Spara Magpie-inställningar",
-  "285cd2680c4a80ae": "Sökväg till ACP-brygga",
-  "6af967066ac7091b": "Sökväg till ZCode CLI",
-  "5f3d875054828cb6": "Sökväg till zcode-acp-server, ett startskript eller en ACP-kompatibel ZCode CLI. Lämna tomt för automatisk identifiering.",
-  "1392abc4ca589036": "Valfri sökväg till zcode eller zcode.cjs. Lämna tomt för automatisk identifiering från ZCode Desktop eller WSL Source Server.",
-  "3df40fe6ba60863d": "Ansluter för att ladda tillgängliga modeller.",
-  "18dc9d065b9d6145": "Safe Data",
-  "47a6b8b0a2d576f7": "installerade cli versioner nyare tillgänglig codex claude cursor grok fx kiro zcode opencode",
-  "4e8b665be43851b3": "agenter cli codex claude cursor grok fx kiro zcode opencode antigravity google logga in logga ut installera prenumeration instanser autentisering api-nyckel modeller konfiguration binär sökväg konfigurationskatalog codex_home skugghem slutpunkt argument miljövariabler visningsnamn accentfärg anpassad favorit dold automatisk komprimering inbyggda sessioner importera återuppta",
-  "832bf5736f4a3224": "Safe Data & spreadsheet shield",
-  "3a23b97b560abc35": "xlsx spreadsheet masking daemon vault duckdb staging diff",
-  "39a25d40717511af": "xlsx spreadsheet masking fail closed safe data daemon",
-  "c7444512ae894d4b": "L1 zero egress L2 cascade masking",
-  "aa5db063677514a6": "xls csv spreadsheet guard fail closed",
-  "5741d1e0e382f983": "safe data daemon host process lifecycle",
-  "84173d68900b5a55": "Meddelanden",
-  "af8cf253663d2106": "Systemprompt",
-  "d4d1dccfcf1729bb": "Systemverktyg",
-  "9a471246c0b75e69": "Underagenter",
-  "60b330d6c0b5f65c": "Insticksprogram",
-  "69d042662a1105f7": "Övrig belastning",
-  "efe68a5abe55a3c9": "MCP-verktyg",
-  "fdd84b7633150ae6": "Regler",
-  "588501302ca0fc0d": "Återstående utrymme",
-  "c4bb41d6889156a4": "Kontextanvändning har inte rapporterats",
-  "b29e8a539f3e812e": [["seconds"], " s"],
-  "ac8e04e23d34f3d7": ["Totalt: ", ["tokens"]],
-  "23e3e9405b161a8a": ["Cacheträffar: ", ["percentage"]],
-  "4c50081ed0d936d5": [["value"], " tok/s"],
-  "c8b8a4fd85fa6bc9": ["Öppna underagentens tråd: ", ["title"]],
-  "559b9c2584333c37": "Visa",
-  "3312f33a544c6c6d": "Uppskattad fördelning",
-  "8a9394b136ebdadd": "Slutförda komprimeringar i inläst historik",
-  "0fc07d884769dacc": ["Komprimeringar: ", ["count"]],
-  "025668f0c4f395a8": "Kapacitet har inte rapporterats",
-  "46adf3e2929ebf1b": [["percentage"], " använt"],
-  "be101384bea46c29": "Uppskattning baserad på synliga poster. Övrig belastning omfattar oklassificerade token. Ett streck betyder att data saknas.",
-  "0a511854c1e32541": "Leverantören har ännu inte rapporterat kontextanvändning.",
-  "95674ece475f74d4": ["Genomsnitt för omgången: ", ["rate"]],
-  "df6530d5cc2be09f": "Tröskel för automatisk komprimering har inte rapporterats",
-  "9633c72472562817": ["Tröskel för automatisk komprimering: ", ["tokens"], " token"],
-  "06cb2db5c2384d66": [
-    "Tröskel för automatisk komprimering: ",
-    ["tokens"],
-    " (",
-    ["percentage"],
-    ")"
-  ],
-  "a68d5d74846411f7": "Komprimera kontext",
-  "c3e7ec29f92d4bb8": "Kontext för senaste underagenter",
-  "646cae5fb577d69f": "Kontextfönster: ingen användning rapporterad",
-  "8367e3452c0a54b2": ["Kontextfönster: ", ["tokens"], " token använda"],
-  "76960f1973a98eec": ["Kontextfönster: ", ["percentage"], " använt"],
-  "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " token"],
-  "f31d19ef9ce949b7": ["Svarshastighet efter första texten: ", ["rate"]],
-  "7d42d4555b9959e7": ["Uppskattad utmatningshastighet: ", ["rate"]],
-  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
-  "ea517ef0a9cabd09": [
-    "Turn output rate (tools, waits, and first-token wait excluded): ",
-    ["rate"]
-  ],
-  "ea01a586b5019c7c": "Git Log",
-  "340f7db728996cde": "Git commit panel",
-  "3447090fecfdb7ab": "Open Git commit panel",
-  "3fa5ccf7f939867e": "Ej committat",
-  "fd7d1c4fb536b9be": "Rent",
-  "216d880304388d5d": "Synkad",
-  "2a5b46633ed3a5ad": "Förbered, committa och slå samman",
-  "d37befab4902326e": "Grenar och commithistorik",
-  "f63229b7ad9091cf": "Öppna",
-  "49e0cb0b61cbb88e": "Review, stage, commit, or merge. Switching worktrees does not change this thread.",
-  "3edcf81a21fa42dc": "Worktrees",
-  "d0c82f41bf8855d5": "Main checkout",
-  "c9e6aed44ce565f8": "Linked worktree",
-  "431fb4e663dc1adf": "Reading Git state…",
-  "1b796534b89a52d2": "Worktree unavailable",
-  "f988eec402403dc1": [["count"], " ahead"],
-  "b3a15e5437e5f323": [["count"], " behind"],
-  "017b025f6639d642": "No upstream",
-  "0ad6e26fba455611": "Changed files",
-  "0096ad82b84123a7": "Staged",
-  "3b945f0472f0f102": "Unstaged",
-  "bb3ddcea45c6b907": "Untracked",
-  "16168a57b56cd61b": "Merge conflicts",
-  "218512663e5c76f8": "This worktree is clean.",
-  "c52b9ea8200ae289": "Stage all",
-  "5236f71e52c5637e": "Unstage all",
-  "667be825b872299d": "Stage",
-  "784127aa04604643": "Unstage",
-  "33ae40df96570f82": "Diff preview",
-  "e437cdff6e06bb5b": "Select a file or commit to see its diff.",
-  "ea56be2015b97d19": "No text diff to display.",
-  "99dc26b0e52c742a": "Only the beginning of this large diff is shown.",
-  "5e3776175c9746a6": "No line counts (for example, a binary file)",
-  "ee97d9388a5da031": "Commit message",
-  "735cc2ed859e3193": "Describe what changed…",
-  "d9b1a95ed5a714e1": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Commit ", ["count"], " file"],
-        "other": ["Commit ", ["count"], " files"]
-      }
-    ]
-  ],
-  "879da281b06c1348": "Commit merge resolution",
-  "a93d9fd4e8d31240": "Local branches",
-  "57d7f960dee2cefc": "Remote branches",
-  "499f5e0160bec5ab": "Current branch",
-  "6508ad00aeac9b09": "This only deletes the local branch. The remote branch is not affected.",
-  "f8aa4a910c5f632e": "A branch checked out in a worktree cannot be deleted.",
-  "5226e33316b9a081": "Checka in eller rensa ändringarna i det länkade arbetsträdet innan du tar bort grenen.",
-  "2e405fd188dc3bec": [
-    "Det länkade arbetsträdet i ",
-    ["path"],
-    " stannar på sin aktuella commit med frånkopplat HEAD. Filerna behålls."
-  ],
-  "e12a0e83457bf9ca": "Confirm deletion",
-  "dbe18657a4ed2e34": "Local branch deleted.",
-  "00a445627122014e": "Commit history",
-  "655781b98a759766": "Incoming commits",
-  "0d57b651d5ba45a7": "No commits yet.",
-  "1ba81c9833de88de": "No new commits to merge.",
-  "ada9dc7e9cb30442": "No incoming commits in the local tracking branch. Refresh it to check for remote updates.",
-  "fba8c0997f785001": "Den här spårningsgrenen har ingen konfigurerad Git-fjärr och kan inte uppdateras.",
-  "8f5ff82380557e8c": "Refresh remote branch",
-  "13d300e9a0c1acc6": "Remote branch refreshed. No changes were merged.",
-  "8382c8bf4300582f": "Showing the latest 80 commits.",
-  "6ace1cb2f3f4571a": "Merge selected branch",
-  "ce15ccbda505f083": "Fetch and merge",
-  "d88dbb43e2dac36d": "Push current branch",
-  "fb05cf42d9a7cd17": "Running Git operation…",
-  "9f60d476e93911d6": "Checka in de ändringar som finns i Git-indexet eller ta bort dem från indexet före sammanslagningen.",
-  "1af470c5a031a50a": "Merge in progress",
-  "0470591f0e10b7a5": "Resolve conflicts in your editor, then stage the files and commit. You can also abort the merge.",
-  "2a8bddf82a69366c": "Review the index and enter a message to complete the merge.",
-  "73ec9004e2219b86": "Abort merge",
-  "5c1f4986dc784bb0": "Aborting discards this merge and any uncommitted resolutions. Select again to confirm.",
-  "7defa4efdd2d11b6": "Confirm abort",
-  "b6c131a8d9a4739e": "Finish the in-progress rebase, cherry-pick, or revert in the terminal first.",
-  "b0de734e2d71c29f": "This connection can view, but cannot change, Git state.",
-  "6260eb8b6134571e": "Index updated.",
-  "aa7c5fda74b94a32": "Commit created.",
-  "b7ee71425e952a09": "Merge completed.",
-  "4866c5ad1542f1e4": "The merge has conflicts. Resolve the marked files.",
-  "1ad367afb7634697": "The branch moved. Review the refreshed incoming commits before merging.",
-  "fcf9ee335c06a85f": "Current branch pushed.",
-  "d0b631cd51eb2efd": "Already up to date.",
-  "072972e812ae87b6": "Merge aborted.",
-  "2e2369d7bcde3f87": "Lodrätt streck: jämn användningstakt",
-  "caa8f2e602d36351": ["Uppdaterad ", ["time"]]
+  "f105ebba00bd4f07": "Kunde inte starta en granskningsguide"
 }

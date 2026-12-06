@@ -1719,6 +1719,66 @@
       }
     ]
   ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Serveurs MCP vérifiés ", ["count"], " fois"],
+        "other": ["Serveurs MCP vérifiés ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"],
+        "other": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["", ["count"], " serveur MCP configuré"],
+        "other": ["", ["count"], " serveurs MCP configurés"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de configuration de ", ["count"], " serveur MCP"],
+        "other": ["Tentative de configuration de ", ["count"], " serveurs MCP"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["", ["count"], " serveur MCP retiré"],
+        "other": ["", ["count"], " serveurs MCP retirés"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tentative de retrait de ", ["count"], " serveur MCP"],
+        "other": ["Tentative de retrait de ", ["count"], " serveurs MCP"]
+      }
+    ]
+  ],
   "615176df27d7c853": [
     [
       "count",
@@ -5339,6 +5399,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveurs MCP listés",
+        "declined": "Liste des serveurs MCP refusée",
+        "failed": "Impossible de lister les serveurs MCP",
+        "inProgress": "Liste des serveurs MCP en cours",
+        "other": "Liste des serveurs MCP en cours",
+        "stopped": "Liste des serveurs MCP arrêtée"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveur MCP configuré",
+        "declined": "Configuration d'un serveur MCP refusée",
+        "failed": "Impossible de configurer un serveur MCP",
+        "inProgress": "Configuration d'un serveur MCP",
+        "other": "Configuration d'un serveur MCP",
+        "stopped": "Configuration d'un serveur MCP arrêtée"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Serveur MCP retiré",
+        "declined": "Retrait d'un serveur MCP refusé",
+        "failed": "Impossible de retirer un serveur MCP",
+        "inProgress": "Retrait d'un serveur MCP",
+        "other": "Retrait d'un serveur MCP",
+        "stopped": "Retrait d'un serveur MCP arrêté"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -5768,6 +5870,9 @@
   "4dd1e2dd1d52ded5": "Mettre à jour les préférences de l’environnement",
   "ed540e076c53684e": "Lire les thèmes",
   "d2adc348f98c2ee6": "Définir le thème",
+  "97c5edf5963a188d": "Lister les serveurs MCP",
+  "eb9a5eca00ab1289": "Configurer un serveur MCP",
+  "8c543c73a3b7c3f5": "Retirer un serveur MCP",
   "5d0073f8f89c6872": "Lancer un fil de projet",
   "4409a4deca3eda41": "Lister les projets",
   "f9e808763f69d497": "Lire un projet",
@@ -6539,6 +6644,7 @@
   "04c97ae61f290b83": "Les discussions annexes sont disponibles après le premier message.",
   "48b6684ebd5e0190": "Disponible une fois le worktree du fil configuré.",
   "f8abce94738017ae": "Échec du compactage du contexte.",
+  "b5c3bd0f05b3cde3": "La discussion n’est pas prête à recevoir une saisie pour le moment.",
   "a4207f6bc2774754": [
     [
       "count",
@@ -6723,6 +6829,21 @@
   "69154433587763c0": "Aucune action correspondante.",
   "90c3a382ecefa0ce": "Aucune commande, aucun projet ni aucun fil correspondant.",
   "55d9530a0a1374e0": ["Paramètres · ", ["section"]],
+  "958e48310991ec15": "Impossible de mettre à jour le mode de mémoire du projet",
+  "374f50ee6996f0c6": "La mémoire du projet hérite désormais du paramètre par défaut de l'environnement",
+  "1c048748671ebd79": ["Mémoire du projet définie sur ", ["mode"]],
+  "d442dd52cd54bc7f": "Ouvrir la mémoire du projet",
+  "81e224cae6dad8e9": "Ouvrir le graphe en étoile de la mémoire du projet",
+  "60a3494aa8f9f249": "Définir le mode de mémoire du projet",
+  "c3500018f83011ed": "Mode de mémoire du projet",
+  "87f9d53ea4daae1b": "Hériter du paramètre par défaut de l'environnement",
+  "42242bb17d7e5952": "Effacer la mémoire du projet",
+  "1bd3cfe2f97aed05": "Archiver toutes les entrées actives de mémoire de ce projet ? Vous pourrez les restaurer ultérieurement.",
+  "2affbf7f85e2e650": "Impossible d'effacer la mémoire du projet",
+  "d503166283cba1b5": "Mémoire active du projet effacée",
+  "aac84ff7a03494ee": "Restaurer la mémoire du projet effacée",
+  "962a22c70ec392ad": "Impossible de restaurer la mémoire du projet effacée",
+  "8a79606e945c3e69": "Mémoire du projet effacée restaurée",
   "0462710704f77d56": "Système",
   "4aba6b8ab9dc0484": "Clair",
   "cfa1cbe98de1978a": "Sombre",
@@ -7630,12 +7751,14 @@
   "8bd90cda18ebade3": "La branche de ce fil n’a pas encore de pull request.",
   "a6eca6c52b605d23": "Ce fil n’a aucun élément associé.",
   "7c0ef22b4d86d3b2": "Les appareils ne sont disponibles que depuis un fil.",
+  "736f4d72a877b342": "La mémoire du projet est disponible uniquement pour les fils de projets locaux.",
   "55c60f20f43cc38d": "Disponible uniquement dans l’app desktop.",
   "867cd06c54968cc5": "Disponible lorsqu’un projet est ouvert.",
   "087a6522627d7159": "Disponible pour les dépôts Git.",
   "73b40c54f292b3df": "Pas encore de pull request sur cette branche.",
   "e5fd2e5bc474f6f6": "Aucun élément associé disponible.",
   "386a6a7a91f8971f": "Disponible depuis un fil.",
+  "a583c29ad5537f1e": "Disponible pour les fils de projets locaux.",
   "a431afada3e32d25": "Disponible après le premier message.",
   "e16e8202786b7d0a": "Réactiver le son de l’onglet",
   "b9a80f392159f169": "Couper le son de l’onglet",
@@ -7646,6 +7769,8 @@
   "3b14d39c5094189f": "Éléments associés",
   "1764defd1d3b1deb": "Appareil",
   "c3117cc485d775d5": "Regardez un simulateur iOS ou un émulateur Android.",
+  "41c78e5f7adb11e2": "Mémoire du projet",
+  "bca7c99ad3b131ac": "Parcourir les décisions, leçons et le graphe en étoile du projet.",
   "e00d3a5841d2ccdc": "Posez une question annexe pendant que ce fil continue de travailler.",
   "39727ba5f67a4a40": ["Fil sur ", ["label"]],
   "f95dc5670367329e": "approbation requise",
@@ -9044,6 +9169,314 @@
     },
     " pour modifier ses paramètres."
   ],
+  "3642015c968a825d": "Record not found.",
+  "fb2f09c83133834f": "Original value expired",
+  "a9cb154c425f538e": "Allowlisted (unmasked)",
+  "3ae2764eb7296192": ["Reveal original value for ", ["_gt_1"]],
+  "3b27c6a2c696f9f7": "Full table stays local; model receives zero data rows",
+  "22b4da4f7fdf4d83": "Query result stays local; model receives only opaque browse ID",
+  "95a0c7db69b29699": "Blocked before ordinary attachment write or plaintext extraction",
+  "46c3250ad14dd35f": "Only changed columns and sample rows shown",
+  "7f3f00f5e06f37bf": "Original",
+  "c60365ff462874ce": "Model view",
+  "ebe2fff8a6e26f9b": "Compare",
+  "047b81600c74d466": "Could not load staging plaintext diff.",
+  "453ae359488d27e2": "Browse snapshot not found or expired.",
+  "7829076293b617b0": "Could not load masking record details.",
+  "167004269ea2b40f": "Could not reveal original value.",
+  "49746ec4f1915d07": "Reveal failed",
+  "270e76bcb5209964": "Could not update allowlist",
+  "66aefb72cb8fa407": "Failed to update allowlist rule.",
+  "5c86ea1278bc27cb": ["Already committed (", ["rows"], " rows)"],
+  "2fedd92ce70c1c51": ["Atomically committed ", ["rows"], " rows"],
+  "56dd098949e88d6c": "Committed, but details failed to refresh",
+  "8b126e50071d2c3f": "The database commit succeeded. Reload this record to see the updated summary.",
+  "e873c69a6a733fb2": "Staging commit failed (rolled back)",
+  "1ed7811a7fd590b0": "Atomic commit failed; target table was untouched.",
+  "43dff4ca6fe432c7": "Staging discarded; target database untouched.",
+  "8c0351bbc40d0e08": "Could not discard staging",
+  "6e5e64ec46285094": "Failed to discard staged table.",
+  "caadde23762211f7": ["Downloaded ", ["filename"]],
+  "9efa4bb0e75bc94c": "Export download failed",
+  "3faf8d95a7cf292d": "Could not download exported workbook.",
+  "d1656329d99dc1f7": ["Loaded local plaintext table (", ["rows"], " rows)"],
+  "cfc20c6ba4ca0c3a": "Could not open local view",
+  "309cc08b3b5e0ded": "Loading masking details…",
+  "204a4fcc3fbc6c33": "Back to masking records",
+  "aa39c8d4b0caedfb": "Previous",
+  "28a1f6c957d0c3ef": "Masked content",
+  "de9f24fb7a8c7dca": "Read-only DuckDB SQL · local Vault",
+  "183566755a78cb3c": "Read-only SQL · SET TRANSACTION READ ONLY",
+  "c8391e0177eb1da5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows"
+  ],
+  "127e29a1f4a0f219": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sensitive fields"
+  ],
+  "3f858a9d2266dcc2": "0 bytes sent to model",
+  "076b2cf3131a72ac": "Local host artifact",
+  "39be5a2b288185a4": "Payload returned to model",
+  "a70d1aa74d95200b": [
+    "Failed to load staging plaintext diff; approval is locked until diff loads:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f25411cd7071e822": [
+    "Staging plaintext preview · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ".",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8fa00634b0572c32": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · hash",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "e9e86e164456f8af": "Source row",
+  "90cea967483b5e13": "No staged rows available to preview.",
+  "b876dbf3db678ffc": [
+    "Local plaintext view unavailable: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6ceadeb77b85276f": [
+    "Local plaintext viewer · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " rows)"
+  ],
+  "1da987b63e79f45d": "Unchanged rows & audit metadata",
+  "46fe702f1f15bbda": [
+    "Staging ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ready for human review before atomic commit"
+  ],
+  "a387da23db0b6ad7": "Single-origin streaming download (Web / Desktop / WSL2 / Mobile)",
+  "4c23ff1b29645c66": "Local plaintext viewer (never sent back to model)",
+  "1dce24661115eb5b": "Download .xlsx",
+  "df780a8b5b9c6b91": "View local plaintext table",
+  "97585565390197f6": "Abandonner",
+  "5e00cc4a381ba3d0": "Approve & atomic commit",
+  "9abc22826a7e4ff5": "How it was masked",
+  "b3585b3bea9a4c65": "0 bytes egress",
+  "a2bc523b7e94e4a2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " items · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " hits"
+  ],
+  "975bbd4c5c12acbc": "No placeholder tokens recorded for this operation.",
+  "e6f0ec42d703779c": "Original value expired (daemon restarted or evicted)",
+  "72352d038501ce61": "Detector",
+  "3af2ade82accd529": "Location",
+  "204167c06dc9fb6e": "Status",
+  "89eb2e3d1d904130": "Allowlisted",
+  "cc56385c4822c684": "Expired",
+  "7dec00855ea2a635": "Masked",
+  "0e39547cff8339ca": "Re-mask this term",
+  "1ac3a4df00be3baa": "Stop masking this",
+  "b07fb0a120a1c7fa": "Original values live only in RAM on this machine: revealed only when selected or focused, and cleared when the daemon restarts. Persistent audit logs store only categories, locations, and counts.",
+  "e2adb2688348e461": "Safe Data & Masking Records",
+  "6486a1e4f6f44009": "Safe Data & Masking Audit",
+  "e45e9be889b734fc": "Inspect masked database queries, zero-egress exports, and pending spreadsheet staging diffs.",
+  "46694a7bc1cbc864": ["All (", ["count"], ")"],
+  "0b159c4922d78f8a": ["Database (", ["count"], ")"],
+  "232ea27e6f908ce0": ["Spreadsheets (", ["count"], ")"],
+  "959fd64088aa40fb": "Search table, file, or agent…",
+  "b274ad7fc74b7fc7": "Search masking records",
+  "2c620885eabc6c43": "0 bytes egress",
+  "86f0376da04c51af": [["count"], " masked"],
+  "d4bbeb96bccce896": "Could not load masking records.",
+  "01714569d018e3f0": "Masking records",
+  "d47ae17f72187a3a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " records · unified database & spreadsheet audit"
+  ],
+  "893bb44a7b9c9094": "Actualiser",
+  "01beb0dc9ef8f566": "Safe Data daemon is unreachable (fail-closed)",
+  "f5a8f99ea6536879": "Failed to load masking records",
+  "9bbecec926c3b695": "Réessayer",
+  "c317fa79a76d4963": "Source",
+  "5b769b9c5abca7d6": "Masking summary",
+  "a7e123393293f75d": "Status & time",
+  "a1b1455b274ee146": "Loading audit records…",
+  "f4a0b4cd4d345a42": "No matching masking records found.",
+  "68794bb47bc19d1e": "Click any record to inspect field-by-field masking details or approve staging",
+  "73aa9ffdfd3f59ce": "Original values stay in local RAM only · zero plaintext persisted on disk",
+  "206b5a978f4c8f74": "L1 · Zero-egress (DuckDB local only)",
+  "83a14d426abdb7f8": "L2 · Cascade 5-layer masked extraction",
+  "0a77ddf85b5716ad": "Route .xlsx spreadsheets through the isolated local safe-data-daemon and block plain attachment uploads (fail-closed when unreachable).",
+  "e6731b12d24a4422": "Reset Safe Data protection to default",
+  "6193cff7e185d603": "Enable Safe Data protection",
+  "0b0f3505ec747996": "Daemon unreachable (fail-closed)",
+  "289db4b194e312e3": "Default security tier for newly ingested .xlsx workbooks. L1 keeps 100% of real data offline; L2 enables 5-layer masked Q-LLM extraction.",
+  "e22ca382f77a915a": "Reset default tier to L1",
+  "8da9ed435535b29f": "Default Safe Data tier",
+  "0fa092681e94336f": "Block .xls and .csv files from ordinary attachments and @file mentions when Safe Data protection is active.",
+  "c01471ad276c7375": "Reset spreadsheet blocking to default",
+  "195b3af08f2111d6": "Block .xls and .csv spreadsheets",
+  "e00c989021baa51c": "Automatically start and supervise safe-data-daemon on the host outside ACP process trees.",
+  "7f8dcbb549f2b9f7": "Auto-start safe-data-daemon",
+  "81c848f2afd94de3": "Daemon overrides",
+  "b01acc8425fbbee4": "Daemon endpoint",
+  "298db070dbf14664": "Optional loopback HTTP override (e.g. http://127.0.0.1:8765). Leave empty to discover runtime.json automatically.",
+  "d952e8a5331a5793": "Daemon executable",
+  "a4e310570d9a12fe": "Optional custom command or path for safe-data-daemon.",
+  "51ee3a64e6c3af34": "Daemon data directory",
+  "0abfb2cd4c7c1800": "Optional OS-native Vault & runtime.json directory (avoid /mnt/c under WSL2).",
+  "c2fc982cfd20959f": "OS default application support directory",
+  "477bbb5461965203": "Daemon port",
+  "75a8fb10be8869d2": "Optional loopback port when starting safe-data-daemon. Leave blank for automatic port selection.",
+  "bad8d825cfbc6c4c": "Auto",
+  "8385d7754eaa6b83": "Daemon unreachable",
+  "957df1de3aa8a1b9": "Connect an environment to configure Safe Data protection and masking records.",
+  "bff685f89a051108": "Open masking records",
+  "bf337bde4910c013": "Checking safe-data-daemon…",
+  "cdcb1a50e604406b": [
+    "Daemon online · PID ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · v",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "4ecbe85f7c82f1e3": "Check",
+  "8217d60e651fec2b": "Remove and purge Vault dataset",
+  "1219b3ee11e28f60": "Could not switch dataset tier.",
+  "ab792889d4c8369f": "Failed to update dataset mode",
+  "209dfa2915c55801": "Could not delete dataset from local Vault.",
+  "ce50afb02b81df19": "Could not clean up safe dataset",
+  "263a494fb0461214": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · L1 zero-egress"
+  ],
+  "3c2f98e245068211": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " masked"
+  ],
+  "2d6fbaed3d281561": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · L2 cascade"
+  ],
+  "b724bae3d548714c": "Switch between L1 (zero-egress) and L2 (masked extraction)",
+  "b90e87f4b7125237": "Détails",
+  "48408bfd82fae1b5": "Safe spreadsheet (.xlsx)",
+  "b1b24ddbd356a922": "Open masking records",
+  "b779a0f7e4942901": "Upload sensitive .xlsx directly to local safe-data-daemon (default L1)",
+  "3d96f2567bfcae57": "Safe Sheet",
+  "20c2637b29ef5f82": [
+    "Masking records (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "476a57e17c2af7ab": "Target environment registry is not ready; request blocked (Fail-Closed).",
+  "62ff349838304c16": "Target environment connection is not ready; request blocked to avoid uploading to the wrong server.",
+  "3e2c6b3cf0b1852d": "Remote environment DPoP signer is unavailable; request blocked (Fail-Closed).",
+  "09b52cf915173f77": ["Safe Data request failed (HTTP ", ["status"], ")."],
+  "87602b9c3b6645b2": "Could not resolve target environment credentials; request blocked (Fail-Closed).",
+  "9993f84a3cdd681c": "Could not reach Safe Data service.",
+  "64cffb1a7513cf10": [
+    "'",
+    ["name"],
+    "' is blocked in Safe Data protection mode. Convert it to .xlsx and upload via the Safe Spreadsheet shield instead."
+  ],
+  "f377f0eedebe0333": "Protected spreadsheet blocked",
+  "4c4bf94e223ca1b4": "Use Safe Spreadsheet instead of @file",
+  "c357d5e5a2dab6de": [
+    "'",
+    ["name"],
+    "' cannot be referenced directly via @file while Safe Data protection is active. Drop it into the composer or use the Safe Spreadsheet button."
+  ],
+  "4912b9b150c78153": [
+    "'",
+    ["name"],
+    "' is blocked by Safe Data protection. Convert it to .xlsx and ingest it through the Safe Spreadsheet button."
+  ],
+  "6cefbf422e07e887": ["Safe dataset ready: ", ["name"]],
+  "d0f3144d78de1228": [["rows"], " rows · L1 zero-egress Vault isolated"],
+  "87d0b694c6535ff5": [["rows"], " rows · L2 cascade masking ready"],
+  "a804255f5df96db1": "Safe Data ingestion failed.",
+  "9866730c24d9b7b8": [
+    "Safe Data daemon is unreachable. '",
+    ["name"],
+    "' was blocked (fail-closed) and not uploaded as a plain attachment."
+  ],
+  "8b658214b949d701": "Safe Data daemon unreachable (fail-closed)",
+  "e14687414d864545": ["Could not ingest '", ["name"], "'"],
+  "c37b8bdfd4b4a0f7": "Masked",
+  "feda9c282e466ca6": "Ready to download",
+  "de491e22da68e077": "Pending approval",
+  "23d4f128be98b54f": "Committed",
+  "3cbc97f9fabbdbea": "Discarded",
+  "e2409a74e480d0c1": "Blocked",
+  "64c5fd18084ce859": "Local view",
   "886648d451e3a22e": "L’aperçu est réservé à l’app desktop",
   "5941315e5a7107f4": "Ouvrez T3 Code dans l’app desktop pour utiliser l’aperçu intégré.",
   "ea57f4b5a0a6b25f": [
@@ -9108,6 +9541,19 @@
     " l’atteint déjà."
   ],
   "c318521a16601632": "Cet environnement est injoignable pour le moment. Réessaie une fois qu’il est reconnecté.",
+  "59e61e665099eea4": "Désactivé",
+  "4e9632c0e1b723b3": "Lecture seule",
+  "fe4fed2d3fded5ff": "Auto",
+  "9b0d69dc16755d85": "Ne pas injecter ni capturer la mémoire du projet.",
+  "2e42f270c1f3168c": "Injecter la mémoire existante du projet dans les nouveaux tours sans capturer de nouveaux éléments.",
+  "621ccc7c7d8deeee": "Injecter la mémoire du projet et capturer de manière asynchrone les décisions, leçons et éléments d'index.",
+  "fb7a00c0de11011c": "Les fils partagés avec des invités ne peuvent pas lire, injecter ou capturer la mémoire du projet.",
+  "dbfa07df63a827c7": "Les fils déclenchés par webhook sont isolés de la mémoire du projet.",
+  "bd2ffc55ad892787": "Les tâches d'environnements liés sont isolées de la mémoire du projet.",
+  "94478db34b43bd0d": "Les fils temporaires sans projet n'utilisent pas la mémoire du projet.",
+  "7f7ed04379e98cb0": "La mémoire du projet n'est activée que sur les environnements locaux.",
+  "b0a0c24f46890bce": "Cette connexion ne dispose pas de l'autorisation d'accéder à la mémoire du projet.",
+  "d65f40f5e7b2fae3": "Ce fil est isolé de la mémoire du projet.",
   "e08b80d1dd34d864": "Échec du chargement des refs.",
   "ee22957b5fbb641a": "Cette connexion ne peut pas rechercher dans les fichiers de l’hôte.",
   "41641060bcd240e1": ["La recherche est limitée à ", ["count"], " caractères."],
@@ -9325,7 +9771,6 @@
   "014fa4b777e09303": "En attente",
   "d3287679a6193a80": "En cours",
   "2188eee8f81b0f51": "Ouvrir le sous-agent",
-  "b90e87f4b7125237": "Détails",
   "16dc67f5429d8bae": "Travail en arrière-plan",
   "cd4d7b3556bc9fdf": "L’image collée n’a pas fini d’être copiée. Collez-la à nouveau dans un instant.",
   "3a630343c380cc91": "La sortie du terminal ne peut pas être ajoutée à la réponse à une question.",
@@ -9741,6 +10186,8 @@
   "ddb7e6f8ce99e657": "Seule une personne autorisée à exécuter des agents sur cette machine peut l'envoyer ou le refuser.",
   "03c1eb603c112f47": "Ne pas envoyer",
   "653405e4ed498d9f": "Envoyer",
+  "a2d36524ccd2b5fb": ["Lignes ", ["lineStart"], "–", ["lineEnd"]],
+  "f63fb71a692af97e": "Contenu du fichier",
   "a74ff7b09cc64019": [
     [
       "count",
@@ -9969,8 +10416,10 @@
       "v": "v"
     }
   ],
-  "03266c0790a8be16": ["Connecté à ", ["server"]],
   "247271111f0b1553": ["Se connecter à ", ["server"]],
+  "03266c0790a8be16": ["Connecté à ", ["server"]],
+  "f52e87345a345e4a": [["server"], " nécessite une connexion dans T3 Code"],
+  "40444c5493b45927": "L'agent a besoin de cette connexion pour utiliser le serveur. Vous la terminerez dans votre navigateur.",
   "8aecbd38f1facf71": "Autorisez l’accès dans votre navigateur. Il ouvre ensuite une page qui peut ne pas se charger : copiez l’adresse de cette page et collez-la ici.",
   "2281dc87b05d4a4c": "Démarrage de la connexion…",
   "f91296e641fed934": "Ouvrir la page de connexion",
@@ -9987,7 +10436,6 @@
       "v": "v"
     }
   ],
-  "9bbecec926c3b695": "Réessayer",
   "de5331276861cb54": "Copier le message",
   "4e61e6a74e395adc": [
     [
@@ -10078,6 +10526,7 @@
     ]
   ],
   "08434be2072a0dad": "Pas encore de favori",
+  "c7be3e865037c746": "Chargement des modèles...",
   "a6979d1580d6e58e": "Recherche des modèles du projet...",
   "1c0ea80db888744e": "Aucun modèle trouvé",
   "1b4fa45dbaca4b1d": "Paramètres des fournisseurs",
@@ -10094,7 +10543,6 @@
   "4740c38b2edd194d": "Lecture seule. Ces sous-agents ne peuvent pas recevoir de messages.",
   "5a0125dd9241cdec": "Chargement…",
   "292cccd1075abd6e": "Le fournisseur n’a aucune trace des sous-agents lancés par cet appel.",
-  "893bb44a7b9c9094": "Actualiser",
   "9c1ae7fa9c9b2d0d": "Les étapes précédentes ne sont pas affichées.",
   "19074843c7d134dc": "Pas encore de transcription.",
   "fa0f26ad5ff3153c": "Ouvrir",
@@ -10188,6 +10636,7 @@
     ]
   ],
   "95fcf13ff18f4fd5": "Le sélecteur de modèle est désactivé",
+  "400940172fcf922f": ["Chargement des modèles pour ", ["provider"], "..."],
   "3c51037d13118ac9": [
     "Ouvrez la configuration du fournisseur pour installer ",
     ["provider"],
@@ -10302,7 +10751,6 @@
   "80c1884a08d542b2": "interrompu",
   "a004925201ea5f96": ["Extrait du terminal, ", ["label"]],
   "f983c86e40757526": ["Ligne ", ["lineStart"]],
-  "a2d36524ccd2b5fb": ["Lignes ", ["lineStart"], "–", ["lineEnd"]],
   "5ab46cb99970414f": "Sortie du terminal capturée",
   "557a3ede45db441c": ["Extrait du terminal, ", ["label"], ", expiré"],
   "ebd68575d384a0ee": [
@@ -10596,6 +11044,11 @@
   ],
   "159ddd0d146a0f22": "Surveillance : l’agent se réveille quand les checks se terminent, que quelqu’un commente ou que la branche entre en conflit. Cliquez pour arrêter.",
   "1cbc8b5db51b4c77": "Fusionner",
+  "b25bf630bfc62588": "Mémoire du projet isolée",
+  "2f6e15e6e3330768": "Invité isolé",
+  "43e93d0f5e7090fa": "Ouvrir le graphe en étoile",
+  "a080582b0b529b95": "Mémoire du projet",
+  "185e29153da33222": "Graphe",
   "9f6da3c4955bdd3a": "Non commencé",
   "8e87a705b94895b2": "En cours",
   "923f23c203c37117": "Tâches",
@@ -10687,6 +11140,16 @@
   "70821a606b7a7b4f": "Arrêter tout le workflow",
   "14172f88d51d8511": "Échec",
   "2a61b633ec5035a5": "Pas encore d’agent",
+  "609693c8de122a13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["+", ["count"], " élément de mémoire capturé · Voir"],
+        "other": ["+", ["count"], " éléments de mémoire capturés · Voir"]
+      }
+    ]
+  ],
   "46a1f59b084a6fbe": "Démarrage",
   "9d5919ee08628e3e": "En cours",
   "e5a415ec6e6134ad": "En file d’attente",
@@ -10813,7 +11276,9 @@
   "2e428efbedf8ca48": "Tour précédent",
   "97997b64983b4f64": "Tour suivant",
   "570979af44ad1b2d": "Message de l’utilisateur",
+  "bf36d8efed56c9d9": "Drop files to inspect: .xlsx enters Safe Data Shield",
   "f7e17fa98210e03d": "Déposez des fichiers pour les joindre",
+  "48bb29ef00e2da8d": "Streams directly to local safe-data-daemon (L1) · skips ordinary attachments & .xlsx.txt",
   "05d9e1b5134052c8": "Faire défiler jusqu’à la fin",
   "c9abb1f1d73b02f5": "Approbation de commande",
   "7b3d8a0f4282aa0f": "Commande",
@@ -12272,7 +12737,6 @@
   "9b06e8601b5b3727": "Copier la mention",
   "b0e67819483ba238": "Échec de la copie de la mention",
   "95acc5776c80a51d": "Ouvrez une discussion pour ce projet et réessayez.",
-  "b5c3bd0f05b3cde3": "La discussion n’est pas prête à recevoir une saisie pour le moment.",
   "da538f16f19de0d3": "Chargement…",
   "4a60f865b23293c1": ["Rechercher dans les fichiers de ", ["projectName"]],
   "2a318dcf1e4415f9": [["error"], " Cliquez pour réessayer."],
@@ -12299,7 +12763,6 @@
       }
     ]
   ],
-  "f63fb71a692af97e": "Contenu du fichier",
   "ae286e68c57057fb": "Impossible de lire le fichier",
   "ef170ae189520528": "Impossible de charger l’aperçu du fichier.",
   "bc03e11dd5872fd5": "Impossible de charger l’image de l’espace de travail.",
@@ -12931,6 +13394,158 @@
   "c437138069a08cb9": "Cette image est trop grande ou n’a pas de dimensions exploitables. Essayez plutôt de l’enregistrer.",
   "4f4ef19ac038646d": "La copie d’image n’est pas disponible dans ce navigateur.",
   "d884ad0270324bcf": "Impossible de convertir l’image en PNG.",
+  "77885ded62843051": [
+    "Le fichier sélectionné dépasse la limite d'importation de ",
+    ["limit"],
+    "."
+  ],
+  "ee46afaceede2e48": ["v", ["revision"]],
+  "36514f79e3e45b42": "Markdown géré de la mémoire du projet",
+  "79ddcbe0f32f66c6": "<!-- t3-project-memory:v1 ... -->\n## DECISIONS\n### [entry-id] Titre",
+  "151458b207738173": "Importer le Markdown géré",
+  "822c79c0d45f6c59": [
+    "Collez le Markdown de mémoire de projet exporté ou chargez un fichier .md. La révision attendue v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " est vérifiée atomiquement avant d'appliquer les modifications."
+  ],
+  "6b76aed521a09798": "Fusionner",
+  "84635a399b8c0592": "Remplacer les actives",
+  "8ce04ebfcefbc4b9": "Choisir un fichier .md",
+  "ccb96bc75fc3b7aa": "Les entrées actives existantes absentes de l'importation seront archivées.",
+  "5164bd6d9eed2061": "Les entrées nouvelles ou mises à jour seront fusionnées sans archiver les entrées actives existantes.",
+  "9dafa153e6ea7dde": "Le Markdown dépasse la taille maximale d'importation autorisée.",
+  "f207560eef7a6e83": "Import…",
+  "4ad8dea7aea79830": "Importer le Markdown",
+  "e614f5fa74be80aa": "Catégories de mémoire du projet",
+  "3492b9c28eb592e7": "Mode d'affichage Markdown",
+  "aed372236a4f35a5": "Filtrer les entrées de mémoire du projet",
+  "5013b4c821cee69e": "Filtrer par titre, contenu, étiquette ou fichier…",
+  "5fb6a424f631925a": ["v", ["revision"], " · ", ["mode"]],
+  "9afe670e16c30a6b": "Cartes",
+  "884b2040d6c01d82": "Brut",
+  "2c3e3556f1a944aa": "Instantané figé",
+  "e6f0cf49d1e43fdf": "Aperçu Markdown géré pour la catégorie sélectionnée",
+  "d2e985a998caf45d": "Contexte non fiable en lecture seule figé pour ce fil",
+  "ef56a248a4766b5d": "Restaurer les effacées",
+  "02fe5d5cf65088db": "Exporter .md",
+  "3d39eb63f48240de": "Enregistrer géré",
+  "e30b840393c5dc4c": "Importer",
+  "c9a9b0c098cf3406": "Aucune entrée de mémoire ne correspond à votre filtre actuel.",
+  "d6944222aa3617ff": "Aucune entrée archivée dans la mémoire du projet.",
+  "d367cb034c2588d0": "Aucune entrée active dans cette catégorie pour l'instant.",
+  "1ec8eb9dc2aab3f6": "Graphe en étoile",
+  "4fc630d6b2bf647f": "Restaurer",
+  "c6e1d4f94545dc5a": "Archiver",
+  "fcbce7a967704a9e": "Diff",
+  "612aa299a2b444bd": "Chargement…",
+  "49b3da8d721b74cc": "Charger plus d'entrées",
+  "35e6a3f0a96bd8eb": "Copier le Markdown",
+  "1699ded41b7a74df": "Instantané appContext du fil",
+  "ebaf241b2b1d67a1": "Chargement de l'instantané figé…",
+  "ad0e26464343ba3a": "La mémoire du projet est désactivée. Aucun instantané n'est injecté dans appContext.",
+  "b2c98faeef45701b": "Aucun instantané figé pour ce fil pour l'instant. Une révision est figée lorsque le fil démarre un tour avec une mémoire de projet active.",
+  "619bceb71040beb8": "Impossible d'archiver l'entrée de mémoire",
+  "15f936562f2e92e5": ["Entrée de mémoire archivée (v", ["revision"], ")"],
+  "51bd6d6df9d953e5": "Impossible de restaurer l'entrée de mémoire",
+  "2ea2a4aa07619bf4": ["Entrée de mémoire restaurée (v", ["revision"], ")"],
+  "b26af7b1982f20bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " entrée de mémoire restaurée"],
+        "other": [["count"], " entrées de mémoire restaurées"]
+      }
+    ]
+  ],
+  "8af93213d9331831": "Impossible d'exporter la mémoire du projet",
+  "2937838a6a375369": "Markdown géré de la mémoire du projet enregistré",
+  "0d204703ea90dba4": [["fileName"], " exporté"],
+  "8212e6355bd421ff": "Exportation Markdown de la mémoire du projet prête",
+  "ad47e17fcfd5f604": "Impossible d'importer le Markdown de la mémoire du projet",
+  "9dcbdbda4a404c8c": [
+    ["added"],
+    " ajoutées, ",
+    ["archived"],
+    " archivées, ",
+    ["skipped"],
+    " ignorées."
+  ],
+  "23a5f7fab453b463": ["Mémoire du projet importée (v", ["revision"], ")"],
+  "c2e518c0526189af": "Impossible de charger davantage d'entrées de mémoire",
+  "1b860f77fd99f982": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " active"],
+        "other": [["count"], " actives"]
+      }
+    ]
+  ],
+  "4a7f2a4c22fdb491": "Vue de la mémoire du projet",
+  "c600468e76908339": "Ouvrez un fil de projet pour parcourir la mémoire du projet.",
+  "bbccd6326e47083f": "Ressources Markdown",
+  "e8bb79d36f2beaf2": "Mémoire du projet indisponible",
+  "5801afa949416512": "Mémoire du projet isolée",
+  "b10b943893683412": [
+    [
+      "nodes",
+      "plural",
+      {
+        "one": [["nodes"], " nœud"],
+        "other": [["nodes"], " nœuds"]
+      }
+    ],
+    " · ",
+    [
+      "links",
+      "plural",
+      {
+        "one": [["links"], " lien"],
+        "other": [["links"], " liens"]
+      }
+    ]
+  ],
+  "4b005211395b6b8d": "Topologie en étoile de la mémoire du projet",
+  "ba1b32529e8b6bec": "Décisions / Rédigées",
+  "a4c17b5348e3d236": "Leçons / Remplace",
+  "327cac2f9972faf5": "Index / Réutilisées",
+  "9e0e71048f2e77ca": "Archivées",
+  "b3430705667d89ce": "Affichage de la tranche de topologie bornée la plus récente pour un rendu rapide et déterministe.",
+  "e19bde1cc468310d": "Ouvrir en Markdown",
+  "b18b65ac8e77b913": "Entrées de mémoire rédigées",
+  "8824a7cdc91d4566": "Réutilisées via l'instantané figé",
+  "d962a9ef5b34eb18": "Aucune entrée de mémoire liée enregistrée pour ce fil pour l'instant.",
+  "52dd77819012cd03": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " cœur du projet"
+  ],
+  "4628a7c891169a5c": "Magasin central de mémoire du projet partagé entre les fils locaux autorisés et les fournisseurs.",
+  "6905226d5949df0e": "Décisions",
+  "e11283845e2ee940": "Leçons",
+  "20d088dcf01c8b7b": "Index",
+  "eb6db0e82d25a163": "Archivées",
+  "e97fe8f60680fd63": "Livraison en attente",
+  "a11bcd2267064984": "Livré",
+  "c9a18b4c24136ff1": "Abandonné",
+  "52a51f61747e2fa8": "Relivrable après compactage",
+  "d756b1789eccf776": "Archivé manuellement",
+  "62db0df2e7a250c9": "Remplacé",
+  "2099ebab24a9faa1": "Effacé",
+  "af7ab1964359993e": "Évincé par budget",
+  "aef01a1cf2752138": "Annulé lors du rollback",
+  "475c4c931ec06067": "Remplacé par importation",
+  "f68bddf1e5686714": "Capturé",
+  "ee98e60d90d9ac51": "Note explicite",
+  "fb29ebc48e4c7e32": "Manuel",
+  "9da9910111507026": "Importé",
   "4c55f95d7bf70897": "Impossible de lire les paramètres",
   "a88b5d1676f9a308": "Connexion en cours",
   "a57764994115b134": "Impossible de charger vos paramètres enregistrés.",
@@ -15631,6 +16246,37 @@
   "b35256ca61016104": "Ajouter une source",
   "52814dd6f7d0a15c": "Ajouter le hub",
   "27b770d3402abfa2": "Avancé",
+  "2f3ddf8e8258bdc5": "Orchestrator relay",
+  "4839ce82d95017e0": "Experimental. Use a separate Antigravity instance and sign in to Google again.",
+  "9bafb22ea75b35df": "External only",
+  "03a6a9b653ecb831": "Google + external (advanced)",
+  "8b072d1d204745fd": "External API",
+  "2a8fbfc83ba4491b": "Google account catalog",
+  "c18296b4888865b5": "Connected T3 agent",
+  "1456417bdfbcfabd": "Chat Completions",
+  "55b074acbd0f2179": "Responses",
+  "fa18a51bf5bc6457": "Planner source",
+  "b7f292596bc62dff": "Planner model ID",
+  "6c5cce058576f631": "Planner API base URL",
+  "25acf53e2394d44e": "Planner API key",
+  "6423717766a356ff": "Planner API format",
+  "d62363bca0bb4a52": "Planner reasoning effort",
+  "86e03c149270bdb0": "Executor source",
+  "c9776a932f387cfa": "Executor agent",
+  "2abe097ef9040991": "Executor model ID",
+  "b92f8031d3fd6594": "Executor API base URL",
+  "4217bc429a6b7a6e": "Executor API key",
+  "a2f737de9008f187": "Executor API format",
+  "f89fc7f910a5e6b2": "Executor reasoning effort",
+  "58ba73dfb62a6396": "Enable this provider instance in Settings to use it.",
+  "cc125b2e85372f9a": "This provider does not expose a direct model API for Orchestrator relay.",
+  "34937bca841eba45": "Requires a Claude API key or custom API endpoint.",
+  "8ecf5e1311f69987": "Use a Google account or Gemini API key Antigravity instance.",
+  "715fc680ab38d8f9": "Switch Orchestrator relay to Google + external to use a Google account Antigravity instance.",
+  "85317dd61de277f8": "Executor model",
+  "3ac7452065d174ea": "Choose a model from a connected Claude (API key or custom endpoint), Codex, Antigravity, Grok, or model API provider.",
+  "676c16285c9bd2c0": "Mixed model routing is enabled",
+  "4411dea08f6ab0d6": "Google and the external provider can receive conversation text and handoff summaries. Tool traces do not cross providers, but summaries may still contain sensitive content.",
   "2f0c483a5aea8b35": "Illustration",
   "e1ade8e1d15f6e0d": "Illustration Nightly",
   "e37677a15b1dc4dc": "Illustration Dev",
@@ -15955,7 +16601,6 @@
   ],
   "2860d54cde04d33f": "Import des cookies",
   "81149d282e60295a": "Cela peut prendre un moment.",
-  "f207560eef7a6e83": "Import…",
   "cc8e87df9bd2d18f": [
     "Vérification de ",
     {
@@ -17362,6 +18007,8 @@
   "bb45f1f3e73b1a88": "Mixte",
   "1fdf38562bbcf86e": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour Claude ou Codex. Tab l’utilise. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Nécessite Codex 0.165+. Les fils Claude se mettent à jour au redémarrage.",
   "ab8c13ed56c1c28b": "Suggérer le prochain prompt",
+  "4674823505f89562": "Les agents accèdent aux serveurs MCP HTTP via T3 Code, qui s'y connecte et garde la connexion hors de la configuration de l'agent. Les serveurs connectés ailleurs se reconnectent ici. Les fils ouverts basculent au redémarrage de leur agent.",
+  "889c35cc22f62748": "Passerelle MCP",
   "a9a30551ce8c448f": "Hôtes d’appareils Simlock",
   "852caba091be79ab": "Sur Mac, clone les nouveaux worktrees depuis une copie en cache dans le dossier T3 home au lieu d’écrire chaque fichier. Utilise le checkout Git normal quand ce n’est pas possible. La désactivation supprime le cache.",
   "eaa192350a5a77de": "Checkout rapide des worktrees",
@@ -17556,6 +18203,79 @@
   "e23483a27292247a": "T3 Code va redémarrer et exécuter à nouveau un serveur sur cet ordinateur.",
   "ad4c0dc7cb149010": "Redémarrer et désactiver",
   "6cf55bab5d92fa90": "Redémarrer et activer",
+  "812728ee5d190d12": "Quota Magpie",
+  "ad579b702fe3ed59": "Clé enregistrée",
+  "e76cd3a269d01fc2": "Affiche le quota GLM ou GPT mis en cache par Magpie. L’enregistrement ne modifie pas le routage des modèles.",
+  "37a190f7a614890d": "Afficher le quota GLM",
+  "586ed97939f2d9c4": "URL de la passerelle Magpie",
+  "8118d18df10f9f95": "Fournisseur du quota Magpie",
+  "29f27605f6492ec7": "Nom du compte Magpie (facultatif)",
+  "61728be68d9f1968": "Utiliser une carte d’abonnement plutôt qu’une carte de forfait",
+  "321768506d0f1a66": "Alias des modèles GLM (séparés par des virgules)",
+  "50da9833accd7700": "Afficher le quota GPT",
+  "7a23600f76153af8": "Le quota GPT est lu sur la carte du fournisseur sélectionné dans cette passerelle Magpie. Indiquez son identifiant, par exemple cpa, ou laissez le champ vide pour utiliser l’abonnement Codex intégré.",
+  "2a1fd9bb151e2b28": "Identifiant du fournisseur GPT dans Magpie (facultatif)",
+  "b4119642f63ecd65": "Origine du proxy GPT (facultatif)",
+  "81c5e6f92bb16739": "Si les requêtes GPT passent par un proxy distinct, saisissez son origine sans /v1. Le quota est toujours récupéré auprès de la passerelle Magpie ci-dessus.",
+  "531062b4f6530db5": "Nom du compte GPT dans Magpie (facultatif)",
+  "25abe03e3a72e677": "Alias de modèles GPT (séparés par des virgules)",
+  "e24e5591c72f196f": "Clé de la passerelle Magpie (si nécessaire)",
+  "e0f012688b7a3eb3": "Effacer la clé enregistrée",
+  "a430af90722b0830": "Enregistrer les paramètres Magpie",
+  "46d479d1b152442f": [["server"], " enregistré"],
+  "d4a54e392cc7b9aa": [["server"], " ajouté"],
+  "f59c4eab59b5c8dd": "Ajouter un serveur MCP",
+  "d3262164682ff1f5": ["Modifier ", ["server"]],
+  "66436082d2f0231b": ["Ajouter ", ["server"], " à T3 Code"],
+  "8c7e8e15a62e2dea": "Comment T3 Code le joint",
+  "b9c4c7d3dfe7987e": "Enregistrement du client",
+  "e97d4e7821636f8b": "Enregistré. Saisissez une valeur pour le remplacer.",
+  "29dd981bf838aad1": "Seulement si le client en a un",
+  "a09e9567c6f08d66": ["T3 Code ne conserve pas ces réglages : ", ["settings"], "."],
+  "be21b2f58d2e4c60": "Nom de l’en-tête",
+  "1894118c5ac15892": "Nom de la variable",
+  "3bcdb4aa83c99ebf": "Valeur",
+  "427ae6ae4b00ea39": ["Valeur de l’en-tête ", ["name"]],
+  "9d81377ebcc1ad8c": ["Valeur de ", ["name"]],
+  "305dbd9eab931373": "Retirer l’en-tête",
+  "a8f1086a51ee475d": "Retirer la variable",
+  "6c0859dc1af3b156": "Chaque agent le reçoit de T3 Code. La configuration propre de l’agent reste inchangée.",
+  "c6441dec648218e1": "Chaque agent de cet environnement le reçoit.",
+  "dc634d8a4725cea7": "URL",
+  "4b38d6d240fa28ea": "Arguments, un par ligne",
+  "6447d18e36447191": "En-têtes",
+  "9cdd790f59a62a8e": "Variables d’environnement",
+  "c9ecf66bcd100d79": "Ajouter un en-tête",
+  "68a76cecbc1e0b6d": "Ajouter une variable",
+  "51084dc8b78ed141": [
+    "Écrivez ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "${NAME}"
+    },
+    " pour lire une valeur dans les variables de l’environnement au lieu de l’enregistrer ici."
+  ],
+  "8bc4b2121710b2ea": "Enregistrement du client",
+  "5f35cdb6701a255d": "Automatique",
+  "503855211a14e0ae": "Manuel",
+  "f119b08bc6441449": "Utilisez un client enregistré auprès du serveur, pour les serveurs comme ceux de Google qui ne laissent pas T3 Code en enregistrer un.",
+  "86e96d05466345ab": "T3 Code enregistre lui-même un client quand le serveur se connecte avec OAuth et le permet.",
+  "43c1f0f9ff920a00": "ID client",
+  "c684ff9c409fc8c0": "Secret client",
+  "2645be659a9140fb": "Émetteur, s’il n’est pas celui du serveur",
+  "7cdd2d273988c65d": "Point de terminaison des jetons, s’il n’est pas à l’adresse de l’émetteur",
+  "27b44316eab62b46": "Ajouter un serveur",
+  "47ad995f980033f7": "T3 Code a déjà un serveur portant ce nom.",
+  "d5ae1220fef464ca": "Utilisez des lettres minuscules, des chiffres, - et _, en commençant par une lettre.",
+  "b8f689eb90bde889": "Saisissez la commande qui démarre le serveur.",
+  "5997d8db800cf069": "Saisissez l’URL du serveur.",
+  "eed34bc76fe74838": "Saisissez une URL http:// ou https://.",
+  "7c9b0b2119661b39": "Saisissez l’ID client que vous avez enregistré.",
+  "c2ac0eee8da337ef": "Donnez-lui un nom sans espaces.",
+  "25a4a012dd886310": "Ce nom est déjà utilisé plus haut.",
+  "00d8e3b4b0df9b81": "Saisissez une valeur ou retirez-la.",
+  "5528dc2da8d80128": "Secret",
   "cf6dd5eb5d624b4b": "Microphones, par ordre de préférence",
   "77ed3a8ee4c895f3": ["Monter ", ["name"]],
   "efea9381e4240de0": ["Descendre ", ["name"]],
@@ -17727,6 +18447,45 @@
   "cd2acbace965052d": "Une ou deux lettres ou chiffres.",
   "fc10b8da35c8560e": "Ou collez n’importe quel emoji",
   "4051af9bdf152942": "Enregistrer l’icône",
+  "216f3e2177f68a8d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " entrée de mémoire active effacée"],
+        "other": [["count"], " entrées de mémoire actives effacées"]
+      }
+    ]
+  ],
+  "226ed14ed605d3b2": [
+    "Supprimer définitivement toutes les entrées actives et archivées de mémoire du projet pour « ",
+    ["title"],
+    " » ? Cette action est irréversible."
+  ],
+  "81c9b703d765006c": "Impossible de purger définitivement la mémoire du projet",
+  "a4b2fcc48329e485": "Mémoire du projet purgée définitivement",
+  "aafa0103b4417be4": "Explicitement désactivée pour ce projet.",
+  "7d4462a3c8b460cb": "Remplacée pour ce projet.",
+  "91cf62d2ac98ffe9": "Héritée du paramètre de l'environnement.",
+  "395d7976320d4e58": "Utilisation de la valeur intégrée par défaut (Désactivé).",
+  "d8f208797d496988": "Mode de mémoire",
+  "fc1dfac4b4e83439": "Partager les décisions, leçons et notes d'index vérifiées entre les fils de ce projet.",
+  "1e9588854eff4f34": "Réinitialiser le mode de mémoire du projet pour hériter du défaut de l'environnement",
+  "11c522fba8ad066f": ["Hériter (", ["mode"], ")"],
+  "001d41262c886488": ["Actuellement ", ["mode"], "."],
+  "c9a902061561cafa": "Mémoire stockée",
+  "a2de259857204798": [
+    "Révision v",
+    ["revision"],
+    " · ",
+    ["activeCount"],
+    " actives · ",
+    ["archivedCount"],
+    " archivées."
+  ],
+  "d189491185c52fa0": "Hériter du paramètre par défaut de l'environnement",
+  "56a2fa5f08648065": "Effacer les actives",
+  "35cec76a847c2a32": "Purger définitivement",
   "b752d257b98e76e8": "Dépôt Git",
   "bf3283f05a785a2d": "Dossier",
   "e9e59cea46148bff": "Introuvable",
@@ -17945,7 +18704,6 @@
   "35ec87449559ba42": "Configuration",
   "7785b9c923092c58": "Environnement d’exécution",
   "245c4473a9c5c88f": "Modèles",
-  "68a76cecbc1e0b6d": "Ajouter une variable",
   "e141c49816ed7a1f": "Remplacé pour ce projet",
   "efdd729d1ffcfa07": [
     "Authentifié en tant que",
@@ -18020,6 +18778,8 @@
   "f3208165e06efd92": "Descendre",
   "b6ad307ba765d6f4": "Modifier le nom et les options",
   "082c6baa31baf1c7": "Supprimer le modèle personnalisé",
+  "285cd2680c4a80ae": "Chemin du pont ACP",
+  "6af967066ac7091b": "Chemin de ZCode CLI",
   "6dd647ab5f06aad0": "Arguments de lancement",
   "1133859d617c8eea": "Chemin CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Compactage automatique après",
@@ -18055,6 +18815,8 @@
   "1bcc50cc8d8214f3": "ID facultatif de la méthode d’authentification ACP. Par défaut, la première méthode gérée par l’agent est sélectionnée.",
   "cea6169a06d7fac8": "Chemin du binaire fx. Toutes les instances fx de cette machine partagent sa connexion fx.",
   "49c842ce00271970": "Chemin du binaire de la CLI Kiro.",
+  "5f3d875054828cb6": "Chemin vers zcode-acp-server, un script de lancement ou une CLI ZCode compatible ACP. Laisser vide pour la détection automatique.",
+  "1392abc4ca589036": "Chemin facultatif vers zcode ou zcode.cjs. Laisser vide pour la détection automatique depuis ZCode Desktop ou WSL Source Server.",
   "8c50f508a32ef536": "Chemin du binaire Muse Code sur cet environnement. Connectez-vous avec muse login sur cet hôte.",
   "55c5e772a15a272b": "Chemin du binaire OpenCode.",
   "a52641d13d0ce376": "Laissez vide pour que T3 Code lance le serveur quand nécessaire.",
@@ -19238,7 +20000,20 @@
   "df39fd80b3b9e7e7": "Résultats de la recherche dans les paramètres",
   "be82bbfef472ab44": "Aucun paramètre trouvé",
   "6dc60d2bf74253b3": "Afficher tous les éléments de navigation",
+  "4ffc7bec32e0b867": ["Éléments de navigation : ", ["enabled"], " sur ", ["total"], " activés"],
   "e164e8883d084536": "Choisissez les liens de la barre latérale. Les paramètres restent toujours visibles. Enregistré sur cet appareil.",
+  "7d79f3ae32610465": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " activés"
+  ],
   "f9f538bd9cc68303": "Choisissez ce qu’affichent les cartes de fil de la barre latérale, et où.",
   "333f3ccf5decfe2b": "Réinitialiser les lignes de fil de la barre latérale",
   "5493cf82a84deb83": [["item"], " retiré."],
@@ -20050,7 +20825,6 @@
       }
     }
   ],
-  "97585565390197f6": "Abandonner",
   "9d751177d2dfe094": "Connexion",
   "1be0173cb31a7f78": "L’utiliser",
   "55691ca2a2110600": "Titres des fils et autres textes générés",
@@ -20434,21 +21208,48 @@
   "fa7d4ad3c25e571f": "Choisissez ce qu’affiche la carte des détails du fil. Sur la carte, faites un clic droit pour cette liste ou faites glisser un élément pour le déplacer.",
   "924e03e2b25540c1": "Réinitialiser les détails du fil à la valeur par défaut",
   "6376ba05eace0f70": ["Détails du fil : ", ["enabled"], " sur ", ["total"], " activés"],
-  "7d79f3ae32610465": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " sur ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " activés"
-  ],
   "101fae6e491fcc9e": "Ajouté au prompt pour les titres de fil nouveaux ou régénérés.",
   "c8d5543577ecec87": "Réinitialiser les instructions de titre des fils à la valeur par défaut",
   "4a1a459e284d0d3e": "Limiter les titres à quelques mots. Commencer par le sujet principal.",
+  "66029954dc3532cb": "Serveurs MCP",
+  "f0636125267e255b": ["Impossible de se déconnecter de ", ["server"]],
+  "7f29049c25857579": ["Déconnecté de ", ["server"]],
+  "50c4ca8304c74866": ["Impossible de retirer ", ["server"]],
+  "e63d54d19bfab6c5": [["server"], " retiré"],
+  "3945df5ce3096fc9": ["Se déconnecter de ", ["server"]],
+  "ca1bdac0c5379462": ["Revérifier ", ["server"]],
+  "4f9386d0bebc066a": ["Plus d’options pour ", ["server"]],
+  "68175de4e6df4d1d": ["Retirer ", ["server"], " ?"],
+  "ed16b7112186fcee": "Trouvés dans vos agents",
+  "ac0e43322ffe0fa7": "Afficher les serveurs de",
+  "7146ffd6532f52e0": ["Déjà dans T3 Code. Depuis ", ["agents"], "."],
+  "2df577e0378886e8": ["Utilise SSE, que T3 Code ne prend pas en charge. Depuis ", ["agents"], "."],
+  "79f1be4f3baf28e9": ["Depuis ", ["agents"], "."],
+  "d7bf7c4fdd617190": "Vérification de vos serveurs MCP…",
+  "0b5843cf39b250c2": "Impossible de vérifier vos serveurs MCP",
+  "91024f68f8908901": "Aucun serveur MCP",
+  "cdbde8a55afbeccc": "Ajoutez-en un ici, ou depuis les serveurs de vos agents ci-dessous.",
+  "ce3e67b64d87bb9c": "Déconnexion…",
+  "b8754f7527d78d38": "Les agents ne le reçoivent plus de T3 Code, et T3 Code s’y déconnecte.",
+  "e1c877654d08f0ac": "Les agents ne le reçoivent plus de T3 Code.",
+  "e9527838e38b52d1": "Désactivé dans les paramètres. T3 Code conserve sa connexion.",
+  "3c68f10b11e4853c": "Désactivé dans les paramètres.",
+  "17362e8085667426": "S'exécute sur cette machine ; les agents le lancent eux-mêmes.",
+  "03e5beb5c9f04c32": "HTTP non chiffré vers une autre machine ; T3 Code n'y enverra pas de connexion.",
+  "473f599abfbde3ca": "Connecté. Activez Labs → Passerelle MCP pour que les agents l'utilisent.",
+  "541922f7002fad01": "Activez Labs → Passerelle MCP pour vous connecter ici.",
+  "3813b5c58b2276b0": "Connecté. Chaque agent y accède via T3 Code.",
+  "b693502ec1a40dde": "Se connecte avec OAuth. Connectez-vous une fois et chaque agent pourra l’utiliser.",
+  "42c76af5160f47ba": "Impossible de le joindre pour vérifier s’il demande une connexion.",
+  "eda816c2b93ad4bc": "Utilise les en-têtes définis ici. Chaque agent le reçoit.",
+  "881e38e7ede78c94": "Aucune connexion requise. Chaque agent le reçoit.",
+  "a50daba49bf3deeb": "Serveurs que vos agents chargent depuis leur propre configuration. Ajoutez-en un à T3 Code et chaque agent le reçoit, avec une seule connexion conservée par T3 Code. La configuration propre de l’agent reste inchangée.",
+  "7d15dc75ec276b91": "Lecture des configurations de vos agents…",
+  "14f96c8b70800339": "Impossible de lire les configurations de vos agents",
+  "afa0931235ed3081": "Aucun serveur MCP trouvé",
+  "4002187b09b9de57": "Ni Claude, ni Codex, ni Grok Build, ni Kiro, ni Antigravity, ni fx n’en nomme dans sa configuration.",
+  "3a47c1420ef44a91": "Tous les agents",
+  "11d647aba8edc375": "Ajouter à T3 Code",
   "885c3f0f158e54e3": "Monospace du système",
   "fcb3d30a4941a9ff": "Réinitialiser la police de l’interface à la valeur par défaut",
   "cd06083d34011f56": "Tout ce qui est hors des blocs de code et du terminal.",
@@ -20578,7 +21379,6 @@
   "35ed9ff75aeec07f": "Auto utilise le GPU de l’environnement s’il en a un.",
   "8ba0ddb6979fa0a7": "Impossible de changer le matériel de transcription",
   "b39569de40146057": "Matériel de transcription",
-  "bad8d825cfbc6c4c": "Auto",
   "5c46bffea2df776d": "GPU sélectionné",
   "41672160686ac197": "Décharger le modèle",
   "df473787d3255703": "Libère la mémoire du modèle dans l’environnement après une période d’inactivité.",
@@ -20755,6 +21555,7 @@
   "0e32cc7d63961210": "Introuvable",
   "f07b905ec4f8c3cb": "CLI non détectée dans le PATH.",
   "08edaeb8f59af541": ["Non authentifié · ", ["method"]],
+  "3df40fe6ba60863d": "Connexion pour charger les modèles disponibles.",
   "95ed222ecd6d69b3": "Installé · Connexion non vérifiée",
   "969c6dfdfacd5f51": "Requiert votre attention",
   "847d799e8022d258": "Le fournisseur est installé, mais le serveur n’a pas pu le vérifier entièrement.",
@@ -20834,9 +21635,11 @@
   "057b5e3a90013be0": "Diffs et pull requests",
   "6cc80e231e32f6d3": "Raccourcis clavier",
   "c1d65ff684515b18": "Tâches planifiées",
+  "6d094f19f872ffda": "Outils",
   "d539069ef50b4453": "Gestion de versions et tickets",
   "e3c934558953f8ae": "Partage et accès",
   "cb42df13dee0dc91": "Secrets",
+  "18dc9d065b9d6145": "Safe Data",
   "bc8eac5a8919c85d": "Maintenance",
   "65be55ab7a5695a0": "Labs",
   "b9048fe222bb7936": "À propos",
@@ -20858,6 +21661,7 @@
   "f16215f14985b810": "modèle espace de travail environnements projets héritage extraction",
   "7044ba9a74911be1": "Vue d’ensemble du projet",
   "cb8537abe04821da": "nom icône emoji image extraction retirer supprimer",
+  "cc6ad787e7bfefc8": "mémoire mémoire du projet décisions leçons index graphe étoile markdown désactivé lecture seule auto effacer restaurer purger",
   "6a8eb002d70c2a5f": "Modèle par défaut",
   "467875da50db85b7": "nouveau fil projet fournisseur effort de raisonnement",
   "7faaa0f1c83fec5b": "secours agent fournisseur plus de quota nouveaux fils",
@@ -20871,7 +21675,7 @@
   "621bd3cfb98d4ac9": "rouge vert bleu orange ajouts suppressions modifications compteurs palette daltonien",
   "a85e5014889a9732": "large pleine largeur colonne mise en page messages zone de saisie écran",
   "43641551d79f7e37": "large pleine largeur intégré page rendu graphique tableau de bord artefact centré",
-  "817c75fd131771b6": "personnaliser afficher masquer panneau carte environnement éditeur scripts branche pull request modifications git serveurs automatisations lignée utilisation limites 5 heures hebdomadaire quota jetons fenêtre de contexte",
+  "f64139019b22c227": "personnaliser afficher masquer panneau carte environnement éditeur scripts branche pull request git changements serveurs automatisations lignée mémoire du projet limites utilisation 5 heures quota hebdomadaire jetons fenêtre de contexte",
   "b5c67211f1634ede": "personnaliser disposition barre latérale fil ligne carte branche worktree environnement machine projet pull request tickets terminaux agents masquer déplacer",
   "a9c3ac6e1ee4a822": "effort de raisonnement réflexion barres graphique mot libellé niveau zone de saisie",
   "d588ba32a73e7116": "latex tex katex équations formules markdown",
@@ -20900,6 +21704,7 @@
   "250a9fc4b7e8bbda": "bêta workflow exécutions durables automatisation étapes planification webhook dossier",
   "ad9c3407cab83d7a": "workflow historique rétention supprimer anciennes exécutions ignorées webhook history retention skipped runs",
   "7e4e0b984dd8e00d": "bêta tab autocomplétion prédire prochain message claude codex texte fantôme",
+  "68cb5aca87d53d1d": "bêta mcp serveur passerelle gateway connexion oauth jeton claude codex connecteur proxy",
   "6c09c8eca7fa5da8": "Hôtes d’appareils Simlock (alpha)",
   "f64cfb78d6194173": "bêta alpha simlock callstack simulateur émulateur ios android pool bail passerelle",
   "53893f6abff70b43": "bêta rapide worktree extraction clone apfs copie sur écriture cache macos vitesse",
@@ -20940,6 +21745,7 @@
   "6aa85bf2d9d5f5e1": "entrée retour commande ctrl multiligne prompt nouvelle ligne zone de saisie",
   "f4746c09bca05263": "file d’attente réorienter tour en cours envoyer comportement par défaut zone de saisie",
   "638e14382e89a758": "sous-agent discussion annexe fil associé clic panneau droit panneau latéral vue principale commande ctrl clic du milieu",
+  "47a6b8b0a2d576f7": "installé cli versions plus récentes disponibles codex claude cursor grok fx kiro zcode opencode",
   "e53f6cbec5550e10": "reprendre en cours actif interrompu travail redémarrer redémarrage machine plantage mise à jour bureau automatiquement",
   "613eaeb9848690c9": "caffeinate veille empêcher rester éveillé alimentation portable capot inhiber",
   "97da9f198299a802": "équilibré performances économie batterie avancé git fetch fournisseur état actualisation hôte énergie surveillance inactif politique",
@@ -20978,12 +21784,15 @@
   "712489f7d888b1d7": "Son de capture",
   "6cd876a197a18762": "Flash de capture",
   "5984818f07f6decd": "Animations de capture",
+  "4e8b665be43851b3": "agents cli codex claude cursor grok fx kiro zcode opencode antigravity google se connecter se déconnecter installer abonnement instances authentification clé d’api modèles configuration chemin du binaire répertoire de configuration codex_home home fantôme point de terminaison arguments variables d’environnement nom d’affichage couleur d’accent personnalisé favori masqué compactage auto sessions natives importer reprendre",
   "c7d523a8080278d1": "Fournisseurs d’utilisation",
   "5adabd515ad931c3": "sources d’utilisation CLIProxyAPI proxy CLI hub quota abonnement limites clé de gestion ajouter supprimer",
   "9064800223f7e641": "Générateurs de texte",
   "4789486105d5b4aa": "modèle api clé d’api openai openrouter anthropic ollama lm studio point de terminaison personnalisé url de base titres de fils messages de commit",
   "ba742ef27be1950e": "Intervalle de vérification de l’état",
   "17705d2a5c2f4986": "actualiser disponibilité versions état d’authentification modèles sondes en arrière-plan secondes désactivé",
+  "d0a704131bf21945": "outils tools mcp serveur ajouter modifier retirer connexion déconnexion oauth passerelle connecteur jeton révoquer",
+  "152ac21fae301582": "importer mcp serveurs claude codex grok cursor kiro antigravity configuration",
   "9218dce2812c9f0d": "autoriser désactiver activer ouvrir piloter aperçu outils sessions remplacement par projet",
   "81aca3de1b2118ca": "appareil hôtes ssh distant mac mini identité clé connexion eas expo cloud simlock pool passerelle simulateurs locaux",
   "13af20be1cca2a7e": "Les agents peuvent utiliser les appareils",
@@ -21044,6 +21853,12 @@
   "59dec694d3e79544": "1password coffre identifiants clé d’api",
   "1530004d22f67c92": "Ajouter un fournisseur de secrets",
   "f1d6eafab620f7a8": "nouveau coffre 1password op cli compte",
+  "832bf5736f4a3224": "Safe Data & spreadsheet shield",
+  "3a23b97b560abc35": "xlsx spreadsheet masking daemon vault duckdb staging diff",
+  "39a25d40717511af": "xlsx spreadsheet masking fail closed safe data daemon",
+  "c7444512ae894d4b": "L1 zero egress L2 cascade masking",
+  "aa5db063677514a6": "xls csv spreadsheet guard fail closed",
+  "5741d1e0e382f983": "safe data daemon host process lifecycle",
   "3ef2f40a87c9dfca": "Fils archivés",
   "bdf0ae3b21ae39bf": "restaurer rouvrir supprimés historique projets",
   "848e3a957d60d93d": "Donnez un libellé à l’hôte.",
@@ -22473,6 +23288,143 @@
     },
     "."
   ],
+  "84173d68900b5a55": "Messages",
+  "af8cf253663d2106": "Instruction système",
+  "d4d1dccfcf1729bb": "Outils système",
+  "9a471246c0b75e69": "Sous-agents",
+  "60b330d6c0b5f65c": "Extensions",
+  "69d042662a1105f7": "Autres coûts",
+  "efe68a5abe55a3c9": "Outils MCP",
+  "fdd84b7633150ae6": "Règles",
+  "588501302ca0fc0d": "Espace restant",
+  "c4bb41d6889156a4": "Utilisation du contexte non communiquée",
+  "b29e8a539f3e812e": [["seconds"], " s"],
+  "ac8e04e23d34f3d7": ["Total : ", ["tokens"]],
+  "23e3e9405b161a8a": ["Taux de succès du cache : ", ["percentage"]],
+  "4c50081ed0d936d5": [["value"], " tok/s"],
+  "c8b8a4fd85fa6bc9": ["Ouvrir le fil du sous-agent : ", ["title"]],
+  "559b9c2584333c37": "Voir",
+  "3312f33a544c6c6d": "Répartition estimée",
+  "8a9394b136ebdadd": "Compressions terminées dans l’historique chargé",
+  "0fc07d884769dacc": ["Compressions : ", ["count"]],
+  "025668f0c4f395a8": "Capacité non communiquée",
+  "46adf3e2929ebf1b": [["percentage"], " utilisé"],
+  "be101384bea46c29": "Estimation à partir des éléments visibles. Les autres coûts comprennent les jetons non attribués. Un tiret indique l’absence de données.",
+  "0a511854c1e32541": "Le fournisseur n’a pas encore communiqué l’utilisation du contexte.",
+  "95674ece475f74d4": ["Moyenne du tour : ", ["rate"]],
+  "df6530d5cc2be09f": "Seuil de compression automatique non communiqué",
+  "9633c72472562817": ["Seuil de compression automatique : ", ["tokens"], " jetons"],
+  "06cb2db5c2384d66": [
+    "Seuil de compression automatique : ",
+    ["tokens"],
+    " (",
+    ["percentage"],
+    ")"
+  ],
+  "a68d5d74846411f7": "Compresser le contexte",
+  "c3e7ec29f92d4bb8": "Contexte des sous-agents récents",
+  "646cae5fb577d69f": "Fenêtre de contexte : utilisation non communiquée",
+  "8367e3452c0a54b2": ["Fenêtre de contexte : ", ["tokens"], " jetons utilisés"],
+  "76960f1973a98eec": ["Fenêtre de contexte : ", ["percentage"], " utilisé"],
+  "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " jetons"],
+  "f31d19ef9ce949b7": ["Débit de la réponse après le premier texte : ", ["rate"]],
+  "7d42d4555b9959e7": ["Débit de sortie estimé : ", ["rate"]],
+  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
+  "ea517ef0a9cabd09": [
+    "Turn output rate (tools, waits, and first-token wait excluded): ",
+    ["rate"]
+  ],
+  "ea01a586b5019c7c": "Git Log",
+  "340f7db728996cde": "Git commit panel",
+  "3447090fecfdb7ab": "Open Git commit panel",
+  "3fa5ccf7f939867e": "Non committé",
+  "fd7d1c4fb536b9be": "Propre",
+  "216d880304388d5d": "À jour",
+  "2a5b46633ed3a5ad": "Indexer, committer et fusionner",
+  "d37befab4902326e": "Branches et historique des commits",
+  "f63229b7ad9091cf": "Ouvrir",
+  "49e0cb0b61cbb88e": "Review, stage, commit, or merge. Switching worktrees does not change this thread.",
+  "3edcf81a21fa42dc": "Worktrees",
+  "d0c82f41bf8855d5": "Main checkout",
+  "c9e6aed44ce565f8": "Linked worktree",
+  "431fb4e663dc1adf": "Reading Git state…",
+  "1b796534b89a52d2": "Worktree unavailable",
+  "f988eec402403dc1": [["count"], " ahead"],
+  "b3a15e5437e5f323": [["count"], " behind"],
+  "017b025f6639d642": "No upstream",
+  "0ad6e26fba455611": "Changed files",
+  "0096ad82b84123a7": "Staged",
+  "3b945f0472f0f102": "Unstaged",
+  "bb3ddcea45c6b907": "Untracked",
+  "16168a57b56cd61b": "Merge conflicts",
+  "218512663e5c76f8": "This worktree is clean.",
+  "c52b9ea8200ae289": "Stage all",
+  "5236f71e52c5637e": "Unstage all",
+  "667be825b872299d": "Stage",
+  "784127aa04604643": "Unstage",
+  "33ae40df96570f82": "Diff preview",
+  "e437cdff6e06bb5b": "Select a file or commit to see its diff.",
+  "ea56be2015b97d19": "No text diff to display.",
+  "99dc26b0e52c742a": "Only the beginning of this large diff is shown.",
+  "5e3776175c9746a6": "No line counts (for example, a binary file)",
+  "ee97d9388a5da031": "Commit message",
+  "735cc2ed859e3193": "Describe what changed…",
+  "d9b1a95ed5a714e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Commit ", ["count"], " file"],
+        "other": ["Commit ", ["count"], " files"]
+      }
+    ]
+  ],
+  "879da281b06c1348": "Commit merge resolution",
+  "a93d9fd4e8d31240": "Local branches",
+  "57d7f960dee2cefc": "Remote branches",
+  "499f5e0160bec5ab": "Current branch",
+  "6508ad00aeac9b09": "This only deletes the local branch. The remote branch is not affected.",
+  "f8aa4a910c5f632e": "A branch checked out in a worktree cannot be deleted.",
+  "5226e33316b9a081": "Validez ou supprimez les modifications dans l’arbre de travail lié avant de supprimer cette branche.",
+  "2e405fd188dc3bec": [
+    "L’arbre de travail lié situé dans ",
+    ["path"],
+    " restera sur son commit actuel avec une HEAD détachée. Ses fichiers seront conservés."
+  ],
+  "e12a0e83457bf9ca": "Confirm deletion",
+  "dbe18657a4ed2e34": "Local branch deleted.",
+  "00a445627122014e": "Commit history",
+  "655781b98a759766": "Incoming commits",
+  "0d57b651d5ba45a7": "No commits yet.",
+  "1ba81c9833de88de": "No new commits to merge.",
+  "ada9dc7e9cb30442": "No incoming commits in the local tracking branch. Refresh it to check for remote updates.",
+  "fba8c0997f785001": "Cette branche de suivi n'a aucun dépôt distant Git configuré et ne peut pas être actualisée.",
+  "8f5ff82380557e8c": "Refresh remote branch",
+  "13d300e9a0c1acc6": "Remote branch refreshed. No changes were merged.",
+  "8382c8bf4300582f": "Showing the latest 80 commits.",
+  "6ace1cb2f3f4571a": "Merge selected branch",
+  "ce15ccbda505f083": "Fetch and merge",
+  "d88dbb43e2dac36d": "Push current branch",
+  "fb05cf42d9a7cd17": "Running Git operation…",
+  "9f60d476e93911d6": "Validez les modifications indexées ou retirez-les de l’index avant de fusionner.",
+  "1af470c5a031a50a": "Merge in progress",
+  "0470591f0e10b7a5": "Resolve conflicts in your editor, then stage the files and commit. You can also abort the merge.",
+  "2a8bddf82a69366c": "Review the index and enter a message to complete the merge.",
+  "73ec9004e2219b86": "Abort merge",
+  "5c1f4986dc784bb0": "Aborting discards this merge and any uncommitted resolutions. Select again to confirm.",
+  "7defa4efdd2d11b6": "Confirm abort",
+  "b6c131a8d9a4739e": "Finish the in-progress rebase, cherry-pick, or revert in the terminal first.",
+  "b0de734e2d71c29f": "This connection can view, but cannot change, Git state.",
+  "6260eb8b6134571e": "Index updated.",
+  "aa7c5fda74b94a32": "Commit created.",
+  "b7ee71425e952a09": "Merge completed.",
+  "4866c5ad1542f1e4": "The merge has conflicts. Resolve the marked files.",
+  "1ad367afb7634697": "The branch moved. Review the refreshed incoming commits before merging.",
+  "fcf9ee335c06a85f": "Current branch pushed.",
+  "d0b631cd51eb2efd": "Already up to date.",
+  "072972e812ae87b6": "Merge aborted.",
+  "2e2369d7bcde3f87": "Trait vertical : rythme d’utilisation constant",
+  "caa8f2e602d36351": ["Mis à jour à ", ["time"]],
   "7196a691b6f6f9c1": [
     "La requête vers l’environnement principal a échoué pendant ",
     ["operation"],
@@ -22637,719 +23589,5 @@
   "8a7fde7c3ead39fc": "Guide de revue prêt",
   "6d7f7e9d1c304fbf": "Échec du guide de revue",
   "3c0251c48f1b09b1": "Ouvrir le guide",
-  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue",
-  "4674823505f89562": "Les agents accèdent aux serveurs MCP HTTP via T3 Code, qui s'y connecte et garde la connexion hors de la configuration de l'agent. Les serveurs connectés ailleurs se reconnectent ici. Les fils ouverts basculent au redémarrage de leur agent.",
-  "889c35cc22f62748": "Passerelle MCP",
-  "68cb5aca87d53d1d": "bêta mcp serveur passerelle gateway connexion oauth jeton claude codex connecteur proxy",
-  "f0636125267e255b": ["Impossible de se déconnecter de ", ["server"]],
-  "7f29049c25857579": ["Déconnecté de ", ["server"]],
-  "3945df5ce3096fc9": ["Se déconnecter de ", ["server"]],
-  "d7bf7c4fdd617190": "Vérification de vos serveurs MCP…",
-  "0b5843cf39b250c2": "Impossible de vérifier vos serveurs MCP",
-  "91024f68f8908901": "Aucun serveur MCP",
-  "ce3e67b64d87bb9c": "Déconnexion…",
-  "17362e8085667426": "S'exécute sur cette machine ; les agents le lancent eux-mêmes.",
-  "03e5beb5c9f04c32": "HTTP non chiffré vers une autre machine ; T3 Code n'y enverra pas de connexion.",
-  "473f599abfbde3ca": "Connecté. Activez Labs → Passerelle MCP pour que les agents l'utilisent.",
-  "541922f7002fad01": "Activez Labs → Passerelle MCP pour vous connecter ici.",
-  "6d094f19f872ffda": "Outils",
-  "e9527838e38b52d1": "Désactivé dans les paramètres. T3 Code conserve sa connexion.",
-  "3c68f10b11e4853c": "Désactivé dans les paramètres.",
-  "46d479d1b152442f": [["server"], " enregistré"],
-  "d4a54e392cc7b9aa": [["server"], " ajouté"],
-  "f59c4eab59b5c8dd": "Ajouter un serveur MCP",
-  "d3262164682ff1f5": ["Modifier ", ["server"]],
-  "66436082d2f0231b": ["Ajouter ", ["server"], " à T3 Code"],
-  "8c7e8e15a62e2dea": "Comment T3 Code le joint",
-  "a09e9567c6f08d66": ["T3 Code ne conserve pas ces réglages : ", ["settings"], "."],
-  "be21b2f58d2e4c60": "Nom de l’en-tête",
-  "1894118c5ac15892": "Nom de la variable",
-  "e97d4e7821636f8b": "Enregistré. Saisissez une valeur pour le remplacer.",
-  "3bcdb4aa83c99ebf": "Valeur",
-  "427ae6ae4b00ea39": ["Valeur de l’en-tête ", ["name"]],
-  "9d81377ebcc1ad8c": ["Valeur de ", ["name"]],
-  "305dbd9eab931373": "Retirer l’en-tête",
-  "a8f1086a51ee475d": "Retirer la variable",
-  "6c0859dc1af3b156": "Chaque agent le reçoit de T3 Code. La configuration propre de l’agent reste inchangée.",
-  "c6441dec648218e1": "Chaque agent de cet environnement le reçoit.",
-  "dc634d8a4725cea7": "URL",
-  "4b38d6d240fa28ea": "Arguments, un par ligne",
-  "6447d18e36447191": "En-têtes",
-  "9cdd790f59a62a8e": "Variables d’environnement",
-  "c9ecf66bcd100d79": "Ajouter un en-tête",
-  "51084dc8b78ed141": [
-    "Écrivez ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "${NAME}"
-    },
-    " pour lire une valeur dans les variables de l’environnement au lieu de l’enregistrer ici."
-  ],
-  "27b44316eab62b46": "Ajouter un serveur",
-  "47ad995f980033f7": "T3 Code a déjà un serveur portant ce nom.",
-  "d5ae1220fef464ca": "Utilisez des lettres minuscules, des chiffres, - et _, en commençant par une lettre.",
-  "b8f689eb90bde889": "Saisissez la commande qui démarre le serveur.",
-  "5997d8db800cf069": "Saisissez l’URL du serveur.",
-  "eed34bc76fe74838": "Saisissez une URL http:// ou https://.",
-  "c2ac0eee8da337ef": "Donnez-lui un nom sans espaces.",
-  "25a4a012dd886310": "Ce nom est déjà utilisé plus haut.",
-  "00d8e3b4b0df9b81": "Saisissez une valeur ou retirez-la.",
-  "5528dc2da8d80128": "Secret",
-  "66029954dc3532cb": "Serveurs MCP",
-  "ed16b7112186fcee": "Trouvés dans vos agents",
-  "50c4ca8304c74866": ["Impossible de retirer ", ["server"]],
-  "e63d54d19bfab6c5": [["server"], " retiré"],
-  "4f9386d0bebc066a": ["Plus d’options pour ", ["server"]],
-  "68175de4e6df4d1d": ["Retirer ", ["server"], " ?"],
-  "7146ffd6532f52e0": ["Déjà dans T3 Code. Depuis ", ["agents"], "."],
-  "2df577e0378886e8": ["Utilise SSE, que T3 Code ne prend pas en charge. Depuis ", ["agents"], "."],
-  "79f1be4f3baf28e9": ["Depuis ", ["agents"], "."],
-  "cdbde8a55afbeccc": "Ajoutez-en un ici, ou depuis les serveurs de vos agents ci-dessous.",
-  "b8754f7527d78d38": "Les agents ne le reçoivent plus de T3 Code, et T3 Code s’y déconnecte.",
-  "e1c877654d08f0ac": "Les agents ne le reçoivent plus de T3 Code.",
-  "7d15dc75ec276b91": "Lecture des configurations de vos agents…",
-  "14f96c8b70800339": "Impossible de lire les configurations de vos agents",
-  "afa0931235ed3081": "Aucun serveur MCP trouvé",
-  "4002187b09b9de57": "Ni Claude, ni Codex, ni Grok Build, ni Kiro, ni Antigravity, ni fx n’en nomme dans sa configuration.",
-  "11d647aba8edc375": "Ajouter à T3 Code",
-  "d0a704131bf21945": "outils tools mcp serveur ajouter modifier retirer connexion déconnexion oauth passerelle connecteur jeton révoquer",
-  "152ac21fae301582": "importer mcp serveurs claude codex grok cursor kiro antigravity configuration",
-  "ca1bdac0c5379462": ["Revérifier ", ["server"]],
-  "3813b5c58b2276b0": "Connecté. Chaque agent y accède via T3 Code.",
-  "b693502ec1a40dde": "Se connecte avec OAuth. Connectez-vous une fois et chaque agent pourra l’utiliser.",
-  "42c76af5160f47ba": "Impossible de le joindre pour vérifier s’il demande une connexion.",
-  "eda816c2b93ad4bc": "Utilise les en-têtes définis ici. Chaque agent le reçoit.",
-  "881e38e7ede78c94": "Aucune connexion requise. Chaque agent le reçoit.",
-  "29dd981bf838aad1": "Seulement si le client en a un",
-  "43c1f0f9ff920a00": "ID client",
-  "c684ff9c409fc8c0": "Secret client",
-  "2645be659a9140fb": "Émetteur, s’il n’est pas celui du serveur",
-  "7cdd2d273988c65d": "Point de terminaison des jetons, s’il n’est pas à l’adresse de l’émetteur",
-  "7c9b0b2119661b39": "Saisissez l’ID client que vous avez enregistré.",
-  "b9c4c7d3dfe7987e": "Enregistrement du client",
-  "8bc4b2121710b2ea": "Enregistrement du client",
-  "5f35cdb6701a255d": "Automatique",
-  "503855211a14e0ae": "Manuel",
-  "f119b08bc6441449": "Utilisez un client enregistré auprès du serveur, pour les serveurs comme ceux de Google qui ne laissent pas T3 Code en enregistrer un.",
-  "86e96d05466345ab": "T3 Code enregistre lui-même un client quand le serveur se connecte avec OAuth et le permet.",
-  "ac0e43322ffe0fa7": "Afficher les serveurs de",
-  "a50daba49bf3deeb": "Serveurs que vos agents chargent depuis leur propre configuration. Ajoutez-en un à T3 Code et chaque agent le reçoit, avec une seule connexion conservée par T3 Code. La configuration propre de l’agent reste inchangée.",
-  "3a47c1420ef44a91": "Tous les agents",
-  "40444c5493b45927": "L'agent a besoin de cette connexion pour utiliser le serveur. Vous la terminerez dans votre navigateur.",
-  "f52e87345a345e4a": [["server"], " nécessite une connexion dans T3 Code"],
-  "8c543c73a3b7c3f5": "Retirer un serveur MCP",
-  "97c5edf5963a188d": "Lister les serveurs MCP",
-  "aef5df95b3f3c660": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Serveurs MCP vérifiés ", ["count"], " fois"],
-        "other": ["Serveurs MCP vérifiés ", ["count"], " fois"]
-      }
-    ]
-  ],
-  "51963f5d0bd9ccdf": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Serveurs MCP listés",
-        "declined": "Liste des serveurs MCP refusée",
-        "failed": "Impossible de lister les serveurs MCP",
-        "inProgress": "Liste des serveurs MCP en cours",
-        "other": "Liste des serveurs MCP en cours",
-        "stopped": "Liste des serveurs MCP arrêtée"
-      }
-    ]
-  ],
-  "b4bd920198f2446f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["", ["count"], " serveur MCP retiré"],
-        "other": ["", ["count"], " serveurs MCP retirés"]
-      }
-    ]
-  ],
-  "eb9a5eca00ab1289": "Configurer un serveur MCP",
-  "e6cda34a73899236": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Serveur MCP configuré",
-        "declined": "Configuration d'un serveur MCP refusée",
-        "failed": "Impossible de configurer un serveur MCP",
-        "inProgress": "Configuration d'un serveur MCP",
-        "other": "Configuration d'un serveur MCP",
-        "stopped": "Configuration d'un serveur MCP arrêtée"
-      }
-    ]
-  ],
-  "e9b9f9db57cc859f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["", ["count"], " serveur MCP configuré"],
-        "other": ["", ["count"], " serveurs MCP configurés"]
-      }
-    ]
-  ],
-  "5ab61492f25b40ff": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Serveur MCP retiré",
-        "declined": "Retrait d'un serveur MCP refusé",
-        "failed": "Impossible de retirer un serveur MCP",
-        "inProgress": "Retrait d'un serveur MCP",
-        "other": "Retrait d'un serveur MCP",
-        "stopped": "Retrait d'un serveur MCP arrêté"
-      }
-    ]
-  ],
-  "f80b4b6d124f8863": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentative de configuration de ", ["count"], " serveur MCP"],
-        "other": ["Tentative de configuration de ", ["count"], " serveurs MCP"]
-      }
-    ]
-  ],
-  "b9a1b086b2f18ed6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentative de retrait de ", ["count"], " serveur MCP"],
-        "other": ["Tentative de retrait de ", ["count"], " serveurs MCP"]
-      }
-    ]
-  ],
-  "888e374f90f72c5c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"],
-        "other": ["Tentative de vérification des serveurs MCP ", ["count"], " fois"]
-      }
-    ]
-  ],
-  "4ffc7bec32e0b867": ["Éléments de navigation : ", ["enabled"], " sur ", ["total"], " activés"],
-  "3642015c968a825d": "Record not found.",
-  "fb2f09c83133834f": "Original value expired",
-  "a9cb154c425f538e": "Allowlisted (unmasked)",
-  "3ae2764eb7296192": ["Reveal original value for ", ["_gt_1"]],
-  "3b27c6a2c696f9f7": "Full table stays local; model receives zero data rows",
-  "22b4da4f7fdf4d83": "Query result stays local; model receives only opaque browse ID",
-  "95a0c7db69b29699": "Blocked before ordinary attachment write or plaintext extraction",
-  "46c3250ad14dd35f": "Only changed columns and sample rows shown",
-  "7f3f00f5e06f37bf": "Original",
-  "c60365ff462874ce": "Model view",
-  "ebe2fff8a6e26f9b": "Compare",
-  "047b81600c74d466": "Could not load staging plaintext diff.",
-  "453ae359488d27e2": "Browse snapshot not found or expired.",
-  "7829076293b617b0": "Could not load masking record details.",
-  "167004269ea2b40f": "Could not reveal original value.",
-  "49746ec4f1915d07": "Reveal failed",
-  "270e76bcb5209964": "Could not update allowlist",
-  "66aefb72cb8fa407": "Failed to update allowlist rule.",
-  "5c86ea1278bc27cb": ["Already committed (", ["rows"], " rows)"],
-  "2fedd92ce70c1c51": ["Atomically committed ", ["rows"], " rows"],
-  "56dd098949e88d6c": "Committed, but details failed to refresh",
-  "8b126e50071d2c3f": "The database commit succeeded. Reload this record to see the updated summary.",
-  "e873c69a6a733fb2": "Staging commit failed (rolled back)",
-  "1ed7811a7fd590b0": "Atomic commit failed; target table was untouched.",
-  "43dff4ca6fe432c7": "Staging discarded; target database untouched.",
-  "8c0351bbc40d0e08": "Could not discard staging",
-  "6e5e64ec46285094": "Failed to discard staged table.",
-  "caadde23762211f7": ["Downloaded ", ["filename"]],
-  "9efa4bb0e75bc94c": "Export download failed",
-  "3faf8d95a7cf292d": "Could not download exported workbook.",
-  "d1656329d99dc1f7": ["Loaded local plaintext table (", ["rows"], " rows)"],
-  "cfc20c6ba4ca0c3a": "Could not open local view",
-  "309cc08b3b5e0ded": "Loading masking details…",
-  "204a4fcc3fbc6c33": "Back to masking records",
-  "aa39c8d4b0caedfb": "Previous",
-  "28a1f6c957d0c3ef": "Masked content",
-  "de9f24fb7a8c7dca": "Read-only DuckDB SQL · local Vault",
-  "183566755a78cb3c": "Read-only SQL · SET TRANSACTION READ ONLY",
-  "c8391e0177eb1da5": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows"
-  ],
-  "127e29a1f4a0f219": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " sensitive fields"
-  ],
-  "3f858a9d2266dcc2": "0 bytes sent to model",
-  "076b2cf3131a72ac": "Local host artifact",
-  "39be5a2b288185a4": "Payload returned to model",
-  "a70d1aa74d95200b": [
-    "Failed to load staging plaintext diff; approval is locked until diff loads:",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "f25411cd7071e822": [
-    "Staging plaintext preview · ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ".",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "8fa00634b0572c32": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · hash",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "e9e86e164456f8af": "Source row",
-  "90cea967483b5e13": "No staged rows available to preview.",
-  "b876dbf3db678ffc": [
-    "Local plaintext view unavailable: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "6ceadeb77b85276f": [
-    "Local plaintext viewer · ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " rows)"
-  ],
-  "1da987b63e79f45d": "Unchanged rows & audit metadata",
-  "46fe702f1f15bbda": [
-    "Staging ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ready for human review before atomic commit"
-  ],
-  "a387da23db0b6ad7": "Single-origin streaming download (Web / Desktop / WSL2 / Mobile)",
-  "4c23ff1b29645c66": "Local plaintext viewer (never sent back to model)",
-  "1dce24661115eb5b": "Download .xlsx",
-  "df780a8b5b9c6b91": "View local plaintext table",
-  "5e00cc4a381ba3d0": "Approve & atomic commit",
-  "9abc22826a7e4ff5": "How it was masked",
-  "b3585b3bea9a4c65": "0 bytes egress",
-  "a2bc523b7e94e4a2": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " items · ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " hits"
-  ],
-  "975bbd4c5c12acbc": "No placeholder tokens recorded for this operation.",
-  "e6f0ec42d703779c": "Original value expired (daemon restarted or evicted)",
-  "72352d038501ce61": "Detector",
-  "3af2ade82accd529": "Location",
-  "204167c06dc9fb6e": "Status",
-  "89eb2e3d1d904130": "Allowlisted",
-  "cc56385c4822c684": "Expired",
-  "7dec00855ea2a635": "Masked",
-  "0e39547cff8339ca": "Re-mask this term",
-  "1ac3a4df00be3baa": "Stop masking this",
-  "b07fb0a120a1c7fa": "Original values live only in RAM on this machine: revealed only when selected or focused, and cleared when the daemon restarts. Persistent audit logs store only categories, locations, and counts.",
-  "e2adb2688348e461": "Safe Data & Masking Records",
-  "6486a1e4f6f44009": "Safe Data & Masking Audit",
-  "e45e9be889b734fc": "Inspect masked database queries, zero-egress exports, and pending spreadsheet staging diffs.",
-  "46694a7bc1cbc864": ["All (", ["count"], ")"],
-  "0b159c4922d78f8a": ["Database (", ["count"], ")"],
-  "232ea27e6f908ce0": ["Spreadsheets (", ["count"], ")"],
-  "959fd64088aa40fb": "Search table, file, or agent…",
-  "b274ad7fc74b7fc7": "Search masking records",
-  "2c620885eabc6c43": "0 bytes egress",
-  "86f0376da04c51af": [["count"], " masked"],
-  "d4bbeb96bccce896": "Could not load masking records.",
-  "01714569d018e3f0": "Masking records",
-  "d47ae17f72187a3a": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " records · unified database & spreadsheet audit"
-  ],
-  "01beb0dc9ef8f566": "Safe Data daemon is unreachable (fail-closed)",
-  "f5a8f99ea6536879": "Failed to load masking records",
-  "c317fa79a76d4963": "Source",
-  "5b769b9c5abca7d6": "Masking summary",
-  "a7e123393293f75d": "Status & time",
-  "a1b1455b274ee146": "Loading audit records…",
-  "f4a0b4cd4d345a42": "No matching masking records found.",
-  "68794bb47bc19d1e": "Click any record to inspect field-by-field masking details or approve staging",
-  "73aa9ffdfd3f59ce": "Original values stay in local RAM only · zero plaintext persisted on disk",
-  "206b5a978f4c8f74": "L1 · Zero-egress (DuckDB local only)",
-  "83a14d426abdb7f8": "L2 · Cascade 5-layer masked extraction",
-  "0a77ddf85b5716ad": "Route .xlsx spreadsheets through the isolated local safe-data-daemon and block plain attachment uploads (fail-closed when unreachable).",
-  "e6731b12d24a4422": "Reset Safe Data protection to default",
-  "6193cff7e185d603": "Enable Safe Data protection",
-  "0b0f3505ec747996": "Daemon unreachable (fail-closed)",
-  "289db4b194e312e3": "Default security tier for newly ingested .xlsx workbooks. L1 keeps 100% of real data offline; L2 enables 5-layer masked Q-LLM extraction.",
-  "e22ca382f77a915a": "Reset default tier to L1",
-  "8da9ed435535b29f": "Default Safe Data tier",
-  "0fa092681e94336f": "Block .xls and .csv files from ordinary attachments and @file mentions when Safe Data protection is active.",
-  "c01471ad276c7375": "Reset spreadsheet blocking to default",
-  "195b3af08f2111d6": "Block .xls and .csv spreadsheets",
-  "e00c989021baa51c": "Automatically start and supervise safe-data-daemon on the host outside ACP process trees.",
-  "7f8dcbb549f2b9f7": "Auto-start safe-data-daemon",
-  "81c848f2afd94de3": "Daemon overrides",
-  "b01acc8425fbbee4": "Daemon endpoint",
-  "298db070dbf14664": "Optional loopback HTTP override (e.g. http://127.0.0.1:8765). Leave empty to discover runtime.json automatically.",
-  "d952e8a5331a5793": "Daemon executable",
-  "a4e310570d9a12fe": "Optional custom command or path for safe-data-daemon.",
-  "51ee3a64e6c3af34": "Daemon data directory",
-  "0abfb2cd4c7c1800": "Optional OS-native Vault & runtime.json directory (avoid /mnt/c under WSL2).",
-  "c2fc982cfd20959f": "OS default application support directory",
-  "477bbb5461965203": "Daemon port",
-  "75a8fb10be8869d2": "Optional loopback port when starting safe-data-daemon. Leave blank for automatic port selection.",
-  "8385d7754eaa6b83": "Daemon unreachable",
-  "957df1de3aa8a1b9": "Connect an environment to configure Safe Data protection and masking records.",
-  "bff685f89a051108": "Open masking records",
-  "bf337bde4910c013": "Checking safe-data-daemon…",
-  "cdcb1a50e604406b": [
-    "Daemon online · PID ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · v",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "4ecbe85f7c82f1e3": "Check",
-  "8217d60e651fec2b": "Remove and purge Vault dataset",
-  "1219b3ee11e28f60": "Could not switch dataset tier.",
-  "ab792889d4c8369f": "Failed to update dataset mode",
-  "209dfa2915c55801": "Could not delete dataset from local Vault.",
-  "ce50afb02b81df19": "Could not clean up safe dataset",
-  "263a494fb0461214": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · L1 zero-egress"
-  ],
-  "3c2f98e245068211": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows ·",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " masked"
-  ],
-  "2d6fbaed3d281561": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · L2 cascade"
-  ],
-  "b724bae3d548714c": "Switch between L1 (zero-egress) and L2 (masked extraction)",
-  "48408bfd82fae1b5": "Safe spreadsheet (.xlsx)",
-  "b1b24ddbd356a922": "Open masking records",
-  "b779a0f7e4942901": "Upload sensitive .xlsx directly to local safe-data-daemon (default L1)",
-  "3d96f2567bfcae57": "Safe Sheet",
-  "20c2637b29ef5f82": [
-    "Masking records (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ")"
-  ],
-  "476a57e17c2af7ab": "Target environment registry is not ready; request blocked (Fail-Closed).",
-  "62ff349838304c16": "Target environment connection is not ready; request blocked to avoid uploading to the wrong server.",
-  "3e2c6b3cf0b1852d": "Remote environment DPoP signer is unavailable; request blocked (Fail-Closed).",
-  "09b52cf915173f77": ["Safe Data request failed (HTTP ", ["status"], ")."],
-  "87602b9c3b6645b2": "Could not resolve target environment credentials; request blocked (Fail-Closed).",
-  "9993f84a3cdd681c": "Could not reach Safe Data service.",
-  "64cffb1a7513cf10": [
-    "'",
-    ["name"],
-    "' is blocked in Safe Data protection mode. Convert it to .xlsx and upload via the Safe Spreadsheet shield instead."
-  ],
-  "f377f0eedebe0333": "Protected spreadsheet blocked",
-  "4c4bf94e223ca1b4": "Use Safe Spreadsheet instead of @file",
-  "c357d5e5a2dab6de": [
-    "'",
-    ["name"],
-    "' cannot be referenced directly via @file while Safe Data protection is active. Drop it into the composer or use the Safe Spreadsheet button."
-  ],
-  "4912b9b150c78153": [
-    "'",
-    ["name"],
-    "' is blocked by Safe Data protection. Convert it to .xlsx and ingest it through the Safe Spreadsheet button."
-  ],
-  "6cefbf422e07e887": ["Safe dataset ready: ", ["name"]],
-  "d0f3144d78de1228": [["rows"], " rows · L1 zero-egress Vault isolated"],
-  "87d0b694c6535ff5": [["rows"], " rows · L2 cascade masking ready"],
-  "a804255f5df96db1": "Safe Data ingestion failed.",
-  "9866730c24d9b7b8": [
-    "Safe Data daemon is unreachable. '",
-    ["name"],
-    "' was blocked (fail-closed) and not uploaded as a plain attachment."
-  ],
-  "8b658214b949d701": "Safe Data daemon unreachable (fail-closed)",
-  "e14687414d864545": ["Could not ingest '", ["name"], "'"],
-  "c37b8bdfd4b4a0f7": "Masked",
-  "feda9c282e466ca6": "Ready to download",
-  "de491e22da68e077": "Pending approval",
-  "23d4f128be98b54f": "Committed",
-  "3cbc97f9fabbdbea": "Discarded",
-  "e2409a74e480d0c1": "Blocked",
-  "64c5fd18084ce859": "Local view",
-  "c7be3e865037c746": "Chargement des modèles...",
-  "400940172fcf922f": ["Chargement des modèles pour ", ["provider"], "..."],
-  "bf36d8efed56c9d9": "Drop files to inspect: .xlsx enters Safe Data Shield",
-  "48bb29ef00e2da8d": "Streams directly to local safe-data-daemon (L1) · skips ordinary attachments & .xlsx.txt",
-  "2f3ddf8e8258bdc5": "Orchestrator relay",
-  "4839ce82d95017e0": "Experimental. Use a separate Antigravity instance and sign in to Google again.",
-  "9bafb22ea75b35df": "External only",
-  "03a6a9b653ecb831": "Google + external (advanced)",
-  "8b072d1d204745fd": "External API",
-  "2a8fbfc83ba4491b": "Google account catalog",
-  "c18296b4888865b5": "Connected T3 agent",
-  "1456417bdfbcfabd": "Chat Completions",
-  "55b074acbd0f2179": "Responses",
-  "fa18a51bf5bc6457": "Planner source",
-  "b7f292596bc62dff": "Planner model ID",
-  "6c5cce058576f631": "Planner API base URL",
-  "25acf53e2394d44e": "Planner API key",
-  "6423717766a356ff": "Planner API format",
-  "d62363bca0bb4a52": "Planner reasoning effort",
-  "86e03c149270bdb0": "Executor source",
-  "c9776a932f387cfa": "Executor agent",
-  "2abe097ef9040991": "Executor model ID",
-  "b92f8031d3fd6594": "Executor API base URL",
-  "4217bc429a6b7a6e": "Executor API key",
-  "a2f737de9008f187": "Executor API format",
-  "f89fc7f910a5e6b2": "Executor reasoning effort",
-  "58ba73dfb62a6396": "Enable this provider instance in Settings to use it.",
-  "cc125b2e85372f9a": "This provider does not expose a direct model API for Orchestrator relay.",
-  "34937bca841eba45": "Requires a Claude API key or custom API endpoint.",
-  "8ecf5e1311f69987": "Use a Google account or Gemini API key Antigravity instance.",
-  "715fc680ab38d8f9": "Switch Orchestrator relay to Google + external to use a Google account Antigravity instance.",
-  "85317dd61de277f8": "Executor model",
-  "3ac7452065d174ea": "Choose a model from a connected Claude (API key or custom endpoint), Codex, Antigravity, Grok, or model API provider.",
-  "676c16285c9bd2c0": "Mixed model routing is enabled",
-  "4411dea08f6ab0d6": "Google and the external provider can receive conversation text and handoff summaries. Tool traces do not cross providers, but summaries may still contain sensitive content.",
-  "812728ee5d190d12": "Quota Magpie",
-  "ad579b702fe3ed59": "Clé enregistrée",
-  "e76cd3a269d01fc2": "Affiche le quota GLM ou GPT mis en cache par Magpie. L’enregistrement ne modifie pas le routage des modèles.",
-  "37a190f7a614890d": "Afficher le quota GLM",
-  "586ed97939f2d9c4": "URL de la passerelle Magpie",
-  "8118d18df10f9f95": "Fournisseur du quota Magpie",
-  "29f27605f6492ec7": "Nom du compte Magpie (facultatif)",
-  "61728be68d9f1968": "Utiliser une carte d’abonnement plutôt qu’une carte de forfait",
-  "321768506d0f1a66": "Alias des modèles GLM (séparés par des virgules)",
-  "50da9833accd7700": "Afficher le quota GPT",
-  "7a23600f76153af8": "Le quota GPT est lu sur la carte du fournisseur sélectionné dans cette passerelle Magpie. Indiquez son identifiant, par exemple cpa, ou laissez le champ vide pour utiliser l’abonnement Codex intégré.",
-  "2a1fd9bb151e2b28": "Identifiant du fournisseur GPT dans Magpie (facultatif)",
-  "b4119642f63ecd65": "Origine du proxy GPT (facultatif)",
-  "81c5e6f92bb16739": "Si les requêtes GPT passent par un proxy distinct, saisissez son origine sans /v1. Le quota est toujours récupéré auprès de la passerelle Magpie ci-dessus.",
-  "531062b4f6530db5": "Nom du compte GPT dans Magpie (facultatif)",
-  "25abe03e3a72e677": "Alias de modèles GPT (séparés par des virgules)",
-  "e24e5591c72f196f": "Clé de la passerelle Magpie (si nécessaire)",
-  "e0f012688b7a3eb3": "Effacer la clé enregistrée",
-  "a430af90722b0830": "Enregistrer les paramètres Magpie",
-  "285cd2680c4a80ae": "Chemin du pont ACP",
-  "6af967066ac7091b": "Chemin de ZCode CLI",
-  "5f3d875054828cb6": "Chemin vers zcode-acp-server, un script de lancement ou une CLI ZCode compatible ACP. Laisser vide pour la détection automatique.",
-  "1392abc4ca589036": "Chemin facultatif vers zcode ou zcode.cjs. Laisser vide pour la détection automatique depuis ZCode Desktop ou WSL Source Server.",
-  "3df40fe6ba60863d": "Connexion pour charger les modèles disponibles.",
-  "18dc9d065b9d6145": "Safe Data",
-  "47a6b8b0a2d576f7": "installé cli versions plus récentes disponibles codex claude cursor grok fx kiro zcode opencode",
-  "4e8b665be43851b3": "agents cli codex claude cursor grok fx kiro zcode opencode antigravity google se connecter se déconnecter installer abonnement instances authentification clé d’api modèles configuration chemin du binaire répertoire de configuration codex_home home fantôme point de terminaison arguments variables d’environnement nom d’affichage couleur d’accent personnalisé favori masqué compactage auto sessions natives importer reprendre",
-  "832bf5736f4a3224": "Safe Data & spreadsheet shield",
-  "3a23b97b560abc35": "xlsx spreadsheet masking daemon vault duckdb staging diff",
-  "39a25d40717511af": "xlsx spreadsheet masking fail closed safe data daemon",
-  "c7444512ae894d4b": "L1 zero egress L2 cascade masking",
-  "aa5db063677514a6": "xls csv spreadsheet guard fail closed",
-  "5741d1e0e382f983": "safe data daemon host process lifecycle",
-  "84173d68900b5a55": "Messages",
-  "af8cf253663d2106": "Instruction système",
-  "d4d1dccfcf1729bb": "Outils système",
-  "9a471246c0b75e69": "Sous-agents",
-  "60b330d6c0b5f65c": "Extensions",
-  "69d042662a1105f7": "Autres coûts",
-  "efe68a5abe55a3c9": "Outils MCP",
-  "fdd84b7633150ae6": "Règles",
-  "588501302ca0fc0d": "Espace restant",
-  "c4bb41d6889156a4": "Utilisation du contexte non communiquée",
-  "b29e8a539f3e812e": [["seconds"], " s"],
-  "ac8e04e23d34f3d7": ["Total : ", ["tokens"]],
-  "23e3e9405b161a8a": ["Taux de succès du cache : ", ["percentage"]],
-  "4c50081ed0d936d5": [["value"], " tok/s"],
-  "c8b8a4fd85fa6bc9": ["Ouvrir le fil du sous-agent : ", ["title"]],
-  "559b9c2584333c37": "Voir",
-  "3312f33a544c6c6d": "Répartition estimée",
-  "8a9394b136ebdadd": "Compressions terminées dans l’historique chargé",
-  "0fc07d884769dacc": ["Compressions : ", ["count"]],
-  "025668f0c4f395a8": "Capacité non communiquée",
-  "46adf3e2929ebf1b": [["percentage"], " utilisé"],
-  "be101384bea46c29": "Estimation à partir des éléments visibles. Les autres coûts comprennent les jetons non attribués. Un tiret indique l’absence de données.",
-  "0a511854c1e32541": "Le fournisseur n’a pas encore communiqué l’utilisation du contexte.",
-  "95674ece475f74d4": ["Moyenne du tour : ", ["rate"]],
-  "df6530d5cc2be09f": "Seuil de compression automatique non communiqué",
-  "9633c72472562817": ["Seuil de compression automatique : ", ["tokens"], " jetons"],
-  "06cb2db5c2384d66": [
-    "Seuil de compression automatique : ",
-    ["tokens"],
-    " (",
-    ["percentage"],
-    ")"
-  ],
-  "a68d5d74846411f7": "Compresser le contexte",
-  "c3e7ec29f92d4bb8": "Contexte des sous-agents récents",
-  "646cae5fb577d69f": "Fenêtre de contexte : utilisation non communiquée",
-  "8367e3452c0a54b2": ["Fenêtre de contexte : ", ["tokens"], " jetons utilisés"],
-  "76960f1973a98eec": ["Fenêtre de contexte : ", ["percentage"], " utilisé"],
-  "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " jetons"],
-  "f31d19ef9ce949b7": ["Débit de la réponse après le premier texte : ", ["rate"]],
-  "7d42d4555b9959e7": ["Débit de sortie estimé : ", ["rate"]],
-  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
-  "ea517ef0a9cabd09": [
-    "Turn output rate (tools, waits, and first-token wait excluded): ",
-    ["rate"]
-  ],
-  "ea01a586b5019c7c": "Git Log",
-  "340f7db728996cde": "Git commit panel",
-  "3447090fecfdb7ab": "Open Git commit panel",
-  "3fa5ccf7f939867e": "Non committé",
-  "fd7d1c4fb536b9be": "Propre",
-  "216d880304388d5d": "À jour",
-  "2a5b46633ed3a5ad": "Indexer, committer et fusionner",
-  "d37befab4902326e": "Branches et historique des commits",
-  "f63229b7ad9091cf": "Ouvrir",
-  "49e0cb0b61cbb88e": "Review, stage, commit, or merge. Switching worktrees does not change this thread.",
-  "3edcf81a21fa42dc": "Worktrees",
-  "d0c82f41bf8855d5": "Main checkout",
-  "c9e6aed44ce565f8": "Linked worktree",
-  "431fb4e663dc1adf": "Reading Git state…",
-  "1b796534b89a52d2": "Worktree unavailable",
-  "f988eec402403dc1": [["count"], " ahead"],
-  "b3a15e5437e5f323": [["count"], " behind"],
-  "017b025f6639d642": "No upstream",
-  "0ad6e26fba455611": "Changed files",
-  "0096ad82b84123a7": "Staged",
-  "3b945f0472f0f102": "Unstaged",
-  "bb3ddcea45c6b907": "Untracked",
-  "16168a57b56cd61b": "Merge conflicts",
-  "218512663e5c76f8": "This worktree is clean.",
-  "c52b9ea8200ae289": "Stage all",
-  "5236f71e52c5637e": "Unstage all",
-  "667be825b872299d": "Stage",
-  "784127aa04604643": "Unstage",
-  "33ae40df96570f82": "Diff preview",
-  "e437cdff6e06bb5b": "Select a file or commit to see its diff.",
-  "ea56be2015b97d19": "No text diff to display.",
-  "99dc26b0e52c742a": "Only the beginning of this large diff is shown.",
-  "5e3776175c9746a6": "No line counts (for example, a binary file)",
-  "ee97d9388a5da031": "Commit message",
-  "735cc2ed859e3193": "Describe what changed…",
-  "d9b1a95ed5a714e1": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Commit ", ["count"], " file"],
-        "other": ["Commit ", ["count"], " files"]
-      }
-    ]
-  ],
-  "879da281b06c1348": "Commit merge resolution",
-  "a93d9fd4e8d31240": "Local branches",
-  "57d7f960dee2cefc": "Remote branches",
-  "499f5e0160bec5ab": "Current branch",
-  "6508ad00aeac9b09": "This only deletes the local branch. The remote branch is not affected.",
-  "f8aa4a910c5f632e": "A branch checked out in a worktree cannot be deleted.",
-  "5226e33316b9a081": "Validez ou supprimez les modifications dans l’arbre de travail lié avant de supprimer cette branche.",
-  "2e405fd188dc3bec": [
-    "L’arbre de travail lié situé dans ",
-    ["path"],
-    " restera sur son commit actuel avec une HEAD détachée. Ses fichiers seront conservés."
-  ],
-  "e12a0e83457bf9ca": "Confirm deletion",
-  "dbe18657a4ed2e34": "Local branch deleted.",
-  "00a445627122014e": "Commit history",
-  "655781b98a759766": "Incoming commits",
-  "0d57b651d5ba45a7": "No commits yet.",
-  "1ba81c9833de88de": "No new commits to merge.",
-  "ada9dc7e9cb30442": "No incoming commits in the local tracking branch. Refresh it to check for remote updates.",
-  "fba8c0997f785001": "Cette branche de suivi n'a aucun dépôt distant Git configuré et ne peut pas être actualisée.",
-  "8f5ff82380557e8c": "Refresh remote branch",
-  "13d300e9a0c1acc6": "Remote branch refreshed. No changes were merged.",
-  "8382c8bf4300582f": "Showing the latest 80 commits.",
-  "6ace1cb2f3f4571a": "Merge selected branch",
-  "ce15ccbda505f083": "Fetch and merge",
-  "d88dbb43e2dac36d": "Push current branch",
-  "fb05cf42d9a7cd17": "Running Git operation…",
-  "9f60d476e93911d6": "Validez les modifications indexées ou retirez-les de l’index avant de fusionner.",
-  "1af470c5a031a50a": "Merge in progress",
-  "0470591f0e10b7a5": "Resolve conflicts in your editor, then stage the files and commit. You can also abort the merge.",
-  "2a8bddf82a69366c": "Review the index and enter a message to complete the merge.",
-  "73ec9004e2219b86": "Abort merge",
-  "5c1f4986dc784bb0": "Aborting discards this merge and any uncommitted resolutions. Select again to confirm.",
-  "7defa4efdd2d11b6": "Confirm abort",
-  "b6c131a8d9a4739e": "Finish the in-progress rebase, cherry-pick, or revert in the terminal first.",
-  "b0de734e2d71c29f": "This connection can view, but cannot change, Git state.",
-  "6260eb8b6134571e": "Index updated.",
-  "aa7c5fda74b94a32": "Commit created.",
-  "b7ee71425e952a09": "Merge completed.",
-  "4866c5ad1542f1e4": "The merge has conflicts. Resolve the marked files.",
-  "1ad367afb7634697": "The branch moved. Review the refreshed incoming commits before merging.",
-  "fcf9ee335c06a85f": "Current branch pushed.",
-  "d0b631cd51eb2efd": "Already up to date.",
-  "072972e812ae87b6": "Merge aborted.",
-  "2e2369d7bcde3f87": "Trait vertical : rythme d’utilisation constant",
-  "caa8f2e602d36351": ["Mis à jour à ", ["time"]]
+  "f105ebba00bd4f07": "Impossible de démarrer un guide de revue"
 }

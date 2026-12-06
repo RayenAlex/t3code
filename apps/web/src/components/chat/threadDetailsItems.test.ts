@@ -4,6 +4,8 @@ import {
   moveThreadDetailsBlock,
   resolveThreadDetailsOrder,
   resolveThreadDetailsVisibility,
+  setThreadDetailsItem,
+  THREAD_DETAILS_ITEMS,
 } from "./threadDetailsItems";
 
 describe("thread details items", () => {
@@ -18,6 +20,30 @@ describe("thread details items", () => {
     expect(visibility.usage).toBe(row.usage);
     expect(visibility.context).toBe(row.context);
     expect(visibility.servers).toBe(true);
+    expect(visibility.projectMemory).toBe(true);
+  });
+
+  it("supports hiding and restoring the projectMemory item via client settings", () => {
+    const projectMemoryItem = THREAD_DETAILS_ITEMS.find((item) => item.id === "projectMemory")!;
+    const hidden = setThreadDetailsItem(
+      { threadDetailsItems: {}, threadDetailsUsageEnabled: false },
+      projectMemoryItem,
+      false,
+    );
+    expect(hidden).toEqual({ projectMemory: false });
+    expect(
+      resolveThreadDetailsVisibility({
+        threadDetailsItems: hidden,
+        threadDetailsUsageEnabled: false,
+      }).projectMemory,
+    ).toBe(false);
+
+    const restored = setThreadDetailsItem(
+      { threadDetailsItems: hidden, threadDetailsUsageEnabled: false },
+      projectMemoryItem,
+      true,
+    );
+    expect(restored).toEqual({});
   });
 
   it("orders blocks from the saved list, keeping unknown ids out and missing ones near their default neighbor", () => {
@@ -27,6 +53,7 @@ describe("thread details items", () => {
       }),
     ).toEqual([
       "relationships",
+      "projectMemory",
       "tasks",
       "usage",
       "context",
@@ -40,6 +67,20 @@ describe("thread details items", () => {
       "servers",
       "automations",
     ]);
+  });
+
+  it("places projectMemory right after relationships by default and allows reordering it", () => {
+    const order = resolveThreadDetailsOrder({ threadDetailsOrder: [] });
+    expect(order.indexOf("projectMemory")).toBe(order.indexOf("relationships") + 1);
+    const moved = moveThreadDetailsBlock(order, "projectMemory", "environment");
+    expect(moved[0]).toBe("projectMemory");
+    expect(
+      moveThreadDetailsBlock(
+        resolveThreadDetailsOrder({ threadDetailsOrder: moved }),
+        "projectMemory",
+        "relationships",
+      ),
+    ).toEqual([]);
   });
 
   it("saves an order equal to the default as empty", () => {

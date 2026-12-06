@@ -3,6 +3,8 @@ import type {
   ChatAttachment,
   ModelSelection,
   ProjectId,
+  ProjectMemoryCategory,
+  ProjectMemoryEntryId,
   PullRequestReviewGuide,
   TextGenerationError,
 } from "@t3tools/contracts";
@@ -118,6 +120,73 @@ export interface TranscriptionPostProcessingResult {
   transcription: string;
 }
 
+export interface ProjectMemoryExtractionFileAnchor {
+  readonly relativePath: string;
+  readonly line?: number | undefined;
+}
+
+export interface ProjectMemoryExtractionNoteInput {
+  readonly noteId: string;
+  readonly category: ProjectMemoryCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly tags?: ReadonlyArray<string> | undefined;
+  readonly files?: ReadonlyArray<ProjectMemoryExtractionFileAnchor> | undefined;
+}
+
+export interface ProjectMemoryExtractionCheckpointFileInput {
+  readonly path: string;
+  readonly previousPath?: string | undefined;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly kind?: string | undefined;
+}
+
+export interface ProjectMemoryExtractionCheckpointSummary {
+  readonly totalFiles: number;
+  readonly omittedFiles: number;
+  readonly totalAdditions: number;
+  readonly totalDeletions: number;
+}
+
+export interface ProjectMemoryExtractionExistingEntry {
+  readonly id: ProjectMemoryEntryId;
+  readonly category: ProjectMemoryCategory;
+  readonly title: string;
+  readonly bodySummary?: string | undefined;
+  readonly tags?: ReadonlyArray<string> | undefined;
+}
+
+export interface ProjectMemoryExtractionConversationHighlight {
+  readonly role: "user" | "assistant";
+  readonly summary: string;
+}
+
+export interface ProjectMemoryExtractionInput {
+  cwd: string;
+  projectId?: ProjectId | null | undefined;
+  projectTitle?: string | undefined;
+  explicitNotes: ReadonlyArray<ProjectMemoryExtractionNoteInput>;
+  checkpointFiles: ReadonlyArray<ProjectMemoryExtractionCheckpointFileInput>;
+  checkpointSummary?: ProjectMemoryExtractionCheckpointSummary | undefined;
+  existingEntries?: ReadonlyArray<ProjectMemoryExtractionExistingEntry> | undefined;
+  conversationHighlights?: ReadonlyArray<ProjectMemoryExtractionConversationHighlight> | undefined;
+  modelSelection: ModelSelection;
+}
+
+export interface ProjectMemoryExtractedCandidate {
+  readonly category: ProjectMemoryCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly tags: ReadonlyArray<string>;
+  readonly files: ReadonlyArray<ProjectMemoryExtractionFileAnchor>;
+  readonly supersedesEntryId?: ProjectMemoryEntryId | null | undefined;
+}
+
+export interface ProjectMemoryExtractionResult {
+  readonly entries: ReadonlyArray<ProjectMemoryExtractedCandidate>;
+}
+
 export interface ProviderTextGeneration {
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
@@ -142,4 +211,8 @@ export interface ProviderTextGeneration {
   readonly generateReviewGuide: (
     input: ReviewGuideGenerationInput,
   ) => Effect.Effect<ReviewGuideGenerationResult, TextGenerationError>;
+
+  readonly extractProjectMemory: (
+    input: ProjectMemoryExtractionInput,
+  ) => Effect.Effect<ProjectMemoryExtractionResult, TextGenerationError>;
 }

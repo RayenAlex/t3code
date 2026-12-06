@@ -1,0 +1,1409 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { assert, it } from "@effect/vitest";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  DEFAULT_TEXT_GENERATION_MODEL,
+  type ModelSelection,
+  PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES,
+  PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES,
+  PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS,
+  PROJECT_MEMORY_MAX_RELATED_PATHS_PER_ENTRY,
+  PROJECT_MEMORY_MAX_TAGS_PER_ENTRY,
+  ProjectId,
+  ProjectMemoryEntryId,
+  ProjectMemoryError,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  type ServerProvider,
+  type ServerSettings as ServerSettingsShape,
+  TextGenerationError,
+  ThreadId,
+  utf8ByteLength,
+} from "@t3tools/contracts";
+import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import type { ProviderDriver, ProviderInstance } from "@t3tools/provider-core/server/driver";
+import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
+import { KiroDriver } from "@t3tools/provider-kiro/server";
+import { FxDriver } from "@t3tools/provider-fx/server";
+import { ZcodeDriver } from "@t3tools/provider-zcode/server";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
+import * as Stream from "effect/Stream";
+import { TestClock } from "effect/testing";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as SqlClient from "effect/sql/SqlClient";
+import { vi } from "vite-plus/test";
+
+import * as ServerConfig from "../config.ts";
+import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
+import * as ProjectFaviconResolver from "../project/ProjectFaviconResolver.ts";
+import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
+import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as ProjectMemoryAccessPolicy from "./ProjectMemoryAccessPolicy.ts";
+import * as ProjectMemoryExtractor from "./ProjectMemoryExtractor.ts";
+import * as ProjectMemoryMarkdown from "./ProjectMemoryMarkdown.ts";
+import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+
+const NOW = "2026-12-02T10:00:00.000Z";
+const CODEX_INSTANCE = ProviderInstanceId.make("codex");
+const CLAUDE_INSTANCE = ProviderInstanceId.make("claudeAgent");
+const OPENROUTER_GENERATOR = ProviderInstanceId.make("openrouter");
+const KIRO_INSTANCE = ProviderInstanceId.make("kiro");
+
+const isProjectMemoryError = Schema.is(ProjectMemoryError);
+const decodeStringEntries = Schema.decodeUnknownEffect(
+  Schema.Struct({ entries: Schema.Array(Schema.String) }),
+);
+
+function makeProviderSnapshot(
+  instanceId: ProviderInstanceId,
+  driver: string,
+  overrides?: Partial<ServerProvider>,
+): ServerProvider {
+  return {
+    instanceId,
+    driver: ProviderDriverKind.make(driver),
+    enabled: true,
+    installed: true,
+    status: "ready",
+    auth: { status: "authenticated" },
+    version: null,
+    checkedAt: NOW,
+    models: [
+      {
+        slug: DEFAULT_TEXT_GENERATION_MODEL,
+        name: DEFAULT_TEXT_GENERATION_MODEL,
+        isCustom: false,
+        capabilities: null,
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+    ...overrides,
+  };
+}
+
+function makeFakeProviderInstance(input: {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: string;
+  readonly snapshot?: Partial<ServerProvider>;
+  readonly extractProjectMemory: TextGeneration.TextGeneration["Service"]["extractProjectMemory"];
+}): ProviderInstance {
+  const snapshot = makeProviderSnapshot(input.instanceId, input.driver, input.snapshot);
+  return {
+    instanceId: input.instanceId,
+    driverKind: ProviderDriverKind.make(input.driver),
+    continuationIdentity: {
+      driverKind: ProviderDriverKind.make(input.driver),
+      continuationKey: input.instanceId,
+    },
+    displayName: undefined,
+    enabled: snapshot.enabled,
+    snapshot: { getSnapshot: Effect.succeed(snapshot) } as ProviderInstance["snapshot"],
+    orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+    textGeneration: {
+      generateCommitMessage: () => Effect.die("unused"),
+      generatePrContent: () => Effect.die("unused"),
+      generateBranchName: () => Effect.die("unused"),
+      generateThreadTitle: () => Effect.die("unused"),
+      generateReviewGuide: () => Effect.die("unused"),
+      generateTranscriptionPostProcessing: () => Effect.die("unused"),
+      extractProjectMemory: input.extractProjectMemory,
+    },
+  };
+}
+
+function makeExtractorHarness(options?: {
+  readonly settings?: Partial<ServerSettingsShape>;
+  readonly providerInstances?: ReadonlyArray<ProviderInstance>;
+  readonly extractProjectMemory?: TextGeneration.TextGeneration["Service"]["extractProjectMemory"];
+  readonly useRealTextGenerationLayer?: boolean;
+  readonly fetchImpl?: typeof fetch;
+}) {
+  const layerPlatform = Layer.mergeAll(
+    NodeServices.layer,
+    NodeCrypto.layer,
+    Layer.succeed(HostProcess.Environment, {}),
+    Layer.succeed(HostProcess.HomeDirectory, "/tmp"),
+  );
+  const layerServerConfig = ServerConfig.layerTest(process.cwd(), {
+    prefix: "t3-project-memory-extractor-test-",
+  }).pipe(Layer.provideMerge(layerPlatform));
+  const layerPersistence = SqlitePersistence.layerMemory.pipe(
+    Layer.provideMerge(layerServerConfig),
+  );
+  const layerSettings = ServerSettings.layerTest({
+    projectMemoryMode: "auto",
+    ...options?.settings,
+  }).pipe(Layer.provideMerge(layerServerConfig), Layer.provideMerge(layerPersistence));
+
+  const layerProjectDeps = Layer.mergeAll(
+    Layer.succeed(WorkspacePaths.WorkspacePaths, {
+      normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot.replace(/\/$/, "")),
+      resolveRelativePathWithinRoot: ({ workspaceRoot, relativePath }) =>
+        Effect.succeed({ absolutePath: `${workspaceRoot}/${relativePath}`, relativePath }),
+    }),
+    ProjectEnrichmentService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+            resolve: () => Effect.succeed(null),
+          }),
+          Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+            invalidate: () => Effect.void,
+            resolvePath: () => Effect.succeed(null),
+          }),
+        ),
+      ),
+    ),
+  ).pipe(Layer.provideMerge(layerSettings));
+
+  const registryInstances = options?.providerInstances ?? [];
+  const layerRegistry = Layer.mock(ProviderInstanceRegistry.ProviderInstanceRegistry)({
+    listInstances: Effect.succeed(registryInstances),
+    getInstance: (id) =>
+      Effect.succeed(registryInstances.find((candidate) => candidate.instanceId === id)),
+  });
+
+  const layerTextGenerators = TextGenerators.layer.pipe(
+    Layer.provide(layerSettings),
+    Layer.provide(FetchHttpClient.layer),
+    Layer.provide(Layer.mock(SecretResolver.SecretResolver)({})),
+  );
+
+  const layerTextGeneration =
+    options?.useRealTextGenerationLayer === true
+      ? Layer.effect(TextGeneration.TextGeneration, TextGeneration.make).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              layerRegistry,
+              layerSettings,
+              layerTextGenerators,
+              ProviderInstallationGate.layer,
+              Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
+                resolveLink: () => Effect.die("unused"),
+              }),
+            ),
+          ),
+        )
+      : Layer.mock(TextGeneration.TextGeneration)({
+          extractProjectMemory:
+            options?.extractProjectMemory ?? (() => Effect.succeed({ entries: [] })),
+        });
+
+  const layerMemory = Layer.mergeAll(
+    ProjectMemoryService.layer,
+    ProjectMemoryAccessPolicy.layer,
+    RuntimeLayer.layerEventSink,
+    layerRegistry,
+    layerTextGeneration,
+  ).pipe(Layer.provideMerge(layerProjectDeps));
+
+  const baseHarness = ProjectMemoryExtractor.layer.pipe(Layer.provideMerge(layerMemory));
+  return options?.fetchImpl
+    ? baseHarness.pipe(Layer.provideMerge(Layer.succeed(FetchHttpClient.Fetch, options.fetchImpl)))
+    : baseHarness;
+}
+
+function seedProjectThreadRun(
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly projectId: ProjectId;
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly workspaceRoot?: string;
+    readonly providerInstanceId?: ProviderInstanceId | null;
+    readonly driver?: string;
+    readonly runStatus?: string;
+    readonly runOrdinal?: number;
+    readonly checkpointFiles?: ReadonlyArray<{
+      readonly path: string;
+      readonly additions: number;
+      readonly deletions: number;
+      readonly kind?: string;
+    }>;
+    readonly threadPayload?: Readonly<Record<string, unknown>>;
+  },
+) {
+  return Effect.gen(function* () {
+    const driver = input.driver ?? "codex";
+    const instanceId =
+      input.providerInstanceId === undefined ? CODEX_INSTANCE : input.providerInstanceId;
+    yield* sql`
+      INSERT INTO projection_projects (
+        project_id,
+        title,
+        workspace_root,
+        default_model_selection_json,
+        scripts_json,
+        created_at,
+        updated_at,
+        archived_at,
+        deleted_at
+      )
+      VALUES (
+        ${input.projectId},
+        'Project Memory Test',
+        ${input.workspaceRoot ?? "/tmp/project-memory-repo"},
+        NULL,
+        '[]',
+        ${NOW},
+        ${NOW},
+        NULL,
+        NULL
+      )
+    `;
+
+    const threadPayload = JSON.stringify({
+      id: input.threadId,
+      projectId: input.projectId,
+      title: "Implement memory extractor",
+      defaultProvider: driver,
+      runtimeMode: "auto",
+      interactionMode: "default",
+      activeProviderThreadId: null,
+      lineage: {
+        parentThreadId: null,
+        relationshipToParent: null,
+        rootThreadId: input.threadId,
+      },
+      forkedFrom: null,
+      guestShare: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      archivedAt: null,
+      deletedAt: null,
+      ...input.threadPayload,
+    });
+
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_threads (
+        thread_id,
+        project_id,
+        title,
+        default_provider,
+        runtime_mode,
+        interaction_mode,
+        active_provider_thread_id,
+        created_at,
+        updated_at,
+        archived_at,
+        deleted_at,
+        provider_instance_id,
+        payload_json
+      )
+      VALUES (
+        ${input.threadId},
+        ${input.projectId},
+        'Implement memory extractor',
+        ${driver},
+        'auto',
+        'default',
+        NULL,
+        ${NOW},
+        ${NOW},
+        NULL,
+        NULL,
+        ${instanceId},
+        ${threadPayload}
+      )
+    `;
+
+    const runOrdinal = input.runOrdinal ?? 1;
+    const runStatus = input.runStatus ?? "completed";
+    const runPayload = JSON.stringify({
+      id: input.runId,
+      threadId: input.threadId,
+      ordinal: runOrdinal,
+      providerInstanceId: instanceId,
+      status: runStatus,
+      checkpointId: input.checkpointFiles ? `cp:${input.runId}` : null,
+    });
+    yield* sql`
+      INSERT INTO orchestration_v2_projection_runs (
+        run_id,
+        thread_id,
+        ordinal,
+        provider,
+        provider_thread_id,
+        status,
+        requested_at,
+        completed_at,
+        provider_instance_id,
+        payload_json
+      )
+      VALUES (
+        ${input.runId},
+        ${input.threadId},
+        ${runOrdinal},
+        ${driver},
+        NULL,
+        ${runStatus},
+        ${NOW},
+        ${runStatus === "completed" ? NOW : null},
+        ${instanceId},
+        ${runPayload}
+      )
+    `;
+
+    if (input.checkpointFiles !== undefined) {
+      const checkpointPayload = JSON.stringify({
+        id: `cp:${input.runId}`,
+        threadId: input.threadId,
+        scopeId: `scope:${input.threadId}`,
+        runId: input.runId,
+        nodeId: `node:${input.runId}`,
+        parentCheckpointId: null,
+        ordinalWithinScope: runOrdinal,
+        appRunOrdinal: runOrdinal,
+        ref: `refs/t3/checkpoints/${input.runId}`,
+        status: "ready",
+        files: input.checkpointFiles,
+        capturedAt: NOW,
+      });
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_checkpoints (
+          checkpoint_id,
+          thread_id,
+          scope_id,
+          run_id,
+          node_id,
+          parent_checkpoint_id,
+          ordinal_within_scope,
+          app_run_ordinal,
+          status,
+          captured_at,
+          payload_json
+        )
+        VALUES (
+          ${`cp:${input.runId}`},
+          ${input.threadId},
+          ${`scope:${input.threadId}`},
+          ${input.runId},
+          ${`node:${input.runId}`},
+          NULL,
+          ${runOrdinal},
+          ${runOrdinal},
+          'ready',
+          ${NOW},
+          ${checkpointPayload}
+        )
+      `;
+    }
+  });
+}
+
+it.effect(
+  "fromRunner implements extractProjectMemory with strict JSON schema and unsupported drivers fail explicitly",
+  () =>
+    Effect.gen(function* () {
+      const seenRequests: Array<{
+        readonly operation: string;
+        readonly prompt: string;
+        readonly schema: unknown;
+      }> = [];
+      const runnerImpl = TextGenerationOperations.fromRunner("TestRunner", (request) => {
+        seenRequests.push({
+          operation: request.operation,
+          prompt: request.prompt,
+          schema: toJsonSchemaObject(request.outputSchema),
+        });
+        return Effect.succeed({
+          entries: [
+            {
+              category: "DECISIONS" as const,
+              title: "Keep extraction out of SQLite transactions",
+              body: "Always collect read-only evidence before calling TextGeneration.",
+              tags: ["sqlite", "architecture"],
+              files: [
+                {
+                  relativePath: "apps/server/src/projectMemory/ProjectMemoryExtractor.ts",
+                  line: 42,
+                },
+                { relativePath: "apps/server/src/textGeneration/TextGeneration.ts", line: null },
+              ],
+              supersedesEntryId: "  ",
+            },
+          ],
+        } as never);
+      });
+
+      const result = yield* runnerImpl.extractProjectMemory({
+        cwd: "/tmp/project",
+        projectTitle: "T3 Code",
+        explicitNotes: [
+          {
+            noteId: "pmn_1",
+            category: "DECISIONS",
+            title: "Use CAS",
+            body: "Use CAS on revision and generation.",
+          },
+        ],
+        checkpointFiles: [
+          {
+            path: "apps/server/src/projectMemory/ProjectMemoryExtractor.ts",
+            additions: 120,
+            deletions: 5,
+            kind: "modified",
+          },
+        ],
+        modelSelection: { instanceId: CODEX_INSTANCE, model: DEFAULT_TEXT_GENERATION_MODEL },
+      });
+
+      assert.equal(seenRequests.length, 1);
+      assert.equal(seenRequests[0]?.operation, "extractProjectMemory");
+      assert.include(seenRequests[0]?.prompt ?? "", "<explicit_notes>");
+      assert.include(seenRequests[0]?.prompt ?? "", "<checkpoint_numstat>");
+      assert.deepEqual(result.entries, [
+        {
+          category: "DECISIONS",
+          title: "Keep extraction out of SQLite transactions",
+          body: "Always collect read-only evidence before calling TextGeneration.",
+          tags: ["sqlite", "architecture"],
+          files: [
+            {
+              relativePath: "apps/server/src/projectMemory/ProjectMemoryExtractor.ts",
+              line: 42,
+            },
+            { relativePath: "apps/server/src/textGeneration/TextGeneration.ts" },
+          ],
+          supersedesEntryId: null,
+        },
+      ]);
+
+      // Verify Kiro, fx, and ZCode drivers return explicit unsupported errors for extractProjectMemory.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const tempStateDir = yield* FileSystem.FileSystem.use((fs) =>
+            fs.makeTempDirectoryScoped({ prefix: "t3-memory-driver-test-" }),
+          ).pipe(Effect.provide(NodeServices.layer));
+          const mockHost = Layer.succeed(ProviderHost.ProviderHost, {
+            paths: {
+              cwd: tempStateDir,
+              baseDir: tempStateDir,
+              stateDir: tempStateDir,
+              providerStatusCacheDir: tempStateDir,
+              attachmentsDir: tempStateDir,
+            },
+            settings: {
+              get: Effect.succeed(DEFAULT_SERVER_SETTINGS),
+              withSnapshot: (use) => use(DEFAULT_SERVER_SETTINGS),
+              changes: Stream.empty,
+              subscribe: Effect.succeed(Stream.empty),
+            },
+            shouldRunBackgroundWork: () => Effect.succeed(false),
+            resolveAttachmentPath: () => null,
+            credentials: () => Effect.die("credentials unused"),
+            compatibility: () => Effect.undefined,
+          } satisfies ProviderHost.ProviderHost["Service"]);
+
+          const mockEnv = Layer.mergeAll(
+            NodeServices.layer,
+            NodeCrypto.layer,
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            Layer.succeed(HostProcess.Environment, {}),
+            Layer.succeed(HostProcess.HomeDirectory, tempStateDir),
+            Layer.succeed(
+              ProviderEventLoggers.ProviderEventLoggers,
+              ProviderEventLoggers.NoOpProviderEventLoggers,
+            ),
+            Layer.mock(ChildProcessSpawner.ChildProcessSpawner)({}),
+            Layer.mock(ProviderLatestVersions.ProviderLatestVersions)({
+              cached: () => Effect.succeed(null),
+            }),
+            FetchHttpClient.layer,
+            mockHost,
+          );
+
+          const verifyUnsupported = <Settings, Env>(
+            driver: ProviderDriver<Settings, Env>,
+            id: string,
+            env: Layer.Layer<Exclude<Env, Scope.Scope>>,
+          ) =>
+            Effect.gen(function* () {
+              const instance = yield* driver
+                .create({
+                  instanceId: ProviderInstanceId.make(id),
+                  displayName: id,
+                  accentColor: undefined,
+                  environment: [],
+                  enabled: true,
+                  config: driver.defaultConfig(),
+                })
+                .pipe(Effect.provide(env), Effect.scoped);
+              const failure = yield* Effect.flip(
+                instance.textGeneration.extractProjectMemory({
+                  cwd: tempStateDir,
+                  explicitNotes: [],
+                  checkpointFiles: [],
+                  modelSelection: { instanceId: ProviderInstanceId.make(id), model: "default" },
+                }),
+              );
+              assert.equal(failure.operation, "extractProjectMemory");
+              assert.include(failure.detail, "does not provide application text generation");
+              assert.deepEqual(
+                TextGenerationOperations.classifyProjectMemoryTextGenerationFailure(failure),
+                { category: "unsupported", retryable: false },
+              );
+            });
+
+          yield* verifyUnsupported(KiroDriver, "kiro", mockEnv);
+          yield* verifyUnsupported(FxDriver, "fx", mockEnv);
+          yield* verifyUnsupported(ZcodeDriver, "zcode", mockEnv);
+        }),
+      );
+    }),
+);
+
+it.effect(
+  "TextGeneration.extractProjectMemory terminates auth/quota/invalid_output/unsupported immediately and retries transient errors with bounded backoff without cross-instance fallback",
+  () =>
+    Effect.gen(function* () {
+      const schemaError = yield* Effect.flip(
+        decodeStringEntries({
+          entries: [123],
+        }),
+      );
+      const scenarios: ReadonlyArray<{
+        readonly label: string;
+        readonly error: TextGenerationError;
+        readonly expectedCategory: TextGenerationOperations.ProjectMemoryTextGenerationFailureCategory;
+        readonly expectedCalls: number;
+      }> = [
+        {
+          label: "auth 401",
+          error: new TextGenerationError({
+            operation: "extractProjectMemory",
+            detail: "OpenRouter rejected the API key: Unauthorized (401)",
+          }),
+          expectedCategory: "auth",
+          expectedCalls: 1,
+        },
+        {
+          label: "quota 429",
+          error: new TextGenerationError({
+            operation: "extractProjectMemory",
+            detail: "Provider usage limit reached (HTTP 429 quota exceeded).",
+          }),
+          expectedCategory: "quota",
+          expectedCalls: 1,
+        },
+        {
+          label: "invalid schema output",
+          error: new TextGenerationError({
+            operation: "extractProjectMemory",
+            detail: "Codex returned invalid structured output.",
+            cause: schemaError,
+          }),
+          expectedCategory: "invalid_output",
+          expectedCalls: 1,
+        },
+        {
+          label: "unsupported provider",
+          error: new TextGenerationError({
+            operation: "extractProjectMemory",
+            detail: "Kiro does not provide application text generation.",
+          }),
+          expectedCategory: "unsupported",
+          expectedCalls: 1,
+        },
+      ];
+
+      for (const scenario of scenarios) {
+        let calls = 0;
+        const codex = makeFakeProviderInstance({
+          instanceId: CODEX_INSTANCE,
+          driver: "codex",
+          extractProjectMemory: () =>
+            Effect.suspend(() => {
+              calls++;
+              return Effect.fail(scenario.error);
+            }),
+        });
+        const claudeFallback = makeFakeProviderInstance({
+          instanceId: CLAUDE_INSTANCE,
+          driver: "claudeAgent",
+          extractProjectMemory: () =>
+            Effect.die("extractProjectMemory must never fall back across instances"),
+        });
+
+        const layer = makeExtractorHarness({
+          providerInstances: [codex, claudeFallback],
+          useRealTextGenerationLayer: true,
+        });
+
+        const failure = yield* Effect.gen(function* () {
+          const textGen = yield* TextGeneration.TextGeneration;
+          return yield* Effect.flip(
+            textGen.extractProjectMemory({
+              cwd: "/tmp",
+              explicitNotes: [],
+              checkpointFiles: [],
+              modelSelection: {
+                instanceId: CODEX_INSTANCE,
+                model: DEFAULT_TEXT_GENERATION_MODEL,
+              },
+            }),
+          );
+        }).pipe(Effect.provide(layer));
+
+        assert.equal(calls, scenario.expectedCalls, scenario.label);
+        assert.equal(
+          TextGenerationOperations.classifyProjectMemoryTextGenerationFailure(failure).category,
+          scenario.expectedCategory,
+          scenario.label,
+        );
+      }
+
+      // Transient failures retry with bounded exponential backoff up to max retries (3 total calls).
+      let transientAttempts = 0;
+      const transientCodex = makeFakeProviderInstance({
+        instanceId: CODEX_INSTANCE,
+        driver: "codex",
+        extractProjectMemory: () =>
+          Effect.suspend(() => {
+            transientAttempts++;
+            if (transientAttempts < 3) {
+              return Effect.fail(
+                new TextGenerationError({
+                  operation: "extractProjectMemory",
+                  detail: "Codex CLI request timed out (HTTP 503).",
+                }),
+              );
+            }
+            return Effect.succeed({
+              entries: [
+                {
+                  category: "LESSONS",
+                  title: "Retry recovered",
+                  body: "Transient upstream failure recovered on attempt 3.",
+                  tags: ["resilience"],
+                  files: [],
+                  supersedesEntryId: null,
+                },
+              ],
+            });
+          }),
+      });
+
+      const transientLayer = makeExtractorHarness({
+        providerInstances: [transientCodex],
+        useRealTextGenerationLayer: true,
+      });
+
+      const recovered = yield* Effect.gen(function* () {
+        const textGen = yield* TextGeneration.TextGeneration;
+        const fiber = yield* Effect.forkChild(
+          textGen.extractProjectMemory({
+            cwd: "/tmp",
+            explicitNotes: [],
+            checkpointFiles: [],
+            modelSelection: {
+              instanceId: CODEX_INSTANCE,
+              model: DEFAULT_TEXT_GENERATION_MODEL,
+            },
+          }),
+        );
+        yield* TestClock.adjust("10 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(transientLayer));
+
+      assert.equal(transientAttempts, 3);
+      assert.equal(recovered.entries[0]?.title, "Retry recovered");
+
+      // Exhausting transient retries caps at 1 + PROJECT_MEMORY_EXTRACTION_MAX_RETRIES calls.
+      let exhaustedCalls = 0;
+      const alwaysTimeoutCodex = makeFakeProviderInstance({
+        instanceId: CODEX_INSTANCE,
+        driver: "codex",
+        extractProjectMemory: () =>
+          Effect.suspend(() => {
+            exhaustedCalls++;
+            return Effect.fail(
+              new TextGenerationError({
+                operation: "extractProjectMemory",
+                detail: "Network ECONNRESET while calling provider.",
+              }),
+            );
+          }),
+      });
+      const exhaustedLayer = makeExtractorHarness({
+        providerInstances: [alwaysTimeoutCodex],
+        useRealTextGenerationLayer: true,
+      });
+
+      const exhaustedFailure = yield* Effect.gen(function* () {
+        const textGen = yield* TextGeneration.TextGeneration;
+        const fiber = yield* Effect.forkChild(
+          Effect.flip(
+            textGen.extractProjectMemory({
+              cwd: "/tmp",
+              explicitNotes: [],
+              checkpointFiles: [],
+              modelSelection: {
+                instanceId: CODEX_INSTANCE,
+                model: DEFAULT_TEXT_GENERATION_MODEL,
+              },
+            }),
+          ),
+        );
+        yield* TestClock.adjust("20 seconds");
+        return yield* Fiber.join(fiber);
+      }).pipe(Effect.provide(exhaustedLayer));
+
+      assert.equal(
+        exhaustedCalls,
+        1 + TextGenerationOperations.PROJECT_MEMORY_EXTRACTION_MAX_RETRIES,
+      );
+      assert.deepEqual(
+        TextGenerationOperations.classifyProjectMemoryTextGenerationFailure(exhaustedFailure),
+        { category: "transient", retryable: true },
+      );
+
+      // Selecting Kiro when Codex is ready must NOT silently fall back to Codex.
+      let codexCalledOnKiro = false;
+      const kiroUnsupported = makeFakeProviderInstance({
+        instanceId: KIRO_INSTANCE,
+        driver: "kiro",
+        snapshot: { supportsTextGeneration: false },
+        extractProjectMemory: () =>
+          Effect.fail(
+            new TextGenerationError({
+              operation: "extractProjectMemory",
+              detail: "Kiro does not provide application text generation.",
+            }),
+          ),
+      });
+      const codexSpy = makeFakeProviderInstance({
+        instanceId: CODEX_INSTANCE,
+        driver: "codex",
+        extractProjectMemory: () =>
+          Effect.sync(() => {
+            codexCalledOnKiro = true;
+            return { entries: [] };
+          }),
+      });
+      const noFallbackLayer = makeExtractorHarness({
+        providerInstances: [kiroUnsupported, codexSpy],
+        useRealTextGenerationLayer: true,
+      });
+      const kiroFailure = yield* Effect.gen(function* () {
+        const textGen = yield* TextGeneration.TextGeneration;
+        return yield* Effect.flip(
+          textGen.extractProjectMemory({
+            cwd: "/tmp",
+            explicitNotes: [],
+            checkpointFiles: [],
+            modelSelection: { instanceId: KIRO_INSTANCE, model: "default" },
+          }),
+        );
+      }).pipe(Effect.provide(noFallbackLayer));
+
+      assert.isFalse(codexCalledOnKiro);
+      assert.include(kiroFailure.detail, "does not provide application text generation");
+    }),
+);
+
+it.effect(
+  "enforces strict field whitelist: prioritizes explicit notes & rate-limited numstats while excluding secrets, command args/output, signed URLs, attachments, and MCP payloads",
+  () =>
+    Effect.gen(function* () {
+      const capturedInputs: Array<TextGeneration.ProjectMemoryExtractionInput> = [];
+      const layer = makeExtractorHarness({
+        extractProjectMemory: (input) =>
+          Effect.sync(() => {
+            capturedInputs.push(input);
+            return {
+              entries: [
+                {
+                  category: "DECISIONS",
+                  title: "Prefer explicit notes over noisy diffs",
+                  body: "Keep SQLite short and whitelist all extraction evidence.",
+                  tags: ["whitelist", "security"],
+                  files: [
+                    {
+                      relativePath: "apps/server/src/projectMemory/ProjectMemoryExtractor.ts",
+                      line: 10,
+                    },
+                  ],
+                  supersedesEntryId: null,
+                },
+              ],
+            };
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+
+        const projectId = ProjectId.make("project:whitelist");
+        const threadId = ThreadId.make("thread:whitelist");
+        const runId = RunId.make("run:whitelist");
+
+        // 50 checkpoint files -> must be rate-limited to 40, plus reject unsafe paths.
+        const checkpointFiles = [
+          { path: "/etc/passwd", additions: 999, deletions: 0, kind: "modified" },
+          { path: "../escape/secret.ts", additions: 888, deletions: 0, kind: "modified" },
+          ...Array.from({ length: 48 }, (_, index) => ({
+            path: `src/module-${String(index).padStart(2, "0")}.ts`,
+            additions: index + 1,
+            deletions: 1,
+            kind: "modified",
+          })),
+        ];
+
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId,
+          runId,
+          checkpointFiles,
+        });
+
+        // Insert hostile turn items in SQLite (`secret_request`, `command_execution`, `dynamic_tool`).
+        const hostileTurnItems = [
+          {
+            id: "ti:secret",
+            type: "secret_request",
+            label: "OPENAI_API_KEY",
+            reason: "SUPER_SECRET_REASON_TOKEN_sk-1234567890abcdef1234",
+            secretStatus: "provided",
+          },
+          {
+            id: "ti:cmd",
+            type: "command_execution",
+            input: "curl -H 'Authorization: Bearer SECRET_CMD_ARG'",
+            output: "SECRET_CMD_OUTPUT_VALUE",
+            exitCode: 0,
+          },
+          {
+            id: "ti:mcp",
+            type: "dynamic_tool",
+            toolName: "github_get_issue",
+            input: { fullMcpToolInput: "SECRET_MCP_INPUT" },
+            output: { fullMcpToolBody: "SECRET_MCP_OUTPUT" },
+          },
+        ] as const;
+
+        for (const [index, item] of hostileTurnItems.entries()) {
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_turn_items (
+              turn_item_id,
+              thread_id,
+              run_id,
+              node_id,
+              provider_thread_id,
+              provider_turn_id,
+              parent_item_id,
+              ordinal,
+              type,
+              status,
+              updated_at,
+              payload_json
+            )
+            VALUES (
+              ${item.id},
+              ${threadId},
+              ${runId},
+              ${`node:${runId}`},
+              NULL,
+              NULL,
+              NULL,
+              ${index + 1},
+              ${item.type},
+              'completed',
+              ${NOW},
+              ${JSON.stringify(item)}
+            )
+          `;
+        }
+
+        // Insert a message with an attachment & signed URL & guest context.
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id,
+            thread_id,
+            run_id,
+            node_id,
+            role,
+            streaming,
+            created_at,
+            updated_at,
+            payload_json
+          )
+          VALUES (
+            'msg:hostile',
+            ${threadId},
+            ${runId},
+            ${`node:${runId}`},
+            'user',
+            0,
+            ${NOW},
+            ${NOW},
+            ${JSON.stringify({
+              id: "msg:hostile",
+              threadId,
+              runId,
+              role: "user",
+              text: "See https://files.example.com/report.pdf?X-Amz-Signature=SECRET_SIG_VALUE and /api/assets/1?signature=SIG_123",
+              attachments: [
+                {
+                  id: "att:1",
+                  name: "secret-attachment.txt",
+                  data: "ATTACHMENT_BODY_MUST_NEVER_LEAK",
+                },
+              ],
+            })}
+          )
+        `;
+
+        yield* memory.recordNote({
+          projectId,
+          threadId,
+          runId,
+          category: "DECISIONS",
+          title: "Explicit note title",
+          body: "Keep extraction whitelisted; strip https://cdn.example.com/asset.png?token=TOP_SECRET_QUERY.",
+          tags: ["decision"],
+          files: [
+            { relativePath: "apps/server/src/projectMemory/ProjectMemoryExtractor.ts", line: 10 },
+          ],
+        });
+
+        const plan = yield* extractor.extractForRun({
+          projectId,
+          threadId,
+          runId,
+          rawTurnItems: hostileTurnItems.map((item) => ({ ...item })),
+        });
+
+        assert.equal(plan.status, "extracted");
+        assert.equal(plan.evidenceSummary.explicitNoteCount, 1);
+        assert.equal(plan.evidenceSummary.checkpointFileCount, 40);
+        assert.equal(plan.evidenceSummary.omittedCheckpointFileCount, 8);
+        assert.equal(plan.evidenceSummary.conversationHighlightCount, 0);
+        assert.equal(plan.evidenceSummary.droppedCounts.secretRequests, 1);
+        assert.equal(plan.evidenceSummary.droppedCounts.commandExecutions, 1);
+        assert.equal(plan.evidenceSummary.droppedCounts.mcpPayloads, 1);
+        // Conversation messages are not even queried unless conversation summary is enabled & authorized.
+        assert.equal(plan.evidenceSummary.droppedCounts.attachments, 0);
+
+        assert.lengthOf(capturedInputs, 1);
+        const serializedPromptInput = JSON.stringify(capturedInputs[0]);
+        assert.notInclude(serializedPromptInput, "SUPER_SECRET_REASON_TOKEN");
+        assert.notInclude(serializedPromptInput, "SECRET_CMD_ARG");
+        assert.notInclude(serializedPromptInput, "SECRET_CMD_OUTPUT_VALUE");
+        assert.notInclude(serializedPromptInput, "SECRET_MCP_INPUT");
+        assert.notInclude(serializedPromptInput, "SECRET_MCP_OUTPUT");
+        assert.notInclude(serializedPromptInput, "ATTACHMENT_BODY_MUST_NEVER_LEAK");
+        assert.notInclude(serializedPromptInput, "SECRET_SIG_VALUE");
+        assert.notInclude(serializedPromptInput, "TOP_SECRET_QUERY");
+        assert.notInclude(serializedPromptInput, "/etc/passwd");
+        assert.notInclude(serializedPromptInput, "../escape/secret.ts");
+        assert.include(serializedPromptInput, "[REDACTED_SIGNED_URL]");
+        assert.include(serializedPromptInput, "Explicit note title");
+        // Highest-churn checkpoint file (module-47 with 48+1=49 lines) must survive rate limit.
+        assert.include(serializedPromptInput, "src/module-47.ts");
+        // Lowest-churn files (00..07) are deterministically omitted past the 40-file cap.
+        assert.notInclude(serializedPromptInput, "src/module-00.ts");
+
+        // Requesting conversation summary without explicit authorization must fail closed.
+        const unauthSummaryErr = yield* Effect.flip(
+          extractor.extractForRun({
+            projectId,
+            threadId,
+            runId,
+            includeConversationSummary: true,
+          }),
+        );
+        assert.isTrue(isProjectMemoryError(unauthSummaryErr));
+        if (isProjectMemoryError(unauthSummaryErr)) {
+          assert.equal(unauthSummaryErr.denialReason, "unauthorized_route");
+        }
+
+        // When conversation summary IS explicitly authorized, attachments remain dropped and signed URLs scrubbed.
+        const authSummaryPlan = yield* extractor.extractForRun({
+          projectId,
+          threadId,
+          runId,
+          includeConversationSummary: true,
+          authorization: { allowConversationSummary: true },
+          rawTurnItems: hostileTurnItems.map((item) => ({ ...item })),
+        });
+        assert.equal(authSummaryPlan.evidenceSummary.conversationHighlightCount, 1);
+        assert.equal(authSummaryPlan.evidenceSummary.droppedCounts.attachments, 1);
+        assert.isAbove(authSummaryPlan.evidenceSummary.droppedCounts.signedUrls, 0);
+        const serializedAuthorizedInput = JSON.stringify(capturedInputs[1]);
+        assert.notInclude(serializedAuthorizedInput, "ATTACHMENT_BODY_MUST_NEVER_LEAK");
+        assert.notInclude(serializedAuthorizedInput, "SECRET_SIG_VALUE");
+        assert.include(serializedAuthorizedInput, "[REDACTED_SIGNED_URL]");
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "authorizes target routes strictly by providerInstanceId, blocks cross-account & unauthorized HTTP TextGenerators, and enforces access policy",
+  () =>
+    Effect.gen(function* () {
+      let llmCalls = 0;
+      const upstreamFetch = vi.fn<typeof fetch>(async () =>
+        Response.json({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  entries: [
+                    {
+                      category: "INDEX",
+                      title: "Authorized HTTP generator output",
+                      body: "Generated via explicitly authorized HTTP TextGenerator.",
+                      tags: ["index"],
+                      files: [],
+                      supersedesEntryId: null,
+                    },
+                  ],
+                }),
+              },
+            },
+          ],
+        }),
+      );
+
+      const claudeInstance = makeFakeProviderInstance({
+        instanceId: CLAUDE_INSTANCE,
+        driver: "claudeAgent",
+        extractProjectMemory: () =>
+          Effect.sync(() => {
+            llmCalls++;
+            return { entries: [] };
+          }),
+      });
+      const codexInstance = makeFakeProviderInstance({
+        instanceId: CODEX_INSTANCE,
+        driver: "codex",
+        extractProjectMemory: () =>
+          Effect.sync(() => {
+            llmCalls++;
+            return {
+              entries: [
+                {
+                  category: "DECISIONS",
+                  title: "Explicitly authorized cross-instance route",
+                  body: "Allowed only when allowedProviderInstanceIds names codex.",
+                  tags: ["auth"],
+                  files: [],
+                  supersedesEntryId: null,
+                },
+              ],
+            };
+          }),
+      });
+
+      const layer = makeExtractorHarness({
+        settings: {
+          textGenerationModelSelection: {
+            instanceId: CODEX_INSTANCE,
+            model: DEFAULT_TEXT_GENERATION_MODEL,
+          },
+          textGenerators: {
+            [OPENROUTER_GENERATOR]: {
+              kind: "openaiCompatible",
+              baseUrl: "https://openrouter.example/v1",
+              apiKey: "test-key",
+              enabled: true,
+              label: "OpenRouter",
+            },
+          },
+        },
+        providerInstances: [claudeInstance, codexInstance],
+        useRealTextGenerationLayer: true,
+        fetchImpl: upstreamFetch,
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+
+        const projectId = ProjectId.make("project:routing");
+        const claudeThreadId = ThreadId.make("thread:claude");
+        const claudeRunId = RunId.make("run:claude");
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId: claudeThreadId,
+          runId: claudeRunId,
+          driver: "claudeAgent",
+          providerInstanceId: CLAUDE_INSTANCE,
+          checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+        });
+
+        // 1. Default global textGenerationModelSelection points to `codex` while thread ran on `claudeAgent`.
+        // Must block silent cross-account routing!
+        const crossAccountBlocked = yield* Effect.flip(
+          extractor.extractForRun({
+            projectId,
+            threadId: claudeThreadId,
+            runId: claudeRunId,
+          }),
+        );
+        assert.isTrue(isProjectMemoryError(crossAccountBlocked));
+        if (isProjectMemoryError(crossAccountBlocked)) {
+          assert.equal(crossAccountBlocked.denialReason, "unauthorized_route");
+        }
+        assert.equal(llmCalls, 0);
+
+        // 2. HTTP TextGenerator must be blocked even if listed in allowedProviderInstanceIds unless allowHttpTextGenerators === true.
+        const httpSelection: ModelSelection = {
+          instanceId: OPENROUTER_GENERATOR,
+          model: "openai/gpt-4o-mini",
+        };
+        const httpBlocked = yield* Effect.flip(
+          extractor.extractForRun({
+            projectId,
+            threadId: claudeThreadId,
+            runId: claudeRunId,
+            modelSelection: httpSelection,
+            authorization: {
+              allowedProviderInstanceIds: [OPENROUTER_GENERATOR],
+              allowHttpTextGenerators: false,
+            },
+          }),
+        );
+        assert.isTrue(isProjectMemoryError(httpBlocked));
+        if (isProjectMemoryError(httpBlocked)) {
+          assert.equal(httpBlocked.denialReason, "unauthorized_route");
+        }
+        assert.equal(upstreamFetch.mock.calls.length, 0);
+
+        // 3. Explicit authorization for cross-instance `codex` succeeds.
+        const crossAuthorized = yield* extractor.extractForRun({
+          projectId,
+          threadId: claudeThreadId,
+          runId: claudeRunId,
+          modelSelection: { instanceId: CODEX_INSTANCE, model: DEFAULT_TEXT_GENERATION_MODEL },
+          authorization: {
+            allowedProviderInstanceIds: [CODEX_INSTANCE],
+          },
+        });
+        assert.equal(crossAuthorized.status, "extracted");
+        assert.equal(llmCalls, 1);
+
+        // 4. Explicit authorization for HTTP TextGenerator succeeds when both flags are granted.
+        const httpAuthorized = yield* extractor.extractForRun({
+          projectId,
+          threadId: claudeThreadId,
+          runId: claudeRunId,
+          modelSelection: httpSelection,
+          authorization: {
+            allowedProviderInstanceIds: [OPENROUTER_GENERATOR],
+            allowHttpTextGenerators: true,
+          },
+        });
+        assert.equal(httpAuthorized.status, "extracted");
+        assert.equal(httpAuthorized.drafts[0]?.title, "Authorized HTTP generator output");
+        assert.equal(upstreamFetch.mock.calls.length, 1);
+
+        // 5. Guest-shared thread is isolated and blocked by ProjectMemoryAccessPolicy before extraction.
+        const guestThreadId = ThreadId.make("thread:guest");
+        const guestRunId = RunId.make("run:guest");
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at,
+            provider_instance_id, payload_json
+          )
+          VALUES (
+            ${guestThreadId}, ${projectId}, 'Guest thread', 'codex', 'auto', 'default',
+            NULL, ${NOW}, ${NOW}, NULL, NULL, ${CODEX_INSTANCE},
+            ${JSON.stringify({ id: guestThreadId, projectId, guestShare: { tokenHash: "abc" } })}
+          )
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs (
+            run_id, thread_id, ordinal, provider, provider_thread_id, status,
+            requested_at, completed_at, provider_instance_id, payload_json
+          )
+          VALUES (
+            ${guestRunId}, ${guestThreadId}, 1, 'codex', NULL, 'completed',
+            ${NOW}, ${NOW}, ${CODEX_INSTANCE}, '{}'
+          )
+        `;
+
+        const guestBlocked = yield* Effect.flip(
+          extractor.extractForRun({
+            projectId,
+            threadId: guestThreadId,
+            runId: guestRunId,
+            checkpointFiles: [{ path: "src/guest.ts", additions: 1, deletions: 0 }],
+          }),
+        );
+        assert.isTrue(isProjectMemoryError(guestBlocked));
+        if (isProjectMemoryError(guestBlocked)) {
+          assert.equal(guestBlocked.denialReason, "guest_share");
+        }
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "extracts outside SQLite write transactions, trims deterministically to snapshot/entry budgets, and produces drafts accepted by ProjectMemoryService",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:budget");
+      const threadId = ThreadId.make("thread:budget");
+      const runId = RunId.make("run:budget");
+      let concurrentWriteSucceededDuringLlm = false;
+
+      const longTitle = `${"A".repeat(200)}🚀`;
+      const longMultibyteBody = `${"中".repeat(1_000)} https://secret.example/file?signature=LEAK_IN_OUTPUT`;
+      const oversizedCandidates = Array.from({ length: 8 }, (_, index) => ({
+        category: (index % 2 === 0 ? "LESSONS" : "DECISIONS") as "LESSONS" | "DECISIONS",
+        title: index === 0 ? longTitle : `Candidate ${index}: ${"B".repeat(120)}`,
+        body: index === 0 ? longMultibyteBody : `${"C".repeat(1_850)}`,
+        tags: Array.from({ length: 12 }, (__, tagIdx) => `tag-${tagIdx}-${"t".repeat(50)}`),
+        files: [
+          { relativePath: "/abs/evil.ts", line: 1 },
+          { relativePath: "../traversal.ts", line: 2 },
+          ...Array.from({ length: 20 }, (__, fileIdx) => ({
+            relativePath: `packages/mod-${fileIdx}/file.ts`,
+            line: fileIdx + 1,
+          })),
+        ],
+        supersedesEntryId: index === 0 ? ProjectMemoryEntryId.make("pm_nonexistent_id") : null,
+      }));
+
+      let serviceRef: ProjectMemoryService.ProjectMemoryService["Service"] | undefined;
+
+      const layer = makeExtractorHarness({
+        extractProjectMemory: () =>
+          Effect.gen(function* () {
+            // Concurrent SQLite write during LLM execution proves no transaction/write lock is held.
+            if (serviceRef !== undefined) {
+              const concurrent = yield* serviceRef
+                .add({
+                  projectId,
+                  category: "INDEX",
+                  title: "Concurrent write during LLM call",
+                  body: "Must commit cleanly without waiting for or blocking LLM extraction.",
+                  source: { kind: "manual", projectId },
+                })
+                .pipe(Effect.orDie);
+              concurrentWriteSucceededDuringLlm = concurrent.revision === 1;
+            }
+            return { entries: oversizedCandidates };
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+        serviceRef = memory;
+
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId,
+          runId,
+          checkpointFiles: [{ path: "packages/mod-0/file.ts", additions: 10, deletions: 2 }],
+        });
+
+        const plan = yield* extractor.extractForRun({
+          projectId,
+          threadId,
+          runId,
+        });
+
+        assert.isTrue(concurrentWriteSucceededDuringLlm);
+        assert.equal(plan.status, "extracted");
+        // Snapshot taken before LLM saw revision 0, while concurrent write moved DB to revision 1.
+        assert.equal(plan.baseRevision, 0);
+        assert.isAbove(plan.drafts.length, 0);
+        assert.isAtMost(
+          plan.drafts.length,
+          ProjectMemoryExtractor.PROJECT_MEMORY_MAX_CANDIDATES_PER_RUN,
+        );
+
+        for (const draft of plan.drafts) {
+          assert.isAtMost(draft.title.length, PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS);
+          assert.isAtMost(utf8ByteLength(draft.body), PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES);
+          assert.isAtMost(draft.tags?.length ?? 0, PROJECT_MEMORY_MAX_TAGS_PER_ENTRY);
+          assert.isAtMost(draft.files?.length ?? 0, PROJECT_MEMORY_MAX_RELATED_PATHS_PER_ENTRY);
+          assert.notInclude(draft.body, "LEAK_IN_OUTPUT");
+          assert.isUndefined(draft.supersedesEntryId);
+          for (const file of draft.files ?? []) {
+            assert.isFalse(file.relativePath.startsWith("/"));
+            assert.isFalse(file.relativePath.includes(".."));
+          }
+        }
+
+        // Combined rendered snapshot with outer XML wrapper must fit within 12 KiB budget.
+        const previewEntries = plan.drafts.map((draft, index) => ({
+          id: ProjectMemoryEntryId.make(`pm_check_${index}`),
+          projectId,
+          category: draft.category,
+          title: draft.title,
+          body: draft.body,
+          tags: draft.tags ?? [],
+          files: draft.files ?? [],
+          source: { ...draft.source, capturedAt: NOW },
+          revision: 2,
+          generation: 0,
+          createdAt: NOW,
+          updatedAt: NOW,
+          status: "active" as const,
+        }));
+        const rendered = ProjectMemoryMarkdown.renderProjectMemorySnapshot({
+          projectId,
+          revision: 2,
+          generation: 0,
+          entries: previewEntries,
+        });
+        assert.isAtMost(utf8ByteLength(rendered), PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES);
+
+        // Stale baseRevision detects the concurrent write via CAS, while current revision commits cleanly.
+        const casFailure = yield* Effect.flip(
+          memory.addBatch({
+            projectId,
+            entries: plan.drafts,
+            expectedRevision: plan.baseRevision,
+            expectedGeneration: plan.baseGeneration,
+          }),
+        );
+        assert.equal(casFailure.code, "revision_conflict");
+
+        const committed = yield* memory.addBatch({
+          projectId,
+          entries: plan.drafts,
+          expectedRevision: 1,
+          expectedGeneration: 0,
+          receipt: { runId, operation: "capture", threadId },
+          consumedNoteIds: plan.consumedNoteIds,
+        });
+        assert.equal(committed.revision, 2);
+        assert.equal(committed.entries.length, plan.drafts.length);
+      }).pipe(Effect.provide(layer));
+    }),
+);

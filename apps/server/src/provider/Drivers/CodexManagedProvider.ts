@@ -291,6 +291,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         "generateTranscriptionPostProcessing",
         nativeGeneration.generateTranscriptionPostProcessing(value),
       ),
+    extractProjectMemory: (value) =>
+      protect("extractProjectMemory", nativeGeneration.extractProjectMemory(value)),
   };
   return {
     instanceId,

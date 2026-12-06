@@ -1628,6 +1628,41 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
   );
 
   it.effect(
+    "updates one project's memory mode override, preserves explicit off on disk, and clears back to inherit",
+    () =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        const project = ProjectId.make("project-memory-1");
+
+        yield* serverSettings.updateSettings({
+          projectSettingsOverrides: {
+            [project]: { defaultAutoPull: true },
+          },
+        });
+
+        const explicitOff = yield* serverSettings.updateProjectMemoryMode(project, "off");
+        assert.deepStrictEqual(explicitOff.projectSettingsOverrides[project], {
+          defaultAutoPull: true,
+          projectMemoryMode: "off",
+        });
+
+        const persisted = JSON.parse(
+          yield* fileSystem.readFileString(serverConfig.settingsPath),
+        ) as {
+          projectSettingsOverrides?: Record<string, Record<string, unknown>>;
+        };
+        assert.equal(persisted.projectSettingsOverrides?.[project]?.projectMemoryMode, "off");
+
+        const cleared = yield* serverSettings.updateProjectMemoryMode(project, null);
+        assert.deepStrictEqual(cleared.projectSettingsOverrides[project], {
+          defaultAutoPull: true,
+        });
+      }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect(
     "reads MCP servers pasted into settings.json as written, showing their secrets redacted",
     () =>
       Effect.gen(function* () {

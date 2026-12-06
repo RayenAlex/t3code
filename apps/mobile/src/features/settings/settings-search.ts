@@ -107,6 +107,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`delete project`,
     msg({ context: "settings search keyword" })`pin`,
     msg({ context: "settings search keyword" })`pinned projects`,
+    msg({ context: "settings search keyword" })`project memory`,
+    msg({ context: "settings search keyword" })`memory`,
   ],
   SettingsOrganization: [
     msg({ context: "settings search keyword" })`language`,

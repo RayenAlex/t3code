@@ -1,4 +1,5 @@
 import type { AgentFeedbackMode } from "@t3tools/contracts";
+import type { ProviderAdapterV2AppContextEntry } from "@t3tools/provider-core/server/ProviderAdapter";
 import type { V2TurnStartParams__AdditionalContextEntry } from "effect-codex-app-server/schema";
 import { buildRuntimeInstructions } from "@t3tools/provider-core/server/runtimeInstructions";
 
@@ -67,4 +68,92 @@ export function buildCodexAdditionalContext(
     },
     ...(tools ? { t3_code_tools: { kind: "application", value: tools } } : {}),
   };
+}
+
+const utf8TextEncoder = new TextEncoder();
+
+export interface CodexUntrustedAppContextEntry {
+  readonly key: string;
+  readonly value: string;
+}
+
+export function replaceLoneSurrogates(text: string): string {
+  let result = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = index + 1 < text.length ? text.charCodeAt(index + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        result += text.slice(index, index + 2);
+        index += 1;
+      } else {
+        result += "\uFFFD";
+      }
+      continue;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      result += "\uFFFD";
+      continue;
+    }
+    result += text[index]!;
+  }
+  return result;
+}
+
+export function escapeCodexUntrustedXml(text: string): string {
+  return replaceLoneSurrogates(text)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;");
+}
+
+export function splitUtf8ByCodePoints(
+  text: string,
+  maxBytes = CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+): ReadonlyArray<string> {
+  if (!Number.isFinite(maxBytes) || maxBytes < 1) {
+    throw new RangeError(`maxBytes must be a positive finite number, got ${maxBytes}`);
+  }
+  const normalized = replaceLoneSurrogates(text);
+  if (normalized === "") {
+    return [""];
+  }
+  const chunks: Array<string> = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const codePoint of normalized) {
+    const cpBytes = utf8TextEncoder.encode(codePoint).length;
+    if (currentBytes + cpBytes > maxBytes && current !== "") {
+      chunks.push(current);
+      current = codePoint;
+      currentBytes = cpBytes;
+    } else {
+      current += codePoint;
+      currentBytes += cpBytes;
+    }
+  }
+  if (current !== "") {
+    chunks.push(current);
+  }
+  return chunks;
+}
+
+export function formatCodexUntrustedAppContextEntries(
+  entries: ReadonlyArray<ProviderAdapterV2AppContextEntry>,
+  maxBytes = CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES,
+): ReadonlyArray<CodexUntrustedAppContextEntry> {
+  const formatted: Array<CodexUntrustedAppContextEntry> = [];
+  for (const entry of entries) {
+    const escaped = escapeCodexUntrustedXml(entry.text);
+    const chunks = splitUtf8ByCodePoints(escaped, maxBytes);
+    for (const [index, chunk] of chunks.entries()) {
+      const key =
+        chunks.length === 1 ? entry.key : `${entry.key}_${String(index + 1).padStart(2, "0")}`;
+      formatted.push({
+        key,
+        value: chunk,
+      });
+    }
+  }
+  return formatted;
 }

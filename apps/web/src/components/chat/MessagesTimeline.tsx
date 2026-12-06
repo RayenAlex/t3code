@@ -22,6 +22,8 @@ import {
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2TurnItem,
+  type ProjectMemoryEntry,
+  type ProjectMemoryEntryId,
   type RunAttemptId,
   type ServerProviderSkill,
   type RunId,
@@ -315,6 +317,8 @@ interface MessagesTimelineProps {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
   }) => Promise<void>;
+  projectMemoryEntriesByRunId?: ReadonlyMap<RunId, ReadonlyArray<ProjectMemoryEntry>> | undefined;
+  onOpenProjectMemoryEntry?: ((entryId: ProjectMemoryEntryId) => void) | undefined;
   supportsConversationRollback: boolean;
   threadStartCheckpointAvailable?: boolean;
   availableRevertTurnCounts?: ReadonlySet<number> | undefined;
@@ -421,6 +425,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
   parentThreadLink = null,
   workflowOpening = null,
   onForkFromRun,
+  projectMemoryEntriesByRunId,
+  onOpenProjectMemoryEntry,
   supportsConversationRollback,
   threadStartCheckpointAvailable = false,
   availableRevertTurnCounts,
@@ -1133,6 +1139,8 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onRetryWorkspacePreparation: onRetryWorkspacePreparation ?? null,
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
+    projectMemoryEntriesByRunId,
+    onOpenProjectMemoryEntry,
     workGroupViewState,
   };
   const compactionAwaitingRow =

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PROJECT_MEMORY_MODE,
   type DisabledSkills,
   type DisabledSkillsProjectOverride,
   type McpServerConfig,
@@ -9,6 +10,8 @@ import {
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectFileBackedSettingKey,
   type ProjectId,
+  type ProjectMemoryMode,
+  type ProjectMemoryModeOrigin,
   type ProjectScopedServerSettingKey,
   type ProjectSettingsOverrides,
   resolveProjectProviderInstanceEnabled,
@@ -142,6 +145,8 @@ function resolveProjectOverrides(
     const value = overrides[key];
     // Forward-compatible decoding can leave a present undefined, which is not an override.
     if (value === undefined) continue;
+    // Project memory mode is non-nullable; treat a raw null override as inherit rather than clobbering.
+    if (key === "projectMemoryMode" && value === null) continue;
     // Sparse per-name overrides: the project adds to and switches the
     // environment's entries instead of replacing the whole value, so a server
     // or skill added to the environment later still reaches the project.
@@ -319,5 +324,41 @@ export function resolveWorktreeCleanup(
     worktreeOnMerge,
     worktreeOnDelete,
     worktreeUnchanged,
+  };
+}
+
+export interface ResolvedProjectMemoryMode {
+  readonly mode: ProjectMemoryMode;
+  readonly source: ProjectSettingSource;
+  /** Distinguishes built-in default ("off"), inherited environment mode, and explicit project override. */
+  readonly origin: ProjectMemoryModeOrigin;
+  readonly explicitOff: boolean;
+}
+
+export function resolveProjectMemoryMode(
+  settings: ServerSettings,
+  projectId: ProjectId | null,
+): ResolvedProjectMemoryMode {
+  const resolved = resolveProjectSettings(settings, projectId);
+  const override = resolved.overrides.projectMemoryMode;
+  const hasProjectOverride =
+    projectId !== null &&
+    Object.hasOwn(resolved.overrides, "projectMemoryMode") &&
+    override !== undefined &&
+    override !== null;
+  if (hasProjectOverride) {
+    return {
+      mode: resolved.settings.projectMemoryMode,
+      source: "project",
+      origin: "project",
+      explicitOff: resolved.settings.projectMemoryMode === "off",
+    };
+  }
+  const mode = resolved.settings.projectMemoryMode;
+  return {
+    mode,
+    source: resolved.sources.projectMemoryMode,
+    origin: mode === DEFAULT_PROJECT_MEMORY_MODE ? "default" : "inherit",
+    explicitOff: false,
   };
 }

@@ -20,6 +20,9 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
+import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
+import * as ProjectMemoryDelivery from "../projectMemory/ProjectMemoryDelivery.ts";
+import * as ProjectMemoryService from "../projectMemory/ProjectMemoryService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -125,6 +128,14 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
+    const projectMemory = yield* Effect.serviceOption(ProjectMemoryService.ProjectMemoryService);
+    const projectMemoryAccessPolicy = yield* Effect.serviceOption(
+      ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy,
+    );
+    const projectMemoryDeps: ProjectMemoryDelivery.ProjectMemoryDeliveryDeps = {
+      projectMemory,
+      accessPolicy: projectMemoryAccessPolicy,
+    };
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -452,6 +463,44 @@ export const layer: Layer.Layer<
             mcpAppModelContext,
             input.threadId,
           );
+          const steerThreadRecord =
+            Option.isSome(projectMemoryDeps.projectMemory) &&
+            Option.isSome(projectMemoryDeps.accessPolicy)
+              ? yield* projections.getThreadRecords(input.threadId, []).pipe(
+                  Effect.map((projection) => projection.thread),
+                  Effect.orElseSucceed(() => undefined),
+                )
+              : undefined;
+          let preparedProjectMemory:
+            | ProjectMemoryDelivery.PreparedProjectMemoryDelivery
+            | undefined;
+          if (steerThreadRecord !== undefined) {
+            yield* ProjectMemoryDelivery.handleClearSlashCommandForProjectMemory(
+              projectMemoryDeps,
+              {
+                projectId: steerThreadRecord.projectId,
+                threadId: input.threadId,
+                providerThread: loaded.providerThread,
+                message,
+              },
+            );
+            preparedProjectMemory = yield* ProjectMemoryDelivery.prepareTurnProjectMemoryDelivery(
+              projectMemoryDeps,
+              {
+                projectId: steerThreadRecord.projectId,
+                threadId: input.threadId,
+                providerThread: loaded.providerThread,
+                session: loaded.session.value,
+                message,
+                freshContext: run.freshContext === true,
+                markInFlight: true,
+              },
+            );
+          }
+          const combinedAppContext = ProjectMemoryDelivery.mergeProjectMemoryIntoAppContext(
+            appContext,
+            preparedProjectMemory?.entry ?? null,
+          );
           yield* loaded.session.value
             .steerTurn({
               threadId: input.threadId,
@@ -461,7 +510,7 @@ export const layer: Layer.Layer<
               ...(input.modelSelection === undefined
                 ? {}
                 : { modelSelection: input.modelSelection }),
-              ...(appContext.length === 0 ? {} : { appContext }),
+              ...(combinedAppContext.length === 0 ? {} : { appContext: combinedAppContext }),
               message: {
                 messageId: message.id,
                 text: withMessageSenderNote(
@@ -483,6 +532,20 @@ export const layer: Layer.Layer<
               },
             })
             .pipe(
+              Effect.onError(() =>
+                preparedProjectMemory?.mutatedToPending && preparedProjectMemory.snapshot !== null
+                  ? ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+                      environmentId: preparedProjectMemory.snapshot.environmentId,
+                      projectId: preparedProjectMemory.snapshot.projectId,
+                      threadId: input.threadId,
+                      providerThread: loaded.providerThread,
+                      deliveryState: preparedProjectMemory.previousDeliveryState ?? "dropped",
+                      expectedRevision: preparedProjectMemory.snapshot.revision,
+                      expectedGeneration: preparedProjectMemory.snapshot.generation,
+                      onlyIfCurrentStateIn: ["pending"],
+                    })
+                  : Effect.void,
+              ),
               Effect.catchTags({
                 ProviderAdapterSteerDeclinedError: (cause) =>
                   Effect.fail(

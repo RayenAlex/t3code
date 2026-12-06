@@ -29,6 +29,15 @@ export type {
   CommitMessageGenerationResult,
   PrContentGenerationInput,
   PrContentGenerationResult,
+  ProjectMemoryExtractedCandidate,
+  ProjectMemoryExtractionCheckpointFileInput,
+  ProjectMemoryExtractionCheckpointSummary,
+  ProjectMemoryExtractionConversationHighlight,
+  ProjectMemoryExtractionExistingEntry,
+  ProjectMemoryExtractionFileAnchor,
+  ProjectMemoryExtractionInput,
+  ProjectMemoryExtractionNoteInput,
+  ProjectMemoryExtractionResult,
   ReviewGuideGenerationInput,
   ReviewGuideGenerationResult,
   ThreadTitleGenerationInput,
@@ -41,13 +50,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
   "t3/textGeneration/TextGeneration",
 ) {}
 
-type TextGenerationOp =
-  | "generateCommitMessage"
-  | "generatePrContent"
-  | "generateBranchName"
-  | "generateThreadTitle"
-  | "generateReviewGuide"
-  | "generateTranscriptionPostProcessing";
+type TextGenerationOp = TextGenerationOperations.Operation;
 
 const resolveInstance = (
   registry: ProviderInstanceRegistry.ProviderInstanceRegistry["Service"],
@@ -105,6 +108,59 @@ export const make = Effect.gen(function* () {
     const now = DateTime.toEpochMillis(yield* DateTime.now);
     const selected = snapshots.find((provider) => provider.instanceId === selection.instanceId);
     const selectedDisabled = selected?.enabled === false;
+    if (operation === "extractProjectMemory") {
+      if (selectedDisabled) {
+        return yield* new TextGenerationError({
+          operation,
+          detail: `Provider instance '${selection.instanceId}' is disabled.`,
+        });
+      }
+      if (selected?.enabled === true) {
+        if (selected.auth.status === "unauthenticated") {
+          return yield* new TextGenerationError({
+            operation,
+            detail: `Provider instance '${selection.instanceId}' is unauthenticated. Sign in first.`,
+          });
+        }
+        if (selected.status === "error" && !selected.installed) {
+          return yield* new TextGenerationError({
+            operation,
+            detail: `Provider instance '${selection.instanceId}' is not installed.`,
+          });
+        }
+        if (
+          selected.models.find((model) => model.slug === selection.model)
+            ?.supportsTextGeneration === false
+        ) {
+          return yield* new TextGenerationError({
+            operation,
+            detail: `Model '${selection.model}' on provider instance '${selection.instanceId}' does not support text generation.`,
+          });
+        }
+        if (!isProviderTextGenerationCapable(selected)) {
+          const registered = yield* registry.getInstance(selection.instanceId);
+          if (!registered) {
+            return yield* new TextGenerationError({
+              operation,
+              detail: `Provider instance '${selection.instanceId}' does not support application text generation.`,
+            });
+          }
+          return yield* invoke(registered.textGeneration, selection);
+        }
+        if (exhaustedUsageWindow(selected, now, selection.model)) {
+          return yield* new TextGenerationError({
+            operation,
+            detail: `Provider instance '${selection.instanceId}' usage limit exhausted for model '${selection.model}'.`,
+          });
+        }
+      }
+      return yield* installationGate.execute(
+        selection.instanceId,
+        resolveInstance(registry, operation, selection.instanceId).pipe(
+          Effect.flatMap((service) => invoke(service, selection)),
+        ),
+      );
+    }
     // Only a failed probe counts: a pending one is also not installed yet.
     const unusable =
       textGeneratorCannotRun ||
@@ -238,6 +294,20 @@ export const make = Effect.gen(function* () {
               modelSelection,
             });
           }),
+      );
+    }),
+    extractProjectMemory: Effect.fn("TextGeneration.extractProjectMemory")(function (input) {
+      return generate(
+        "extractProjectMemory",
+        input.modelSelection,
+        input.projectId,
+        (service, modelSelection) => service.extractProjectMemory({ ...input, modelSelection }),
+      ).pipe(
+        Effect.retry({
+          times: TextGenerationOperations.PROJECT_MEMORY_EXTRACTION_MAX_RETRIES,
+          schedule: TextGenerationOperations.projectMemoryExtractionRetrySchedule(),
+          while: TextGenerationOperations.isRetryableProjectMemoryTextGenerationFailure,
+        }),
       );
     }),
   });

@@ -55,7 +55,9 @@ import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
+import { type ProjectMemoryEntryId } from "@t3tools/contracts";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
+import { useThreadMemoryEntriesByRunId } from "./chat/ThreadMemoryCaptureChip";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
@@ -2695,6 +2697,7 @@ export default function ChatView(props: ChatViewProps) {
     addDeviceSurfaceStable,
     addDiffSurfaceStable,
     addFilesSurfaceStable,
+    addProjectMemorySurfaceStable,
     addPullRequestSurfaceStable,
     addPullRequestsSurfaceStable,
     closePreviewPanelStable,
@@ -2705,6 +2708,8 @@ export default function ChatView(props: ChatViewProps) {
     moveRightPanelSurfacesStable,
     onOpenToolDiffStable,
     openChangesFromThreadPanelStable,
+    openDiffFromProjectMemoryStable,
+    openFileFromProjectMemoryStable,
     openFileSurfaceStable,
     toggleRightPanelMaximizedStable,
     toggleRightPanelStable,
@@ -2736,6 +2741,25 @@ export default function ChatView(props: ChatViewProps) {
     onDiffPanelOpen,
   });
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
+  const projectMemoryAvailable = activeProject !== null && !activeProjectIsScratch;
+  const projectMemoryEntriesByRunId = useThreadMemoryEntriesByRunId({
+    enabled: !embedded && isServerThread && projectMemoryAvailable,
+    environmentId: activeThread?.environmentId ?? null,
+    projectId: activeProject?.id ?? null,
+    threadId: activeThread?.id ?? null,
+    mode: activeProjectSettings.settings.projectMemoryMode,
+  });
+  const openProjectMemoryEntry = (entryId: ProjectMemoryEntryId) => {
+    if (!activeThreadRef || !activeProject) return;
+    useRightPanelStore.getState().openProjectMemory(activeThreadRef, {
+      environmentId: activeThreadRef.environmentId,
+      projectId: activeProject.id,
+      activeTab: "markdown",
+      markdownSubView: "rendered",
+      focusEntryId: entryId,
+    });
+  };
+  const openProjectMemoryEntryStable = useStableCallback(openProjectMemoryEntry);
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -3723,6 +3747,13 @@ export default function ChatView(props: ChatViewProps) {
         onAttachFile: canAttachPreviewFile ? onAttachPreviewFile : undefined,
         onPendingChange: handleFilePendingChangeStable,
       }}
+      projectMemory={{
+        projectId: activeProject?.id ?? null,
+        projectName: activeProject?.title ?? null,
+        isServerThread,
+        onOpenFile: openFileFromProjectMemoryStable,
+        onOpenDiff: openDiffFromProjectMemoryStable,
+      }}
     />
   ) : null;
   const panelToggleControlProps = {
@@ -3978,6 +4009,12 @@ export default function ChatView(props: ChatViewProps) {
                   onOpenToolDiff={parentPanel?.openToolDiff ?? onOpenToolDiffStable}
                   // A fork would promote the side chat.
                   {...(embedded ? {} : { onForkFromRun: onForkFromRunStable })}
+                  {...(embedded || !projectMemoryAvailable
+                    ? {}
+                    : {
+                        projectMemoryEntriesByRunId,
+                        onOpenProjectMemoryEntry: openProjectMemoryEntryStable,
+                      })}
                   onOpenThread={onOpenRelatedThreadStable}
                   parentThreadLink={parentThreadLink}
                   workflowOpening={workflowOpening}
@@ -4549,6 +4586,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequest={addPullRequestSurfaceStable}
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
+          onAddProjectMemory={addProjectMemorySurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
@@ -4557,6 +4595,7 @@ export default function ChatView(props: ChatViewProps) {
           pullRequestAvailable={pullRequestSurfaceAvailable}
           pullRequestsAvailable={linkedItemsSurfaceAvailable}
           deviceAvailable={activeThreadRef !== null}
+          projectMemoryAvailable={projectMemoryAvailable}
           sideChatAvailable={sideChat.available}
           sideChatDisabledReason={sideChatDisabledReason}
         >

@@ -1,28 +1,64 @@
 import {
   CheckpointScopeId,
   CommandId,
+  type EnvironmentId,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointScope,
   type OrchestrationV2ExecutionNode,
+  type OrchestrationV2LinkOrigin,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2Run,
   type OrchestrationV2TurnItem,
+  PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN,
+  ProjectId,
   RunId,
   ThreadId,
+  linkOriginIsFenced,
 } from "@t3tools/contracts";
+import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
 
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
+import * as ProjectMemoryCaptureWorker from "../projectMemory/ProjectMemoryCaptureWorker.ts";
+import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+
+const DEFAULT_LOCAL_ENVIRONMENT_ID = "environment:local" as EnvironmentId;
+
+function isThreadPayloadIsolated(payloadJson: string): boolean {
+  try {
+    const parsed: unknown = JSON.parse(payloadJson);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return false;
+    }
+    const record = parsed as {
+      readonly guestShare?: unknown;
+      readonly linkOrigin?: OrchestrationV2LinkOrigin | null;
+    };
+    if (record.guestShare !== null && record.guestShare !== undefined) {
+      return true;
+    }
+    return record.linkOrigin != null && linkOriginIsFenced(record.linkOrigin);
+  } catch {
+    return false;
+  }
+}
 
 // Git processes are already capped server-wide; this keeps one thread from taking every slot.
 const REPOSITORY_CAPTURE_CONCURRENCY = 6;
@@ -68,6 +104,42 @@ export const layer: Layer.Layer<
     const ids = yield* IdAllocator.IdAllocatorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const serverSettings = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerSettings.ServerSettingsService),
+    );
+    const serverConfig = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerConfig.ServerConfig),
+    );
+    const fileSystem = Option.getOrUndefined(yield* Effect.serviceOption(FileSystem.FileSystem));
+    const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
+    const environmentIdentity = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity),
+    );
+    const managedFolders = Option.getOrUndefined(
+      yield* Effect.serviceOption(ManagedProjectFolders.ManagedProjectFolders),
+    );
+    const captureSignal = Option.getOrUndefined(
+      yield* Effect.serviceOption(ProjectMemoryCaptureWorker.ProjectMemoryCaptureSignal),
+    );
+
+    const resolveEnvironmentId = Effect.fnUntraced(function* () {
+      if (environmentIdentity !== undefined) {
+        return yield* environmentIdentity.getEnvironmentId;
+      }
+      if (serverConfig !== undefined && fileSystem !== undefined) {
+        const exists = yield* fileSystem
+          .exists(serverConfig.environmentIdPath)
+          .pipe(Effect.orElseSucceed(() => false));
+        if (exists) {
+          const raw = yield* fileSystem.readFileString(serverConfig.environmentIdPath).pipe(
+            Effect.map((value) => value.trim()),
+            Effect.orElseSucceed(() => ""),
+          );
+          if (raw.length > 0) return raw as EnvironmentId;
+        }
+      }
+      return DEFAULT_LOCAL_ENVIRONMENT_ID;
+    });
 
     const execute = Effect.fn("orchestrationV2.checkpointCapture.execute")(function* (input: {
       readonly threadId: ThreadId;
@@ -279,6 +351,192 @@ export const layer: Layer.Layer<
           const settledStatus =
             stopRequest === undefined ? ("completed" as const) : ("interrupted" as const);
           const settlesRun = legacyWaiting || stopRequest !== undefined;
+          const finalRunStatus = settlesRun ? settledStatus : currentRun.status;
+          const settings =
+            finalRunStatus === "completed" && serverSettings !== undefined
+              ? yield* serverSettings.getSettings.pipe(Effect.orElseSucceed(() => undefined))
+              : undefined;
+          const environmentId =
+            settings !== undefined ? yield* resolveEnvironmentId() : DEFAULT_LOCAL_ENVIRONMENT_ID;
+          const readyScopeCandidates: Array<ProjectMemoryCaptureWorker.ProjectMemoryCaptureScopeEvidence> =
+            [];
+          if (checkpoint.status === "ready" && checkpoint.files.length > 0) {
+            readyScopeCandidates.push({
+              scopeId: scope.id,
+              scopeKind: scope.kind,
+              cwd: scope.cwd,
+              repositoryPath: scope.repositoryPath ?? null,
+              checkpointId: checkpoint.id,
+              status: "ready",
+              ordinalWithinScope: checkpoint.ordinalWithinScope,
+              baselineOrdinalWithinScope,
+              baselineRef: baselineCheckpoint?.ref ?? threadStartCheckpoint?.ref ?? null,
+              endRef: checkpoint.ref,
+              files: checkpoint.files.map((file) => ({
+                path: file.path,
+                additions: file.additions,
+                deletions: file.deletions,
+                kind: file.kind,
+              })),
+            });
+          }
+          for (const repoCapture of repositoryCaptures.flat()) {
+            if (
+              repoCapture.checkpoint.status === "ready" &&
+              repoCapture.checkpoint.files.length > 0
+            ) {
+              readyScopeCandidates.push({
+                scopeId: repoCapture.checkpoint.scopeId,
+                scopeKind: repoCapture.scope?.kind ?? "repository",
+                cwd: repoCapture.scope?.cwd ?? null,
+                repositoryPath: repoCapture.scope?.repositoryPath ?? null,
+                checkpointId: repoCapture.checkpoint.id,
+                status: "ready",
+                ordinalWithinScope: repoCapture.checkpoint.ordinalWithinScope,
+                baselineOrdinalWithinScope,
+                baselineRef: repoCapture.baseline?.ref ?? null,
+                endRef: repoCapture.checkpoint.ref,
+                files: repoCapture.checkpoint.files.map((file) => ({
+                  path: file.path,
+                  additions: file.additions,
+                  deletions: file.deletions,
+                  kind: file.kind,
+                })),
+              });
+            }
+          }
+          let enqueuedCaptureTask = false;
+          const enqueueCaptureInTx = Effect.fn("CheckpointCaptureService.enqueueCaptureInTx")(
+            function* (txSql: SqlClient.SqlClient) {
+              if (settings === undefined) return;
+              const runRows = yield* txSql<{ readonly status: string }>`
+                SELECT status
+                FROM orchestration_v2_projection_runs
+                WHERE run_id = ${run.id} AND thread_id = ${input.threadId}
+                LIMIT 1
+              `;
+              if (runRows[0]?.status !== "completed") return;
+
+              const threadRows = yield* txSql<{
+                readonly projectId: string;
+                readonly deletedAt: string | null;
+                readonly payloadJson: string;
+              }>`
+                SELECT
+                  project_id AS "projectId",
+                  deleted_at AS "deletedAt",
+                  payload_json AS "payloadJson"
+                FROM orchestration_v2_projection_threads
+                WHERE thread_id = ${input.threadId}
+                LIMIT 1
+              `;
+              const threadRow = threadRows[0];
+              if (
+                threadRow === undefined ||
+                threadRow.deletedAt !== null ||
+                isThreadPayloadIsolated(threadRow.payloadJson)
+              ) {
+                return;
+              }
+              const effectiveProjectId = ProjectId.make(threadRow.projectId);
+              if (resolveProjectMemoryMode(settings, effectiveProjectId).mode !== "auto") {
+                return;
+              }
+              if (managedFolders !== undefined) {
+                const isScratch = yield* managedFolders
+                  .isScratchProject(effectiveProjectId)
+                  .pipe(Effect.orElseSucceed(() => false));
+                if (isScratch) return;
+              }
+              const projectRows = yield* txSql<{
+                readonly workspaceRoot: string;
+                readonly archivedAt: string | null;
+                readonly deletedAt: string | null;
+              }>`
+                SELECT
+                  workspace_root AS "workspaceRoot",
+                  archived_at AS "archivedAt",
+                  deleted_at AS "deletedAt"
+                FROM projection_projects
+                WHERE project_id = ${effectiveProjectId}
+                LIMIT 1
+              `;
+              const projectRow = projectRows[0];
+              if (projectRow !== undefined) {
+                if (projectRow.deletedAt !== null || projectRow.archivedAt !== null) return;
+                if (
+                  serverConfig !== undefined &&
+                  path !== undefined &&
+                  path.resolve(projectRow.workspaceRoot) ===
+                    scratchFolderRoot(serverConfig.baseDir, path)
+                ) {
+                  return;
+                }
+              }
+
+              const noteRows = yield* txSql<{ readonly noteId: string }>`
+                SELECT note_id AS "noteId"
+                FROM project_memory_notes
+                WHERE environment_id = ${environmentId}
+                  AND project_id = ${effectiveProjectId}
+                  AND thread_id = ${input.threadId}
+                  AND status = 'pending'
+                  AND (run_id IS NULL OR run_id = ${run.id})
+                ORDER BY created_at ASC, note_id ASC
+                LIMIT ${PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN}
+              `;
+              const explicitNoteIds = noteRows.map((row) => row.noteId);
+              if (readyScopeCandidates.length === 0 && explicitNoteIds.length === 0) {
+                return;
+              }
+
+              const resolvedScopes: Array<ProjectMemoryCaptureWorker.ProjectMemoryCaptureScopeEvidence> =
+                [];
+              for (const candidateScope of readyScopeCandidates) {
+                let baselineRef = candidateScope.baselineRef;
+                if (baselineRef === null) {
+                  const baselineRows = yield* txSql<{ readonly ref: string | null }>`
+                    SELECT json_extract(payload_json, '$.ref') AS ref
+                    FROM orchestration_v2_projection_checkpoints
+                    WHERE scope_id = ${candidateScope.scopeId}
+                      AND ordinal_within_scope = ${candidateScope.baselineOrdinalWithinScope}
+                      AND status = 'ready'
+                    LIMIT 1
+                  `;
+                  baselineRef = baselineRows[0]?.ref ?? null;
+                }
+                resolvedScopes.push({ ...candidateScope, baselineRef });
+              }
+
+              const evidence: ProjectMemoryCaptureWorker.ProjectMemoryCaptureEvidencePayload = {
+                version: 1,
+                primaryScopeId: resolvedScopes[0]?.scopeId ?? scope.id,
+                primaryBaselineRef: resolvedScopes[0]?.baselineRef ?? null,
+                primaryEndRef:
+                  resolvedScopes[0]?.endRef ??
+                  (checkpoint.status === "ready" ? checkpoint.ref : null),
+                scopes: resolvedScopes,
+              };
+
+              const enqueued = yield* ProjectMemoryCaptureWorker.enqueueProjectMemoryCaptureInTx(
+                txSql,
+                {
+                  environmentId,
+                  projectId: effectiveProjectId,
+                  threadId: input.threadId,
+                  runId: run.id,
+                  attemptId: currentRun.activeAttemptId,
+                  runOrdinal: currentRun.ordinal,
+                  providerDriver: providerThread.driver,
+                  providerInstanceId: currentRun.providerInstanceId,
+                  evidence,
+                  explicitNoteIds,
+                  createdAt: DateTime.formatIso(capturedAt),
+                },
+              );
+              enqueuedCaptureTask = enqueued.enqueued;
+            },
+          );
           // Omit delegatedCompletion to preserve cohort writes made after capture loaded the run.
           const { delegatedCompletion: _delegatedCompletion, ...runWithoutDelegatedCompletion } =
             currentRun;
@@ -288,6 +546,17 @@ export const layer: Layer.Layer<
             commandType: "checkpoint.capture",
             acceptedAt: capturedAt,
             effects: [],
+            ...(finalRunStatus === "completed" && settings !== undefined
+              ? {
+                  onCommitInTransaction: ({ sql: txSql }) => enqueueCaptureInTx(txSql),
+                  afterCommit:
+                    captureSignal === undefined
+                      ? Effect.void
+                      : Effect.suspend(() =>
+                          enqueuedCaptureTask ? captureSignal.notifyAvailable() : Effect.void,
+                        ),
+                }
+              : {}),
             events: [
               // Root records come last: a client that takes the latest ordinal-0 baseline gets the thread's.
               ...repositoryEvents.flat(),

@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
+import { PROJECT_MEMORY_MAX_PAGE_LIMIT } from "./projectMemory.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 describe("WebSocket RPC contracts", () => {
@@ -78,5 +79,36 @@ describe("WebSocket RPC contracts", () => {
 
     expect(Exit.isSuccess(decode({ ...request, path: null }))).toBe(true);
     expect(Exit.isFailure(decode({ ...request, path: "/repo/.git/hooks" }))).toBe(true);
+  });
+
+  it("registers bounded project memory RPCs in WsRpcGroup", () => {
+    const methods = [
+      WS_METHODS.projectMemoryGetSummary,
+      WS_METHODS.projectMemoryListEntries,
+      WS_METHODS.projectMemoryGetFrozenSnapshot,
+      WS_METHODS.projectMemorySetMode,
+      WS_METHODS.projectMemoryArchiveEntry,
+      WS_METHODS.projectMemoryRestoreEntry,
+      WS_METHODS.projectMemoryClear,
+      WS_METHODS.projectMemoryRestoreCleared,
+      WS_METHODS.projectMemoryPurge,
+      WS_METHODS.projectMemoryExportMarkdown,
+      WS_METHODS.projectMemoryImportMarkdown,
+    ] as const;
+    for (const method of methods) {
+      expect(WsRpcGroup.requests.has(method)).toBe(true);
+    }
+
+    const listEntries = WsRpcGroup.requests.get(WS_METHODS.projectMemoryListEntries);
+    if (listEntries === undefined) throw new Error("projectMemory.listEntries is not registered");
+    const decodeList = Schema.decodeUnknownExit(listEntries.payloadSchema);
+    expect(
+      Exit.isSuccess(decodeList({ projectId: "project-1", limit: PROJECT_MEMORY_MAX_PAGE_LIMIT })),
+    ).toBe(true);
+    expect(
+      Exit.isFailure(
+        decodeList({ projectId: "project-1", limit: PROJECT_MEMORY_MAX_PAGE_LIMIT + 1 }),
+      ),
+    ).toBe(true);
   });
 });

@@ -140,6 +140,8 @@ import * as ServerOwnership from "./serverOwnership.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
 import { hasCloudPublicConfig } from "./cloud/publicConfig.ts";
 import * as ServerSettings from "./serverSettings.ts";
+import * as ProjectMemoryCaptureWorker from "./projectMemory/ProjectMemoryCaptureWorker.ts";
+import * as ProjectMemoryExtractor from "./projectMemory/ProjectMemoryExtractor.ts";
 import * as ManagedLimits from "./policy/managedLimits.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
@@ -775,6 +777,10 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     Layer.provide(layerServerRestart),
   ),
   layerThreadPullRequestWorker,
+  ProjectMemoryCaptureWorker.layerDaemon.pipe(
+    Layer.provide(ProjectMemoryCaptureWorker.layer),
+    Layer.provide(ProjectMemoryExtractor.layer),
+  ),
   KeepAwake.layer,
   DelegatedTaskAnalytics.layer,
   Layer.effectDiscard(

@@ -346,6 +346,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             -- Title generation has its own lane and needs nothing the purge removes.
             AND effect.effect_type NOT IN ('thread-content.purge', 'thread-title.generate')
         )
+        -- Unconsumed project memory capture tasks still read the thread's runs, checkpoints,
+        -- and notes; a later purge or sweep cleans up once the worker settles or cancels them.
+        AND NOT EXISTS (
+          SELECT 1 FROM project_memory_capture_queue AS capture
+          WHERE capture.thread_id = thread.thread_id
+            AND capture.status IN ('pending', 'running')
+        )
         -- A live parent settles its delegated task from this child's runs.
         AND NOT EXISTS (
           SELECT 1 FROM orchestration_v2_projection_subagents AS task
@@ -513,6 +520,13 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           END,
             last_error = NULL
           WHERE thread_id = ${threadId} AND status = 'failed' AND ${stillDeleted}
+        `;
+        // Unconsumed/cancelled notes hold conversation-derived text; consumed ones stay for project audit.
+        yield* sql`
+          DELETE FROM project_memory_notes
+          WHERE thread_id = ${threadId}
+            AND status IN ('pending', 'cancelled', 'dropped')
+            AND ${stillDeleted}
         `;
         // Its v1 events then go with the imported-history prune, and no import refills it.
         yield* sql`

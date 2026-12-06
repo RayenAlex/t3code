@@ -78,6 +78,7 @@ import { useSwipeRowDormant } from "../home/swipe-row-activation";
 import { ThreadSwipeable } from "../home/thread-swipe-actions";
 import { buildThreadTitleRegenerationMenuItems } from "./thread-title-regeneration-menu";
 import { useCanMoveThreadWorkspace } from "./useThreadWorkspace";
+import { projectMemoryEnvironment } from "../../state/projectMemory";
 import { canTurnThreadIntoProject, turnThreadIntoProject } from "./turnThreadIntoProject";
 import { threadCanArchive } from "../home/threadArchive";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -1097,6 +1098,11 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     thread.lineage.relationshipToParent !== "subagent" &&
     threadCanStartHandoff(thread.handoff) &&
     thread.archivedAt === null;
+  const canReadProjectMemory = useAtomValue(
+    projectMemoryEnvironment.permissions.canRead(thread.environmentId),
+  );
+  const canOpenProjectMemory =
+    canReadProjectMemory && props.project !== null && props.project.isScratch !== true;
   const navigation = useNavigation();
   const handleOpenIssues = useCallback(() => {
     if (issueCount === 1 && firstIssue) {
@@ -1300,6 +1306,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         : []),
       { id: "copy-thread", title: gt`Copy thread`, image: "text.bubble" },
       { id: "copy-thread-id", title: gt`Copy thread ID`, image: "doc.on.doc" },
+      ...(canOpenProjectMemory
+        ? [{ id: "project-memory", title: gt`Project memory`, image: "brain" }]
+        : []),
       ...(canShareWithGuest
         ? [{ id: "share-guest", title: gt`Share with guest`, image: "person.badge.plus" }]
         : []),
@@ -1403,6 +1412,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     );
   }, [
     autoSettleMenuItems,
+    canOpenProjectMemory,
     canShareWithGuest,
     canContinueElsewhere,
     canMoveWorkspace,
@@ -1456,6 +1466,18 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event === "copy-thread-id") {
         copyTextWithHaptic(thread.id, { target: "thread-id" });
       }
+      if (
+        nativeEvent.event === "project-memory" &&
+        props.project !== null &&
+        props.project.isScratch !== true
+      ) {
+        navigation.navigate("ProjectMemory", {
+          environmentId: thread.environmentId,
+          projectId: props.project.id,
+          threadId: thread.id,
+          projectTitle: props.project.title,
+        });
+      }
       if (nativeEvent.event === "share-guest") {
         navigation.navigate("ThreadGuestShare", {
           environmentId: thread.environmentId,
@@ -1499,6 +1521,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       gt,
       m,
       onNewThreadOnBranch,
+      props.project,
       thread,
       navigation,
       handleArchive,

@@ -10,6 +10,7 @@ import {
   clearProjectSettingsOverrides,
   hasProjectSettingsOverrides,
   resolveNewThreadEnvMode,
+  resolveProjectMemoryMode,
   resolveProjectSettings,
   resolveSendEnvMode,
   resolveWorktreeCleanup,
@@ -363,5 +364,120 @@ describe("resolveWorktreeCleanup", () => {
       resolveWorktreeCleanup(applyServerSettingsPatch(edited, { worktreeCleanup: null }), null)
         .worktreeAfterDays,
     ).toBe(8);
+  });
+});
+
+describe("resolveProjectMemoryMode", () => {
+  it("distinguishes built-in default off, inherited environment mode, and explicit project off", () => {
+    // Default: environment off, no project override.
+    expect(
+      resolveProjectSettings(DEFAULT_SERVER_SETTINGS, projectId).settings.projectMemoryMode,
+    ).toBe("off");
+    expect(resolveProjectMemoryMode(DEFAULT_SERVER_SETTINGS, projectId)).toEqual({
+      mode: "off",
+      source: "environment",
+      origin: "default",
+      explicitOff: false,
+    });
+
+    // Inherit: environment enabled, no project override.
+    const envAuto = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectMemoryMode: "auto",
+    });
+    expect(resolveProjectSettings(envAuto, projectId).settings.projectMemoryMode).toBe("auto");
+    expect(resolveProjectSettings(envAuto, projectId).sources.projectMemoryMode).toBe(
+      "environment",
+    );
+    expect(resolveProjectMemoryMode(envAuto, projectId)).toEqual({
+      mode: "auto",
+      source: "environment",
+      origin: "inherit",
+      explicitOff: false,
+    });
+
+    // Explicit off: overrides an active environment mode only for that project.
+    const explicitOff = applyServerSettingsPatch(envAuto, {
+      projectSettingsOverrides: {
+        [projectId]: { projectMemoryMode: "off" },
+      },
+    });
+    expect(resolveProjectSettings(explicitOff, projectId).settings.projectMemoryMode).toBe("off");
+    expect(resolveProjectSettings(explicitOff, projectId).sources.projectMemoryMode).toBe(
+      "project",
+    );
+    expect(resolveProjectMemoryMode(explicitOff, projectId)).toEqual({
+      mode: "off",
+      source: "project",
+      origin: "project",
+      explicitOff: true,
+    });
+    expect(resolveProjectMemoryMode(explicitOff, otherProjectId)).toEqual({
+      mode: "auto",
+      source: "environment",
+      origin: "inherit",
+      explicitOff: false,
+    });
+
+    // Explicit off survives when environment starts at default off and later flips to auto.
+    const pinnedOffOnDefaultEnv = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectSettingsOverrides: {
+        [projectId]: { projectMemoryMode: "off" },
+      },
+    });
+    expect(resolveProjectMemoryMode(pinnedOffOnDefaultEnv, projectId)).toEqual({
+      mode: "off",
+      source: "project",
+      origin: "project",
+      explicitOff: true,
+    });
+    const afterEnvEnabled = applyServerSettingsPatch(pinnedOffOnDefaultEnv, {
+      projectMemoryMode: "read-only",
+    });
+    expect(resolveProjectMemoryMode(afterEnvEnabled, projectId)).toEqual({
+      mode: "off",
+      source: "project",
+      origin: "project",
+      explicitOff: true,
+    });
+    expect(resolveProjectMemoryMode(afterEnvEnabled, otherProjectId)).toEqual({
+      mode: "read-only",
+      source: "environment",
+      origin: "inherit",
+      explicitOff: false,
+    });
+
+    // Clearing the project override restores inheritance.
+    const cleared = applyServerSettingsPatch(afterEnvEnabled, {
+      projectSettingsOverrides: {
+        [projectId]: clearProjectSettingsOverrides(afterEnvEnabled, projectId, [
+          "projectMemoryMode",
+        ]),
+      },
+    });
+    expect(resolveProjectMemoryMode(cleared, projectId)).toEqual({
+      mode: "read-only",
+      source: "environment",
+      origin: "inherit",
+      explicitOff: false,
+    });
+  });
+
+  it("falls back to environment inheritance if a raw null override reaches resolution", () => {
+    const malformed = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectMemoryMode: "read-only" as const,
+      projectSettingsOverrides: {
+        [projectId]: { projectMemoryMode: null } as never,
+      },
+    };
+    const resolved = resolveProjectSettings(malformed, projectId);
+    expect(resolved.settings.projectMemoryMode).toBe("read-only");
+    expect(resolved.sources.projectMemoryMode).toBe("environment");
+    expect(resolveProjectMemoryMode(malformed, projectId)).toEqual({
+      mode: "read-only",
+      source: "environment",
+      origin: "inherit",
+      explicitOff: false,
+    });
   });
 });

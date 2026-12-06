@@ -14,6 +14,7 @@ import {
   mcpClientScopes,
 } from "./auth.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
+import { ProjectMemoryExportMarkdownInput } from "./projectMemory.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
 
@@ -118,12 +119,24 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectMemoryGetSummary]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectMemoryListEntries]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectMemoryGetFrozenSnapshot]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectMemorySetMode]: AuthSettingsWriteScope,
+  [WS_METHODS.projectMemoryArchiveEntry]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectMemoryRestoreEntry]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectMemoryClear]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectMemoryRestoreCleared]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectMemoryPurge]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectMemoryExportMarkdown]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectMemoryImportMarkdown]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
+const decodeProjectMemoryExport = Schema.decodeUnknownSync(ProjectMemoryExportMarkdownInput);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -153,6 +166,12 @@ export function clientRpcRequiredScopes(
   // Checking a secret source resolves a caller-named reference and applies it to providers.
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
+  }
+  if (method === WS_METHODS.projectMemoryExportMarkdown && input !== undefined) {
+    const payload = decodeProjectMemoryExport(input);
+    if (payload.writeManagedFile === true) {
+      return [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
+    }
   }
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]

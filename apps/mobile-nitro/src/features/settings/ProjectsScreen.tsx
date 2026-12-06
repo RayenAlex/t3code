@@ -34,6 +34,7 @@ import {
   ToggleRow,
 } from "./controls.tsx";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection.tsx";
+import { ProjectMemorySection } from "./ProjectMemorySection.tsx";
 
 type Navigation = StackNavigationProp<SettingsRoutes & AddProjectRoutes>;
 
@@ -253,6 +254,19 @@ function ProjectOverview(props: { readonly group: ProjectGroup<EnvironmentProjec
             members.length === 1
               ? m(msg("Repositories"))
               : m(msg`Repositories · ${{ environment: labelOf(member) ?? m(msg("Environment")) }}`)
+          }
+        />
+      ))}
+      {members.map((member) => (
+        <ProjectMemorySection
+          key={`${member.environmentId}:${member.id}:memory`}
+          member={member}
+          title={
+            members.length === 1
+              ? m(msg("Project memory"))
+              : m(
+                  msg`Project memory · ${{ environment: labelOf(member) ?? m(msg("Environment")) }}`,
+                )
           }
         />
       ))}

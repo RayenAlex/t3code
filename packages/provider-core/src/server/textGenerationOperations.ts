@@ -1,15 +1,24 @@
+import * as Cause from "effect/Cause";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import { type ChatAttachment, type ModelSelection, TextGenerationError } from "@t3tools/contracts";
+import {
+  type ChatAttachment,
+  type ModelSelection,
+  ProjectMemoryEntryId,
+  TextGenerationError,
+} from "@t3tools/contracts";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
-import type { ProviderTextGeneration } from "./textGeneration.ts";
+import type { ProjectMemoryExtractedCandidate, ProviderTextGeneration } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
+  buildProjectMemoryExtractionPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
 } from "./textGenerationPrompts.ts";
@@ -89,6 +98,149 @@ export const generatedThreadTitle = (raw: string) => {
       )
     : Effect.succeed(title);
 };
+
+export type ProjectMemoryTextGenerationFailureCategory =
+  | "auth"
+  | "quota"
+  | "invalid_output"
+  | "unsupported"
+  | "transient";
+
+export interface ProjectMemoryTextGenerationFailureClassification {
+  readonly category: ProjectMemoryTextGenerationFailureCategory;
+  readonly retryable: boolean;
+}
+
+export const PROJECT_MEMORY_EXTRACTION_MAX_RETRIES = 2;
+const PROJECT_MEMORY_EXTRACTION_RETRY_BASE_DELAY_MS = 500;
+const PROJECT_MEMORY_EXTRACTION_RETRY_MAX_DELAY_MS = 4_000;
+
+const AUTH_FAILURE_RE =
+  /\b(?:401|403|unauthenticated|unauthori[sz]ed|forbidden|auth_required|invalid[_\s-]*api[_\s-]*key)\b|rejected the (?:api key|credentials)|check (?:the provider's )?(?:sign-?in|api key)|sign in with|requires sign-?in|add [A-Z0-9_]*API_KEY/iu;
+const QUOTA_FAILURE_RE =
+  /\b(?:429|quota|insufficient_quota|usage[_\s-]*limit|rate[_\s-]*limit(?:ing|ed)?|billing|credits?\s+exhausted|usage\s+window\s+exhausted)\b/iu;
+const INVALID_OUTPUT_FAILURE_RE =
+  /\b(?:invalid structured output|unexpected output format|returned no text|empty output|empty text generation output|reached its output limit|exceeded the output limit|couldn't read|could not read|placeholder title|attempted tool work|requested a tool|wrote files during text generation)\b|must use .* format/iu;
+const UNSUPPORTED_FAILURE_RE =
+  /\b(?:does not provide application text generation|does not support(?: application)? text generation|cannot investigate|text generation is unavailable|is off\.|is disabled|not enabled|no provider instance registered|no text generation provider is available|does not allow|couldn't find that model or endpoint|rejected model|was cancelled)\b|cannot enforce workspace isolation/iu;
+
+function collectErrorTexts(node: Record<string, unknown>): ReadonlyArray<string> {
+  const texts: string[] = [];
+  for (const key of ["detail", "message"] as const) {
+    const value = node[key];
+    if (typeof value === "string" && value.length > 0) {
+      texts.push(value);
+    }
+  }
+  return texts;
+}
+
+export function classifyProjectMemoryTextGenerationFailure(
+  error: unknown,
+): ProjectMemoryTextGenerationFailureClassification {
+  let root: unknown = Cause.isCause(error) ? Cause.squash(error) : error;
+  const seen = new Set<unknown>();
+  const nodes: unknown[] = [];
+
+  for (let depth = 0; depth < 16 && root != null && !seen.has(root); depth++) {
+    seen.add(root);
+    nodes.push(root);
+    if (typeof root !== "object") break;
+    root = (root as Record<string, unknown>).cause;
+  }
+
+  // Inspect the full cause chain for terminal classes before falling back to transient retry.
+  for (const node of nodes) {
+    if (Schema.isSchemaError(node)) {
+      return { category: "invalid_output", retryable: false };
+    }
+    if (typeof node !== "object" || node === null) continue;
+    const record = node as Record<string, unknown>;
+    if (record._tag === "SchemaError") {
+      return { category: "invalid_output", retryable: false };
+    }
+    if (
+      record.requiresSignIn === true ||
+      record.providerErrorName === "ProviderAuthError" ||
+      record.statusCode === 401 ||
+      record.statusCode === 403 ||
+      (record._tag === "AcpRequestError" && record.code === -32000)
+    ) {
+      return { category: "auth", retryable: false };
+    }
+    if (record.statusCode === 429) {
+      return { category: "quota", retryable: false };
+    }
+  }
+
+  for (const node of nodes) {
+    if (typeof node === "string") {
+      if (AUTH_FAILURE_RE.test(node)) return { category: "auth", retryable: false };
+      if (QUOTA_FAILURE_RE.test(node)) return { category: "quota", retryable: false };
+      if (INVALID_OUTPUT_FAILURE_RE.test(node)) {
+        return { category: "invalid_output", retryable: false };
+      }
+      if (UNSUPPORTED_FAILURE_RE.test(node)) return { category: "unsupported", retryable: false };
+      continue;
+    }
+    if (typeof node !== "object" || node === null) continue;
+    for (const text of collectErrorTexts(node as Record<string, unknown>)) {
+      if (AUTH_FAILURE_RE.test(text)) return { category: "auth", retryable: false };
+      if (QUOTA_FAILURE_RE.test(text)) return { category: "quota", retryable: false };
+      if (INVALID_OUTPUT_FAILURE_RE.test(text)) {
+        return { category: "invalid_output", retryable: false };
+      }
+      if (UNSUPPORTED_FAILURE_RE.test(text)) return { category: "unsupported", retryable: false };
+    }
+  }
+
+  return { category: "transient", retryable: true };
+}
+
+export function isRetryableProjectMemoryTextGenerationFailure(error: unknown): boolean {
+  return classifyProjectMemoryTextGenerationFailure(error).retryable;
+}
+
+export function projectMemoryExtractionRetrySchedule() {
+  return Schedule.exponential(Duration.millis(PROJECT_MEMORY_EXTRACTION_RETRY_BASE_DELAY_MS)).pipe(
+    Schedule.modifyDelay(({ duration }) =>
+      Effect.succeed(
+        Duration.min(duration, Duration.millis(PROJECT_MEMORY_EXTRACTION_RETRY_MAX_DELAY_MS)),
+      ),
+    ),
+  );
+}
+
+export const normalizeProjectMemoryExtractionOutput = (generated: {
+  readonly entries: ReadonlyArray<{
+    readonly category: ProjectMemoryExtractedCandidate["category"];
+    readonly title: string;
+    readonly body: string;
+    readonly tags: ReadonlyArray<string>;
+    readonly files: ReadonlyArray<{
+      readonly relativePath: string;
+      readonly line: number | null;
+    }>;
+    readonly supersedesEntryId: string | null;
+  }>;
+}): { readonly entries: ReadonlyArray<ProjectMemoryExtractedCandidate> } => ({
+  entries: generated.entries.map((entry): ProjectMemoryExtractedCandidate => {
+    const trimmedSupersedes = entry.supersedesEntryId?.trim() ?? "";
+    return {
+      category: entry.category,
+      title: entry.title.trim(),
+      body: entry.body.trim(),
+      tags: entry.tags,
+      files: entry.files.map((file) =>
+        file.line !== null && Number.isInteger(file.line) && file.line >= 1
+          ? { relativePath: file.relativePath, line: file.line }
+          : { relativePath: file.relativePath },
+      ),
+      supersedesEntryId:
+        trimmedSupersedes.length > 0 ? ProjectMemoryEntryId.make(trimmedSupersedes) : null,
+    };
+  }),
+});
 
 export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
   const generateCommitMessage: ProviderTextGeneration["generateCommitMessage"] = Effect.fn(
@@ -201,6 +353,18 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     });
   });
 
+  const extractProjectMemory: ProviderTextGeneration["extractProjectMemory"] = Effect.fn(
+    `${name}.extractProjectMemory`,
+  )(function* (input) {
+    const generated = yield* run({
+      operation: "extractProjectMemory",
+      cwd: input.cwd,
+      modelSelection: input.modelSelection,
+      ...buildProjectMemoryExtractionPrompt(input),
+    });
+    return normalizeProjectMemoryExtractionOutput(generated);
+  });
+
   return {
     generateCommitMessage,
     generatePrContent,
@@ -208,5 +372,6 @@ export function fromRunner(name: string, run: Runner): ProviderTextGeneration {
     generateThreadTitle,
     generateReviewGuide,
     generateTranscriptionPostProcessing,
+    extractProjectMemory,
   } satisfies ProviderTextGeneration;
 }

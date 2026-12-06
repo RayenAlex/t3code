@@ -1950,6 +1950,78 @@
       }
     ]
   ],
+  "aef5df95b3f3c660": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["MCP-серверы проверены ", ["count"], " раз"],
+        "few": ["MCP-серверы проверены ", ["count"], " раза"],
+        "many": ["MCP-серверы проверены ", ["count"], " раз"],
+        "other": ["MCP-серверы проверены ", ["count"], " раза"]
+      }
+    ]
+  ],
+  "888e374f90f72c5c": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Попытка проверить MCP-серверы: ", ["count"], " раз"],
+        "few": ["Попытка проверить MCP-серверы: ", ["count"], " раза"],
+        "many": ["Попытка проверить MCP-серверы: ", ["count"], " раз"],
+        "other": ["Попытка проверить MCP-серверы: ", ["count"], " раза"]
+      }
+    ]
+  ],
+  "e9b9f9db57cc859f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Настроен ", ["count"], " MCP-сервер"],
+        "few": ["Настроено ", ["count"], " MCP-сервера"],
+        "many": ["Настроено ", ["count"], " MCP-серверов"],
+        "other": ["Настроено ", ["count"], " MCP-сервера"]
+      }
+    ]
+  ],
+  "f80b4b6d124f8863": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Попытка настроить ", ["count"], " MCP-сервер"],
+        "few": ["Попытка настроить ", ["count"], " MCP-сервера"],
+        "many": ["Попытка настроить ", ["count"], " MCP-серверов"],
+        "other": ["Попытка настроить ", ["count"], " MCP-сервера"]
+      }
+    ]
+  ],
+  "b4bd920198f2446f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Удалён ", ["count"], " MCP-сервер"],
+        "few": ["Удалено ", ["count"], " MCP-сервера"],
+        "many": ["Удалено ", ["count"], " MCP-серверов"],
+        "other": ["Удалено ", ["count"], " MCP-сервера"]
+      }
+    ]
+  ],
+  "b9a1b086b2f18ed6": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Попытка удалить ", ["count"], " MCP-сервер"],
+        "few": ["Попытка удалить ", ["count"], " MCP-сервера"],
+        "many": ["Попытка удалить ", ["count"], " MCP-серверов"],
+        "other": ["Попытка удалить ", ["count"], " MCP-сервера"]
+      }
+    ]
+  ],
   "615176df27d7c853": [
     [
       "count",
@@ -5935,6 +6007,48 @@
       }
     ]
   ],
+  "51963f5d0bd9ccdf": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Список MCP-серверов получен",
+        "declined": "Отклонено: список MCP-серверов",
+        "failed": "Не удалось получить список MCP-серверов",
+        "inProgress": "Получение списка MCP-серверов",
+        "other": "Получение списка MCP-серверов",
+        "stopped": "Остановлено: список MCP-серверов"
+      }
+    ]
+  ],
+  "e6cda34a73899236": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "MCP-сервер настроен",
+        "declined": "Отклонено: настройка MCP-сервера",
+        "failed": "Не удалось настроить MCP-сервер",
+        "inProgress": "Настройка MCP-сервера",
+        "other": "Настройка MCP-сервера",
+        "stopped": "Остановлено: настройка MCP-сервера"
+      }
+    ]
+  ],
+  "5ab61492f25b40ff": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "MCP-сервер удалён",
+        "declined": "Отклонено: удаление MCP-сервера",
+        "failed": "Не удалось удалить MCP-сервер",
+        "inProgress": "Удаление MCP-сервера",
+        "other": "Удаление MCP-сервера",
+        "stopped": "Остановлено: удаление MCP-сервера"
+      }
+    ]
+  ],
   "18b653ce619754d2": [
     [
       "status",
@@ -6366,6 +6480,9 @@
   "4dd1e2dd1d52ded5": "Обновить настройки окружения",
   "ed540e076c53684e": "Прочитать темы",
   "d2adc348f98c2ee6": "Установить тему",
+  "97c5edf5963a188d": "Показать MCP-серверы",
+  "eb9a5eca00ab1289": "Настроить MCP-сервер",
+  "8c543c73a3b7c3f5": "Удалить MCP-сервер",
   "5d0073f8f89c6872": "Запустить тред проекта",
   "4409a4deca3eda41": "Список проектов",
   "f9e808763f69d497": "Прочитать проект",
@@ -7146,6 +7263,7 @@
   "04c97ae61f290b83": "Боковые чаты доступны после первого сообщения.",
   "48b6684ebd5e0190": "Доступно после настройки рабочего дерева треда.",
   "f8abce94738017ae": "Не удалось сжать контекст.",
+  "b5c3bd0f05b3cde3": "Чат сейчас не готов принимать ввод.",
   "a4207f6bc2774754": [
     [
       "count",
@@ -7336,6 +7454,21 @@
   "69154433587763c0": "Нет подходящих действий.",
   "90c3a382ecefa0ce": "Нет подходящих команд, проектов или тредов.",
   "55d9530a0a1374e0": ["Настройки · ", ["section"]],
+  "958e48310991ec15": "Не удалось обновить режим памяти проекта",
+  "374f50ee6996f0c6": "Память проекта теперь наследует значение среды по умолчанию",
+  "1c048748671ebd79": ["Режим памяти проекта: ", ["mode"]],
+  "d442dd52cd54bc7f": "Открыть память проекта",
+  "81e224cae6dad8e9": "Открыть звёздный граф памяти проекта",
+  "60a3494aa8f9f249": "Установить режим памяти проекта",
+  "c3500018f83011ed": "Режим памяти проекта",
+  "87f9d53ea4daae1b": "Наследовать значение среды по умолчанию",
+  "42242bb17d7e5952": "Очистить память проекта",
+  "1bd3cfe2f97aed05": "Архивировать все активные записи памяти этого проекта? Их можно будет восстановить позже.",
+  "2affbf7f85e2e650": "Не удалось очистить память проекта",
+  "d503166283cba1b5": "Активная память проекта очищена",
+  "aac84ff7a03494ee": "Восстановить очищенную память проекта",
+  "962a22c70ec392ad": "Не удалось восстановить очищенную память проекта",
+  "8a79606e945c3e69": "Очищенная память проекта восстановлена",
   "0462710704f77d56": "Системная",
   "4aba6b8ab9dc0484": "Светлая",
   "cfa1cbe98de1978a": "Тёмная",
@@ -8265,12 +8398,14 @@
   "8bd90cda18ebade3": "У ветки этого треда пока нет пул-реквеста.",
   "a6eca6c52b605d23": "У этого треда нет привязанных элементов.",
   "7c0ef22b4d86d3b2": "Устройства доступны только из треда.",
+  "736f4d72a877b342": "Память проекта доступна только для локальных веток проекта.",
   "55c60f20f43cc38d": "Доступно только в десктопном приложении.",
   "867cd06c54968cc5": "Доступно, когда открыт проект.",
   "087a6522627d7159": "Доступно для Git-репозиториев.",
   "73b40c54f292b3df": "В этой ветке пока нет пул-реквеста.",
   "e5fd2e5bc474f6f6": "Нет привязанных элементов.",
   "386a6a7a91f8971f": "Доступно из треда.",
+  "a583c29ad5537f1e": "Доступно для локальных веток проекта.",
   "a431afada3e32d25": "Доступно после первого сообщения.",
   "e16e8202786b7d0a": "Включить звук вкладки",
   "b9a80f392159f169": "Выключить звук вкладки",
@@ -8281,6 +8416,8 @@
   "3b14d39c5094189f": "Привязанные элементы",
   "1764defd1d3b1deb": "Устройство",
   "c3117cc485d775d5": "Смотрите на iOS Simulator или Android Emulator.",
+  "41c78e5f7adb11e2": "Память проекта",
+  "bca7c99ad3b131ac": "Просмотр проектных решений, уроков и звёздного графа.",
   "e00d3a5841d2ccdc": "Задайте побочный вопрос, пока тред продолжает работу.",
   "39727ba5f67a4a40": ["Тред на ", ["label"]],
   "f95dc5670367329e": "нужно подтверждение",
@@ -9847,6 +9984,314 @@
     },
     ", чтобы изменить его настройки."
   ],
+  "3642015c968a825d": "Record not found.",
+  "fb2f09c83133834f": "Original value expired",
+  "a9cb154c425f538e": "Allowlisted (unmasked)",
+  "3ae2764eb7296192": ["Reveal original value for ", ["_gt_1"]],
+  "3b27c6a2c696f9f7": "Full table stays local; model receives zero data rows",
+  "22b4da4f7fdf4d83": "Query result stays local; model receives only opaque browse ID",
+  "95a0c7db69b29699": "Blocked before ordinary attachment write or plaintext extraction",
+  "46c3250ad14dd35f": "Only changed columns and sample rows shown",
+  "7f3f00f5e06f37bf": "Original",
+  "c60365ff462874ce": "Model view",
+  "ebe2fff8a6e26f9b": "Compare",
+  "047b81600c74d466": "Could not load staging plaintext diff.",
+  "453ae359488d27e2": "Browse snapshot not found or expired.",
+  "7829076293b617b0": "Could not load masking record details.",
+  "167004269ea2b40f": "Could not reveal original value.",
+  "49746ec4f1915d07": "Reveal failed",
+  "270e76bcb5209964": "Could not update allowlist",
+  "66aefb72cb8fa407": "Failed to update allowlist rule.",
+  "5c86ea1278bc27cb": ["Already committed (", ["rows"], " rows)"],
+  "2fedd92ce70c1c51": ["Atomically committed ", ["rows"], " rows"],
+  "56dd098949e88d6c": "Committed, but details failed to refresh",
+  "8b126e50071d2c3f": "The database commit succeeded. Reload this record to see the updated summary.",
+  "e873c69a6a733fb2": "Staging commit failed (rolled back)",
+  "1ed7811a7fd590b0": "Atomic commit failed; target table was untouched.",
+  "43dff4ca6fe432c7": "Staging discarded; target database untouched.",
+  "8c0351bbc40d0e08": "Could not discard staging",
+  "6e5e64ec46285094": "Failed to discard staged table.",
+  "caadde23762211f7": ["Downloaded ", ["filename"]],
+  "9efa4bb0e75bc94c": "Export download failed",
+  "3faf8d95a7cf292d": "Could not download exported workbook.",
+  "d1656329d99dc1f7": ["Loaded local plaintext table (", ["rows"], " rows)"],
+  "cfc20c6ba4ca0c3a": "Could not open local view",
+  "309cc08b3b5e0ded": "Loading masking details…",
+  "204a4fcc3fbc6c33": "Back to masking records",
+  "aa39c8d4b0caedfb": "Previous",
+  "28a1f6c957d0c3ef": "Masked content",
+  "de9f24fb7a8c7dca": "Read-only DuckDB SQL · local Vault",
+  "183566755a78cb3c": "Read-only SQL · SET TRANSACTION READ ONLY",
+  "c8391e0177eb1da5": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows"
+  ],
+  "127e29a1f4a0f219": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " sensitive fields"
+  ],
+  "3f858a9d2266dcc2": "0 bytes sent to model",
+  "076b2cf3131a72ac": "Local host artifact",
+  "39be5a2b288185a4": "Payload returned to model",
+  "a70d1aa74d95200b": [
+    "Failed to load staging plaintext diff; approval is locked until diff loads:",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "f25411cd7071e822": [
+    "Staging plaintext preview · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ".",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "8fa00634b0572c32": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · hash",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "e9e86e164456f8af": "Source row",
+  "90cea967483b5e13": "No staged rows available to preview.",
+  "b876dbf3db678ffc": [
+    "Local plaintext view unavailable: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "6ceadeb77b85276f": [
+    "Local plaintext viewer · ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " rows)"
+  ],
+  "1da987b63e79f45d": "Unchanged rows & audit metadata",
+  "46fe702f1f15bbda": [
+    "Staging ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ready for human review before atomic commit"
+  ],
+  "a387da23db0b6ad7": "Single-origin streaming download (Web / Desktop / WSL2 / Mobile)",
+  "4c23ff1b29645c66": "Local plaintext viewer (never sent back to model)",
+  "1dce24661115eb5b": "Download .xlsx",
+  "df780a8b5b9c6b91": "View local plaintext table",
+  "97585565390197f6": "Отменить",
+  "5e00cc4a381ba3d0": "Approve & atomic commit",
+  "9abc22826a7e4ff5": "How it was masked",
+  "b3585b3bea9a4c65": "0 bytes egress",
+  "a2bc523b7e94e4a2": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " items · ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " hits"
+  ],
+  "975bbd4c5c12acbc": "No placeholder tokens recorded for this operation.",
+  "e6f0ec42d703779c": "Original value expired (daemon restarted or evicted)",
+  "72352d038501ce61": "Detector",
+  "3af2ade82accd529": "Location",
+  "204167c06dc9fb6e": "Status",
+  "89eb2e3d1d904130": "Allowlisted",
+  "cc56385c4822c684": "Expired",
+  "7dec00855ea2a635": "Masked",
+  "0e39547cff8339ca": "Re-mask this term",
+  "1ac3a4df00be3baa": "Stop masking this",
+  "b07fb0a120a1c7fa": "Original values live only in RAM on this machine: revealed only when selected or focused, and cleared when the daemon restarts. Persistent audit logs store only categories, locations, and counts.",
+  "e2adb2688348e461": "Safe Data & Masking Records",
+  "6486a1e4f6f44009": "Safe Data & Masking Audit",
+  "e45e9be889b734fc": "Inspect masked database queries, zero-egress exports, and pending spreadsheet staging diffs.",
+  "46694a7bc1cbc864": ["All (", ["count"], ")"],
+  "0b159c4922d78f8a": ["Database (", ["count"], ")"],
+  "232ea27e6f908ce0": ["Spreadsheets (", ["count"], ")"],
+  "959fd64088aa40fb": "Search table, file, or agent…",
+  "b274ad7fc74b7fc7": "Search masking records",
+  "2c620885eabc6c43": "0 bytes egress",
+  "86f0376da04c51af": [["count"], " masked"],
+  "d4bbeb96bccce896": "Could not load masking records.",
+  "01714569d018e3f0": "Masking records",
+  "d47ae17f72187a3a": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " records · unified database & spreadsheet audit"
+  ],
+  "893bb44a7b9c9094": "Обновить",
+  "01beb0dc9ef8f566": "Safe Data daemon is unreachable (fail-closed)",
+  "f5a8f99ea6536879": "Failed to load masking records",
+  "9bbecec926c3b695": "Повторить",
+  "c317fa79a76d4963": "Source",
+  "5b769b9c5abca7d6": "Masking summary",
+  "a7e123393293f75d": "Status & time",
+  "a1b1455b274ee146": "Loading audit records…",
+  "f4a0b4cd4d345a42": "No matching masking records found.",
+  "68794bb47bc19d1e": "Click any record to inspect field-by-field masking details or approve staging",
+  "73aa9ffdfd3f59ce": "Original values stay in local RAM only · zero plaintext persisted on disk",
+  "206b5a978f4c8f74": "L1 · Zero-egress (DuckDB local only)",
+  "83a14d426abdb7f8": "L2 · Cascade 5-layer masked extraction",
+  "0a77ddf85b5716ad": "Route .xlsx spreadsheets through the isolated local safe-data-daemon and block plain attachment uploads (fail-closed when unreachable).",
+  "e6731b12d24a4422": "Reset Safe Data protection to default",
+  "6193cff7e185d603": "Enable Safe Data protection",
+  "0b0f3505ec747996": "Daemon unreachable (fail-closed)",
+  "289db4b194e312e3": "Default security tier for newly ingested .xlsx workbooks. L1 keeps 100% of real data offline; L2 enables 5-layer masked Q-LLM extraction.",
+  "e22ca382f77a915a": "Reset default tier to L1",
+  "8da9ed435535b29f": "Default Safe Data tier",
+  "0fa092681e94336f": "Block .xls and .csv files from ordinary attachments and @file mentions when Safe Data protection is active.",
+  "c01471ad276c7375": "Reset spreadsheet blocking to default",
+  "195b3af08f2111d6": "Block .xls and .csv spreadsheets",
+  "e00c989021baa51c": "Automatically start and supervise safe-data-daemon on the host outside ACP process trees.",
+  "7f8dcbb549f2b9f7": "Auto-start safe-data-daemon",
+  "81c848f2afd94de3": "Daemon overrides",
+  "b01acc8425fbbee4": "Daemon endpoint",
+  "298db070dbf14664": "Optional loopback HTTP override (e.g. http://127.0.0.1:8765). Leave empty to discover runtime.json automatically.",
+  "d952e8a5331a5793": "Daemon executable",
+  "a4e310570d9a12fe": "Optional custom command or path for safe-data-daemon.",
+  "51ee3a64e6c3af34": "Daemon data directory",
+  "0abfb2cd4c7c1800": "Optional OS-native Vault & runtime.json directory (avoid /mnt/c under WSL2).",
+  "c2fc982cfd20959f": "OS default application support directory",
+  "477bbb5461965203": "Daemon port",
+  "75a8fb10be8869d2": "Optional loopback port when starting safe-data-daemon. Leave blank for automatic port selection.",
+  "bad8d825cfbc6c4c": "Авто",
+  "8385d7754eaa6b83": "Daemon unreachable",
+  "957df1de3aa8a1b9": "Connect an environment to configure Safe Data protection and masking records.",
+  "bff685f89a051108": "Open masking records",
+  "bf337bde4910c013": "Checking safe-data-daemon…",
+  "cdcb1a50e604406b": [
+    "Daemon online · PID ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " · v",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
+  "4ecbe85f7c82f1e3": "Check",
+  "8217d60e651fec2b": "Remove and purge Vault dataset",
+  "1219b3ee11e28f60": "Could not switch dataset tier.",
+  "ab792889d4c8369f": "Failed to update dataset mode",
+  "209dfa2915c55801": "Could not delete dataset from local Vault.",
+  "ce50afb02b81df19": "Could not clean up safe dataset",
+  "263a494fb0461214": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · L1 zero-egress"
+  ],
+  "3c2f98e245068211": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows ·",
+    " ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    " masked"
+  ],
+  "2d6fbaed3d281561": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " rows · L2 cascade"
+  ],
+  "b724bae3d548714c": "Switch between L1 (zero-egress) and L2 (masked extraction)",
+  "b90e87f4b7125237": "Подробности",
+  "48408bfd82fae1b5": "Safe spreadsheet (.xlsx)",
+  "b1b24ddbd356a922": "Open masking records",
+  "b779a0f7e4942901": "Upload sensitive .xlsx directly to local safe-data-daemon (default L1)",
+  "3d96f2567bfcae57": "Safe Sheet",
+  "20c2637b29ef5f82": [
+    "Masking records (",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ")"
+  ],
+  "476a57e17c2af7ab": "Target environment registry is not ready; request blocked (Fail-Closed).",
+  "62ff349838304c16": "Target environment connection is not ready; request blocked to avoid uploading to the wrong server.",
+  "3e2c6b3cf0b1852d": "Remote environment DPoP signer is unavailable; request blocked (Fail-Closed).",
+  "09b52cf915173f77": ["Safe Data request failed (HTTP ", ["status"], ")."],
+  "87602b9c3b6645b2": "Could not resolve target environment credentials; request blocked (Fail-Closed).",
+  "9993f84a3cdd681c": "Could not reach Safe Data service.",
+  "64cffb1a7513cf10": [
+    "'",
+    ["name"],
+    "' is blocked in Safe Data protection mode. Convert it to .xlsx and upload via the Safe Spreadsheet shield instead."
+  ],
+  "f377f0eedebe0333": "Protected spreadsheet blocked",
+  "4c4bf94e223ca1b4": "Use Safe Spreadsheet instead of @file",
+  "c357d5e5a2dab6de": [
+    "'",
+    ["name"],
+    "' cannot be referenced directly via @file while Safe Data protection is active. Drop it into the composer or use the Safe Spreadsheet button."
+  ],
+  "4912b9b150c78153": [
+    "'",
+    ["name"],
+    "' is blocked by Safe Data protection. Convert it to .xlsx and ingest it through the Safe Spreadsheet button."
+  ],
+  "6cefbf422e07e887": ["Safe dataset ready: ", ["name"]],
+  "d0f3144d78de1228": [["rows"], " rows · L1 zero-egress Vault isolated"],
+  "87d0b694c6535ff5": [["rows"], " rows · L2 cascade masking ready"],
+  "a804255f5df96db1": "Safe Data ingestion failed.",
+  "9866730c24d9b7b8": [
+    "Safe Data daemon is unreachable. '",
+    ["name"],
+    "' was blocked (fail-closed) and not uploaded as a plain attachment."
+  ],
+  "8b658214b949d701": "Safe Data daemon unreachable (fail-closed)",
+  "e14687414d864545": ["Could not ingest '", ["name"], "'"],
+  "c37b8bdfd4b4a0f7": "Masked",
+  "feda9c282e466ca6": "Ready to download",
+  "de491e22da68e077": "Pending approval",
+  "23d4f128be98b54f": "Committed",
+  "3cbc97f9fabbdbea": "Discarded",
+  "e2409a74e480d0c1": "Blocked",
+  "64c5fd18084ce859": "Local view",
   "886648d451e3a22e": "Предпросмотр только в десктопе",
   "5941315e5a7107f4": "Откройте T3 Code в десктопном приложении, чтобы использовать встроенный предпросмотр.",
   "ea57f4b5a0a6b25f": [
@@ -9911,6 +10356,19 @@
     " уже ведёт к нему."
   ],
   "c318521a16601632": "Сейчас это окружение недоступно. Попробуйте снова, когда оно переподключится.",
+  "59e61e665099eea4": "Выкл.",
+  "4e9632c0e1b723b3": "Только чтение",
+  "fe4fed2d3fded5ff": "Авто",
+  "9b0d69dc16755d85": "Не передавать и не захватывать память проекта.",
+  "2e42f270c1f3168c": "Передавать существующую память проекта в новые ходы без захвата новых записей.",
+  "621ccc7c7d8deeee": "Передавать память проекта и асинхронно захватывать решения, уроки и индексные заметки.",
+  "fb7a00c0de11011c": "Гостевые ветки не могут читать, передавать или захватывать память проекта.",
+  "dbfa07df63a827c7": "Ветки, запущенные вебхуком, изолированы от памяти проекта.",
+  "bd2ffc55ad892787": "Задачи связанных сред изолированы от памяти проекта.",
+  "94478db34b43bd0d": "Временные ветки без проекта не используют память проекта.",
+  "7f7ed04379e98cb0": "Память проекта включена только в локальных средах.",
+  "b0a0c24f46890bce": "У этого подключения нет прав доступа к памяти проекта.",
+  "d65f40f5e7b2fae3": "Эта ветка изолирована от памяти проекта.",
   "e08b80d1dd34d864": "Не удалось загрузить ссылки.",
   "ee22957b5fbb641a": "Это подключение не может искать файлы на хосте.",
   "41641060bcd240e1": ["Поиск ограничен ", ["count"], " символами."],
@@ -10130,7 +10588,6 @@
   "014fa4b777e09303": "Ожидание",
   "d3287679a6193a80": "Выполняется",
   "2188eee8f81b0f51": "Открыть субагента",
-  "b90e87f4b7125237": "Подробности",
   "16dc67f5429d8bae": "Фоновая работа",
   "cd4d7b3556bc9fdf": "Вставленное изображение ещё не скопировалось. Вставьте его снова через мгновение.",
   "3a630343c380cc91": "Вывод терминала нельзя добавить к ответу на вопрос.",
@@ -10561,6 +11018,8 @@
   "ddb7e6f8ce99e657": "Отправить отчёт или отклонить его может только тот, кто может запускать агентов на этом компьютере.",
   "03c1eb603c112f47": "Не отправлять",
   "653405e4ed498d9f": "Отправить",
+  "a2d36524ccd2b5fb": ["Строки ", ["lineStart"], "–", ["lineEnd"]],
+  "f63fb71a692af97e": "Содержимое файла",
   "a74ff7b09cc64019": [
     [
       "count",
@@ -10797,8 +11256,10 @@
       "v": "v"
     }
   ],
-  "03266c0790a8be16": ["Вход в ", ["server"], " выполнен"],
   "247271111f0b1553": ["Войти в ", ["server"]],
+  "03266c0790a8be16": ["Вход в ", ["server"], " выполнен"],
+  "f52e87345a345e4a": [["server"], " требует входа в T3 Code"],
+  "40444c5493b45927": "Агенту нужен этот вход, чтобы пользоваться сервером. Вы завершите его в браузере.",
   "8aecbd38f1facf71": "Разрешите доступ в браузере. Затем он откроет страницу, которая может не загрузиться: скопируйте адрес этой страницы и вставьте его сюда.",
   "2281dc87b05d4a4c": "Начинаем вход…",
   "f91296e641fed934": "Открыть страницу входа",
@@ -10815,7 +11276,6 @@
       "v": "v"
     }
   ],
-  "9bbecec926c3b695": "Повторить",
   "de5331276861cb54": "Копировать сообщение",
   "4e61e6a74e395adc": [
     [
@@ -10910,6 +11370,7 @@
     ]
   ],
   "08434be2072a0dad": "В избранном пока пусто",
+  "c7be3e865037c746": "Загрузка моделей...",
   "a6979d1580d6e58e": "Поиск моделей проекта...",
   "1c0ea80db888744e": "Модели не найдены",
   "1b4fa45dbaca4b1d": "Настройки провайдера",
@@ -10926,7 +11387,6 @@
   "4740c38b2edd194d": "Только чтение. Этим субагентам нельзя отправлять сообщения.",
   "5a0125dd9241cdec": "Загрузка…",
   "292cccd1075abd6e": "У провайдера нет записи о том, каких субагентов запустил этот вызов.",
-  "893bb44a7b9c9094": "Обновить",
   "9c1ae7fa9c9b2d0d": "Более ранние шаги не показаны.",
   "19074843c7d134dc": "Расшифровки пока нет.",
   "fa0f26ad5ff3153c": "Открыть",
@@ -11022,6 +11482,7 @@
     ]
   ],
   "95fcf13ff18f4fd5": "Выбор модели отключён",
+  "400940172fcf922f": ["Загрузка моделей для ", ["provider"], "..."],
   "3c51037d13118ac9": [
     "Откройте настройку провайдера, чтобы установить ",
     ["provider"],
@@ -11134,7 +11595,6 @@
   "80c1884a08d542b2": "прерван",
   "a004925201ea5f96": ["Фрагмент терминала, ", ["label"]],
   "f983c86e40757526": ["Строка ", ["lineStart"]],
-  "a2d36524ccd2b5fb": ["Строки ", ["lineStart"], "–", ["lineEnd"]],
   "5ab46cb99970414f": "Захваченный вывод терминала",
   "557a3ede45db441c": ["Фрагмент терминала, ", ["label"], ", устарел"],
   "ebd68575d384a0ee": [
@@ -11428,6 +11888,11 @@
   ],
   "159ddd0d146a0f22": "Отслеживается: агент проснётся, когда завершатся проверки, кто-то оставит комментарий или в ветке появится конфликт. Нажмите, чтобы прекратить.",
   "1cbc8b5db51b4c77": "Слить",
+  "b25bf630bfc62588": "Память проекта изолирована",
+  "2f6e15e6e3330768": "Гость изолирован",
+  "43e93d0f5e7090fa": "Открыть звёздный граф",
+  "a080582b0b529b95": "Память проекта",
+  "185e29153da33222": "Граф",
   "9f6da3c4955bdd3a": "Не начато",
   "8e87a705b94895b2": "Выполняется",
   "923f23c203c37117": "Задачи",
@@ -11521,6 +11986,16 @@
   "70821a606b7a7b4f": "Остановить весь воркфлоу",
   "14172f88d51d8511": "Ошибка",
   "2a61b633ec5035a5": "Агентов пока нет",
+  "609693c8de122a13": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Сохранена +", ["count"], " запись памяти проекта · Открыть"],
+        "other": ["Сохранено +", ["count"], " записей памяти проекта · Открыть"]
+      }
+    ]
+  ],
   "46a1f59b084a6fbe": "Запуск",
   "9d5919ee08628e3e": "Выполняется",
   "e5a415ec6e6134ad": "В очереди",
@@ -11647,7 +12122,9 @@
   "2e428efbedf8ca48": "Предыдущий ход",
   "97997b64983b4f64": "Следующий ход",
   "570979af44ad1b2d": "Сообщение пользователя",
+  "bf36d8efed56c9d9": "Drop files to inspect: .xlsx enters Safe Data Shield",
   "f7e17fa98210e03d": "Перетащите файлы, чтобы прикрепить",
+  "48bb29ef00e2da8d": "Streams directly to local safe-data-daemon (L1) · skips ordinary attachments & .xlsx.txt",
   "05d9e1b5134052c8": "Прокрутить в конец",
   "c9abb1f1d73b02f5": "Подтверждение команды",
   "7b3d8a0f4282aa0f": "Команда",
@@ -13158,7 +13635,6 @@
   "9b06e8601b5b3727": "Копировать упоминание",
   "b0e67819483ba238": "Не удалось скопировать упоминание",
   "95acc5776c80a51d": "Откройте чат для этого проекта и повторите попытку.",
-  "b5c3bd0f05b3cde3": "Чат сейчас не готов принимать ввод.",
   "da538f16f19de0d3": "Загрузка…",
   "4a60f865b23293c1": ["Поиск файлов ", ["projectName"]],
   "2a318dcf1e4415f9": [["error"], " Нажмите, чтобы повторить."],
@@ -13187,7 +13663,6 @@
       }
     ]
   ],
-  "f63fb71a692af97e": "Содержимое файла",
   "ae286e68c57057fb": "Не удалось прочитать файл",
   "ef170ae189520528": "Не удалось загрузить предпросмотр файла.",
   "bc03e11dd5872fd5": "Не удалось загрузить изображение рабочей области.",
@@ -13834,6 +14309,155 @@
   "c437138069a08cb9": "Изображение слишком большое или не имеет пригодных размеров. Попробуйте сохранить его.",
   "4f4ef19ac038646d": "Копирование изображений недоступно в этом браузере.",
   "d884ad0270324bcf": "Не удалось преобразовать изображение в PNG.",
+  "77885ded62843051": ["Выбранный файл превышает лимит импорта ", ["limit"], "."],
+  "ee46afaceede2e48": ["v", ["revision"]],
+  "36514f79e3e45b42": "Управляемый Markdown памяти проекта",
+  "79ddcbe0f32f66c6": "<!-- t3-project-memory:v1 ... -->\n## DECISIONS\n### [entry-id] Заголовок",
+  "151458b207738173": "Импортировать управляемый Markdown",
+  "822c79c0d45f6c59": [
+    "Вставьте экспортированный Markdown памяти проекта или загрузите файл .md. Ожидаемая ревизия v",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " проверяется атомарно перед применением изменений."
+  ],
+  "6b76aed521a09798": "Объединить",
+  "84635a399b8c0592": "Заменить активные",
+  "8ce04ebfcefbc4b9": "Выбрать файл .md",
+  "ccb96bc75fc3b7aa": "Существующие активные записи, отсутствующие в импорте, будут архивированы.",
+  "5164bd6d9eed2061": "Новые или обновлённые записи будут объединены без архивации существующих активных записей.",
+  "9dafa153e6ea7dde": "Markdown превышает максимально допустимый размер импорта.",
+  "f207560eef7a6e83": "Импорт…",
+  "4ad8dea7aea79830": "Импортировать Markdown",
+  "e614f5fa74be80aa": "Категории памяти проекта",
+  "3492b9c28eb592e7": "Режим просмотра Markdown",
+  "aed372236a4f35a5": "Фильтр записей памяти проекта",
+  "5013b4c821cee69e": "Фильтр по заголовку, тексту, тегу или файлу…",
+  "5fb6a424f631925a": ["v", ["revision"], " · ", ["mode"]],
+  "9afe670e16c30a6b": "Карточки",
+  "884b2040d6c01d82": "Исходник",
+  "2c3e3556f1a944aa": "Замороженный снимок",
+  "e6f0cf49d1e43fdf": "Предпросмотр управляемого Markdown для выбранной категории",
+  "d2e985a998caf45d": "Недоверенный контекст только для чтения, замороженный для этой ветки",
+  "ef56a248a4766b5d": "Восстановить очищенные",
+  "02fe5d5cf65088db": "Экспорт .md",
+  "3d39eb63f48240de": "Сохранить управляемый",
+  "e30b840393c5dc4c": "Импорт",
+  "c9a9b0c098cf3406": "Нет записей памяти, соответствующих текущему фильтру.",
+  "d6944222aa3617ff": "Нет архивных записей памяти проекта.",
+  "d367cb034c2588d0": "В этой категории пока нет активных записей.",
+  "1ec8eb9dc2aab3f6": "Звёздный граф",
+  "4fc630d6b2bf647f": "Восстановить",
+  "c6e1d4f94545dc5a": "Архивировать",
+  "fcbce7a967704a9e": "Diff",
+  "612aa299a2b444bd": "Загрузка…",
+  "49b3da8d721b74cc": "Загрузить ещё записи",
+  "35e6a3f0a96bd8eb": "Копировать Markdown",
+  "1699ded41b7a74df": "Снимок appContext ветки",
+  "ebaf241b2b1d67a1": "Загрузка замороженного снимка…",
+  "ad0e26464343ba3a": "Память проекта выключена. Снимок не передаётся в appContext.",
+  "b2c98faeef45701b": "Для этой ветки ещё нет замороженного снимка. Ревизия замораживается при начале хода с активной памятью проекта.",
+  "619bceb71040beb8": "Не удалось архивировать запись памяти",
+  "15f936562f2e92e5": ["Запись памяти архивирована (v", ["revision"], ")"],
+  "51bd6d6df9d953e5": "Не удалось восстановить запись памяти",
+  "2ea2a4aa07619bf4": ["Запись памяти восстановлена (v", ["revision"], ")"],
+  "b26af7b1982f20bb": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Восстановлена ", ["count"], " запись памяти"],
+        "other": ["Восстановлено ", ["count"], " записей памяти"]
+      }
+    ]
+  ],
+  "8af93213d9331831": "Не удалось экспортировать память проекта",
+  "2937838a6a375369": "Управляемый Markdown памяти проекта сохранён",
+  "0d204703ea90dba4": ["Экспортирован ", ["fileName"]],
+  "8212e6355bd421ff": "Экспорт Markdown памяти проекта готов",
+  "ad47e17fcfd5f604": "Не удалось импортировать Markdown памяти проекта",
+  "9dcbdbda4a404c8c": [
+    "Добавлено ",
+    ["added"],
+    ", архивировано ",
+    ["archived"],
+    ", пропущено ",
+    ["skipped"],
+    "."
+  ],
+  "23a5f7fab453b463": ["Память проекта импортирована (v", ["revision"], ")"],
+  "c2e518c0526189af": "Не удалось загрузить дополнительные записи памяти",
+  "1b860f77fd99f982": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " активна"],
+        "other": [["count"], " активных"]
+      }
+    ]
+  ],
+  "4a7f2a4c22fdb491": "Просмотр памяти проекта",
+  "c600468e76908339": "Откройте ветку проекта для просмотра памяти проекта.",
+  "bbccd6326e47083f": "Ресурсы Markdown",
+  "e8bb79d36f2beaf2": "Память проекта недоступна",
+  "5801afa949416512": "Память проекта изолирована",
+  "b10b943893683412": [
+    [
+      "nodes",
+      "plural",
+      {
+        "one": [["nodes"], " узел"],
+        "other": [["nodes"], " узлов"]
+      }
+    ],
+    " · ",
+    [
+      "links",
+      "plural",
+      {
+        "one": [["links"], " связь"],
+        "other": [["links"], " связей"]
+      }
+    ]
+  ],
+  "4b005211395b6b8d": "Звёздная топология памяти проекта",
+  "ba1b32529e8b6bec": "Решения / Создано",
+  "a4c17b5348e3d236": "Уроки / Заменяет",
+  "327cac2f9972faf5": "Индекс / Переиспользовано",
+  "9e0e71048f2e77ca": "В архиве",
+  "b3430705667d89ce": "Показан последний ограниченный срез топологии для быстрого и детерминированного отображения.",
+  "e19bde1cc468310d": "Открыть в Markdown",
+  "b18b65ac8e77b913": "Созданные записи памяти",
+  "8824a7cdc91d4566": "Переиспользовано через замороженный снимок",
+  "d962a9ef5b34eb18": "Для этой ветки пока не записаны связанные записи памяти.",
+  "52dd77819012cd03": [
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ядро проекта"
+  ],
+  "4628a7c891169a5c": "Центральное хранилище памяти проекта, общее для авторизованных локальных веток и провайдеров.",
+  "6905226d5949df0e": "Решения",
+  "e11283845e2ee940": "Уроки",
+  "20d088dcf01c8b7b": "Индекс",
+  "eb6db0e82d25a163": "В архиве",
+  "e97fe8f60680fd63": "Ожидает доставки",
+  "a11bcd2267064984": "Доставлено",
+  "c9a18b4c24136ff1": "Отброшено",
+  "52a51f61747e2fa8": "Повторная доставка после сжатия",
+  "d756b1789eccf776": "Архивировано вручную",
+  "62db0df2e7a250c9": "Заменено",
+  "2099ebab24a9faa1": "Очищено",
+  "af7ab1964359993e": "Вытеснено по бюджету",
+  "aef01a1cf2752138": "Отменено при откате",
+  "475c4c931ec06067": "Заменено при импорте",
+  "f68bddf1e5686714": "Захвачено",
+  "ee98e60d90d9ac51": "Явная заметка",
+  "fb29ebc48e4c7e32": "Вручную",
+  "9da9910111507026": "Импортировано",
   "4c55f95d7bf70897": "Не удалось прочитать настройки",
   "a88b5d1676f9a308": "Подключение ещё идёт",
   "a57764994115b134": "Не удалось загрузить сохранённые настройки.",
@@ -16687,6 +17311,37 @@
   "b35256ca61016104": "Добавить источник",
   "52814dd6f7d0a15c": "Добавить хаб",
   "27b770d3402abfa2": "Дополнительно",
+  "2f3ddf8e8258bdc5": "Orchestrator relay",
+  "4839ce82d95017e0": "Experimental. Use a separate Antigravity instance and sign in to Google again.",
+  "9bafb22ea75b35df": "External only",
+  "03a6a9b653ecb831": "Google + external (advanced)",
+  "8b072d1d204745fd": "External API",
+  "2a8fbfc83ba4491b": "Google account catalog",
+  "c18296b4888865b5": "Connected T3 agent",
+  "1456417bdfbcfabd": "Chat Completions",
+  "55b074acbd0f2179": "Responses",
+  "fa18a51bf5bc6457": "Planner source",
+  "b7f292596bc62dff": "Planner model ID",
+  "6c5cce058576f631": "Planner API base URL",
+  "25acf53e2394d44e": "Planner API key",
+  "6423717766a356ff": "Planner API format",
+  "d62363bca0bb4a52": "Planner reasoning effort",
+  "86e03c149270bdb0": "Executor source",
+  "c9776a932f387cfa": "Executor agent",
+  "2abe097ef9040991": "Executor model ID",
+  "b92f8031d3fd6594": "Executor API base URL",
+  "4217bc429a6b7a6e": "Executor API key",
+  "a2f737de9008f187": "Executor API format",
+  "f89fc7f910a5e6b2": "Executor reasoning effort",
+  "58ba73dfb62a6396": "Enable this provider instance in Settings to use it.",
+  "cc125b2e85372f9a": "This provider does not expose a direct model API for Orchestrator relay.",
+  "34937bca841eba45": "Requires a Claude API key or custom API endpoint.",
+  "8ecf5e1311f69987": "Use a Google account or Gemini API key Antigravity instance.",
+  "715fc680ab38d8f9": "Switch Orchestrator relay to Google + external to use a Google account Antigravity instance.",
+  "85317dd61de277f8": "Executor model",
+  "3ac7452065d174ea": "Choose a model from a connected Claude (API key or custom endpoint), Codex, Antigravity, Grok, or model API provider.",
+  "676c16285c9bd2c0": "Mixed model routing is enabled",
+  "4411dea08f6ab0d6": "Google and the external provider can receive conversation text and handoff summaries. Tool traces do not cross providers, but summaries may still contain sensitive content.",
   "2f0c483a5aea8b35": "Иллюстрация",
   "e1ade8e1d15f6e0d": "Иллюстрация Nightly",
   "e37677a15b1dc4dc": "Иллюстрация Dev",
@@ -17033,7 +17688,6 @@
   ],
   "2860d54cde04d33f": "Импорт cookie",
   "81149d282e60295a": "Это может занять некоторое время.",
-  "f207560eef7a6e83": "Импорт…",
   "cc8e87df9bd2d18f": [
     "Проверка ",
     {
@@ -18487,6 +19141,8 @@
   "bb45f1f3e73b1a88": "Разные",
   "1fdf38562bbcf86e": "Показывать предполагаемое следующее сообщение в пустом поле ввода после хода Claude или Codex. Tab вставляет его. Каждое — дополнительный кешированный запрос в рамках вашего плана. Нужен Codex 0.165+. Треды Claude обновятся после перезапуска.",
   "ab8c13ed56c1c28b": "Предлагать следующий промпт",
+  "4674823505f89562": "Агенты обращаются к HTTP MCP-серверам через T3 Code: он выполняет вход и не передаёт данные входа в конфигурацию агента. Для серверов, вход в которые выполнен в другом месте, нужно войти здесь заново. Открытые треды переключатся после перезапуска агента.",
+  "889c35cc22f62748": "Шлюз MCP",
   "a9a30551ce8c448f": "Хосты устройств Simlock",
   "852caba091be79ab": "На Mac клонировать новые рабочие деревья из копии, закешированной в домашней папке T3, вместо записи каждого файла. Если это невозможно, используется обычный checkout Git. При выключении кеш удаляется.",
   "eaa192350a5a77de": "Быстрый checkout рабочих деревьев",
@@ -18682,6 +19338,79 @@
   "e23483a27292247a": "T3 Code перезапустится и снова запустит сервер на этом компьютере.",
   "ad4c0dc7cb149010": "Перезапустить и выключить",
   "6cf55bab5d92fa90": "Перезапустить и включить",
+  "812728ee5d190d12": "Квота Magpie",
+  "ad579b702fe3ed59": "Ключ сохранён",
+  "e76cd3a269d01fc2": "Показывает сохранённую в кеше Magpie квоту GLM или GPT. Сохранение не меняет маршрутизацию моделей.",
+  "37a190f7a614890d": "Показывать квоту GLM",
+  "586ed97939f2d9c4": "URL шлюза Magpie",
+  "8118d18df10f9f95": "Поставщик квоты Magpie",
+  "29f27605f6492ec7": "Имя аккаунта Magpie (необязательно)",
+  "61728be68d9f1968": "Использовать карточку подписки вместо карточки тарифа",
+  "321768506d0f1a66": "Псевдонимы моделей GLM (через запятую)",
+  "50da9833accd7700": "Показывать квоту GPT",
+  "7a23600f76153af8": "Квота GPT считывается из карточки выбранного поставщика на этом шлюзе Magpie. Укажите идентификатор поставщика, например cpa, или оставьте поле пустым для встроенной подписки Codex.",
+  "2a1fd9bb151e2b28": "Идентификатор поставщика GPT в Magpie (необязательно)",
+  "b4119642f63ecd65": "Адрес прокси для GPT (необязательно)",
+  "81c5e6f92bb16739": "Если запросы GPT идут через отдельный прокси, укажите его адрес без /v1. Квота по-прежнему запрашивается у указанного выше шлюза Magpie.",
+  "531062b4f6530db5": "Имя аккаунта GPT в Magpie (необязательно)",
+  "25abe03e3a72e677": "Псевдонимы моделей GPT (через запятую)",
+  "e24e5591c72f196f": "Ключ шлюза Magpie (если требуется)",
+  "e0f012688b7a3eb3": "Очистить сохранённый ключ",
+  "a430af90722b0830": "Сохранить настройки Magpie",
+  "46d479d1b152442f": [["server"], ": сохранено"],
+  "d4a54e392cc7b9aa": [["server"], ": добавлено"],
+  "f59c4eab59b5c8dd": "Добавить MCP-сервер",
+  "d3262164682ff1f5": ["Изменить ", ["server"]],
+  "66436082d2f0231b": ["Добавить ", ["server"], " в T3 Code"],
+  "8c7e8e15a62e2dea": "Как T3 Code к нему подключается",
+  "b9c4c7d3dfe7987e": "Регистрация клиента",
+  "e97d4e7821636f8b": "Сохранено. Введите значение, чтобы заменить.",
+  "29dd981bf838aad1": "Только если у клиента он есть",
+  "a09e9567c6f08d66": ["T3 Code не сохраняет эти настройки: ", ["settings"], "."],
+  "be21b2f58d2e4c60": "Имя заголовка",
+  "1894118c5ac15892": "Имя переменной",
+  "3bcdb4aa83c99ebf": "Значение",
+  "427ae6ae4b00ea39": ["Значение заголовка ", ["name"]],
+  "9d81377ebcc1ad8c": ["Значение ", ["name"]],
+  "305dbd9eab931373": "Удалить заголовок",
+  "a8f1086a51ee475d": "Удалить переменную",
+  "6c0859dc1af3b156": "Каждый агент получает его от T3 Code. Собственная конфигурация агента не меняется.",
+  "c6441dec648218e1": "Его получает каждый агент в этом окружении.",
+  "dc634d8a4725cea7": "URL",
+  "4b38d6d240fa28ea": "Аргументы, по одному в строке",
+  "6447d18e36447191": "Заголовки",
+  "9cdd790f59a62a8e": "Переменные окружения",
+  "c9ecf66bcd100d79": "Добавить заголовок",
+  "68a76cecbc1e0b6d": "Добавить переменную",
+  "51084dc8b78ed141": [
+    "Напишите ",
+    {
+      "t": "code",
+      "i": 1,
+      "c": "${NAME}"
+    },
+    ", чтобы брать значение из переменных окружения, а не хранить его здесь."
+  ],
+  "8bc4b2121710b2ea": "Регистрация клиента",
+  "5f35cdb6701a255d": "Автоматически",
+  "503855211a14e0ae": "Вручную",
+  "f119b08bc6441449": "Используйте клиент, зарегистрированный на сервере, для серверов вроде Google, которые не дают T3 Code зарегистрировать свой.",
+  "86e96d05466345ab": "T3 Code сам регистрирует клиент, если сервер выполняет вход через OAuth и это разрешает.",
+  "43c1f0f9ff920a00": "ID клиента",
+  "c684ff9c409fc8c0": "Секрет клиента",
+  "2645be659a9140fb": "Издатель, если это не сам сервер",
+  "7cdd2d273988c65d": "Эндпоинт токенов, если он не по адресу издателя",
+  "27b44316eab62b46": "Добавить сервер",
+  "47ad995f980033f7": "В T3 Code уже есть сервер с таким именем.",
+  "d5ae1220fef464ca": "Используйте строчные буквы, цифры, - и _; первым должен быть символ буквы.",
+  "b8f689eb90bde889": "Введите команду, которая запускает сервер.",
+  "5997d8db800cf069": "Введите URL сервера.",
+  "eed34bc76fe74838": "Введите URL вида http:// или https://.",
+  "7c9b0b2119661b39": "Введите зарегистрированный ID клиента.",
+  "c2ac0eee8da337ef": "Задайте имя без пробелов.",
+  "25a4a012dd886310": "Это имя уже используется выше.",
+  "00d8e3b4b0df9b81": "Введите значение или удалите строку.",
+  "5528dc2da8d80128": "Секрет",
   "cf6dd5eb5d624b4b": "Микрофоны, предпочтительные первыми",
   "77ed3a8ee4c895f3": ["Переместить ", ["name"], " вверх"],
   "efea9381e4240de0": ["Переместить ", ["name"], " вниз"],
@@ -18851,6 +19580,45 @@
   "cd2acbace965052d": "Одна или две буквы или цифры.",
   "fc10b8da35c8560e": "Или вставьте любой эмодзи",
   "4051af9bdf152942": "Сохранить значок",
+  "216f3e2177f68a8d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Очищена ", ["count"], " активная запись памяти"],
+        "other": ["Очищено ", ["count"], " активных записей памяти"]
+      }
+    ]
+  ],
+  "226ed14ed605d3b2": [
+    "Навсегда удалить все активные и архивные записи памяти проекта для «",
+    ["title"],
+    "»? Это действие нельзя отменить."
+  ],
+  "81c9b703d765006c": "Не удалось навсегда удалить память проекта",
+  "a4b2fcc48329e485": "Память проекта удалена навсегда",
+  "aafa0103b4417be4": "Явно выключено для этого проекта.",
+  "7d4462a3c8b460cb": "Переопределено для этого проекта.",
+  "91cf62d2ac98ffe9": "Унаследовано из настроек среды.",
+  "395d7976320d4e58": "Используется встроенное значение по умолчанию (Выкл.).",
+  "d8f208797d496988": "Режим памяти",
+  "fc1dfac4b4e83439": "Делитесь проверенными решениями, уроками и индексными заметками между ветками этого проекта.",
+  "1e9588854eff4f34": "Сбросить режим памяти проекта на значение среды по умолчанию",
+  "11c522fba8ad066f": ["Наследовать (", ["mode"], ")"],
+  "001d41262c886488": ["Сейчас: ", ["mode"], "."],
+  "c9a902061561cafa": "Сохранённая память",
+  "a2de259857204798": [
+    "Ревизия v",
+    ["revision"],
+    " · ",
+    ["activeCount"],
+    " активных · ",
+    ["archivedCount"],
+    " в архиве."
+  ],
+  "d189491185c52fa0": "Наследовать значение среды по умолчанию",
+  "56a2fa5f08648065": "Очистить активные",
+  "35cec76a847c2a32": "Удалить навсегда",
   "b752d257b98e76e8": "Git-репозиторий",
   "bf3283f05a785a2d": "Папка",
   "e9e59cea46148bff": "Не найдена",
@@ -19084,7 +19852,6 @@
   "35ec87449559ba42": "Настройка",
   "7785b9c923092c58": "Среда выполнения",
   "245c4473a9c5c88f": "Модели",
-  "68a76cecbc1e0b6d": "Добавить переменную",
   "e141c49816ed7a1f": "Переопределено для этого проекта",
   "efdd729d1ffcfa07": [
     "Вы вошли как",
@@ -19159,6 +19926,8 @@
   "f3208165e06efd92": "Переместить вниз",
   "b6ad307ba765d6f4": "Изменить название и параметры",
   "082c6baa31baf1c7": "Удалить свою модель",
+  "285cd2680c4a80ae": "Путь к мосту ACP",
+  "6af967066ac7091b": "Путь к ZCode CLI",
   "6dd647ab5f06aad0": "Аргументы запуска",
   "1133859d617c8eea": "Путь CLAUDE_CONFIG_DIR",
   "edc61db5a86061b3": "Автосжатие после",
@@ -19194,6 +19963,8 @@
   "1bcc50cc8d8214f3": "Необязательный ID метода аутентификации ACP. По умолчанию выбирается первый метод, управляемый агентом.",
   "cea6169a06d7fac8": "Путь к исполняемому файлу fx. Все экземпляры fx на этом компьютере используют общий вход fx login.",
   "49c842ce00271970": "Путь к исполняемому файлу Kiro CLI.",
+  "5f3d875054828cb6": "Путь к zcode-acp-server, скрипту запуска или ZCode CLI с поддержкой ACP. Оставьте пустым для автоопределения.",
+  "1392abc4ca589036": "Необязательный путь к zcode или zcode.cjs. Оставьте пустым для автоопределения из ZCode Desktop или WSL Source Server.",
   "8c50f508a32ef536": "Путь к исполняемому файлу Muse Code в этом окружении. Войдите командой muse login на этом хосте.",
   "55c5e772a15a272b": "Путь к исполняемому файлу OpenCode.",
   "a52641d13d0ce376": "Оставьте пустым, чтобы T3 Code запускал сервер при необходимости.",
@@ -20390,7 +21161,20 @@
   "df39fd80b3b9e7e7": "Результаты поиска по настройкам",
   "be82bbfef472ab44": "Настройки не найдены",
   "6dc60d2bf74253b3": "Показать все элементы навигации",
+  "4ffc7bec32e0b867": ["Элементы навигации: включено ", ["enabled"], " из ", ["total"]],
   "e164e8883d084536": "Выберите ссылки для боковой панели. Настройки всегда видны. Сохраняется на этом устройстве.",
+  "7d79f3ae32610465": [
+    "Включено ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " из ",
+    {
+      "i": 2,
+      "v": "v"
+    }
+  ],
   "f9f538bd9cc68303": "Выберите, что и где показывают карточки тредов в боковой панели.",
   "333f3ccf5decfe2b": "Сбросить строки тредов боковой панели по умолчанию",
   "5493cf82a84deb83": [["item"], ": удалено."],
@@ -21224,7 +22008,6 @@
       }
     }
   ],
-  "97585565390197f6": "Отменить",
   "9d751177d2dfe094": "Подключение",
   "1be0173cb31a7f78": "Использовать",
   "55691ca2a2110600": "Заголовки тредов и другой генерируемый текст",
@@ -21631,21 +22414,48 @@
   "fa7d4ad3c25e571f": "Выберите, что показывает карточка сведений о треде. На карточке щёлкните правой кнопкой, чтобы открыть этот список, или перетащите элемент, чтобы переместить его.",
   "924e03e2b25540c1": "Сбросить сведения о треде к значению по умолчанию",
   "6376ba05eace0f70": ["Сведения о треде: включено ", ["enabled"], " из ", ["total"]],
-  "7d79f3ae32610465": [
-    "Включено ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " из ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
   "101fae6e491fcc9e": "Добавляется к промпту для новых и перегенерированных заголовков тредов.",
   "c8d5543577ecec87": "Сбросить инструкции для заголовков тредов к значению по умолчанию",
   "4a1a459e284d0d3e": "Заголовки в несколько слов. Начинай с главной темы.",
+  "66029954dc3532cb": "MCP-серверы",
+  "f0636125267e255b": ["Не удалось выйти из ", ["server"]],
+  "7f29049c25857579": ["Выполнен выход из ", ["server"]],
+  "50c4ca8304c74866": ["Не удалось удалить ", ["server"]],
+  "e63d54d19bfab6c5": [["server"], ": удалено"],
+  "3945df5ce3096fc9": ["Выйти из ", ["server"]],
+  "ca1bdac0c5379462": ["Проверить ", ["server"], " снова"],
+  "4f9386d0bebc066a": ["Ещё для ", ["server"]],
+  "68175de4e6df4d1d": ["Удалить ", ["server"], "?"],
+  "ed16b7112186fcee": "Найдено у ваших агентов",
+  "ac0e43322ffe0fa7": "Показать серверы из",
+  "7146ffd6532f52e0": ["Уже в T3 Code. Из: ", ["agents"], "."],
+  "2df577e0378886e8": ["Использует SSE, который T3 Code не поддерживает. Из: ", ["agents"], "."],
+  "79f1be4f3baf28e9": ["Из: ", ["agents"], "."],
+  "d7bf7c4fdd617190": "Проверка MCP-серверов…",
+  "0b5843cf39b250c2": "Не удалось проверить MCP-серверы",
+  "91024f68f8908901": "Нет MCP-серверов",
+  "cdbde8a55afbeccc": "Добавьте сервер здесь или из серверов ваших агентов ниже.",
+  "ce3e67b64d87bb9c": "Выход…",
+  "b8754f7527d78d38": "Агенты перестанут получать его от T3 Code, а T3 Code выйдет из него.",
+  "e1c877654d08f0ac": "Агенты перестанут получать его от T3 Code.",
+  "e9527838e38b52d1": "Отключён в настройках. T3 Code по-прежнему хранит данные входа.",
+  "3c68f10b11e4853c": "Отключён в настройках.",
+  "17362e8085667426": "Работает на этой машине; агенты запускают его сами.",
+  "03e5beb5c9f04c32": "Незашифрованный HTTP на другую машину; T3 Code не будет отправлять туда данные входа.",
+  "473f599abfbde3ca": "Вход выполнен. Включите Labs → Шлюз MCP, чтобы агенты могли им пользоваться.",
+  "541922f7002fad01": "Включите Labs → Шлюз MCP, чтобы войти здесь.",
+  "3813b5c58b2276b0": "Вход выполнен. Все агенты обращаются к нему через T3 Code.",
+  "b693502ec1a40dde": "Вход через OAuth. Войдите один раз, и им смогут пользоваться все агенты.",
+  "42c76af5160f47ba": "Не удалось связаться с ним, чтобы проверить вход.",
+  "eda816c2b93ad4bc": "Использует заданные здесь заголовки. Его получают все агенты.",
+  "881e38e7ede78c94": "Вход не нужен. Его получают все агенты.",
+  "a50daba49bf3deeb": "Серверы, которые агенты загружают из собственных конфигураций. Добавьте сервер в T3 Code, и его получат все агенты, с одним входом, который хранит T3 Code. Собственная конфигурация агента не меняется.",
+  "7d15dc75ec276b91": "Чтение конфигураций агентов…",
+  "14f96c8b70800339": "Не удалось прочитать конфигурации агентов",
+  "afa0931235ed3081": "MCP-серверы не найдены",
+  "4002187b09b9de57": "Ни Claude, ни Codex, ни Grok Build, ни Kiro, ни Antigravity, ни fx не указывают их в своей конфигурации.",
+  "3a47c1420ef44a91": "Все агенты",
+  "11d647aba8edc375": "Добавить в T3 Code",
   "885c3f0f158e54e3": "Системный моноширинный",
   "fcb3d30a4941a9ff": "Сбросить шрифт интерфейса к значению по умолчанию",
   "cd06083d34011f56": "Всё, кроме блоков кода и терминала.",
@@ -21773,7 +22583,6 @@
   "35ed9ff75aeec07f": "«Авто» использует GPU окружения, если он есть.",
   "8ba0ddb6979fa0a7": "Не удалось изменить оборудование для расшифровки",
   "b39569de40146057": "Оборудование для расшифровки",
-  "bad8d825cfbc6c4c": "Авто",
   "5c46bffea2df776d": "Выбранный GPU",
   "41672160686ac197": "Выгружать модель",
   "df473787d3255703": "Освобождать память модели в окружении после простоя.",
@@ -21954,6 +22763,7 @@
   "0e32cc7d63961210": "Не найден",
   "f07b905ec4f8c3cb": "CLI не найден в PATH.",
   "08edaeb8f59af541": ["Не аутентифицирован · ", ["method"]],
+  "3df40fe6ba60863d": "Подключение для загрузки доступных моделей.",
   "95ed222ecd6d69b3": "Установлен · Вход не проверен",
   "969c6dfdfacd5f51": "Требует внимания",
   "847d799e8022d258": "Провайдер установлен, но сервер не смог полностью его проверить.",
@@ -22029,9 +22839,11 @@
   "057b5e3a90013be0": "Диффы и пул-реквесты",
   "6cc80e231e32f6d3": "Сочетания клавиш",
   "c1d65ff684515b18": "Запланированные задачи",
+  "6d094f19f872ffda": "Инструменты",
   "d539069ef50b4453": "Контроль версий и issue",
   "e3c934558953f8ae": "Общий доступ",
   "cb42df13dee0dc91": "Секреты",
+  "18dc9d065b9d6145": "Safe Data",
   "bc8eac5a8919c85d": "Обслуживание",
   "65be55ab7a5695a0": "Эксперименты",
   "b9048fe222bb7936": "О приложении",
@@ -22053,6 +22865,7 @@
   "f16215f14985b810": "модель рабочая область окружения проекты наследование копия",
   "7044ba9a74911be1": "Обзор проекта",
   "cb8537abe04821da": "название значок эмодзи изображение копия убрать удалить",
+  "cc6ad787e7bfefc8": "память память проекта решения уроки индекс звёздный граф markdown выкл только чтение авто очистить восстановить удалить",
   "6a8eb002d70c2a5f": "Модель по умолчанию",
   "467875da50db85b7": "новый тред проект провайдер усилие рассуждений",
   "7faaa0f1c83fec5b": "резервный агент провайдер лимит исчерпан новые треды",
@@ -22066,7 +22879,7 @@
   "621bd3cfb98d4ac9": "красный зелёный синий оранжевый добавления удаления изменения счётчики палитра дальтонизм",
   "a85e5014889a9732": "широкий полная ширина колонка раскладка сообщения поле ввода монитор",
   "43641551d79f7e37": "широкий полная ширина встроенная страница рендер график дашборд артефакт по центру",
-  "817c75fd131771b6": "настроить показать скрыть панель карточка окружение редактор скрипты ветка пул-реквест git изменения серверы автоматизации происхождение использование лимиты 5 часов неделя квота токены контекстное окно",
+  "f64139019b22c227": "настроить показать скрыть панель карточка среда редактор скрипты ветка pull request git изменения серверы автоматизации связи память проекта лимиты 5 часов недельная квота токены окно контекста",
   "b5c67211f1634ede": "настроить макет боковая панель тред строка карточка ветка worktree окружение машина проект pull request задачи терминалы агенты скрыть переместить",
   "a9c3ac6e1ee4a822": "усилие рассуждений размышление полосы график слово метка уровень поле ввода",
   "d588ba32a73e7116": "latex tex katex уравнения формулы markdown",
@@ -22095,6 +22908,7 @@
   "250a9fc4b7e8bbda": "бета воркфлоу workflow надёжные запуски автоматизация шаги расписание webhook папка",
   "ad9c3407cab83d7a": "воркфлоу история хранение удалить старые пропущенные запуски webhook workflow history retention skipped runs",
   "7e4e0b984dd8e00d": "бета tab автодополнение предсказать следующее сообщение claude codex подсказка",
+  "68cb5aca87d53d1d": "бета mcp сервер шлюз gateway вход oauth токен claude codex коннектор прокси",
   "6c09c8eca7fa5da8": "Хосты устройств Simlock (альфа)",
   "f64cfb78d6194173": "бета альфа simlock callstack симулятор эмулятор ios android пул аренда шлюз",
   "53893f6abff70b43": "бета быстрый checkout рабочего дерева клон apfs copy-on-write кеш macos скорость",
@@ -22135,6 +22949,7 @@
   "6aa85bf2d9d5f5e1": "enter return command ctrl многострочный промпт новая строка поле ввода",
   "f4746c09bca05263": "очередь корректировка выполняющийся ход отправить поведение по умолчанию поле ввода",
   "638e14382e89a758": "субагент боковой чат привязанный тред щелчок правая панель боковая панель основное окно command ctrl средняя кнопка",
+  "47a6b8b0a2d576f7": "установленные cli версии новее доступно codex claude cursor grok fx kiro zcode opencode",
   "e53f6cbec5550e10": "возобновить выполняющаяся активная прерванная работа перезапуск перезагрузка компьютер сбой обновление десктоп автоматически",
   "613eaeb9848690c9": "caffeinate сон не давать уснуть бодрствование питание ноутбук крышка блокировать",
   "97da9f198299a802": "сбалансированный производительность экономия батареи дополнительно git fetch проверка провайдеров обновление питание хоста монитор простой политика",
@@ -22173,12 +22988,15 @@
   "712489f7d888b1d7": "Звук захвата",
   "6cd876a197a18762": "Вспышка при захвате",
   "5984818f07f6decd": "Анимации захвата",
+  "4e8b665be43851b3": "агенты cli codex claude cursor grok fx kiro zcode opencode antigravity google войти выйти установить подписка экземпляры аутентификация api-ключ модели конфигурация исполняемый файл путь каталог конфигурации codex_home теневой домашний каталог конечная точка аргументы переменные окружения отображаемое имя акцентный цвет свой избранное скрытые автосжатие нативные сеансы импорт возобновить",
   "c7d523a8080278d1": "Провайдеры использования",
   "5adabd515ad931c3": "источники использования CLIProxyAPI CLI прокси хаб квота подписка лимиты ключ управления добавить удалить",
   "9064800223f7e641": "Генераторы текста",
   "4789486105d5b4aa": "модель api api-ключ openai openrouter anthropic ollama lm studio своя конечная точка base url заголовки тредов сообщения коммитов",
   "ba742ef27be1950e": "Интервал проверки состояния",
   "17705d2a5c2f4986": "обновить доступность версии состояние входа модели фоновые проверки секунды выкл",
+  "d0a704131bf21945": "инструменты tools mcp сервер добавить изменить удалить войти выйти oauth шлюз коннектор токен отозвать",
+  "152ac21fae301582": "импорт mcp серверы claude codex grok cursor kiro antigravity конфигурация",
   "9218dce2812c9f0d": "разрешить отключить включить открыть управлять предпросмотр инструменты сеансы переопределение проекта",
   "81aca3de1b2118ca": "хосты устройств ssh удалённый mac mini идентификатор ключ подключение eas expo облако simlock пул шлюз локальные симуляторы",
   "13af20be1cca2a7e": "Агенты могут использовать устройства",
@@ -22239,6 +23057,12 @@
   "59dec694d3e79544": "1password хранилище учётные данные api-ключ",
   "1530004d22f67c92": "Добавить провайдер секретов",
   "f1d6eafab620f7a8": "новое хранилище 1password op cli аккаунт",
+  "832bf5736f4a3224": "Safe Data & spreadsheet shield",
+  "3a23b97b560abc35": "xlsx spreadsheet masking daemon vault duckdb staging diff",
+  "39a25d40717511af": "xlsx spreadsheet masking fail closed safe data daemon",
+  "c7444512ae894d4b": "L1 zero egress L2 cascade masking",
+  "aa5db063677514a6": "xls csv spreadsheet guard fail closed",
+  "5741d1e0e382f983": "safe data daemon host process lifecycle",
   "3ef2f40a87c9dfca": "Архивные треды",
   "bdf0ae3b21ae39bf": "восстановить открыть снова удалённые история проекты",
   "848e3a957d60d93d": "Укажите название хоста.",
@@ -23814,6 +24638,137 @@
     },
     "."
   ],
+  "84173d68900b5a55": "Сообщения",
+  "af8cf253663d2106": "Системная инструкция",
+  "d4d1dccfcf1729bb": "Системные инструменты",
+  "9a471246c0b75e69": "Подагенты",
+  "60b330d6c0b5f65c": "Плагины",
+  "69d042662a1105f7": "Прочие затраты",
+  "efe68a5abe55a3c9": "Инструменты MCP",
+  "fdd84b7633150ae6": "Правила",
+  "588501302ca0fc0d": "Свободное место",
+  "c4bb41d6889156a4": "Использование контекста не указано",
+  "b29e8a539f3e812e": [["seconds"], " с"],
+  "ac8e04e23d34f3d7": ["Всего: ", ["tokens"]],
+  "23e3e9405b161a8a": ["Попадания в кэш: ", ["percentage"]],
+  "4c50081ed0d936d5": [["value"], " ток/с"],
+  "c8b8a4fd85fa6bc9": ["Открыть тред подагента: ", ["title"]],
+  "559b9c2584333c37": "Открыть",
+  "3312f33a544c6c6d": "Оценка по категориям",
+  "8a9394b136ebdadd": "Завершённые сжатия в загруженной истории",
+  "0fc07d884769dacc": ["Сжатий: ", ["count"]],
+  "025668f0c4f395a8": "Ёмкость не указана",
+  "46adf3e2929ebf1b": ["Занято ", ["percentage"]],
+  "be101384bea46c29": "Оценка по видимым записям. Прочие затраты включают токены без категории. Прочерк означает, что данных нет.",
+  "0a511854c1e32541": "Провайдер пока не сообщил об использовании контекста.",
+  "95674ece475f74d4": ["Средняя за ход: ", ["rate"]],
+  "df6530d5cc2be09f": "Порог автоматического сжатия не указан",
+  "9633c72472562817": ["Порог автоматического сжатия (токенов): ", ["tokens"]],
+  "06cb2db5c2384d66": ["Порог автоматического сжатия: ", ["tokens"], " (", ["percentage"], ")"],
+  "a68d5d74846411f7": "Сжать контекст",
+  "c3e7ec29f92d4bb8": "Контекст недавних подагентов",
+  "646cae5fb577d69f": "Окно контекста: нет данных об использовании",
+  "8367e3452c0a54b2": ["Окно контекста: занято токенов: ", ["tokens"]],
+  "76960f1973a98eec": ["Окно контекста: занято ", ["percentage"]],
+  "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " токенов"],
+  "f31d19ef9ce949b7": ["Скорость ответа после появления первого текста: ", ["rate"]],
+  "7d42d4555b9959e7": ["Оценка скорости вывода: ", ["rate"]],
+  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
+  "ea517ef0a9cabd09": [
+    "Turn output rate (tools, waits, and first-token wait excluded): ",
+    ["rate"]
+  ],
+  "ea01a586b5019c7c": "Git Log",
+  "340f7db728996cde": "Git commit panel",
+  "3447090fecfdb7ab": "Open Git commit panel",
+  "3fa5ccf7f939867e": "Без коммита",
+  "fd7d1c4fb536b9be": "Без изменений",
+  "216d880304388d5d": "Синхронизировано",
+  "2a5b46633ed3a5ad": "Индексация, коммиты и слияние",
+  "d37befab4902326e": "Ветки и история коммитов",
+  "f63229b7ad9091cf": "Открыть",
+  "49e0cb0b61cbb88e": "Review, stage, commit, or merge. Switching worktrees does not change this thread.",
+  "3edcf81a21fa42dc": "Worktrees",
+  "d0c82f41bf8855d5": "Main checkout",
+  "c9e6aed44ce565f8": "Linked worktree",
+  "431fb4e663dc1adf": "Reading Git state…",
+  "1b796534b89a52d2": "Worktree unavailable",
+  "f988eec402403dc1": [["count"], " ahead"],
+  "b3a15e5437e5f323": [["count"], " behind"],
+  "017b025f6639d642": "No upstream",
+  "0ad6e26fba455611": "Changed files",
+  "0096ad82b84123a7": "Staged",
+  "3b945f0472f0f102": "Unstaged",
+  "bb3ddcea45c6b907": "Untracked",
+  "16168a57b56cd61b": "Merge conflicts",
+  "218512663e5c76f8": "This worktree is clean.",
+  "c52b9ea8200ae289": "Stage all",
+  "5236f71e52c5637e": "Unstage all",
+  "667be825b872299d": "Stage",
+  "784127aa04604643": "Unstage",
+  "33ae40df96570f82": "Diff preview",
+  "e437cdff6e06bb5b": "Select a file or commit to see its diff.",
+  "ea56be2015b97d19": "No text diff to display.",
+  "99dc26b0e52c742a": "Only the beginning of this large diff is shown.",
+  "5e3776175c9746a6": "No line counts (for example, a binary file)",
+  "ee97d9388a5da031": "Commit message",
+  "735cc2ed859e3193": "Describe what changed…",
+  "d9b1a95ed5a714e1": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Commit ", ["count"], " file"],
+        "other": ["Commit ", ["count"], " files"]
+      }
+    ]
+  ],
+  "879da281b06c1348": "Commit merge resolution",
+  "a93d9fd4e8d31240": "Local branches",
+  "57d7f960dee2cefc": "Remote branches",
+  "499f5e0160bec5ab": "Current branch",
+  "6508ad00aeac9b09": "This only deletes the local branch. The remote branch is not affected.",
+  "f8aa4a910c5f632e": "A branch checked out in a worktree cannot be deleted.",
+  "5226e33316b9a081": "Перед удалением этой ветки зафиксируйте или уберите изменения в связанном рабочем дереве.",
+  "2e405fd188dc3bec": [
+    "Связанное рабочее дерево в ",
+    ["path"],
+    " останется на текущем коммите в состоянии отсоединённого HEAD. Его файлы сохранятся."
+  ],
+  "e12a0e83457bf9ca": "Confirm deletion",
+  "dbe18657a4ed2e34": "Local branch deleted.",
+  "00a445627122014e": "Commit history",
+  "655781b98a759766": "Incoming commits",
+  "0d57b651d5ba45a7": "No commits yet.",
+  "1ba81c9833de88de": "No new commits to merge.",
+  "ada9dc7e9cb30442": "No incoming commits in the local tracking branch. Refresh it to check for remote updates.",
+  "fba8c0997f785001": "Для этой отслеживаемой ветки не настроен удалённый репозиторий Git, поэтому её нельзя обновить.",
+  "8f5ff82380557e8c": "Refresh remote branch",
+  "13d300e9a0c1acc6": "Remote branch refreshed. No changes were merged.",
+  "8382c8bf4300582f": "Showing the latest 80 commits.",
+  "6ace1cb2f3f4571a": "Merge selected branch",
+  "ce15ccbda505f083": "Fetch and merge",
+  "d88dbb43e2dac36d": "Push current branch",
+  "fb05cf42d9a7cd17": "Running Git operation…",
+  "9f60d476e93911d6": "Зафиксируйте подготовленные изменения или уберите их из индекса перед слиянием.",
+  "1af470c5a031a50a": "Merge in progress",
+  "0470591f0e10b7a5": "Resolve conflicts in your editor, then stage the files and commit. You can also abort the merge.",
+  "2a8bddf82a69366c": "Review the index and enter a message to complete the merge.",
+  "73ec9004e2219b86": "Abort merge",
+  "5c1f4986dc784bb0": "Aborting discards this merge and any uncommitted resolutions. Select again to confirm.",
+  "7defa4efdd2d11b6": "Confirm abort",
+  "b6c131a8d9a4739e": "Finish the in-progress rebase, cherry-pick, or revert in the terminal first.",
+  "b0de734e2d71c29f": "This connection can view, but cannot change, Git state.",
+  "6260eb8b6134571e": "Index updated.",
+  "aa7c5fda74b94a32": "Commit created.",
+  "b7ee71425e952a09": "Merge completed.",
+  "4866c5ad1542f1e4": "The merge has conflicts. Resolve the marked files.",
+  "1ad367afb7634697": "The branch moved. Review the refreshed incoming commits before merging.",
+  "fcf9ee335c06a85f": "Current branch pushed.",
+  "d0b631cd51eb2efd": "Already up to date.",
+  "072972e812ae87b6": "Merge aborted.",
+  "2e2369d7bcde3f87": "Вертикальная черта: равномерный расход",
+  "caa8f2e602d36351": ["Обновлено в ", ["time"]],
   "7196a691b6f6f9c1": [
     "Запрос к основному окружению не удался во время ",
     ["operation"],
@@ -23987,725 +24942,5 @@
   "8a7fde7c3ead39fc": "Гид по ревью готов",
   "6d7f7e9d1c304fbf": "Не удалось создать гид по ревью",
   "3c0251c48f1b09b1": "Открыть гид",
-  "f105ebba00bd4f07": "Не удалось запустить гид по ревью",
-  "4674823505f89562": "Агенты обращаются к HTTP MCP-серверам через T3 Code: он выполняет вход и не передаёт данные входа в конфигурацию агента. Для серверов, вход в которые выполнен в другом месте, нужно войти здесь заново. Открытые треды переключатся после перезапуска агента.",
-  "889c35cc22f62748": "Шлюз MCP",
-  "68cb5aca87d53d1d": "бета mcp сервер шлюз gateway вход oauth токен claude codex коннектор прокси",
-  "f0636125267e255b": ["Не удалось выйти из ", ["server"]],
-  "7f29049c25857579": ["Выполнен выход из ", ["server"]],
-  "3945df5ce3096fc9": ["Выйти из ", ["server"]],
-  "d7bf7c4fdd617190": "Проверка MCP-серверов…",
-  "0b5843cf39b250c2": "Не удалось проверить MCP-серверы",
-  "91024f68f8908901": "Нет MCP-серверов",
-  "ce3e67b64d87bb9c": "Выход…",
-  "17362e8085667426": "Работает на этой машине; агенты запускают его сами.",
-  "03e5beb5c9f04c32": "Незашифрованный HTTP на другую машину; T3 Code не будет отправлять туда данные входа.",
-  "473f599abfbde3ca": "Вход выполнен. Включите Labs → Шлюз MCP, чтобы агенты могли им пользоваться.",
-  "541922f7002fad01": "Включите Labs → Шлюз MCP, чтобы войти здесь.",
-  "6d094f19f872ffda": "Инструменты",
-  "e9527838e38b52d1": "Отключён в настройках. T3 Code по-прежнему хранит данные входа.",
-  "3c68f10b11e4853c": "Отключён в настройках.",
-  "46d479d1b152442f": [["server"], ": сохранено"],
-  "d4a54e392cc7b9aa": [["server"], ": добавлено"],
-  "f59c4eab59b5c8dd": "Добавить MCP-сервер",
-  "d3262164682ff1f5": ["Изменить ", ["server"]],
-  "66436082d2f0231b": ["Добавить ", ["server"], " в T3 Code"],
-  "8c7e8e15a62e2dea": "Как T3 Code к нему подключается",
-  "a09e9567c6f08d66": ["T3 Code не сохраняет эти настройки: ", ["settings"], "."],
-  "be21b2f58d2e4c60": "Имя заголовка",
-  "1894118c5ac15892": "Имя переменной",
-  "e97d4e7821636f8b": "Сохранено. Введите значение, чтобы заменить.",
-  "3bcdb4aa83c99ebf": "Значение",
-  "427ae6ae4b00ea39": ["Значение заголовка ", ["name"]],
-  "9d81377ebcc1ad8c": ["Значение ", ["name"]],
-  "305dbd9eab931373": "Удалить заголовок",
-  "a8f1086a51ee475d": "Удалить переменную",
-  "6c0859dc1af3b156": "Каждый агент получает его от T3 Code. Собственная конфигурация агента не меняется.",
-  "c6441dec648218e1": "Его получает каждый агент в этом окружении.",
-  "dc634d8a4725cea7": "URL",
-  "4b38d6d240fa28ea": "Аргументы, по одному в строке",
-  "6447d18e36447191": "Заголовки",
-  "9cdd790f59a62a8e": "Переменные окружения",
-  "c9ecf66bcd100d79": "Добавить заголовок",
-  "51084dc8b78ed141": [
-    "Напишите ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "${NAME}"
-    },
-    ", чтобы брать значение из переменных окружения, а не хранить его здесь."
-  ],
-  "27b44316eab62b46": "Добавить сервер",
-  "47ad995f980033f7": "В T3 Code уже есть сервер с таким именем.",
-  "d5ae1220fef464ca": "Используйте строчные буквы, цифры, - и _; первым должен быть символ буквы.",
-  "b8f689eb90bde889": "Введите команду, которая запускает сервер.",
-  "5997d8db800cf069": "Введите URL сервера.",
-  "eed34bc76fe74838": "Введите URL вида http:// или https://.",
-  "c2ac0eee8da337ef": "Задайте имя без пробелов.",
-  "25a4a012dd886310": "Это имя уже используется выше.",
-  "00d8e3b4b0df9b81": "Введите значение или удалите строку.",
-  "5528dc2da8d80128": "Секрет",
-  "66029954dc3532cb": "MCP-серверы",
-  "ed16b7112186fcee": "Найдено у ваших агентов",
-  "50c4ca8304c74866": ["Не удалось удалить ", ["server"]],
-  "e63d54d19bfab6c5": [["server"], ": удалено"],
-  "4f9386d0bebc066a": ["Ещё для ", ["server"]],
-  "68175de4e6df4d1d": ["Удалить ", ["server"], "?"],
-  "7146ffd6532f52e0": ["Уже в T3 Code. Из: ", ["agents"], "."],
-  "2df577e0378886e8": ["Использует SSE, который T3 Code не поддерживает. Из: ", ["agents"], "."],
-  "79f1be4f3baf28e9": ["Из: ", ["agents"], "."],
-  "cdbde8a55afbeccc": "Добавьте сервер здесь или из серверов ваших агентов ниже.",
-  "b8754f7527d78d38": "Агенты перестанут получать его от T3 Code, а T3 Code выйдет из него.",
-  "e1c877654d08f0ac": "Агенты перестанут получать его от T3 Code.",
-  "7d15dc75ec276b91": "Чтение конфигураций агентов…",
-  "14f96c8b70800339": "Не удалось прочитать конфигурации агентов",
-  "afa0931235ed3081": "MCP-серверы не найдены",
-  "4002187b09b9de57": "Ни Claude, ни Codex, ни Grok Build, ни Kiro, ни Antigravity, ни fx не указывают их в своей конфигурации.",
-  "11d647aba8edc375": "Добавить в T3 Code",
-  "d0a704131bf21945": "инструменты tools mcp сервер добавить изменить удалить войти выйти oauth шлюз коннектор токен отозвать",
-  "152ac21fae301582": "импорт mcp серверы claude codex grok cursor kiro antigravity конфигурация",
-  "ca1bdac0c5379462": ["Проверить ", ["server"], " снова"],
-  "3813b5c58b2276b0": "Вход выполнен. Все агенты обращаются к нему через T3 Code.",
-  "b693502ec1a40dde": "Вход через OAuth. Войдите один раз, и им смогут пользоваться все агенты.",
-  "42c76af5160f47ba": "Не удалось связаться с ним, чтобы проверить вход.",
-  "eda816c2b93ad4bc": "Использует заданные здесь заголовки. Его получают все агенты.",
-  "881e38e7ede78c94": "Вход не нужен. Его получают все агенты.",
-  "29dd981bf838aad1": "Только если у клиента он есть",
-  "43c1f0f9ff920a00": "ID клиента",
-  "c684ff9c409fc8c0": "Секрет клиента",
-  "2645be659a9140fb": "Издатель, если это не сам сервер",
-  "7cdd2d273988c65d": "Эндпоинт токенов, если он не по адресу издателя",
-  "7c9b0b2119661b39": "Введите зарегистрированный ID клиента.",
-  "b9c4c7d3dfe7987e": "Регистрация клиента",
-  "8bc4b2121710b2ea": "Регистрация клиента",
-  "5f35cdb6701a255d": "Автоматически",
-  "503855211a14e0ae": "Вручную",
-  "f119b08bc6441449": "Используйте клиент, зарегистрированный на сервере, для серверов вроде Google, которые не дают T3 Code зарегистрировать свой.",
-  "86e96d05466345ab": "T3 Code сам регистрирует клиент, если сервер выполняет вход через OAuth и это разрешает.",
-  "ac0e43322ffe0fa7": "Показать серверы из",
-  "a50daba49bf3deeb": "Серверы, которые агенты загружают из собственных конфигураций. Добавьте сервер в T3 Code, и его получат все агенты, с одним входом, который хранит T3 Code. Собственная конфигурация агента не меняется.",
-  "3a47c1420ef44a91": "Все агенты",
-  "40444c5493b45927": "Агенту нужен этот вход, чтобы пользоваться сервером. Вы завершите его в браузере.",
-  "f52e87345a345e4a": [["server"], " требует входа в T3 Code"],
-  "8c543c73a3b7c3f5": "Удалить MCP-сервер",
-  "97c5edf5963a188d": "Показать MCP-серверы",
-  "aef5df95b3f3c660": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["MCP-серверы проверены ", ["count"], " раз"],
-        "few": ["MCP-серверы проверены ", ["count"], " раза"],
-        "many": ["MCP-серверы проверены ", ["count"], " раз"],
-        "other": ["MCP-серверы проверены ", ["count"], " раза"]
-      }
-    ]
-  ],
-  "51963f5d0bd9ccdf": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "Список MCP-серверов получен",
-        "declined": "Отклонено: список MCP-серверов",
-        "failed": "Не удалось получить список MCP-серверов",
-        "inProgress": "Получение списка MCP-серверов",
-        "other": "Получение списка MCP-серверов",
-        "stopped": "Остановлено: список MCP-серверов"
-      }
-    ]
-  ],
-  "b4bd920198f2446f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Удалён ", ["count"], " MCP-сервер"],
-        "few": ["Удалено ", ["count"], " MCP-сервера"],
-        "many": ["Удалено ", ["count"], " MCP-серверов"],
-        "other": ["Удалено ", ["count"], " MCP-сервера"]
-      }
-    ]
-  ],
-  "eb9a5eca00ab1289": "Настроить MCP-сервер",
-  "e6cda34a73899236": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "MCP-сервер настроен",
-        "declined": "Отклонено: настройка MCP-сервера",
-        "failed": "Не удалось настроить MCP-сервер",
-        "inProgress": "Настройка MCP-сервера",
-        "other": "Настройка MCP-сервера",
-        "stopped": "Остановлено: настройка MCP-сервера"
-      }
-    ]
-  ],
-  "e9b9f9db57cc859f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Настроен ", ["count"], " MCP-сервер"],
-        "few": ["Настроено ", ["count"], " MCP-сервера"],
-        "many": ["Настроено ", ["count"], " MCP-серверов"],
-        "other": ["Настроено ", ["count"], " MCP-сервера"]
-      }
-    ]
-  ],
-  "5ab61492f25b40ff": [
-    [
-      "status",
-      "select",
-      {
-        "completed": "MCP-сервер удалён",
-        "declined": "Отклонено: удаление MCP-сервера",
-        "failed": "Не удалось удалить MCP-сервер",
-        "inProgress": "Удаление MCP-сервера",
-        "other": "Удаление MCP-сервера",
-        "stopped": "Остановлено: удаление MCP-сервера"
-      }
-    ]
-  ],
-  "f80b4b6d124f8863": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Попытка настроить ", ["count"], " MCP-сервер"],
-        "few": ["Попытка настроить ", ["count"], " MCP-сервера"],
-        "many": ["Попытка настроить ", ["count"], " MCP-серверов"],
-        "other": ["Попытка настроить ", ["count"], " MCP-сервера"]
-      }
-    ]
-  ],
-  "b9a1b086b2f18ed6": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Попытка удалить ", ["count"], " MCP-сервер"],
-        "few": ["Попытка удалить ", ["count"], " MCP-сервера"],
-        "many": ["Попытка удалить ", ["count"], " MCP-серверов"],
-        "other": ["Попытка удалить ", ["count"], " MCP-сервера"]
-      }
-    ]
-  ],
-  "888e374f90f72c5c": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Попытка проверить MCP-серверы: ", ["count"], " раз"],
-        "few": ["Попытка проверить MCP-серверы: ", ["count"], " раза"],
-        "many": ["Попытка проверить MCP-серверы: ", ["count"], " раз"],
-        "other": ["Попытка проверить MCP-серверы: ", ["count"], " раза"]
-      }
-    ]
-  ],
-  "4ffc7bec32e0b867": ["Элементы навигации: включено ", ["enabled"], " из ", ["total"]],
-  "3642015c968a825d": "Record not found.",
-  "fb2f09c83133834f": "Original value expired",
-  "a9cb154c425f538e": "Allowlisted (unmasked)",
-  "3ae2764eb7296192": ["Reveal original value for ", ["_gt_1"]],
-  "3b27c6a2c696f9f7": "Full table stays local; model receives zero data rows",
-  "22b4da4f7fdf4d83": "Query result stays local; model receives only opaque browse ID",
-  "95a0c7db69b29699": "Blocked before ordinary attachment write or plaintext extraction",
-  "46c3250ad14dd35f": "Only changed columns and sample rows shown",
-  "7f3f00f5e06f37bf": "Original",
-  "c60365ff462874ce": "Model view",
-  "ebe2fff8a6e26f9b": "Compare",
-  "047b81600c74d466": "Could not load staging plaintext diff.",
-  "453ae359488d27e2": "Browse snapshot not found or expired.",
-  "7829076293b617b0": "Could not load masking record details.",
-  "167004269ea2b40f": "Could not reveal original value.",
-  "49746ec4f1915d07": "Reveal failed",
-  "270e76bcb5209964": "Could not update allowlist",
-  "66aefb72cb8fa407": "Failed to update allowlist rule.",
-  "5c86ea1278bc27cb": ["Already committed (", ["rows"], " rows)"],
-  "2fedd92ce70c1c51": ["Atomically committed ", ["rows"], " rows"],
-  "56dd098949e88d6c": "Committed, but details failed to refresh",
-  "8b126e50071d2c3f": "The database commit succeeded. Reload this record to see the updated summary.",
-  "e873c69a6a733fb2": "Staging commit failed (rolled back)",
-  "1ed7811a7fd590b0": "Atomic commit failed; target table was untouched.",
-  "43dff4ca6fe432c7": "Staging discarded; target database untouched.",
-  "8c0351bbc40d0e08": "Could not discard staging",
-  "6e5e64ec46285094": "Failed to discard staged table.",
-  "caadde23762211f7": ["Downloaded ", ["filename"]],
-  "9efa4bb0e75bc94c": "Export download failed",
-  "3faf8d95a7cf292d": "Could not download exported workbook.",
-  "d1656329d99dc1f7": ["Loaded local plaintext table (", ["rows"], " rows)"],
-  "cfc20c6ba4ca0c3a": "Could not open local view",
-  "309cc08b3b5e0ded": "Loading masking details…",
-  "204a4fcc3fbc6c33": "Back to masking records",
-  "aa39c8d4b0caedfb": "Previous",
-  "28a1f6c957d0c3ef": "Masked content",
-  "de9f24fb7a8c7dca": "Read-only DuckDB SQL · local Vault",
-  "183566755a78cb3c": "Read-only SQL · SET TRANSACTION READ ONLY",
-  "c8391e0177eb1da5": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows"
-  ],
-  "127e29a1f4a0f219": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " sensitive fields"
-  ],
-  "3f858a9d2266dcc2": "0 bytes sent to model",
-  "076b2cf3131a72ac": "Local host artifact",
-  "39be5a2b288185a4": "Payload returned to model",
-  "a70d1aa74d95200b": [
-    "Failed to load staging plaintext diff; approval is locked until diff loads:",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "f25411cd7071e822": [
-    "Staging plaintext preview · ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ".",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "8fa00634b0572c32": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · hash",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "e9e86e164456f8af": "Source row",
-  "90cea967483b5e13": "No staged rows available to preview.",
-  "b876dbf3db678ffc": [
-    "Local plaintext view unavailable: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "6ceadeb77b85276f": [
-    "Local plaintext viewer · ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " rows)"
-  ],
-  "1da987b63e79f45d": "Unchanged rows & audit metadata",
-  "46fe702f1f15bbda": [
-    "Staging ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ready for human review before atomic commit"
-  ],
-  "a387da23db0b6ad7": "Single-origin streaming download (Web / Desktop / WSL2 / Mobile)",
-  "4c23ff1b29645c66": "Local plaintext viewer (never sent back to model)",
-  "1dce24661115eb5b": "Download .xlsx",
-  "df780a8b5b9c6b91": "View local plaintext table",
-  "5e00cc4a381ba3d0": "Approve & atomic commit",
-  "9abc22826a7e4ff5": "How it was masked",
-  "b3585b3bea9a4c65": "0 bytes egress",
-  "a2bc523b7e94e4a2": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " items · ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " hits"
-  ],
-  "975bbd4c5c12acbc": "No placeholder tokens recorded for this operation.",
-  "e6f0ec42d703779c": "Original value expired (daemon restarted or evicted)",
-  "72352d038501ce61": "Detector",
-  "3af2ade82accd529": "Location",
-  "204167c06dc9fb6e": "Status",
-  "89eb2e3d1d904130": "Allowlisted",
-  "cc56385c4822c684": "Expired",
-  "7dec00855ea2a635": "Masked",
-  "0e39547cff8339ca": "Re-mask this term",
-  "1ac3a4df00be3baa": "Stop masking this",
-  "b07fb0a120a1c7fa": "Original values live only in RAM on this machine: revealed only when selected or focused, and cleared when the daemon restarts. Persistent audit logs store only categories, locations, and counts.",
-  "e2adb2688348e461": "Safe Data & Masking Records",
-  "6486a1e4f6f44009": "Safe Data & Masking Audit",
-  "e45e9be889b734fc": "Inspect masked database queries, zero-egress exports, and pending spreadsheet staging diffs.",
-  "46694a7bc1cbc864": ["All (", ["count"], ")"],
-  "0b159c4922d78f8a": ["Database (", ["count"], ")"],
-  "232ea27e6f908ce0": ["Spreadsheets (", ["count"], ")"],
-  "959fd64088aa40fb": "Search table, file, or agent…",
-  "b274ad7fc74b7fc7": "Search masking records",
-  "2c620885eabc6c43": "0 bytes egress",
-  "86f0376da04c51af": [["count"], " masked"],
-  "d4bbeb96bccce896": "Could not load masking records.",
-  "01714569d018e3f0": "Masking records",
-  "d47ae17f72187a3a": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " records · unified database & spreadsheet audit"
-  ],
-  "01beb0dc9ef8f566": "Safe Data daemon is unreachable (fail-closed)",
-  "f5a8f99ea6536879": "Failed to load masking records",
-  "c317fa79a76d4963": "Source",
-  "5b769b9c5abca7d6": "Masking summary",
-  "a7e123393293f75d": "Status & time",
-  "a1b1455b274ee146": "Loading audit records…",
-  "f4a0b4cd4d345a42": "No matching masking records found.",
-  "68794bb47bc19d1e": "Click any record to inspect field-by-field masking details or approve staging",
-  "73aa9ffdfd3f59ce": "Original values stay in local RAM only · zero plaintext persisted on disk",
-  "206b5a978f4c8f74": "L1 · Zero-egress (DuckDB local only)",
-  "83a14d426abdb7f8": "L2 · Cascade 5-layer masked extraction",
-  "0a77ddf85b5716ad": "Route .xlsx spreadsheets through the isolated local safe-data-daemon and block plain attachment uploads (fail-closed when unreachable).",
-  "e6731b12d24a4422": "Reset Safe Data protection to default",
-  "6193cff7e185d603": "Enable Safe Data protection",
-  "0b0f3505ec747996": "Daemon unreachable (fail-closed)",
-  "289db4b194e312e3": "Default security tier for newly ingested .xlsx workbooks. L1 keeps 100% of real data offline; L2 enables 5-layer masked Q-LLM extraction.",
-  "e22ca382f77a915a": "Reset default tier to L1",
-  "8da9ed435535b29f": "Default Safe Data tier",
-  "0fa092681e94336f": "Block .xls and .csv files from ordinary attachments and @file mentions when Safe Data protection is active.",
-  "c01471ad276c7375": "Reset spreadsheet blocking to default",
-  "195b3af08f2111d6": "Block .xls and .csv spreadsheets",
-  "e00c989021baa51c": "Automatically start and supervise safe-data-daemon on the host outside ACP process trees.",
-  "7f8dcbb549f2b9f7": "Auto-start safe-data-daemon",
-  "81c848f2afd94de3": "Daemon overrides",
-  "b01acc8425fbbee4": "Daemon endpoint",
-  "298db070dbf14664": "Optional loopback HTTP override (e.g. http://127.0.0.1:8765). Leave empty to discover runtime.json automatically.",
-  "d952e8a5331a5793": "Daemon executable",
-  "a4e310570d9a12fe": "Optional custom command or path for safe-data-daemon.",
-  "51ee3a64e6c3af34": "Daemon data directory",
-  "0abfb2cd4c7c1800": "Optional OS-native Vault & runtime.json directory (avoid /mnt/c under WSL2).",
-  "c2fc982cfd20959f": "OS default application support directory",
-  "477bbb5461965203": "Daemon port",
-  "75a8fb10be8869d2": "Optional loopback port when starting safe-data-daemon. Leave blank for automatic port selection.",
-  "8385d7754eaa6b83": "Daemon unreachable",
-  "957df1de3aa8a1b9": "Connect an environment to configure Safe Data protection and masking records.",
-  "bff685f89a051108": "Open masking records",
-  "bf337bde4910c013": "Checking safe-data-daemon…",
-  "cdcb1a50e604406b": [
-    "Daemon online · PID ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " · v",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
-  "4ecbe85f7c82f1e3": "Check",
-  "8217d60e651fec2b": "Remove and purge Vault dataset",
-  "1219b3ee11e28f60": "Could not switch dataset tier.",
-  "ab792889d4c8369f": "Failed to update dataset mode",
-  "209dfa2915c55801": "Could not delete dataset from local Vault.",
-  "ce50afb02b81df19": "Could not clean up safe dataset",
-  "263a494fb0461214": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · L1 zero-egress"
-  ],
-  "3c2f98e245068211": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows ·",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    " masked"
-  ],
-  "2d6fbaed3d281561": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " rows · L2 cascade"
-  ],
-  "b724bae3d548714c": "Switch between L1 (zero-egress) and L2 (masked extraction)",
-  "48408bfd82fae1b5": "Safe spreadsheet (.xlsx)",
-  "b1b24ddbd356a922": "Open masking records",
-  "b779a0f7e4942901": "Upload sensitive .xlsx directly to local safe-data-daemon (default L1)",
-  "3d96f2567bfcae57": "Safe Sheet",
-  "20c2637b29ef5f82": [
-    "Masking records (",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ")"
-  ],
-  "476a57e17c2af7ab": "Target environment registry is not ready; request blocked (Fail-Closed).",
-  "62ff349838304c16": "Target environment connection is not ready; request blocked to avoid uploading to the wrong server.",
-  "3e2c6b3cf0b1852d": "Remote environment DPoP signer is unavailable; request blocked (Fail-Closed).",
-  "09b52cf915173f77": ["Safe Data request failed (HTTP ", ["status"], ")."],
-  "87602b9c3b6645b2": "Could not resolve target environment credentials; request blocked (Fail-Closed).",
-  "9993f84a3cdd681c": "Could not reach Safe Data service.",
-  "64cffb1a7513cf10": [
-    "'",
-    ["name"],
-    "' is blocked in Safe Data protection mode. Convert it to .xlsx and upload via the Safe Spreadsheet shield instead."
-  ],
-  "f377f0eedebe0333": "Protected spreadsheet blocked",
-  "4c4bf94e223ca1b4": "Use Safe Spreadsheet instead of @file",
-  "c357d5e5a2dab6de": [
-    "'",
-    ["name"],
-    "' cannot be referenced directly via @file while Safe Data protection is active. Drop it into the composer or use the Safe Spreadsheet button."
-  ],
-  "4912b9b150c78153": [
-    "'",
-    ["name"],
-    "' is blocked by Safe Data protection. Convert it to .xlsx and ingest it through the Safe Spreadsheet button."
-  ],
-  "6cefbf422e07e887": ["Safe dataset ready: ", ["name"]],
-  "d0f3144d78de1228": [["rows"], " rows · L1 zero-egress Vault isolated"],
-  "87d0b694c6535ff5": [["rows"], " rows · L2 cascade masking ready"],
-  "a804255f5df96db1": "Safe Data ingestion failed.",
-  "9866730c24d9b7b8": [
-    "Safe Data daemon is unreachable. '",
-    ["name"],
-    "' was blocked (fail-closed) and not uploaded as a plain attachment."
-  ],
-  "8b658214b949d701": "Safe Data daemon unreachable (fail-closed)",
-  "e14687414d864545": ["Could not ingest '", ["name"], "'"],
-  "c37b8bdfd4b4a0f7": "Masked",
-  "feda9c282e466ca6": "Ready to download",
-  "de491e22da68e077": "Pending approval",
-  "23d4f128be98b54f": "Committed",
-  "3cbc97f9fabbdbea": "Discarded",
-  "e2409a74e480d0c1": "Blocked",
-  "64c5fd18084ce859": "Local view",
-  "c7be3e865037c746": "Загрузка моделей...",
-  "400940172fcf922f": ["Загрузка моделей для ", ["provider"], "..."],
-  "bf36d8efed56c9d9": "Drop files to inspect: .xlsx enters Safe Data Shield",
-  "48bb29ef00e2da8d": "Streams directly to local safe-data-daemon (L1) · skips ordinary attachments & .xlsx.txt",
-  "2f3ddf8e8258bdc5": "Orchestrator relay",
-  "4839ce82d95017e0": "Experimental. Use a separate Antigravity instance and sign in to Google again.",
-  "9bafb22ea75b35df": "External only",
-  "03a6a9b653ecb831": "Google + external (advanced)",
-  "8b072d1d204745fd": "External API",
-  "2a8fbfc83ba4491b": "Google account catalog",
-  "c18296b4888865b5": "Connected T3 agent",
-  "1456417bdfbcfabd": "Chat Completions",
-  "55b074acbd0f2179": "Responses",
-  "fa18a51bf5bc6457": "Planner source",
-  "b7f292596bc62dff": "Planner model ID",
-  "6c5cce058576f631": "Planner API base URL",
-  "25acf53e2394d44e": "Planner API key",
-  "6423717766a356ff": "Planner API format",
-  "d62363bca0bb4a52": "Planner reasoning effort",
-  "86e03c149270bdb0": "Executor source",
-  "c9776a932f387cfa": "Executor agent",
-  "2abe097ef9040991": "Executor model ID",
-  "b92f8031d3fd6594": "Executor API base URL",
-  "4217bc429a6b7a6e": "Executor API key",
-  "a2f737de9008f187": "Executor API format",
-  "f89fc7f910a5e6b2": "Executor reasoning effort",
-  "58ba73dfb62a6396": "Enable this provider instance in Settings to use it.",
-  "cc125b2e85372f9a": "This provider does not expose a direct model API for Orchestrator relay.",
-  "34937bca841eba45": "Requires a Claude API key or custom API endpoint.",
-  "8ecf5e1311f69987": "Use a Google account or Gemini API key Antigravity instance.",
-  "715fc680ab38d8f9": "Switch Orchestrator relay to Google + external to use a Google account Antigravity instance.",
-  "85317dd61de277f8": "Executor model",
-  "3ac7452065d174ea": "Choose a model from a connected Claude (API key or custom endpoint), Codex, Antigravity, Grok, or model API provider.",
-  "676c16285c9bd2c0": "Mixed model routing is enabled",
-  "4411dea08f6ab0d6": "Google and the external provider can receive conversation text and handoff summaries. Tool traces do not cross providers, but summaries may still contain sensitive content.",
-  "812728ee5d190d12": "Квота Magpie",
-  "ad579b702fe3ed59": "Ключ сохранён",
-  "e76cd3a269d01fc2": "Показывает сохранённую в кеше Magpie квоту GLM или GPT. Сохранение не меняет маршрутизацию моделей.",
-  "37a190f7a614890d": "Показывать квоту GLM",
-  "586ed97939f2d9c4": "URL шлюза Magpie",
-  "8118d18df10f9f95": "Поставщик квоты Magpie",
-  "29f27605f6492ec7": "Имя аккаунта Magpie (необязательно)",
-  "61728be68d9f1968": "Использовать карточку подписки вместо карточки тарифа",
-  "321768506d0f1a66": "Псевдонимы моделей GLM (через запятую)",
-  "50da9833accd7700": "Показывать квоту GPT",
-  "7a23600f76153af8": "Квота GPT считывается из карточки выбранного поставщика на этом шлюзе Magpie. Укажите идентификатор поставщика, например cpa, или оставьте поле пустым для встроенной подписки Codex.",
-  "2a1fd9bb151e2b28": "Идентификатор поставщика GPT в Magpie (необязательно)",
-  "b4119642f63ecd65": "Адрес прокси для GPT (необязательно)",
-  "81c5e6f92bb16739": "Если запросы GPT идут через отдельный прокси, укажите его адрес без /v1. Квота по-прежнему запрашивается у указанного выше шлюза Magpie.",
-  "531062b4f6530db5": "Имя аккаунта GPT в Magpie (необязательно)",
-  "25abe03e3a72e677": "Псевдонимы моделей GPT (через запятую)",
-  "e24e5591c72f196f": "Ключ шлюза Magpie (если требуется)",
-  "e0f012688b7a3eb3": "Очистить сохранённый ключ",
-  "a430af90722b0830": "Сохранить настройки Magpie",
-  "285cd2680c4a80ae": "Путь к мосту ACP",
-  "6af967066ac7091b": "Путь к ZCode CLI",
-  "5f3d875054828cb6": "Путь к zcode-acp-server, скрипту запуска или ZCode CLI с поддержкой ACP. Оставьте пустым для автоопределения.",
-  "1392abc4ca589036": "Необязательный путь к zcode или zcode.cjs. Оставьте пустым для автоопределения из ZCode Desktop или WSL Source Server.",
-  "3df40fe6ba60863d": "Подключение для загрузки доступных моделей.",
-  "18dc9d065b9d6145": "Safe Data",
-  "47a6b8b0a2d576f7": "установленные cli версии новее доступно codex claude cursor grok fx kiro zcode opencode",
-  "4e8b665be43851b3": "агенты cli codex claude cursor grok fx kiro zcode opencode antigravity google войти выйти установить подписка экземпляры аутентификация api-ключ модели конфигурация исполняемый файл путь каталог конфигурации codex_home теневой домашний каталог конечная точка аргументы переменные окружения отображаемое имя акцентный цвет свой избранное скрытые автосжатие нативные сеансы импорт возобновить",
-  "832bf5736f4a3224": "Safe Data & spreadsheet shield",
-  "3a23b97b560abc35": "xlsx spreadsheet masking daemon vault duckdb staging diff",
-  "39a25d40717511af": "xlsx spreadsheet masking fail closed safe data daemon",
-  "c7444512ae894d4b": "L1 zero egress L2 cascade masking",
-  "aa5db063677514a6": "xls csv spreadsheet guard fail closed",
-  "5741d1e0e382f983": "safe data daemon host process lifecycle",
-  "84173d68900b5a55": "Сообщения",
-  "af8cf253663d2106": "Системная инструкция",
-  "d4d1dccfcf1729bb": "Системные инструменты",
-  "9a471246c0b75e69": "Подагенты",
-  "60b330d6c0b5f65c": "Плагины",
-  "69d042662a1105f7": "Прочие затраты",
-  "efe68a5abe55a3c9": "Инструменты MCP",
-  "fdd84b7633150ae6": "Правила",
-  "588501302ca0fc0d": "Свободное место",
-  "c4bb41d6889156a4": "Использование контекста не указано",
-  "b29e8a539f3e812e": [["seconds"], " с"],
-  "ac8e04e23d34f3d7": ["Всего: ", ["tokens"]],
-  "23e3e9405b161a8a": ["Попадания в кэш: ", ["percentage"]],
-  "4c50081ed0d936d5": [["value"], " ток/с"],
-  "c8b8a4fd85fa6bc9": ["Открыть тред подагента: ", ["title"]],
-  "559b9c2584333c37": "Открыть",
-  "3312f33a544c6c6d": "Оценка по категориям",
-  "8a9394b136ebdadd": "Завершённые сжатия в загруженной истории",
-  "0fc07d884769dacc": ["Сжатий: ", ["count"]],
-  "025668f0c4f395a8": "Ёмкость не указана",
-  "46adf3e2929ebf1b": ["Занято ", ["percentage"]],
-  "be101384bea46c29": "Оценка по видимым записям. Прочие затраты включают токены без категории. Прочерк означает, что данных нет.",
-  "0a511854c1e32541": "Провайдер пока не сообщил об использовании контекста.",
-  "95674ece475f74d4": ["Средняя за ход: ", ["rate"]],
-  "df6530d5cc2be09f": "Порог автоматического сжатия не указан",
-  "9633c72472562817": ["Порог автоматического сжатия (токенов): ", ["tokens"]],
-  "06cb2db5c2384d66": ["Порог автоматического сжатия: ", ["tokens"], " (", ["percentage"], ")"],
-  "a68d5d74846411f7": "Сжать контекст",
-  "c3e7ec29f92d4bb8": "Контекст недавних подагентов",
-  "646cae5fb577d69f": "Окно контекста: нет данных об использовании",
-  "8367e3452c0a54b2": ["Окно контекста: занято токенов: ", ["tokens"]],
-  "76960f1973a98eec": ["Окно контекста: занято ", ["percentage"]],
-  "497e644efd066c92": [["usageLabel"], " · ", ["used"], " / ", ["max"], " токенов"],
-  "f31d19ef9ce949b7": ["Скорость ответа после появления первого текста: ", ["rate"]],
-  "7d42d4555b9959e7": ["Оценка скорости вывода: ", ["rate"]],
-  "648fe2e62792379f": ["Recent output rate (same model): ", ["rate"]],
-  "ea517ef0a9cabd09": [
-    "Turn output rate (tools, waits, and first-token wait excluded): ",
-    ["rate"]
-  ],
-  "ea01a586b5019c7c": "Git Log",
-  "340f7db728996cde": "Git commit panel",
-  "3447090fecfdb7ab": "Open Git commit panel",
-  "3fa5ccf7f939867e": "Без коммита",
-  "fd7d1c4fb536b9be": "Без изменений",
-  "216d880304388d5d": "Синхронизировано",
-  "2a5b46633ed3a5ad": "Индексация, коммиты и слияние",
-  "d37befab4902326e": "Ветки и история коммитов",
-  "f63229b7ad9091cf": "Открыть",
-  "49e0cb0b61cbb88e": "Review, stage, commit, or merge. Switching worktrees does not change this thread.",
-  "3edcf81a21fa42dc": "Worktrees",
-  "d0c82f41bf8855d5": "Main checkout",
-  "c9e6aed44ce565f8": "Linked worktree",
-  "431fb4e663dc1adf": "Reading Git state…",
-  "1b796534b89a52d2": "Worktree unavailable",
-  "f988eec402403dc1": [["count"], " ahead"],
-  "b3a15e5437e5f323": [["count"], " behind"],
-  "017b025f6639d642": "No upstream",
-  "0ad6e26fba455611": "Changed files",
-  "0096ad82b84123a7": "Staged",
-  "3b945f0472f0f102": "Unstaged",
-  "bb3ddcea45c6b907": "Untracked",
-  "16168a57b56cd61b": "Merge conflicts",
-  "218512663e5c76f8": "This worktree is clean.",
-  "c52b9ea8200ae289": "Stage all",
-  "5236f71e52c5637e": "Unstage all",
-  "667be825b872299d": "Stage",
-  "784127aa04604643": "Unstage",
-  "33ae40df96570f82": "Diff preview",
-  "e437cdff6e06bb5b": "Select a file or commit to see its diff.",
-  "ea56be2015b97d19": "No text diff to display.",
-  "99dc26b0e52c742a": "Only the beginning of this large diff is shown.",
-  "5e3776175c9746a6": "No line counts (for example, a binary file)",
-  "ee97d9388a5da031": "Commit message",
-  "735cc2ed859e3193": "Describe what changed…",
-  "d9b1a95ed5a714e1": [
-    [
-      "count",
-      "plural",
-      {
-        "one": ["Commit ", ["count"], " file"],
-        "other": ["Commit ", ["count"], " files"]
-      }
-    ]
-  ],
-  "879da281b06c1348": "Commit merge resolution",
-  "a93d9fd4e8d31240": "Local branches",
-  "57d7f960dee2cefc": "Remote branches",
-  "499f5e0160bec5ab": "Current branch",
-  "6508ad00aeac9b09": "This only deletes the local branch. The remote branch is not affected.",
-  "f8aa4a910c5f632e": "A branch checked out in a worktree cannot be deleted.",
-  "5226e33316b9a081": "Перед удалением этой ветки зафиксируйте или уберите изменения в связанном рабочем дереве.",
-  "2e405fd188dc3bec": [
-    "Связанное рабочее дерево в ",
-    ["path"],
-    " останется на текущем коммите в состоянии отсоединённого HEAD. Его файлы сохранятся."
-  ],
-  "e12a0e83457bf9ca": "Confirm deletion",
-  "dbe18657a4ed2e34": "Local branch deleted.",
-  "00a445627122014e": "Commit history",
-  "655781b98a759766": "Incoming commits",
-  "0d57b651d5ba45a7": "No commits yet.",
-  "1ba81c9833de88de": "No new commits to merge.",
-  "ada9dc7e9cb30442": "No incoming commits in the local tracking branch. Refresh it to check for remote updates.",
-  "fba8c0997f785001": "Для этой отслеживаемой ветки не настроен удалённый репозиторий Git, поэтому её нельзя обновить.",
-  "8f5ff82380557e8c": "Refresh remote branch",
-  "13d300e9a0c1acc6": "Remote branch refreshed. No changes were merged.",
-  "8382c8bf4300582f": "Showing the latest 80 commits.",
-  "6ace1cb2f3f4571a": "Merge selected branch",
-  "ce15ccbda505f083": "Fetch and merge",
-  "d88dbb43e2dac36d": "Push current branch",
-  "fb05cf42d9a7cd17": "Running Git operation…",
-  "9f60d476e93911d6": "Зафиксируйте подготовленные изменения или уберите их из индекса перед слиянием.",
-  "1af470c5a031a50a": "Merge in progress",
-  "0470591f0e10b7a5": "Resolve conflicts in your editor, then stage the files and commit. You can also abort the merge.",
-  "2a8bddf82a69366c": "Review the index and enter a message to complete the merge.",
-  "73ec9004e2219b86": "Abort merge",
-  "5c1f4986dc784bb0": "Aborting discards this merge and any uncommitted resolutions. Select again to confirm.",
-  "7defa4efdd2d11b6": "Confirm abort",
-  "b6c131a8d9a4739e": "Finish the in-progress rebase, cherry-pick, or revert in the terminal first.",
-  "b0de734e2d71c29f": "This connection can view, but cannot change, Git state.",
-  "6260eb8b6134571e": "Index updated.",
-  "aa7c5fda74b94a32": "Commit created.",
-  "b7ee71425e952a09": "Merge completed.",
-  "4866c5ad1542f1e4": "The merge has conflicts. Resolve the marked files.",
-  "1ad367afb7634697": "The branch moved. Review the refreshed incoming commits before merging.",
-  "fcf9ee335c06a85f": "Current branch pushed.",
-  "d0b631cd51eb2efd": "Already up to date.",
-  "072972e812ae87b6": "Merge aborted.",
-  "2e2369d7bcde3f87": "Вертикальная черта: равномерный расход",
-  "caa8f2e602d36351": ["Обновлено в ", ["time"]]
+  "f105ebba00bd4f07": "Не удалось запустить гид по ревью"
 }

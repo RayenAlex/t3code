@@ -53,6 +53,7 @@ import * as ResourceCleanupService from "../orchestration-v2/ResourceCleanupServ
 import * as ProviderReplayHarness from "../orchestration-v2/testkit/ProviderReplayHarness.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as GuestShareService from "./GuestShareService.ts";
@@ -141,6 +142,7 @@ const layerAnalytics = Layer.effectContext(
   }),
 );
 const layerTest = GuestShareService.layer.pipe(
+  Layer.provide(ProjectMemoryAccessPolicy.layer),
   Layer.provideMerge(
     CommandOutputHub.layer.pipe(
       Layer.provideMerge(layerOrchestration.pipe(Layer.provide(layerCleanup))),
@@ -1334,6 +1336,7 @@ it.effect(
       Effect.scoped,
       Effect.provide(
         GuestShareService.layer.pipe(
+          Layer.provide(ProjectMemoryAccessPolicy.layer),
           Layer.provideMerge(
             CommandOutputHub.layer.pipe(
               Layer.provideMerge(layerOrchestration.pipe(Layer.provide(layerCleanup))),
