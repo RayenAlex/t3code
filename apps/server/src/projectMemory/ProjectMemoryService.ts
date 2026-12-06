@@ -34,6 +34,7 @@ import {
   ProjectMemoryEntry,
   ProjectMemoryEntryId,
   ProjectMemoryError,
+  type ProjectMemoryEvent,
   type ProjectMemoryExportMarkdownInput,
   type ProjectMemoryExportMarkdownResult,
   ProjectMemoryFileAnchor,
@@ -52,9 +53,11 @@ import {
   type ProjectMemoryRestoreClearedResult,
   type ProjectMemoryRestoreEntryInput,
   type ProjectMemoryRestoreEntryResult,
+  type ProjectMemoryRevisionChangeReason,
   type ProjectMemorySetModeInput,
   type ProjectMemorySetModeResult,
   ProjectMemorySource,
+  type ProjectMemorySubscribeEventsInput,
   type ProjectMemorySummary,
   type ProviderInstanceId,
   type ProviderThreadId,
@@ -73,7 +76,9 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
@@ -516,6 +521,16 @@ export class ProjectMemoryService extends Context.Service<
       readonly operation: string;
       readonly environmentId?: EnvironmentId;
     }) => Effect.Effect<Option.Option<ProjectMemoryReceiptRecord>, ProjectMemoryError>;
+    readonly publishEvent: (event: ProjectMemoryEvent) => Effect.Effect<void>;
+    readonly notifyRevisionChanged: (input: {
+      readonly environmentId?: EnvironmentId | undefined;
+      readonly projectId: ProjectId;
+      readonly reason: ProjectMemoryRevisionChangeReason;
+      readonly updatedAt?: IsoDateTime | undefined;
+    }) => Effect.Effect<void>;
+    readonly subscribeEvents: (
+      input?: ProjectMemorySubscribeEventsInput,
+    ) => Stream.Stream<ProjectMemoryEvent>;
   }
 >()("t3/projectMemory/ProjectMemoryService") {}
 
@@ -924,6 +939,10 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
         cancelledTaskCount: 0,
         cancelledNoteCount: 0,
         revertedEntryCount: 0,
+        revertedProjects: [] as ReadonlyArray<{
+          readonly environmentId: EnvironmentId;
+          readonly projectId: ProjectId;
+        }>,
       };
     }
 
@@ -1010,6 +1029,10 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
     `;
 
     let revertedEntryCount = 0;
+    const revertedProjects: Array<{
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+    }> = [];
     if (activeStateEntries.length > 0) {
       const grouped = new Map<
         string,
@@ -1075,6 +1098,10 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
             AND operation = 'capture'
         `;
         revertedEntryCount += group.entryIds.length;
+        revertedProjects.push({
+          environmentId: group.environmentId,
+          projectId: group.projectId,
+        });
       }
     }
 
@@ -1082,6 +1109,7 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
       cancelledTaskCount: cancelledTasks.length,
       cancelledNoteCount: cancelledNotes.length,
       revertedEntryCount,
+      revertedProjects,
     };
   },
 );
@@ -1126,6 +1154,28 @@ const make = Effect.gen(function* () {
   const projectEnrichment = Option.getOrUndefined(
     yield* Effect.serviceOption(ProjectEnrichmentService.ProjectEnrichmentService),
   );
+  const eventsPubSub = yield* PubSub.sliding<ProjectMemoryEvent>(256);
+
+  // Per-event publication helper; enclosing service or worker operations own tracing spans.
+  const publishEvent: ProjectMemoryService["Service"]["publishEvent"] = Effect.fnUntraced(
+    function* (event: ProjectMemoryEvent) {
+      yield* PubSub.publish(eventsPubSub, event);
+    },
+  );
+
+  const subscribeEvents: ProjectMemoryService["Service"]["subscribeEvents"] = (input) => {
+    const projectId = input?.projectId;
+    const threadId = input?.threadId;
+    return Stream.fromPubSub(eventsPubSub).pipe(
+      Stream.filter((event) => {
+        if (projectId !== undefined && event.projectId !== projectId) return false;
+        if (threadId !== undefined && event.type !== "revision_changed") {
+          return event.threadId === threadId;
+        }
+        return true;
+      }),
+    );
+  };
 
   const mapStorageError =
     (projectId: ProjectId | undefined, message: string) =>
@@ -1262,6 +1312,31 @@ const make = Effect.gen(function* () {
       categoryCounts: categoryCounts satisfies ProjectMemoryCategoryCounts,
       canRestoreClear,
     };
+  });
+
+  const notifyRevisionChanged: ProjectMemoryService["Service"]["notifyRevisionChanged"] = Effect.fn(
+    "ProjectMemoryService.notifyRevisionChanged",
+  )(function* (input) {
+    const environmentId = yield* resolveEnvironmentId(input.environmentId).pipe(
+      Effect.orElseSucceed(() => DEFAULT_LOCAL_ENVIRONMENT_ID),
+    );
+    const snapshot = yield* Effect.all([
+      readStateOptional(environmentId, input.projectId),
+      readCountsAndFlags(environmentId, input.projectId, null),
+      input.updatedAt === undefined ? nowIso : Effect.succeed(input.updatedAt),
+    ]).pipe(NodeSqliteClient.readOnly, Effect.option);
+    if (Option.isNone(snapshot)) return;
+    const [stateRow, counts, fallbackUpdatedAt] = snapshot.value;
+    yield* publishEvent({
+      type: "revision_changed",
+      projectId: input.projectId,
+      revision: stateRow?.revision ?? 0,
+      generation: stateRow?.generation ?? 0,
+      activeCount: counts.activeCount,
+      archivedCount: counts.archivedCount,
+      reason: input.reason,
+      updatedAt: stateRow?.updatedAt ?? fallbackUpdatedAt,
+    });
   });
 
   const selectEntriesByStatus = Effect.fnUntraced(function* (input: {
@@ -2463,6 +2538,10 @@ const make = Effect.gen(function* () {
         Effect.mapError(mapStorageError(input.projectId, "Failed to update project memory mode.")),
       );
     const resolved = resolveProjectMemoryMode(updated, input.projectId);
+    yield* notifyRevisionChanged({
+      projectId: input.projectId,
+      reason: "mode",
+    });
     return {
       projectId: input.projectId,
       mode: resolved.mode,
@@ -2644,6 +2723,16 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.mapError(mapStorageError(input.projectId, "Failed to add project memory entries.")),
+        Effect.tap((result) =>
+          !result.deduplicated && result.entries.length > 0
+            ? notifyRevisionChanged({
+                environmentId,
+                projectId: input.projectId,
+                reason: "add",
+                updatedAt: now,
+              })
+            : Effect.void,
+        ),
       );
   });
 
@@ -2962,7 +3051,26 @@ const make = Effect.gen(function* () {
           } satisfies ProjectMemoryCommitCaptureResult;
         }),
       )
-      .pipe(Effect.mapError(mapStorageError(input.projectId, "Failed to commit captured memory.")));
+      .pipe(
+        Effect.mapError(mapStorageError(input.projectId, "Failed to commit captured memory.")),
+        Effect.tap((result) =>
+          result.outcome === "applied" && result.entries.length > 0
+            ? notifyRevisionChanged({
+                environmentId,
+                projectId: input.projectId,
+                reason: "capture",
+                updatedAt: now,
+              })
+            : result.outcome === "reverted"
+              ? notifyRevisionChanged({
+                  environmentId,
+                  projectId: input.projectId,
+                  reason: "rollback",
+                  updatedAt: now,
+                })
+              : Effect.void,
+        ),
+      );
   });
 
   const add: ProjectMemoryService["Service"]["add"] = Effect.fn("ProjectMemoryService.add")(
@@ -3146,6 +3254,16 @@ const make = Effect.gen(function* () {
         Effect.mapError(
           mapStorageError(input.projectId, "Failed to supersede project memory entry."),
         ),
+        Effect.tap((result) =>
+          !result.deduplicated && result.entry !== null
+            ? notifyRevisionChanged({
+                environmentId,
+                projectId: input.projectId,
+                reason: "supersede",
+                updatedAt: now,
+              })
+            : Effect.void,
+        ),
       );
   });
 
@@ -3225,6 +3343,14 @@ const make = Effect.gen(function* () {
       .pipe(
         Effect.mapError(
           mapStorageError(input.projectId, "Failed to archive project memory entry."),
+        ),
+        Effect.tap(() =>
+          notifyRevisionChanged({
+            environmentId,
+            projectId: input.projectId,
+            reason: "archive",
+            updatedAt: now,
+          }),
         ),
       );
   });
@@ -3316,6 +3442,14 @@ const make = Effect.gen(function* () {
         Effect.mapError(
           mapStorageError(input.projectId, "Failed to restore project memory entry."),
         ),
+        Effect.tap(() =>
+          notifyRevisionChanged({
+            environmentId,
+            projectId: input.projectId,
+            reason: "restore",
+            updatedAt: now,
+          }),
+        ),
       );
   });
 
@@ -3396,7 +3530,17 @@ const make = Effect.gen(function* () {
             } satisfies ProjectMemoryClearResult;
           }),
         )
-        .pipe(Effect.mapError(mapStorageError(input.projectId, "Failed to clear project memory.")));
+        .pipe(
+          Effect.mapError(mapStorageError(input.projectId, "Failed to clear project memory.")),
+          Effect.tap(() =>
+            notifyRevisionChanged({
+              environmentId,
+              projectId: input.projectId,
+              reason: "clear",
+              updatedAt: now,
+            }),
+          ),
+        );
     },
   );
 
@@ -3495,6 +3639,16 @@ const make = Effect.gen(function* () {
         Effect.mapError(
           mapStorageError(input.projectId, "Failed to restore cleared project memory."),
         ),
+        Effect.tap((result) =>
+          result.restoredCount > 0
+            ? notifyRevisionChanged({
+                environmentId,
+                projectId: input.projectId,
+                reason: "restore_cleared",
+                updatedAt: now,
+              })
+            : Effect.void,
+        ),
       );
   });
 
@@ -3586,6 +3740,13 @@ const make = Effect.gen(function* () {
         ),
       );
 
+      yield* notifyRevisionChanged({
+        environmentId,
+        projectId: input.projectId,
+        reason: "purge",
+        updatedAt: now,
+      });
+
       return result;
     },
   );
@@ -3654,6 +3815,12 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
+        yield* notifyRevisionChanged({
+          environmentId,
+          projectId,
+          reason: "purge",
+          updatedAt: now,
+        });
       }
     });
 
@@ -3981,6 +4148,16 @@ const make = Effect.gen(function* () {
         Effect.mapError(
           mapStorageError(input.projectId, "Failed to import project memory Markdown."),
         ),
+        Effect.tap((result) =>
+          result.addedCount > 0 || result.archivedCount > 0
+            ? notifyRevisionChanged({
+                environmentId,
+                projectId: input.projectId,
+                reason: "import",
+                updatedAt: now,
+              })
+            : Effect.void,
+        ),
       );
   });
 
@@ -4132,6 +4309,14 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.mapError(mapStorageError(input.projectId, "Failed to record project memory note.")),
+        Effect.tap(() =>
+          notifyRevisionChanged({
+            environmentId,
+            projectId: input.projectId,
+            reason: "note",
+            updatedAt: now,
+          }),
+        ),
       );
   });
 
@@ -4216,6 +4401,9 @@ const make = Effect.gen(function* () {
     recordNote,
     listNotes,
     getReceipt,
+    publishEvent,
+    notifyRevisionChanged,
+    subscribeEvents,
   });
 });
 

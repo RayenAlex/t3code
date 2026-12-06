@@ -489,6 +489,7 @@ export const layer: Layer.Layer<
               {
                 projectId: steerThreadRecord.projectId,
                 threadId: input.threadId,
+                runId: run.id,
                 providerThread: loaded.providerThread,
                 session: loaded.session.value,
                 message,

@@ -15,10 +15,12 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -869,5 +871,57 @@ it.effect(
         })
         .pipe(Effect.flip);
       assert.equal(lateWrite.code, "generation_conflict");
+    }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect(
+  "publishes revision_changed events on state-changing mutations and filters by projectId",
+  () =>
+    Effect.gen(function* () {
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectA = ProjectId.make("project:events-a");
+      const projectB = ProjectId.make("project:events-b");
+      const threadId = ThreadId.make("thread:events-a");
+
+      const collectedFiber = yield* memory
+        .subscribeEvents({ projectId: projectA })
+        .pipe(Stream.take(6), Stream.runCollect, Effect.forkChild({ startImmediately: true }));
+
+      const added = yield* memory.add({
+        projectId: projectA,
+        category: "DECISIONS",
+        title: "Use sliding PubSub",
+        body: "Keep memory events bounded for slow consumers.",
+        source: { kind: "capture", projectId: projectA, threadId },
+      });
+      // Noise on another project must be filtered out.
+      yield* memory.add({
+        projectId: projectB,
+        category: "INDEX",
+        title: "Unrelated project entry",
+        body: "Should not reach projectA subscriber.",
+        source: { kind: "capture", projectId: projectB },
+      });
+      const entryId = added.entry!.id;
+      yield* memory.archive({ projectId: projectA, entryId });
+      yield* memory.restore({ projectId: projectA, entryId });
+      yield* memory.setMode({ projectId: projectA, mode: "read-only" });
+      yield* memory.clear({ projectId: projectA });
+      yield* memory.restoreCleared({ projectId: projectA });
+
+      const events = [...(yield* Fiber.join(collectedFiber))];
+      assert.deepEqual(
+        events.map((event) =>
+          event.type === "revision_changed" ? `${event.projectId}:${event.reason}` : event.type,
+        ),
+        [
+          `${projectA}:add`,
+          `${projectA}:archive`,
+          `${projectA}:restore`,
+          `${projectA}:mode`,
+          `${projectA}:clear`,
+          `${projectA}:restore_cleared`,
+        ],
+      );
     }).pipe(Effect.provide(makeLayer())),
 );

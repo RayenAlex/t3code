@@ -58,6 +58,8 @@ import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
 import { type ProjectMemoryEntryId } from "@t3tools/contracts";
 import { RightPanelSurfaceContent } from "./chat/RightPanelSurfaceContent";
 import { useThreadMemoryEntriesByRunId } from "./chat/ThreadMemoryCaptureChip";
+import { useThreadMemoryDeliveredByRunId } from "./chat/ThreadMemoryReadPill";
+import { ProjectMemoryDockCapsule } from "./chat/ProjectMemoryDockCapsule";
 import { usePendingThreadRequests } from "./chat/usePendingThreadRequests";
 import { isScratchProject } from "@t3tools/client-runtime/state/projects";
 import { resolveWorktreeRepositorySelection } from "@t3tools/client-runtime/state/thread-repositories";
@@ -2749,6 +2751,14 @@ export default function ChatView(props: ChatViewProps) {
     threadId: activeThread?.id ?? null,
     mode: activeProjectSettings.settings.projectMemoryMode,
   });
+  const projectMemoryDeliveredByRunId = useThreadMemoryDeliveredByRunId({
+    enabled: !embedded && isServerThread && projectMemoryAvailable,
+    environmentId: activeThread?.environmentId ?? null,
+    projectId: activeProject?.id ?? null,
+    threadId: activeThread?.id ?? null,
+    mode: activeProjectSettings.settings.projectMemoryMode,
+    runs: serverProjection?.runs ?? EMPTY_RUNS,
+  });
   const openProjectMemoryEntry = (entryId: ProjectMemoryEntryId) => {
     if (!activeThreadRef || !activeProject) return;
     useRightPanelStore.getState().openProjectMemory(activeThreadRef, {
@@ -4013,6 +4023,7 @@ export default function ChatView(props: ChatViewProps) {
                     ? {}
                     : {
                         projectMemoryEntriesByRunId,
+                        projectMemoryDeliveredByRunId,
                         onOpenProjectMemoryEntry: openProjectMemoryEntryStable,
                       })}
                   onOpenThread={onOpenRelatedThreadStable}
@@ -4110,6 +4121,20 @@ export default function ChatView(props: ChatViewProps) {
                     }
                   >
                     <ChildThreadApprovals threadRef={activeThreadRef} />
+                    {!embedded &&
+                    !isDraftHeroState &&
+                    isServerThread &&
+                    projectMemoryAvailable &&
+                    activeProject !== null ? (
+                      <ProjectMemoryDockCapsule
+                        key={`${activeThread.environmentId}:${activeThread.id}`}
+                        enabled
+                        environmentId={activeThread.environmentId}
+                        projectId={activeProject.id}
+                        threadId={activeThread.id}
+                        mode={activeProjectSettings.settings.projectMemoryMode}
+                      />
+                    ) : null}
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host

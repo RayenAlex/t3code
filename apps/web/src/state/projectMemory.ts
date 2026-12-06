@@ -1,10 +1,22 @@
 import { createProjectMemoryEnvironmentAtoms } from "@t3tools/client-runtime/project-memory";
-import type { ProjectMemoryAccessDenialReason, ProjectMemoryMode } from "@t3tools/contracts";
+import type {
+  ProjectMemoryAccessDenialReason,
+  ProjectMemoryCategory,
+  ProjectMemoryMode,
+} from "@t3tools/contracts";
 import { msg, type Msg } from "gt-react";
 
 import { connectionAtomRuntime } from "../connection/runtime";
 
 export const projectMemoryEnvironment = createProjectMemoryEnvironmentAtoms(connectionAtomRuntime);
+
+export const PROJECT_MEMORY_CATEGORY_SHORT_LABELS: Readonly<
+  Record<ProjectMemoryCategory, string | Msg>
+> = {
+  DECISIONS: msg({ context: "short project memory category badge" })`Decision`,
+  LESSONS: msg({ context: "short project memory category badge" })`Lesson`,
+  INDEX: msg({ context: "short project memory category badge" })`Index`,
+};
 
 export const PROJECT_MEMORY_MODE_LABELS: Readonly<Record<ProjectMemoryMode, string | Msg>> = {
   off: msg({ context: "project memory mode" })`Off`,

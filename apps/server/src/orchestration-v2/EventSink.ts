@@ -40,6 +40,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
 import {
+  ProjectMemoryService,
   invalidateMovedThreadFrozenSnapshotsInTx,
   revertRolledBackRunsInTx,
 } from "../projectMemory/ProjectMemoryService.ts";
@@ -306,6 +307,7 @@ const layerBase: Layer.Layer<
     const projectionStore = yield* ProjectionStore.ProjectionStoreV2;
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const projectMemory = Option.getOrUndefined(yield* Effect.serviceOption(ProjectMemoryService));
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
     const liveEventsByType = new Map<
       OrchestrationV2DomainEvent["type"],
@@ -329,6 +331,30 @@ const layerBase: Layer.Layer<
         .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
     );
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
+    const notifyProjectMemoryRollbacks = Effect.fnUntraced(function* (
+      events: ReadonlyArray<OrchestrationV2StoredEvent>,
+    ) {
+      if (projectMemory === undefined) return;
+      const rolledBackThreadIds = new Set<ThreadId>();
+      for (const stored of events) {
+        if (stored.event.type === "run.updated" && stored.event.payload.status === "rolled_back") {
+          rolledBackThreadIds.add(stored.event.threadId);
+        }
+      }
+      if (rolledBackThreadIds.size === 0) return;
+      const notifiedProjects = new Set<ProjectId>();
+      for (const threadId of rolledBackThreadIds) {
+        const thread = yield* projectionStore.getThread(threadId).pipe(Effect.option);
+        if (Option.isNone(thread)) continue;
+        const projectId = thread.value.projectId;
+        if (notifiedProjects.has(projectId)) continue;
+        notifiedProjects.add(projectId);
+        yield* projectMemory.notifyRevisionChanged({
+          projectId,
+          reason: "rollback",
+        });
+      }
+    });
     const publishStoredEvents = (
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: ReadonlyArray<RunOutcome>,
@@ -338,6 +364,7 @@ const layerBase: Layer.Layer<
         .pipe(
           Effect.andThen(eventStore.publishCommitted(events)),
           Effect.andThen(publishLiveEvents(events)),
+          Effect.andThen(notifyProjectMemoryRollbacks(events)),
         );
 
     // Serialize commit and publish; reordered publication makes clients drop earlier sequences.

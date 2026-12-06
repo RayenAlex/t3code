@@ -38,10 +38,12 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
@@ -1133,6 +1135,10 @@ it.effect(
         RpcAuthorization.RPC_REQUIRED_SCOPES[WS_METHODS.projectMemoryImportMarkdown],
         AuthOrchestrationOperateScope,
       );
+      assert.equal(
+        RpcAuthorization.RPC_REQUIRED_SCOPES[WS_METHODS.projectMemorySubscribeEvents],
+        AuthOrchestrationReadScope,
+      );
       assert.deepEqual(
         RpcAuthorization.requiredScopesForRpcCall(WS_METHODS.projectMemoryExportMarkdown, {
           projectId: ProjectId.make("project:1"),
@@ -1160,6 +1166,7 @@ it.effect(
         WsRpcGroup.requests.get(WS_METHODS.projectMemoryPurge)!,
         WsRpcGroup.requests.get(WS_METHODS.projectMemoryExportMarkdown)!,
         WsRpcGroup.requests.get(WS_METHODS.projectMemoryImportMarkdown)!,
+        WsRpcGroup.requests.get(WS_METHODS.projectMemorySubscribeEvents)!,
       );
 
       const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -1461,6 +1468,20 @@ it.effect(
       assert.isNull(guestSnapshot.snapshot);
       assert.deepEqual(guestSnapshot.access, { decision: "blocked", reason: "guest_share" });
 
+      // Guest thread subscription yields an empty stream immediately without leaking events.
+      const guestEvents = yield* fullClient[WS_METHODS.projectMemorySubscribeEvents]({
+        projectId,
+        threadId: guestThreadId,
+      }).pipe(Stream.runCollect);
+      assert.deepEqual([...guestEvents], []);
+
+      // Authorized subscription receives live revision_changed events on mutation.
+      const liveEventFiber = yield* fullClient[WS_METHODS.projectMemorySubscribeEvents]({
+        projectId,
+        threadId: normalThreadId,
+      }).pipe(Stream.take(1), Stream.runCollect, Effect.forkChild({ startImmediately: true }));
+      yield* Effect.yieldNow;
+
       // Scratch write/manage RPC fails with access_denied.
       const scratchSetMode = yield* Effect.flip(
         fullClient[WS_METHODS.projectMemorySetMode]({ projectId: scratchProjectId, mode: "auto" }),
@@ -1478,6 +1499,14 @@ it.effect(
         entryId: firstEntry.id,
         expectedRevision: 1,
       });
+      const liveEvents = [...(yield* Fiber.join(liveEventFiber))];
+      assert.equal(liveEvents.length, 1);
+      assert.equal(liveEvents[0]?.type, "revision_changed");
+      if (liveEvents[0]?.type === "revision_changed") {
+        assert.equal(liveEvents[0].projectId, projectId);
+        assert.equal(liveEvents[0].reason, "archive");
+        assert.equal(liveEvents[0].revision, archived.revision);
+      }
       const unarchived = yield* fullClient[WS_METHODS.projectMemoryRestoreEntry]({
         projectId,
         entryId: firstEntry.id,

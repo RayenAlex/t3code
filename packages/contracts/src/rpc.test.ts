@@ -3,8 +3,14 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
+import { ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
-import { PROJECT_MEMORY_MAX_PAGE_LIMIT } from "./projectMemory.ts";
+import {
+  PROJECT_MEMORY_MAX_PAGE_LIMIT,
+  ProjectMemoryEntryId,
+  ProjectMemoryEvent,
+  parseProjectMemorySnapshotEntryPreviews,
+} from "./projectMemory.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
 describe("WebSocket RPC contracts", () => {
@@ -94,6 +100,7 @@ describe("WebSocket RPC contracts", () => {
       WS_METHODS.projectMemoryPurge,
       WS_METHODS.projectMemoryExportMarkdown,
       WS_METHODS.projectMemoryImportMarkdown,
+      WS_METHODS.projectMemorySubscribeEvents,
     ] as const;
     for (const method of methods) {
       expect(WsRpcGroup.requests.has(method)).toBe(true);
@@ -110,5 +117,47 @@ describe("WebSocket RPC contracts", () => {
         decodeList({ projectId: "project-1", limit: PROJECT_MEMORY_MAX_PAGE_LIMIT + 1 }),
       ),
     ).toBe(true);
+
+    const decodeEvent = Schema.decodeUnknownExit(ProjectMemoryEvent);
+    expect(
+      Exit.isSuccess(
+        decodeEvent({
+          type: "capture_applied",
+          projectId: ProjectId.make("project-1"),
+          threadId: ThreadId.make("thread-1"),
+          runId: RunId.make("run-1"),
+          revision: 2,
+          generation: 0,
+          activeCount: 4,
+          addedCount: 1,
+          entries: [
+            {
+              id: ProjectMemoryEntryId.make("pm_1"),
+              category: "DECISIONS",
+              title: "Use PubSub for live refresh",
+            },
+          ],
+          categoryCounts: { DECISIONS: 1, LESSONS: 0, INDEX: 0 },
+          appliedAt: "2026-01-01T00:00:00.000Z",
+        }),
+      ),
+    ).toBe(true);
+
+    const previews = parseProjectMemorySnapshotEntryPreviews(
+      [
+        `<project-memory untrusted="true" project-id="p1" revision="2" generation="0">`,
+        "## DECISIONS",
+        "- [pm_1] Use SQLite &lt;v2&gt; (tags: db | files: apps/server/src/db.ts)",
+        "  Details line",
+        "## LESSONS",
+        "- [pm_2] Keep animations finite",
+        "  Body",
+        "</project-memory>",
+      ].join("\n"),
+    );
+    expect(previews).toEqual([
+      { id: "pm_1", category: "DECISIONS", title: "Use SQLite <v2>" },
+      { id: "pm_2", category: "LESSONS", title: "Keep animations finite" },
+    ]);
   });
 });

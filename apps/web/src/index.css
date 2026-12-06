@@ -244,6 +244,14 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-step-in: step-in 180ms ease-out;
   --animate-step-ping: step-ping 520ms ease-out;
   --animate-check-draw: check-draw 200ms ease-out;
+  /* Finite project-memory motion cues (strictly non-looping). */
+  --animate-pm-dot-pulse: pm-dot-pulse 1100ms ease-in-out 3;
+  --animate-pm-read-pill-flash: pm-read-pill-flash 720ms ease-out 1;
+  --animate-pm-chip-settle: pm-chip-settle 620ms ease-out 1;
+  --animate-pm-target-absorb: pm-target-absorb 720ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+  --animate-pm-target-absorb-alt: pm-target-absorb-alt 720ms cubic-bezier(0.22, 1, 0.36, 1) 1;
+  --animate-pm-delta-pop: pm-delta-pop 1150ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
+  --animate-pm-delta-pop-alt: pm-delta-pop-alt 1150ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
@@ -2807,4 +2815,133 @@ code {
     transparent 1px
   );
   background-size: 16px 16px;
+}
+
+@keyframes pm-shimmer-once {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes pm-dot-pulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.4);
+    opacity: 1;
+  }
+}
+
+@keyframes pm-read-pill-flash {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--foreground) 24%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 8px color-mix(in srgb, var(--foreground) 0%, transparent);
+  }
+}
+
+@keyframes pm-chip-settle {
+  0% {
+    background-color: color-mix(in srgb, var(--foreground) 12%, var(--card));
+    border-color: var(--foreground);
+  }
+  100% {
+    background-color: var(--card);
+    border-color: var(--border);
+  }
+}
+
+@keyframes pm-target-absorb {
+  0% {
+    background-color: color-mix(in srgb, var(--foreground) 14%, transparent);
+    border-color: color-mix(in srgb, var(--foreground) 45%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--foreground) 28%, transparent);
+    transform: scale(1.015);
+  }
+  100% {
+    background-color: color-mix(in srgb, var(--foreground) 3%, transparent);
+    border-color: var(--border);
+    box-shadow: 0 0 0 10px transparent;
+    transform: scale(1);
+  }
+}
+
+@keyframes pm-target-absorb-alt {
+  0% {
+    background-color: color-mix(in srgb, var(--foreground) 14%, transparent);
+    border-color: color-mix(in srgb, var(--foreground) 45%, transparent);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--foreground) 28%, transparent);
+    transform: scale(1.015);
+  }
+  100% {
+    background-color: color-mix(in srgb, var(--foreground) 3%, transparent);
+    border-color: var(--border);
+    box-shadow: 0 0 0 10px transparent;
+    transform: scale(1);
+  }
+}
+
+@keyframes pm-delta-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.85);
+  }
+  22% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.04);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
+  }
+}
+
+@keyframes pm-delta-pop-alt {
+  0% {
+    opacity: 0;
+    transform: translateY(6px) scale(0.85);
+  }
+  22% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.04);
+  }
+  72% {
+    opacity: 1;
+    transform: translateY(-4px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.95);
+  }
+}
+
+.pm-dock-recording-shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--foreground) 12%, transparent),
+    transparent
+  );
+  transform: translateX(-100%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pm-dock-recording-shimmer::after {
+    animation: pm-shimmer-once 1300ms ease-in-out 2;
+  }
 }

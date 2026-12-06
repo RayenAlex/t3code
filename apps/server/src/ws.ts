@@ -97,7 +97,7 @@ import {
   ProjectSearchEntriesError,
   ProjectWriteFileError,
   ProjectMutationError,
-  type ProjectId,
+  ProjectId,
   ProjectMemoryError,
   PROJECT_MEMORY_MAX_PAGE_LIMIT,
   PROJECT_MEMORY_MAX_RESPONSE_BYTES,
@@ -105,6 +105,7 @@ import {
   type ProjectMemoryAccessSummary,
   type ProjectMemoryGetFrozenSnapshotResult,
   ProjectMemoryListEntriesResult,
+  type ProjectMemorySubscribeEventsInput,
   type ProjectMemorySummary,
   utf8ByteLength,
   ProviderUploadFeedbackError,
@@ -1844,6 +1845,69 @@ export const layerWsRpc = (
           return yield* projectMemory.getFrozenSnapshot(input);
         },
       );
+      const subscribeProjectMemoryEvents = (input: ProjectMemorySubscribeEventsInput) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            if (!callerScopes.has(AuthOrchestrationReadScope)) {
+              return yield* readAccessDenied(
+                input.projectId ?? ProjectId.make("unknown"),
+                "insufficient_scope",
+              );
+            }
+            if (input.projectId !== undefined || input.threadId !== undefined) {
+              const evaluation = yield* projectMemoryAccessPolicy.evaluateAccess({
+                operation: "rpc_read",
+                ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+                ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+                route: "ws",
+                callerScopes,
+                requiredScope: AuthOrchestrationReadScope,
+              });
+              if (
+                evaluation.access.decision === "blocked" &&
+                evaluation.access.reason !== "mode_off"
+              ) {
+                const reason = evaluation.access.reason ?? "unknown_project";
+                if (isSourceIsolationReason(reason)) {
+                  return Stream.empty;
+                }
+                return yield* readAccessDenied(
+                  evaluation.projectId ?? input.projectId ?? ProjectId.make("unknown"),
+                  reason,
+                );
+              }
+              return projectMemory.subscribeEvents({
+                ...(evaluation.projectId !== null
+                  ? { projectId: evaluation.projectId }
+                  : input.projectId === undefined
+                    ? {}
+                    : { projectId: input.projectId }),
+                ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+              });
+            }
+            return projectMemory.subscribeEvents({}).pipe(
+              Stream.filterEffect((event) =>
+                projectMemoryAccessPolicy
+                  .evaluateAccess({
+                    operation: "rpc_read",
+                    projectId: event.projectId,
+                    ...("threadId" in event ? { threadId: event.threadId } : {}),
+                    route: "ws",
+                    callerScopes,
+                    requiredScope: AuthOrchestrationReadScope,
+                  })
+                  .pipe(
+                    Effect.map(
+                      (evaluation) =>
+                        evaluation.access.decision === "allowed" ||
+                        evaluation.access.reason === "mode_off",
+                    ),
+                    Effect.orElseSucceed(() => false),
+                  ),
+              ),
+            );
+          }),
+        );
       const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
       const remoteOpenTargets = yield* RemoteOpenTargets.RemoteOpenTargets;
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
@@ -4318,6 +4382,7 @@ export const layerWsRpc = (
           authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
             Effect.andThen(() => projectMemory.importMarkdown(input)),
           ),
+        [WS_METHODS.projectMemorySubscribeEvents]: subscribeProjectMemoryEvents,
       });
       const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
       const otherHandlers: Pick<typeof handlers, Exclude<ServerWsRpc, SplitWsRpc>["_tag"]> =

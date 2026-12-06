@@ -9337,6 +9337,9 @@
     " already reaches it."
   ],
   "c318521a16601632": "This environment can't be reached right now. Try again once it reconnects.",
+  "8b845b5a3fe9099b": "Decision",
+  "8f1d538724a09a8f": "Lesson",
+  "f2dee521643a122a": "Index",
   "59e61e665099eea4": "Off",
   "4e9632c0e1b723b3": "Read-only",
   "fe4fed2d3fded5ff": "Auto",
@@ -10355,6 +10358,18 @@
   "c49793ad30124210": "Maximize panel",
   "624adfca6a962529": ["Restore panel size (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Maximize panel (", ["shortcut"], ")"],
+  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "0aec74273ecac465": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Captured ", ["count"], " project memory item"],
+        "other": ["Captured ", ["count"], " project memory items"]
+      }
+    ]
+  ],
+  "af581ff11e25ba19": "Capturing project memory in background…",
   "6235ffd3f9e6e53e": "Clipboard API is unavailable while copying plan.",
   "b2087513c8c98673": "Failed to copy plan to the clipboard.",
   "4ec45d8f95fdcfe2": "Could not copy plan",
@@ -10908,16 +10923,28 @@
   "70821a606b7a7b4f": "Stop entire workflow",
   "14172f88d51d8511": "Failed",
   "2a61b633ec5035a5": "No agents yet",
-  "609693c8de122a13": [
+  "1e889562df667cbe": [
     [
       "count",
       "plural",
       {
-        "one": ["Captured +", ["count"], " project memory item · View"],
-        "other": ["Captured +", ["count"], " project memory items · View"]
+        "one": ["+", ["count"], " item"],
+        "other": ["+", ["count"], " items"]
       }
     ]
   ],
+  "2418e32afde270c2": "Collapse",
+  "3649913c28a5ded9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
+        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+      }
+    ]
+  ],
+  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
   "46a1f59b084a6fbe": "Starting",
   "9d5919ee08628e3e": "Running",
   "e5a415ec6e6134ad": "Queued",

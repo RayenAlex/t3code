@@ -448,6 +448,152 @@ export const ProjectMemoryImportMarkdownResult = Schema.Struct({
 });
 export type ProjectMemoryImportMarkdownResult = typeof ProjectMemoryImportMarkdownResult.Type;
 
+export const ProjectMemoryEventEntryPreview = Schema.Struct({
+  id: ProjectMemoryEntryId,
+  category: ProjectMemoryCategory,
+  title: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS)),
+});
+export type ProjectMemoryEventEntryPreview = typeof ProjectMemoryEventEntryPreview.Type;
+
+export const ProjectMemoryCaptureFinishedOutcome = Schema.Literals([
+  "skipped",
+  "deduplicated",
+  "cancelled",
+  "reverted",
+  "generation_conflict",
+  "failed",
+  "retrying",
+]);
+export type ProjectMemoryCaptureFinishedOutcome = typeof ProjectMemoryCaptureFinishedOutcome.Type;
+
+export const ProjectMemoryRevisionChangeReason = Schema.Literals([
+  "add",
+  "capture",
+  "supersede",
+  "archive",
+  "restore",
+  "clear",
+  "restore_cleared",
+  "purge",
+  "import",
+  "note",
+  "rollback",
+  "mode",
+]);
+export type ProjectMemoryRevisionChangeReason = typeof ProjectMemoryRevisionChangeReason.Type;
+
+export const ProjectMemorySubscribeEventsInput = Schema.Struct({
+  projectId: Schema.optionalKey(ProjectId),
+  threadId: Schema.optionalKey(ThreadId),
+});
+export type ProjectMemorySubscribeEventsInput = typeof ProjectMemorySubscribeEventsInput.Type;
+
+export const ProjectMemorySnapshotDeliveredEvent = Schema.Struct({
+  type: Schema.Literal("snapshot_delivered"),
+  projectId: ProjectId,
+  threadId: ThreadId,
+  runId: Schema.optionalKey(Schema.NullOr(RunId)),
+  revision: NonNegativeInt,
+  entryCount: NonNegativeInt,
+  entries: Schema.Array(ProjectMemoryEventEntryPreview),
+  deliveredAt: IsoDateTime,
+});
+export type ProjectMemorySnapshotDeliveredEvent = typeof ProjectMemorySnapshotDeliveredEvent.Type;
+
+export const ProjectMemoryCaptureStartedEvent = Schema.Struct({
+  type: Schema.Literal("capture_started"),
+  projectId: ProjectId,
+  threadId: ThreadId,
+  runId: RunId,
+  startedAt: IsoDateTime,
+});
+export type ProjectMemoryCaptureStartedEvent = typeof ProjectMemoryCaptureStartedEvent.Type;
+
+export const ProjectMemoryCaptureAppliedEvent = Schema.Struct({
+  type: Schema.Literal("capture_applied"),
+  projectId: ProjectId,
+  threadId: ThreadId,
+  runId: RunId,
+  revision: NonNegativeInt,
+  generation: NonNegativeInt,
+  activeCount: NonNegativeInt,
+  addedCount: NonNegativeInt,
+  entries: Schema.Array(ProjectMemoryEventEntryPreview),
+  categoryCounts: ProjectMemoryCategoryCounts,
+  appliedAt: IsoDateTime,
+});
+export type ProjectMemoryCaptureAppliedEvent = typeof ProjectMemoryCaptureAppliedEvent.Type;
+
+export const ProjectMemoryCaptureFinishedEvent = Schema.Struct({
+  type: Schema.Literal("capture_finished"),
+  projectId: ProjectId,
+  threadId: ThreadId,
+  runId: RunId,
+  outcome: ProjectMemoryCaptureFinishedOutcome,
+  finishedAt: IsoDateTime,
+});
+export type ProjectMemoryCaptureFinishedEvent = typeof ProjectMemoryCaptureFinishedEvent.Type;
+
+export const ProjectMemoryRevisionChangedEvent = Schema.Struct({
+  type: Schema.Literal("revision_changed"),
+  projectId: ProjectId,
+  revision: NonNegativeInt,
+  generation: NonNegativeInt,
+  activeCount: NonNegativeInt,
+  archivedCount: NonNegativeInt,
+  reason: ProjectMemoryRevisionChangeReason,
+  updatedAt: IsoDateTime,
+});
+export type ProjectMemoryRevisionChangedEvent = typeof ProjectMemoryRevisionChangedEvent.Type;
+
+export const ProjectMemoryEvent = Schema.Union([
+  ProjectMemorySnapshotDeliveredEvent,
+  ProjectMemoryCaptureStartedEvent,
+  ProjectMemoryCaptureAppliedEvent,
+  ProjectMemoryCaptureFinishedEvent,
+  ProjectMemoryRevisionChangedEvent,
+]);
+export type ProjectMemoryEvent = typeof ProjectMemoryEvent.Type;
+
+const SNAPSHOT_SECTION_HEADING_RE = /^##\s+(DECISIONS|LESSONS|INDEX)\s*$/;
+const SNAPSHOT_ENTRY_BULLET_RE = /^-\s+\[([^\]]+)\]\s+(.+)$/;
+const SNAPSHOT_META_SUFFIX_RE = /\s+\((?:tags:|files:)[^)]*\)$/;
+
+export function parseProjectMemorySnapshotEntryPreviews(
+  renderedContent: string,
+): ReadonlyArray<ProjectMemoryEventEntryPreview> {
+  if (renderedContent.length === 0) return [];
+  const entries: ProjectMemoryEventEntryPreview[] = [];
+  let currentCategory: ProjectMemoryCategory | null = null;
+  for (const rawLine of renderedContent.split(/\r?\n/)) {
+    const headingMatch = SNAPSHOT_SECTION_HEADING_RE.exec(rawLine);
+    if (headingMatch !== null) {
+      currentCategory = headingMatch[1] as ProjectMemoryCategory;
+      continue;
+    }
+    if (currentCategory === null) continue;
+    const bulletMatch = SNAPSHOT_ENTRY_BULLET_RE.exec(rawLine);
+    if (bulletMatch === null) continue;
+    const rawId = bulletMatch[1]?.trim() ?? "";
+    const rawTitle = (bulletMatch[2] ?? "")
+      .replace(SNAPSHOT_META_SUFFIX_RE, "")
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .trim();
+    if (rawId.length === 0 || rawTitle.length === 0) continue;
+    const title =
+      rawTitle.length > PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS
+        ? rawTitle.slice(0, PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS)
+        : rawTitle;
+    entries.push({
+      id: ProjectMemoryEntryId.make(rawId),
+      category: currentCategory,
+      title,
+    });
+  }
+  return entries;
+}
+
 export const ProjectMemoryErrorCode = Schema.Literals([
   "access_denied",
   "not_found",

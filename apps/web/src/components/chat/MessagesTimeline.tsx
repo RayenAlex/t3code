@@ -22,7 +22,6 @@ import {
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2TurnItem,
-  type ProjectMemoryEntry,
   type ProjectMemoryEntryId,
   type RunAttemptId,
   type ServerProviderSkill,
@@ -153,6 +152,13 @@ import { useThreadFindPositionReader } from "./useThreadFindPositionReader";
 import { ThreadActivityAnnouncer } from "./ThreadActivityAnnouncer";
 import { useStableHandoffRuns, useIncrementalTimelineRows, useStableRows } from "./useTimelineRows";
 import { useClientSettings } from "../../hooks/useSettings";
+import type { ThreadMemoryCapturedChipItem } from "./ThreadMemoryCaptureChip";
+import {
+  ThreadMemoryReadDrawer,
+  ThreadMemoryReadPillBlock,
+  ThreadMemoryReadPillButton,
+  type ThreadMemoryDeliveredDisplay,
+} from "./ThreadMemoryReadPill";
 
 function timelineListStateFor(identity: string): {
   readonly identity: string;
@@ -223,6 +229,40 @@ const TIMELINE_MAINTAIN_SCROLL_AT_END = {
 } as const satisfies MaintainScrollAtEndOptions;
 const EMPTY_RUN_IDS: ReadonlySet<RunId> = new Set();
 const EMPTY_TIMELINE_ENTRIES: ReadonlyArray<TimelineEntry> = [];
+const EMPTY_READ_PILL_BY_ROW: ReadonlyMap<string, RunId> = new Map();
+
+function resolveProjectMemoryReadPillRunIdByRowId(
+  rows: ReadonlyArray<MessagesTimelineRow>,
+  deliveredByRunId: ReadonlyMap<RunId, ThreadMemoryDeliveredDisplay> | undefined,
+  latestRunId: RunId | null,
+): ReadonlyMap<string, RunId> {
+  if (!deliveredByRunId || deliveredByRunId.size === 0) {
+    return EMPTY_READ_PILL_BY_ROW;
+  }
+  const byRow = new Map<string, RunId>();
+  const assignedRuns = new Set<RunId>();
+  for (const row of rows) {
+    let runId: RunId | null = null;
+    if (row.kind === "turn-fold") {
+      runId = row.runId;
+    } else if (row.kind === "work-toggle") {
+      runId = row.runId ?? null;
+    } else if (row.kind === "work") {
+      runId = row.groupedEntries[0]?.runId ?? null;
+    } else if (row.kind === "work-live") {
+      runId = row.entry.runId ?? null;
+    } else if (row.kind === "message" && row.message.role === "assistant") {
+      runId = row.projectedItem?.item.runId ?? row.message.runId ?? null;
+    } else if (row.kind === "working") {
+      runId = latestRunId;
+    }
+    if (runId !== null && deliveredByRunId.has(runId) && !assignedRuns.has(runId)) {
+      assignedRuns.add(runId);
+      byRow.set(row.id, runId);
+    }
+  }
+  return byRow.size === 0 ? EMPTY_READ_PILL_BY_ROW : byRow;
+}
 const TIMELINE_MAINTAIN_SCROLL_AT_END_SMOOTH = {
   ...TIMELINE_MAINTAIN_SCROLL_AT_END,
   animated: true,
@@ -317,7 +357,10 @@ interface MessagesTimelineProps {
     readonly sourceThreadId: ThreadId;
     readonly runId: RunId;
   }) => Promise<void>;
-  projectMemoryEntriesByRunId?: ReadonlyMap<RunId, ReadonlyArray<ProjectMemoryEntry>> | undefined;
+  projectMemoryEntriesByRunId?:
+    | ReadonlyMap<RunId, ReadonlyArray<ThreadMemoryCapturedChipItem>>
+    | undefined;
+  projectMemoryDeliveredByRunId?: ReadonlyMap<RunId, ThreadMemoryDeliveredDisplay> | undefined;
   onOpenProjectMemoryEntry?: ((entryId: ProjectMemoryEntryId) => void) | undefined;
   supportsConversationRollback: boolean;
   threadStartCheckpointAvailable?: boolean;
@@ -426,6 +469,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
   workflowOpening = null,
   onForkFromRun,
   projectMemoryEntriesByRunId,
+  projectMemoryDeliveredByRunId,
   onOpenProjectMemoryEntry,
   supportsConversationRollback,
   threadStartCheckpointAvailable = false,
@@ -1140,6 +1184,12 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onWorktreeSetupWorkLocally: onWorktreeSetupWorkLocally ?? null,
     onOpenWorktreeSetupTerminal: onOpenWorktreeSetupTerminal ?? null,
     projectMemoryEntriesByRunId,
+    projectMemoryDeliveredByRunId,
+    projectMemoryReadPillRunIdByRowId: resolveProjectMemoryReadPillRunIdByRowId(
+      rows,
+      projectMemoryDeliveredByRunId,
+      latestRun?.runId ?? null,
+    ),
     onOpenProjectMemoryEntry,
     workGroupViewState,
   };
@@ -1687,6 +1737,10 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
     (row.kind === "work-toggle" || row.kind === "work-live" || row.kind === "thinking") &&
     row.expanded === true;
 
+  const ctx = use(TimelineRowCtx);
+  const readPillRunId =
+    row.kind === "turn-fold" ? undefined : ctx.projectMemoryReadPillRunIdByRowId?.get(row.id);
+
   return (
     <div
       className={cn(
@@ -1720,6 +1774,7 @@ const TimelineRowContent = memo(function TimelineRowContent({ row }: { row: Time
       }
       data-message-role={row.kind === "message" ? row.message.role : undefined}
     >
+      {readPillRunId !== undefined ? <ThreadMemoryReadPillBlock runId={readPillRunId} /> : null}
       {isWorkLogRow ? (
         <WorkLogBlock
           continues={row.continuesWorkLog}
@@ -1911,13 +1966,18 @@ function WorkHistorySkeleton() {
 
 function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-fold" }> }) {
   const ctx = use(TimelineRowCtx);
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
   const { loading, error, toggle } = useDeferredWorkLoading(row, () =>
     ctx.onToggleTurnFold(row.runId),
   );
+  const deliveredMemory =
+    ctx.projectMemoryReadPillRunIdByRowId?.get(row.id) === row.runId
+      ? ctx.projectMemoryDeliveredByRunId?.get(row.runId)
+      : undefined;
 
   return (
     <div className="group/timeline-row border-b border-border/60 pb-2 pe-0.5 pt-1">
-      <div className="relative flex items-center gap-1">
+      <div className="relative flex flex-wrap items-center gap-x-2 gap-y-1">
         <button
           type="button"
           aria-expanded={row.expanded}
@@ -1936,12 +1996,22 @@ function TurnFoldTimelineRow({ row }: { row: Extract<TimelineRow, { kind: "turn-
             <ChevronRightIcon className="size-3.5" />
           )}
         </button>
+        {deliveredMemory ? (
+          <ThreadMemoryReadPillButton
+            delivered={deliveredMemory}
+            open={memoryDrawerOpen}
+            onToggle={() => setMemoryDrawerOpen((current) => !current)}
+          />
+        ) : null}
         <TimelineRowTimestamp
           createdAt={row.createdAt}
           timestampFormat={ctx.timestampFormat}
           className="ms-auto"
         />
       </div>
+      {deliveredMemory && memoryDrawerOpen ? (
+        <ThreadMemoryReadDrawer delivered={deliveredMemory} />
+      ) : null}
       {loading ? <WorkHistorySkeleton /> : null}
     </div>
   );

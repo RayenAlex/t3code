@@ -2372,6 +2372,7 @@ export const layer: Layer.Layer<
           {
             projectId: input.appThread.projectId,
             threadId: input.run.threadId,
+            runId: input.run.id,
             providerThread: input.providerThread,
             session: input.session,
             message: input.message,

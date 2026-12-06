@@ -37,6 +37,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerConfig from "../config.ts";
@@ -2265,6 +2266,92 @@ it.effect(
         const entries = yield* memory.listEntries({ projectId, status: "active" });
         assert.equal(entries.entries.length, 1);
         assert.equal(entries.entries[0]?.title, "Cross-provider capture works");
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "publishes capture_started -> capture_applied on commit and capture_started -> capture_finished when skipped",
+  () =>
+    Effect.gen(function* () {
+      let callCount = 0;
+      const layer = makeCaptureWorkerHarness({
+        extractProjectMemory: () => {
+          callCount += 1;
+          if (callCount === 1) {
+            return Effect.succeed({
+              entries: [
+                {
+                  category: "DECISIONS",
+                  title: "Emit live capture events",
+                  body: "Worker emits capture_started and capture_applied on commit.",
+                  tags: ["events"],
+                  files: [],
+                  supersedesEntryId: null,
+                },
+              ],
+            });
+          }
+          return Effect.succeed({ entries: [] });
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const captureService = yield* CheckpointCaptureService.CheckpointCaptureServiceV2;
+        const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+        const projectId = ProjectId.make("project:capture-events");
+        const threadId = ThreadId.make("thread:capture-events");
+        const run1 = RunId.make("run:capture-events-1");
+        const run2 = RunId.make("run:capture-events-2");
+
+        const seeded1 = yield* seedCaptureScenario({ projectId, threadId, runId: run1 });
+        const appliedFiber = yield* memory.subscribeEvents({ projectId, threadId }).pipe(
+          Stream.filter((event) => event.type !== "revision_changed"),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+        yield* captureService.execute({ threadId, runId: run1, scopeId: seeded1.scopeId });
+        yield* worker.drain();
+
+        const firstCycle = [...(yield* Fiber.join(appliedFiber))];
+        assert.deepEqual(
+          firstCycle.map((event) => event.type),
+          ["capture_started", "capture_applied"],
+        );
+        if (firstCycle[1]?.type === "capture_applied") {
+          assert.equal(firstCycle[1].addedCount, 1);
+          assert.equal(firstCycle[1].categoryCounts.DECISIONS, 1);
+          assert.equal(firstCycle[1].entries[0]?.title, "Emit live capture events");
+        }
+
+        const thread2 = ThreadId.make("thread:capture-events-2");
+        const seeded2 = yield* seedCaptureScenario({
+          projectId,
+          threadId: thread2,
+          runId: run2,
+        });
+        const skippedFiber = yield* memory.subscribeEvents({ projectId, threadId: thread2 }).pipe(
+          Stream.filter((event) => event.type !== "revision_changed"),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+        yield* captureService.execute({ threadId: thread2, runId: run2, scopeId: seeded2.scopeId });
+        yield* worker.drain();
+
+        const secondCycle = [...(yield* Fiber.join(skippedFiber))];
+        assert.deepEqual(
+          secondCycle.map((event) => event.type),
+          ["capture_started", "capture_finished"],
+        );
+        if (secondCycle[1]?.type === "capture_finished") {
+          assert.equal(secondCycle[1].outcome, "skipped");
+        }
       }).pipe(Effect.provide(layer));
     }),
 );

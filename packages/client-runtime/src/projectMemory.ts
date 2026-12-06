@@ -9,26 +9,34 @@ import {
   type ProjectMemoryAccessSummary,
   type ProjectMemoryCategoryCounts,
   type ProjectMemoryEntry,
+  type ProjectMemoryEvent,
+  type ProjectMemoryEventEntryPreview,
   type ProjectMemoryGetFrozenSnapshotInput,
   type ProjectMemoryGetSummaryInput,
   type ProjectMemoryListEntriesInput,
   type ProjectMemoryListEntriesResult,
   type ProjectMemoryMode,
   type ProjectMemoryModeOrigin,
+  type ProjectMemorySubscribeEventsInput,
+  type RunId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { msg, type M } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "./connection/registry.ts";
 import * as EnvironmentSupervisor from "./connection/supervisor.ts";
 import { errorDisplayMessage } from "./errors/translatable.ts";
+import { subscribeProjectMemoryEvents } from "./rpc/client.ts";
 import {
   type AtomCommandResult,
   createAtomCommandScheduler,
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
+  createEnvironmentSubscriptionAtomFamily,
   squashAtomCommandFailure,
 } from "./state/runtime.ts";
 
@@ -58,6 +66,48 @@ export interface ProjectMemoryTarget<Input> {
   readonly environmentId: EnvironmentId;
   readonly input: Input;
 }
+
+export interface ProjectMemoryThreadDeliveredSnapshot {
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId;
+  readonly runId: RunId | null;
+  readonly revision: number;
+  readonly entryCount: number;
+  readonly entries: ReadonlyArray<ProjectMemoryEventEntryPreview>;
+  readonly deliveredAt: IsoDateTime;
+}
+
+export interface ProjectMemoryThreadCaptureApplied {
+  readonly seq: number;
+  readonly projectId: ProjectId;
+  readonly threadId: ThreadId;
+  readonly runId: RunId;
+  readonly revision: number;
+  readonly generation: number;
+  readonly activeCount: number;
+  readonly addedCount: number;
+  readonly entries: ReadonlyArray<ProjectMemoryEventEntryPreview>;
+  readonly categoryCounts: ProjectMemoryCategoryCounts;
+  readonly appliedAt: IsoDateTime;
+}
+
+export interface ProjectMemoryThreadLiveState {
+  readonly recordingRunId: RunId | null;
+  readonly recordingStartedAt: IsoDateTime | null;
+  readonly lastApplied: ProjectMemoryThreadCaptureApplied | null;
+  readonly lastDelivered: ProjectMemoryThreadDeliveredSnapshot | null;
+  readonly deliveredByRunId: ReadonlyMap<RunId, ProjectMemoryThreadDeliveredSnapshot>;
+}
+
+export const EMPTY_PROJECT_MEMORY_THREAD_LIVE_STATE: ProjectMemoryThreadLiveState = {
+  recordingRunId: null,
+  recordingStartedAt: null,
+  lastApplied: null,
+  lastDelivered: null,
+  deliveredByRunId: new Map(),
+};
+
+const MAX_REMEMBERED_DELIVERED_RUNS_PER_THREAD = 32;
 
 const UNKNOWN_PROJECT_MEMORY_RPC_RE = /Unknown request tag:\s*projectMemory\./i;
 
@@ -399,6 +449,27 @@ function projectSignalKey(environmentId: EnvironmentId, projectId: ProjectId): s
   return JSON.stringify([environmentId, projectId]);
 }
 
+function threadSignalKey(environmentId: EnvironmentId, threadId: ThreadId): string {
+  return JSON.stringify([environmentId, threadId]);
+}
+
+function readSignalKey(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  threadId?: ThreadId,
+): string {
+  return JSON.stringify([environmentId, projectId, threadId ?? null]);
+}
+
+function normalizeSubscribeEventsInput(
+  input: ProjectMemorySubscribeEventsInput,
+): ProjectMemorySubscribeEventsInput {
+  return {
+    ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
+    ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
+  };
+}
+
 function normalizeSummaryInput(input: ProjectMemoryGetSummaryInput): ProjectMemoryGetSummaryInput {
   return {
     projectId: input.projectId,
@@ -432,6 +503,34 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
   const projectRevisionAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
     projectRevisionFamily(projectSignalKey(environmentId, projectId));
 
+  const frozenSnapshotRevisionFamily = Atom.family((key: string) =>
+    Atom.make(0).pipe(
+      Atom.setIdleTTL(REVISION_SIGNAL_IDLE_TTL_MS),
+      Atom.withLabel(`environment-data:project-memory:frozen-snapshot-signal:${key}`),
+    ),
+  );
+
+  const frozenSnapshotRevisionAtom = (
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    threadId: ThreadId,
+  ) => frozenSnapshotRevisionFamily(readSignalKey(environmentId, projectId, threadId));
+
+  const threadLiveStateFamily = Atom.family((key: string) =>
+    Atom.make<ProjectMemoryThreadLiveState>(EMPTY_PROJECT_MEMORY_THREAD_LIVE_STATE).pipe(
+      Atom.setIdleTTL(REVISION_SIGNAL_IDLE_TTL_MS),
+      Atom.withLabel(`environment-data:project-memory:thread-live-state:${key}`),
+    ),
+  );
+
+  const threadLiveStateAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
+    threadLiveStateFamily(threadSignalKey(environmentId, threadId));
+
+  let nextAppliedEventSeq = 0;
+  // Coalesce duplicate or back-to-back events across subscriptions for the same project revision.
+  const lastCaptureInvalidationByProject = new Map<string, string>();
+  const lastRevisionEventKeyByProject = new Map<string, string>();
+
   const invalidateProject = (
     registry: AtomRegistry.AtomRegistry,
     environmentId: EnvironmentId,
@@ -440,6 +539,158 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
     const signal = projectRevisionAtom(environmentId, projectId);
     registry.set(signal, registry.get(signal) + 1);
   };
+
+  const applyIncomingEvent = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    event: ProjectMemoryEvent,
+  ) => {
+    switch (event.type) {
+      case "snapshot_delivered": {
+        const liveAtom = threadLiveStateAtom(environmentId, event.threadId);
+        const current = registry.get(liveAtom);
+        const delivered: ProjectMemoryThreadDeliveredSnapshot = {
+          projectId: event.projectId,
+          threadId: event.threadId,
+          runId: event.runId ?? null,
+          revision: event.revision,
+          entryCount: event.entryCount,
+          entries: event.entries,
+          deliveredAt: event.deliveredAt,
+        };
+        let nextDeliveredByRunId = current.deliveredByRunId;
+        if (event.runId != null) {
+          const map = new Map(current.deliveredByRunId);
+          map.delete(event.runId);
+          map.set(event.runId, delivered);
+          while (map.size > MAX_REMEMBERED_DELIVERED_RUNS_PER_THREAD) {
+            const oldestKey = map.keys().next().value;
+            if (oldestKey === undefined) break;
+            map.delete(oldestKey);
+          }
+          nextDeliveredByRunId = map;
+        }
+        registry.set(liveAtom, {
+          ...current,
+          lastDelivered: delivered,
+          deliveredByRunId: nextDeliveredByRunId,
+        });
+        const snapshotSignal = frozenSnapshotRevisionAtom(
+          environmentId,
+          event.projectId,
+          event.threadId,
+        );
+        registry.set(snapshotSignal, registry.get(snapshotSignal) + 1);
+        return;
+      }
+      case "capture_started": {
+        const liveAtom = threadLiveStateAtom(environmentId, event.threadId);
+        const current = registry.get(liveAtom);
+        registry.set(liveAtom, {
+          ...current,
+          recordingRunId: event.runId,
+          recordingStartedAt: event.startedAt,
+        });
+        return;
+      }
+      case "capture_applied": {
+        const liveAtom = threadLiveStateAtom(environmentId, event.threadId);
+        const current = registry.get(liveAtom);
+        const alreadyAppliedThisRun =
+          current.lastApplied !== null &&
+          current.lastApplied.runId === event.runId &&
+          current.lastApplied.revision === event.revision &&
+          current.lastApplied.generation === event.generation;
+        const nextApplied: ProjectMemoryThreadCaptureApplied = alreadyAppliedThisRun
+          ? current.lastApplied
+          : {
+              seq: ++nextAppliedEventSeq,
+              projectId: event.projectId,
+              threadId: event.threadId,
+              runId: event.runId,
+              revision: event.revision,
+              generation: event.generation,
+              activeCount: event.activeCount,
+              addedCount: event.addedCount,
+              entries: event.entries,
+              categoryCounts: event.categoryCounts,
+              appliedAt: event.appliedAt,
+            };
+        registry.set(liveAtom, {
+          ...current,
+          recordingRunId: current.recordingRunId === event.runId ? null : current.recordingRunId,
+          recordingStartedAt:
+            current.recordingRunId === event.runId ? null : current.recordingStartedAt,
+          lastApplied: nextApplied,
+        });
+        const pKey = projectSignalKey(environmentId, event.projectId);
+        const revTag = `${event.revision}:${event.generation}`;
+        if (lastCaptureInvalidationByProject.get(pKey) !== revTag) {
+          lastCaptureInvalidationByProject.set(pKey, revTag);
+          invalidateProject(registry, environmentId, event.projectId);
+        }
+        return;
+      }
+      case "capture_finished": {
+        const liveAtom = threadLiveStateAtom(environmentId, event.threadId);
+        const current = registry.get(liveAtom);
+        if (current.recordingRunId === event.runId) {
+          registry.set(liveAtom, {
+            ...current,
+            recordingRunId: null,
+            recordingStartedAt: null,
+          });
+        }
+        return;
+      }
+      case "revision_changed": {
+        const pKey = projectSignalKey(environmentId, event.projectId);
+        const revTag = `${event.revision}:${event.generation}`;
+        const eventKey = `${revTag}:${event.activeCount}:${event.archivedCount}:${event.reason}:${event.updatedAt}`;
+        if (event.reason === "capture") {
+          if (lastCaptureInvalidationByProject.get(pKey) === revTag) {
+            return;
+          }
+          lastCaptureInvalidationByProject.set(pKey, revTag);
+        } else {
+          if (lastRevisionEventKeyByProject.get(pKey) === eventKey) {
+            return;
+          }
+          lastRevisionEventKeyByProject.set(pKey, eventKey);
+          lastCaptureInvalidationByProject.delete(pKey);
+        }
+        invalidateProject(registry, environmentId, event.projectId);
+        return;
+      }
+    }
+  };
+
+  const eventsSubscriptionAtomFamily = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:project-memory:events",
+    idleTtlMs: QUERY_IDLE_TTL_MS,
+    subscribe: (input: ProjectMemorySubscribeEventsInput) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const registry = yield* AtomRegistry.AtomRegistry;
+          const {
+            target: { environmentId },
+          } = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+          return subscribeProjectMemoryEvents(normalizeSubscribeEventsInput(input)).pipe(
+            Stream.tap((event) =>
+              Effect.sync(() => {
+                applyIncomingEvent(registry, environmentId, event);
+              }),
+            ),
+          );
+        }),
+      ),
+  });
+
+  const eventsSubscription = (target: ProjectMemoryTarget<ProjectMemorySubscribeEventsInput>) =>
+    eventsSubscriptionAtomFamily({
+      environmentId: target.environmentId,
+      input: normalizeSubscribeEventsInput(target.input),
+    });
 
   const invalidateOnMutationSuccess = (
     target: {
@@ -530,24 +781,62 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
   };
 
   const readRefreshSignalFamily = Atom.family((key: string) => {
-    const [environmentId, projectId] = JSON.parse(key) as [EnvironmentId, ProjectId];
-    const revision = projectRevisionFamily(key);
+    const [environmentId, projectId, threadId] = JSON.parse(key) as [
+      EnvironmentId,
+      ProjectId,
+      ThreadId | null,
+    ];
+    const revision = projectRevisionFamily(projectSignalKey(environmentId, projectId));
     const permitted = getSummary.permissionAtom(environmentId);
-    return Atom.make((get) => `${get(revision)}:${get(permitted) ? 1 : 0}`).pipe(
+    const events = eventsSubscription({
+      environmentId,
+      input: {
+        projectId,
+        ...(threadId === null ? {} : { threadId }),
+      },
+    });
+    return Atom.make((get) => {
+      const isPermitted = get(permitted);
+      if (isPermitted) {
+        get(events);
+      }
+      return `${get(revision)}:${isPermitted ? 1 : 0}`;
+    }).pipe(
       Atom.setIdleTTL(REVISION_SIGNAL_IDLE_TTL_MS),
-      Atom.withLabel(`environment-data:project-memory:read-signal:${environmentId}:${projectId}`),
+      Atom.withLabel(
+        `environment-data:project-memory:read-signal:${environmentId}:${projectId}:${threadId ?? "*"}`,
+      ),
     );
   });
 
-  const readRefreshSignalAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
-    readRefreshSignalFamily(projectSignalKey(environmentId, projectId));
+  const readRefreshSignalAtom = (
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    threadId?: ThreadId,
+  ) => readRefreshSignalFamily(readSignalKey(environmentId, projectId, threadId));
+
+  const frozenSnapshotRefreshSignalFamily = Atom.family((key: string) => {
+    const [environmentId, projectId, threadId] = JSON.parse(key) as [
+      EnvironmentId,
+      ProjectId,
+      ThreadId,
+    ];
+    const base = readRefreshSignalAtom(environmentId, projectId, threadId);
+    const snapshotRev = frozenSnapshotRevisionAtom(environmentId, projectId, threadId);
+    return Atom.make((get) => `${get(base)}:${get(snapshotRev)}`).pipe(
+      Atom.setIdleTTL(REVISION_SIGNAL_IDLE_TTL_MS),
+      Atom.withLabel(
+        `environment-data:project-memory:frozen-snapshot-read-signal:${environmentId}:${projectId}:${threadId}`,
+      ),
+    );
+  });
 
   const summaryQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:project-memory:summary",
     staleTimeMs: QUERY_STALE_TIME_MS,
     idleTtlMs: QUERY_IDLE_TTL_MS,
     refreshTrigger: ({ environmentId, input }: ProjectMemoryTarget<ProjectMemoryGetSummaryInput>) =>
-      readRefreshSignalAtom(environmentId, input.projectId),
+      readRefreshSignalAtom(environmentId, input.projectId, input.threadId),
     execute: Effect.fnUntraced(function* (input: ProjectMemoryGetSummaryInput) {
       const registry = yield* AtomRegistry.AtomRegistry;
       const {
@@ -565,7 +854,7 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
       environmentId,
       input,
     }: ProjectMemoryTarget<ProjectMemoryListEntriesInput>) =>
-      readRefreshSignalAtom(environmentId, input.projectId),
+      readRefreshSignalAtom(environmentId, input.projectId, input.threadId),
     execute: Effect.fnUntraced(function* (input: ProjectMemoryListEntriesInput) {
       const registry = yield* AtomRegistry.AtomRegistry;
       const {
@@ -583,7 +872,9 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
       environmentId,
       input,
     }: ProjectMemoryTarget<ProjectMemoryGetFrozenSnapshotInput>) =>
-      readRefreshSignalAtom(environmentId, input.projectId),
+      frozenSnapshotRefreshSignalFamily(
+        readSignalKey(environmentId, input.projectId, input.threadId),
+      ),
     execute: Effect.fnUntraced(function* (input: ProjectMemoryGetFrozenSnapshotInput) {
       const registry = yield* AtomRegistry.AtomRegistry;
       const {
@@ -705,6 +996,11 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
     exportMarkdown,
     importMarkdown,
     invalidateProject,
+    eventsSubscription,
+    threadLiveState: (
+      environmentId: EnvironmentId,
+      threadId: ThreadId,
+    ): Atom.Atom<ProjectMemoryThreadLiveState> => threadLiveStateAtom(environmentId, threadId),
     projectRevisionAtom: (environmentId: EnvironmentId, projectId: ProjectId): Atom.Atom<number> =>
       projectRevisionAtom(environmentId, projectId),
     permissions: {

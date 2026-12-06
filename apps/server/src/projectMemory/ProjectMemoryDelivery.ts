@@ -1,11 +1,13 @@
 import {
   isCompactionCommandMessage,
+  parseProjectMemorySnapshotEntryPreviews,
   type EnvironmentId,
   type OrchestrationV2ProviderThread,
   type ProjectId,
   type ProjectMemoryAccessDenialReason,
   type ProjectMemoryDeliveryState,
   type ProjectMemoryFrozenSnapshot,
+  type RunId,
   type ThreadId,
   utf8ByteLength,
 } from "@t3tools/contracts";
@@ -14,6 +16,7 @@ import type {
   ProviderAdapterV2SessionRuntime,
   ProviderAdapterV2TurnMessage,
 } from "@t3tools/provider-core/server/ProviderAdapter";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -32,6 +35,7 @@ export interface ProjectMemoryDeliveryDeps {
 export interface ProjectMemoryTurnTarget {
   readonly projectId: ProjectId;
   readonly threadId: ThreadId;
+  readonly runId?: RunId | undefined;
   readonly providerThread: Pick<
     OrchestrationV2ProviderThread,
     "id" | "providerInstanceId" | "nativeThreadRef"
@@ -297,6 +301,19 @@ export const prepareTurnProjectMemoryDelivery = (
     }
 
     const entry = toProjectMemoryAppContextEntry(prepared.snapshot);
+    if (markInFlight && prepared.snapshot.entryCount > 0) {
+      const deliveredAt = DateTime.formatIso(yield* DateTime.now);
+      yield* projectMemory.publishEvent({
+        type: "snapshot_delivered",
+        projectId: prepared.snapshot.projectId,
+        threadId: input.threadId,
+        ...(input.runId === undefined ? {} : { runId: input.runId }),
+        revision: prepared.snapshot.revision,
+        entryCount: prepared.snapshot.entryCount,
+        entries: parseProjectMemorySnapshotEntryPreviews(prepared.snapshot.renderedContent),
+        deliveredAt,
+      });
+    }
     return {
       snapshot: prepared.snapshot,
       entry,

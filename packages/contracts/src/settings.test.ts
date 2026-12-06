@@ -470,6 +470,9 @@ describe("project memory settings, contracts, and client RPC scopes", () => {
     expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemoryImportMarkdown]).toBe(
       AuthOrchestrationOperateScope,
     );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectMemorySubscribeEvents]).toBe(
+      AuthOrchestrationReadScope,
+    );
     expect(
       clientRpcRequiredScopes(WS_METHODS.projectMemoryExportMarkdown, {
         projectId,

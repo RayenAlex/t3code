@@ -87,6 +87,7 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeVcsBranch
   | typeof WS_METHODS.subscribeWorktreeSetup
   | typeof WS_METHODS.subscribeProjectClones
+  | typeof WS_METHODS.projectMemorySubscribeEvents
   | typeof WS_METHODS.terminalAttach
   | typeof WS_METHODS.terminalObserve;
 
@@ -631,6 +632,68 @@ export const refreshVcsBranch = Effect.fn("EnvironmentRpc.refreshVcsBranch")(fun
   }
   // Older hosts retain their existing status stream without adding per-row wake scans.
 });
+
+const UNKNOWN_PROJECT_MEMORY_RPC_RE = /Unknown request tag:\s*projectMemory\./i;
+
+function errorIsUnsupportedProjectMemoryRpc(error: unknown): boolean {
+  if (typeof error === "string") {
+    return UNKNOWN_PROJECT_MEMORY_RPC_RE.test(error);
+  }
+  if (error instanceof Error) {
+    return (
+      UNKNOWN_PROJECT_MEMORY_RPC_RE.test(error.message) ||
+      (error.cause !== undefined && errorIsUnsupportedProjectMemoryRpc(error.cause))
+    );
+  }
+  if (error !== null && typeof error === "object") {
+    const candidate = error as {
+      readonly message?: unknown;
+      readonly cause?: unknown;
+      readonly reason?: unknown;
+    };
+    if (
+      typeof candidate.message === "string" &&
+      UNKNOWN_PROJECT_MEMORY_RPC_RE.test(candidate.message)
+    ) {
+      return true;
+    }
+    if (candidate.reason !== undefined && errorIsUnsupportedProjectMemoryRpc(candidate.reason)) {
+      return true;
+    }
+    if (candidate.cause !== undefined && errorIsUnsupportedProjectMemoryRpc(candidate.cause)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function causeIsUnsupportedProjectMemoryRpc(cause: Cause.Cause<unknown>): boolean {
+  return (
+    cause.reasons.some((reason) =>
+      reason._tag === "Fail"
+        ? errorIsUnsupportedProjectMemoryRpc(reason.error)
+        : reason._tag === "Die"
+          ? errorIsUnsupportedProjectMemoryRpc(reason.defect)
+          : false,
+    ) || UNKNOWN_PROJECT_MEMORY_RPC_RE.test(Cause.pretty(cause))
+  );
+}
+
+export const subscribeProjectMemoryEvents = (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectMemorySubscribeEvents>,
+) =>
+  subscribeDynamicMapped(
+    WS_METHODS.projectMemorySubscribeEvents,
+    () => Effect.succeed(input),
+    (session, _input, stream) =>
+      typeof session.client[WS_METHODS.projectMemorySubscribeEvents] !== "function"
+        ? Stream.empty
+        : stream.pipe(
+            Stream.catchCause((cause) =>
+              causeIsUnsupportedProjectMemoryRpc(cause) ? Stream.empty : Stream.failCause(cause),
+            ),
+          ),
+  );
 
 export const request = <TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>>(
   tag: TTag,

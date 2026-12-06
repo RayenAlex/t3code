@@ -75,7 +75,13 @@ export const PanelLayoutControls = memo(function PanelLayoutControls({
   );
   const threadPanelControl = (
     <SharedTooltipTrigger
-      render={<span className="flex shrink-0" data-thread-panel-toggle />}
+      render={
+        <span
+          className="flex shrink-0"
+          data-thread-panel-toggle
+          data-project-memory-collapsed-target
+        />
+      }
       label={
         threadPanelShortcutLabel
           ? gt`Toggle thread details (${{ shortcut: threadPanelShortcutLabel }})`

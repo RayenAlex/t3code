@@ -9480,6 +9480,9 @@
     " ya lo alcanza."
   ],
   "c318521a16601632": "No se puede acceder a este entorno ahora. Inténtalo de nuevo cuando se vuelva a conectar.",
+  "8b845b5a3fe9099b": "Decision",
+  "8f1d538724a09a8f": "Lesson",
+  "f2dee521643a122a": "Index",
   "59e61e665099eea4": "Desactivado",
   "4e9632c0e1b723b3": "Solo lectura",
   "fe4fed2d3fded5ff": "Automático",
@@ -10508,6 +10511,18 @@
   "c49793ad30124210": "Maximizar el panel",
   "624adfca6a962529": ["Restaurar el tamaño del panel (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Maximizar el panel (", ["shortcut"], ")"],
+  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "0aec74273ecac465": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Captured ", ["count"], " project memory item"],
+        "other": ["Captured ", ["count"], " project memory items"]
+      }
+    ]
+  ],
+  "af581ff11e25ba19": "Capturing project memory in background…",
   "6235ffd3f9e6e53e": "La API del portapapeles no está disponible al copiar el plan.",
   "b2087513c8c98673": "No se pudo copiar el plan al portapapeles.",
   "4ec45d8f95fdcfe2": "No se pudo copiar el plan",
@@ -11065,16 +11080,28 @@
   "70821a606b7a7b4f": "Detener todo el flujo de trabajo",
   "14172f88d51d8511": "Falló",
   "2a61b633ec5035a5": "Aún no hay agentes",
-  "609693c8de122a13": [
+  "1e889562df667cbe": [
     [
       "count",
       "plural",
       {
-        "one": ["+", ["count"], " elemento de memoria capturado · Ver"],
-        "other": ["+", ["count"], " elementos de memoria capturados · Ver"]
+        "one": ["+", ["count"], " item"],
+        "other": ["+", ["count"], " items"]
       }
     ]
   ],
+  "2418e32afde270c2": "Collapse",
+  "3649913c28a5ded9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
+        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+      }
+    ]
+  ],
+  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
   "46a1f59b084a6fbe": "Iniciando",
   "9d5919ee08628e3e": "En ejecución",
   "e5a415ec6e6134ad": "En cola",

@@ -2830,6 +2830,7 @@ export const layer: Layer.Layer<
             {
               projectId: projection.thread.projectId,
               threadId: projection.thread.id,
+              runId: run.id,
               providerThread: recoveredThread,
               session,
               message: {

@@ -11,7 +11,6 @@ import {
   type EnvironmentId,
   type MessageId,
   type OrchestrationV2TurnItem,
-  type ProjectMemoryEntry,
   type ProjectMemoryEntryId,
   type RunAttemptId,
   type ScopedThreadRef,
@@ -34,6 +33,8 @@ import { type MessagesTimelineRow, type WorkGroupScrollAnchor } from "./Messages
 import { type TimestampFormat } from "@t3tools/contracts/settings";
 import type { TurnItemDetailSource } from "../../state/queries";
 import { type HandoffTimelineRun } from "./V2LifecycleRow";
+import type { ThreadMemoryCapturedChipItem } from "./ThreadMemoryCaptureChip";
+import type { ThreadMemoryDeliveredDisplay } from "./ThreadMemoryReadPill";
 
 /**
  * Where an expanded row reads an item's detail and a command's output. The owner's rows read them
@@ -107,7 +108,11 @@ export interface TimelineRowSharedState {
   onRetryWorkspacePreparation: ((runId: RunId) => void) | null;
   onWorktreeSetupWorkLocally: (() => void) | null;
   onOpenWorktreeSetupTerminal: ((terminalId: string) => void) | null;
-  projectMemoryEntriesByRunId?: ReadonlyMap<RunId, ReadonlyArray<ProjectMemoryEntry>> | undefined;
+  projectMemoryEntriesByRunId?:
+    | ReadonlyMap<RunId, ReadonlyArray<ThreadMemoryCapturedChipItem>>
+    | undefined;
+  projectMemoryDeliveredByRunId?: ReadonlyMap<RunId, ThreadMemoryDeliveredDisplay> | undefined;
+  projectMemoryReadPillRunIdByRowId?: ReadonlyMap<string, RunId> | undefined;
   onOpenProjectMemoryEntry?: ((entryId: ProjectMemoryEntryId) => void) | undefined;
   workGroupViewState: WorkGroupViewState;
 }

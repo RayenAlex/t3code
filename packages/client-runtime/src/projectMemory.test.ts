@@ -10,6 +10,7 @@ import {
   ProjectId,
   ProjectMemoryEntryId,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   WS_METHODS,
   type AuthEnvironmentScope,
@@ -17,6 +18,7 @@ import {
   type ProjectMemoryActiveEntry,
   type ProjectMemoryArchivedEntry,
   type ProjectMemoryEntry,
+  type ProjectMemoryEvent,
   type ProjectMemoryExportMarkdownResult,
   type ProjectMemoryGetFrozenSnapshotResult,
   type ProjectMemoryImportMarkdownResult,
@@ -216,7 +218,12 @@ interface EnvironmentFixtureSpec {
   readonly target: ConnectionTarget;
   readonly state?: SupervisorConnectionState;
   readonly connected?: boolean;
-  readonly client?: Partial<Record<string, (input: never) => Effect.Effect<unknown, unknown>>>;
+  readonly client?: Partial<
+    Record<
+      string,
+      (input: never) => Effect.Effect<unknown, unknown> | Stream.Stream<unknown, unknown>
+    >
+  >;
 }
 
 const makeHarness = Effect.fn("TestProjectMemory.makeHarness")(function* (
@@ -1189,6 +1196,179 @@ describe("projectMemory multi-connection compatibility & frozen snapshots", () =
           yield* Queue.take(snapshotRequests),
         ];
         expect(new Set(seenEnvs)).toEqual(new Set([LOCAL_ENV, REMOTE_ENV, TUNNEL_ENV]));
+      }),
+  );
+});
+
+describe("projectMemory live event subscription & legacy server fallback", () => {
+  it.effect(
+    "auto-invalidates mounted queries on capture_applied / revision_changed and tracks thread live state",
+    () =>
+      Effect.gen(function* () {
+        let summaryRevision = 1;
+        let activeCount = 3;
+        const eventQueue = yield* Queue.unbounded<ProjectMemoryEvent>();
+        const runId = RunId.make("run-live-1");
+
+        const { atoms, registry, grantScopes } = yield* makeHarness([
+          {
+            target: LOCAL_TARGET,
+            client: {
+              [WS_METHODS.projectMemoryGetSummary]: () =>
+                Effect.sync(() =>
+                  makeSummary({
+                    revision: summaryRevision,
+                    activeCount,
+                  }),
+                ),
+              [WS_METHODS.projectMemorySubscribeEvents]: () => Stream.fromQueue(eventQueue),
+            },
+          },
+        ]);
+
+        grantScopes(LOCAL_ENV, [AuthOrchestrationReadScope]);
+
+        const summaryAtom = atoms.summary({
+          environmentId: LOCAL_ENV,
+          input: { projectId: PROJECT_A, threadId: THREAD_1 },
+        });
+        const liveAtom = atoms.threadLiveState(LOCAL_ENV, THREAD_1);
+
+        const initial = yield* waitForQuerySettled(registry, summaryAtom);
+        expect(initial._tag).toBe("Success");
+        if (initial._tag === "Success") {
+          expect(initial.value.revision).toBe(1);
+          expect(initial.value.activeCount).toBe(3);
+        }
+
+        // Keep the summary query mounted while live events arrive.
+        const unmount = registry.mount(summaryAtom);
+        try {
+          yield* Queue.offer(eventQueue, {
+            type: "snapshot_delivered",
+            projectId: PROJECT_A,
+            threadId: THREAD_1,
+            runId,
+            revision: 1,
+            entryCount: 3,
+            entries: [
+              {
+                id: ProjectMemoryEntryId.make("pm_1"),
+                category: "DECISIONS",
+                title: "Use PubSub",
+              },
+            ],
+            deliveredAt: "2026-01-01T00:00:00.000Z",
+          });
+          yield* Queue.offer(eventQueue, {
+            type: "capture_started",
+            projectId: PROJECT_A,
+            threadId: THREAD_1,
+            runId,
+            startedAt: "2026-01-01T00:00:01.000Z",
+          });
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          expect(registry.get(liveAtom).recordingRunId).toBe(runId);
+          expect(registry.get(liveAtom).deliveredByRunId.get(runId)?.entryCount).toBe(3);
+
+          // Advance server state and emit capture_applied -> summary must auto-refresh to v2 · 5.
+          summaryRevision = 2;
+          activeCount = 5;
+          yield* Queue.offer(eventQueue, {
+            type: "capture_applied",
+            projectId: PROJECT_A,
+            threadId: THREAD_1,
+            runId,
+            revision: 2,
+            generation: 1,
+            activeCount: 5,
+            addedCount: 2,
+            entries: [
+              {
+                id: ProjectMemoryEntryId.make("pm_2"),
+                category: "DECISIONS",
+                title: "Auto refresh summary",
+              },
+              {
+                id: ProjectMemoryEntryId.make("pm_3"),
+                category: "LESSONS",
+                title: "Silent downgrade on legacy server",
+              },
+            ],
+            categoryCounts: { DECISIONS: 1, LESSONS: 1, INDEX: 0 },
+            appliedAt: "2026-01-01T00:00:02.000Z",
+          });
+
+          const refreshed = yield* waitForQuerySettled(
+            registry,
+            summaryAtom,
+            (result) => result._tag === "Success" && !result.waiting && result.value.revision === 2,
+          );
+          expect(refreshed._tag).toBe("Success");
+          if (refreshed._tag === "Success") {
+            expect(refreshed.value.activeCount).toBe(5);
+          }
+          expect(registry.get(liveAtom).recordingRunId).toBeNull();
+          expect(registry.get(liveAtom).lastApplied?.addedCount).toBe(2);
+          expect(registry.get(liveAtom).lastApplied?.seq).toBe(1);
+
+          // capture_finished clears recordingRunId so the capsule can never hang.
+          const run2 = RunId.make("run-live-2");
+          yield* Queue.offer(eventQueue, {
+            type: "capture_started",
+            projectId: PROJECT_A,
+            threadId: THREAD_1,
+            runId: run2,
+            startedAt: "2026-01-01T00:00:03.000Z",
+          });
+          yield* Queue.offer(eventQueue, {
+            type: "capture_finished",
+            projectId: PROJECT_A,
+            threadId: THREAD_1,
+            runId: run2,
+            outcome: "skipped",
+            finishedAt: "2026-01-01T00:00:04.000Z",
+          });
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          expect(registry.get(liveAtom).recordingRunId).toBeNull();
+        } finally {
+          unmount();
+        }
+      }),
+  );
+
+  it.effect(
+    "silently downgrades without retry loops when an older server lacks projectMemory.subscribeEvents",
+    () =>
+      Effect.gen(function* () {
+        let subscribeCalls = 0;
+        const { atoms, registry, grantScopes } = yield* makeHarness([
+          {
+            target: LOCAL_TARGET,
+            client: {
+              [WS_METHODS.projectMemoryGetSummary]: () => Effect.succeed(makeSummary()),
+              [WS_METHODS.projectMemorySubscribeEvents]: () => {
+                subscribeCalls += 1;
+                return Stream.fail(new Error("Unknown request tag: projectMemory.subscribeEvents"));
+              },
+            },
+          },
+        ]);
+
+        grantScopes(LOCAL_ENV, [AuthOrchestrationReadScope]);
+
+        const summaryAtom = atoms.summary({
+          environmentId: LOCAL_ENV,
+          input: { projectId: PROJECT_A, threadId: THREAD_1 },
+        });
+        const settled = yield* waitForQuerySettled(registry, summaryAtom);
+        expect(settled._tag).toBe("Success");
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+        expect(subscribeCalls).toBe(1);
       }),
   );
 });

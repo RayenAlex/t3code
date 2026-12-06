@@ -8893,6 +8893,9 @@
     "로 이미 접속할 수 있습니다."
   ],
   "c318521a16601632": "지금은 이 환경에 연결할 수 없습니다. 다시 연결되면 다시 시도하세요.",
+  "8b845b5a3fe9099b": "Decision",
+  "8f1d538724a09a8f": "Lesson",
+  "f2dee521643a122a": "Index",
   "59e61e665099eea4": "꺼짐",
   "4e9632c0e1b723b3": "읽기 전용",
   "fe4fed2d3fded5ff": "자동",
@@ -9901,6 +9904,18 @@
   "c49793ad30124210": "패널 최대화",
   "624adfca6a962529": ["패널 크기 복원(", ["shortcut"], ")"],
   "045ede436cff0fe1": ["패널 최대화(", ["shortcut"], ")"],
+  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "0aec74273ecac465": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Captured ", ["count"], " project memory item"],
+        "other": ["Captured ", ["count"], " project memory items"]
+      }
+    ]
+  ],
+  "af581ff11e25ba19": "Capturing project memory in background…",
   "6235ffd3f9e6e53e": "계획을 복사하는 중 클립보드 API를 사용할 수 없습니다.",
   "b2087513c8c98673": "계획을 클립보드에 복사하지 못했습니다.",
   "4ec45d8f95fdcfe2": "계획을 복사할 수 없습니다",
@@ -10434,16 +10449,28 @@
   "70821a606b7a7b4f": "전체 워크플로 중지",
   "14172f88d51d8511": "실패",
   "2a61b633ec5035a5": "아직 에이전트 없음",
-  "609693c8de122a13": [
+  "1e889562df667cbe": [
     [
       "count",
       "plural",
       {
-        "one": ["프로젝트 메모리 +", ["count"], "개 캡처됨 · 보기"],
-        "other": ["프로젝트 메모리 +", ["count"], "개 캡처됨 · 보기"]
+        "one": ["+", ["count"], " item"],
+        "other": ["+", ["count"], " items"]
       }
     ]
   ],
+  "2418e32afde270c2": "Collapse",
+  "3649913c28a5ded9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
+        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+      }
+    ]
+  ],
+  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
   "46a1f59b084a6fbe": "시작 중",
   "9d5919ee08628e3e": "실행 중",
   "e5a415ec6e6134ad": "대기열에 있음",

@@ -9542,6 +9542,9 @@
     " l’atteint déjà."
   ],
   "c318521a16601632": "Cet environnement est injoignable pour le moment. Réessaie une fois qu’il est reconnecté.",
+  "8b845b5a3fe9099b": "Decision",
+  "8f1d538724a09a8f": "Lesson",
+  "f2dee521643a122a": "Index",
   "59e61e665099eea4": "Désactivé",
   "4e9632c0e1b723b3": "Lecture seule",
   "fe4fed2d3fded5ff": "Auto",
@@ -10579,6 +10582,18 @@
   "c49793ad30124210": "Agrandir le panneau",
   "624adfca6a962529": ["Rétablir la taille du panneau (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Agrandir le panneau (", ["shortcut"], ")"],
+  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "0aec74273ecac465": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Captured ", ["count"], " project memory item"],
+        "other": ["Captured ", ["count"], " project memory items"]
+      }
+    ]
+  ],
+  "af581ff11e25ba19": "Capturing project memory in background…",
   "6235ffd3f9e6e53e": "L’API Presse-papiers n’est pas disponible pour copier le plan.",
   "b2087513c8c98673": "Impossible de copier le plan dans le presse-papiers.",
   "4ec45d8f95fdcfe2": "Impossible de copier le plan",
@@ -11142,16 +11157,28 @@
   "70821a606b7a7b4f": "Arrêter tout le workflow",
   "14172f88d51d8511": "Échec",
   "2a61b633ec5035a5": "Pas encore d’agent",
-  "609693c8de122a13": [
+  "1e889562df667cbe": [
     [
       "count",
       "plural",
       {
-        "one": ["+", ["count"], " élément de mémoire capturé · Voir"],
-        "other": ["+", ["count"], " éléments de mémoire capturés · Voir"]
+        "one": ["+", ["count"], " item"],
+        "other": ["+", ["count"], " items"]
       }
     ]
   ],
+  "2418e32afde270c2": "Collapse",
+  "3649913c28a5ded9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
+        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+      }
+    ]
+  ],
+  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
   "46a1f59b084a6fbe": "Démarrage",
   "9d5919ee08628e3e": "En cours",
   "e5a415ec6e6134ad": "En file d’attente",

@@ -43,6 +43,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -89,6 +90,7 @@ import * as ProjectMemoryAccessPolicy from "./ProjectMemoryAccessPolicy.ts";
 import {
   estimateProjectMemoryAppContextEntryBytes,
   estimateTurnProjectMemoryBytes,
+  prepareTurnProjectMemoryDelivery,
   PROJECT_MEMORY_APP_CONTEXT_KEY,
   toProjectMemoryAppContextEntry,
 } from "./ProjectMemoryDelivery.ts";
@@ -2328,5 +2330,84 @@ describe("ProjectMemoryDelivery", () => {
           ),
         ),
       ),
+  );
+
+  it.effect(
+    "publishes snapshot_delivered with entry previews and runId when prepareTurnProjectMemoryDelivery injects a non-empty snapshot",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const accessPolicy = yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
+
+        const projectId = ProjectId.make("project:delivery-events");
+        const threadId = ThreadId.make("thread:delivery-events");
+        const runId = RunId.make("run:delivery-events-1");
+        const providerThreadId = ProviderThreadId.make("pt:delivery-events");
+
+        yield* sql`
+          INSERT INTO projection_projects (project_id, title, workspace_root, default_model_selection_json, scripts_json, created_at, updated_at)
+          VALUES (${projectId}, 'Delivery Events', '/tmp/delivery-events', NULL, '[]', ${NOW}, ${NOW})
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            created_at, updated_at, payload_json
+          )
+          VALUES (${threadId}, ${projectId}, 'Thread', ${CODEX_DRIVER}, 'full-access', 'default', ${NOW}, ${NOW}, '{}')
+        `;
+
+        yield* memory.add({
+          projectId,
+          category: "DECISIONS",
+          title: "Deliver frozen snapshot once",
+          body: "Keep prompt prefix stable across turns.",
+          source: { kind: "capture", projectId },
+        });
+
+        const deliveredFiber = yield* memory.subscribeEvents({ projectId, threadId }).pipe(
+          Stream.filter((event) => event.type === "snapshot_delivered"),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+        const prepared = yield* prepareTurnProjectMemoryDelivery(
+          {
+            projectMemory: Option.some(memory),
+            accessPolicy: Option.some(accessPolicy),
+          },
+          {
+            projectId,
+            threadId,
+            runId,
+            providerThread: {
+              id: providerThreadId,
+              providerInstanceId: CODEX_INSTANCE,
+              nativeThreadRef: null,
+            },
+            message: {
+              text: "Hello with project memory",
+              attachments: [],
+              createdBy: "user",
+              creationSource: "web",
+            },
+            markInFlight: true,
+          },
+        );
+
+        assert.isTrue(prepared.shouldDeliver);
+        const events = [...(yield* Fiber.join(deliveredFiber))];
+        assert.equal(events.length, 1);
+        const event = events[0];
+        assert.equal(event?.type, "snapshot_delivered");
+        if (event?.type === "snapshot_delivered") {
+          assert.equal(event.runId, runId);
+          assert.equal(event.revision, 1);
+          assert.equal(event.entryCount, 1);
+          assert.equal(event.entries[0]?.category, "DECISIONS");
+          assert.equal(event.entries[0]?.title, "Deliver frozen snapshot once");
+        }
+      }).pipe(Effect.provide(makeDeliveryRuntimeLayer())),
   );
 });

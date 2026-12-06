@@ -9436,6 +9436,9 @@
     " når den redan."
   ],
   "c318521a16601632": "Den här miljön går inte att nå just nu. Försök igen när den har anslutit igen.",
+  "8b845b5a3fe9099b": "Decision",
+  "8f1d538724a09a8f": "Lesson",
+  "f2dee521643a122a": "Index",
   "59e61e665099eea4": "Av",
   "4e9632c0e1b723b3": "Skrivskyddat",
   "fe4fed2d3fded5ff": "Auto",
@@ -10469,6 +10472,18 @@
   "c49793ad30124210": "Maximera panelen",
   "624adfca6a962529": ["Återställ panelens storlek (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Maximera panelen (", ["shortcut"], ")"],
+  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "0aec74273ecac465": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Captured ", ["count"], " project memory item"],
+        "other": ["Captured ", ["count"], " project memory items"]
+      }
+    ]
+  ],
+  "af581ff11e25ba19": "Capturing project memory in background…",
   "6235ffd3f9e6e53e": "Urklipps-API:t är inte tillgängligt vid kopiering av planen.",
   "b2087513c8c98673": "Kunde inte kopiera planen till urklipp.",
   "4ec45d8f95fdcfe2": "Kunde inte kopiera planen",
@@ -11030,16 +11045,28 @@
   "70821a606b7a7b4f": "Stoppa hela arbetsflödet",
   "14172f88d51d8511": "Misslyckad",
   "2a61b633ec5035a5": "Inga agenter än",
-  "609693c8de122a13": [
+  "1e889562df667cbe": [
     [
       "count",
       "plural",
       {
-        "one": ["Fångade +", ["count"], " projektminnespost · Visa"],
-        "other": ["Fångade +", ["count"], " projektminnesposter · Visa"]
+        "one": ["+", ["count"], " item"],
+        "other": ["+", ["count"], " items"]
       }
     ]
   ],
+  "2418e32afde270c2": "Collapse",
+  "3649913c28a5ded9": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
+        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+      }
+    ]
+  ],
+  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
   "46a1f59b084a6fbe": "Startar",
   "9d5919ee08628e3e": "Körs",
   "e5a415ec6e6134ad": "I kö",

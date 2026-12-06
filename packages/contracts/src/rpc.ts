@@ -536,6 +536,7 @@ import {
   ProjectMemoryClearInput,
   ProjectMemoryClearResult,
   ProjectMemoryError,
+  ProjectMemoryEvent,
   ProjectMemoryExportMarkdownInput,
   ProjectMemoryExportMarkdownResult,
   ProjectMemoryGetFrozenSnapshotInput,
@@ -553,6 +554,7 @@ import {
   ProjectMemoryRestoreEntryResult,
   ProjectMemorySetModeInput,
   ProjectMemorySetModeResult,
+  ProjectMemorySubscribeEventsInput,
   ProjectMemorySummary,
 } from "./projectMemory.ts";
 
@@ -580,6 +582,7 @@ export const WS_METHODS = {
   projectMemoryPurge: "projectMemory.purge",
   projectMemoryExportMarkdown: "projectMemory.exportMarkdown",
   projectMemoryImportMarkdown: "projectMemory.importMarkdown",
+  projectMemorySubscribeEvents: "projectMemory.subscribeEvents",
 
   shellOpenInEditor: "shell.openInEditor",
 
@@ -2842,6 +2845,13 @@ const WsProjectMemoryImportMarkdownRpc = Rpc.make(WS_METHODS.projectMemoryImport
   error: ProjectMemoryRpcError,
 });
 
+const WsProjectMemorySubscribeEventsRpc = Rpc.make(WS_METHODS.projectMemorySubscribeEvents, {
+  payload: ProjectMemorySubscribeEventsInput,
+  success: ProjectMemoryEvent,
+  error: ProjectMemoryRpcError,
+  stream: true,
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -3033,6 +3043,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectMemoryPurgeRpc,
   WsProjectMemoryExportMarkdownRpc,
   WsProjectMemoryImportMarkdownRpc,
+  WsProjectMemorySubscribeEventsRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,

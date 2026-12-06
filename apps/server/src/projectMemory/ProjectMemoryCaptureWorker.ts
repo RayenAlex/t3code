@@ -1,6 +1,8 @@
 import {
   type EnvironmentId,
   ProjectId,
+  type ProjectMemoryCaptureFinishedOutcome,
+  type ProjectMemoryCategoryCounts,
   ProjectMemoryError,
   ProviderInstanceId,
   RunId,
@@ -611,136 +613,231 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
       }
     }
 
-    for (let recompute = 0; recompute <= maxCasRecomputes; recompute++) {
-      const extractResult = yield* extractor
-        .extractForRun({
-          environmentId: task.environmentId,
-          projectId: task.projectId,
-          threadId: task.threadId,
-          runId: task.runId,
-          ...checkpointArgs,
-          ...(extractionAuthorization === undefined
-            ? {}
-            : { authorization: extractionAuthorization }),
-          ...(options.includeConversationSummary === undefined
-            ? {}
-            : { includeConversationSummary: options.includeConversationSummary }),
-        })
-        .pipe(Effect.timeoutOption(extractionDeadline), Effect.result);
+    let captureStartedPublished = false;
+    let terminalEventPublished = false;
+    let fallbackOutcome: ProjectMemoryCaptureFinishedOutcome = "failed";
 
-      if (Result.isFailure(extractResult)) {
-        const err = extractResult.failure;
-        if (isProjectMemoryError(err)) {
-          if (err.code === "access_denied" || err.code === "mode_disabled") {
-            yield* settleBlockedAccess(
-              task,
-              err.denialReason ?? (err.code === "mode_disabled" ? "mode_off" : "unknown_project"),
-            );
-          } else if (err.code === "storage_error" || err.code === "unavailable") {
-            yield* retryOrFailTask(task, err.message);
-          } else {
-            yield* settleTask(task, "failed", err.message).pipe(retryWhileLocked);
-          }
-          return;
-        }
-        if (isProjectMemoryExtractionError(err)) {
-          if (err.retryable) {
-            yield* retryOrFailTask(task, err.message);
-          } else {
-            yield* settleTask(task, "failed", err.message).pipe(retryWhileLocked);
-          }
-          return;
-        }
-        yield* retryOrFailTask(task, String(err));
-        return;
+    const publishCaptureFinishedIfNeeded = Effect.suspend(() => {
+      if (!captureStartedPublished || terminalEventPublished) {
+        return Effect.void;
       }
+      terminalEventPublished = true;
+      return DateTime.now.pipe(
+        Effect.flatMap((now) =>
+          projectMemory.publishEvent({
+            type: "capture_finished",
+            projectId: task.projectId,
+            threadId: task.threadId,
+            runId: task.runId,
+            outcome: fallbackOutcome,
+            finishedAt: DateTime.formatIso(now),
+          }),
+        ),
+        Effect.ignore,
+      );
+    });
 
-      if (Option.isNone(extractResult.success)) {
-        yield* retryOrFailTask(
-          task,
-          `Project memory extraction exceeded ${Duration.format(Duration.fromInputUnsafe(extractionDeadline))} deadline.`,
-        );
-        return;
-      }
-
-      const plan = extractResult.success.value;
-      if (plan.status === "skipped") {
-        yield* projectMemory.commitCapture({
-          environmentId: task.environmentId,
-          taskId: task.taskId,
-          expectedTaskAttempts: task.attempts,
-          projectId: task.projectId,
-          threadId: task.threadId,
-          runId: task.runId,
-          entries: [],
-          expectedRevision: plan.baseRevision,
-          expectedGeneration: plan.baseGeneration,
-          consumedNoteIds: plan.consumedNoteIds,
-          ...(plan.skipReason === undefined ? {} : { skipReason: plan.skipReason }),
-        });
-        yield* signal.notifyAvailable();
-        return;
-      }
-
-      const postAccess = yield* accessPolicy.evaluateAccess({
-        operation: "write",
-        environmentId: task.environmentId,
+    const runExtractionLoop = Effect.gen(function* () {
+      const startedAt = DateTime.formatIso(yield* DateTime.now);
+      captureStartedPublished = true;
+      yield* projectMemory.publishEvent({
+        type: "capture_started",
         projectId: task.projectId,
         threadId: task.threadId,
-        route: "internal",
+        runId: task.runId,
+        startedAt,
       });
-      if (postAccess.access.decision === "blocked") {
-        yield* settleBlockedAccess(task, postAccess.access.reason ?? "unknown_project");
-        return;
-      }
 
-      const commitResult = yield* projectMemory
-        .commitCapture({
+      for (let recompute = 0; recompute <= maxCasRecomputes; recompute++) {
+        const extractResult = yield* extractor
+          .extractForRun({
+            environmentId: task.environmentId,
+            projectId: task.projectId,
+            threadId: task.threadId,
+            runId: task.runId,
+            ...checkpointArgs,
+            ...(extractionAuthorization === undefined
+              ? {}
+              : { authorization: extractionAuthorization }),
+            ...(options.includeConversationSummary === undefined
+              ? {}
+              : { includeConversationSummary: options.includeConversationSummary }),
+          })
+          .pipe(Effect.timeoutOption(extractionDeadline), Effect.result);
+
+        if (Result.isFailure(extractResult)) {
+          const err = extractResult.failure;
+          if (isProjectMemoryError(err)) {
+            if (err.code === "access_denied" || err.code === "mode_disabled") {
+              const reason =
+                err.denialReason ?? (err.code === "mode_disabled" ? "mode_off" : "unknown_project");
+              fallbackOutcome =
+                reason === "mode_off" || reason === "mode_read_only" ? "skipped" : "cancelled";
+              yield* settleBlockedAccess(task, reason);
+            } else if (err.code === "storage_error" || err.code === "unavailable") {
+              fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+              yield* retryOrFailTask(task, err.message);
+            } else {
+              fallbackOutcome = "failed";
+              yield* settleTask(task, "failed", err.message).pipe(retryWhileLocked);
+            }
+            return;
+          }
+          if (isProjectMemoryExtractionError(err)) {
+            if (err.retryable) {
+              fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+              yield* retryOrFailTask(task, err.message);
+            } else {
+              fallbackOutcome = "failed";
+              yield* settleTask(task, "failed", err.message).pipe(retryWhileLocked);
+            }
+            return;
+          }
+          fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+          yield* retryOrFailTask(task, String(err));
+          return;
+        }
+
+        if (Option.isNone(extractResult.success)) {
+          fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+          yield* retryOrFailTask(
+            task,
+            `Project memory extraction exceeded ${Duration.format(Duration.fromInputUnsafe(extractionDeadline))} deadline.`,
+          );
+          return;
+        }
+
+        const plan = extractResult.success.value;
+        if (plan.status === "skipped") {
+          fallbackOutcome = "skipped";
+          yield* projectMemory.commitCapture({
+            environmentId: task.environmentId,
+            taskId: task.taskId,
+            expectedTaskAttempts: task.attempts,
+            projectId: task.projectId,
+            threadId: task.threadId,
+            runId: task.runId,
+            entries: [],
+            expectedRevision: plan.baseRevision,
+            expectedGeneration: plan.baseGeneration,
+            consumedNoteIds: plan.consumedNoteIds,
+            ...(plan.skipReason === undefined ? {} : { skipReason: plan.skipReason }),
+          });
+          yield* signal.notifyAvailable();
+          return;
+        }
+
+        const postAccess = yield* accessPolicy.evaluateAccess({
+          operation: "write",
           environmentId: task.environmentId,
-          taskId: task.taskId,
-          expectedTaskAttempts: task.attempts,
           projectId: task.projectId,
           threadId: task.threadId,
-          runId: task.runId,
-          entries: plan.drafts,
-          expectedRevision: plan.baseRevision,
-          expectedGeneration: plan.baseGeneration,
-          consumedNoteIds: plan.consumedNoteIds,
-        })
-        .pipe(Effect.result);
-
-      if (Result.isSuccess(commitResult)) {
-        yield* signal.notifyAvailable();
-        return;
-      }
-
-      const commitErr = commitResult.failure;
-      if (commitErr.code === "revision_conflict") {
-        if (recompute < maxCasRecomputes) {
-          continue;
+          route: "internal",
+        });
+        if (postAccess.access.decision === "blocked") {
+          const reason = postAccess.access.reason ?? "unknown_project";
+          fallbackOutcome =
+            reason === "mode_off" || reason === "mode_read_only" ? "skipped" : "cancelled";
+          yield* settleBlockedAccess(task, reason);
+          return;
         }
-        yield* retryOrFailTask(task, commitErr.message);
+
+        const commitResult = yield* projectMemory
+          .commitCapture({
+            environmentId: task.environmentId,
+            taskId: task.taskId,
+            expectedTaskAttempts: task.attempts,
+            projectId: task.projectId,
+            threadId: task.threadId,
+            runId: task.runId,
+            entries: plan.drafts,
+            expectedRevision: plan.baseRevision,
+            expectedGeneration: plan.baseGeneration,
+            consumedNoteIds: plan.consumedNoteIds,
+          })
+          .pipe(Effect.result);
+
+        if (Result.isSuccess(commitResult)) {
+          const committed = commitResult.success;
+          if (committed.outcome === "applied" && committed.entries.length > 0) {
+            const deltaCounts: { DECISIONS: number; LESSONS: number; INDEX: number } = {
+              DECISIONS: 0,
+              LESSONS: 0,
+              INDEX: 0,
+            };
+            for (const entry of committed.entries) {
+              deltaCounts[entry.category] += 1;
+            }
+            const summaryResult = yield* projectMemory
+              .getSummary({
+                environmentId: task.environmentId,
+                projectId: task.projectId,
+              })
+              .pipe(Effect.option);
+            const activeCount = Option.match(summaryResult, {
+              onNone: () => committed.entries.length,
+              onSome: (summary) => summary.activeCount,
+            });
+            terminalEventPublished = true;
+            yield* projectMemory.publishEvent({
+              type: "capture_applied",
+              projectId: task.projectId,
+              threadId: task.threadId,
+              runId: task.runId,
+              revision: committed.revision,
+              generation: committed.generation,
+              activeCount,
+              addedCount: committed.entries.length,
+              entries: committed.entries.map((entry) => ({
+                id: entry.id,
+                category: entry.category,
+                title: entry.title,
+              })),
+              categoryCounts: deltaCounts satisfies ProjectMemoryCategoryCounts,
+              appliedAt: DateTime.formatIso(yield* DateTime.now),
+            });
+          } else {
+            fallbackOutcome = committed.outcome === "applied" ? "skipped" : committed.outcome;
+          }
+          yield* signal.notifyAvailable();
+          return;
+        }
+
+        const commitErr = commitResult.failure;
+        if (commitErr.code === "revision_conflict") {
+          if (recompute < maxCasRecomputes) {
+            continue;
+          }
+          fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+          yield* retryOrFailTask(task, commitErr.message);
+          return;
+        }
+        if (commitErr.code === "generation_conflict") {
+          fallbackOutcome = "generation_conflict";
+          yield* settleTask(task, "skipped", commitErr.message).pipe(retryWhileLocked);
+          return;
+        }
+        if (commitErr.code === "mode_disabled" || commitErr.code === "access_denied") {
+          const reason =
+            commitErr.denialReason ??
+            (commitErr.code === "mode_disabled" ? "mode_off" : "unknown_project");
+          fallbackOutcome =
+            reason === "mode_off" || reason === "mode_read_only" ? "skipped" : "cancelled";
+          yield* settleBlockedAccess(task, reason);
+          return;
+        }
+        if (commitErr.code === "storage_error" || commitErr.code === "unavailable") {
+          fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+          yield* retryOrFailTask(task, commitErr.message);
+          return;
+        }
+        fallbackOutcome = "failed";
+        yield* settleTask(task, "failed", commitErr.message).pipe(retryWhileLocked);
         return;
       }
-      if (commitErr.code === "generation_conflict") {
-        yield* settleTask(task, "skipped", commitErr.message).pipe(retryWhileLocked);
-        return;
-      }
-      if (commitErr.code === "mode_disabled" || commitErr.code === "access_denied") {
-        yield* settleBlockedAccess(
-          task,
-          commitErr.denialReason ??
-            (commitErr.code === "mode_disabled" ? "mode_off" : "unknown_project"),
-        );
-        return;
-      }
-      if (commitErr.code === "storage_error" || commitErr.code === "unavailable") {
-        yield* retryOrFailTask(task, commitErr.message);
-        return;
-      }
-      yield* settleTask(task, "failed", commitErr.message).pipe(retryWhileLocked);
-      return;
-    }
+    });
+
+    yield* runExtractionLoop.pipe(Effect.ensuring(publishCaptureFinishedIfNeeded));
   });
 
   const reconcileAfterProcessLoss: ProjectMemoryCaptureWorker["Service"]["reconcileAfterProcessLoss"] =
