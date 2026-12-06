@@ -115,6 +115,7 @@ function PrdDiscussionRoomBody(props: {
   const scrollRef = useRef<ScrollViewInstance>(null);
   const messageYByDomId = useRef<Record<string, number>>({});
   const pendingJumpDomId = useRef<string | null>(null);
+  const didInitialScrollToLatestRef = useRef(false);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingMessageIdRef = useRef<string | null>(null);
 
@@ -339,11 +340,17 @@ function PrdDiscussionRoomBody(props: {
           keyboardShouldPersistTaps="handled"
           onContentSizeChange={() => {
             const targetId = pendingJumpDomId.current;
-            if (targetId === null) return;
-            const y = messageYByDomId.current[targetId];
-            if (y !== undefined) {
-              scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: true });
-              pendingJumpDomId.current = null;
+            if (targetId !== null) {
+              const y = messageYByDomId.current[targetId];
+              if (y !== undefined) {
+                scrollRef.current?.scrollTo({ y: Math.max(0, y - 24), animated: true });
+                pendingJumpDomId.current = null;
+              }
+              return;
+            }
+            if (!didInitialScrollToLatestRef.current && filteredMessages.length > 0) {
+              didInitialScrollToLatestRef.current = true;
+              scrollRef.current?.scrollToEnd({ animated: false });
             }
           }}
           contentContainerClassName="gap-3 px-4 pt-3"

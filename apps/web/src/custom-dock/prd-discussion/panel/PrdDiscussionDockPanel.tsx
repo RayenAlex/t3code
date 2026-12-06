@@ -69,7 +69,7 @@ function extractLatestRemarks(
     const roleMeta = getBuiltInRole(entry.role);
     const meta = remarkActionMeta("proposal", copy);
     items.push({
-      id: `p-${entry.seatId}`,
+      id: `prd-msg-proposal-${entry.seatId}`,
       round: 0,
       seatLabel: participant?.label ?? entry.label,
       avatarId: participant?.avatarId ?? roleMeta?.avatarId ?? entry.role,
@@ -91,7 +91,7 @@ function extractLatestRemarks(
       if (turnEntry.turn.remarks.length === 0) {
         const meta = remarkActionMeta("evidence", copy);
         items.push({
-          id: `r${roundPayload.round}-${turnEntry.seatId}-summary`,
+          id: `prd-msg-r${roundPayload.round}-${turnEntry.seatId}-summary`,
           round: roundPayload.round,
           seatLabel,
           avatarId,
@@ -106,7 +106,7 @@ function extractLatestRemarks(
       turnEntry.turn.remarks.forEach((remark, idx) => {
         const meta = remarkActionMeta(remark.action, copy);
         items.push({
-          id: `r${roundPayload.round}-${turnEntry.seatId}-${idx}`,
+          id: `prd-msg-r${roundPayload.round}-${turnEntry.seatId}-${idx}`,
           round: roundPayload.round,
           seatLabel,
           avatarId,
@@ -251,6 +251,7 @@ function PrdDiscussionPanel() {
                         tab: "debate",
                         environmentId: env.activeEnvironmentId,
                         runId: previewRun.runId,
+                        focusMessageDomId: item.id,
                       })
                     }
                     className="flex w-full cursor-pointer flex-col gap-1 rounded-lg border border-border bg-background p-2 text-left transition-colors hover:border-input hover:bg-accent/40"

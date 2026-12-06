@@ -7,7 +7,8 @@ import {
   type WorkflowQuestion,
   type WorkflowRun,
 } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { T, useGT, Var } from "gt-react";
 import {
   AlertTriangle,
@@ -32,18 +33,17 @@ import { PullRequestGlyph } from "../../../components/pullRequest/pullRequestIco
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Textarea } from "../../../components/ui/textarea";
-import { useWorkflowThreadOpen } from "../../../components/workflows/useWorkflowThreadOpen";
-import { linkedThreadRouteParams } from "../../../linkedThreadSurface";
 import { useThreadVisibleTurnItems } from "../../../state/entities";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { buildThreadRouteParams } from "../../../threadRoutes";
 import { collectPrototypeGroups, type PrototypeGroup } from "../../core/prototypes";
 import { PrototypeStudio } from "../../prototype/PrototypeStudio";
 import { usePrototypeStore } from "../../prototype/prototypeStore";
 import { MascotAvatar } from "../avatars/MascotAvatar";
 import { usePrdDiscussionRun, type DiscussionParticipant } from "../hooks/usePrdDiscussionRun";
+import { SeatModelPicker } from "../modals/SeatModelPicker";
 import { getBuiltInRole } from "../roles/builtInRoles";
+import { ModelSpec } from "../schemas";
 import {
   parseExecutionBoardState,
   type ActiveExecutionGate,
@@ -106,33 +106,92 @@ function resolveDesignPrototypeGroup(
   return groups[0] ?? null;
 }
 
-function validateModelSpecJson(
-  raw: string,
-  gt: ReturnType<typeof useGT>,
-): { readonly ok: true; readonly json: string } | { readonly ok: false; readonly error: string } {
-  const trimmed = raw.trim();
-  if (trimmed === "") {
-    return { ok: false, error: gt`Provide a ModelSpec JSON payload before switching models.` };
+const decodeModelSpec = Schema.decodeUnknownOption(ModelSpec);
+
+function normalizeRecoveryModelSpec(raw: unknown): ModelSpec | undefined {
+  const decoded = decodeModelSpec(raw);
+  if (Option.isNone(decoded)) return undefined;
+  const instanceId = decoded.value.instanceId.trim();
+  const model = decoded.value.model.trim();
+  if (instanceId === "" || model === "") return undefined;
+  const options = decoded.value.options
+    ?.map((entry) => ({
+      id: entry.id.trim(),
+      value: typeof entry.value === "string" ? entry.value.trim() : entry.value,
+    }))
+    .filter((entry) => entry.id !== "" && (typeof entry.value === "boolean" || entry.value !== ""));
+  return {
+    instanceId,
+    model,
+    ...(options && options.length > 0 ? { options } : {}),
+  };
+}
+
+function formatRecoveryFailureDetail(detail: string, gt: ReturnType<typeof useGT>): string {
+  const trimmed = detail.trim();
+  if (trimmed === "interrupted") return gt`interrupted`;
+  if (trimmed === "timed out") return gt`timed out`;
+  const timeoutAndRunningMatch =
+    /^it was not done after (.+?): its turn ended without its result, and the agent may still be at work on its thread$/u.exec(
+      trimmed,
+    );
+  if (timeoutAndRunningMatch !== null) {
+    const duration = timeoutAndRunningMatch[1]!;
+    return gt`did not finish within ${duration}; its turn ended without a result and the agent may still be running`;
   }
-  try {
-    const parsed = JSON.parse(trimmed) as {
-      readonly instanceId?: unknown;
-      readonly model?: unknown;
-    };
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      typeof parsed.instanceId !== "string" ||
-      parsed.instanceId.trim() === "" ||
-      typeof parsed.model !== "string" ||
-      parsed.model.trim() === ""
-    ) {
-      return { ok: false, error: gt`ModelSpec JSON must include non-empty instanceId and model.` };
-    }
-    return { ok: true, json: trimmed };
-  } catch {
-    return { ok: false, error: gt`Invalid JSON syntax for ModelSpec.` };
+  const timeoutMatch = /^it was not done after (.+)$/u.exec(trimmed);
+  if (timeoutMatch !== null) {
+    const duration = timeoutMatch[1]!;
+    return gt`did not finish within ${duration}`;
   }
+  return trimmed;
+}
+
+function formatRecoveryFailureReason(reason: string, gt: ReturnType<typeof useGT>): string {
+  let core = reason.trim();
+  if (core === "") return core;
+
+  let stopFailedSuffix = "";
+  const stopFailedMarker = "; its turn could not be stopped";
+  if (core.endsWith(stopFailedMarker)) {
+    core = core.slice(0, -stopFailedMarker.length).trimEnd();
+    stopFailedSuffix = gt`; the running turn could not be stopped`;
+  }
+
+  let askAgainSuffix = "";
+  const askAgainMarker = ", and it could not be asked again: ";
+  const askAgainIndex = core.indexOf(askAgainMarker);
+  if (askAgainIndex !== -1) {
+    const tail = core.slice(askAgainIndex + askAgainMarker.length).trim();
+    core = core.slice(0, askAgainIndex).trimEnd();
+    const localizedTail = formatRecoveryFailureDetail(tail, gt);
+    askAgainSuffix = gt`; follow-up request also failed: ${localizedTail}`;
+  }
+
+  let formattedCore = core;
+  const stoppedPrefix = "the agent's turn was stopped: ";
+  const cutShortPrefix = "the agent's turn was cut short: ";
+  const startFailedPrefix = "the agent could not be started: ";
+  const resultMismatchPrefix = "the agent's result did not fit: ";
+  const noResultExact = "the agent did not return a result: its turn ended with none accepted";
+
+  if (core.startsWith(stoppedPrefix)) {
+    const detail = formatRecoveryFailureDetail(core.slice(stoppedPrefix.length), gt);
+    formattedCore = gt`Agent turn stopped: ${detail}`;
+  } else if (core.startsWith(cutShortPrefix)) {
+    const detail = formatRecoveryFailureDetail(core.slice(cutShortPrefix.length), gt);
+    formattedCore = gt`Agent turn cut short: ${detail}`;
+  } else if (core.startsWith(startFailedPrefix)) {
+    const detail = formatRecoveryFailureDetail(core.slice(startFailedPrefix.length), gt);
+    formattedCore = gt`Could not start agent: ${detail}`;
+  } else if (core.startsWith(resultMismatchPrefix)) {
+    const detail = formatRecoveryFailureDetail(core.slice(resultMismatchPrefix.length), gt);
+    formattedCore = gt`Agent output did not match the expected format: ${detail}`;
+  } else if (core === noResultExact) {
+    formattedCore = gt`Agent finished without submitting an accepted result.`;
+  }
+
+  return `${formattedCore}${askAgainSuffix}${stopFailedSuffix}`;
 }
 
 async function invokeMergeAction(
@@ -160,32 +219,6 @@ function formatAnswerFailure(result: {
     if (typeof message === "string" && message !== "") return message;
   }
   return String(failure);
-}
-
-function useExecutionThreadNavigator(viaEnvironmentId: EnvironmentId) {
-  const navigate = useNavigate();
-  const threadOpen = useWorkflowThreadOpen(viaEnvironmentId, viaEnvironmentId);
-
-  return (target: ThreadOpenTarget) => {
-    if (target.environmentId !== viaEnvironmentId && threadOpen.open === "linked") {
-      void navigate({
-        to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
-        params: linkedThreadRouteParams({
-          viaEnvironmentId,
-          environmentId: target.environmentId,
-          threadId: target.threadId,
-        }),
-      });
-      return;
-    }
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams({
-        environmentId: target.environmentId,
-        threadId: target.threadId,
-      }),
-    });
-  };
 }
 
 function releaseStateBadgeVariant(
@@ -306,6 +339,7 @@ function StageRail({ state }: { readonly state: ExecutionBoardState }) {
 }
 
 function RecoveryGatePanel({
+  environmentId,
   data,
   questionName,
   disabled,
@@ -313,6 +347,7 @@ function RecoveryGatePanel({
   onAnswer,
   onOpenThread,
 }: {
+  readonly environmentId: EnvironmentId;
   readonly data: RecoverQuestionData | null;
   readonly questionName: string;
   readonly disabled: boolean;
@@ -322,27 +357,32 @@ function RecoveryGatePanel({
 }) {
   const gt = useGT();
   const [trackedKey, setTrackedKey] = useState(questionName);
-  const [modelJson, setModelJson] = useState(() =>
-    data?.currentModel ? JSON.stringify(data.currentModel) : '{"instanceId":"","model":""}',
+  const [selectedModel, setSelectedModel] = useState<ModelSpec | undefined>(() =>
+    normalizeRecoveryModelSpec(data?.currentModel),
   );
   const [localError, setLocalError] = useState<string | null>(null);
 
   if (trackedKey !== questionName) {
     setTrackedKey(questionName);
-    setModelJson(
-      data?.currentModel ? JSON.stringify(data.currentModel) : '{"instanceId":"","model":""}',
-    );
+    setSelectedModel(normalizeRecoveryModelSpec(data?.currentModel));
     setLocalError(null);
   }
 
+  const pickerEnvironmentId =
+    data?.failedEnvironment !== null &&
+    data?.failedEnvironment !== undefined &&
+    data.failedEnvironment.trim() !== ""
+      ? EnvironmentId.make(data.failedEnvironment)
+      : environmentId;
+
   const handleSwitchModel = async () => {
-    const validation = validateModelSpecJson(modelJson, gt);
-    if (!validation.ok) {
-      setLocalError(validation.error);
+    const normalized = normalizeRecoveryModelSpec(selectedModel);
+    if (normalized === undefined) {
+      setLocalError(gt`Select a replacement model before switching.`);
       return;
     }
     setLocalError(null);
-    await onAnswer("switch_model", validation.json);
+    await onAnswer("switch_model", JSON.stringify(normalized));
   };
 
   return (
@@ -366,8 +406,11 @@ function RecoveryGatePanel({
       </div>
 
       {data !== null && (
-        <div className="rounded-lg border border-destructive/30 bg-destructive/8 p-3 text-xs text-destructive">
-          <p className="font-medium">{data.failureReason}</p>
+        <div
+          data-prd-recover-failure=""
+          className="rounded-lg border border-destructive/30 bg-destructive/8 p-3 text-xs text-destructive"
+        >
+          <p className="font-medium">{formatRecoveryFailureReason(data.failureReason, gt)}</p>
           {data.previousParseError !== undefined && (
             <p className="mt-1 font-mono">{data.previousParseError}</p>
           )}
@@ -406,24 +449,36 @@ function RecoveryGatePanel({
         </div>
 
         <div className="flex flex-col justify-between gap-2 rounded-lg border border-border bg-background p-3">
-          <div className="flex flex-col gap-1.5">
-            <p className="text-xs font-semibold">
-              <T>2. Switch slot model</T>
-            </p>
-            <Textarea
-              rows={2}
-              data-prd-recover-model-input=""
-              value={modelJson}
-              disabled={disabled || busy}
-              aria-label={gt`ModelSpec JSON`}
-              onChange={(event) => setModelJson(event.target.value)}
-            />
+          <div className="flex flex-col gap-2">
+            <div>
+              <p className="text-xs font-semibold">
+                <T>2. Switch slot model</T>
+              </p>
+              <p className="mt-0.5 text-2xs text-muted-foreground">
+                <T>Pick a different model or reasoning effort and re-run this step.</T>
+              </p>
+            </div>
+            <div data-prd-recover-model-picker="">
+              <SeatModelPicker
+                environmentId={pickerEnvironmentId}
+                value={selectedModel}
+                onChange={(next) => {
+                  setSelectedModel(next);
+                  if (localError !== null) setLocalError(null);
+                }}
+                disabled={disabled || busy}
+                size="sm"
+                className="w-full"
+                placeholder={gt`Choose a replacement model`}
+                ariaLabel={gt`Replacement slot model`}
+              />
+            </div>
           </div>
           <Button
             size="xs"
             variant="outline"
             data-prd-recover-choice="switch_model"
-            disabled={disabled || busy}
+            disabled={disabled || busy || selectedModel === undefined}
             onClick={() => void handleSwitchModel()}
           >
             <RefreshCw className="size-3.5" />
@@ -853,6 +908,7 @@ function ActiveGateSection({
 
       {gate.kind === "recover" && (
         <RecoveryGatePanel
+          environmentId={environmentId}
           data={gate.data}
           questionName={gate.question.name}
           disabled={!canAnswer || submittedChoice !== null}
@@ -1960,7 +2016,6 @@ export function ExecutionBoardView({
   onOpenThread,
   onRunMergeAction,
 }: ExecutionBoardViewProps) {
-  const navigateToThread = useExecutionThreadNavigator(environmentId);
   const parsed = usePrdDiscussionRun({
     environmentId,
     run,
@@ -1974,15 +2029,10 @@ export function ExecutionBoardView({
 
   const handleOpenThread = (threadId: string | null, envId?: string | null) => {
     if (!threadId || threadId.trim() === "") return;
-    const target: ThreadOpenTarget = {
+    onOpenThread?.({
       environmentId: envId ? EnvironmentId.make(envId) : environmentId,
       threadId: ThreadId.make(threadId),
-    };
-    if (onOpenThread) {
-      onOpenThread(target);
-      return;
-    }
-    navigateToThread(target);
+    });
   };
 
   return (

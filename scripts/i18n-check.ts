@@ -28,5 +28,18 @@ if (failed) {
   );
   process.exitCode = 1;
 } else {
-  console.log(`i18n catalogs match the source in ${APPS.join(", ")}.`);
+  const zhCheck = NodeChildProcess.spawnSync(
+    process.execPath,
+    ["scripts/check-zh-i18n.ts", "--worktree", "--base", "HEAD"],
+    { cwd: root, encoding: "utf8" },
+  );
+  if (zhCheck.status !== 0) {
+    console.error(`${zhCheck.stdout}${zhCheck.stderr}`.trimEnd());
+    process.exitCode = 1;
+  } else {
+    console.log(`i18n catalogs match the source in ${APPS.join(", ")}.`);
+    if (zhCheck.stdout.trim() !== "") {
+      console.log(zhCheck.stdout.trim());
+    }
+  }
 }

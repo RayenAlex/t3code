@@ -1630,6 +1630,7 @@
   "13af20be1cca2a7e": "Agents can use devices",
   "13b2645dcf3f466a": "Record ten seconds and play it back. The audio stays on this device.",
   "13b5c62166775280": "Continue after takeover",
+  "13b5ffdfdffce2ae": "Select a replacement model before switching.",
   "13b83d289879b6f2": "Config",
   "13c5ed28dedd64dc": "That profile is no longer available. Choose where to import these cookies.",
   "13cf23e550bff7c3": "T3 Connect is on, but the app cannot reach this computer.",
@@ -2244,7 +2245,6 @@
   "1b183aaa62d2de13": "Commands that run in this project's checkout or its worktree, with optional shortcuts.",
   "1b2183fa95a0b204": [["provider"], " via ", ["environment"]],
   "1b2f5a8deec6762f": "simulator support xcode android studio sdk avd runtime",
-  "1b30769c3c4ee18d": "ModelSpec JSON",
   "1b394c980ee7868d": "Checking permissions…",
   "1b40370b6fb3115f": ["Audio unavailable. Open ", ["name"]],
   "1b4364ef89b07f35": "Could not check T3 Connect.",
@@ -2360,7 +2360,6 @@
   "1bd6cbce8aeaade3": "Not checked",
   "1bd98f59414358a4": "Update this server before starting multiple models.",
   "1bd9dfcadea4c554": ["Running ", ["groups"]],
-  "1bdcac2230275c71": "ModelSpec JSON must include non-empty instanceId and model.",
   "1bde34f41322fad2": "Redirecting to authorize T3 Connect for your CLI…",
   "1be0173cb31a7f78": "Use it",
   "1be5381706b2bf35": "Power, idle, lock, and thermal state are supplied by the desktop host. Process telemetry remains fully active in this browser session.",
@@ -2603,6 +2602,7 @@
     ]
   ],
   "1e9588854eff4f34": "Reset project memory mode to inherit environment default",
+  "1eac6d0173459240": ["Agent turn stopped: ", ["_gt_1"]],
   "1eaee247ae41504e": [["host"], "'s tunnel address did not resolve"],
   "1ebdd631272d5865": ["Could not load vcs refs: ", ["cause"]],
   "1ec29f1f7d559e0f": "The configured Antigravity runtime is unavailable.",
@@ -3763,6 +3763,7 @@
     ["modifier"],
     "-click or middle-click opens it in the side panel instead."
   ],
+  "2b7d31f27255f001": "timed out",
   "2b820a4804d61410": "The host refused the merge. Check that you have write access, that the checks it requires have passed, and that the branch is not conflicting.",
   "2b8428279389cdb2": "Could not connect environment",
   "2b8a379e9acdadd9": ["The Android SDK and Emulator are available on ", ["host"], "."],
@@ -5489,6 +5490,7 @@
     " recent conversations"
   ],
   "3ca50086601d8df1": "Copy path",
+  "3ca735da22adf12f": ["Agent turn cut short: ", ["_gt_1"]],
   "3cb31c997484d8aa": "Message",
   "3cbac41eddac50a5": "Monitor",
   "3cbbd60df20d4944": "Choose project icon",
@@ -6659,6 +6661,7 @@
   "480646ceb98c7163": "Close",
   "48127190ce8060ad": "Tap to toggle, hold to talk",
   "481373fbd4042755": "Only a session that manages access here can answer this.",
+  "48282c47308199a3": ["Could not start agent: ", ["_gt_1"]],
   "482a7605f1708c28": "Local store fallback",
   "48319174bcb3223c": "Verify facts, numbers, source line anchors, and testable assertions, flagging unverified claims.",
   "4831d4b121522b31": "Invalid HEIF metadata.",
@@ -7587,6 +7590,7 @@
   "51871067d54921fa": "Saving restarts this host and stops its running sessions.",
   "518ab3d00c796a64": "Search result",
   "518bcedca1107e81": "Pin project",
+  "518f14b32dbf415a": "Pick a different model or reasoning effort and re-run this step.",
   "51922e4821d3a5fd": ["Starting ", ["provider"], " MCP servers"],
   "51963f5d0bd9ccdf": [
     [
@@ -9537,6 +9541,7 @@
   "6776ca527dd2a19f": "Reset project icon to default",
   "67869bdb794465ef": "Thread search results",
   "67896b614e2bb340": "Show account",
+  "678cd160beaf2748": "interrupted",
   "67a00ee3872d64a9": "Rewriting this guide. You will be told when the new one is ready.",
   "67a25c6e94bff34b": [
     {
@@ -10638,6 +10643,7 @@
       }
     ]
   ],
+  "71b953dbaa09851c": ["Agent output did not match the expected format: ", ["_gt_1"]],
   "71bd2e95345758b0": "Reviewers",
   "71d313d6073a3f20": "automatic machine environment resources cpu memory capacity preference weight shared projects",
   "71d689a2e5a69553": [
@@ -12654,6 +12660,7 @@
     " to clear. Shortcuts are environment-wide. Projects using the same action share its shortcut."
   ],
   "86f7e91122095bfc": "Remove",
+  "86f8ee4cae306936": ["; follow-up request also failed: ", ["_gt_1"]],
   "86fc25cb12d6d443": [
     [
       "count",
@@ -12856,6 +12863,7 @@
   "889dc706634b035f": "Unable to load folder.",
   "88a050751d858e0e": "Ran command",
   "88a0f175a2ee5030": "beta share guest invite link teammate watch t3 connect tunnel",
+  "88b99eaba481f97a": "Replacement slot model",
   "88c67f948fc2492a": "This environment's server does not support project memory yet. Update and restart its T3 Code server to enable it.",
   "88c91fd12cf0f7d7": "Choose editor",
   "88cabe9d3d76aa3c": [["name"], " (on settle)"],
@@ -15642,6 +15650,7 @@
   "a78c8455ab1af621": "Failed to submit approval decision.",
   "a797a614624e676b": "Generated",
   "a7a5abd56d7b1adf": "e.g. Security Auditor",
+  "a7a61e67f6c352a5": "Agent finished without submitting an accepted result.",
   "a7ae4d73f8f95762": ["Relay could not reach the environment endpoint (", ["reason"], ")."],
   "a7b09e936dbf1853": "Preview width",
   "a7b6785a711810c2": [
@@ -17058,6 +17067,7 @@
   "b49050ab2461b353": "Ask agent",
   "b493dfbf4be54572": "Unable to reveal file",
   "b4a42c255cfd77b7": "Alert text",
+  "b4a562d4f0fe727b": "; the running turn could not be stopped",
   "b4ae29a86f8a6ade": "Tokens",
   "b4bd920198f2446f": [
     [
@@ -18476,6 +18486,7 @@
   "c56b618d212bf018": "Restart and reclaim",
   "c56f3a08b145b57d": "Device hub is ready.",
   "c576ae38108ad78e": [["names"], " reacted with laugh emoji"],
+  "c579b683dde2f349": "Choose a replacement model",
   "c57cf74f4032f4ac": "Set on the environment",
   "c586847a4804bd0e": ["Fold command failed (", ["status"], ")."],
   "c58ba8b3cb30b7ea": "Import projects and their threads",
@@ -18544,6 +18555,7 @@
   "c64ab020a8d1c210": "Model",
   "c64f9defbc09b0ce": "Option label",
   "c654435483563cc5": "Use reset",
+  "c6577e0253ae9afa": ["did not finish within ", ["_gt_1"]],
   "c65abbd37077ac5b": ["Unsupported provider (", ["kind"], ")"],
   "c65de112b48a66ed": "Add pairing link",
   "c6605c20bec259fd": "Unable to open link",
@@ -20442,6 +20454,11 @@
   "d842db45f35ec58e": "Resets",
   "d8506254b2ca66a2": "Secret",
   "d850daf1b6b2ef12": "Attached files",
+  "d85d8a744ece7e10": [
+    "did not finish within ",
+    ["_gt_1"],
+    "; its turn ended without a result and the agent may still be running"
+  ],
   "d87195520fdeccd9": "Delete thread \"this thread\"?",
   "d87b38032676a512": "Choose the repositories this thread works on",
   "d884ad0270324bcf": "The image could not be converted to PNG.",
@@ -21094,7 +21111,6 @@
   "e02e5f476042e71b": ["Clear ", ["field"]],
   "e037b5138d879a2a": "The agent won't see earlier messages in this thread.",
   "e0481a08ad44c426": ["Could not open the local connection catalog: ", ["cause"]],
-  "e04f63dcb24b7328": "Provide a ModelSpec JSON payload before switching models.",
   "e051bdc6c63a0b4b": "No environments connected.",
   "e053282fe38fdc95": "Version mismatch. Try syncing the client and server to the same T3 Code version.",
   "e059497cb4d3306a": ["Thread on ", ["machine"]],
@@ -23672,7 +23688,6 @@
   "fd3ad10da61be23e": "Read a T3 thread",
   "fd4641ee78daf931": "Find a machine on the map",
   "fd4eb211c6821a97": "Top Span Names",
-  "fd50e2ef9f5ccc85": "Invalid JSON syntax for ModelSpec.",
   "fd52e169100bb009": [
     [
       "status",

@@ -1,6 +1,6 @@
 import { Tabs } from "@base-ui/react/tabs";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { T, useGT } from "gt-react";
 import { ArrowUpRight, History, Layers, Plus, Scale, Shield, Users, XIcon } from "lucide-react";
@@ -9,6 +9,9 @@ import { useStore } from "zustand";
 
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
+import { openWorkflowPaneTab } from "../../../components/workflows/workflowPane.logic";
+import { isElectron } from "../../../env";
+import { cn } from "../../../lib/utils";
 import type { AppRouter } from "../../../router";
 import { useProjects } from "../../../state/entities";
 import { pullRequestEnvironment } from "../../../state/pullRequests";
@@ -91,6 +94,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
   const activeTab = useStore(discussionShellStore, (state) => state.activeTab);
   const storedEnvId = useStore(discussionShellStore, (state) => state.environmentId);
   const selectedRunId = useStore(discussionShellStore, (state) => state.selectedRunId);
+  const focusMessageDomId = useStore(discussionShellStore, (state) => state.focusMessageDomId);
   const newDiscussionOpen = useStore(discussionShellStore, (state) => state.newDiscussionOpen);
   const trafficLightInset = useMacosWindowTrafficLightInset();
   const env = useDiscussionEnvironment(storedEnvId);
@@ -241,8 +245,28 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
     discussionShellStore.getState().setNewDiscussionOpen(true);
   };
 
+  const handleOpenWorkflowThread = (target: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+  }) => {
+    if (env.activeEnvironmentId === null || activeRun === null) return;
+    const tab =
+      target.environmentId === env.activeEnvironmentId
+        ? { thread: target.threadId }
+        : { thread: target.threadId, env: target.environmentId };
+    closeDiscussionShell();
+    void router.navigate({
+      to: "/workflows",
+      search: {
+        env: env.activeEnvironmentId,
+        run: activeRun.runId,
+        ...openWorkflowPaneTab({}, tab),
+      },
+    });
+  };
+
   return (
-    <div className="fixed inset-0 z-100">
+    <div className="fixed inset-0 z-100 [-webkit-app-region:no-drag]">
       <div
         aria-hidden="true"
         data-prd-discussion-backdrop=""
@@ -258,7 +282,10 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
       >
         <header
           style={trafficLightInset}
-          className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-2.5"
+          className={cn(
+            "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-4 py-2.5",
+            isElectron && "drag-region wco:pr-(--workspace-native-controls-inset)",
+          )}
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <MascotAvatar avatarId="editor" size={30} />
@@ -282,7 +309,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 [-webkit-app-region:no-drag]">
             {env.activeEnvironmentId !== null && env.workflowsEnabled && env.installed && (
               <Button
                 size="xs"
@@ -329,7 +356,17 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
               variant="outline"
               onClick={() => {
                 closeDiscussionShell();
-                void router.navigate({ to: env.workflowsEnabled ? "/workflows" : "/settings" });
+                if (env.workflowsEnabled) {
+                  void router.navigate({
+                    to: "/workflows",
+                    search: {
+                      ...(env.activeEnvironmentId !== null ? { env: env.activeEnvironmentId } : {}),
+                      ...(activeRun !== null ? { run: activeRun.runId } : {}),
+                    },
+                  });
+                } else {
+                  void router.navigate({ to: "/settings" });
+                }
               }}
             >
               <ArrowUpRight className="size-3.5" />
@@ -414,8 +451,13 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                 runs={env.runs}
                 openQuestions={env.openQuestions}
                 active={open && activeTab === "debate"}
+                focusMessageDomId={focusMessageDomId}
+                onFocusMessageConsumed={() =>
+                  discussionShellStore.getState().clearFocusMessageDomId()
+                }
                 onSelectRun={(runId) => discussionShellStore.getState().setSelectedRunId(runId)}
                 onGoToVerdict={() => discussionShellStore.getState().setActiveTab("verdict")}
+                onOpenThread={handleOpenWorkflowThread}
               />
             ) : (
               <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both p-6">
@@ -578,6 +620,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                   run={activeRun}
                   openQuestions={env.openQuestions}
                   active={open && activeTab === "execution"}
+                  onOpenThread={handleOpenWorkflowThread}
                   onRunMergeAction={handleRunMergeAction}
                 />
               </div>

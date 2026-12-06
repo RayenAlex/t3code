@@ -1,1 +1,2 @@
 vp staged
+node scripts/check-zh-i18n.ts --staged

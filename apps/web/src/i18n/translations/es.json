@@ -1627,6 +1627,7 @@
   "13af20be1cca2a7e": "Los agentes pueden usar dispositivos",
   "13b2645dcf3f466a": "Graba diez segundos y reprodúcelos. El audio se queda en este dispositivo.",
   "13b5c62166775280": "Continue after takeover",
+  "13b5ffdfdffce2ae": "Select a replacement model before switching.",
   "13b83d289879b6f2": "Configuración",
   "13c5ed28dedd64dc": "Ese perfil ya no está disponible. Elige dónde importar estas cookies.",
   "13cf23e550bff7c3": "T3 Connect está activado, pero la app no puede acceder a este equipo.",
@@ -2243,7 +2244,6 @@
   "1b183aaa62d2de13": "Comandos que se ejecutan en el checkout de este proyecto o en su worktree, con atajos opcionales.",
   "1b2183fa95a0b204": [["provider"], " a través de ", ["environment"]],
   "1b2f5a8deec6762f": "simulador compatibilidad xcode android studio sdk avd runtime",
-  "1b30769c3c4ee18d": "ModelSpec JSON",
   "1b394c980ee7868d": "Comprobando permisos…",
   "1b40370b6fb3115f": ["Audio no disponible. Abrir ", ["name"]],
   "1b4364ef89b07f35": "No se pudo comprobar T3 Connect.",
@@ -2359,7 +2359,6 @@
   "1bd6cbce8aeaade3": "Sin comprobar",
   "1bd98f59414358a4": "Actualiza este servidor antes de iniciar varios modelos.",
   "1bd9dfcadea4c554": ["Ejecutando ", ["groups"]],
-  "1bdcac2230275c71": "ModelSpec JSON must include non-empty instanceId and model.",
   "1bde34f41322fad2": "Redirigiendo para autorizar T3 Connect para tu CLI…",
   "1be0173cb31a7f78": "Usarlo",
   "1be5381706b2bf35": "El host de escritorio proporciona el estado de alimentación, inactividad, bloqueo y térmico. La telemetría de procesos sigue totalmente activa en esta sesión del navegador.",
@@ -2608,6 +2607,7 @@
     ]
   ],
   "1e9588854eff4f34": "Restablecer el modo de memoria del proyecto para heredar el valor predeterminado del entorno",
+  "1eac6d0173459240": ["Agent turn stopped: ", ["_gt_1"]],
   "1eaee247ae41504e": ["No se pudo resolver la dirección del túnel de ", ["host"]],
   "1ebdd631272d5865": ["No se pudieron cargar las refs de VCS: ", ["cause"]],
   "1ec29f1f7d559e0f": "El runtime de Antigravity configurado no está disponible.",
@@ -3777,6 +3777,7 @@
     ["modifier"],
     "-clic o el clic central lo abren en el panel lateral."
   ],
+  "2b7d31f27255f001": "timed out",
   "2b820a4804d61410": "El host rechazó la fusión. Comprueba que tienes acceso de escritura, que las comprobaciones que exige han pasado y que la rama no tiene conflictos.",
   "2b8428279389cdb2": "No se pudo conectar el entorno",
   "2b8a379e9acdadd9": ["El SDK de Android y el emulador están disponibles en ", ["host"], "."],
@@ -5525,6 +5526,7 @@
     " conversaciones recientes"
   ],
   "3ca50086601d8df1": "Copiar ruta",
+  "3ca735da22adf12f": ["Agent turn cut short: ", ["_gt_1"]],
   "3cb31c997484d8aa": "Mensaje",
   "3cbac41eddac50a5": "Monitor",
   "3cbbd60df20d4944": "Elegir icono del proyecto",
@@ -6714,6 +6716,7 @@
   "480646ceb98c7163": "Cerrar",
   "48127190ce8060ad": "Toca para alternar, mantén para hablar",
   "481373fbd4042755": "Solo una sesión que gestione el acceso aquí puede responder a esto.",
+  "48282c47308199a3": ["Could not start agent: ", ["_gt_1"]],
   "482a7605f1708c28": "Local store fallback",
   "48319174bcb3223c": "Verify facts, numbers, source line anchors, and testable assertions, flagging unverified claims.",
   "4831d4b121522b31": "Metadatos HEIF no válidos.",
@@ -7642,6 +7645,7 @@
   "51871067d54921fa": "Al guardar se reinicia este host y se detienen sus sesiones en curso.",
   "518ab3d00c796a64": "Resultado de búsqueda",
   "518bcedca1107e81": "Fijar proyecto",
+  "518f14b32dbf415a": "Pick a different model or reasoning effort and re-run this step.",
   "51922e4821d3a5fd": ["Iniciando servidores MCP de ", ["provider"]],
   "51963f5d0bd9ccdf": [
     [
@@ -9635,6 +9639,7 @@
   "6776ca527dd2a19f": "Restablecer el icono del proyecto al valor predeterminado",
   "67869bdb794465ef": "Resultados de búsqueda de hilos",
   "67896b614e2bb340": "Mostrar cuenta",
+  "678cd160beaf2748": "interrupted",
   "67a00ee3872d64a9": "Reescribiendo esta guía. Te avisaremos cuando la nueva esté lista.",
   "67a25c6e94bff34b": [
     {
@@ -10760,6 +10765,7 @@
       }
     ]
   ],
+  "71b953dbaa09851c": ["Agent output did not match the expected format: ", ["_gt_1"]],
   "71bd2e95345758b0": "Revisores",
   "71d313d6073a3f20": "automático máquina entorno recursos cpu memoria capacidad preferencia peso proyectos compartidos",
   "71d689a2e5a69553": [
@@ -12810,6 +12816,7 @@
     " para borrarlo. Los atajos se aplican a todo el entorno. Los proyectos que usan la misma acción comparten su atajo."
   ],
   "86f7e91122095bfc": "Quitar",
+  "86f8ee4cae306936": ["; follow-up request also failed: ", ["_gt_1"]],
   "86fc25cb12d6d443": [
     [
       "count",
@@ -13012,6 +13019,7 @@
   "889dc706634b035f": "No se puede cargar la carpeta.",
   "88a050751d858e0e": "Comando ejecutado",
   "88a0f175a2ee5030": "beta compartir invitado invitar enlace compañero ver t3 connect túnel",
+  "88b99eaba481f97a": "Replacement slot model",
   "88c67f948fc2492a": "El servidor de este entorno aún no admite la memoria del proyecto. Actualiza y reinicia su servidor de T3 Code para habilitarla.",
   "88c91fd12cf0f7d7": "Elegir editor",
   "88cabe9d3d76aa3c": [["name"], " (al resolver)"],
@@ -15814,6 +15822,7 @@
   "a78c8455ab1af621": "No se pudo enviar la decisión de aprobación.",
   "a797a614624e676b": "Generados",
   "a7a5abd56d7b1adf": "e.g. Security Auditor",
+  "a7a61e67f6c352a5": "Agent finished without submitting an accepted result.",
   "a7ae4d73f8f95762": ["El relay no pudo acceder al endpoint del entorno (", ["reason"], ")."],
   "a7b09e936dbf1853": "Ancho de la vista previa",
   "a7b6785a711810c2": [
@@ -17268,6 +17277,7 @@
   "b49050ab2461b353": "Preguntar al agente",
   "b493dfbf4be54572": "No se puede mostrar el archivo",
   "b4a42c255cfd77b7": "Texto de la alerta",
+  "b4a562d4f0fe727b": "; the running turn could not be stopped",
   "b4ae29a86f8a6ade": "Tokens",
   "b4bd920198f2446f": [
     [
@@ -18716,6 +18726,7 @@
   "c56b618d212bf018": "Reiniciar y recuperar",
   "c56f3a08b145b57d": "El device hub está listo.",
   "c576ae38108ad78e": [["names"], " reaccionó con el emoji de risa"],
+  "c579b683dde2f349": "Choose a replacement model",
   "c57cf74f4032f4ac": "Definido en el entorno",
   "c586847a4804bd0e": ["Falló el comando de plegado (", ["status"], ")."],
   "c58ba8b3cb30b7ea": "Importar proyectos y sus hilos",
@@ -18784,6 +18795,7 @@
   "c64ab020a8d1c210": "Modelo",
   "c64f9defbc09b0ce": "Etiqueta de la opción",
   "c654435483563cc5": "Usar restablecimiento",
+  "c6577e0253ae9afa": ["did not finish within ", ["_gt_1"]],
   "c65abbd37077ac5b": ["Proveedor no compatible (", ["kind"], ")"],
   "c65de112b48a66ed": "Añadir enlace de emparejamiento",
   "c6605c20bec259fd": "No se puede abrir el enlace",
@@ -20688,6 +20700,11 @@
   "d842db45f35ec58e": "Se restablece",
   "d8506254b2ca66a2": "Secreto",
   "d850daf1b6b2ef12": "Archivos adjuntos",
+  "d85d8a744ece7e10": [
+    "did not finish within ",
+    ["_gt_1"],
+    "; its turn ended without a result and the agent may still be running"
+  ],
   "d87195520fdeccd9": "¿Eliminar el hilo \"este hilo\"?",
   "d87b38032676a512": "Elige los repositorios en los que trabaja este hilo",
   "d884ad0270324bcf": "No se pudo convertir la imagen a PNG.",
@@ -21345,7 +21362,6 @@
   "e02e5f476042e71b": ["Borrar ", ["field"]],
   "e037b5138d879a2a": "El agente no verá los mensajes anteriores de este hilo.",
   "e0481a08ad44c426": ["No se pudo abrir el catálogo de conexiones local: ", ["cause"]],
-  "e04f63dcb24b7328": "Provide a ModelSpec JSON payload before switching models.",
   "e051bdc6c63a0b4b": "No hay entornos conectados.",
   "e053282fe38fdc95": "Las versiones no coinciden. Prueba a sincronizar el cliente y el servidor a la misma versión de T3 Code.",
   "e059497cb4d3306a": ["Hilo en ", ["machine"]],
@@ -23954,7 +23970,6 @@
   "fd3ad10da61be23e": "Leer un hilo de T3",
   "fd4641ee78daf931": "Buscar una máquina en el mapa",
   "fd4eb211c6821a97": "Nombres de span principales",
-  "fd50e2ef9f5ccc85": "Invalid JSON syntax for ModelSpec.",
   "fd52e169100bb009": [
     [
       "status",

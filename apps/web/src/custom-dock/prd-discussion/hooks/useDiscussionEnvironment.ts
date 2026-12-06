@@ -32,15 +32,24 @@ export function useDiscussionEnvironment(
     preferredEnvironmentId != null
       ? environments.find((env) => env.environmentId === preferredEnvironmentId)
       : undefined;
-  const workflowMatch = environments.find((env) =>
-    workflowEnvironmentIds.includes(env.environmentId),
-  );
   const primaryMatch =
     primaryEnvironmentId !== null
       ? environments.find((env) => env.environmentId === primaryEnvironmentId)
       : undefined;
+  const primaryWorkflowMatch =
+    primaryMatch !== undefined && workflowEnvironmentIds.includes(primaryMatch.environmentId)
+      ? primaryMatch
+      : undefined;
+  const workflowMatch = environments.find((env) =>
+    workflowEnvironmentIds.includes(env.environmentId),
+  );
   const activeEnvironment =
-    preferredMatch ?? workflowMatch ?? primaryMatch ?? environments[0] ?? null;
+    preferredMatch ??
+    primaryWorkflowMatch ??
+    workflowMatch ??
+    primaryMatch ??
+    environments[0] ??
+    null;
   const activeEnvironmentId = activeEnvironment?.environmentId ?? null;
   const workflowsEnabled =
     activeEnvironmentId !== null && workflowEnvironmentIds.includes(activeEnvironmentId);

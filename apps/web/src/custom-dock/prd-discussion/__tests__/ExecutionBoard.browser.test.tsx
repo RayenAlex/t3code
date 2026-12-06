@@ -1,9 +1,13 @@
 import {
+  DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
+  ProviderDriverKind,
+  ProviderInstanceId,
   RunId,
   ThreadId,
   TurnItemId,
   type OrchestrationV2ProjectedTurnItem,
+  type ServerProvider,
   type WorkflowQuestion,
   type WorkflowRun,
   type WorkflowRunDetail,
@@ -34,6 +38,70 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 const canAnswerAtom = Atom.make(true);
+const serverSettingsAtom = Atom.make({
+  ...DEFAULT_SERVER_SETTINGS,
+  providerInstances: {
+    ...DEFAULT_SERVER_SETTINGS.providerInstances,
+    "inst-1": {
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      config: {},
+    },
+    "inst-2": {
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+      config: {},
+    },
+  },
+});
+
+const mockProviders: ReadonlyArray<ServerProvider> = [
+  {
+    instanceId: ProviderInstanceId.make("inst-1"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-06T10:00:00.000Z",
+    models: [
+      {
+        slug: "gpt-6.2-sol",
+        name: "GPT-6.2-Sol",
+        isCustom: false,
+        capabilities: null,
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  },
+  {
+    instanceId: ProviderInstanceId.make("inst-2"),
+    driver: ProviderDriverKind.make("antigravity"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-12-06T10:00:00.000Z",
+    models: [
+      {
+        slug: "gemini-4-neon",
+        name: "Gemini 4 Neon",
+        isCustom: false,
+        capabilities: null,
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  },
+];
+
+vi.mock(import("../../../state/environments"), async (original) => ({
+  ...(await original<typeof import("../../../state/environments")>()),
+  useEnvironmentProviders: () => new Map([[ENVIRONMENT_ID, mockProviders]]),
+}));
 
 vi.mock(import("../../../state/entities"), async (original) => ({
   ...(await original<typeof import("../../../state/entities")>()),
@@ -58,6 +126,7 @@ vi.mock(import("../../../state/server"), async (original) => {
         kind: "run",
         runId: target.input.runId,
       })) as never,
+      settingsValueAtom: () => serverSettingsAtom,
       answerWorkflowQuestion: {
         ...actual.serverEnvironment.answerWorkflowQuestion,
         permissionAtom: () => canAnswerAtom,
@@ -797,7 +866,7 @@ describe("ExecutionBoardView", () => {
           stage: "test",
           attempt: 0,
           seatId: "backend",
-          failureReason: "Timeout waiting for test runner",
+          failureReason: "the agent's turn was stopped: interrupted",
           failedThreadId: "thread-failed-1",
           failedEnvironment: ENVIRONMENT_ID,
           currentModel: { instanceId: "inst-1", model: "gpt-6.2-sol" },
@@ -835,11 +904,23 @@ describe("ExecutionBoardView", () => {
       threadId: ThreadId.make("thread-failed-1"),
     });
 
-    const modelInput = screen.container.querySelector(
-      "[data-prd-recover-model-input]",
-    ) as HTMLTextAreaElement;
-    await userEvent.clear(modelInput);
-    await userEvent.fill(modelInput, '{"instanceId":"inst-2","model":"gemini-4-neon"}');
+    expect(screen.container.querySelector("[data-prd-recover-failure]")?.textContent).toContain(
+      "Agent turn stopped: interrupted",
+    );
+    expect(screen.container.querySelector("[data-prd-recover-model-input]")).toBeNull();
+
+    const pickerTrigger = screen.container.querySelector(
+      "[data-prd-recover-model-picker] [data-prd-seat-model-trigger]",
+    ) as HTMLElement;
+    expect(pickerTrigger).not.toBeNull();
+    expect(pickerTrigger.textContent).toContain("6.2 Sol");
+
+    await userEvent.click(pickerTrigger);
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("option", { name: /Gemini 4 Neon/ }).click();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+
+    expect(pickerTrigger.textContent).toContain("Neon");
     await userEvent.click(
       screen.container.querySelector('[data-prd-recover-choice="switch_model"]') as HTMLElement,
     );

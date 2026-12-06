@@ -645,6 +645,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       "--base-ref",
       ref,
     ]),
+    command("i18n:zh-check", [
+      "exec",
+      "node",
+      "scripts/check-zh-i18n.ts",
+      "--worktree",
+      "--base",
+      "HEAD",
+    ]),
     ...(runKnip ? [command("knip", ["run", "knip:check"])] : []),
     ...graphql.map((dir) =>
       command(`graphql (${dir})`, ["run", "--filter", `./${dir}`, "generate", "--check"]),

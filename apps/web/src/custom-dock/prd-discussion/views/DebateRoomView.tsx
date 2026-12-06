@@ -5,7 +5,6 @@ import {
   type WorkflowQuestion,
   type WorkflowRun,
 } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -24,18 +23,16 @@ import { useRef, useState, type CSSProperties } from "react";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../../../components/ui/tooltip";
-import { useWorkflowThreadOpen } from "../../../components/workflows/useWorkflowThreadOpen";
 import { requestConfirmDialog } from "../../../confirmDialog";
 import { useNowMinute } from "../../../hooks/useNowMinute";
 import { cn } from "../../../lib/utils";
-import { linkedThreadRouteParams } from "../../../linkedThreadSurface";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
-import { buildThreadRouteParams } from "../../../threadRoutes";
 import { useDockCopy } from "../../host/panelContext";
 import { MascotAvatar } from "../avatars/MascotAvatar";
 import {
   usePrdDiscussionRun,
+  type ActiveDiscussionStep,
   type DiscussionParticipant,
   type ParticipantActivityStatus,
 } from "../hooks/usePrdDiscussionRun";
@@ -46,6 +43,7 @@ import {
 } from "../hooks/useRunTokenSummary";
 import { InterjectBar } from "../verdict/InterjectBar";
 import { getBuiltInRole } from "../roles/builtInRoles";
+import { LiveProgressBubble } from "./LiveProgressBubble";
 import type {
   ModelSpec,
   ProposalSeatEntry,
@@ -53,7 +51,6 @@ import type {
   VerifiedIssue,
   VerifiedSeatPosition,
 } from "../schemas";
-import { closeDiscussionShell } from "../store/discussionShellStore";
 import "./debate-room.css";
 
 export type IssueFilterMode = "all" | "disputed" | "consensus" | "pending";
@@ -70,6 +67,8 @@ export interface DebateRoomViewProps {
   readonly runs?: ReadonlyArray<WorkflowRun>;
   readonly openQuestions?: ReadonlyArray<WorkflowQuestion>;
   readonly active?: boolean;
+  readonly focusMessageDomId?: string | null;
+  readonly onFocusMessageConsumed?: () => void;
   readonly onSelectRun?: (runId: string) => void;
   readonly onGoToVerdict?: () => void;
   readonly onOpenThread?: (target: ThreadOpenTarget) => void;
@@ -221,33 +220,6 @@ function formatTokenTooltip(
     .replace("{truncated}", String(summary.truncatedThreadCount));
 }
 
-function useThreadNavigator(viaEnvironmentId: EnvironmentId) {
-  const navigate = useNavigate();
-  const threadOpen = useWorkflowThreadOpen(viaEnvironmentId, viaEnvironmentId);
-
-  return (target: ThreadOpenTarget) => {
-    closeDiscussionShell();
-    if (target.environmentId !== viaEnvironmentId && threadOpen.open === "linked") {
-      void navigate({
-        to: "/linked/$viaEnvironmentId/$linkedEnvironmentId/$linkedThreadId",
-        params: linkedThreadRouteParams({
-          viaEnvironmentId,
-          environmentId: target.environmentId,
-          threadId: target.threadId,
-        }),
-      });
-      return;
-    }
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams({
-        environmentId: target.environmentId,
-        threadId: target.threadId,
-      }),
-    });
-  };
-}
-
 function buildProposalMessages(
   proposals: ReadonlyArray<ProposalSeatEntry>,
   participantBySeatId: ReadonlyMap<string, DiscussionParticipant>,
@@ -339,12 +311,13 @@ export function DebateRoomView({
   runs,
   openQuestions,
   active = true,
+  focusMessageDomId = null,
+  onFocusMessageConsumed,
   onSelectRun,
   onGoToVerdict,
   onOpenThread,
 }: DebateRoomViewProps) {
   const copy = useDockCopy();
-  const navigateToThread = useThreadNavigator(environmentId);
   const nowMinute = useNowMinute();
 
   const [issueFilter, setIssueFilter] = useState<IssueFilterMode>("all");
@@ -355,6 +328,7 @@ export function DebateRoomView({
   const [highlightedDomId, setHighlightedDomId] = useState<string | null>(null);
   const [mobilePane, setMobilePane] = useState<"stream" | "issues" | "participants">("stream");
   const highlightTimerRef = useRef<number | null>(null);
+  const autoScrolledKeyRef = useRef<string | null>(null);
 
   const canResume = useAtomValue(serverEnvironment.resumeWorkflowRun.permissionAtom(environmentId));
   const canCancel = useAtomValue(serverEnvironment.cancelWorkflowRun.permissionAtom(environmentId));
@@ -374,6 +348,38 @@ export function DebateRoomView({
   });
 
   const tokenSummary = useRunTokenSummary(parsed?.threadTargets ?? [], active);
+  const hasStreamItems =
+    parsed !== null &&
+    ((parsed.proposals?.proposals.length ?? 0) > 0 ||
+      parsed.debateRounds.some((round) => round.turns.length > 0) ||
+      parsed.activeSteps.length > 0 ||
+      parsed.discovery !== null);
+  const scrollTargetRunId = parsed?.run.runId ?? run.runId;
+
+  const attachStreamScroll = (node: HTMLDivElement | null) => {
+    if (!active) {
+      autoScrolledKeyRef.current = null;
+      return;
+    }
+    if (node === null || !hasStreamItems) return;
+    const scrollKey =
+      focusMessageDomId !== null ? `${scrollTargetRunId}:${focusMessageDomId}` : scrollTargetRunId;
+    if (autoScrolledKeyRef.current === scrollKey) return;
+    autoScrolledKeyRef.current = scrollTargetRunId;
+
+    const frameId = window.requestAnimationFrame(() => {
+      if (focusMessageDomId !== null) {
+        const target = document.getElementById(focusMessageDomId);
+        if (target !== null) {
+          target.scrollIntoView({ behavior: "auto", block: "center" });
+          onFocusMessageConsumed?.();
+          return;
+        }
+      }
+      node.scrollTop = node.scrollHeight;
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  };
 
   if (parsed === null) {
     return null;
@@ -394,17 +400,15 @@ export function DebateRoomView({
   const elapsedMs =
     latestBudgetElapsedMs >= clockElapsedMs ? latestBudgetElapsedMs : clockElapsedMs;
 
-  const handleOpenThread = (threadId: string | null) => {
+  const handleOpenThread = (
+    threadId: string | null,
+    targetEnvironmentId?: EnvironmentId | null,
+  ) => {
     if (!threadId) return;
-    const target: ThreadOpenTarget = {
-      environmentId,
+    onOpenThread?.({
+      environmentId: targetEnvironmentId ?? environmentId,
       threadId: ThreadId.make(threadId),
-    };
-    if (onOpenThread) {
-      onOpenThread(target);
-      return;
-    }
-    navigateToThread(target);
+    });
   };
 
   const handleResumeRun = async () => {
@@ -771,6 +775,60 @@ export function DebateRoomView({
 
   const allMessageIndexByDomId = new Map(allMessages.map((msg, idx) => [msg.domId, idx]));
 
+  const liveProgressSteps: ReadonlyArray<ActiveDiscussionStep> = (() => {
+    if (selectedIssueId !== null || onlyChangedMind) return [];
+    if (parsed.activeSteps.length > 0) return parsed.activeSteps;
+    if (
+      activeRun.endedAt === null &&
+      activeRun.status === "running" &&
+      allMessages.length === 0 &&
+      parsed.discovery === null
+    ) {
+      return [
+        {
+          stepName: "discovery",
+          stage: "other",
+          round: 0,
+          seatId: "moderator",
+          seatIndex: -1,
+          isModerator: true,
+          threadId: null,
+          environmentId,
+          startedAtMs: parsed.startedAtMs,
+        },
+      ];
+    }
+    return [];
+  })();
+
+  const renderLiveProgressBubbles = () => {
+    if (liveProgressSteps.length === 0) return null;
+    return (
+      <div className="flex flex-col gap-3" data-prd-live-progress-group="">
+        {filteredMessages.length > 0 && (
+          <div data-prd-round-divider="live">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-info/30 bg-card px-3 py-1 text-2xs font-medium text-info-foreground shadow-xs">
+              <span>{copy.prdRoomLiveHeading}</span>
+            </span>
+          </div>
+        )}
+        {liveProgressSteps.map((step) => {
+          const participant = participantBySeatId.get(step.seatId);
+          const modelLabel = formatModelLabel(participant?.model, copy.prdRoomDefaultModel);
+          return (
+            <LiveProgressBubble
+              key={step.stepName}
+              step={step}
+              participant={participant}
+              modelLabel={modelLabel}
+              onOpenThread={handleOpenThread}
+            />
+          );
+        })}
+      </div>
+    );
+  };
+
   const renderGroupedStream = () => {
     if (parsed.isPending && parsed.detail === null) {
       return (
@@ -781,6 +839,9 @@ export function DebateRoomView({
     }
 
     if (filteredMessages.length === 0) {
+      if (liveProgressSteps.length > 0) {
+        return renderLiveProgressBubbles();
+      }
       return (
         <div className="m-auto flex flex-col items-center gap-3 p-8 text-center">
           <p className="text-sm font-medium text-foreground">{copy.prdRoomEmptyFiltered}</p>
@@ -1344,6 +1405,7 @@ export function DebateRoomView({
           )}
 
           <div
+            ref={attachStreamScroll}
             data-prd-stream-scroll=""
             className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto scrollbar-gutter-both px-4 py-3.5"
           >
@@ -1424,6 +1486,7 @@ export function DebateRoomView({
             )}
 
             {renderGroupedStream()}
+            {filteredMessages.length > 0 && renderLiveProgressBubbles()}
           </div>
 
           <InterjectBar
@@ -1483,7 +1546,9 @@ export function DebateRoomView({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1">
                           <span className="truncate text-xs font-semibold text-foreground">
-                            {participant.label}
+                            {participant.isModerator && participant.label === "editor"
+                              ? copy.prdRoleDefaultModerator
+                              : participant.label}
                           </span>
                           {participant.isModerator && (
                             <Badge size="sm" variant="secondary">
@@ -1522,7 +1587,12 @@ export function DebateRoomView({
                         variant="ghost"
                         data-prd-open-thread={participant.seatId}
                         disabled={participant.latestThreadId === null}
-                        onClick={() => handleOpenThread(participant.latestThreadId)}
+                        onClick={() =>
+                          handleOpenThread(
+                            participant.latestThreadId,
+                            participant.latestThreadEnvironmentId,
+                          )
+                        }
                       >
                         <span>{copy.prdRoomOpenThread}</span>
                         <ArrowUpRight className="size-3" />
