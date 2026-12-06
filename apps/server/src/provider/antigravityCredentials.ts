@@ -33,12 +33,14 @@ export type ResolvedAntigravityOAuthCredential =
   | {
       readonly source: "tokenFile";
       readonly accessToken: string;
+      readonly expiresAt: number;
       readonly projectId?: string;
       readonly tokenFingerprint: string;
     }
   | {
       readonly source: "cliToken";
       readonly accessToken: string;
+      readonly expiresAt: number;
       readonly refreshToken?: string;
     };
 
@@ -48,11 +50,12 @@ export interface AntigravityOAuthCredentialInput {
   readonly platform: NodeJS.Platform;
   readonly architecture: NodeJS.Architecture;
   readonly readKeyringSecret?: Effect.Effect<string | undefined, AntigravityKeyringError>;
+  readonly forTextGeneration?: boolean;
 }
 
 const ANTIGRAVITY_ACP_DIR = "antigravity-acp";
 const ANTIGRAVITY_TOKEN_FILE = "acp_token.json";
-const ANTIGRAVITY_CLI_TOKEN_FILE = "antigravity-oauth-token";
+export const ANTIGRAVITY_CLI_TOKEN_FILE = "antigravity-oauth-token";
 const ANTIGRAVITY_TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const MANUAL_REDIRECT: RequestInit = { redirect: "manual" };
 
@@ -68,6 +71,7 @@ const AntigravityCliTokenFile = Schema.Struct({
     refresh_token: Schema.optional(Schema.String),
     expiry: Schema.optional(Schema.String),
   }),
+  auth_method: Schema.optional(Schema.Unknown),
 });
 const GoogleTokenResponse = Schema.Struct({
   access_token: Schema.NonEmptyString,
@@ -132,6 +136,13 @@ const readStoredAntigravityCredential = Effect.fn(
           }),
       ),
     );
+    if (input.forTextGeneration && token.project_id) {
+      return yield* new AntigravityCredentialError({
+        reason: "readFailed",
+        detail:
+          "Antigravity's legacy project-bound sign-in cannot be used for isolated text generation. Sign in again with a current Antigravity runtime.",
+      });
+    }
     return {
       kind: "tokenFile" as const,
       token,
@@ -160,7 +171,7 @@ const readStoredAntigravityCredential = Effect.fn(
             }),
         ),
       )
-    : input.authMethod === "oauth-business"
+    : input.authMethod === "oauth-business" && !input.forTextGeneration
       ? yield* (
           input.readKeyringSecret ??
           readAntigravityCliKeyringSecret(input.platform, input.architecture)
@@ -179,11 +190,13 @@ const readStoredAntigravityCredential = Effect.fn(
   if (stored === undefined) {
     return yield* new AntigravityCredentialError({
       reason: "missing",
-      detail: "No stored Antigravity OAuth sign-in was found.",
+      detail: input.forTextGeneration
+        ? "Sign in to this Antigravity instance with file-backed OAuth before using it for text generation."
+        : "No stored Antigravity OAuth sign-in was found.",
     });
   }
 
-  const { token } = yield* decodeCliTokenFile(stored).pipe(
+  const { token, auth_method } = yield* decodeCliTokenFile(stored).pipe(
     Effect.mapError(
       (cause) =>
         new AntigravityCredentialError({
@@ -194,17 +207,31 @@ const readStoredAntigravityCredential = Effect.fn(
     ),
   );
 
+  if (
+    input.forTextGeneration &&
+    auth_method === "consumer" &&
+    input.authMethod !== "oauth-personal"
+  ) {
+    return yield* new AntigravityCredentialError({
+      reason: "readFailed",
+      detail: "Sign in with the configured Gemini Enterprise account before using text generation.",
+    });
+  }
   const now = yield* Clock.currentTimeMillis;
-  if (!(Date.parse(token.expiry ?? "") > now + ANTIGRAVITY_TOKEN_EXPIRY_BUFFER_MS)) {
+  const expiresAt = Date.parse(token.expiry ?? "");
+  if (!(expiresAt > now + ANTIGRAVITY_TOKEN_EXPIRY_BUFFER_MS)) {
     return yield* new AntigravityCredentialError({
       reason: "expired",
-      detail: "Antigravity's saved sign-in has expired.",
+      detail: input.forTextGeneration
+        ? "Antigravity's saved sign-in has expired. Start a regular Antigravity turn to renew it before using text generation."
+        : "Antigravity's saved sign-in has expired.",
     });
   }
 
   return {
     kind: "cliToken" as const,
     accessToken: token.access_token,
+    expiresAt,
     ...(token.refresh_token ? { refreshToken: token.refresh_token } : {}),
   };
 });
@@ -245,6 +272,7 @@ export function makeAntigravityOAuthCredentialLoader() {
       return {
         source: "cliToken",
         accessToken: stored.accessToken,
+        expiresAt: stored.expiresAt,
         ...(stored.refreshToken ? { refreshToken: stored.refreshToken } : {}),
       };
     }
@@ -259,6 +287,7 @@ export function makeAntigravityOAuthCredentialLoader() {
       return {
         source: "tokenFile",
         accessToken: cached.accessToken,
+        expiresAt: cached.expiresAt,
         ...(stored.token.project_id ? { projectId: stored.token.project_id } : {}),
         tokenFingerprint: stored.tokenFingerprint,
       };
@@ -293,17 +322,19 @@ export function makeAntigravityOAuthCredentialLoader() {
         ),
       );
 
+    const expiresAt = now + refreshed.expires_in * 1000;
     if (generation === startedGeneration) {
       cachedByProfile.set(input.profileDirectory, {
         fingerprint: stored.tokenFingerprint,
         accessToken: refreshed.access_token,
-        expiresAt: now + refreshed.expires_in * 1000,
+        expiresAt,
       });
     }
 
     return {
       source: "tokenFile",
       accessToken: refreshed.access_token,
+      expiresAt,
       ...(stored.token.project_id ? { projectId: stored.token.project_id } : {}),
       tokenFingerprint: stored.tokenFingerprint,
     };

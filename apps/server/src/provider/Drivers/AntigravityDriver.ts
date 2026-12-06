@@ -38,14 +38,12 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient } from "effect/http";
+import { FetchHttpClient, HttpClient } from "effect/http";
 import * as AcpErrors from "effect-acp/errors";
 
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import {
-  isAntigravityTextGenerationAvailable,
-  makeAntigravityTextGeneration,
-} from "../../textGeneration/AntigravityTextGeneration.ts";
+import { makeAntigravityTextGeneration } from "../../textGeneration/AntigravityTextGeneration.ts";
+import { makeProxyFetch, resolveEnvHttpProxy } from "../../outboundHttp.ts";
 import { makeAntigravityAuth, type AntigravityAuth } from "../AntigravityAuth.ts";
 import * as AntigravityInstallation from "../AntigravityInstallation.ts";
 import { brokenRuntimeError } from "../providerCompatibility.ts";
@@ -61,6 +59,10 @@ import {
   resolveAntigravityInstanceDirectories,
   type AntigravityAuthConfig,
 } from "../antigravityAuthSupport.ts";
+import {
+  makeAntigravityOAuthCredentialLoader,
+  validateAntigravityOAuthCredentials,
+} from "../antigravityCredentials.ts";
 import {
   antigravityModelOptions,
   antigravityServesT3Code,
@@ -385,6 +387,33 @@ export const AntigravityDriver: ProviderDriver<
       ),
     );
     const profileDirectory = directories.profile;
+    const textAuthIssue =
+      authConfigIssue ??
+      (auth.authMethod === "agent-platform" && !auth.apiKey
+        ? "Antigravity Agent Platform requires an instance API key for isolated text generation."
+        : null);
+    const textOAuth =
+      auth.authMethod === "oauth-personal" || auth.authMethod === "oauth-business"
+        ? {
+            profileDirectory,
+            authMethod: auth.authMethod,
+            platform,
+            architecture,
+            forTextGeneration: true,
+          }
+        : undefined;
+    const textCredentials = makeAntigravityOAuthCredentialLoader();
+    const supportsTextGeneration =
+      textAuthIssue !== null
+        ? Effect.succeed(false)
+        : textOAuth === undefined
+          ? Effect.succeed(true)
+          : validateAntigravityOAuthCredentials(textOAuth).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.as(true),
+              Effect.orElseSucceed(() => false),
+            );
     // Only a session reports whether agy offers Auto, so keep the last answer across restarts.
     const runtimeModesPath = path.join(profileDirectory, "t3-runtime-modes.json");
     const rememberedRuntimeModes = yield* fileSystem.readFileString(runtimeModesPath).pipe(
@@ -597,6 +626,7 @@ export const AntigravityDriver: ProviderDriver<
       cwd: string,
       baseEnv: NodeJS.ProcessEnv,
       mcpServers?: AntigravityAdapterV2RuntimeInput["mcpServers"],
+      shadowDirectory?: string,
     ): Effect.fn.Return<
       {
         readonly executable: AntigravityInstallation.AntigravityExecutable;
@@ -605,11 +635,12 @@ export const AntigravityDriver: ProviderDriver<
       AcpErrors.AcpError | ProviderSetupError,
       Scope.Scope
     > {
-      if (authConfigIssue !== null) {
+      const configIssue = shadowDirectory === undefined ? authConfigIssue : textAuthIssue;
+      if (configIssue !== null) {
         return yield* new ProviderSetupError({
           instanceId,
           operation: "configure",
-          detail: authConfigIssue,
+          detail: configIssue,
         });
       }
       const relayProviderIssue = yield* validateRelayProviderTarget();
@@ -651,11 +682,41 @@ export const AntigravityDriver: ProviderDriver<
             );
       const extraNoProxyHosts =
         relay === undefined ? undefined : yield* collectRelayNoProxyHosts(mcpServers);
+      const oauth = yield* Effect.gen(function* () {
+        if (shadowDirectory === undefined || textOAuth === undefined) return undefined;
+        const resolve = textCredentials
+          .resolve(textOAuth)
+          .pipe(
+            Effect.provideService(FileSystem.FileSystem, fileSystem),
+            Effect.provideService(Path.Path, path),
+            Effect.provideService(HttpClient.HttpClient, httpClient),
+          );
+        const proxy =
+          relay === undefined ? resolveEnvHttpProxy(baseEnv) : { httpsProxy: relay.egressProxy };
+        return yield* (
+          proxy === undefined
+            ? resolve
+            : Effect.acquireUseRelease(
+                Effect.sync(() => makeProxyFetch(proxy)),
+                (client) => Effect.provideService(resolve, FetchHttpClient.Fetch, client.fetch),
+                (client) => Effect.promise(() => client.close()),
+              )
+        ).pipe(
+          Effect.map(({ accessToken, expiresAt }) => ({ accessToken, expiresAt })),
+          Effect.mapError(
+            (error) =>
+              new ProviderSetupError({ instanceId, operation: "start", detail: error.detail }),
+          ),
+        );
+      });
       const profile = yield* prepareAntigravityProfile({
-        profileDirectory,
+        profileDirectory: shadowDirectory ?? profileDirectory,
         baseEnv: processEnvironment,
         auth,
         userHome,
+        ...(shadowDirectory === undefined
+          ? {}
+          : { textGeneration: oauth === undefined ? {} : { oauth } }),
       }).pipe(
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
@@ -745,6 +806,7 @@ export const AntigravityDriver: ProviderDriver<
 
     const makeRuntime = Effect.fn("AntigravityDriver.makeRuntime")(function* (
       input: AntigravityAdapterV2RuntimeInput,
+      shadowDirectory?: string,
     ): Effect.fn.Return<
       AcpSessionRuntime.AcpSessionRuntime["Service"],
       AcpErrors.AcpError | ProviderSetupError,
@@ -759,12 +821,16 @@ export const AntigravityDriver: ProviderDriver<
           ? processEnvironment
           : { ...processEnvironment, ...threadEnvironment },
         runtimeInput.mcpServers,
+        shadowDirectory,
       );
       const runtime = yield* makeAntigravityAcpRuntime({
         ...runtimeInput,
         authMethod: auth.authMethod,
         childProcessSpawner: spawner,
         spawn,
+        ...(shadowDirectory === undefined
+          ? {}
+          : { authenticateEagerly: textOAuth === undefined, authenticateOnAuthRequired: false }),
       }).pipe(Effect.provideService(SecureRandom.SecureRandom, random));
       const startCompatible = Effect.fn("AntigravityDriver.startCompatible")(function* () {
         // A launcher can select a different runtime based on the thread's environment.
@@ -796,6 +862,7 @@ export const AntigravityDriver: ProviderDriver<
         start: () =>
           startCompatible().pipe(
             Effect.tapError((cause): Effect.Effect<void> =>
+              shadowDirectory === undefined &&
               runtimeInput.onAuthorizationUrl === undefined &&
               isAntigravitySignInRequiredError(cause)
                 ? provider.onAuthRequired
@@ -1094,7 +1161,7 @@ export const AntigravityDriver: ProviderDriver<
       ),
       probe,
       probeUsage: usage.probe,
-      clearUsage: usage.clear,
+      clearUsage: usage.clear.pipe(Effect.andThen(textCredentials.clear)),
       canWarmUpCatalog:
         authConfigIssue !== null
           ? Effect.succeed(false)
@@ -1123,11 +1190,7 @@ export const AntigravityDriver: ProviderDriver<
           Effect.catch(() => Effect.logWarning("Could not save Antigravity permission modes.")),
         ),
       ...(rememberedMetadata ? { rememberedMetadata } : {}),
-      supportsTextGeneration: isAntigravityTextGenerationAvailable(profileDirectory).pipe(
-        Effect.provideService(FileSystem.FileSystem, fileSystem),
-        Effect.provideService(Path.Path, path),
-        Effect.orElseSucceed(() => false),
-      ),
+      supportsTextGeneration,
     }).pipe(
       Effect.mapError(
         (cause) =>
@@ -1173,14 +1236,9 @@ export const AntigravityDriver: ProviderDriver<
         }),
     });
     const textGeneration = yield* makeAntigravityTextGeneration({
-      profileDirectory,
       defaultModel,
       withProcess: authFlow.withProcess,
-      makeRuntime: (cwd) =>
-        makeRuntime({
-          cwd,
-          mcpServers: [],
-        }),
+      makeRuntime: (cwd, shadowDirectory) => makeRuntime({ cwd, mcpServers: [] }, shadowDirectory),
     });
 
     const runRefreshModels = Effect.fn("AntigravityDriver.refreshModels")(

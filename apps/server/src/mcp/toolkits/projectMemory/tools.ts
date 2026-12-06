@@ -59,7 +59,8 @@ const ProjectMemoryNoteReadTool = Tool.make("t3_project_memory_note_read", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const ProjectMemoryNoteWriteTool = Tool.make("t3_project_memory_note_write", {
-  description: "Record an explicit project memory note for this thread's project.",
+  description:
+    "Remember a durable, non-obvious decision, verified pitfall/root cause, or cross-module note for this project. Skip routine edits, progress updates, and secrets.",
   parameters: Schema.Struct({
     projectId: Schema.optional(ProjectId),
     category: Schema.optional(ProjectMemoryCategory),

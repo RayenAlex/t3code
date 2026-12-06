@@ -5,6 +5,7 @@ import type { AntigravityAuthMethod, ProviderInstanceId } from "@t3tools/contrac
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import * as Digest from "effect/crypto/Digest";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
@@ -23,7 +24,11 @@ import {
   antigravityUserSkillDirectories,
   resolveAntigravityUserHome,
 } from "./Drivers/AntigravitySkills.ts";
-import { hasAntigravityOAuthTokenFiles } from "./antigravityCredentials.ts";
+import {
+  ANTIGRAVITY_CLI_TOKEN_FILE,
+  hasAntigravityOAuthTokenFiles,
+  type ResolvedAntigravityOAuthCredential,
+} from "./antigravityCredentials.ts";
 
 export const ANTIGRAVITY_AUTH_STDOUT_PREFIX =
   "Open the following link to authenticate the ACP server: ";
@@ -50,6 +55,16 @@ const ProfileSettingsFile = Schema.Struct({
   ),
 });
 const encodeProfileSettings = Schema.encodeSync(Schema.fromJsonString(ProfileSettingsFile));
+const encodeTextAccessToken = Schema.encodeEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      token: Schema.Struct({
+        access_token: Schema.NonEmptyString,
+        expiry: Schema.DateTimeUtcFromString,
+      }),
+    }),
+  ),
+);
 const isAcpRequestError = Schema.is(AcpErrors.AcpRequestError);
 const isAcpTransportError = Schema.is(AcpErrors.AcpTransportError);
 
@@ -90,6 +105,7 @@ export interface AntigravityProfile {
   readonly tokenPath: string;
   readonly browserCommand: string;
   readonly caBundlePath?: string;
+  readonly isolatedTextGeneration?: true;
 }
 
 export interface AntigravityAuthConfig {
@@ -239,7 +255,7 @@ function antigravityEnvironment(
     baseEnv.SSL_CERT_DIR === undefined
       ? { SSL_CERT_FILE: profile.caBundlePath }
       : {}),
-    ...(auth.authMethod === "oauth-personal"
+    ...(auth.authMethod === "oauth-personal" || profile.isolatedTextGeneration
       ? {
           SSH_CONNECTION: baseEnv.SSH_CONNECTION || "127.0.0.1 0 127.0.0.1 0",
           AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
@@ -440,19 +456,22 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
   readonly platform?: NodeJS.Platform;
   readonly auth?: AntigravityAuthConfig;
   readonly userHome?: string;
+  readonly textGeneration?: {
+    readonly oauth?: Pick<ResolvedAntigravityOAuthCredential, "accessToken" | "expiresAt">;
+  };
 }) {
   const auth = input.auth ?? ANTIGRAVITY_PERSONAL_AUTH;
+  if (
+    input.textGeneration !== undefined &&
+    antigravityAuthUsesBrowser(auth.authMethod) &&
+    input.textGeneration.oauth === undefined
+  ) {
+    return yield* authSupportError(ANTIGRAVITY_SIGN_IN_REQUIRED_MESSAGE);
+  }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const platform = input.platform ?? (yield* HostProcess.Platform);
-  const userHome =
-    input.userHome ??
-    resolveAntigravityUserHome(
-      platform,
-      input.baseEnv ?? process.env,
-      yield* HostProcess.HomeDirectory,
-    );
   const runtimeExecutablePath =
     input.runtimeExecutablePath ??
     (yield* resolveNodeExecutable("Antigravity sign-in", input.baseEnv).pipe(
@@ -480,7 +499,27 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     );
   }
 
-  const geminiHome = path.resolve(input.profileDirectory);
+  const geminiHome = yield* Effect.gen(function* () {
+    const directory = path.resolve(input.profileDirectory);
+    if (input.textGeneration === undefined) return directory;
+    const canonical = yield* fs.realPath(directory);
+    const parent = yield* fs.realPath(path.dirname(directory));
+    if (
+      canonical !== path.join(parent, path.basename(directory)) ||
+      (yield* fs.readDirectory(canonical)).length !== 0
+    ) {
+      return yield* authSupportError(
+        "Antigravity's temporary text generation profile is not empty.",
+      );
+    }
+    return canonical;
+  }).pipe(
+    Effect.mapError((error) =>
+      error._tag === "AcpTransportError"
+        ? error
+        : authSupportError("Could not inspect Antigravity's temporary text generation profile."),
+    ),
+  );
   const acpDirectory = path.join(geminiHome, "antigravity-acp");
   const caBundlePath = yield* resolveAntigravityCaBundle(platform, input.baseEnv ?? process.env);
   const profile: AntigravityProfile = {
@@ -489,6 +528,7 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     acpDirectory,
     tokenPath: path.join(acpDirectory, "acp_token.json"),
     browserCommand,
+    ...(input.textGeneration === undefined ? {} : { isolatedTextGeneration: true }),
     ...(caBundlePath === undefined ? {} : { caBundlePath }),
   };
   const environment = antigravityEnvironment(profile, input.baseEnv ?? process.env, auth);
@@ -531,9 +571,11 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
     ),
   );
 
-  for (const directory of [geminiHome, acpDirectory]) {
+  for (const directory of input.textGeneration === undefined
+    ? [geminiHome, acpDirectory]
+    : [acpDirectory]) {
     yield* fs
-      .makeDirectory(directory, { recursive: true, mode: 0o700 })
+      .makeDirectory(directory, { recursive: input.textGeneration === undefined, mode: 0o700 })
       .pipe(
         Effect.mapError(() =>
           authSupportError("The Antigravity profile directory could not be created."),
@@ -549,12 +591,76 @@ export const prepareAntigravityProfile = Effect.fn("prepareAntigravityProfile")(
         );
     }
   }
+  const settingsPath = path.join(acpDirectory, "settings.json");
   yield* fs
-    .writeFileString(path.join(acpDirectory, "settings.json"), antigravityProfileSettings(auth))
+    .writeFileString(
+      settingsPath,
+      antigravityProfileSettings(auth),
+      input.textGeneration === undefined ? undefined : { flag: "wx", mode: 0o600 },
+    )
     .pipe(
       Effect.mapError(() =>
         authSupportError("The Antigravity profile settings could not be written."),
       ),
+    );
+  if (input.textGeneration !== undefined) {
+    const oauth = input.textGeneration.oauth;
+    const allowed = [settingsPath];
+    if (oauth !== undefined) {
+      const tokenPath = path.join(acpDirectory, ANTIGRAVITY_CLI_TOKEN_FILE);
+      const expiry = DateTime.make(oauth.expiresAt);
+      if (Option.isNone(expiry)) {
+        return yield* authSupportError(
+          "Antigravity's temporary access token has an invalid expiry.",
+        );
+      }
+      yield* encodeTextAccessToken({
+        token: { access_token: oauth.accessToken, expiry: expiry.value },
+      }).pipe(
+        Effect.flatMap((token) =>
+          fs.writeFileString(tokenPath, token, { flag: "wx", mode: 0o600 }),
+        ),
+        Effect.mapError(() =>
+          authSupportError("Could not write Antigravity's temporary access token."),
+        ),
+      );
+      allowed.push(tokenPath);
+    }
+    const unexpectedConfiguration = () =>
+      authSupportError(
+        "Antigravity's temporary text generation profile contains unexpected configuration.",
+      );
+    yield* Effect.gen(function* () {
+      const rootEntries = yield* fs.readDirectory(geminiHome);
+      const entries = yield* fs.readDirectory(acpDirectory);
+      if (
+        rootEntries.length !== 1 ||
+        rootEntries[0] !== path.basename(acpDirectory) ||
+        (yield* fs.realPath(acpDirectory)) !== acpDirectory ||
+        entries.length !== allowed.length
+      ) {
+        return yield* unexpectedConfiguration();
+      }
+      for (const file of allowed) {
+        if ((yield* fs.realPath(file)) !== file || (yield* fs.stat(file)).type !== "File") {
+          return yield* unexpectedConfiguration();
+        }
+      }
+    }).pipe(
+      Effect.mapError((error) =>
+        error._tag === "AcpTransportError"
+          ? error
+          : authSupportError("Could not verify Antigravity's temporary text generation profile."),
+      ),
+    );
+    return profile;
+  }
+  const userHome =
+    input.userHome ??
+    resolveAntigravityUserHome(
+      platform,
+      input.baseEnv ?? process.env,
+      yield* HostProcess.HomeDirectory,
     );
   yield* linkAntigravityUserConfig({ profileDirectory: geminiHome, userHome, platform });
   if (platform === "win32") {
