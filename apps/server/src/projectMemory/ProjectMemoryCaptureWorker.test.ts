@@ -6,6 +6,7 @@ import {
   CheckpointRef,
   CheckpointScopeId,
   CommandId,
+  DEFAULT_SERVER_SETTINGS,
   DEFAULT_TEXT_GENERATION_MODEL,
   EventId,
   GuestShareId,
@@ -2353,5 +2354,299 @@ it.effect(
           assert.equal(secondCycle[1].outcome, "skipped");
         }
       }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "pre-gate skips noise-only files, trivial single-file edits, and delegated subagents without explicit notes while preserving explicit notes",
+  () =>
+    Effect.sync(() => {
+      const makeScope = (
+        files: ReadonlyArray<{
+          readonly path: string;
+          readonly additions: number;
+          readonly deletions: number;
+        }>,
+      ): ProjectMemoryCaptureWorker.ProjectMemoryCaptureScopeEvidence => ({
+        scopeId: "scope:gate",
+        scopeKind: "root",
+        cwd: "/tmp/repo",
+        repositoryPath: "/tmp/repo",
+        checkpointId: "cp:1",
+        status: "ready",
+        ordinalWithinScope: 1,
+        baselineOrdinalWithinScope: 0,
+        baselineRef: null,
+        endRef: null,
+        files: files.map((file) => ({ ...file, kind: "modified" })),
+      });
+
+      const noiseOnly = CheckpointCaptureService.evaluateProjectMemoryCaptureGate({
+        scopes: [
+          makeScope([
+            { path: "pnpm-lock.yaml", additions: 200, deletions: 180 },
+            { path: "apps/web/src/i18n/translations/zh.json", additions: 12, deletions: 4 },
+            { path: "apps/web/src/__snapshots__/Foo.snap", additions: 20, deletions: 10 },
+          ]),
+        ],
+        explicitNoteIds: [],
+        threadPayloadJson: "{}",
+      });
+      assert.isFalse(noiseOnly.shouldEnqueue);
+      assert.equal(noiseOnly.skipReason, "noise_only_files");
+
+      const trivial = CheckpointCaptureService.evaluateProjectMemoryCaptureGate({
+        scopes: [makeScope([{ path: "apps/web/src/App.tsx", additions: 2, deletions: 1 }])],
+        explicitNoteIds: [],
+        threadPayloadJson: "{}",
+      });
+      assert.isFalse(trivial.shouldEnqueue);
+      assert.equal(trivial.skipReason, "trivial_change");
+
+      const subagentNoNotes = CheckpointCaptureService.evaluateProjectMemoryCaptureGate({
+        scopes: [makeScope([{ path: "apps/server/src/ws.ts", additions: 80, deletions: 20 }])],
+        explicitNoteIds: [],
+        threadPayloadJson: JSON.stringify({
+          lineage: { parentThreadId: "thread:parent", relationshipToParent: "subagent" },
+        }),
+      });
+      assert.isFalse(subagentNoNotes.shouldEnqueue);
+      assert.equal(subagentNoNotes.skipReason, "subagent_deferred");
+
+      const subagentWithNote = CheckpointCaptureService.evaluateProjectMemoryCaptureGate({
+        scopes: [makeScope([{ path: "apps/server/src/ws.ts", additions: 80, deletions: 20 }])],
+        explicitNoteIds: ["pmn_explicit_1"],
+        threadPayloadJson: JSON.stringify({
+          lineage: { parentThreadId: "thread:parent", relationshipToParent: "subagent" },
+        }),
+      });
+      assert.isTrue(subagentWithNote.shouldEnqueue);
+
+      const mixedWithNoise = CheckpointCaptureService.evaluateProjectMemoryCaptureGate({
+        scopes: [
+          makeScope([
+            { path: "pnpm-lock.yaml", additions: 400, deletions: 300 },
+            { path: "packages/contracts/src/projectMemory.ts", additions: 40, deletions: 2 },
+          ]),
+        ],
+        explicitNoteIds: [],
+        threadPayloadJson: "{}",
+      });
+      assert.isTrue(mixedWithNoise.shouldEnqueue);
+      assert.deepEqual(
+        mixedWithNoise.scopes[0]?.files.map((file) => file.path),
+        ["packages/contracts/src/projectMemory.ts"],
+      );
+    }),
+);
+
+it.effect(
+  "default worker authorizes L2 final assistant conclusion for explicitly configured provider and blocks silent cross-account fallback",
+  () =>
+    Effect.gen(function* () {
+      const capturedInputs: Array<TextGeneration.ProjectMemoryExtractionInput> = [];
+      const happyLayer = makeCaptureWorkerHarness({
+        extractProjectMemory: (input) =>
+          Effect.sync(() => {
+            capturedInputs.push(input);
+            return {
+              entries: [
+                {
+                  category: "DECISIONS",
+                  title: "Use L2 final conclusion for 43-file run",
+                  body: "Worker passes the authorized final assistant conclusion so multi-file turns yield durable decisions.",
+                  tags: ["project-memory"],
+                  files: [{ relativePath: "apps/server/src/ws.ts" }],
+                  supersedesEntryId: null,
+                },
+              ],
+            };
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const envId = yield* memory.resolveEnvironmentId();
+
+        const projectId = ProjectId.make("project:worker-l2");
+        const threadId = ThreadId.make("thread:worker-l2");
+        const runId = RunId.make("run:worker-l2");
+        const nowIso = "2026-12-06T06:00:00.000Z";
+
+        const seeded = yield* seedCaptureScenario({ projectId, threadId, runId });
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+          )
+          VALUES (
+            'msg:worker-l2-assistant',
+            ${threadId},
+            ${runId},
+            ${`node:${runId}`},
+            'assistant',
+            0,
+            ${nowIso},
+            ${nowIso},
+            ${JSON.stringify({
+              id: "msg:worker-l2-assistant",
+              role: "assistant",
+              text: "Implemented live push over WS PubSub and kept snapshots zero-migration in apps/server/src/ws.ts.",
+            })}
+          )
+        `;
+        yield* sql.withTransaction(
+          ProjectMemoryCaptureWorker.enqueueProjectMemoryCaptureInTx(sql, {
+            environmentId: envId,
+            projectId,
+            threadId,
+            runId,
+            attemptId: null,
+            runOrdinal: 1,
+            providerDriver: "codex",
+            providerInstanceId: CODEX_INSTANCE,
+            evidence: {
+              version: 1,
+              primaryScopeId: seeded.scopeId,
+              primaryBaselineRef: null,
+              primaryEndRef: null,
+              scopes: [
+                {
+                  scopeId: seeded.scopeId,
+                  scopeKind: "root",
+                  cwd: "/tmp/repo",
+                  repositoryPath: "/tmp/repo",
+                  checkpointId: "cp:worker-l2",
+                  status: "ready",
+                  ordinalWithinScope: 1,
+                  baselineOrdinalWithinScope: 0,
+                  baselineRef: null,
+                  endRef: null,
+                  files: Array.from({ length: 43 }, (_, idx) => ({
+                    path: idx === 0 ? "apps/server/src/ws.ts" : `apps/web/src/mod-${idx}.tsx`,
+                    additions: 60,
+                    deletions: 5,
+                    kind: "modified",
+                  })),
+                },
+              ],
+            },
+            explicitNoteIds: [],
+            createdAt: nowIso,
+          }),
+        );
+
+        assert.equal(yield* worker.drain(), 1);
+        assert.lengthOf(capturedInputs, 1);
+        assert.isAbove(capturedInputs[0]?.conversationHighlights?.length ?? 0, 0);
+        assert.include(
+          capturedInputs[0]?.conversationHighlights?.[0]?.summary ?? "",
+          "Implemented live push over WS PubSub",
+        );
+        const active = yield* memory.listEntries({ projectId, status: "active" });
+        assert.equal(active.entries.length, 1);
+      }).pipe(Effect.provide(happyLayer));
+
+      // Silent fallback from project-disabled configured instance to another non-same-origin provider must fail closed.
+      const claudeInstance = ProviderInstanceId.make("claudeAgent");
+      const fallbackProjectId = ProjectId.make("project:worker-fallback");
+      let fallbackLlmCalls = 0;
+      const fallbackLayer = makeCaptureWorkerHarness({
+        settings: {
+          projectMemoryMode: "auto",
+          textGenerationModelSelection: {
+            instanceId: claudeInstance,
+            model: "claude-haiku-5-5",
+          },
+          providerInstances: {
+            ...DEFAULT_SERVER_SETTINGS.providerInstances,
+            [claudeInstance]: {
+              driver: ProviderDriverKind.make("claudeAgent"),
+              enabled: true,
+              config: {},
+            },
+          },
+          projectSettingsOverrides: {
+            [fallbackProjectId]: {
+              providerInstances: {
+                [claudeInstance]: { enabled: false },
+              },
+            },
+          },
+        },
+        extractProjectMemory: () =>
+          Effect.sync(() => {
+            fallbackLlmCalls++;
+            return { entries: [] };
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const envId = yield* memory.resolveEnvironmentId();
+
+        const projectId = fallbackProjectId;
+        const threadId = ThreadId.make("thread:worker-fallback");
+        const runId = RunId.make("run:worker-fallback");
+        const nowIso = "2026-12-06T06:05:00.000Z";
+
+        const seeded = yield* seedCaptureScenario({ projectId, threadId, runId });
+        yield* sql.withTransaction(
+          ProjectMemoryCaptureWorker.enqueueProjectMemoryCaptureInTx(sql, {
+            environmentId: envId,
+            projectId,
+            threadId,
+            runId,
+            attemptId: null,
+            runOrdinal: 1,
+            providerDriver: "claudeAgent",
+            providerInstanceId: claudeInstance,
+            evidence: {
+              version: 1,
+              primaryScopeId: seeded.scopeId,
+              primaryBaselineRef: null,
+              primaryEndRef: null,
+              scopes: [
+                {
+                  scopeId: seeded.scopeId,
+                  scopeKind: "root",
+                  cwd: "/tmp/repo",
+                  repositoryPath: "/tmp/repo",
+                  checkpointId: "cp:fallback",
+                  status: "ready",
+                  ordinalWithinScope: 1,
+                  baselineOrdinalWithinScope: 0,
+                  baselineRef: null,
+                  endRef: null,
+                  files: [
+                    {
+                      path: "apps/server/src/ws.ts",
+                      additions: 25,
+                      deletions: 3,
+                      kind: "modified",
+                    },
+                  ],
+                },
+              ],
+            },
+            explicitNoteIds: [],
+            createdAt: nowIso,
+          }),
+        );
+
+        assert.equal(yield* worker.drain(), 1);
+        assert.equal(fallbackLlmCalls, 0);
+        const task = yield* worker.getTask({
+          taskId: ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId),
+        });
+        assert.isTrue(Option.isSome(task));
+        if (Option.isSome(task)) {
+          assert.equal(task.value.status, "cancelled");
+          assert.include(task.value.lastError ?? "", "unauthorized_route");
+        }
+      }).pipe(Effect.provide(fallbackLayer));
     }),
 );

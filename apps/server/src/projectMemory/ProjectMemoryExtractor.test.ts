@@ -1407,3 +1407,213 @@ it.effect(
       }).pipe(Effect.provide(layer));
     }),
 );
+
+it.effect(
+  "preserves un-persisted explicit notes on empty_extraction, attributes mixed provenance, validates output anchors, scrubs PEM/JWT/DSN, and samples final assistant conclusion on long runs",
+  () =>
+    Effect.gen(function* () {
+      const capturedInputs: Array<TextGeneration.ProjectMemoryExtractionInput> = [];
+      let callIndex = 0;
+      const layer = makeExtractorHarness({
+        extractProjectMemory: (input) =>
+          Effect.sync(() => {
+            capturedInputs.push(input);
+            callIndex++;
+            if (callIndex === 1) {
+              return { entries: [] };
+            }
+            if (callIndex === 2) {
+              return {
+                entries: [
+                  {
+                    category: "DECISIONS",
+                    title: "Keep explicit note provenance on mixed runs",
+                    body: "Preserve explicit_note provenance and strip hallucinated paths.",
+                    tags: ["provenance"],
+                    files: [
+                      {
+                        relativePath: "apps/server/src/projectMemory/ProjectMemoryExtractor.ts",
+                        line: 12,
+                      },
+                      { relativePath: "secrets/unseen-hallucinated.ts", line: 1 },
+                    ],
+                    supersedesEntryId: null,
+                  },
+                  {
+                    category: "LESSONS",
+                    title: "Checkpoint files only entry stays capture provenance",
+                    body: "Derived strictly from code checkpoint and final assistant conclusion.",
+                    tags: ["capture"],
+                    files: [
+                      { relativePath: "packages/contracts/src/projectMemory.ts", line: 40 },
+                      { relativePath: "not-in-evidence/invented.ts", line: 5 },
+                    ],
+                    supersedesEntryId: null,
+                  },
+                ],
+              };
+            }
+            return { entries: [] };
+          }),
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+
+        const projectId = ProjectId.make("project:p0-extractor");
+        const threadId = ThreadId.make("thread:p0-extractor");
+        const runId = RunId.make("run:p0-extractor");
+
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId,
+          runId,
+          checkpointFiles: [
+            { path: "packages/contracts/src/projectMemory.ts", additions: 42, deletions: 4 },
+          ],
+        });
+
+        // Seed 30 intermediate assistant messages plus triggering user message and final conclusion.
+        yield* sql`
+          UPDATE orchestration_v2_projection_runs
+          SET payload_json = ${JSON.stringify({ userMessageId: "msg:trigger-user" })}
+          WHERE run_id = ${runId} AND thread_id = ${threadId}
+        `;
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+          )
+          VALUES (
+            'msg:trigger-user',
+            ${threadId},
+            ${runId},
+            ${`node:${runId}`},
+            'user',
+            0,
+            '2026-12-02T10:00:01.000Z',
+            '2026-12-02T10:00:01.000Z',
+            ${JSON.stringify({
+              id: "msg:trigger-user",
+              role: "user",
+              text: "Fix memory extraction using postgres://admin:supersecret@db.internal:5432/app",
+            })}
+          )
+        `;
+        for (let i = 0; i < 30; i++) {
+          const ts = `2026-12-02T10:01:${String(i).padStart(2, "0")}.000Z`;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_messages (
+              message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+            )
+            VALUES (
+              ${`msg:assistant-mid-${i}`},
+              ${threadId},
+              ${runId},
+              ${`node:${runId}`},
+              'assistant',
+              0,
+              ${ts},
+              ${ts},
+              ${JSON.stringify({ id: `msg:assistant-mid-${i}`, role: "assistant", text: `Progress step ${i}` })}
+            )
+          `;
+        }
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_messages (
+            message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+          )
+          VALUES (
+            'msg:assistant-final',
+            ${threadId},
+            ${runId},
+            ${`node:${runId}`},
+            'assistant',
+            0,
+            '2026-12-02T10:05:00.000Z',
+            '2026-12-02T10:05:00.000Z',
+            ${JSON.stringify({
+              id: "msg:assistant-final",
+              role: "assistant",
+              text: "FINAL_CONCLUSION_SURVIVED with JWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk123456 and -----BEGIN RSA PRIVATE KEY-----\nSECRET_PEM_BODY\n-----END RSA PRIVATE KEY-----",
+            })}
+          )
+        `;
+
+        const note = yield* memory.recordNote({
+          projectId,
+          threadId,
+          runId,
+          category: "DECISIONS",
+          title: "Keep explicit note provenance on mixed runs",
+          body: "Must not be silently consumed when extraction returns empty.",
+          tags: ["provenance"],
+          files: [
+            { relativePath: "apps/server/src/projectMemory/ProjectMemoryExtractor.ts", line: 12 },
+          ],
+        });
+
+        // 1) Empty extraction must NOT mark a non-duplicate explicit note consumed.
+        const emptyPlan = yield* extractor.extractForRun({
+          projectId,
+          threadId,
+          runId,
+          includeConversationSummary: true,
+          authorization: { allowConversationSummary: true },
+        });
+        assert.equal(emptyPlan.status, "skipped");
+        assert.equal(emptyPlan.skipReason, "empty_extraction");
+        assert.deepEqual(emptyPlan.consumedNoteIds, []);
+        assert.deepEqual(emptyPlan.candidateStats, {
+          generatedCount: 0,
+          acceptedCount: 0,
+          droppedCount: 0,
+          duplicateCount: 0,
+        });
+        const sampledText = JSON.stringify(capturedInputs[0]?.conversationHighlights ?? []);
+        assert.include(sampledText, "FINAL_CONCLUSION_SURVIVED");
+        assert.notInclude(sampledText, "Progress step 0");
+        assert.notInclude(sampledText, "supersecret");
+        assert.notInclude(sampledText, "SECRET_PEM_BODY");
+        assert.notInclude(sampledText, "eyJhbGciOiJIUzI1NiJ9");
+
+        // 2) Mixed run attributes matched note draft to explicit_note, unmatched to capture, and strips unseen anchors.
+        const mixedPlan = yield* extractor.extractForRun({
+          projectId,
+          threadId,
+          runId,
+        });
+        assert.equal(mixedPlan.status, "extracted");
+        assert.deepEqual(mixedPlan.consumedNoteIds, [note.noteId]);
+        assert.equal(mixedPlan.candidateStats.generatedCount, 2);
+        assert.equal(mixedPlan.candidateStats.acceptedCount, 2);
+        assert.equal(mixedPlan.drafts[0]?.source.kind, "explicit_note");
+        assert.deepEqual(
+          mixedPlan.drafts[0]?.files?.map((file) => file.relativePath),
+          ["apps/server/src/projectMemory/ProjectMemoryExtractor.ts"],
+        );
+        assert.equal(mixedPlan.drafts[1]?.source.kind, "capture");
+        assert.deepEqual(
+          mixedPlan.drafts[1]?.files?.map((file) => file.relativePath),
+          ["packages/contracts/src/projectMemory.ts"],
+        );
+
+        // 3) If an active entry already matches an explicit note identically, empty extraction consumes the duplicate note.
+        yield* memory.add({
+          projectId,
+          category: "DECISIONS",
+          title: "Keep explicit note provenance on mixed runs",
+          body: "Must not be silently consumed when extraction returns empty.",
+          source: { kind: "manual", projectId },
+        });
+        const dupPlan = yield* extractor.extractForRun({
+          projectId,
+          threadId,
+          runId,
+        });
+        assert.equal(dupPlan.status, "skipped");
+        assert.deepEqual(dupPlan.consumedNoteIds, [note.noteId]);
+      }).pipe(Effect.provide(layer));
+    }),
+);

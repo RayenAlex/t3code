@@ -17,12 +17,30 @@ export function toJsonSchemaObject(schema: Schema.Top): unknown {
   return document.schema;
 }
 
+const textEncoder = new TextEncoder();
+
 export function limitSection(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value;
   // Half an emoji serializes to a lone surrogate escape, which provider JSON parsers reject.
   const last = value.charCodeAt(maxChars - 1);
   const truncated = value.slice(0, last >= 0xd800 && last <= 0xdbff ? maxChars - 1 : maxChars);
   return `${truncated}\n\n[truncated]`;
+}
+
+export function limitSectionByUtf8Bytes(value: string, maxBytes: number): string {
+  if (textEncoder.encode(value).length <= maxBytes) return value;
+  const suffix = "\n\n[truncated]";
+  const suffixBytes = textEncoder.encode(suffix).length;
+  const budget = Math.max(0, maxBytes - suffixBytes);
+  let bytes = 0;
+  let out = "";
+  for (const ch of value) {
+    const chBytes = textEncoder.encode(ch).length;
+    if (bytes + chBytes > budget) break;
+    out += ch;
+    bytes += chBytes;
+  }
+  return `${out.trimEnd()}${suffix}`;
 }
 
 export function sanitizeCommitSubject(raw: string): string {

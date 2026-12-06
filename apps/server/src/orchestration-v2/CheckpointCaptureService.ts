@@ -41,23 +41,124 @@ import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 
 const DEFAULT_LOCAL_ENVIRONMENT_ID = "environment:local" as EnvironmentId;
 
-function isThreadPayloadIsolated(payloadJson: string): boolean {
+function parseThreadPayloadRecord(payloadJson: string): {
+  readonly guestShare?: unknown;
+  readonly linkOrigin?: OrchestrationV2LinkOrigin | null;
+  readonly lineage?: { readonly relationshipToParent?: string | null } | null;
+} | null {
   try {
     const parsed: unknown = JSON.parse(payloadJson);
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return false;
+      return null;
     }
-    const record = parsed as {
+    return parsed as {
       readonly guestShare?: unknown;
       readonly linkOrigin?: OrchestrationV2LinkOrigin | null;
+      readonly lineage?: { readonly relationshipToParent?: string | null } | null;
     };
-    if (record.guestShare !== null && record.guestShare !== undefined) {
-      return true;
-    }
-    return record.linkOrigin != null && linkOriginIsFenced(record.linkOrigin);
   } catch {
-    return false;
+    return null;
   }
+}
+
+function isThreadPayloadIsolated(payloadJson: string): boolean {
+  const record = parseThreadPayloadRecord(payloadJson);
+  if (record === null) return false;
+  if (record.guestShare !== null && record.guestShare !== undefined) {
+    return true;
+  }
+  return record.linkOrigin != null && linkOriginIsFenced(record.linkOrigin);
+}
+
+const NOISE_FILE_BASENAMES = new Set([
+  "pnpm-lock.yaml",
+  "package-lock.json",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "gemfile.lock",
+  "poetry.lock",
+  "uv.lock",
+  "composer.lock",
+  "flake.lock",
+]);
+
+const NOISE_PATH_PATTERNS: ReadonlyArray<RegExp> = [
+  /(?:^|\/)(?:dist|build|\.next|coverage)\//i,
+  /(?:^|\/)i18n\/translations\/[^/]+\.(?:json|ts)$/i,
+  /\.(?:generated|gen)\.[^./]+$/i,
+  /\.snap$/i,
+  /\.min\.(?:js|css)$/i,
+  /\.(?:png|jpe?g|gif|webp|ico|svg|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|pdf)$/i,
+];
+
+const TRIVIAL_SINGLE_FILE_CHURN_LIMIT = 4;
+
+function isProjectMemoryNoiseFilePath(rawPath: string): boolean {
+  const normalized = rawPath.trim().replaceAll("\\", "/");
+  if (normalized.length === 0) return true;
+  const basename = normalized.slice(normalized.lastIndexOf("/") + 1).toLowerCase();
+  if (NOISE_FILE_BASENAMES.has(basename)) return true;
+  return NOISE_PATH_PATTERNS.some((pattern) => pattern.test(normalized));
+}
+
+export type ProjectMemoryCaptureGateSkipReason =
+  | "subagent_deferred"
+  | "noise_only_files"
+  | "trivial_change"
+  | "no_evidence";
+
+export function evaluateProjectMemoryCaptureGate(input: {
+  readonly scopes: ReadonlyArray<ProjectMemoryCaptureWorker.ProjectMemoryCaptureScopeEvidence>;
+  readonly explicitNoteIds: ReadonlyArray<string>;
+  readonly threadPayloadJson: string;
+}): {
+  readonly shouldEnqueue: boolean;
+  readonly scopes: ReadonlyArray<ProjectMemoryCaptureWorker.ProjectMemoryCaptureScopeEvidence>;
+  readonly skipReason: ProjectMemoryCaptureGateSkipReason | null;
+} {
+  const filteredScopes = input.scopes
+    .map((scope) => ({
+      ...scope,
+      files: scope.files.filter((file) => !isProjectMemoryNoiseFilePath(file.path)),
+    }))
+    .filter((scope) => scope.files.length > 0);
+
+  if (input.explicitNoteIds.length > 0) {
+    return {
+      shouldEnqueue: true,
+      scopes: filteredScopes.length > 0 ? filteredScopes : input.scopes,
+      skipReason: null,
+    };
+  }
+
+  const record = parseThreadPayloadRecord(input.threadPayloadJson);
+  if (record?.lineage?.relationshipToParent === "subagent") {
+    return { shouldEnqueue: false, scopes: [], skipReason: "subagent_deferred" };
+  }
+
+  if (input.scopes.length === 0) {
+    return { shouldEnqueue: false, scopes: [], skipReason: "no_evidence" };
+  }
+
+  if (filteredScopes.length === 0) {
+    return { shouldEnqueue: false, scopes: [], skipReason: "noise_only_files" };
+  }
+
+  let effectiveFileCount = 0;
+  let totalChurn = 0;
+  for (const scope of filteredScopes) {
+    effectiveFileCount += scope.files.length;
+    for (const file of scope.files) {
+      totalChurn += Math.max(0, file.additions) + Math.max(0, file.deletions);
+    }
+  }
+  if (effectiveFileCount === 1 && totalChurn < TRIVIAL_SINGLE_FILE_CHURN_LIMIT) {
+    return { shouldEnqueue: false, scopes: [], skipReason: "trivial_change" };
+  }
+
+  return { shouldEnqueue: true, scopes: filteredScopes, skipReason: null };
 }
 
 // Git processes are already capped server-wide; this keeps one thread from taking every slot.
@@ -486,13 +587,18 @@ export const layer: Layer.Layer<
                 LIMIT ${PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN}
               `;
               const explicitNoteIds = noteRows.map((row) => row.noteId);
-              if (readyScopeCandidates.length === 0 && explicitNoteIds.length === 0) {
+              const gate = evaluateProjectMemoryCaptureGate({
+                scopes: readyScopeCandidates,
+                explicitNoteIds,
+                threadPayloadJson: threadRow.payloadJson,
+              });
+              if (!gate.shouldEnqueue) {
                 return;
               }
 
               const resolvedScopes: Array<ProjectMemoryCaptureWorker.ProjectMemoryCaptureScopeEvidence> =
                 [];
-              for (const candidateScope of readyScopeCandidates) {
+              for (const candidateScope of gate.scopes) {
                 let baselineRef = candidateScope.baselineRef;
                 if (baselineRef === null) {
                   const baselineRows = yield* txSql<{ readonly ref: string | null }>`

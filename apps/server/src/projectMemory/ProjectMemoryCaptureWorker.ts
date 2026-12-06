@@ -1,12 +1,15 @@
 import {
   type EnvironmentId,
+  type ModelSelection,
   ProjectId,
   type ProjectMemoryCaptureFinishedOutcome,
   type ProjectMemoryCategoryCounts,
   ProjectMemoryError,
   ProviderInstanceId,
   RunId,
+  type ServerSettings as ServerSettingsShape,
   ThreadId,
+  textGeneratorForSelection,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -292,6 +295,72 @@ function boundErrorText(message: string): string {
   const trimmed = message.replace(/\s+/g, " ").trim();
   if (trimmed.length <= MAX_STORED_ERROR_CHARS) return trimmed;
   return `${trimmed.slice(0, MAX_STORED_ERROR_CHARS - 1)}…`;
+}
+
+function resolveWorkerExtractionRoute(input: {
+  readonly settings: ServerSettingsShape;
+  readonly task: ProjectMemoryCaptureTaskRecord;
+  readonly options: ProjectMemoryCaptureWorkerOptions;
+}): {
+  readonly modelSelection: ModelSelection;
+  readonly authorization: ProjectMemoryExtractor.ProjectMemoryExtractionRouteAuthorization;
+  readonly includeConversationSummary: boolean;
+} {
+  const resolved = resolveProjectSettings(input.settings, input.task.projectId);
+  const projectOverride = resolved.overrides.textGenerationModelSelection;
+  const explicitSelection =
+    projectOverride !== undefined && projectOverride !== null
+      ? projectOverride
+      : input.settings.textGenerationModelSelection;
+  const resolvedSelection = resolved.settings.textGenerationModelSelection;
+
+  if (input.options.extractionAuthorization !== undefined) {
+    return {
+      modelSelection: resolvedSelection,
+      authorization: input.options.extractionAuthorization,
+      includeConversationSummary: input.options.includeConversationSummary === true,
+    };
+  }
+
+  const usedSilentFallback = resolvedSelection.instanceId !== explicitSelection.instanceId;
+  const isSameOriginAsRun =
+    input.task.providerInstanceId !== null &&
+    input.task.providerInstanceId === resolvedSelection.instanceId;
+  const isHttpGenerator =
+    textGeneratorForSelection(input.settings, resolvedSelection.instanceId) !== undefined;
+
+  // Never silently authorize cross-account fallback or HTTP endpoints for conversation text.
+  if (usedSilentFallback && !isSameOriginAsRun) {
+    const allowedIds =
+      input.task.providerInstanceId !== null &&
+      input.task.providerInstanceId !== explicitSelection.instanceId
+        ? [explicitSelection.instanceId, input.task.providerInstanceId]
+        : [explicitSelection.instanceId];
+    return {
+      modelSelection: resolvedSelection,
+      authorization: { allowedProviderInstanceIds: allowedIds },
+      includeConversationSummary: false,
+    };
+  }
+
+  const allowSummary =
+    !isHttpGenerator &&
+    (input.options.includeConversationSummary !== undefined
+      ? input.options.includeConversationSummary
+      : true);
+  return {
+    modelSelection: resolvedSelection,
+    authorization: {
+      allowedProviderInstanceIds: [resolvedSelection.instanceId],
+      ...(allowSummary
+        ? {
+            allowConversationSummary: true,
+            allowedConversationSummaryInstanceIds: [resolvedSelection.instanceId],
+          }
+        : {}),
+    },
+    includeConversationSummary: allowSummary,
+  };
 }
 
 function isLockTimeout(error: unknown): boolean {
@@ -602,14 +671,19 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
 
     const checkpointArgs = checkpointInputFromTask(task);
     let extractionAuthorization = options.extractionAuthorization;
-    if (extractionAuthorization === undefined && serverSettings !== undefined) {
+    let includeConversationSummary = options.includeConversationSummary;
+    let pinnedModelSelection: ModelSelection | undefined;
+    if (serverSettings !== undefined) {
       const settingsResult = yield* serverSettings.getSettings.pipe(Effect.result);
       if (Result.isSuccess(settingsResult)) {
-        const configuredInstanceId = resolveProjectSettings(settingsResult.success, task.projectId)
-          .settings.textGenerationModelSelection.instanceId;
-        extractionAuthorization = {
-          allowedProviderInstanceIds: [configuredInstanceId],
-        };
+        const route = resolveWorkerExtractionRoute({
+          settings: settingsResult.success,
+          task,
+          options,
+        });
+        pinnedModelSelection = route.modelSelection;
+        extractionAuthorization = route.authorization;
+        includeConversationSummary = route.includeConversationSummary;
       }
     }
 
@@ -656,12 +730,11 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
             threadId: task.threadId,
             runId: task.runId,
             ...checkpointArgs,
+            ...(pinnedModelSelection === undefined ? {} : { modelSelection: pinnedModelSelection }),
             ...(extractionAuthorization === undefined
               ? {}
               : { authorization: extractionAuthorization }),
-            ...(options.includeConversationSummary === undefined
-              ? {}
-              : { includeConversationSummary: options.includeConversationSummary }),
+            ...(includeConversationSummary === undefined ? {} : { includeConversationSummary }),
           })
           .pipe(Effect.timeoutOption(extractionDeadline), Effect.result);
 

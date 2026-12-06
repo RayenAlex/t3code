@@ -57,9 +57,13 @@ import * as ProjectMemoryMarkdown from "./ProjectMemoryMarkdown.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 
 const PROJECT_MEMORY_MAX_CHECKPOINT_FILES_IN_PROMPT = 40;
-export const PROJECT_MEMORY_MAX_CANDIDATES_PER_RUN = 6;
+export const PROJECT_MEMORY_MAX_CANDIDATES_PER_RUN = 3;
+const PROJECT_MEMORY_MAX_CANDIDATES_WITH_NOTES_PER_RUN = 4;
 const PROJECT_MEMORY_MAX_CONVERSATION_HIGHLIGHTS = 8;
-const PROJECT_MEMORY_MAX_CONVERSATION_HIGHLIGHT_CHARS = 500;
+const PROJECT_MEMORY_MAX_USER_HIGHLIGHT_CHARS = 1_200;
+const PROJECT_MEMORY_MAX_USER_HIGHLIGHT_BYTES = 2_400;
+const PROJECT_MEMORY_MAX_ASSISTANT_HIGHLIGHT_CHARS = 3_000;
+const PROJECT_MEMORY_MAX_ASSISTANT_HIGHLIGHT_BYTES = 6_000;
 const PROJECT_MEMORY_MAX_EXISTING_SUMMARY_CHARS = 240;
 
 const isProjectMemoryError = Schema.is(ProjectMemoryError);
@@ -164,6 +168,12 @@ export interface ProjectMemoryExtractionPlan {
   readonly targetModelSelection: ModelSelection | null;
   readonly drafts: ReadonlyArray<ProjectMemoryService.ProjectMemoryEntryDraft>;
   readonly consumedNoteIds: ReadonlyArray<string>;
+  readonly candidateStats: {
+    readonly generatedCount: number;
+    readonly acceptedCount: number;
+    readonly droppedCount: number;
+    readonly duplicateCount: number;
+  };
   readonly evidenceSummary: {
     readonly explicitNoteCount: number;
     readonly checkpointFileCount: number;
@@ -222,6 +232,13 @@ const ASSIGNED_SECRET_FIELD_RE =
   /((?<![\w-])[\w-]*(?:access[_-]?token|api[_-]?key|authorization|credential|password|secret|token)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu;
 const KNOWN_TOKEN_RE =
   /\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/gu;
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/gu;
+const JWT_TOKEN_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu;
+const CREDENTIALED_DSN_RE =
+  /\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?):\/\/[^\s<>"'`)]+/giu;
+const EVIDENCE_RELATIVE_PATH_RE =
+  /(?:^|[\s(`"'[\]])([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.[A-Za-z0-9]{1,16})(?::\d+(?:-\d+)?)?(?=$|[\s`"',;:)\]}.!?])/gu;
 
 function stripUnsafeControlChars(value: string): string {
   const result: string[] = [];
@@ -275,6 +292,14 @@ function scrubProjectMemorySensitiveText(raw: string): {
   let signedUrlCount = 0;
   let sanitized = stripUnsafeControlChars(raw);
 
+  sanitized = sanitized.replace(PEM_PRIVATE_KEY_RE, "[REDACTED_PRIVATE_KEY]");
+
+  sanitized = sanitized.replace(CREDENTIALED_DSN_RE, (match) => {
+    const redacted = redactSignedOrParameterizedUrl(match);
+    if (redacted.removedSigned) signedUrlCount++;
+    return redacted.value;
+  });
+
   sanitized = sanitized.replace(ABSOLUTE_URL_RE, (match) => {
     const redacted = redactSignedOrParameterizedUrl(match);
     if (redacted.removedSigned) signedUrlCount++;
@@ -291,6 +316,7 @@ function scrubProjectMemorySensitiveText(raw: string): {
     .replace(QUOTED_SECRET_FIELD_RE, "$1[REDACTED]$2")
     .replace(ASSIGNED_SECRET_FIELD_RE, "$1[REDACTED]")
     .replace(KNOWN_TOKEN_RE, "[REDACTED]")
+    .replace(JWT_TOKEN_RE, "[REDACTED]")
     .trim();
 
   return { text: sanitized, signedUrlCount };
@@ -358,6 +384,7 @@ function sanitizeSafeRelativePath(rawPath: string): string | null {
 
 function normalizeWhitelistedFiles(
   rawFiles: ReadonlyArray<{ readonly relativePath?: unknown; readonly line?: unknown }> | undefined,
+  allowedPaths?: ReadonlySet<string>,
 ): ReadonlyArray<ProjectMemoryFileAnchor> {
   if (!rawFiles || rawFiles.length === 0) return [];
   const result: ProjectMemoryFileAnchor[] = [];
@@ -366,6 +393,9 @@ function normalizeWhitelistedFiles(
     if (typeof item.relativePath !== "string") continue;
     const relativePath = sanitizeSafeRelativePath(item.relativePath);
     if (relativePath === null) continue;
+    if (allowedPaths !== undefined && allowedPaths.size > 0 && !allowedPaths.has(relativePath)) {
+      continue;
+    }
     const line =
       typeof item.line === "number" && Number.isInteger(item.line) && item.line >= 1
         ? item.line
@@ -380,6 +410,40 @@ function normalizeWhitelistedFiles(
     if (result.length >= PROJECT_MEMORY_MAX_RELATED_PATHS_PER_ENTRY) break;
   }
   return result;
+}
+
+function collectAllowedEvidencePaths(input: {
+  readonly checkpointFiles: ReadonlyArray<ProjectMemoryExtractionCheckpointFileInput>;
+  readonly explicitNotes: ReadonlyArray<ProjectMemoryExtractionNoteInput>;
+  readonly existingEntries: ReadonlyArray<ProjectMemoryActiveEntry>;
+  readonly conversationHighlights: ReadonlyArray<ProjectMemoryExtractionConversationHighlight>;
+}): ReadonlySet<string> {
+  const allowed = new Set<string>();
+  const addSafe = (raw: string | undefined) => {
+    if (raw === undefined) return;
+    const safe = sanitizeSafeRelativePath(raw);
+    if (safe !== null) allowed.add(safe);
+  };
+  for (const file of input.checkpointFiles) {
+    addSafe(file.path);
+    addSafe(file.previousPath);
+  }
+  for (const note of input.explicitNotes) {
+    for (const file of note.files ?? []) {
+      addSafe(file.relativePath);
+    }
+  }
+  for (const entry of input.existingEntries) {
+    for (const file of entry.files) {
+      addSafe(file.relativePath);
+    }
+  }
+  for (const highlight of input.conversationHighlights) {
+    for (const match of highlight.summary.matchAll(EVIDENCE_RELATIVE_PATH_RE)) {
+      addSafe(match[1]);
+    }
+  }
+  return allowed;
 }
 
 function normalizeWhitelistedTags(
@@ -576,11 +640,15 @@ function collectWhitelistedProjectMemoryEvidence(input: {
     if (typeof msg.text !== "string") continue;
     const scrubbed = scrubProjectMemorySensitiveText(msg.text);
     signedUrls += scrubbed.signedUrlCount;
-    const summary = truncateUtf8Safe(
-      scrubbed.text,
-      PROJECT_MEMORY_MAX_CONVERSATION_HIGHLIGHT_CHARS,
-      PROJECT_MEMORY_MAX_CONVERSATION_HIGHLIGHT_CHARS * 3,
-    );
+    const maxChars =
+      msg.role === "assistant"
+        ? PROJECT_MEMORY_MAX_ASSISTANT_HIGHLIGHT_CHARS
+        : PROJECT_MEMORY_MAX_USER_HIGHLIGHT_CHARS;
+    const maxBytes =
+      msg.role === "assistant"
+        ? PROJECT_MEMORY_MAX_ASSISTANT_HIGHLIGHT_BYTES
+        : PROJECT_MEMORY_MAX_USER_HIGHLIGHT_BYTES;
+    const summary = truncateUtf8Safe(scrubbed.text, maxChars, maxBytes);
     if (summary.length === 0) continue;
     conversationHighlights.push({ role: msg.role, summary });
     if (conversationHighlights.length >= PROJECT_MEMORY_MAX_CONVERSATION_HIGHLIGHTS) break;
@@ -721,18 +789,28 @@ function authorizeProjectMemoryExtractionRoute(input: {
   return Effect.void;
 }
 
-function notePriorityScore(
+function matchExplicitNotesForCandidate(
   candidate: ProjectMemoryExtractedCandidate,
   notes: ReadonlyArray<ProjectMemoryExtractionNoteInput>,
-): number {
-  if (notes.length === 0) return 0;
-  const candidateTitle = candidate.title.toLowerCase();
+): { readonly score: number; readonly matchedNoteIds: ReadonlyArray<string> } {
+  if (notes.length === 0) return { score: 0, matchedNoteIds: [] };
+  const candidateTitle = candidate.title.trim().toLowerCase();
   const candidateFiles = new Set(candidate.files.map((file) => file.relativePath));
+  let bestScore = 0;
+  const matchedNoteIds: string[] = [];
   for (const note of notes) {
-    if (note.title.toLowerCase() === candidateTitle) return 2;
-    if (note.files?.some((file) => candidateFiles.has(file.relativePath))) return 1;
+    const noteTitle = note.title.trim().toLowerCase();
+    if (noteTitle === candidateTitle) {
+      bestScore = Math.max(bestScore, 2);
+      matchedNoteIds.push(note.noteId);
+      continue;
+    }
+    if (note.files?.some((file) => candidateFiles.has(file.relativePath))) {
+      bestScore = Math.max(bestScore, 1);
+      matchedNoteIds.push(note.noteId);
+    }
   }
-  return 0;
+  return { score: bestScore, matchedNoteIds };
 }
 
 function toPreviewActiveEntry(input: {
@@ -831,33 +909,57 @@ function trimProjectMemoryCandidatesToBudget(input: {
   readonly candidates: ReadonlyArray<ProjectMemoryExtractedCandidate>;
   readonly existingEntries: ReadonlyArray<ProjectMemoryActiveEntry>;
   readonly explicitNotes: ReadonlyArray<ProjectMemoryExtractionNoteInput>;
-  readonly source: ProjectMemoryService.ProjectMemoryEntryDraft["source"];
+  readonly allowedEvidencePaths: ReadonlySet<string>;
+  readonly hasCheckpointFiles: boolean;
+  readonly source: Omit<ProjectMemoryService.ProjectMemoryEntryDraft["source"], "kind">;
   readonly now: IsoDateTime;
-}): ReadonlyArray<ProjectMemoryService.ProjectMemoryEntryDraft> {
-  if (input.candidates.length === 0) return [];
-
-  const prioritized = input.candidates
-    .map((candidate, index) => ({
-      candidate,
-      index,
-      score: notePriorityScore(candidate, input.explicitNotes),
-    }))
-    .toSorted((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
-    .slice(0, PROJECT_MEMORY_MAX_CANDIDATES_PER_RUN);
-
-  const activeById = new Map(input.existingEntries.map((entry) => [entry.id as string, entry]));
+}): {
+  readonly drafts: ReadonlyArray<ProjectMemoryService.ProjectMemoryEntryDraft>;
+  readonly duplicateCount: number;
+  readonly duplicateNoteIds: ReadonlySet<string>;
+} {
   const existingSignatures = new Set(
     input.existingEntries.map(
       (entry) => `${entry.category}\0${entry.title.trim().toLowerCase()}\0${entry.body.trim()}`,
     ),
   );
+  const duplicateNoteIds = new Set<string>();
+  for (const note of input.explicitNotes) {
+    const noteSignature = `${note.category}\0${note.title.trim().toLowerCase()}\0${note.body.trim()}`;
+    if (existingSignatures.has(noteSignature)) {
+      duplicateNoteIds.add(note.noteId);
+    }
+  }
+  if (input.candidates.length === 0) {
+    return { drafts: [], duplicateCount: 0, duplicateNoteIds };
+  }
+
+  const maxCandidates =
+    input.explicitNotes.length > 0
+      ? PROJECT_MEMORY_MAX_CANDIDATES_WITH_NOTES_PER_RUN
+      : PROJECT_MEMORY_MAX_CANDIDATES_PER_RUN;
+  const prioritized = input.candidates
+    .map((candidate, index) => {
+      const noteMatch = matchExplicitNotesForCandidate(candidate, input.explicitNotes);
+      return {
+        candidate,
+        index,
+        score: noteMatch.score,
+        matchedNoteIds: noteMatch.matchedNoteIds,
+      };
+    })
+    .toSorted((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+    .slice(0, maxCandidates);
+
+  const activeById = new Map(input.existingEntries.map((entry) => [entry.id as string, entry]));
   const claimedSupersedes = new Set<string>();
   const batchSignatures = new Set<string>();
   const accepted: ProjectMemoryService.ProjectMemoryEntryDraft[] = [];
   const acceptedPreviews: ProjectMemoryActiveEntry[] = [];
   const nextRevision = input.baseRevision + 1;
+  let duplicateCount = 0;
 
-  for (const { candidate } of prioritized) {
+  for (const { candidate, score, matchedNoteIds } of prioritized) {
     const titleScrub = scrubProjectMemorySensitiveText(candidate.title);
     const bodyScrub = scrubProjectMemorySensitiveText(candidate.body);
     const title = truncateUtf8Safe(
@@ -873,7 +975,7 @@ function trimProjectMemoryCandidatesToBudget(input: {
     if (title.length === 0 || body.length === 0) continue;
 
     const tags = normalizeWhitelistedTags(candidate.tags);
-    const files = normalizeWhitelistedFiles(candidate.files);
+    const files = normalizeWhitelistedFiles(candidate.files, input.allowedEvidencePaths);
     const candidateSupersedes = candidate.supersedesEntryId ?? null;
     const validSupersedes =
       candidateSupersedes !== null &&
@@ -883,9 +985,22 @@ function trimProjectMemoryCandidatesToBudget(input: {
         : null;
 
     const signature = `${candidate.category}\0${title.toLowerCase()}\0${body}`;
-    if (batchSignatures.has(signature)) continue;
-    if (validSupersedes === null && existingSignatures.has(signature)) continue;
+    if (batchSignatures.has(signature)) {
+      duplicateCount++;
+      continue;
+    }
+    if (validSupersedes === null && existingSignatures.has(signature)) {
+      duplicateCount++;
+      for (const noteId of matchedNoteIds) {
+        duplicateNoteIds.add(noteId);
+      }
+      continue;
+    }
 
+    const entrySourceKind =
+      score > 0 || (!input.hasCheckpointFiles && input.explicitNotes.length > 0)
+        ? ("explicit_note" as const)
+        : ("capture" as const);
     const rawDraft: ProjectMemoryService.ProjectMemoryEntryDraft = {
       category: candidate.category,
       title,
@@ -893,6 +1008,7 @@ function trimProjectMemoryCandidatesToBudget(input: {
       tags,
       files,
       source: {
+        kind: entrySourceKind,
         ...input.source,
         capturedAt: input.now,
       },
@@ -936,7 +1052,7 @@ function trimProjectMemoryCandidatesToBudget(input: {
     acceptedPreviews.push(preview);
   }
 
-  return accepted;
+  return { drafts: accepted, duplicateCount, duplicateNoteIds };
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> {
@@ -1063,23 +1179,57 @@ const make = Effect.gen(function* () {
               LIMIT 32
             `;
 
-      const rawMessageRows =
-        input.rawMessages !== undefined ||
-        !(
-          input.includeConversationSummary === true &&
-          input.authorization?.allowConversationSummary === true
-        )
-          ? []
-          : yield* sql<MessageDbRow>`
-              SELECT role, streaming, payload_json AS "payloadJson"
-              FROM orchestration_v2_projection_messages
-              WHERE thread_id = ${input.threadId}
-                AND run_id = ${input.runId}
-                AND streaming = 0
-                AND role IN ('user', 'assistant')
-              ORDER BY created_at ASC, message_id ASC
-              LIMIT 24
-            `;
+      const rawMessageRows: MessageDbRow[] = [];
+      if (
+        input.rawMessages === undefined &&
+        input.includeConversationSummary === true &&
+        input.authorization?.allowConversationSummary === true &&
+        runRow !== null
+      ) {
+        const runPayload = parseJsonObject(runRow.payloadJson);
+        const userMessageId =
+          typeof runPayload.userMessageId === "string" && runPayload.userMessageId.length > 0
+            ? runPayload.userMessageId
+            : null;
+        let triggerUserRow: MessageDbRow | undefined;
+        if (userMessageId !== null) {
+          const byId = yield* sql<MessageDbRow>`
+            SELECT role, streaming, payload_json AS "payloadJson"
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${input.threadId}
+              AND message_id = ${userMessageId}
+              AND streaming = 0
+              AND role = 'user'
+            LIMIT 1
+          `;
+          triggerUserRow = byId[0];
+        }
+        if (triggerUserRow === undefined) {
+          const byRun = yield* sql<MessageDbRow>`
+            SELECT role, streaming, payload_json AS "payloadJson"
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${input.threadId}
+              AND run_id = ${input.runId}
+              AND streaming = 0
+              AND role = 'user'
+            ORDER BY created_at ASC, message_id ASC
+            LIMIT 1
+          `;
+          triggerUserRow = byRun[0];
+        }
+        const finalAssistantRows = yield* sql<MessageDbRow>`
+          SELECT role, streaming, payload_json AS "payloadJson"
+          FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${input.threadId}
+            AND run_id = ${input.runId}
+            AND streaming = 0
+            AND role = 'assistant'
+          ORDER BY created_at DESC, message_id DESC
+          LIMIT 1
+        `;
+        if (triggerUserRow !== undefined) rawMessageRows.push(triggerUserRow);
+        if (finalAssistantRows[0] !== undefined) rawMessageRows.push(finalAssistantRows[0]);
+      }
 
       return { runRow, threadRow, projectRow, checkpointRows, rawMessageRows };
     }).pipe(
@@ -1102,6 +1252,12 @@ const make = Effect.gen(function* () {
         targetModelSelection: null,
         drafts: [],
         consumedNoteIds: [],
+        candidateStats: {
+          generatedCount: 0,
+          acceptedCount: 0,
+          droppedCount: 0,
+          duplicateCount: 0,
+        },
         evidenceSummary: {
           explicitNoteCount: 0,
           checkpointFileCount: 0,
@@ -1265,6 +1421,12 @@ const make = Effect.gen(function* () {
         targetModelSelection,
         drafts: [],
         consumedNoteIds: [],
+        candidateStats: {
+          generatedCount: 0,
+          acceptedCount: 0,
+          droppedCount: 0,
+          duplicateCount: 0,
+        },
         evidenceSummary: {
           explicitNoteCount: 0,
           checkpointFileCount: 0,
@@ -1330,20 +1492,23 @@ const make = Effect.gen(function* () {
       (typeof firstCheckpointPayload.ref === "string" ? firstCheckpointPayload.ref : null);
     const trimmedScopeId = checkpointScopeId?.trim() ?? "";
     const trimmedCheckpointRef = checkpointRef?.trim() ?? "";
-    const provenanceKind =
-      evidence.checkpointFiles.length === 0 && evidence.explicitNotes.length > 0
-        ? ("explicit_note" as const)
-        : ("capture" as const);
+    const allowedEvidencePaths = collectAllowedEvidencePaths({
+      checkpointFiles: evidence.checkpointFiles,
+      explicitNotes: evidence.explicitNotes,
+      existingEntries: existingActiveEntries,
+      conversationHighlights: evidence.conversationHighlights,
+    });
 
-    const drafts = trimProjectMemoryCandidatesToBudget({
+    const trimmed = trimProjectMemoryCandidatesToBudget({
       projectId,
       baseRevision,
       baseGeneration,
       candidates: generated.entries,
       existingEntries: existingActiveEntries,
       explicitNotes: evidence.explicitNotes,
+      allowedEvidencePaths,
+      hasCheckpointFiles: evidence.checkpointFiles.length > 0,
       source: {
-        kind: provenanceKind,
         projectId,
         threadId: input.threadId,
         runId: input.runId,
@@ -1361,11 +1526,17 @@ const make = Effect.gen(function* () {
       now,
     });
 
-    const consumedNoteIds = evidence.explicitNotes.map((note) => note.noteId);
+    // Only mark explicit notes consumed when drafts commit or the note duplicates existing memory.
+    const consumedNoteIds =
+      trimmed.drafts.length > 0
+        ? evidence.explicitNotes.map((note) => note.noteId)
+        : evidence.explicitNotes
+            .filter((note) => trimmed.duplicateNoteIds.has(note.noteId))
+            .map((note) => note.noteId);
 
     return {
-      status: drafts.length === 0 ? "skipped" : "extracted",
-      ...(drafts.length === 0 ? { skipReason: "empty_extraction" as const } : {}),
+      status: trimmed.drafts.length === 0 ? "skipped" : "extracted",
+      ...(trimmed.drafts.length === 0 ? { skipReason: "empty_extraction" as const } : {}),
       environmentId,
       projectId,
       threadId: input.threadId,
@@ -1375,8 +1546,14 @@ const make = Effect.gen(function* () {
       baseGeneration,
       sourceProviderInstanceId,
       targetModelSelection,
-      drafts,
+      drafts: trimmed.drafts,
       consumedNoteIds,
+      candidateStats: {
+        generatedCount: generated.entries.length,
+        acceptedCount: trimmed.drafts.length,
+        droppedCount: Math.max(0, generated.entries.length - trimmed.drafts.length),
+        duplicateCount: trimmed.duplicateCount,
+      },
       evidenceSummary: {
         explicitNoteCount: evidence.explicitNotes.length,
         checkpointFileCount: evidence.checkpointFiles.length,
