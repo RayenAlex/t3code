@@ -9,6 +9,8 @@ import { issuesOpened, pullRequestsOpened } from "./triggers.ts";
 import type { InRun } from "./workflow.ts";
 import { waitAs } from "./workflow.ts";
 import {
+  type AtomicMergeCapability,
+  getAtomicMergeCapability,
   type IssueAddress,
   type PullRequestAddress,
   PullRequestStanding,
@@ -70,8 +72,46 @@ export const pullRequests = {
     action: Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[1],
     options?: Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[2],
   ) => {
-    checkOptions("pullRequests.act", options, ["mergeMethod"]);
+    checkOptions("pullRequests.act", options, ["mergeMethod", "expectedHeadSha"]);
     return forge((all) => all.pullRequests.act(pullRequest, action, options));
+  },
+  /** Whether a host and merge strategy natively enforce `expectedHeadSha` atomically. */
+  atomicMergeCapability: (
+    provider: string,
+    options?: {
+      readonly action?: Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[1] | undefined;
+      readonly mergeMethod?:
+        | NonNullable<Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[2]>["mergeMethod"]
+        | undefined;
+    },
+  ): AtomicMergeCapability => {
+    checkOptions("pullRequests.atomicMergeCapability", options, ["action", "mergeMethod"]);
+    return getAtomicMergeCapability({
+      provider,
+      action: options?.action ?? "merge",
+      mergeMethod: options?.mergeMethod,
+    });
+  },
+  /** Reads the pull request fresh and reports whether atomic `expectedHeadSha` merging is supported. */
+  checkAtomicMerge: (
+    pullRequest: PullRequestAddress,
+    options?: {
+      readonly action?: Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[1] | undefined;
+      readonly mergeMethod?:
+        | NonNullable<Parameters<WorkflowForge["Service"]["pullRequests"]["act"]>[2]>["mergeMethod"]
+        | undefined;
+    },
+  ) => {
+    checkOptions("pullRequests.checkAtomicMerge", options, ["action", "mergeMethod"]);
+    return forge((all) =>
+      Effect.map(all.pullRequests.read(pullRequest), (detail) =>
+        getAtomicMergeCapability({
+          provider: detail.provider,
+          action: options?.action ?? "merge",
+          mergeMethod: options?.mergeMethod,
+        }),
+      ),
+    );
   },
   /**
    * Wait in the body until the pull request gets somewhere, without holding anything: `checks`

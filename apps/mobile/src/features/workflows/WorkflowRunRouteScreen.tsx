@@ -32,6 +32,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useEnvironmentSessionId } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { PRD_DISCUSSION_WORKFLOW_NAME } from "./prdDiscussion";
 import {
   Card,
   Facts,
@@ -353,6 +354,27 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Pressable>
         )}
       </View>
+      {run.workflow === PRD_DISCUSSION_WORKFLOW_NAME ? (
+        <Card>
+          <Text className="font-t3-medium text-sm text-foreground">{gt`PRD Discussion Room`}</Text>
+          <Text className="text-xs text-foreground-secondary">
+            {gt`View the single-column debate stream, filter issues, interject, or submit the gate verdict.`}
+          </Text>
+          <Button
+            size="compact"
+            tone="primary"
+            label={gt`Open discussion room`}
+            onPress={() =>
+              navigation.dispatch(
+                StackActions.push("PrdDiscussionRoom", {
+                  environmentId,
+                  runId: run.runId,
+                }),
+              )
+            }
+          />
+        </Card>
+      ) : null}
       {feed === null ? (
         <>
           <Text className="px-1 text-sm text-foreground-muted">

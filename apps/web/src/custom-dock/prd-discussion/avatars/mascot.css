@@ -1,0 +1,29 @@
+[data-prd-mascot] {
+  --prd-mascot-plush: #fdfaf3;
+  --prd-mascot-shade: #efe8da;
+  --prd-mascot-stroke: #2e2d33;
+  --prd-mascot-cheek: #fda4af;
+  --prd-mascot-lens: rgba(255, 255, 255, 0.34);
+  --prd-mascot-highlight: #ffffff;
+  --prd-mascot-glow: #fef08a;
+  --prd-mascot-leaf: #34d399;
+  --prd-mascot-magnifier-tint: rgba(220, 252, 231, 0.5);
+  --prd-mascot-backdrop-opacity: 0.14;
+}
+
+.dark [data-prd-mascot] {
+  --prd-mascot-plush: #e7dfd1;
+  --prd-mascot-shade: #d5cab8;
+  --prd-mascot-stroke: #201f26;
+  --prd-mascot-cheek: #f48fb1;
+  --prd-mascot-lens: rgba(255, 255, 255, 0.24);
+  --prd-mascot-highlight: #f8f5ef;
+  --prd-mascot-glow: #fde047;
+  --prd-mascot-leaf: #10b981;
+  --prd-mascot-magnifier-tint: rgba(167, 243, 208, 0.35);
+  --prd-mascot-backdrop-opacity: 0.22;
+}
+
+[data-prd-mascot-backdrop] {
+  opacity: var(--prd-mascot-backdrop-opacity);
+}

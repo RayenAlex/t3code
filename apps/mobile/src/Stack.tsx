@@ -147,6 +147,9 @@ import { SettingsProjectGroupingRouteScreen } from "./features/settings/Settings
 import { SettingsProjectOverviewRouteScreen } from "./features/settings/SettingsProjectOverviewRouteScreen";
 import { UsageLimitAccountScreen } from "./features/usage/UsageLimitsPooled";
 import { UsageRouteScreen } from "./features/usage/UsageRouteScreen";
+import { PrdDiscussionIssuesSheet } from "./features/workflows/PrdDiscussionIssuesSheet";
+import { PrdDiscussionRoomRouteScreen } from "./features/workflows/PrdDiscussionRoomRouteScreen";
+import { PrdDiscussionVerdictSheet } from "./features/workflows/PrdDiscussionVerdictSheet";
 import { WorkflowRunRouteScreen } from "./features/workflows/WorkflowRunRouteScreen";
 import { WorkflowStepSheet } from "./features/workflows/WorkflowStepSheet";
 import { SettingsAboutRouteScreen } from "./features/settings/SettingsAboutRouteScreen";
@@ -222,6 +225,9 @@ const ROUTE_TITLES: Readonly<Record<string, string | Msg>> = {
   AddProject: msg("Add project"),
   ThreadFiles: msg("Files"),
   WorkflowRun: msg({ context: "noun, page title for one workflow run" })`Run`,
+  PrdDiscussionRoom: msg("PRD Discussion"),
+  PrdDiscussionIssues: msg("Issues & Divergence"),
+  PrdDiscussionVerdict: msg("Verdict Gate"),
   SettingsLegal: msg("Legal"),
   ConnectOnboarding: msg`Set up ${{ product: "T3 Connect" }}`,
   Connections: msg("Environments"),
@@ -805,6 +811,19 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: WorkflowRunRouteScreen,
       linking: { path: "workflows/:environmentId/:runId" },
       options: pageRoute(),
+    }),
+    PrdDiscussionRoom: createNativeStackScreen({
+      screen: PrdDiscussionRoomRouteScreen,
+      linking: { path: "workflows/:environmentId/:runId/discussion" },
+      options: pageRoute(),
+    }),
+    PrdDiscussionIssues: createNativeStackScreen({
+      screen: PrdDiscussionIssuesSheet,
+      options: sheetRoute({ detent: 0.75, androidMaxDetent: 0.95 }),
+    }),
+    PrdDiscussionVerdict: createNativeStackScreen({
+      screen: PrdDiscussionVerdictSheet,
+      options: sheetRoute({ detent: 0.85, androidMaxDetent: 0.95, android: "card" }),
     }),
     WorkflowStep: createNativeStackScreen({
       screen: WorkflowStepSheet,

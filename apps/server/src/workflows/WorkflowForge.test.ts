@@ -1,39 +1,114 @@
 import { assert, it } from "@effect/vitest";
-import { IssueTrackerKind, ProjectId } from "@t3tools/contracts";
+import {
+  IssueTrackerKind,
+  ProjectId,
+  type PullRequestActionInput,
+  type PullRequestDetail,
+  SourceControlProviderKind,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 
 import * as IssueService from "../issue/IssueService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
+import * as ForgeApi from "./forgeApi.ts";
 import { StepReferences } from "./runReferences.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import type { ReferenceInput } from "./WorkflowStore.ts";
 
 const projectId = ProjectId.make("project-1");
-const forge = WorkflowForge.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      Layer.mock(IssueService.IssueService)({ comment: () => Effect.void }),
-      Layer.mock(PullRequestService.PullRequestService)({
-        runAction: () => Effect.void as never,
-        detail: () =>
-          Effect.succeed({
-            projectId,
-            repository: "Me/App",
-            number: 7,
-            title: "Minutes wrap at the hour",
-            url: "https://github.com/Me/App/pull/7",
-            state: "merged",
-          } as never),
-      }),
-      Layer.mock(ProjectService.ProjectService)({
-        getByWorkspaceRoot: () => Effect.succeedSome({ id: projectId } as never),
-      }),
+
+const makePullRequestDetail = (overrides: Partial<PullRequestDetail> = {}): PullRequestDetail =>
+  ({
+    provider: SourceControlProviderKind.make("github"),
+    capabilities: {
+      diff: true,
+      comment: true,
+      actions: ["merge", "enable-auto-merge", "close"],
+      mergeMethods: ["merge", "squash", "rebase", "fast-forward"],
+      search: true,
+      review: { inlineComment: true, reply: true, resolve: true, verdicts: ["approve"] },
+      reviewers: { request: true, listCandidates: true },
+    },
+    viewerPermissions: {
+      actions: ["merge", "enable-auto-merge", "close"],
+      comment: true,
+      resolve: true,
+      verdicts: ["approve"],
+      requestReviewers: true,
+    },
+    projectId,
+    projectTitle: "App",
+    workspaceRoot: "/home/me/app",
+    repository: "Me/App",
+    number: 7,
+    title: "Minutes wrap at the hour",
+    body: "",
+    url: "https://github.com/Me/App/pull/7",
+    author: null,
+    state: "open",
+    isDraft: false,
+    mergeability: "mergeable",
+    additions: 10,
+    deletions: 2,
+    changedFiles: 1,
+    headBranch: "feat/atomic",
+    headSha: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+    baseBranch: "main",
+    createdAt: "2026-12-06T00:00:00.000Z",
+    updatedAt: "2026-12-06T00:00:00.000Z",
+    mergedAt: null,
+    closedAt: null,
+    reviewers: [],
+    labels: [],
+    checks: [],
+    mergeCapabilities: {
+      merge: true,
+      squash: true,
+      rebase: true,
+      "fast-forward": true,
+    },
+    ...overrides,
+  }) as PullRequestDetail;
+
+const makeForgeLayer = (options?: {
+  readonly detail?: PullRequestDetail;
+  readonly onRunAction?: (input: PullRequestActionInput) => void;
+}) =>
+  WorkflowForge.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(IssueService.IssueService)({ comment: () => Effect.void }),
+        Layer.mock(PullRequestService.PullRequestService)({
+          runAction: (input) =>
+            Effect.sync(() => {
+              options?.onRunAction?.(input);
+              return undefined;
+            }),
+          detail: () =>
+            Effect.succeed(
+              options?.detail ??
+                ({
+                  projectId,
+                  repository: "Me/App",
+                  number: 7,
+                  title: "Minutes wrap at the hour",
+                  url: "https://github.com/Me/App/pull/7",
+                  state: "merged",
+                } as never),
+            ),
+        }),
+        Layer.mock(ProjectService.ProjectService)({
+          getByWorkspaceRoot: () => Effect.succeedSome({ id: projectId } as never),
+        }),
+      ),
     ),
-  ),
-);
+  );
+
+const forge = makeForgeLayer();
 
 it.effect("what a step does through the forge is kept against it, one key per thing", () =>
   Effect.gen(function* () {
@@ -83,4 +158,183 @@ it.effect("what a step does through the forge is kept against it, one key per th
       number: 7,
     });
   }).pipe(Effect.provide(forge)),
+);
+
+it.effect(
+  "passes verified expectedHeadSha through to PullRequestService.runAction on atomic forges",
+  () =>
+    Effect.gen(function* () {
+      const calls: Array<PullRequestActionInput> = [];
+      const headSha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+      const layer = makeForgeLayer({
+        detail: makePullRequestDetail({
+          provider: SourceControlProviderKind.make("github"),
+          headSha,
+        }),
+        onRunAction: (input) => void calls.push(input),
+      });
+
+      yield* Effect.gen(function* () {
+        const { pullRequests } = yield* WorkflowForge.WorkflowForge;
+        yield* pullRequests.act(
+          { projectId, host: "github.com", repository: "Me/App", number: 7 },
+          "merge",
+          { mergeMethod: "squash", expectedHeadSha: headSha.toUpperCase() },
+        );
+      }).pipe(Effect.provide(layer));
+
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(calls[0]!.action, "merge");
+      assert.strictEqual(calls[0]!.mergeMethod, "squash");
+      assert.strictEqual(calls[0]!.expectedHeadSha, headSha);
+    }),
+);
+
+it.effect("blocks merge when expectedHeadSha drifts or uses a short prefix", () =>
+  Effect.gen(function* () {
+    const calls: Array<PullRequestActionInput> = [];
+    const headSha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+    const layer = makeForgeLayer({
+      detail: makePullRequestDetail({
+        provider: SourceControlProviderKind.make("github"),
+        headSha,
+      }),
+      onRunAction: (input) => void calls.push(input),
+    });
+
+    const pr = { projectId, host: "github.com", repository: "Me/App", number: 7 };
+
+    const drifted = yield* Effect.gen(function* () {
+      const { pullRequests } = yield* WorkflowForge.WorkflowForge;
+      return yield* pullRequests.act(pr, "merge", {
+        mergeMethod: "squash",
+        expectedHeadSha: "ffffffffffffffffffffffffffffffffffffffff",
+      });
+    }).pipe(Effect.provide(layer), Effect.exit);
+
+    assert.isTrue(Exit.isFailure(drifted));
+    if (Exit.isFailure(drifted)) {
+      const error = drifted.cause.reasons[0];
+      assert.isDefined(error);
+      assert.strictEqual(error._tag === "Fail" ? error.error.code : undefined, "head_sha_drift");
+    }
+
+    const prefixAttempt = yield* Effect.gen(function* () {
+      const { pullRequests } = yield* WorkflowForge.WorkflowForge;
+      return yield* pullRequests.act(pr, "merge", {
+        expectedHeadSha: headSha.slice(0, 10),
+      });
+    }).pipe(Effect.provide(layer), Effect.exit);
+
+    assert.isTrue(Exit.isFailure(prefixAttempt));
+    if (Exit.isFailure(prefixAttempt)) {
+      const error = prefixAttempt.cause.reasons[0];
+      assert.strictEqual(error?._tag === "Fail" ? error.error.code : undefined, "head_sha_drift");
+    }
+
+    assert.strictEqual(calls.length, 0);
+  }),
+);
+
+it.effect(
+  "refuses atomic expectedHeadSha merge and demands manual confirmation on unsupported forges or methods",
+  () =>
+    Effect.gen(function* () {
+      const headSha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+      const pr = { projectId, host: "origin.cursor.com", repository: "Me/App", number: 7 };
+      const unsupportedCases = [
+        { provider: "cursor-origin", action: "merge" as const, mergeMethod: "merge" as const },
+        { provider: "cursor-origin", action: "merge" as const, mergeMethod: "squash" as const },
+        { provider: "bitbucket", action: "merge" as const, mergeMethod: "merge" as const },
+        { provider: "azure-devops", action: "merge" as const, mergeMethod: "squash" as const },
+        { provider: "gitlab", action: "merge" as const, mergeMethod: "rebase" as const },
+        {
+          provider: "tanstack-source",
+          action: "enable-auto-merge" as const,
+          mergeMethod: "merge" as const,
+        },
+        {
+          provider: "custom-unknown-host",
+          action: "merge" as const,
+          mergeMethod: "merge" as const,
+        },
+      ];
+
+      for (const testCase of unsupportedCases) {
+        const calls: Array<PullRequestActionInput> = [];
+        const layer = makeForgeLayer({
+          detail: makePullRequestDetail({
+            provider: SourceControlProviderKind.make(testCase.provider),
+            headSha,
+          }),
+          onRunAction: (input) => void calls.push(input),
+        });
+
+        const exit = yield* ForgeApi.pullRequests
+          .act(pr, testCase.action, {
+            mergeMethod: testCase.mergeMethod,
+            expectedHeadSha: headSha,
+          })
+          .pipe(Effect.provide(layer), Effect.exit);
+
+        assert.isTrue(
+          Exit.isFailure(exit),
+          `Expected refusal for ${testCase.provider}/${testCase.action}/${testCase.mergeMethod}`,
+        );
+        if (Exit.isFailure(exit)) {
+          const failure = exit.cause.reasons[0];
+          assert.strictEqual(
+            failure?._tag === "Fail" ? failure.error.code : undefined,
+            "atomic_head_sha_unsupported",
+          );
+          assert.strictEqual(
+            failure?._tag === "Fail" ? failure.error.requireManualConfirmation : undefined,
+            true,
+          );
+        }
+        assert.strictEqual(calls.length, 0);
+
+        const cap = yield* ForgeApi.pullRequests
+          .checkAtomicMerge(pr, {
+            action: testCase.action,
+            mergeMethod: testCase.mergeMethod,
+          })
+          .pipe(Effect.provide(layer));
+        assert.strictEqual(cap.supported, false);
+        assert.strictEqual(cap.requireManualConfirmation, true);
+      }
+
+      assert.strictEqual(
+        WorkflowForge.supportsAtomicExpectedHeadSha({
+          provider: "gitlab",
+          action: "merge",
+          mergeMethod: "squash",
+        }),
+        true,
+      );
+      assert.strictEqual(
+        WorkflowForge.supportsAtomicExpectedHeadSha({
+          provider: "forgejo",
+          action: "merge",
+          mergeMethod: "fast-forward",
+        }),
+        true,
+      );
+      assert.strictEqual(
+        WorkflowForge.supportsAtomicExpectedHeadSha({
+          provider: "gitcafe",
+          action: "merge",
+          mergeMethod: "merge",
+        }),
+        true,
+      );
+      assert.strictEqual(
+        WorkflowForge.supportsAtomicExpectedHeadSha({
+          provider: "tanstack-source",
+          action: "merge",
+          mergeMethod: "squash",
+        }),
+        true,
+      );
+    }),
 );

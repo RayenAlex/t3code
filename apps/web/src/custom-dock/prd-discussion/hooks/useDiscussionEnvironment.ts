@@ -1,0 +1,75 @@
+import type { EnvironmentId, WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
+
+import { useWorkflowEnvironmentIds } from "../../../components/workflows/useWorkflowEnvironmentIds";
+import {
+  useEnvironments,
+  usePrimaryEnvironmentId,
+  type EnvironmentPresentation,
+} from "../../../state/environments";
+import { useEnvironmentQuery } from "../../../state/query";
+import { serverEnvironment } from "../../../state/server";
+import { PRD_DISCUSSION_WORKFLOW_NAME } from "../schemas";
+
+export interface DiscussionEnvironmentState {
+  readonly environments: ReadonlyArray<EnvironmentPresentation>;
+  readonly activeEnvironment: EnvironmentPresentation | null;
+  readonly activeEnvironmentId: EnvironmentId | null;
+  readonly workflowsEnabled: boolean;
+  readonly installed: boolean;
+  readonly runs: ReadonlyArray<WorkflowRun>;
+  readonly openQuestions: ReadonlyArray<WorkflowQuestion>;
+  readonly isPending: boolean;
+}
+
+export function useDiscussionEnvironment(
+  preferredEnvironmentId?: EnvironmentId | null,
+): DiscussionEnvironmentState {
+  const { environments } = useEnvironments();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const workflowEnvironmentIds = useWorkflowEnvironmentIds();
+
+  const preferredMatch =
+    preferredEnvironmentId != null
+      ? environments.find((env) => env.environmentId === preferredEnvironmentId)
+      : undefined;
+  const workflowMatch = environments.find((env) =>
+    workflowEnvironmentIds.includes(env.environmentId),
+  );
+  const primaryMatch =
+    primaryEnvironmentId !== null
+      ? environments.find((env) => env.environmentId === primaryEnvironmentId)
+      : undefined;
+  const activeEnvironment =
+    preferredMatch ?? workflowMatch ?? primaryMatch ?? environments[0] ?? null;
+  const activeEnvironmentId = activeEnvironment?.environmentId ?? null;
+  const workflowsEnabled =
+    activeEnvironmentId !== null && workflowEnvironmentIds.includes(activeEnvironmentId);
+
+  const live = useEnvironmentQuery(
+    workflowsEnabled && activeEnvironmentId !== null
+      ? serverEnvironment.workflowsLive({ environmentId: activeEnvironmentId, input: {} })
+      : null,
+  );
+
+  const snapshot = live.data;
+  const installed =
+    snapshot?.workflows.some((workflow) => workflow.name === PRD_DISCUSSION_WORKFLOW_NAME) ?? false;
+  const runs = (snapshot?.runs ?? []).filter(
+    (run) => run.workflow === PRD_DISCUSSION_WORKFLOW_NAME,
+  );
+  const runIds = new Set(runs.map((run) => run.runId));
+  const openQuestions = (snapshot?.questions ?? []).filter((question) =>
+    runIds.has(question.runId),
+  );
+
+  return {
+    environments,
+    activeEnvironment,
+    activeEnvironmentId,
+    workflowsEnabled,
+    installed,
+    runs,
+    openQuestions,
+    isPending: live.isPending,
+  };
+}

@@ -468,6 +468,8 @@ import {
 } from "./settings.ts";
 import {
   WorkflowAnswerInput,
+  WorkflowInterjectSignalInput,
+  WorkflowInterjectSignalResult,
   WorkflowRequestError,
   WorkflowDefinitionChangeResult,
   WorkflowDefinitionDeleteInput,
@@ -483,6 +485,14 @@ import {
   WorkflowCounts,
   WorkflowRunsUpdate,
   WorkflowRunsSubscribeInput,
+  WorkflowStartInput,
+  WorkflowStartResult,
+  WorkflowStoreDeleteInput,
+  WorkflowStoreDeleteResult,
+  WorkflowStoreListInput,
+  WorkflowStoreListResult,
+  WorkflowStoreSetInput,
+  WorkflowStoreSetResult,
 } from "./workflow.ts";
 import {
   ScheduledTaskDeleteInput,
@@ -748,6 +758,11 @@ export const WS_METHODS = {
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
   workflowsAbout: "workflows.about",
+  workflowsStart: "workflows.start",
+  workflowsSignal: "workflows.signal",
+  workflowsStored: "workflows.stored",
+  workflowsStoreSet: "workflows.storeSet",
+  workflowsStoreDelete: "workflows.storeDelete",
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
@@ -2656,6 +2671,36 @@ const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsWorkflowsStartRpc = Rpc.make(WS_METHODS.workflowsStart, {
+  payload: WorkflowStartInput,
+  success: WorkflowStartResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsSignalRpc = Rpc.make(WS_METHODS.workflowsSignal, {
+  payload: WorkflowInterjectSignalInput,
+  success: WorkflowInterjectSignalResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsStoredRpc = Rpc.make(WS_METHODS.workflowsStored, {
+  payload: WorkflowStoreListInput,
+  success: WorkflowStoreListResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsStoreSetRpc = Rpc.make(WS_METHODS.workflowsStoreSet, {
+  payload: WorkflowStoreSetInput,
+  success: WorkflowStoreSetResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsWorkflowsStoreDeleteRpc = Rpc.make(WS_METHODS.workflowsStoreDelete, {
+  payload: WorkflowStoreDeleteInput,
+  success: WorkflowStoreDeleteResult,
+  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
   payload: WorkflowAnswerInput,
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
@@ -2954,6 +2999,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
   WsWorkflowsAboutRpc,
+  WsWorkflowsStartRpc,
+  WsWorkflowsSignalRpc,
+  WsWorkflowsStoredRpc,
+  WsWorkflowsStoreSetRpc,
+  WsWorkflowsStoreDeleteRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsResumeRpc,
   WsWorkflowsCancelRpc,

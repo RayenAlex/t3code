@@ -7,6 +7,9 @@ import {
   applyWorkflowRunsUpdate,
   type WorkflowRunsSnapshot,
   type WorkflowRunsUpdate,
+  type WorkflowStoreDeleteResult,
+  type WorkflowStoreEntry,
+  type WorkflowStoreSetResult,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import type * as Duration from "effect/Duration";
@@ -109,6 +112,22 @@ export class Workflows extends Context.Service<
         readonly answeredBySession?: string | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
+    /** Atomically verify run ownership and non-terminal state before delivering or buffering a channel signal. */
+    readonly signalActiveRun: (
+      runId: string,
+      workflow: string,
+      channel: string,
+      value: Schema.Json,
+      options: {
+        readonly id: string;
+        readonly ttl?: Duration.Input;
+        readonly answeredBy?: string | undefined;
+        readonly answeredBySession?: string | undefined;
+      },
+    ) => Effect.Effect<
+      "delivered" | "buffered" | "already_delivered",
+      WorkflowRunNotFoundError | WorkflowInputError
+    >;
     /**
      * Answer the question a run asks a person. One answer per time it is asked: a second, a
      * double click, wakes nothing and is not kept for later.
@@ -189,13 +208,19 @@ export class Workflows extends Context.Service<
     /** What workflows keep in the store under keys starting with `prefix`, for a person to see. */
     readonly stored: (
       prefix: string,
-    ) => Effect.Effect<
-      ReadonlyArray<{ readonly key: string; readonly value: Schema.Json }>,
-      WorkflowInputError
-    >;
+    ) => Effect.Effect<ReadonlyArray<WorkflowStoreEntry>, WorkflowInputError>;
     /** Set a key of the store from outside a run, as a person flipping a switch does. */
     readonly storeSet: (key: string, value: Schema.Json) => Effect.Effect<void, WorkflowInputError>;
     readonly storeDelete: (key: string) => Effect.Effect<void, WorkflowInputError>;
+    readonly storeSetCas: (
+      key: string,
+      value: Schema.Json,
+      expectedEtag: string | null,
+    ) => Effect.Effect<WorkflowStoreSetResult, WorkflowInputError>;
+    readonly storeDeleteCas: (
+      key: string,
+      expectedEtag: string,
+    ) => Effect.Effect<WorkflowStoreDeleteResult, WorkflowInputError>;
     /** Recent runs and open questions now, then what changed of them after every change. */
     readonly watch: Stream.Stream<WorkflowRunsUpdate>;
     /** How much is going on, now and again whenever a count changes. */
@@ -219,6 +244,7 @@ const refuse = Effect.fn("Workflows.disabled")(function* () {
 export const disabled = Workflows.of({
   start: refuse,
   signal: refuse,
+  signalActiveRun: refuse,
   answer: refuse,
   resume: refuse,
   cancel: refuse,
@@ -242,10 +268,12 @@ export const disabled = Workflows.of({
     return yield* Effect.succeed(Option.none<{ readonly runId: string }>());
   }),
   stored: Effect.fn("Workflows.stored")(function* () {
-    return yield* Effect.succeed<ReadonlyArray<{ key: string; value: Schema.Json }>>([]);
+    return yield* Effect.succeed<ReadonlyArray<WorkflowStoreEntry>>([]);
   }),
   storeSet: refuse,
   storeDelete: refuse,
+  storeSetCas: refuse,
+  storeDeleteCas: refuse,
   watch: Stream.concat(Stream.make({ workflows: [], runs: [], questions: [] }), Stream.never),
   counts: Stream.concat(Stream.make({ needsYou: 0, active: 0, total: 0 }), Stream.never),
   sweep: Effect.void,
@@ -279,6 +307,7 @@ export const off = Workflows.of({
   ...disabled,
   start: refuseOff,
   signal: refuseOff,
+  signalActiveRun: refuseOff,
   answer: refuseOff,
   resume: refuseOff,
   cancel: refuseOff,
@@ -291,4 +320,6 @@ export const off = Workflows.of({
   stored: refuseOff,
   storeSet: refuseOff,
   storeDelete: refuseOff,
+  storeSetCas: refuseOff,
+  storeDeleteCas: refuseOff,
 });

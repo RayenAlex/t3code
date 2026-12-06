@@ -298,6 +298,19 @@ export type DetailRoutes = AddProjectRoutes & {
     readonly step: string;
     readonly title: string;
   };
+  PrdDiscussionRoom: {
+    readonly environmentId: EnvironmentId;
+    readonly runId: string;
+    readonly title: string;
+  };
+  PrdDiscussionIssues: {
+    readonly environmentId: EnvironmentId;
+    readonly runId: string;
+  };
+  PrdDiscussionVerdict: {
+    readonly environmentId: EnvironmentId;
+    readonly runId: string;
+  };
   /** Picks a label or author for the PR list by searching the hosts its environments reach. */
   PullRequestFilterSearch: {
     readonly kind: "labels" | "authors";

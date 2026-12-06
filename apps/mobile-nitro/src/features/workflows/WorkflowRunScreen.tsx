@@ -31,6 +31,7 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
+import { PRD_DISCUSSION_WORKFLOW_NAME } from "./prdDiscussion.ts";
 import {
   Card,
   Facts,
@@ -344,6 +345,32 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Pressable>
         )}
       </View>
+      {run.workflow === PRD_DISCUSSION_WORKFLOW_NAME ? (
+        <Card key="prd-discussion-entry">
+          <Text fontSize={14} fontWeight="semibold" color={theme.foreground}>
+            {m(msg("PRD Discussion Room"))}
+          </Text>
+          <Text fontSize={12} color={theme.secondary}>
+            {m(
+              msg(
+                "View the single-column debate stream, filter issues, interject, or submit the gate verdict.",
+              ),
+            )}
+          </Text>
+          <Button
+            compact
+            tone="primary"
+            label={m(msg("Open discussion room"))}
+            onPress={() =>
+              navigation.push("PrdDiscussionRoom", {
+                environmentId,
+                runId: run.runId,
+                title: run.title || run.workflow,
+              })
+            }
+          />
+        </Card>
+      ) : null}
       {feed === null ? (
         <>
           <Text key="loading" fontSize={14} color={theme.muted} layout={{ paddingLeft: 4 }}>

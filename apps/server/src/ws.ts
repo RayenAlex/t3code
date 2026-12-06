@@ -44,12 +44,14 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
+  AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
   AuthProvidersManageScope,
   type AuthEnvironmentScope,
   ProviderDriverKind,
   type ScheduledTaskListResult,
   WorkflowRequestError,
+  type WorkflowStartInput,
   AuthSessionId,
   ClientConnectionMethod,
   ClientDeviceType,
@@ -158,6 +160,7 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
+import { isProjectPath } from "./workflows/WorkflowAgents.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
@@ -1734,6 +1737,120 @@ export const layerWsRpc = (
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
+      const WS_ALLOWED_START_WORKFLOWS = new Set(["prd-discussion"]);
+      const PRD_DISCUSSION_WORKFLOW_NAME = "prd-discussion";
+      const PRD_DISCUSSION_INTERJECT_CHANNEL_PREFIX = "prd-discussion:interject:";
+      const PRD_DISCUSSION_STORE_PREFIX = "prd-discussion/";
+      const PRD_DISCUSSION_RESERVED_STORE_PREFIX = "prd-discussion/release-state/";
+      const PRD_DISCUSSION_ALLOWED_MODES = new Set([
+        "discuss",
+        "discussion",
+        "discuss_only",
+        "execute",
+        "plan_and_execute",
+        "controlled",
+      ]);
+      const PRD_DISCUSSION_EXECUTION_MODES = new Set(["execute", "plan_and_execute"]);
+      const ensurePrdStorePrefix = (prefix: string): Effect.Effect<void, WorkflowRequestError> =>
+        prefix.startsWith(PRD_DISCUSSION_STORE_PREFIX)
+          ? Effect.void
+          : Effect.fail(
+              new WorkflowRequestError({
+                message: `Workflow store reads over WebSocket RPC require the "${PRD_DISCUSSION_STORE_PREFIX}" prefix.`,
+              }),
+            );
+      const ensurePrdStoreWriteKey = (key: string): Effect.Effect<void, WorkflowRequestError> => {
+        if (
+          !key.startsWith(PRD_DISCUSSION_STORE_PREFIX) ||
+          key.slice(PRD_DISCUSSION_STORE_PREFIX.length).trim() === ""
+        ) {
+          return Effect.fail(
+            new WorkflowRequestError({
+              message: `Workflow store writes over WebSocket RPC require a non-empty key under "${PRD_DISCUSSION_STORE_PREFIX}".`,
+            }),
+          );
+        }
+        if (key.startsWith(PRD_DISCUSSION_RESERVED_STORE_PREFIX)) {
+          return Effect.fail(
+            new WorkflowRequestError({
+              message: `Workflow store key "${key}" is reserved for server-managed release state.`,
+            }),
+          );
+        }
+        return Effect.void;
+      };
+      const validatePrdDiscussionStart = Effect.fn("ws.workflows.validateStart")(function* (
+        input: WorkflowStartInput,
+      ) {
+        if (!WS_ALLOWED_START_WORKFLOWS.has(input.workflow)) {
+          return yield* new WorkflowRequestError({
+            message: `Workflow "${input.workflow}" cannot be started over WebSocket RPC.`,
+          });
+        }
+        if (input.idempotencyKey.trim() === "") {
+          return yield* new WorkflowRequestError({
+            message: "Workflow idempotencyKey must not be empty.",
+          });
+        }
+        if (typeof input.input !== "object" || input.input === null || Array.isArray(input.input)) {
+          return yield* new WorkflowRequestError({
+            message: `Workflow "${input.workflow}" requires a JSON object input.`,
+          });
+        }
+        const payload = input.input as Record<string, unknown>;
+        const project = typeof payload.project === "string" ? payload.project.trim() : "";
+        if (project === "") {
+          return yield* new WorkflowRequestError({
+            message: `Workflow "${input.workflow}" requires a non-empty project.`,
+          });
+        }
+        if (
+          payload.autoMerge === true ||
+          payload.fullAuto === true ||
+          payload.mergeMode === "auto" ||
+          payload.mergeMode === "full_auto" ||
+          payload.executionMode === "full_auto"
+        ) {
+          return yield* new WorkflowRequestError({
+            message: "Unattended auto-merge / full_auto mode is not permitted over WebSocket RPC.",
+          });
+        }
+        if (payload.interactionMode === "plan") {
+          return yield* new WorkflowRequestError({
+            message: `Workflow "${input.workflow}" does not allow interactionMode "plan".`,
+          });
+        }
+        if (payload.mode !== undefined) {
+          if (typeof payload.mode !== "string" || !PRD_DISCUSSION_ALLOWED_MODES.has(payload.mode)) {
+            return yield* new WorkflowRequestError({
+              message: `Unsupported mode "${String(payload.mode)}" for workflow "${input.workflow}".`,
+            });
+          }
+          if (
+            PRD_DISCUSSION_EXECUTION_MODES.has(payload.mode) &&
+            !currentSession.scopes.includes(AuthSourceControlWriteScope)
+          ) {
+            return yield* rpcAuthorizationError(AuthSourceControlWriteScope);
+          }
+        }
+        const registered = yield* (
+          isProjectPath(project)
+            ? projectService.getByWorkspaceRoot(project)
+            : projectService.getById(ProjectId.make(project))
+        ).pipe(
+          Effect.mapError(
+            () =>
+              new WorkflowRequestError({
+                message: `Project "${project}" could not be verified on this server.`,
+              }),
+          ),
+        );
+        if (Option.isNone(registered)) {
+          return yield* new WorkflowRequestError({
+            message: `Project "${project}" is not registered or accessible on this server.`,
+          });
+        }
+      });
       const secretRequests = yield* SecretRequests.SecretRequests;
       const feedbackStore = yield* FeedbackStore.FeedbackStore;
       const guestShares = yield* GuestShareService.GuestShareService;
@@ -2852,6 +2969,84 @@ export const layerWsRpc = (
           workflows.get(input.runId).pipe(Effect.mapError(toWorkflowRequestError)),
         [WS_METHODS.workflowsAbout]: (input) =>
           workflows.about(input).pipe(Effect.mapError(toWorkflowRequestError)),
+        [WS_METHODS.workflowsStart]: (input) =>
+          validatePrdDiscussionStart(input).pipe(
+            Effect.andThen(() =>
+              workflows
+                .start(input.workflow, input.input, {
+                  idempotencyKey: input.idempotencyKey,
+                  ...(input.version === undefined ? {} : { version: input.version }),
+                  ...(input.subject === undefined ? {} : { subject: input.subject }),
+                })
+                .pipe(Effect.mapError(toWorkflowRequestError)),
+            ),
+          ),
+        [WS_METHODS.workflowsSignal]: (input) => {
+          const runId = input.runId.trim();
+          const messageId = input.messageId.trim();
+          if (runId === "" || messageId === "") {
+            return Effect.fail(
+              new WorkflowRequestError({
+                message: "Workflow interjection requires non-empty runId and messageId.",
+              }),
+            );
+          }
+          return serverAuth.listClientSessions(currentSessionId).pipe(
+            Effect.map((sessions) =>
+              EnvironmentAuth.clientSessionLabel(
+                sessions.find((session) => session.current)?.client,
+              ),
+            ),
+            Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
+            // Channel is always derived server-side from runId so clients cannot target arbitrary waits.
+            Effect.flatMap((answeredBy) =>
+              workflows.signalActiveRun(
+                runId,
+                PRD_DISCUSSION_WORKFLOW_NAME,
+                `${PRD_DISCUSSION_INTERJECT_CHANNEL_PREFIX}${runId}`,
+                input.value,
+                {
+                  id: messageId,
+                  answeredBy,
+                  answeredBySession: currentSessionId,
+                },
+              ),
+            ),
+            Effect.map((delivery) => ({ delivery })),
+            Effect.mapError(toWorkflowRequestError),
+          );
+        },
+        [WS_METHODS.workflowsStored]: (input) =>
+          ensurePrdStorePrefix(input.prefix).pipe(
+            Effect.andThen(() =>
+              workflows.stored(input.prefix).pipe(
+                Effect.map((entries) => ({ entries })),
+                Effect.mapError(toWorkflowRequestError),
+              ),
+            ),
+          ),
+        [WS_METHODS.workflowsStoreSet]: (input) =>
+          ensurePrdStoreWriteKey(input.key).pipe(
+            Effect.andThen(() =>
+              workflows
+                .storeSetCas(input.key, input.value, input.expectedEtag)
+                .pipe(Effect.mapError(toWorkflowRequestError)),
+            ),
+          ),
+        [WS_METHODS.workflowsStoreDelete]: (input) =>
+          ensurePrdStoreWriteKey(input.key).pipe(
+            Effect.andThen(() =>
+              input.expectedEtag.trim() === ""
+                ? Effect.fail(
+                    new WorkflowRequestError({
+                      message: "Workflow store delete requires a non-empty expectedEtag.",
+                    }),
+                  )
+                : workflows
+                    .storeDeleteCas(input.key, input.expectedEtag)
+                    .pipe(Effect.mapError(toWorkflowRequestError)),
+            ),
+          ),
         [WS_METHODS.workflowsAnswer]: (input) =>
           serverAuth.listClientSessions(currentSessionId).pipe(
             Effect.map((sessions) =>

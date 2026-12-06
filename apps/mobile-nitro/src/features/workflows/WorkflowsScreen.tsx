@@ -33,6 +33,7 @@ import { SegmentedControl } from "../../ui/SegmentedControl.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { useForgeListTitle } from "../forge/forgeList.tsx";
 import { ListMessage } from "../forge/ForgeUI.tsx";
+import { PRD_DISCUSSION_WORKFLOW_NAME } from "./prdDiscussion.ts";
 import {
   timeAgo,
   WorkflowChip,
@@ -176,7 +177,8 @@ function EnvironmentRuns(props: {
   const selectedSplitDetail = useSelectedSplitDetail("PullRequests");
   const selectedRunKey =
     splitRole === "sidebar" &&
-    selectedSplitDetail?.name === "WorkflowRun" &&
+    (selectedSplitDetail?.name === "WorkflowRun" ||
+      selectedSplitDetail?.name === "PrdDiscussionRoom") &&
     typeof selectedSplitDetail.params.environmentId === "string" &&
     typeof selectedSplitDetail.params.runId === "string"
       ? `${selectedSplitDetail.params.environmentId}:${selectedSplitDetail.params.runId}`
@@ -223,13 +225,26 @@ function EnvironmentRuns(props: {
             node={node}
             selected={selectedRunKey === `${props.environmentId}:${node.run.runId}`}
             onOpenSubject={node.run.subject === undefined ? null : subjectOpener(node.run.subject)}
-            onOpen={() =>
+            onOpen={() => {
+              if (node.run.workflow === PRD_DISCUSSION_WORKFLOW_NAME) {
+                selectSplitDetail<DetailRoutes, "PrdDiscussionRoom">(
+                  navigation,
+                  splitRole,
+                  "PrdDiscussionRoom",
+                  {
+                    environmentId: props.environmentId,
+                    runId: node.run.runId,
+                    title: node.run.title || node.run.workflow,
+                  },
+                );
+                return;
+              }
               selectSplitDetail<DetailRoutes, "WorkflowRun">(navigation, splitRole, "WorkflowRun", {
                 environmentId: props.environmentId,
                 runId: node.run.runId,
                 title: node.run.workflow,
-              })
-            }
+              });
+            }}
           />
         ))
       )}

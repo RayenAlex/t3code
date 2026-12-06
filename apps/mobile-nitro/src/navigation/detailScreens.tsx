@@ -51,6 +51,9 @@ import { ProjectMemoryScreen } from "../features/memory/ProjectMemoryScreen.tsx"
 import { ThreadPullRequestsScreen } from "../features/thread/ThreadPullRequestsScreen.tsx";
 import { ThreadScreen } from "../features/thread/ThreadScreen.tsx";
 import { ThreadWorkspaceSheet } from "../features/thread/ThreadWorkspaceSheet.tsx";
+import { PrdDiscussionIssuesScreen } from "../features/workflows/PrdDiscussionIssuesScreen.tsx";
+import { PrdDiscussionRoomScreen } from "../features/workflows/PrdDiscussionRoomScreen.tsx";
+import { PrdDiscussionVerdictScreen } from "../features/workflows/PrdDiscussionVerdictScreen.tsx";
 import { WorkflowsScreen } from "../features/workflows/WorkflowsScreen.tsx";
 import { WorkflowRunScreen } from "../features/workflows/WorkflowRunScreen.tsx";
 import { WorkflowStepScreen } from "../features/workflows/WorkflowStepScreen.tsx";
@@ -284,6 +287,22 @@ export function detailScreens(m: MessageResolver) {
         name="WorkflowStep"
         component={WorkflowStepScreen}
         options={({ route }) => ({ title: route.params.title })}
+      />
+      <DetailStack.Screen
+        name="PrdDiscussionRoom"
+        component={PrdDiscussionRoomScreen}
+        getId={({ params }) => `${params.environmentId}:${params.runId}`}
+        options={({ route }) => ({ title: route.params.title })}
+      />
+      <DetailStack.Screen
+        name="PrdDiscussionIssues"
+        component={PrdDiscussionIssuesScreen}
+        options={{ title: m(msg("Issues & Divergence")) }}
+      />
+      <DetailStack.Screen
+        name="PrdDiscussionVerdict"
+        component={PrdDiscussionVerdictScreen}
+        options={{ title: m(msg("Verdict Gate")) }}
       />
       <DetailStack.Screen
         name="ThreadPullRequests"

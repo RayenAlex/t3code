@@ -34,6 +34,7 @@ import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/prefer
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { PRD_DISCUSSION_WORKFLOW_NAME } from "./prdDiscussion";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
 
 const TABS = [
@@ -182,10 +183,15 @@ function EnvironmentRuns(props: {
             node={node}
             onOpenSubject={node.run.subject === undefined ? null : subjectOpener(node.run.subject)}
             onOpen={() =>
-              navigation.navigate("WorkflowRun", {
-                environmentId: props.environmentId,
-                runId: node.run.runId,
-              })
+              navigation.navigate(
+                node.run.workflow === PRD_DISCUSSION_WORKFLOW_NAME
+                  ? "PrdDiscussionRoom"
+                  : "WorkflowRun",
+                {
+                  environmentId: props.environmentId,
+                  runId: node.run.runId,
+                },
+              )
             }
           />
         ))

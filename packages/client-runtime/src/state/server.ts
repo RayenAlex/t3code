@@ -1632,6 +1632,12 @@ export function createServerEnvironmentAtoms<R, E>(
     key: ({ environmentId, input }: { environmentId: EnvironmentId; input: { name: string } }) =>
       JSON.stringify([environmentId, input.name]),
   };
+  const workflowStoreScheduler = createAtomCommandScheduler();
+  const workflowStoreConcurrency = {
+    mode: "serial" as const,
+    key: ({ environmentId, input }: { environmentId: EnvironmentId; input: { key: string } }) =>
+      JSON.stringify([environmentId, input.key]),
+  };
   const welcome = (target: {
     readonly environmentId: EnvironmentId;
     readonly input: EnvironmentRpcInput<typeof WS_METHODS.subscribeServerLifecycle>;
@@ -1857,6 +1863,10 @@ export function createServerEnvironmentAtoms<R, E>(
         const snapshot = liveWorkflowSnapshot(environmentId);
         return Atom.make((get) => snapshot(get)?.definition?.revision);
       },
+    }),
+    workflowsStored: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:stored",
+      tag: WS_METHODS.workflowsStored,
     }),
     scheduledTasksLive: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:server:scheduled-tasks:live",
@@ -2186,6 +2196,37 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.scheduledTasksRotateWebhookToken,
       scheduler: configScheduler,
       concurrency: configConcurrency,
+    }),
+    startWorkflowRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:start",
+      tag: WS_METHODS.workflowsStart,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.workflow, input.idempotencyKey]),
+      },
+    }),
+    // Deduplicate strictly by messageId so concurrent interjections for the same run never coalesce.
+    signalWorkflowRun: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:signal",
+      tag: WS_METHODS.workflowsSignal,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify([environmentId, input.runId, input.messageId]),
+      },
+    }),
+    setWorkflowStoreEntry: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:store-set",
+      tag: WS_METHODS.workflowsStoreSet,
+      scheduler: workflowStoreScheduler,
+      concurrency: workflowStoreConcurrency,
+    }),
+    deleteWorkflowStoreEntry: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:workflows:store-delete",
+      tag: WS_METHODS.workflowsStoreDelete,
+      scheduler: workflowStoreScheduler,
+      concurrency: workflowStoreConcurrency,
     }),
     answerWorkflowQuestion: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:workflows:answer",
