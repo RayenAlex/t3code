@@ -97,7 +97,9 @@ export function StewardWorkbenchView({
 
   const [composingNew, setComposingNew] = useState(activeRun === null);
   const [configOpen, setConfigOpen] = useState(false);
-  const [selectedView, setSelectedView] = useState<StewardJourneyStage>("align");
+  const [selectedView, setSelectedView] = useState<StewardJourneyStage>(
+    parsed?.currentJourneyStage ?? "align",
+  );
   const [selectedProjectRoot, setSelectedProjectRoot] = useState<string>(
     projects[0]?.workspaceRoot ?? "",
   );

@@ -8,6 +8,7 @@ import { deriveActivitySnapshot, type LiveActivityAction } from "../../core/acti
 import { derivePlanSnapshot } from "../../core/plans";
 import { useDockCopy } from "../../host/panelContext";
 import type { PlanStep } from "../../host/types";
+import { parseStewardStepName } from "./stewardSteps";
 
 export interface SanitizedSubStep {
   readonly id: string;
@@ -151,13 +152,23 @@ function sanitizeLiveActionToHuman(
   }
 }
 
-function sanitizeSubStepLabel(label: string, copy: ReturnType<typeof useDockCopy>): string {
+const JSON_FIELD_RE = /"[\w-]+"\s*:/;
+const KNOWN_TOOL_RE =
+  /(?:^|\s)(?:(?:pnpm|npm|npx|bun|yarn|vp)\s+\S+|(?:vitest|jest|pytest)\b|(?:git|rg|node)\s+)/i;
+const COMMAND_LINE_RE =
+  /^[^\s"']{1,40}\s+(?:-{1,2}[\w-]+|https?:\/\/|@[\w./@-]+|(?:(?:[\w.@~-]+\/)+[\w.@~-]+|\w+)\.(?:sh|bash|zsh|py|rb|pl|js|mjs|cjs|ts|mts)\b)/;
+
+export function sanitizeSubStepLabel(label: string, copy: ReturnType<typeof useDockCopy>): string {
   const collapsed = label.replaceAll(/\s+/g, " ").trim();
   if (collapsed === "") return copy.stewardLiveActionWorking;
+  if (parseStewardStepName(collapsed) !== null) return copy.stewardLiveActionWorking;
+  const plain = collapsed.replaceAll("`", "");
   if (
     collapsed.startsWith("{") ||
     collapsed.startsWith("[") ||
-    /\b(?:pnpm|npm|vp\s+run|vitest|git\s+|rg\s+|node\s+)\b/i.test(collapsed)
+    JSON_FIELD_RE.test(plain) ||
+    KNOWN_TOOL_RE.test(plain) ||
+    COMMAND_LINE_RE.test(plain)
   ) {
     return sanitizeCommandDetailToHuman(collapsed, copy);
   }

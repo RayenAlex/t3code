@@ -35,7 +35,10 @@ import {
   saveStewardTeamConfigWithCas,
   validateTeamConfig,
 } from "../steward/teamConfigStore";
-import { sanitizeCommandDetailToHuman } from "../steward/useLiveThreadProgress";
+import {
+  sanitizeCommandDetailToHuman,
+  sanitizeSubStepLabel,
+} from "../steward/useLiveThreadProgress";
 import {
   CHIEF_STEWARD_BUNDLE,
   CHIEF_STEWARD_WORKFLOW_SOURCE,
@@ -271,5 +274,28 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     expect(sanitizeCommandDetailToHuman("curl -s https://secret.example/token=123", enCopy)).toBe(
       enCopy.stewardLiveCmdGeneric,
     );
+
+    const humanLabel = "通读定稿方案与隔离分支现状";
+    expect(sanitizeSubStepLabel(humanLabel, enCopy)).toBe(humanLabel);
+    expect(sanitizeSubStepLabel("✓ 标签筛选场景", enCopy)).toBe("✓ 标签筛选场景");
+    expect(
+      sanitizeSubStepLabel(
+        "curl -sS --data @/tmp/payload.json https://internal.example/hook",
+        enCopy,
+      ),
+    ).toBe(enCopy.stewardLiveCmdGeneric);
+    expect(sanitizeSubStepLabel("bash scripts/release.sh", enCopy)).toBe(
+      enCopy.stewardLiveCmdGeneric,
+    );
+    expect(sanitizeSubStepLabel("vp test run foo.test.ts", enCopy)).toBe(
+      enCopy.stewardLiveCmdTests,
+    );
+    expect(sanitizeSubStepLabel('健康检查返回 {"status":"ok"}', enCopy)).toBe(
+      enCopy.stewardLiveCmdGeneric,
+    );
+    expect(sanitizeSubStepLabel("build/runtime-verify/1/0", enCopy)).toBe(
+      enCopy.stewardLiveActionWorking,
+    );
+    expect(sanitizeSubStepLabel("   ", enCopy)).toBe(enCopy.stewardLiveActionWorking);
   });
 });

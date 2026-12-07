@@ -5,7 +5,7 @@ import { Button } from "../../../components/ui/button";
 import { useDockCopy } from "../../host/panelContext";
 import { ClockLabel } from "../../panels/session-glance/planTimingLabels";
 import type { StewardBuildSubStep } from "./stewardSchemas";
-import { useLiveThreadProgress } from "./useLiveThreadProgress";
+import { sanitizeSubStepLabel, useLiveThreadProgress } from "./useLiveThreadProgress";
 
 export interface StewardThreadOpenTarget {
   readonly environmentId: EnvironmentId;
@@ -47,7 +47,7 @@ export function StewardLivePanel({
       ? progress.subSteps
       : (fallbackSubSteps ?? []).map((step) => ({
           id: step.id,
-          label: step.label,
+          label: sanitizeSubStepLabel(step.label, copy),
           stage:
             step.status === "done"
               ? ("Done" as const)
