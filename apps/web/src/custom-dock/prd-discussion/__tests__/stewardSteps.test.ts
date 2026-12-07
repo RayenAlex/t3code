@@ -218,7 +218,16 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
   it("validates team config bounds (2..4 reviewers), fallback, and CAS persistence", async () => {
     const fallback = createDefaultStewardTeamConfig();
     expect(fallback.reviewers).toHaveLength(2);
-    expect(validateTeamConfig(fallback).ok).toBe(true);
+    const fallbackValidation = validateTeamConfig(fallback);
+    expect(fallbackValidation.ok).toBe(true);
+    expect(fallbackValidation.warnings).toEqual(["auditor_and_coder_both_default"]);
+
+    const auditorOnlyValidation = validateTeamConfig({
+      ...fallback,
+      auditor: { instanceId: "inst-b", model: "model-y" },
+    });
+    expect(auditorOnlyValidation.ok).toBe(true);
+    expect(auditorOnlyValidation.warnings).toEqual([]);
 
     expect(parseTeamConfigWithFallback(null).usedFallback).toBe(true);
     expect(

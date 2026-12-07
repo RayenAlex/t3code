@@ -33,15 +33,19 @@ export type TeamConfigValidationError =
   | "empty_reviewer_id"
   | "auditor_matches_coder";
 
+export type TeamConfigValidationWarning =
+  | "auditor_matches_coder"
+  | "auditor_and_coder_both_default";
+
 export interface TeamConfigValidationResult {
   readonly ok: boolean;
   readonly errors: ReadonlyArray<TeamConfigValidationError>;
-  readonly warnings: ReadonlyArray<"auditor_matches_coder">;
+  readonly warnings: ReadonlyArray<TeamConfigValidationWarning>;
 }
 
 export function validateTeamConfig(config: StewardTeamConfig): TeamConfigValidationResult {
   const errors: Array<TeamConfigValidationError> = [];
-  const warnings: Array<"auditor_matches_coder"> = [];
+  const warnings: Array<TeamConfigValidationWarning> = [];
 
   if (
     config.reviewers.length < STEWARD_REVIEWER_MIN ||
@@ -64,7 +68,9 @@ export function validateTeamConfig(config: StewardTeamConfig): TeamConfigValidat
     }
   }
 
-  if (config.coder !== undefined || config.auditor !== undefined) {
+  if (config.coder === undefined && config.auditor === undefined) {
+    warnings.push("auditor_and_coder_both_default");
+  } else {
     const writerKeys = config.coder !== undefined ? [toModelKey(config.coder)] : ["__default__"];
     const check = isAuditorIndependent(config.auditor, writerKeys);
     if (!check.independent) {

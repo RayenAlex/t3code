@@ -836,6 +836,13 @@ describe("Chief Steward Workbench", () => {
     const panel = () =>
       must(roster(screen.container).querySelector("[data-steward-team-config-panel]"));
     await expect.element(panel()).toBeVisible();
+    await expect
+      .element(must(panel().querySelector("[data-steward-both-default-hint]")))
+      .toBeVisible();
+    expect(textOf(panel().querySelector("[data-steward-both-default-hint]"))).toBe(
+      enCopy.stewardConfigBothDefaultHint,
+    );
+    expect(panel().querySelector("[data-steward-same-auditor-warning]")).toBeNull();
     await userEvent.click(must(panel().querySelector("[data-steward-add-reviewer]")));
 
     const seatC = () => must(panel().querySelector('[data-steward-reviewer-slot="arch-c"]'));
@@ -922,6 +929,7 @@ describe("Chief Steward Workbench", () => {
       ).toContain("gpt-6.2-sol"),
     );
     expect(panel().querySelector('[data-steward-reviewer-slot="arch-d"]')).toBeNull();
+    expect(panel().querySelector("[data-steward-both-default-hint]")).toBeNull();
     expect(rosterCards(screen.container)).not.toContain("reviewer:arch-d");
 
     await userEvent.fill(goalInput, REQUIREMENT);

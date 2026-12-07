@@ -1,5 +1,5 @@
 import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import { AlertTriangle, Check, Plus, X } from "lucide-react";
+import { AlertTriangle, Check, Info, Plus, X } from "lucide-react";
 import { useState } from "react";
 
 import { Button } from "../../../components/ui/button";
@@ -52,6 +52,7 @@ export function StewardTeamConfigPanel({
 
   const validation = validateTeamConfig(draft);
   const hasSameAuditorWarning = validation.warnings.includes("auditor_matches_coder");
+  const hasBothDefaultHint = validation.warnings.includes("auditor_and_coder_both_default");
 
   const handleAddReviewer = () => {
     if (draft.reviewers.length >= STEWARD_REVIEWER_MAX) return;
@@ -185,6 +186,17 @@ export function StewardTeamConfigPanel({
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>{copy.stewardConfigSameAuditorWarning}</span>
+        </div>
+      )}
+
+      {!hasSameAuditorWarning && hasBothDefaultHint && (
+        <div
+          role="status"
+          data-steward-both-default-hint=""
+          className="flex items-start gap-2 rounded-lg border border-info/35 bg-info/10 px-3 py-2 text-xs text-info-foreground"
+        >
+          <Info className="mt-0.5 size-3.5 shrink-0" />
+          <span>{copy.stewardConfigBothDefaultHint}</span>
         </div>
       )}
 

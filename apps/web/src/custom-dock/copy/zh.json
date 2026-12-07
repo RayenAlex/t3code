@@ -686,5 +686,6 @@
   "stewardRosterDoingCoderQueued": "待方案拍板后在隔离分支落地编码与实测。",
   "stewardRosterDoingAuditorDone": "已完成独立对照验收，确认代码与定稿契约完全一致。",
   "stewardRosterDoingAuditorRunning": "正在以未参与编码的独立视角逐条验收最终改动。",
-  "stewardRosterDoingAuditorQueued": "等实测全绿后以异构视角进行最终独立把关。"
+  "stewardRosterDoingAuditorQueued": "等实测全绿后以异构视角进行最终独立把关。",
+  "stewardConfigBothDefaultHint": "编码官与异构终审官目前都未单独指定，将共用同一环境默认模型；进入终审前会提醒你换选独立模型，建议现在为终审官先指定另一位模型。"
 }
