@@ -302,6 +302,12 @@
   "b1b6544a2908aef6": "Ärenden",
   "883cb1fd1467ce6f": "Användning",
   "88c67f948fc2492a": "Servern för den här miljön stöder inte projektminne ännu. Uppdatera och starta om dess T3 Code-server för att aktivera det.",
+  "59e61e665099eea4": "Av",
+  "872a83d507986e00": "Injicera eller spara inte användarminne.",
+  "4e9632c0e1b723b3": "Skrivskyddat",
+  "43c416bca5a6ba16": "Injicera sparat användarminne utan att tillåta skrivning.",
+  "fe4fed2d3fded5ff": "Auto",
+  "541a579efd0a7a4c": "Injicera användarminne och låt agenter uppdatera inställningar.",
   "a4656c0da1840e7b": [
     ["names"],
     " kräver ",
@@ -9436,12 +9442,9 @@
     " når den redan."
   ],
   "c318521a16601632": "Den här miljön går inte att nå just nu. Försök igen när den har anslutit igen.",
-  "8b845b5a3fe9099b": "Decision",
-  "8f1d538724a09a8f": "Lesson",
+  "8b845b5a3fe9099b": "Beslut",
+  "8f1d538724a09a8f": "Lärdom",
   "f2dee521643a122a": "Index",
-  "59e61e665099eea4": "Av",
-  "4e9632c0e1b723b3": "Skrivskyddat",
-  "fe4fed2d3fded5ff": "Auto",
   "9b0d69dc16755d85": "Injicera eller fånga inte projektminne.",
   "2e42f270c1f3168c": "Injicera befintligt projektminne i nya turer utan att fånga nya poster.",
   "621ccc7c7d8deeee": "Injicera projektminne och fånga beslut, lärdomar och indexposter asynkront.",
@@ -10472,18 +10475,18 @@
   "c49793ad30124210": "Maximera panelen",
   "624adfca6a962529": ["Återställ panelens storlek (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Maximera panelen (", ["shortcut"], ")"],
-  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "94760e59c8c972c2": ["+", ["count"], " minne"],
   "0aec74273ecac465": [
     [
       "count",
       "plural",
       {
-        "one": ["Captured ", ["count"], " project memory item"],
-        "other": ["Captured ", ["count"], " project memory items"]
+        "one": ["Fångade ", ["count"], " projektminnespost"],
+        "other": ["Fångade ", ["count"], " projektminnesposter"]
       }
     ]
   ],
-  "af581ff11e25ba19": "Capturing project memory in background…",
+  "af581ff11e25ba19": "Fångar projektminne i bakgrunden…",
   "6235ffd3f9e6e53e": "Urklipps-API:t är inte tillgängligt vid kopiering av planen.",
   "b2087513c8c98673": "Kunde inte kopiera planen till urklipp.",
   "4ec45d8f95fdcfe2": "Kunde inte kopiera planen",
@@ -11061,12 +11064,12 @@
       "count",
       "plural",
       {
-        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
-        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+        "one": ["Läste in projektminne · v", ["revision"], " · ", ["count"], " post"],
+        "other": ["Läste in projektminne · v", ["revision"], " · ", ["count"], " poster"]
       }
     ]
   ],
-  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
+  "150aa56af6e48ec5": "Frusen ögonblicksbild av projektminne injicerad i den här omgången.",
   "46a1f59b084a6fbe": "Startar",
   "9d5919ee08628e3e": "Körs",
   "e5a415ec6e6134ad": "I kö",
@@ -13286,6 +13289,10 @@
   "c437138069a08cb9": "Den här bilden är för stor eller saknar användbara mått. Försök spara den i stället.",
   "4f4ef19ac038646d": "Det går inte att kopiera bilder i den här webbläsaren.",
   "d884ad0270324bcf": "Bilden kunde inte konverteras till PNG.",
+  "537b57571e2cf774": "Fäst",
+  "ec227b93c2822a69": "Låst av checkpoint-återställning och kan inte återställas.",
+  "4a959ec3c1b2973f": "Låst efter återställning",
+  "4fc630d6b2bf647f": "Återställ",
   "77885ded62843051": ["Vald fil överskrider importgränsen på ", ["limit"], "."],
   "ee46afaceede2e48": ["v", ["revision"]],
   "36514f79e3e45b42": "Hanterad Markdown för projektminne",
@@ -13325,7 +13332,6 @@
   "d6944222aa3617ff": "Inga arkiverade projektminnesposter.",
   "d367cb034c2588d0": "Inga aktiva poster i den här kategorin ännu.",
   "1ec8eb9dc2aab3f6": "Stjärngraf",
-  "4fc630d6b2bf647f": "Återställ",
   "c6e1d4f94545dc5a": "Arkivera",
   "fcbce7a967704a9e": "Diff",
   "612aa299a2b444bd": "Läser in fler…",
@@ -13434,7 +13440,7 @@
   "475c4c931ec06067": "Ersatt av import",
   "f68bddf1e5686714": "Fångad",
   "ee98e60d90d9ac51": "Explicit anteckning",
-  "783a964f4b3e4042": "Agent replaced",
+  "783a964f4b3e4042": "Ersatt av agent",
   "fb29ebc48e4c7e32": "Manuell",
   "9da9910111507026": "Importerad",
   "4c55f95d7bf70897": "Kunde inte läsa inställningarna",
@@ -18238,9 +18244,9 @@
   "68ed8b9e3bc92b69": "Standardbehörigheter för nya trådar. Projekt kan åsidosätta dem.",
   "bd34acae7e784884": "Återställ standardbehörigheter till standard",
   "87116d3aa4641da2": "Standardbehörigheter",
-  "8cbe5c1f12b7d312": "User memory",
-  "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",
-  "55d23fbe6b932f1d": "Reset user memory mode to default",
+  "c822115fdafed523": "Kom ihåg projektöverskridande användarinställningar och vanor i lokala arbetsytor.",
+  "55d23fbe6b932f1d": "Återställ användarminnesläge till standard",
+  "8cbe5c1f12b7d312": "Användarminne",
   "5dd232f61ab522d2": "Pulla automatiskt",
   "5c38d73cf458df9c": "Håller projektets standardgren aktuell när utcheckningen inte har några lokala ändringar eller commits.",
   "46184b754fe5b194": "Håller standardgrenen aktuell när utcheckningen inte har några lokala ändringar eller commits. Projekt kan åsidosätta det.",
@@ -21491,6 +21497,7 @@
   "467875da50db85b7": "ny tråd projekt leverantör resonemang ansträngning reasoning effort",
   "7faaa0f1c83fec5b": "reserv agent leverantör slut på användning nya trådar fallback",
   "6d8e3d01a4c7a48f": "ny tråd standard körläge övervakad godkännanden godkänn ändringar automatiskt full åtkomst",
+  "a622a9343eb5fcb8": "användarminne projektöverskridande inställningar vanor arbetsytor av skrivskyddat auto",
   "07b88f0e514ec75b": "Färgschema",
   "814fc53dfb629524": "utseende ljust mörkt system läge",
   "8892e553d5365d77": "Teman",

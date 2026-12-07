@@ -134,6 +134,27 @@ export const ForwardCompatibleNullable = <Value extends Schema.Top>(value: Value
   );
 };
 
+export const ForwardCompatibleDefault = <Value extends Schema.Top>(
+  value: Value,
+  fallback: Value["Encoded"],
+) => {
+  const decodeValue = Schema.decodeUnknownOption(value as never);
+  return Schema.optionalKey(Schema.Unknown).pipe(
+    Schema.decodeTo(
+      value,
+      SchemaTransformation.transformOptional<Value["Encoded"], unknown>({
+        decode: (raw) =>
+          Option.some(
+            Option.isSome(raw) && Option.isSome(decodeValue(raw.value))
+              ? (raw.value as Value["Encoded"])
+              : fallback,
+          ),
+        encode: (raw) => raw,
+      }),
+    ),
+  );
+};
+
 /** Missing or unknown values decode to null; null encodes as absent for older clients requiring a literal. */
 export const OmittedWhenNull = <Value extends Schema.Top>(value: Value) => {
   const decodeValue = Schema.decodeUnknownOption(value as never);

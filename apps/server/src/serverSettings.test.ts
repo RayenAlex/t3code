@@ -1995,6 +1995,29 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
       assert.equal(yield* fileSystem.readFileString(serverConfig.settingsPath), broken);
     }).pipe(Effect.provide(layerServerSettings())),
   );
+
+  it.effect(
+    "falls back unknown userMemoryMode in settings.json to auto without resetting sibling settings",
+    () =>
+      Effect.gen(function* () {
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const fileSystem = yield* FileSystem.FileSystem;
+        const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+        yield* fileSystem.writeFileString(
+          serverConfig.settingsPath,
+          JSON.stringify({
+            userMemoryMode: "bogus",
+            defaultRuntimeMode: "full-access",
+            projectSettingsFolded: true,
+          }),
+        );
+
+        const settings = yield* serverSettings.getSettings;
+        assert.equal(settings.userMemoryMode, "auto");
+        assert.equal(settings.defaultRuntimeMode, "full-access");
+        assert.isTrue(settings.projectSettingsFolded);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
 });
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(

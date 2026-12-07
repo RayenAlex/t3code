@@ -304,6 +304,12 @@
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Uso",
   "88c67f948fc2492a": "O servidor deste ambiente ainda não oferece suporte à memória do projeto. Atualize e reinicie o servidor T3 Code para ativá-la.",
+  "59e61e665099eea4": "Desativado",
+  "872a83d507986e00": "Não injetar nem salvar memória do usuário.",
+  "4e9632c0e1b723b3": "Somente leitura",
+  "43c416bca5a6ba16": "Injetar a memória do usuário salva sem permitir gravações.",
+  "fe4fed2d3fded5ff": "Automático",
+  "541a579efd0a7a4c": "Injetar a memória do usuário e permitir que agentes atualizem preferências.",
   "a4656c0da1840e7b": [
     "Usar ",
     ["names"],
@@ -9520,12 +9526,9 @@
     " já o alcança."
   ],
   "c318521a16601632": "Não é possível acessar este ambiente agora. Tente novamente quando ele se reconectar.",
-  "8b845b5a3fe9099b": "Decision",
-  "8f1d538724a09a8f": "Lesson",
-  "f2dee521643a122a": "Index",
-  "59e61e665099eea4": "Desativado",
-  "4e9632c0e1b723b3": "Somente leitura",
-  "fe4fed2d3fded5ff": "Automático",
+  "8b845b5a3fe9099b": "Decisão",
+  "8f1d538724a09a8f": "Lição",
+  "f2dee521643a122a": "Índice",
   "9b0d69dc16755d85": "Não injetar nem capturar memória do projeto.",
   "2e42f270c1f3168c": "Injetar a memória existente do projeto em novos turnos sem capturar novos itens.",
   "621ccc7c7d8deeee": "Injetar a memória do projeto e capturar assincronamente decisões, lições e itens de índice.",
@@ -10552,18 +10555,18 @@
   "c49793ad30124210": "Maximizar painel",
   "624adfca6a962529": ["Restaurar tamanho do painel (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Maximizar painel (", ["shortcut"], ")"],
-  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "94760e59c8c972c2": ["+", ["count"], " memória"],
   "0aec74273ecac465": [
     [
       "count",
       "plural",
       {
-        "one": ["Captured ", ["count"], " project memory item"],
-        "other": ["Captured ", ["count"], " project memory items"]
+        "one": [["count"], " item de memória do projeto capturado"],
+        "other": [["count"], " itens de memória do projeto capturados"]
       }
     ]
   ],
-  "af581ff11e25ba19": "Capturing project memory in background…",
+  "af581ff11e25ba19": "Capturando memória do projeto em segundo plano…",
   "6235ffd3f9e6e53e": "A API da área de transferência não está disponível ao copiar o plano.",
   "b2087513c8c98673": "Falha ao copiar o plano para a área de transferência.",
   "4ec45d8f95fdcfe2": "Não foi possível copiar o plano",
@@ -11136,12 +11139,12 @@
       "count",
       "plural",
       {
-        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
-        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+        "one": ["Memória do projeto carregada · v", ["revision"], " · ", ["count"], " item"],
+        "other": ["Memória do projeto carregada · v", ["revision"], " · ", ["count"], " itens"]
       }
     ]
   ],
-  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
+  "150aa56af6e48ec5": "Snapshot congelado da memória do projeto injetado neste turno.",
   "46a1f59b084a6fbe": "Iniciando",
   "9d5919ee08628e3e": "Executando",
   "e5a415ec6e6134ad": "Na fila",
@@ -13381,6 +13384,10 @@
   "c437138069a08cb9": "Esta imagem é grande demais ou não tem dimensões utilizáveis. Tente salvá-la.",
   "4f4ef19ac038646d": "Não é possível copiar imagens neste navegador.",
   "d884ad0270324bcf": "Não foi possível converter a imagem para PNG.",
+  "537b57571e2cf774": "Fixado",
+  "ec227b93c2822a69": "Bloqueado pelo rollback de checkpoint e não pode ser restaurado.",
+  "4a959ec3c1b2973f": "Bloqueado após rollback",
+  "4fc630d6b2bf647f": "Restaurar",
   "77885ded62843051": ["O arquivo selecionado excede o limite de importação de ", ["limit"], "."],
   "ee46afaceede2e48": ["v", ["revision"]],
   "36514f79e3e45b42": "Markdown gerenciado da memória do projeto",
@@ -13420,7 +13427,6 @@
   "d6944222aa3617ff": "Nenhuma entrada arquivada na memória do projeto.",
   "d367cb034c2588d0": "Ainda não há entradas ativas nesta categoria.",
   "1ec8eb9dc2aab3f6": "Grafo estelar",
-  "4fc630d6b2bf647f": "Restaurar",
   "c6e1d4f94545dc5a": "Arquivar",
   "fcbce7a967704a9e": "Diff",
   "612aa299a2b444bd": "Carregando mais…",
@@ -13529,7 +13535,7 @@
   "475c4c931ec06067": "Substituído por importação",
   "f68bddf1e5686714": "Capturado",
   "ee98e60d90d9ac51": "Nota explícita",
-  "783a964f4b3e4042": "Agent replaced",
+  "783a964f4b3e4042": "Substituído pelo agente",
   "fb29ebc48e4c7e32": "Manual",
   "9da9910111507026": "Importado",
   "4c55f95d7bf70897": "Não foi possível ler as configurações",
@@ -18371,9 +18377,9 @@
   "68ed8b9e3bc92b69": "Permissões padrão para novas threads. Os projetos podem substituí-las.",
   "bd34acae7e784884": "Redefinir as permissões padrão para o padrão",
   "87116d3aa4641da2": "Permissões padrão",
-  "8cbe5c1f12b7d312": "User memory",
-  "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",
-  "55d23fbe6b932f1d": "Reset user memory mode to default",
+  "c822115fdafed523": "Lembrar preferências e hábitos do usuário entre projetos em espaços de trabalho locais.",
+  "55d23fbe6b932f1d": "Redefinir o modo de memória do usuário para o padrão",
+  "8cbe5c1f12b7d312": "Memória do usuário",
   "5dd232f61ab522d2": "Fazer pull automaticamente",
   "5c38d73cf458df9c": "Mantém o branch padrão deste projeto atualizado quando o checkout não tem alterações ou commits locais.",
   "46184b754fe5b194": "Mantém o branch padrão atualizado quando o checkout não tem alterações ou commits locais. Os projetos podem substituir isso.",
@@ -21620,6 +21626,7 @@
   "467875da50db85b7": "nova thread projeto provedor esforço de raciocínio",
   "7faaa0f1c83fec5b": "agente alternativo provedor limite de uso novas threads",
   "6d8e3d01a4c7a48f": "nova thread modo de execução padrão supervisionado aprovações aceitar edições automaticamente acesso total",
+  "a622a9343eb5fcb8": "memória do usuário entre projetos preferências hábitos espaços de trabalho desativado somente leitura automático",
   "07b88f0e514ec75b": "Esquema de cores",
   "814fc53dfb629524": "aparência clara escura sistema modo",
   "8892e553d5365d77": "Temas",

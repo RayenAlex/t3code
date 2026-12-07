@@ -25,12 +25,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import {
+  ACTIVE_MEMORY_RUN_STATUSES,
+  MAX_ANCESTRY_DEPTH,
+  collectParentThreadIds,
+  hasWorkflowWebhookInChain,
+  isActiveMemoryRunStatus,
+} from "../memory/MemoryIsolation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const DEFAULT_LOCAL_ENVIRONMENT_ID = "environment:local" as EnvironmentId;
-const MAX_ANCESTRY_DEPTH = 64;
-const MAX_WORKFLOW_ANCESTRY_DEPTH = 32;
-const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 const isUserMemoryError = Schema.is(UserMemoryError);
 
 export type UserMemoryAccessOperation = "snapshot_inject" | "mcp_read" | "mcp_write";
@@ -113,20 +117,6 @@ function parseThreadPayload(raw: string): ThreadPayloadShape {
   return {};
 }
 
-function collectParentThreadIds(payload: ThreadPayloadShape): ReadonlyArray<ThreadId> {
-  const parents: ThreadId[] = [];
-  const seen = new Set<string>();
-  const push = (candidate: unknown) => {
-    if (typeof candidate !== "string" || candidate.length === 0 || seen.has(candidate)) return;
-    seen.add(candidate);
-    parents.push(ThreadId.make(candidate));
-  };
-  push(payload.lineage?.parentThreadId);
-  push(payload.forkedFrom?.threadId);
-  push(payload.lineage?.rootThreadId);
-  return parents;
-}
-
 function denialMessage(reason: ProjectMemoryAccessDenialReason): string {
   switch (reason) {
     case "mode_off":
@@ -140,7 +130,7 @@ function denialMessage(reason: ProjectMemoryAccessDenialReason): string {
     case "link_origin":
       return "User memory is isolated from link-origin fenced tasks.";
     case "scratch_project":
-      return "User memory is available for scratch workspaces.";
+      return "User memory access is denied for this workspace.";
     case "unknown_project":
       return "User memory thread attribution is unknown or unavailable.";
     case "remote_environment":
@@ -237,59 +227,16 @@ const make = Effect.gen(function* () {
         provider
       FROM orchestration_v2_projection_runs
       WHERE thread_id = ${threadId}
-        AND status IN ('preparing', 'starting', 'running', 'waiting')
+        AND ${sql.in("status", ACTIVE_MEMORY_RUN_STATUSES)}
       ORDER BY ordinal DESC
       LIMIT 1
     `.pipe(
       Effect.map((rows) => {
         const row = rows[0];
-        if (row === undefined || !ACTIVE_RUN_STATUSES.has(row.status)) return null;
+        if (row === undefined || !isActiveMemoryRunStatus(row.status)) return null;
         return row;
       }),
     );
-
-  const hasWorkflowWebhookInChain = Effect.fnUntraced(function* (
-    threadId: ThreadId,
-    initialRunId: string | undefined,
-  ) {
-    const queue: string[] = [];
-    const seen = new Set<string>();
-    if (typeof initialRunId === "string" && initialRunId.length > 0) {
-      queue.push(initialRunId);
-    }
-    const stepRows = yield* sql<{ readonly runId: string }>`
-      SELECT DISTINCT run_id AS "runId"
-      FROM workflow_steps
-      WHERE thread_id = ${threadId}
-    `;
-    for (const row of stepRows) {
-      if (row.runId.length > 0) queue.push(row.runId);
-    }
-
-    while (queue.length > 0 && seen.size < MAX_WORKFLOW_ANCESTRY_DEPTH) {
-      const runId = queue.shift()!;
-      if (seen.has(runId)) continue;
-      seen.add(runId);
-      const rows = yield* sql<{
-        readonly idempotencyKey: string;
-        readonly parentRunId: string | null;
-      }>`
-        SELECT
-          idempotency_key AS "idempotencyKey",
-          parent_run_id AS "parentRunId"
-        FROM workflow_runs
-        WHERE run_id = ${runId}
-        LIMIT 1
-      `;
-      const row = rows[0];
-      if (row === undefined) continue;
-      if (row.idempotencyKey.startsWith("hook:")) return true;
-      if (row.parentRunId !== null && row.parentRunId.length > 0 && !seen.has(row.parentRunId)) {
-        queue.push(row.parentRunId);
-      }
-    }
-    return false;
-  });
 
   const hasWebhookTaskId = Effect.fnUntraced(function* (taskId: string) {
     const rows = yield* sql<{ readonly found: number }>`
@@ -324,6 +271,7 @@ const make = Effect.gen(function* () {
       { threadId: rootThreadId, prefetched: rootRow },
     ];
     const visited = new Set<string>();
+    const queued = new Set<string>([rootThreadId]);
     let detectedWebhook = false;
     let detectedLinkOrigin = false;
     let detectedDeparted = false;
@@ -389,7 +337,7 @@ const make = Effect.gen(function* () {
         if (
           webhookTasks.length > 0 ||
           webhookMessages.length > 0 ||
-          (yield* hasWorkflowWebhookInChain(next.threadId, payload.workflowRun?.runId))
+          (yield* hasWorkflowWebhookInChain(sql, next.threadId, payload.workflowRun?.runId))
         ) {
           detectedWebhook = true;
         }
@@ -412,7 +360,8 @@ const make = Effect.gen(function* () {
       }
 
       for (const parentId of collectParentThreadIds(payload)) {
-        if (!visited.has(parentId)) {
+        if (!queued.has(parentId)) {
+          queued.add(parentId);
           queue.push({ threadId: parentId });
         }
       }
@@ -421,6 +370,7 @@ const make = Effect.gen(function* () {
     if (detectedWebhook) return "external_webhook" as const;
     if (detectedLinkOrigin) return "link_origin" as const;
     if (detectedDeparted) return "remote_environment" as const;
+    if (queue.length > 0) return "guest_share" as const;
     return null;
   });
 
@@ -429,7 +379,7 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const localEnvironmentId = yield* resolveLocalEnvironmentId();
     const deny = (
-      reason: ProjectMemoryAccessDenialReason,
+      reason: Exclude<ProjectMemoryAccessDenialReason, "scratch_project">,
       extra?: {
         readonly mode?: UserMemoryMode | null;
         readonly threadId?: ThreadId | null;

@@ -1,3 +1,7 @@
+import {
+  USER_MEMORY_MODE_LABELS,
+  USER_MEMORY_MODE_OPTIONS,
+} from "@t3tools/client-runtime/project-memory";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_SERVER_SETTINGS,
@@ -26,10 +30,6 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { PULL_REQUEST_MERGE_METHOD_LABELS } from "../pullRequest/pullRequestDetail.logic";
 import { TraitsPicker } from "../chat/TraitsPicker";
-import {
-  PROJECT_MEMORY_MODE_DESCRIPTIONS,
-  PROJECT_MEMORY_MODE_LABELS,
-} from "../../state/projectMemory";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
@@ -452,8 +452,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
               serverScoped
               settingKeys={["userMemoryMode"]}
               mixed={mixedUserMemoryMode}
-              id="user-memory-mode"
-              title={gt`User memory`}
+              {...searchableSetting("user-memory-mode")}
               description={gt`Remember cross-project user preferences and habits across local workspaces.`}
               resetAction={
                 settings.userMemoryMode !== DEFAULT_USER_MEMORY_MODE ? (
@@ -474,16 +473,16 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
                     <SelectValue>
                       {mixedUserMemoryMode
                         ? gt({ context: "values differ across targets" })`Mixed`
-                        : m(PROJECT_MEMORY_MODE_LABELS[settings.userMemoryMode])}
+                        : m(USER_MEMORY_MODE_LABELS[settings.userMemoryMode])}
                     </SelectValue>
                   </SelectTrigger>
                   <SelectPopup align="end" alignItemWithTrigger={false}>
-                    {USER_MEMORY_MODES.map((mode) => (
-                      <SelectItem key={mode} value={mode} className="min-w-64">
+                    {USER_MEMORY_MODE_OPTIONS.map((option) => (
+                      <SelectItem key={option.mode} value={option.mode} className="min-w-64">
                         <div className="grid gap-0.5">
-                          <span className="font-medium">{m(PROJECT_MEMORY_MODE_LABELS[mode])}</span>
+                          <span className="font-medium">{m(option.label)}</span>
                           <span className="text-xs leading-4 text-muted-foreground">
-                            {m(PROJECT_MEMORY_MODE_DESCRIPTIONS[mode])}
+                            {m(option.description)}
                           </span>
                         </div>
                       </SelectItem>

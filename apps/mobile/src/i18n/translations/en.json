@@ -2950,6 +2950,9 @@
   "732ee0e54c1a3a7a": "default permissions",
   "be92b27f88d00bca": "response streaming",
   "1bc077d73c9484de": "browser access",
+  "dff11b161c075ca1": "user memory",
+  "9e09d40ef2078af9": "memory",
+  "ed8772fa45ac29c4": "preferences",
   "9ee8326c8132871d": "auto-settle",
   "e3e59889b55da4b1": "automations",
   "d1b6ae22b856c2b1": "schedule",
@@ -2963,7 +2966,6 @@
   "f415917ac79f4005": "delete project",
   "14667782b208ab22": "pin",
   "e2e81c75d9270baa": "project memory",
-  "9e09d40ef2078af9": "memory",
   "56dd442cf27bf0b9": "archive",
   "4dea9f4f2a3499b3": "pull requests",
   "0be5e0749250664d": "agent credits",
@@ -4823,6 +4825,9 @@
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Usage",
   "88c67f948fc2492a": "This environment's server does not support project memory yet. Update and restart its T3 Code server to enable it.",
+  "872a83d507986e00": "Do not inject or save user memory.",
+  "43c416bca5a6ba16": "Inject saved user memory without allowing writes.",
+  "541a579efd0a7a4c": "Inject user memory and allow agents to update preferences.",
   "a4656c0da1840e7b": [
     "Using ",
     ["names"],
@@ -12083,9 +12088,6 @@
       "v": "v"
     }
   ],
-  "872a83d507986e00": "Do not inject or save user memory.",
-  "43c416bca5a6ba16": "Inject saved user memory without allowing writes.",
-  "541a579efd0a7a4c": "Inject user memory and allow agents to update preferences.",
   "9a37cdfacc43fef7": [["subtitle"], " ", ["reason"]],
   "3df28e6504fad0c4": "Use the filter above to select a connected environment.",
   "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",

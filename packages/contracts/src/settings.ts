@@ -14,6 +14,7 @@ import * as Struct from "effect/Struct";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
   EnvironmentId,
+  ForwardCompatibleDefault,
   ForwardCompatibleNullable,
   CliArgsString,
   ForwardCompatibleOptional,
@@ -1844,9 +1845,7 @@ export const ServerSettings = Schema.Struct({
   projectMemoryMode: ProjectMemoryMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_MEMORY_MODE)),
   ),
-  userMemoryMode: UserMemoryMode.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_USER_MEMORY_MODE)),
-  ),
+  userMemoryMode: ForwardCompatibleDefault(UserMemoryMode, DEFAULT_USER_MEMORY_MODE),
   safeData: SafeDataSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 export type ServerSettings = typeof ServerSettings.Type;

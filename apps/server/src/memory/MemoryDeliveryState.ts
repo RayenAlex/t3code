@@ -66,13 +66,17 @@ export function nextDeliveryAction(input: {
   readonly nativeThreadId: string | null;
   readonly freshContext: boolean;
   readonly forceRedeliverIfAccepted: boolean;
+  readonly hasActiveEntries?: boolean | undefined;
 }): NextDeliveryAction {
   const { existing } = input;
   if (existing === null) return { kind: "rebuild" };
   if (existing.contentInvalidated) return { kind: "rebuild" };
   if (existing.generation !== input.currentGeneration) return { kind: "rebuild" };
   if (input.freshContext) return { kind: "rebuild" };
-  if (existing.entryCount === 0 || existing.renderedContent.length === 0) {
+  if (existing.entryCount === 0 && input.hasActiveEntries === true) {
+    return { kind: "rebuild" };
+  }
+  if (existing.renderedContent.length === 0) {
     return existing.deliveryState === "accepted" ? { kind: "empty" } : { kind: "rebuild" };
   }
   const nativeThreadChanged =

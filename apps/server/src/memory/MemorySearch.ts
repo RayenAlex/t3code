@@ -90,9 +90,6 @@ export function normalizePathPrefix(raw?: string): NormalizePathPrefixResult {
   if (segments.some((segment) => segment === "..")) {
     return { ok: false, reason: "Path prefix must not contain '..' segments." };
   }
-  if (cleaned === "/") {
-    return { ok: true, value: null };
-  }
   return {
     ok: true,
     value: {

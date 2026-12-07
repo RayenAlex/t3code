@@ -148,6 +148,7 @@ import Migration0134 from "./Migrations/134_DropCommandReceiptSequenceIndex.ts";
 import Migration0135 from "./Migrations/135_StripStoredToolOutputImageBytes.ts";
 import Migration0136 from "./Migrations/136_ProjectMemoryAgentAutonomy.ts";
 import Migration0137 from "./Migrations/137_UserMemory.ts";
+import Migration0138 from "./Migrations/138_MemoryRollbackAndIsolationHardening.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -288,6 +289,7 @@ const migrationEntries = [
   [135, "StripStoredToolOutputImageBytes", Migration0135],
   [136, "ProjectMemoryAgentAutonomy", Migration0136],
   [137, "UserMemory", Migration0137],
+  [138, "MemoryRollbackAndIsolationHardening", Migration0138],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

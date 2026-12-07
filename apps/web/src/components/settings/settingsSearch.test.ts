@@ -78,6 +78,11 @@ describe("searchSettings", () => {
         scope: "environment-defaults",
       });
     }
+    expect(searchSettings("user memory")[0]).toMatchObject({
+      id: "user-memory-mode",
+      to: "/settings/threads",
+      scope: "environment-defaults",
+    });
   });
 
   it("shows the Tools page in nav and search only when an environment has the Labs MCP gateway on", () => {

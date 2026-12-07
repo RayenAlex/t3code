@@ -5,6 +5,7 @@ import {
   PROJECT_MEMORY_MAX_SEARCH_QUERY_CHARS,
   PROJECT_MEMORY_MIN_DELETE_REASON_CHARS,
   TrimmedNonEmptyString,
+  USER_MEMORY_MAX_ENTRY_BODY_BYTES,
   USER_MEMORY_MAX_ENTRY_BODY_CHARS,
   USER_MEMORY_MAX_ENTRY_TITLE_CHARS,
   USER_MEMORY_MAX_GET_BATCH_IDS,
@@ -16,6 +17,7 @@ import {
   UserMemoryMode,
   UserMemorySource,
   UserMemoryTombstoneId,
+  isMaxUtf8Bytes,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -108,10 +110,13 @@ const UserMemoryGetTool = Tool.make("t3_user_memory_get", {
 
 const UserMemoryWriteTool = Tool.make("t3_user_memory_write", {
   description:
-    "Save a durable cross-project user preference, style rule, or workflow habit. Use project memory for repo-specific facts. Never store secrets.",
+    "Save a durable cross-project user preference, style rule, or workflow habit. Use project memory for repo-specific facts. Never store secrets. Superseding a pinned entry requires confirmPinned=true.",
   parameters: Schema.Struct({
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(USER_MEMORY_MAX_ENTRY_TITLE_CHARS)),
-    body: TrimmedNonEmptyString.check(Schema.isMaxLength(USER_MEMORY_MAX_ENTRY_BODY_CHARS)),
+    body: TrimmedNonEmptyString.check(
+      Schema.isMaxLength(USER_MEMORY_MAX_ENTRY_BODY_CHARS),
+      isMaxUtf8Bytes(USER_MEMORY_MAX_ENTRY_BODY_BYTES),
+    ),
     tags: Schema.optional(
       Schema.Array(
         TrimmedNonEmptyString.check(Schema.isMaxLength(USER_MEMORY_MAX_TAG_CHARS)),
@@ -119,6 +124,7 @@ const UserMemoryWriteTool = Tool.make("t3_user_memory_write", {
     ),
     pinned: Schema.optional(Schema.Boolean),
     supersedesEntryId: Schema.optional(UserMemoryEntryId),
+    confirmPinned: Schema.optional(Schema.Boolean),
   }),
   success: Schema.Struct({
     entry: UserMemoryEntryOutput,
@@ -153,7 +159,10 @@ const UserMemoryDeleteTool = Tool.make("t3_user_memory_delete", {
     replacement: Schema.optional(
       Schema.Struct({
         title: TrimmedNonEmptyString.check(Schema.isMaxLength(USER_MEMORY_MAX_ENTRY_TITLE_CHARS)),
-        body: TrimmedNonEmptyString.check(Schema.isMaxLength(USER_MEMORY_MAX_ENTRY_BODY_CHARS)),
+        body: TrimmedNonEmptyString.check(
+          Schema.isMaxLength(USER_MEMORY_MAX_ENTRY_BODY_CHARS),
+          isMaxUtf8Bytes(USER_MEMORY_MAX_ENTRY_BODY_BYTES),
+        ),
         tags: Schema.optional(
           Schema.Array(
             TrimmedNonEmptyString.check(Schema.isMaxLength(USER_MEMORY_MAX_TAG_CHARS)),

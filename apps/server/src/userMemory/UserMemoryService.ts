@@ -51,6 +51,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { nextDeliveryAction } from "../memory/MemoryDeliveryState.ts";
 import {
   hasGuestShareInAncestryInTx,
+  isActiveMemoryRunStatus,
   recordThreadExposureInTx,
 } from "../memory/MemoryIsolation.ts";
 import {
@@ -79,6 +80,14 @@ const encodeStoredStringArray = Schema.encodeSync(StoredStringArraySchema);
 const decodeStoredStringArray = Schema.decodeUnknownSync(StoredStringArraySchema);
 const encodeStoredSource = Schema.encodeSync(StoredSourceSchema);
 const decodeStoredSource = Schema.decodeUnknownSync(StoredSourceSchema);
+
+function decodeStoredStringArraySafe(raw: string): ReadonlyArray<string> {
+  try {
+    return decodeStoredStringArray(raw);
+  } catch {
+    return [];
+  }
+}
 
 export interface UserMemorySearchHit {
   readonly id: UserMemoryEntryId;
@@ -174,6 +183,7 @@ interface FrozenSnapshotDbRow {
   readonly byteLength: number;
   readonly renderedContent: string;
   readonly deliveryNonce: string | null;
+  readonly deliveryAttempted?: number | null;
   readonly contentInvalidated: number;
   readonly frozenAt: string;
   readonly lastDeliveredAt: string | null;
@@ -285,6 +295,729 @@ function normalizeTags(raw: ReadonlyArray<string> | undefined): ReadonlyArray<st
   return out;
 }
 
+const readStateOptionalWithSql = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  environmentId: EnvironmentId,
+) {
+  const rows = yield* sql<StateRow>`
+    SELECT
+      environment_id AS "environmentId",
+      revision,
+      generation,
+      updated_at AS "updatedAt"
+    FROM user_memory_state
+    WHERE environment_id = ${environmentId}
+    LIMIT 1
+  `;
+  const row = rows[0];
+  return row === undefined
+    ? null
+    : {
+        ...row,
+        revision: Number(row.revision),
+        generation: Number(row.generation),
+      };
+});
+
+const ensureAndReadStateWithSql = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  environmentId: EnvironmentId,
+  now: string,
+) {
+  yield* sql`
+    INSERT INTO user_memory_state (environment_id, revision, generation, updated_at)
+    VALUES (${environmentId}, 0, 0, ${now})
+    ON CONFLICT (environment_id) DO NOTHING
+  `;
+  const state = yield* readStateOptionalWithSql(sql, environmentId);
+  if (state === null) {
+    return yield* new UserMemoryError({
+      code: "storage_error",
+      message: "Failed to initialize user memory state row.",
+    });
+  }
+  return state;
+});
+
+const selectActiveEntriesWithSql = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  environmentId: EnvironmentId,
+) {
+  const rows = yield* sql<EntryDbRow>`
+    SELECT
+      entry_id AS "entryId",
+      status,
+      pinned,
+      pinned_at AS "pinnedAt",
+      last_recalled_at AS "lastRecalledAt",
+      title,
+      body,
+      tags_json AS "tagsJson",
+      source_json AS "sourceJson",
+      supersedes_entry_id AS "supersedesEntryId",
+      superseded_by_entry_id AS "supersededByEntryId",
+      archive_reason AS "archiveReason",
+      archived_at AS "archivedAt",
+      revision,
+      generation,
+      created_at AS "createdAt",
+      updated_at AS "updatedAt"
+    FROM user_memory_entries
+    WHERE environment_id = ${environmentId}
+      AND status = 'active'
+    ORDER BY updated_at ASC, revision ASC, entry_id ASC
+  `;
+  return rows.map((row) => decodeDbEntry(row) as UserMemoryActiveEntry);
+});
+
+const enforceActiveBudgetWithSql = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly revision: number;
+    readonly generation: number;
+    readonly now: string;
+    readonly protectedIds?: ReadonlySet<string> | undefined;
+  },
+) {
+  const activeEntries = yield* selectActiveEntriesWithSql(sql, input.environmentId);
+  const archivedRows = yield* sql<{ readonly count: number }>`
+    SELECT COUNT(*) AS count
+    FROM user_memory_entries
+    WHERE environment_id = ${input.environmentId}
+      AND status = 'archived'
+  `;
+  const layout = layoutUserMemorySnapshot({
+    revision: input.revision,
+    generation: input.generation,
+    entries: activeEntries,
+    archivedCount: Number(archivedRows[0]?.count ?? 0),
+    protectedIds: input.protectedIds,
+  });
+
+  if (layout.demotedPinnedIds.length > 0) {
+    yield* sql`
+      UPDATE user_memory_entries
+      SET
+        pinned = 0,
+        pinned_at = NULL,
+        pinned_by_thread_id = NULL,
+        pinned_by_run_id = NULL,
+        updated_at = ${input.now},
+        revision = ${input.revision}
+      WHERE environment_id = ${input.environmentId}
+        AND ${sql.in("entry_id", layout.demotedPinnedIds)}
+        AND status = 'active'
+    `;
+    yield* sql`
+      DELETE FROM user_memory_pin_claims
+      WHERE environment_id = ${input.environmentId}
+        AND ${sql.in("entry_id", layout.demotedPinnedIds)}
+    `;
+  }
+  if (layout.evictedActiveIds.length > 0) {
+    // Permanent archive retention: overflow is moved to archived, never auto hard-deleted.
+    yield* sql`
+      UPDATE user_memory_entries
+      SET
+        status = 'archived',
+        pinned = 0,
+        pinned_at = NULL,
+        pinned_by_thread_id = NULL,
+        pinned_by_run_id = NULL,
+        archive_reason = 'budget_evicted',
+        archived_at = ${input.now},
+        updated_at = ${input.now},
+        revision = ${input.revision}
+      WHERE environment_id = ${input.environmentId}
+        AND ${sql.in("entry_id", layout.evictedActiveIds)}
+        AND status = 'active'
+    `;
+    yield* sql`
+      DELETE FROM user_memory_pin_claims
+      WHERE environment_id = ${input.environmentId}
+        AND ${sql.in("entry_id", layout.evictedActiveIds)}
+    `;
+  }
+  return {
+    demotedPinnedIds: layout.demotedPinnedIds.map((id) => UserMemoryEntryId.make(id)),
+    evictedEntryIds: layout.evictedActiveIds.map((id) => UserMemoryEntryId.make(id)),
+  };
+});
+
+const invalidateFrozenSnapshotsReferencingEntriesInTx = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly entryIds: ReadonlySet<string>;
+    readonly now: string;
+  },
+) {
+  if (input.entryIds.size === 0) {
+    return 0;
+  }
+  const snapshotRows = yield* sql<{
+    readonly threadId: string;
+    readonly appProviderThreadId: string;
+    readonly providerInstanceId: string;
+    readonly entryIdsJson: string;
+  }>`
+    SELECT
+      thread_id AS "threadId",
+      app_provider_thread_id AS "appProviderThreadId",
+      provider_instance_id AS "providerInstanceId",
+      entry_ids_json AS "entryIdsJson"
+    FROM user_memory_frozen_snapshots
+    WHERE environment_id = ${input.environmentId}
+      AND content_invalidated = 0
+  `;
+  let invalidatedSnapshotCount = 0;
+  for (const snap of snapshotRows) {
+    const snapIds = decodeStoredStringArraySafe(snap.entryIdsJson);
+    if (snapIds.some((id) => input.entryIds.has(id))) {
+      yield* sql`
+        UPDATE user_memory_frozen_snapshots
+        SET
+          content_invalidated = 1,
+          delivery_nonce = NULL,
+          delivery_state = 'redeliverable-after-compaction',
+          rendered_content = '',
+          entry_count = 0,
+          byte_length = 0,
+          updated_at = ${input.now}
+        WHERE environment_id = ${input.environmentId}
+          AND thread_id = ${snap.threadId}
+          AND app_provider_thread_id = ${snap.appProviderThreadId}
+          AND provider_instance_id = ${snap.providerInstanceId}
+      `;
+      invalidatedSnapshotCount += 1;
+    }
+  }
+  return invalidatedSnapshotCount;
+});
+
+export interface UserMemorySearchQueryRow extends EntryDbRow {
+  readonly totalMatched: number;
+  readonly matchScore: number;
+}
+
+export const searchEntriesQuery = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly statusFilter: "all" | "active" | "archived";
+    readonly useFts: boolean;
+    readonly ftsMatch: string | null;
+    readonly allTerms: ReadonlyArray<string>;
+    readonly termsJson: string;
+    readonly limit: number;
+  },
+) => {
+  const ftsCandidatePredicate =
+    input.useFts && input.ftsMatch !== null
+      ? sql`
+          AND e.entry_id IN (
+            SELECT d.entry_id
+            FROM user_memory_search_fts
+            CROSS JOIN user_memory_search_docs AS d
+            WHERE user_memory_search_fts.rowid = d.doc_id
+              AND user_memory_search_fts MATCH ${input.ftsMatch}
+              AND d.environment_id = ${input.environmentId}
+          )
+        `
+      : sql``;
+
+  const termsPredicate =
+    input.allTerms.length === 0
+      ? sql``
+      : sql`
+          AND NOT EXISTS (
+            SELECT 1
+            FROM json_each(${input.termsJson}) AS t
+            WHERE instr(lower(replace(replace(e.title, char(8217), ''''), char(8216), '''')), t.value) = 0
+              AND instr(lower(replace(replace(e.body,  char(8217), ''''), char(8216), '''')), t.value) = 0
+              AND NOT EXISTS (
+                SELECT 1 FROM json_each(e.tags_json) AS tg
+                WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), t.value) > 0
+              )
+          )
+        `;
+
+  const scoreExpr =
+    input.allTerms.length === 0
+      ? sql`0`
+      : sql`COALESCE((
+          SELECT SUM(
+            CASE WHEN instr(lower(replace(replace(e.title, char(8217), ''''), char(8216), '''')), t.value) > 0 THEN 6 ELSE 0 END +
+            CASE WHEN EXISTS (
+              SELECT 1 FROM json_each(e.tags_json) AS tg
+              WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), t.value) > 0
+            ) THEN 4 ELSE 0 END +
+            CASE WHEN instr(lower(replace(replace(e.body,  char(8217), ''''), char(8216), '''')), t.value) > 0 THEN 2 ELSE 0 END
+          )
+          FROM json_each(${input.termsJson}) AS t
+        ), 0)`;
+
+  return sql<UserMemorySearchQueryRow>`
+    WITH matched AS (
+      SELECT
+        e.entry_id AS "entryId",
+        e.status,
+        e.pinned,
+        e.pinned_at AS "pinnedAt",
+        e.last_recalled_at AS "lastRecalledAt",
+        e.title,
+        e.body,
+        e.tags_json AS "tagsJson",
+        e.source_json AS "sourceJson",
+        e.supersedes_entry_id AS "supersedesEntryId",
+        e.superseded_by_entry_id AS "supersededByEntryId",
+        e.archive_reason AS "archiveReason",
+        e.archived_at AS "archivedAt",
+        e.revision,
+        e.generation,
+        e.created_at AS "createdAt",
+        e.updated_at AS "updatedAt",
+        (${scoreExpr}) AS "matchScore"
+      FROM user_memory_entries AS e
+      WHERE e.environment_id = ${input.environmentId}
+        ${input.statusFilter === "all" ? sql`` : sql`AND e.status = ${input.statusFilter}`}
+        ${ftsCandidatePredicate}
+        ${termsPredicate}
+    )
+    SELECT
+      m.*,
+      COUNT(*) OVER() AS "totalMatched"
+    FROM matched AS m
+    ORDER BY
+      m."matchScore" DESC,
+      CASE WHEN m.status = 'active' THEN 0 ELSE 1 END ASC,
+      m.pinned DESC,
+      m."updatedAt" DESC,
+      m."entryId" DESC
+    LIMIT ${input.limit}
+  `;
+};
+
+/** Marks runs as rollback_pending before external Git/provider revert to block racing user-memory writes. */
+export const markUserMemoryRunsRollbackPendingInTx = Effect.fn(
+  "UserMemoryService.markRunsRollbackPendingInTx",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly runIds: ReadonlyArray<RunId>;
+    readonly now?: string;
+  },
+) {
+  if (input.runIds.length === 0) return;
+  const now = input.now ?? DateTime.formatIso(yield* DateTime.now);
+  for (const runId of input.runIds) {
+    yield* sql`
+      INSERT INTO user_memory_rollback_pending (thread_id, run_id, created_at, reverted_at)
+      VALUES (${input.threadId}, ${runId}, ${now}, NULL)
+      ON CONFLICT (thread_id, run_id) DO NOTHING
+    `;
+  }
+});
+
+/** Clears pending rollback markers when external rollback aborts before retiring the runs. */
+export const clearUserMemoryRunsRollbackPendingInTx = Effect.fn(
+  "UserMemoryService.clearRunsRollbackPendingInTx",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly runIds: ReadonlyArray<RunId>;
+  },
+) {
+  if (input.runIds.length === 0) return;
+  yield* sql`
+    DELETE FROM user_memory_rollback_pending
+    WHERE thread_id = ${input.threadId}
+      AND ${sql.in("run_id", input.runIds)}
+      AND reverted_at IS NULL
+  `;
+});
+
+const markUserMemoryRunsRollbackRevertedInTx = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly runIds: ReadonlyArray<RunId>;
+    readonly now: string;
+  },
+) {
+  if (input.runIds.length === 0) return;
+  for (const runId of input.runIds) {
+    yield* sql`
+      INSERT INTO user_memory_rollback_pending (thread_id, run_id, created_at, reverted_at)
+      VALUES (${input.threadId}, ${runId}, ${input.now}, ${input.now})
+      ON CONFLICT (thread_id, run_id) DO UPDATE SET
+        reverted_at = COALESCE(user_memory_rollback_pending.reverted_at, excluded.reverted_at)
+    `;
+  }
+});
+
+/**
+ * Inside the enclosing transaction, archives committed user-memory writes/replacements attributed to
+ * rolled-back runs, preserves tombstones with rollback metadata, bumps environment revision, and
+ * invalidates frozen snapshots referencing any reverted entry.
+ */
+export const revertUserMemoryRolledBackRunsInTx = Effect.fn(
+  "UserMemoryService.revertRolledBackRunsInTx",
+)(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly runIds: ReadonlyArray<RunId>;
+    readonly now: string;
+  },
+) {
+  if (input.runIds.length === 0) {
+    return {
+      revertedEntryCount: 0,
+      invalidatedSnapshotCount: 0,
+    };
+  }
+
+  yield* markUserMemoryRunsRollbackRevertedInTx(sql, {
+    threadId: input.threadId,
+    runIds: input.runIds,
+    now: input.now,
+  });
+
+  yield* sql`
+    UPDATE user_memory_tombstones
+    SET delete_run_reverted_at = COALESCE(delete_run_reverted_at, ${input.now})
+    WHERE deleted_by_thread_id = ${input.threadId}
+      AND ${sql.in("deleted_by_run_id", input.runIds)}
+  `;
+
+  const affectedEntries = yield* sql<{
+    readonly environmentId: string;
+    readonly entryId: string;
+    readonly status: "active" | "archived";
+    readonly archiveReason: string | null;
+  }>`
+    SELECT
+      environment_id AS "environmentId",
+      entry_id AS "entryId",
+      status,
+      archive_reason AS "archiveReason"
+    FROM user_memory_entries
+    WHERE origin_thread_id = ${input.threadId}
+      AND ${sql.in("origin_run_id", input.runIds)}
+      AND source_kind IN ('explicit', 'agent_replace')
+      AND (
+        status = 'active'
+        OR (status = 'archived' AND COALESCE(archive_reason, '') <> 'rollback_reverted')
+      )
+  `;
+
+  const pinClaimRows = yield* sql<{
+    readonly environmentId: string;
+    readonly entryId: string;
+  }>`
+    SELECT DISTINCT
+      c.environment_id AS "environmentId",
+      c.entry_id AS "entryId"
+    FROM user_memory_pin_claims AS c
+    JOIN user_memory_entries AS e
+      ON e.environment_id = c.environment_id
+      AND e.entry_id = c.entry_id
+    WHERE c.thread_id = ${input.threadId}
+      AND ${sql.in("c.run_id", input.runIds)}
+      AND e.status = 'active'
+      AND e.pinned = 1
+  `;
+
+  const pinUpgradeEntries = yield* sql<{
+    readonly environmentId: string;
+    readonly entryId: string;
+  }>`
+    SELECT
+      environment_id AS "environmentId",
+      entry_id AS "entryId"
+    FROM user_memory_entries
+    WHERE pinned_by_thread_id = ${input.threadId}
+      AND ${sql.in("pinned_by_run_id", input.runIds)}
+      AND status = 'active'
+      AND pinned = 1
+  `;
+
+  yield* sql`
+    DELETE FROM user_memory_pin_claims
+    WHERE thread_id = ${input.threadId}
+      AND ${sql.in("run_id", input.runIds)}
+  `;
+
+  const supersededByRunEnvRows = yield* sql<{ readonly environmentId: string }>`
+    SELECT DISTINCT environment_id AS "environmentId"
+    FROM user_memory_entries
+    WHERE superseded_by_thread_id = ${input.threadId}
+      AND ${sql.in("superseded_by_run_id", input.runIds)}
+      AND status = 'archived'
+      AND archive_reason = 'superseded'
+  `;
+
+  const grouped = new Map<
+    string,
+    {
+      readonly environmentId: EnvironmentId;
+      readonly activeEntryIds: Array<string>;
+      readonly archivedEntryIds: Array<string>;
+      readonly pinUpgradeEntryIds: Array<string>;
+    }
+  >();
+  const ensureGroup = (environmentId: string) => {
+    let group = grouped.get(environmentId);
+    if (group === undefined) {
+      group = {
+        environmentId: environmentId as EnvironmentId,
+        activeEntryIds: [],
+        archivedEntryIds: [],
+        pinUpgradeEntryIds: [],
+      };
+      grouped.set(environmentId, group);
+    }
+    return group;
+  };
+  for (const row of affectedEntries) {
+    const group = ensureGroup(row.environmentId);
+    if (row.status === "active") {
+      group.activeEntryIds.push(row.entryId);
+    } else {
+      group.archivedEntryIds.push(row.entryId);
+    }
+  }
+  const seenPinUpgrades = new Set<string>();
+  for (const row of [...pinClaimRows, ...pinUpgradeEntries]) {
+    const key = `${row.environmentId}\0${row.entryId}`;
+    if (seenPinUpgrades.has(key)) continue;
+    seenPinUpgrades.add(key);
+    ensureGroup(row.environmentId).pinUpgradeEntryIds.push(row.entryId);
+  }
+  for (const row of supersededByRunEnvRows) {
+    ensureGroup(row.environmentId);
+  }
+
+  let revertedEntryCount = 0;
+  let invalidatedSnapshotCount = 0;
+  for (const group of grouped.values()) {
+    const state = yield* ensureAndReadStateWithSql(sql, group.environmentId, input.now);
+    const nextRevision = state.revision + 1;
+    if (group.activeEntryIds.length > 0) {
+      yield* sql`
+        UPDATE user_memory_entries
+        SET
+          status = 'archived',
+          pinned = 0,
+          pinned_at = NULL,
+          pinned_by_thread_id = NULL,
+          pinned_by_run_id = NULL,
+          archive_reason = 'rollback_reverted',
+          archived_at = ${input.now},
+          updated_at = ${input.now},
+          revision = ${nextRevision}
+        WHERE environment_id = ${group.environmentId}
+          AND ${sql.in("entry_id", group.activeEntryIds)}
+          AND status = 'active'
+      `;
+    }
+    if (group.archivedEntryIds.length > 0) {
+      yield* sql`
+        UPDATE user_memory_entries
+        SET
+          archive_reason = 'rollback_reverted',
+          pinned = 0,
+          pinned_at = NULL,
+          pinned_by_thread_id = NULL,
+          pinned_by_run_id = NULL,
+          updated_at = ${input.now},
+          revision = ${nextRevision}
+        WHERE environment_id = ${group.environmentId}
+          AND ${sql.in("entry_id", group.archivedEntryIds)}
+          AND status = 'archived'
+      `;
+    }
+
+    const revertedIds = [...group.activeEntryIds, ...group.archivedEntryIds];
+    if (revertedIds.length > 0) {
+      yield* sql`
+        DELETE FROM user_memory_pin_claims
+        WHERE environment_id = ${group.environmentId}
+          AND ${sql.in("entry_id", revertedIds)}
+      `;
+    }
+    const revertedIdSet = new Set(revertedIds);
+    const candidateUnpinIds = group.pinUpgradeEntryIds.filter((id) => !revertedIdSet.has(id));
+    let revertedPinIds: ReadonlyArray<string> = [];
+    if (candidateUnpinIds.length > 0) {
+      const survivingClaimRows = yield* sql<{
+        readonly entryId: string;
+        readonly threadId: string;
+        readonly runId: string;
+      }>`
+        SELECT
+          entry_id AS "entryId",
+          thread_id AS "threadId",
+          run_id AS "runId"
+        FROM user_memory_pin_claims
+        WHERE environment_id = ${group.environmentId}
+          AND ${sql.in("entry_id", candidateUnpinIds)}
+      `;
+      const survivingByEntry = new Map<
+        string,
+        { readonly threadId: string; readonly runId: string }
+      >();
+      for (const claim of survivingClaimRows) {
+        if (!survivingByEntry.has(claim.entryId)) {
+          survivingByEntry.set(claim.entryId, {
+            threadId: claim.threadId,
+            runId: claim.runId,
+          });
+        }
+      }
+      for (const [entryId, claim] of survivingByEntry) {
+        yield* sql`
+          UPDATE user_memory_entries
+          SET
+            pinned_by_thread_id = ${claim.threadId},
+            pinned_by_run_id = ${claim.runId}
+          WHERE environment_id = ${group.environmentId}
+            AND entry_id = ${entryId}
+            AND status = 'active'
+            AND pinned = 1
+        `;
+      }
+      const unpinIds = candidateUnpinIds.filter((id) => !survivingByEntry.has(id));
+      if (unpinIds.length > 0) {
+        const unpinnedRows = yield* sql<{ readonly entryId: string }>`
+          UPDATE user_memory_entries
+          SET
+            pinned = 0,
+            pinned_at = NULL,
+            pinned_by_thread_id = NULL,
+            pinned_by_run_id = NULL,
+            updated_at = ${input.now},
+            revision = ${nextRevision}
+          WHERE environment_id = ${group.environmentId}
+            AND ${sql.in("entry_id", unpinIds)}
+            AND status = 'active'
+            AND pinned = 1
+          RETURNING entry_id AS "entryId"
+        `;
+        revertedPinIds = unpinnedRows.map((row) => row.entryId);
+      }
+    }
+
+    // Restore active entries superseded by a reverted entry or a rolled-back dedupe supersede,
+    // unless tombstoned, rolled back, or already duplicated by another surviving active entry.
+    const runIdSet = new Set<string>(input.runIds);
+    const supersedeMatchClause =
+      revertedIds.length > 0
+        ? sql`(
+            ${sql.in("superseded_by_entry_id", revertedIds)}
+            OR (
+              superseded_by_thread_id = ${input.threadId}
+              AND ${sql.in("superseded_by_run_id", input.runIds)}
+            )
+          )`
+        : sql`(
+            superseded_by_thread_id = ${input.threadId}
+            AND ${sql.in("superseded_by_run_id", input.runIds)}
+          )`;
+    const supersededPredecessors = yield* sql<{
+      readonly entryId: string;
+      readonly originThreadId: string | null;
+      readonly originRunId: string | null;
+    }>`
+      SELECT
+        entry_id AS "entryId",
+        origin_thread_id AS "originThreadId",
+        origin_run_id AS "originRunId"
+      FROM user_memory_entries
+      WHERE environment_id = ${group.environmentId}
+        AND status = 'archived'
+        AND archive_reason = 'superseded'
+        AND ${supersedeMatchClause}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM user_memory_tombstones AS tb
+          WHERE tb.environment_id = user_memory_entries.environment_id
+            AND tb.deleted_entry_id = user_memory_entries.entry_id
+        )
+        AND NOT EXISTS (
+          SELECT 1
+          FROM user_memory_entries AS act
+          WHERE act.environment_id = user_memory_entries.environment_id
+            AND act.status = 'active'
+            AND act.content_hash = user_memory_entries.content_hash
+            AND act.entry_id <> user_memory_entries.entry_id
+        )
+    `;
+    const restoredPredecessorIds = supersededPredecessors
+      .filter(
+        (row) =>
+          row.originThreadId !== input.threadId ||
+          row.originRunId === null ||
+          !runIdSet.has(row.originRunId),
+      )
+      .map((row) => row.entryId);
+
+    let evictedOnRestoreIds: ReadonlyArray<UserMemoryEntryId> = [];
+    if (restoredPredecessorIds.length > 0) {
+      yield* sql`
+        UPDATE user_memory_entries
+        SET
+          status = 'active',
+          archive_reason = NULL,
+          archived_at = NULL,
+          superseded_by_entry_id = NULL,
+          superseded_by_thread_id = NULL,
+          superseded_by_run_id = NULL,
+          generation = ${state.generation},
+          updated_at = ${input.now},
+          revision = ${nextRevision}
+        WHERE environment_id = ${group.environmentId}
+          AND ${sql.in("entry_id", restoredPredecessorIds)}
+          AND status = 'archived'
+          AND archive_reason = 'superseded'
+      `;
+      const restoreBudget = yield* enforceActiveBudgetWithSql(sql, {
+        environmentId: group.environmentId,
+        revision: nextRevision,
+        generation: state.generation,
+        now: input.now,
+        protectedIds: new Set(restoredPredecessorIds),
+      });
+      evictedOnRestoreIds = restoreBudget.evictedEntryIds;
+    }
+
+    if (revertedIds.length > 0 || revertedPinIds.length > 0 || restoredPredecessorIds.length > 0) {
+      invalidatedSnapshotCount += yield* invalidateFrozenSnapshotsReferencingEntriesInTx(sql, {
+        environmentId: group.environmentId,
+        entryIds: new Set([...revertedIds, ...revertedPinIds, ...evictedOnRestoreIds]),
+        now: input.now,
+      });
+
+      yield* sql`
+        UPDATE user_memory_state
+        SET revision = ${nextRevision}, updated_at = ${input.now}
+        WHERE environment_id = ${group.environmentId}
+      `;
+      revertedEntryCount +=
+        revertedIds.length + revertedPinIds.length + restoredPredecessorIds.length;
+    }
+  }
+
+  return {
+    revertedEntryCount,
+    invalidatedSnapshotCount,
+  };
+});
+
 export class UserMemoryService extends Context.Service<
   UserMemoryService,
   {
@@ -317,6 +1050,8 @@ export class UserMemoryService extends Context.Service<
       readonly tags?: ReadonlyArray<string>;
       readonly pinned?: boolean;
       readonly supersedesEntryId?: UserMemoryEntryId | null;
+      readonly confirmPinned?: boolean;
+      readonly requireActiveRun?: boolean;
     }) => Effect.Effect<UserMemoryWriteResult, UserMemoryError>;
     readonly deleteEntryByAgent: (input: {
       readonly environmentId?: EnvironmentId;
@@ -432,44 +1167,98 @@ const make = Effect.gen(function* () {
     return (settings.userMemoryMode ?? DEFAULT_USER_MEMORY_MODE) as UserMemoryMode;
   });
 
-  const readStateOptional = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
-    const rows = yield* sql<StateRow>`
-      SELECT
-        environment_id AS "environmentId",
-        revision,
-        generation,
-        updated_at AS "updatedAt"
-      FROM user_memory_state
-      WHERE environment_id = ${environmentId}
+  const readStateOptional = (environmentId: EnvironmentId) =>
+    readStateOptionalWithSql(sql, environmentId);
+
+  const ensureAndReadStateInTx = (environmentId: EnvironmentId, now: string) =>
+    ensureAndReadStateWithSql(sql, environmentId, now);
+
+  const assertRunWritableInTx = Effect.fnUntraced(function* (input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId | null | undefined;
+    readonly requireActiveRun?: boolean | undefined;
+    readonly actionLabel: "modify" | "delete";
+  }) {
+    // Thread-level pending rollback fence blocks writes (including runId = null) while a rollback is uncommitted.
+    const threadPendingUmRows = yield* sql<{ readonly runId: string }>`
+      SELECT p.run_id AS "runId"
+      FROM user_memory_rollback_pending AS p
+      LEFT JOIN orchestration_v2_projection_runs AS r
+        ON r.thread_id = p.thread_id AND r.run_id = p.run_id
+      WHERE p.thread_id = ${input.threadId}
+        AND p.reverted_at IS NULL
+        AND COALESCE(r.status, '') <> 'rolled_back'
       LIMIT 1
     `;
-    const row = rows[0];
-    return row === undefined
-      ? null
-      : {
-          ...row,
-          revision: Number(row.revision),
-          generation: Number(row.generation),
-        };
-  });
-
-  const ensureAndReadStateInTx = Effect.fnUntraced(function* (
-    environmentId: EnvironmentId,
-    now: string,
-  ) {
-    yield* sql`
-      INSERT INTO user_memory_state (environment_id, revision, generation, updated_at)
-      VALUES (${environmentId}, 0, 0, ${now})
-      ON CONFLICT (environment_id) DO NOTHING
-    `;
-    const state = yield* readStateOptional(environmentId);
-    if (state === null) {
+    if (threadPendingUmRows.length > 0) {
       return yield* new UserMemoryError({
-        code: "storage_error",
-        message: "Failed to initialize user memory state row.",
+        code: "revision_conflict",
+        message: `Thread '${input.threadId}' has a pending rollback (run '${threadPendingUmRows[0]!.runId}') and cannot ${input.actionLabel} user memory.`,
       });
     }
-    return state;
+    const threadPendingPmRows = yield* sql<{ readonly runId: string }>`
+      SELECT o.run_id AS "runId"
+      FROM project_memory_capture_origins AS o
+      LEFT JOIN orchestration_v2_projection_runs AS r
+        ON r.thread_id = o.thread_id AND r.run_id = o.run_id
+      WHERE o.thread_id = ${input.threadId}
+        AND o.rollback_pending = 1
+        AND COALESCE(r.status, '') <> 'rolled_back'
+      LIMIT 1
+    `;
+    if (threadPendingPmRows.length > 0) {
+      return yield* new UserMemoryError({
+        code: "revision_conflict",
+        message: `Thread '${input.threadId}' has a pending rollback (run '${threadPendingPmRows[0]!.runId}') and cannot ${input.actionLabel} user memory.`,
+      });
+    }
+
+    if (input.runId !== undefined && input.runId !== null) {
+      const runStatusRows = yield* sql<{ readonly status: string }>`
+        SELECT status
+        FROM orchestration_v2_projection_runs
+        WHERE thread_id = ${input.threadId} AND run_id = ${input.runId}
+        LIMIT 1
+      `;
+      const runStatus = runStatusRows[0]?.status;
+      if (runStatus !== undefined && !isActiveMemoryRunStatus(runStatus)) {
+        return yield* new UserMemoryError({
+          code: runStatus === "rolled_back" ? "revision_conflict" : "access_denied",
+          message:
+            runStatus === "rolled_back"
+              ? `Run '${input.runId}' was already rolled back and cannot ${input.actionLabel} user memory.`
+              : `Run '${input.runId}' is not active (status: ${runStatus}) and cannot ${input.actionLabel} user memory.`,
+        });
+      }
+      if (input.requireActiveRun === true && runStatus === undefined) {
+        return yield* new UserMemoryError({
+          code: "access_denied",
+          message: `Run '${input.runId}' is not active on thread '${input.threadId}'.`,
+        });
+      }
+      const pendingRows = yield* sql<{ readonly runId: string }>`
+        SELECT run_id AS "runId"
+        FROM user_memory_rollback_pending
+        WHERE thread_id = ${input.threadId} AND run_id = ${input.runId}
+        LIMIT 1
+      `;
+      if (pendingRows.length > 0) {
+        return yield* new UserMemoryError({
+          code: "revision_conflict",
+          message: `Run '${input.runId}' has a pending rollback and cannot ${input.actionLabel} user memory.`,
+        });
+      }
+      return;
+    }
+    if (input.requireActiveRun === true) {
+      return yield* new UserMemoryError({
+        code: "access_denied",
+        message:
+          input.actionLabel === "delete"
+            ? "User memory deletion requires an active run on the calling thread."
+            : "User memory write requires an active run on the calling thread.",
+      });
+    }
   });
 
   const fetchEntriesByIds = Effect.fnUntraced(function* (
@@ -509,33 +1298,8 @@ const make = Effect.gen(function* () {
     return ordered;
   });
 
-  const selectActiveEntriesInTx = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
-    const rows = yield* sql<EntryDbRow>`
-      SELECT
-        entry_id AS "entryId",
-        status,
-        pinned,
-        pinned_at AS "pinnedAt",
-        last_recalled_at AS "lastRecalledAt",
-        title,
-        body,
-        tags_json AS "tagsJson",
-        source_json AS "sourceJson",
-        supersedes_entry_id AS "supersedesEntryId",
-        superseded_by_entry_id AS "supersededByEntryId",
-        archive_reason AS "archiveReason",
-        archived_at AS "archivedAt",
-        revision,
-        generation,
-        created_at AS "createdAt",
-        updated_at AS "updatedAt"
-      FROM user_memory_entries
-      WHERE environment_id = ${environmentId}
-        AND status = 'active'
-      ORDER BY updated_at ASC, revision ASC, entry_id ASC
-    `;
-    return rows.map((row) => decodeDbEntry(row) as UserMemoryActiveEntry);
-  });
+  const selectActiveEntriesInTx = (environmentId: EnvironmentId) =>
+    selectActiveEntriesWithSql(sql, environmentId);
 
   const readFrozenSnapshotRow = Effect.fnUntraced(function* (input: {
     readonly environmentId: EnvironmentId;
@@ -560,6 +1324,7 @@ const make = Effect.gen(function* () {
         byte_length AS "byteLength",
         rendered_content AS "renderedContent",
         delivery_nonce AS "deliveryNonce",
+        delivery_attempted AS "deliveryAttempted",
         content_invalidated AS "contentInvalidated",
         frozen_at AS "frozenAt",
         last_delivered_at AS "lastDeliveredAt"
@@ -603,58 +1368,223 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const enforceActiveBudgetInTx = Effect.fnUntraced(function* (input: {
+  const enforceActiveBudgetInTx = (input: {
     readonly environmentId: EnvironmentId;
     readonly revision: number;
     readonly generation: number;
     readonly now: string;
     readonly protectedIds?: ReadonlySet<string> | undefined;
+  }) => enforceActiveBudgetWithSql(sql, input);
+
+  const findActiveEntryByContentHashInTx = Effect.fnUntraced(function* (input: {
+    readonly environmentId: EnvironmentId;
+    readonly contentHash: string;
+    readonly excludeEntryId?: UserMemoryEntryId | undefined;
   }) {
-    const activeEntries = yield* selectActiveEntriesInTx(input.environmentId);
-    const archivedRows = yield* sql<{ readonly count: number }>`
-      SELECT COUNT(*) AS count
+    const rows = yield* sql<
+      EntryDbRow & {
+        readonly pinnedByThreadId: string | null;
+        readonly pinnedByRunId: string | null;
+      }
+    >`
+      SELECT
+        entry_id AS "entryId",
+        status,
+        pinned,
+        pinned_at AS "pinnedAt",
+        pinned_by_thread_id AS "pinnedByThreadId",
+        pinned_by_run_id AS "pinnedByRunId",
+        last_recalled_at AS "lastRecalledAt",
+        title,
+        body,
+        tags_json AS "tagsJson",
+        source_json AS "sourceJson",
+        supersedes_entry_id AS "supersedesEntryId",
+        superseded_by_entry_id AS "supersededByEntryId",
+        archive_reason AS "archiveReason",
+        archived_at AS "archivedAt",
+        revision,
+        generation,
+        created_at AS "createdAt",
+        updated_at AS "updatedAt"
       FROM user_memory_entries
       WHERE environment_id = ${input.environmentId}
-        AND status = 'archived'
+        AND status = 'active'
+        AND content_hash = ${input.contentHash}
+        ${input.excludeEntryId === undefined ? sql`` : sql`AND entry_id <> ${input.excludeEntryId}`}
+      LIMIT 1
     `;
-    const layout = layoutUserMemorySnapshot({
-      revision: input.revision,
-      generation: input.generation,
-      entries: activeEntries,
-      archivedCount: Number(archivedRows[0]?.count ?? 0),
-      protectedIds: input.protectedIds,
-    });
+    const row = rows[0];
+    return row === undefined
+      ? null
+      : {
+          entry: decodeDbEntry(row) as UserMemoryActiveEntry,
+          pinnedByThreadId: row.pinnedByThreadId,
+          pinnedByRunId: row.pinnedByRunId,
+        };
+  });
 
-    if (layout.demotedPinnedIds.length > 0) {
+  const validateSupersedeTargetInTx = Effect.fnUntraced(function* (input: {
+    readonly environmentId: EnvironmentId;
+    readonly supersedesEntryId: UserMemoryEntryId;
+    readonly confirmPinned?: boolean | undefined;
+  }) {
+    const target = (yield* fetchEntriesByIds(input.environmentId, [input.supersedesEntryId]))[0];
+    if (target === undefined) {
+      return yield* new UserMemoryError({
+        code: "not_found",
+        message: `User memory entry '${input.supersedesEntryId}' was not found.`,
+      });
+    }
+    if (target.status !== "active") {
+      return yield* new UserMemoryError({
+        code: "revision_conflict",
+        message: `User memory entry '${input.supersedesEntryId}' is no longer active.`,
+      });
+    }
+    if (target.pinned && input.confirmPinned !== true) {
+      return yield* new UserMemoryError({
+        code: "pinned_confirmation_required",
+        message: `User memory entry '${input.supersedesEntryId}' is pinned. Pass confirmPinned=true to supersede it.`,
+      });
+    }
+    return target;
+  });
+
+  const upgradeExistingEntryPinnedInTx = Effect.fnUntraced(function* (input: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    readonly runId: RunId | null;
+    readonly existing: UserMemoryActiveEntry;
+    readonly revision: number;
+    readonly generation: number;
+    readonly now: string;
+    readonly budgetExceededMessage: string;
+  }) {
+    yield* sql`
+      UPDATE user_memory_entries
+      SET
+        pinned = 1,
+        pinned_at = ${input.now},
+        pinned_by_thread_id = ${input.runId === null ? null : input.threadId},
+        pinned_by_run_id = ${input.runId},
+        updated_at = ${input.now},
+        revision = ${input.revision}
+      WHERE environment_id = ${input.environmentId}
+        AND entry_id = ${input.existing.id}
+        AND status = 'active'
+    `;
+    if (input.runId !== null) {
       yield* sql`
-        UPDATE user_memory_entries
-        SET pinned = 0, pinned_at = NULL, updated_at = ${input.now}, revision = ${input.revision}
+        INSERT OR IGNORE INTO user_memory_pin_claims (
+          environment_id,
+          entry_id,
+          thread_id,
+          run_id
+        )
+        VALUES (
+          ${input.environmentId},
+          ${input.existing.id},
+          ${input.threadId},
+          ${input.runId}
+        )
+      `;
+    } else {
+      yield* sql`
+        DELETE FROM user_memory_pin_claims
         WHERE environment_id = ${input.environmentId}
-          AND ${sql.in("entry_id", layout.demotedPinnedIds)}
-          AND status = 'active'
+          AND entry_id = ${input.existing.id}
       `;
     }
-    if (layout.evictedActiveIds.length > 0) {
-      // Permanent archive retention: overflow is moved to archived, never auto hard-deleted.
+    const budget = yield* enforceActiveBudgetInTx({
+      environmentId: input.environmentId,
+      revision: input.revision,
+      generation: input.generation,
+      now: input.now,
+      protectedIds: new Set([input.existing.id]),
+    });
+    if (budget.demotedPinnedIds.includes(input.existing.id)) {
+      return yield* new UserMemoryError({
+        code: "budget_exceeded",
+        message: input.budgetExceededMessage,
+      });
+    }
+    return {
+      entry: {
+        ...input.existing,
+        pinned: true,
+        pinnedAt: input.now,
+        revision: input.revision,
+        updatedAt: input.now,
+      } satisfies UserMemoryActiveEntry,
+      demotedPinnedIds: budget.demotedPinnedIds,
+      evictedEntryIds: budget.evictedEntryIds,
+    };
+  });
+
+  const transferPinOwnershipIfNeededInTx = Effect.fnUntraced(function* (input: {
+    readonly environmentId: EnvironmentId;
+    readonly entryId: UserMemoryEntryId;
+    readonly existingPinnedByThreadId: string | null;
+    readonly existingPinnedByRunId: string | null;
+    readonly nextThreadId: ThreadId;
+    readonly nextRunId: RunId | null;
+  }) {
+    if (input.existingPinnedByRunId === null) return;
+    if (input.nextRunId === null) {
+      yield* sql`
+        DELETE FROM user_memory_pin_claims
+        WHERE environment_id = ${input.environmentId}
+          AND entry_id = ${input.entryId}
+      `;
       yield* sql`
         UPDATE user_memory_entries
         SET
-          status = 'archived',
-          pinned = 0,
-          pinned_at = NULL,
-          archive_reason = 'budget_evicted',
-          archived_at = ${input.now},
-          updated_at = ${input.now},
-          revision = ${input.revision}
+          pinned_by_thread_id = NULL,
+          pinned_by_run_id = NULL
         WHERE environment_id = ${input.environmentId}
-          AND ${sql.in("entry_id", layout.evictedActiveIds)}
+          AND entry_id = ${input.entryId}
           AND status = 'active'
+          AND pinned = 1
+      `;
+      return;
+    }
+    if (
+      input.existingPinnedByRunId === input.nextRunId &&
+      input.existingPinnedByThreadId === input.nextThreadId
+    ) {
+      return;
+    }
+    if (input.existingPinnedByThreadId !== null) {
+      yield* sql`
+        INSERT OR IGNORE INTO user_memory_pin_claims (
+          environment_id,
+          entry_id,
+          thread_id,
+          run_id
+        )
+        VALUES (
+          ${input.environmentId},
+          ${input.entryId},
+          ${input.existingPinnedByThreadId},
+          ${input.existingPinnedByRunId}
+        )
       `;
     }
-    return {
-      demotedPinnedIds: layout.demotedPinnedIds.map((id) => UserMemoryEntryId.make(id)),
-      evictedEntryIds: layout.evictedActiveIds.map((id) => UserMemoryEntryId.make(id)),
-    };
+    yield* sql`
+      INSERT OR IGNORE INTO user_memory_pin_claims (
+        environment_id,
+        entry_id,
+        thread_id,
+        run_id
+      )
+      VALUES (
+        ${input.environmentId},
+        ${input.entryId},
+        ${input.nextThreadId},
+        ${input.nextRunId}
+      )
+    `;
   });
 
   const validateEntryFields = Effect.fnUntraced(function* (input: {
@@ -726,94 +1656,15 @@ const make = Effect.gen(function* () {
       const useFts = ftsMatch !== null && ftsAvailableRows.length > 0;
       const termsJson = encodeStoredStringArray(allTerms);
 
-      interface SearchHitRow extends EntryDbRow {
-        readonly totalMatched: number;
-        readonly matchScore: number;
-      }
-
-      const ftsCandidatePredicate = useFts
-        ? sql`
-            AND EXISTS (
-              SELECT 1
-              FROM user_memory_search_docs AS d
-              JOIN user_memory_search_fts AS f ON f.rowid = d.doc_id
-              WHERE d.environment_id = e.environment_id
-                AND d.entry_id = e.entry_id
-                AND user_memory_search_fts MATCH ${ftsMatch}
-            )
-          `
-        : sql``;
-
-      const termsPredicate =
-        allTerms.length === 0
-          ? sql``
-          : sql`
-              AND NOT EXISTS (
-                SELECT 1
-                FROM json_each(${termsJson}) AS t
-                WHERE instr(lower(replace(replace(e.title, char(8217), ''''), char(8216), '''')), t.value) = 0
-                  AND instr(lower(replace(replace(e.body,  char(8217), ''''), char(8216), '''')), t.value) = 0
-                  AND NOT EXISTS (
-                    SELECT 1 FROM json_each(e.tags_json) AS tg
-                    WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), t.value) > 0
-                  )
-              )
-            `;
-
-      const scoreExpr =
-        allTerms.length === 0
-          ? sql`0`
-          : sql`COALESCE((
-              SELECT SUM(
-                CASE WHEN instr(lower(replace(replace(e.title, char(8217), ''''), char(8216), '''')), t.value) > 0 THEN 6 ELSE 0 END +
-                CASE WHEN EXISTS (
-                  SELECT 1 FROM json_each(e.tags_json) AS tg
-                  WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), t.value) > 0
-                ) THEN 4 ELSE 0 END +
-                CASE WHEN instr(lower(replace(replace(e.body,  char(8217), ''''), char(8216), '''')), t.value) > 0 THEN 2 ELSE 0 END
-              )
-              FROM json_each(${termsJson}) AS t
-            ), 0)`;
-
-      const rows = yield* sql<SearchHitRow>`
-        WITH matched AS (
-          SELECT
-            e.entry_id AS "entryId",
-            e.status,
-            e.pinned,
-            e.pinned_at AS "pinnedAt",
-            e.last_recalled_at AS "lastRecalledAt",
-            e.title,
-            e.body,
-            e.tags_json AS "tagsJson",
-            e.source_json AS "sourceJson",
-            e.supersedes_entry_id AS "supersedesEntryId",
-            e.superseded_by_entry_id AS "supersededByEntryId",
-            e.archive_reason AS "archiveReason",
-            e.archived_at AS "archivedAt",
-            e.revision,
-            e.generation,
-            e.created_at AS "createdAt",
-            e.updated_at AS "updatedAt",
-            (${scoreExpr}) AS "matchScore"
-          FROM user_memory_entries AS e
-          WHERE e.environment_id = ${environmentId}
-            ${statusFilter === "all" ? sql`` : sql`AND e.status = ${statusFilter}`}
-            ${ftsCandidatePredicate}
-            ${termsPredicate}
-        )
-        SELECT
-          m.*,
-          COUNT(*) OVER() AS "totalMatched"
-        FROM matched AS m
-        ORDER BY
-          m."matchScore" DESC,
-          CASE WHEN m.status = 'active' THEN 0 ELSE 1 END ASC,
-          m.pinned DESC,
-          m."updatedAt" DESC,
-          m."entryId" DESC
-        LIMIT ${limit}
-      `;
+      const rows = yield* searchEntriesQuery(sql, {
+        environmentId,
+        statusFilter,
+        useFts,
+        ftsMatch,
+        allTerms,
+        termsJson,
+        limit,
+      });
 
       const totalMatched = rows.length > 0 ? Number(rows[0]!.totalMatched) : 0;
       const hits: UserMemorySearchHit[] = [];
@@ -973,60 +1824,130 @@ const make = Effect.gen(function* () {
             });
           }
           const state = yield* ensureAndReadStateInTx(environmentId, now);
+          yield* assertRunWritableInTx({
+            threadId: input.threadId,
+            runId: input.runId,
+            requireActiveRun: input.requireActiveRun,
+            actionLabel: "modify",
+          });
 
-          // Idempotent dedupe against active entry with identical content_hash.
-          const dupRows = yield* sql<EntryDbRow>`
-            SELECT
-              entry_id AS "entryId",
-              status,
-              pinned,
-              pinned_at AS "pinnedAt",
-              last_recalled_at AS "lastRecalledAt",
-              title,
-              body,
-              tags_json AS "tagsJson",
-              source_json AS "sourceJson",
-              supersedes_entry_id AS "supersedesEntryId",
-              superseded_by_entry_id AS "supersededByEntryId",
-              archive_reason AS "archiveReason",
-              archived_at AS "archivedAt",
-              revision,
-              generation,
-              created_at AS "createdAt",
-              updated_at AS "updatedAt"
-            FROM user_memory_entries
-            WHERE environment_id = ${environmentId}
-              AND status = 'active'
-              AND content_hash = ${contentHash}
-            LIMIT 1
-          `;
-          if (dupRows[0] !== undefined) {
-            const existing = decodeDbEntry(dupRows[0]) as UserMemoryActiveEntry;
-            if (pinned && !existing.pinned) {
-              const upgradeRevision = state.revision + 1;
+          const supersedesEntryId = input.supersedesEntryId ?? null;
+          const existingMatch = yield* findActiveEntryByContentHashInTx({
+            environmentId,
+            contentHash,
+          });
+          if (existingMatch !== null) {
+            const existing = existingMatch.entry;
+            const shouldSupersedeOther =
+              supersedesEntryId !== null && supersedesEntryId !== existing.id;
+            if (shouldSupersedeOther) {
+              yield* validateSupersedeTargetInTx({
+                environmentId,
+                supersedesEntryId,
+                confirmPinned: input.confirmPinned,
+              });
+              const nextRevision = state.revision + 1;
               yield* sql`
                 UPDATE user_memory_entries
                 SET
-                  pinned = 1,
-                  pinned_at = ${now},
+                  status = 'archived',
+                  pinned = 0,
+                  pinned_at = NULL,
+                  pinned_by_thread_id = NULL,
+                  pinned_by_run_id = NULL,
+                  archive_reason = 'superseded',
+                  superseded_by_entry_id = ${existing.id},
+                  superseded_by_thread_id = ${input.threadId},
+                  superseded_by_run_id = ${input.runId ?? null},
+                  archived_at = ${now},
                   updated_at = ${now},
-                  revision = ${upgradeRevision}
-                WHERE environment_id = ${environmentId} AND entry_id = ${existing.id}
+                  revision = ${nextRevision}
+                WHERE environment_id = ${environmentId}
+                  AND entry_id = ${supersedesEntryId}
+                  AND status = 'active'
               `;
-              const upgradeBudget = yield* enforceActiveBudgetInTx({
+              yield* sql`
+                DELETE FROM user_memory_pin_claims
+                WHERE environment_id = ${environmentId}
+                  AND entry_id = ${supersedesEntryId}
+              `;
+              let returnedEntry = existing;
+              let demotedPinnedIds: ReadonlyArray<UserMemoryEntryId> = [];
+              let evictedEntryIds: ReadonlyArray<UserMemoryEntryId> = [];
+              if (pinned && !existing.pinned) {
+                const upgraded = yield* upgradeExistingEntryPinnedInTx({
+                  environmentId,
+                  threadId: input.threadId,
+                  runId: input.runId ?? null,
+                  existing,
+                  revision: nextRevision,
+                  generation: state.generation,
+                  now,
+                  budgetExceededMessage:
+                    "User memory entry exceeds the pinned snapshot byte budget after XML escaping and cannot be pinned.",
+                });
+                returnedEntry = upgraded.entry;
+                demotedPinnedIds = upgraded.demotedPinnedIds;
+                evictedEntryIds = upgraded.evictedEntryIds;
+              } else {
+                if (pinned && existing.pinned) {
+                  yield* transferPinOwnershipIfNeededInTx({
+                    environmentId,
+                    entryId: existing.id,
+                    existingPinnedByThreadId: existingMatch.pinnedByThreadId,
+                    existingPinnedByRunId: existingMatch.pinnedByRunId,
+                    nextThreadId: input.threadId,
+                    nextRunId: input.runId ?? null,
+                  });
+                }
+                const budget = yield* enforceActiveBudgetInTx({
+                  environmentId,
+                  revision: nextRevision,
+                  generation: state.generation,
+                  now,
+                  protectedIds: new Set([existing.id]),
+                });
+                demotedPinnedIds = budget.demotedPinnedIds;
+                evictedEntryIds = budget.evictedEntryIds;
+              }
+              yield* invalidateFrozenSnapshotsReferencingEntriesInTx(sql, {
                 environmentId,
+                entryIds: new Set([supersedesEntryId, ...evictedEntryIds]),
+                now,
+              });
+              yield* sql`
+                UPDATE user_memory_state
+                SET revision = ${nextRevision}, updated_at = ${now}
+                WHERE environment_id = ${environmentId}
+              `;
+              yield* recordThreadExposureInTx(sql, {
+                environmentId,
+                threadId: input.threadId,
+                domain: "user",
+                exposedAt: now,
+              });
+              return {
+                entry: returnedEntry,
+                deduplicated: true,
+                demotedPinnedIds,
+                evictedEntryIds,
+                revision: nextRevision,
+              } satisfies UserMemoryWriteResult;
+            }
+
+            if (pinned && !existing.pinned) {
+              const upgradeRevision = state.revision + 1;
+              const upgraded = yield* upgradeExistingEntryPinnedInTx({
+                environmentId,
+                threadId: input.threadId,
+                runId: input.runId ?? null,
+                existing,
                 revision: upgradeRevision,
                 generation: state.generation,
                 now,
-                protectedIds: new Set([existing.id]),
+                budgetExceededMessage:
+                  "User memory entry exceeds the pinned snapshot byte budget after XML escaping and cannot be pinned.",
               });
-              if (upgradeBudget.demotedPinnedIds.includes(existing.id)) {
-                return yield* new UserMemoryError({
-                  code: "budget_exceeded",
-                  message:
-                    "User memory entry exceeds the pinned snapshot byte budget after XML escaping and cannot be pinned.",
-                });
-              }
               yield* sql`
                 UPDATE user_memory_state
                 SET revision = ${upgradeRevision}, updated_at = ${now}
@@ -1039,18 +1960,22 @@ const make = Effect.gen(function* () {
                 exposedAt: now,
               });
               return {
-                entry: {
-                  ...existing,
-                  pinned: true,
-                  pinnedAt: now,
-                  revision: upgradeRevision,
-                  updatedAt: now,
-                },
+                entry: upgraded.entry,
                 deduplicated: true,
-                demotedPinnedIds: upgradeBudget.demotedPinnedIds,
-                evictedEntryIds: upgradeBudget.evictedEntryIds,
+                demotedPinnedIds: upgraded.demotedPinnedIds,
+                evictedEntryIds: upgraded.evictedEntryIds,
                 revision: upgradeRevision,
               } satisfies UserMemoryWriteResult;
+            }
+            if (pinned && existing.pinned) {
+              yield* transferPinOwnershipIfNeededInTx({
+                environmentId,
+                entryId: existing.id,
+                existingPinnedByThreadId: existingMatch.pinnedByThreadId,
+                existingPinnedByRunId: existingMatch.pinnedByRunId,
+                nextThreadId: input.threadId,
+                nextRunId: input.runId ?? null,
+              });
             }
             yield* recordThreadExposureInTx(sql, {
               environmentId,
@@ -1065,6 +1990,14 @@ const make = Effect.gen(function* () {
               evictedEntryIds: [],
               revision: state.revision,
             } satisfies UserMemoryWriteResult;
+          }
+
+          if (supersedesEntryId !== null) {
+            yield* validateSupersedeTargetInTx({
+              environmentId,
+              supersedesEntryId,
+              confirmPinned: input.confirmPinned,
+            });
           }
 
           const nextRevision = state.revision + 1;
@@ -1123,7 +2056,7 @@ const make = Effect.gen(function* () {
               ${input.originProjectId ?? null},
               ${input.threadId},
               ${input.runId ?? null},
-              ${input.supersedesEntryId ?? null},
+              ${supersedesEntryId},
               NULL,
               NULL,
               NULL,
@@ -1136,21 +2069,30 @@ const make = Effect.gen(function* () {
             )
           `;
 
-          if (input.supersedesEntryId !== undefined && input.supersedesEntryId !== null) {
+          if (supersedesEntryId !== null) {
             yield* sql`
               UPDATE user_memory_entries
               SET
                 status = 'archived',
                 pinned = 0,
                 pinned_at = NULL,
+                pinned_by_thread_id = NULL,
+                pinned_by_run_id = NULL,
                 archive_reason = 'superseded',
                 superseded_by_entry_id = ${entryId},
+                superseded_by_thread_id = ${input.threadId},
+                superseded_by_run_id = ${input.runId ?? null},
                 archived_at = ${now},
                 updated_at = ${now},
                 revision = ${nextRevision}
               WHERE environment_id = ${environmentId}
-                AND entry_id = ${input.supersedesEntryId}
+                AND entry_id = ${supersedesEntryId}
                 AND status = 'active'
+            `;
+            yield* sql`
+              DELETE FROM user_memory_pin_claims
+              WHERE environment_id = ${environmentId}
+                AND entry_id = ${supersedesEntryId}
             `;
           }
 
@@ -1166,6 +2108,14 @@ const make = Effect.gen(function* () {
               code: "budget_exceeded",
               message:
                 "User memory entry exceeds the pinned snapshot byte budget after XML escaping and cannot be pinned.",
+            });
+          }
+
+          if (supersedesEntryId !== null) {
+            yield* invalidateFrozenSnapshotsReferencingEntriesInTx(sql, {
+              environmentId,
+              entryIds: new Set([supersedesEntryId]),
+              now,
             });
           }
 
@@ -1191,9 +2141,7 @@ const make = Effect.gen(function* () {
             pinned,
             ...(pinned ? { pinnedAt: now } : {}),
             source,
-            ...(input.supersedesEntryId !== undefined && input.supersedesEntryId !== null
-              ? { supersedesEntryId: input.supersedesEntryId }
-              : {}),
+            ...(supersedesEntryId !== null ? { supersedesEntryId } : {}),
             revision: nextRevision,
             generation: state.generation,
             createdAt: now,
@@ -1269,33 +2217,12 @@ const make = Effect.gen(function* () {
           }
           const state = yield* ensureAndReadStateInTx(environmentId, now);
 
-          // Reject deletes attributed to a non-running run inside the write transaction.
-          if (input.runId !== undefined && input.runId !== null) {
-            const runStatusRows = yield* sql<{ readonly status: string }>`
-              SELECT status
-              FROM orchestration_v2_projection_runs
-              WHERE thread_id = ${input.threadId} AND run_id = ${input.runId}
-              LIMIT 1
-            `;
-            const runStatus = runStatusRows[0]?.status;
-            if (runStatus !== undefined && runStatus !== "running") {
-              return yield* new UserMemoryError({
-                code: "access_denied",
-                message: `Run '${input.runId}' is not active (status: ${runStatus}) and cannot delete user memory.`,
-              });
-            }
-            if (input.requireActiveRun === true && runStatus === undefined) {
-              return yield* new UserMemoryError({
-                code: "access_denied",
-                message: `Run '${input.runId}' is not active on thread '${input.threadId}'.`,
-              });
-            }
-          } else if (input.requireActiveRun === true) {
-            return yield* new UserMemoryError({
-              code: "access_denied",
-              message: "User memory deletion requires an active run on the calling thread.",
-            });
-          }
+          yield* assertRunWritableInTx({
+            threadId: input.threadId,
+            runId: input.runId,
+            requireActiveRun: input.requireActiveRun,
+            actionLabel: "delete",
+          });
 
           if (input.runId !== undefined && input.runId !== null) {
             const priorRows = yield* sql<{
@@ -1376,109 +2303,149 @@ const make = Effect.gen(function* () {
             WHERE environment_id = ${environmentId}
               AND entry_id = ${input.entryId}
           `;
+          yield* sql`
+            DELETE FROM user_memory_pin_claims
+            WHERE environment_id = ${environmentId}
+              AND entry_id = ${input.entryId}
+          `;
 
           let replacementEntry: UserMemoryActiveEntry | null = null;
           if (validatedReplacement !== null) {
-            const replId = UserMemoryEntryId.make(
-              `ume_${SecureRandom.uuidV4Unsafe().replaceAll("-", "")}`,
-            );
             const replPinned = input.replacement?.pinned === true;
-            const replSource: UserMemorySource = {
-              kind: "agent_replace",
-              originProjectId: input.originProjectId ?? null,
-              originThreadId: input.threadId,
-              originRunId: input.runId ?? null,
-              providerDriver: input.providerDriver ?? null,
-              providerInstanceId: input.providerInstanceId ?? null,
-              capturedAt: now,
-            };
-            const replFactKey = computeFactKey({ title: validatedReplacement.title });
             const replContentHash = computeMemoryContentHash({
               title: validatedReplacement.title,
               body: validatedReplacement.body,
               tags: validatedReplacement.tags,
             });
-            yield* sql`
-              INSERT INTO user_memory_entries (
-                environment_id,
-                entry_id,
-                status,
-                pinned,
-                pinned_at,
-                last_recalled_at,
-                title,
-                body,
-                tags_json,
-                source_json,
-                source_kind,
-                origin_project_id,
-                origin_thread_id,
-                origin_run_id,
-                supersedes_entry_id,
-                superseded_by_entry_id,
-                archive_reason,
-                archived_at,
-                fact_key,
-                content_hash,
-                revision,
-                generation,
-                created_at,
-                updated_at
-              )
-              VALUES (
-                ${environmentId},
-                ${replId},
-                'active',
-                ${replPinned ? 1 : 0},
-                ${replPinned ? now : null},
-                NULL,
-                ${validatedReplacement.title},
-                ${validatedReplacement.body},
-                ${encodeStoredStringArray(validatedReplacement.tags)},
-                ${encodeStoredSource(replSource)},
-                ${replSource.kind},
-                ${input.originProjectId ?? null},
-                ${input.threadId},
-                ${input.runId ?? null},
-                NULL,
-                NULL,
-                NULL,
-                NULL,
-                ${replFactKey},
-                ${replContentHash},
-                ${nextRevision},
-                ${state.generation},
-                ${now},
-                ${now}
-              )
-            `;
-            replacementEntry = {
-              id: replId,
-              status: "active",
-              title: validatedReplacement.title,
-              body: validatedReplacement.body,
-              tags: validatedReplacement.tags,
-              pinned: replPinned,
-              ...(replPinned ? { pinnedAt: now } : {}),
-              source: replSource,
-              revision: nextRevision,
-              generation: state.generation,
-              createdAt: now,
-              updatedAt: now,
-            };
-            const replBudget = yield* enforceActiveBudgetInTx({
+            const existingReplMatch = yield* findActiveEntryByContentHashInTx({
               environmentId,
-              revision: nextRevision,
-              generation: state.generation,
-              now,
-              protectedIds: new Set([replId]),
+              contentHash: replContentHash,
+              excludeEntryId: input.entryId,
             });
-            if (replPinned && replBudget.demotedPinnedIds.includes(replId)) {
-              return yield* new UserMemoryError({
-                code: "budget_exceeded",
-                message:
-                  "Replacement user memory entry exceeds the pinned snapshot byte budget after XML escaping and cannot be pinned.",
+            if (existingReplMatch !== null) {
+              const existingRepl = existingReplMatch.entry;
+              if (replPinned && !existingRepl.pinned) {
+                const upgraded = yield* upgradeExistingEntryPinnedInTx({
+                  environmentId,
+                  threadId: input.threadId,
+                  runId: input.runId ?? null,
+                  existing: existingRepl,
+                  revision: nextRevision,
+                  generation: state.generation,
+                  now,
+                  budgetExceededMessage:
+                    "Replacement user memory entry exceeds the pinned snapshot byte budget after XML escaping and cannot be pinned.",
+                });
+                replacementEntry = upgraded.entry;
+              } else {
+                if (replPinned && existingRepl.pinned) {
+                  yield* transferPinOwnershipIfNeededInTx({
+                    environmentId,
+                    entryId: existingRepl.id,
+                    existingPinnedByThreadId: existingReplMatch.pinnedByThreadId,
+                    existingPinnedByRunId: existingReplMatch.pinnedByRunId,
+                    nextThreadId: input.threadId,
+                    nextRunId: input.runId ?? null,
+                  });
+                }
+                replacementEntry = existingRepl;
+              }
+            } else {
+              const replId = UserMemoryEntryId.make(
+                `ume_${SecureRandom.uuidV4Unsafe().replaceAll("-", "")}`,
+              );
+              const replSource: UserMemorySource = {
+                kind: "agent_replace",
+                originProjectId: input.originProjectId ?? null,
+                originThreadId: input.threadId,
+                originRunId: input.runId ?? null,
+                providerDriver: input.providerDriver ?? null,
+                providerInstanceId: input.providerInstanceId ?? null,
+                capturedAt: now,
+              };
+              const replFactKey = computeFactKey({ title: validatedReplacement.title });
+              yield* sql`
+                INSERT INTO user_memory_entries (
+                  environment_id,
+                  entry_id,
+                  status,
+                  pinned,
+                  pinned_at,
+                  last_recalled_at,
+                  title,
+                  body,
+                  tags_json,
+                  source_json,
+                  source_kind,
+                  origin_project_id,
+                  origin_thread_id,
+                  origin_run_id,
+                  supersedes_entry_id,
+                  superseded_by_entry_id,
+                  archive_reason,
+                  archived_at,
+                  fact_key,
+                  content_hash,
+                  revision,
+                  generation,
+                  created_at,
+                  updated_at
+                )
+                VALUES (
+                  ${environmentId},
+                  ${replId},
+                  'active',
+                  ${replPinned ? 1 : 0},
+                  ${replPinned ? now : null},
+                  NULL,
+                  ${validatedReplacement.title},
+                  ${validatedReplacement.body},
+                  ${encodeStoredStringArray(validatedReplacement.tags)},
+                  ${encodeStoredSource(replSource)},
+                  ${replSource.kind},
+                  ${input.originProjectId ?? null},
+                  ${input.threadId},
+                  ${input.runId ?? null},
+                  NULL,
+                  NULL,
+                  NULL,
+                  NULL,
+                  ${replFactKey},
+                  ${replContentHash},
+                  ${nextRevision},
+                  ${state.generation},
+                  ${now},
+                  ${now}
+                )
+              `;
+              replacementEntry = {
+                id: replId,
+                status: "active",
+                title: validatedReplacement.title,
+                body: validatedReplacement.body,
+                tags: validatedReplacement.tags,
+                pinned: replPinned,
+                ...(replPinned ? { pinnedAt: now } : {}),
+                source: replSource,
+                revision: nextRevision,
+                generation: state.generation,
+                createdAt: now,
+                updatedAt: now,
+              };
+              const replBudget = yield* enforceActiveBudgetInTx({
+                environmentId,
+                revision: nextRevision,
+                generation: state.generation,
+                now,
+                protectedIds: new Set([replId]),
               });
+              if (replPinned && replBudget.demotedPinnedIds.includes(replId)) {
+                return yield* new UserMemoryError({
+                  code: "budget_exceeded",
+                  message:
+                    "Replacement user memory entry exceeds the pinned snapshot byte budget after XML escaping and cannot be pinned.",
+                });
+              }
             }
           }
 
@@ -1520,40 +2487,11 @@ const make = Effect.gen(function* () {
           `;
 
           // Invalidate any frozen snapshot containing the deleted entry so stale snapshots never redeliver.
-          const snapshotRows = yield* sql<{
-            readonly threadId: string;
-            readonly appProviderThreadId: string;
-            readonly providerInstanceId: string;
-            readonly entryIdsJson: string;
-          }>`
-            SELECT
-              thread_id AS "threadId",
-              app_provider_thread_id AS "appProviderThreadId",
-              provider_instance_id AS "providerInstanceId",
-              entry_ids_json AS "entryIdsJson"
-            FROM user_memory_frozen_snapshots
-            WHERE environment_id = ${environmentId}
-              AND content_invalidated = 0
-          `;
-          for (const snap of snapshotRows) {
-            if (decodeStoredStringArray(snap.entryIdsJson).includes(input.entryId)) {
-              yield* sql`
-                UPDATE user_memory_frozen_snapshots
-                SET
-                  content_invalidated = 1,
-                  delivery_nonce = NULL,
-                  delivery_state = 'redeliverable-after-compaction',
-                  rendered_content = '',
-                  entry_count = 0,
-                  byte_length = 0,
-                  updated_at = ${now}
-                WHERE environment_id = ${environmentId}
-                  AND thread_id = ${snap.threadId}
-                  AND app_provider_thread_id = ${snap.appProviderThreadId}
-                  AND provider_instance_id = ${snap.providerInstanceId}
-              `;
-            }
-          }
+          yield* invalidateFrozenSnapshotsReferencingEntriesInTx(sql, {
+            environmentId,
+            entryIds: new Set([input.entryId]),
+            now,
+          });
 
           yield* sql`
             UPDATE user_memory_state
@@ -1580,12 +2518,24 @@ const make = Effect.gen(function* () {
       .pipe(Effect.mapError(mapStorageError("Failed to delete user memory entry.")));
   });
 
+  const hasActiveEntryInTx = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
+    const rows = yield* sql<{ readonly hit: number }>`
+      SELECT 1 AS hit
+      FROM user_memory_entries
+      WHERE environment_id = ${environmentId}
+        AND status = 'active'
+      LIMIT 1
+    `;
+    return rows.length > 0;
+  });
+
   const evaluateFrozenAction = (input: {
     readonly existing: FrozenSnapshotDbRow | null;
     readonly currentGeneration: number;
     readonly nativeThreadId: string | null;
     readonly freshContext: boolean;
     readonly forceRedeliverIfAccepted: boolean;
+    readonly hasActiveEntries: boolean;
   }) => {
     const { existing } = input;
     const action = nextDeliveryAction({
@@ -1605,6 +2555,7 @@ const make = Effect.gen(function* () {
       nativeThreadId: input.nativeThreadId,
       freshContext: input.freshContext,
       forceRedeliverIfAccepted: input.forceRedeliverIfAccepted,
+      hasActiveEntries: input.hasActiveEntries,
     });
     if (action.kind === "rebuild" || existing === null) {
       return { kind: "freeze_latest" as const };
@@ -1628,12 +2579,17 @@ const make = Effect.gen(function* () {
         appProviderThreadId: input.appProviderThreadId,
         providerInstanceId: input.providerInstanceId,
       });
+      const hasActiveEntries =
+        existing !== null && Number(existing.entryCount) === 0
+          ? yield* hasActiveEntryInTx(environmentId)
+          : false;
       const action = evaluateFrozenAction({
         existing,
         currentGeneration,
         nativeThreadId,
         freshContext: input.freshContext === true,
         forceRedeliverIfAccepted: input.forceRedeliverIfAccepted === true,
+        hasActiveEntries,
       });
       if (action.kind === "empty" || action.kind === "already_accepted") {
         return {
@@ -1652,7 +2608,7 @@ const make = Effect.gen(function* () {
         revision: currentRevision,
         generation: currentGeneration,
       });
-      if (rendered.entryCount === 0) {
+      if (rendered.renderedContent.length === 0) {
         return { snapshot: null, shouldDeliver: false } satisfies UserMemoryPeekDeliveryResult;
       }
       return {
@@ -1711,12 +2667,17 @@ const make = Effect.gen(function* () {
             });
             const previousDeliveryState = existing?.deliveryState ?? null;
             const previousDeliveryNonce = existing?.deliveryNonce ?? null;
+            const hasActiveEntries =
+              existing !== null && Number(existing.entryCount) === 0
+                ? yield* hasActiveEntryInTx(environmentId)
+                : false;
             const action = evaluateFrozenAction({
               existing,
               currentGeneration,
               nativeThreadId,
               freshContext: input.freshContext === true,
               forceRedeliverIfAccepted: input.forceRedeliverIfAccepted === true,
+              hasActiveEntries,
             });
 
             if (action.kind === "empty") {
@@ -1767,16 +2728,20 @@ const make = Effect.gen(function* () {
                   ? existingNonce
                   : `umn_${SecureRandom.uuidV4Unsafe().replaceAll("-", "")}`
                 : existingNonce;
+              const existingDeliveryAttempted = Number(action.existing.deliveryAttempted ?? 1);
+              const nextDeliveryAttempted = markInFlight ? 1 : existingDeliveryAttempted;
               if (
                 targetState !== action.existing.deliveryState ||
                 nextNativeThreadId !== action.existing.nativeThreadId ||
-                nextNonce !== (action.existing.deliveryNonce ?? null)
+                nextNonce !== (action.existing.deliveryNonce ?? null) ||
+                nextDeliveryAttempted !== existingDeliveryAttempted
               ) {
                 yield* sql`
                   UPDATE user_memory_frozen_snapshots
                   SET
                     delivery_state = ${targetState},
                     delivery_nonce = ${nextNonce},
+                    delivery_attempted = ${nextDeliveryAttempted},
                     native_thread_id = ${nextNativeThreadId},
                     updated_at = ${now}
                   WHERE environment_id = ${environmentId}
@@ -1785,7 +2750,7 @@ const make = Effect.gen(function* () {
                     AND provider_instance_id = ${input.providerInstanceId}
                 `;
               }
-              if (markInFlight && Number(action.existing.entryCount) > 0) {
+              if (markInFlight && action.existing.renderedContent.length > 0) {
                 yield* recordThreadExposureInTx(sql, {
                   environmentId,
                   threadId: input.threadId,
@@ -1810,7 +2775,7 @@ const make = Effect.gen(function* () {
               revision: currentRevision,
               generation: currentGeneration,
             });
-            if (rendered.entryCount === 0) {
+            if (rendered.renderedContent.length === 0) {
               if (existing !== null && existing.deliveryState !== "dropped") {
                 yield* sql`
                   UPDATE user_memory_frozen_snapshots
@@ -1830,6 +2795,7 @@ const make = Effect.gen(function* () {
             }
 
             const preservedLastDeliveredAt = existing?.lastDeliveredAt ?? null;
+            const deliveryAttempted = markInFlight ? 1 : 0;
             const deliveryNonce = markInFlight
               ? `umn_${SecureRandom.uuidV4Unsafe().replaceAll("-", "")}`
               : null;
@@ -1851,6 +2817,7 @@ const make = Effect.gen(function* () {
                 byte_length,
                 rendered_content,
                 delivery_nonce,
+                delivery_attempted,
                 content_invalidated,
                 frozen_at,
                 last_delivered_at,
@@ -1873,6 +2840,7 @@ const make = Effect.gen(function* () {
                 ${rendered.byteLength},
                 ${rendered.renderedContent},
                 ${deliveryNonce},
+                ${deliveryAttempted},
                 0,
                 ${now},
                 ${preservedLastDeliveredAt},
@@ -1892,6 +2860,7 @@ const make = Effect.gen(function* () {
                 byte_length = excluded.byte_length,
                 rendered_content = excluded.rendered_content,
                 delivery_nonce = excluded.delivery_nonce,
+                delivery_attempted = excluded.delivery_attempted,
                 content_invalidated = 0,
                 frozen_at = excluded.frozen_at,
                 last_delivered_at = excluded.last_delivered_at,
@@ -1927,7 +2896,7 @@ const make = Effect.gen(function* () {
                 lastDeliveredAt: preservedLastDeliveredAt,
               },
               shouldDeliver: true,
-              previousDeliveryState,
+              previousDeliveryState: null,
               previousDeliveryNonce,
             } satisfies UserMemoryPrepareDeliveryResult;
           }),
@@ -1958,6 +2927,7 @@ const make = Effect.gen(function* () {
               UPDATE user_memory_frozen_snapshots
               SET
                 delivery_state = ${input.deliveryState},
+                delivery_attempted = ${input.deliveryState === "accepted" ? 1 : sql`delivery_attempted`},
                 last_delivered_at = ${
                   input.deliveryState === "accepted" ? now : sql`last_delivered_at`
                 },
@@ -2017,8 +2987,11 @@ const make = Effect.gen(function* () {
                 AND app_provider_thread_id = ${input.appProviderThreadId}
                 AND provider_instance_id = ${input.providerInstanceId}
                 AND generation = ${currentGeneration}
-                AND entry_count > 0
-                AND delivery_state IN ('accepted', 'pending', 'dropped')
+                AND byte_length > 0
+                AND (
+                  delivery_state = 'accepted'
+                  OR (delivery_state = 'pending' AND delivery_attempted = 1)
+                )
               RETURNING 1 AS updated
             `;
             return rows.length > 0;
@@ -2042,7 +3015,8 @@ const make = Effect.gen(function* () {
               UPDATE user_memory_frozen_snapshots
               SET
                 delivery_state = 'dropped',
-                generation = -1,
+                revision = 0,
+                generation = 0,
                 delivery_nonce = NULL,
                 content_invalidated = 1,
                 rendered_content = '',

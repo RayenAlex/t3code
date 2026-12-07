@@ -48,4 +48,31 @@ describe("resolveT3McpSummaryAction", () => {
     );
     expect(resolveT3McpSummaryAction("delegate_task", { task: "x" })).toBe("delegate");
   });
+
+  it("presents pin vs unpin for t3_project_memory_pin and resolves all memory tools", () => {
+    expect(resolveT3McpToolPresentation("t3_project_memory_pin", { pinned: true })).toEqual({
+      displayName: "Pin a project memory entry",
+      logo: "t3-code",
+    });
+    expect(resolveT3McpToolPresentation("t3_project_memory_pin", { pinned: false })).toEqual({
+      displayName: "Unpin a project memory entry",
+      logo: "t3-code",
+    });
+    for (const tool of [
+      "t3_project_memory_note_read",
+      "t3_project_memory_search",
+      "t3_project_memory_get",
+      "t3_project_memory_note_write",
+      "t3_project_memory_pin",
+      "t3_project_memory_delete",
+      "t3_user_memory_search",
+      "t3_user_memory_get",
+      "t3_user_memory_write",
+      "t3_user_memory_delete",
+      "t3_feedback",
+    ]) {
+      expect(T3_MCP_TOOL_NAMES.has(tool)).toBe(true);
+      expect(resolveT3McpToolPresentation(tool)).not.toBeNull();
+    }
+  });
 });

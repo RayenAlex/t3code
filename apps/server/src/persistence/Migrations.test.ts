@@ -18,6 +18,7 @@ import {
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 
 import { migrationManifest, runMigrations } from "./Migrations.ts";
+import { computeFactKey, computeMemoryContentHash } from "../memory/MemorySanitization.ts";
 
 const v2Migrations = migrationManifest.filter(([id]) => id >= 55);
 const newerMigrationId = Math.max(...migrationManifest.map(([id]) => id)) + 1;
@@ -198,6 +199,128 @@ describe("runMigrations", () => {
       `;
       assert.deepStrictEqual(JSON.parse(event!.payload_json), JSON.parse(row!.payload_json));
     }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "normalizes curly quotes in project memory FTS5 files_text on upgrade from migration 136",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 136 });
+        const hasFts = yield* sql<{ readonly present: number }>`
+          SELECT 1 AS present
+          FROM sqlite_master
+          WHERE type = 'table' AND name = 'project_memory_search_fts'
+          LIMIT 1
+        `;
+        if (hasFts.length === 0) return;
+
+        const now = "2026-12-07T00:00:00.000Z";
+        yield* sql`
+          INSERT INTO project_memory_entries (
+            environment_id, project_id, entry_id, category, status, title, body,
+            tags_json, files_json, source_json, source_kind, revision, generation,
+            created_at, updated_at
+          ) VALUES (
+            'environment:local', 'proj:mig138', 'pm_curly', 'INDEX', 'active',
+            'Curly path', 'Body', '[]',
+            ${JSON.stringify([{ relativePath: "src/user\u2019s/config.ts", line: 7 }])},
+            ${JSON.stringify({ kind: "manual", projectId: "proj:mig138", capturedAt: now })},
+            'manual', 1, 0, ${now}, ${now}
+          )
+        `;
+
+        yield* runMigrations();
+
+        const hits = yield* sql<{ readonly entryId: string }>`
+          SELECT d.entry_id AS "entryId"
+          FROM project_memory_search_fts
+          CROSS JOIN project_memory_search_docs AS d
+          WHERE project_memory_search_fts.rowid = d.doc_id
+            AND project_memory_search_fts MATCH '"user''s/config"'
+            AND d.project_id = 'proj:mig138'
+        `;
+        assert.deepStrictEqual(hits, [{ entryId: "pm_curly" }]);
+        const backfilled = yield* sql<{
+          readonly factKey: string | null;
+          readonly contentHash: string | null;
+        }>`
+          SELECT fact_key AS "factKey", content_hash AS "contentHash"
+          FROM project_memory_entries
+          WHERE entry_id = 'pm_curly'
+        `;
+        assert.deepStrictEqual(backfilled, [
+          {
+            factKey: computeFactKey({ category: "INDEX", title: "Curly path" }),
+            contentHash: computeMemoryContentHash({
+              category: "INDEX",
+              title: "Curly path",
+              body: "Body",
+              tags: [],
+            }),
+          },
+        ]);
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
+  );
+
+  it.effect(
+    "idempotently backfills fact_key and content_hash for pre-136 project memory rows on migration 138",
+    () =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* runMigrations({ toMigrationInclusive: 135 });
+
+        const now = "2026-12-07T00:00:00.000Z";
+        const tags = ["Beta", "alpha", "Alpha"];
+        const title = "  Mixed   Case\tTitle ";
+        const body = "Line 1\r\nLine 2\r\n";
+        yield* sql`
+          INSERT INTO project_memory_entries (
+            environment_id, project_id, entry_id, category, status, title, body,
+            tags_json, files_json, source_json, source_kind, revision, generation,
+            created_at, updated_at
+          ) VALUES (
+            'environment:local', 'proj:mig135', 'pm_legacy', 'LESSONS', 'active',
+            ${title}, ${body}, ${JSON.stringify(tags)}, '[]',
+            ${JSON.stringify({ kind: "manual", projectId: "proj:mig135", capturedAt: now })},
+            'manual', 1, 0, ${now}, ${now}
+          )
+        `;
+
+        yield* runMigrations();
+        yield* runMigrations();
+
+        const rows = yield* sql<{
+          readonly entryId: string;
+          readonly factKey: string | null;
+          readonly contentHash: string | null;
+        }>`
+          SELECT entry_id AS "entryId", fact_key AS "factKey", content_hash AS "contentHash"
+          FROM project_memory_entries
+          WHERE project_id = 'proj:mig135'
+        `;
+        assert.deepStrictEqual(rows, [
+          {
+            entryId: "pm_legacy",
+            factKey: computeFactKey({ category: "LESSONS", title }),
+            contentHash: computeMemoryContentHash({
+              category: "LESSONS",
+              title,
+              body,
+              tags,
+            }),
+          },
+        ]);
+
+        const umCols = yield* sql<{ readonly name: string }>`
+          SELECT name FROM pragma_table_info('user_memory_entries')
+        `;
+        const umColNames = new Set(umCols.map((c) => c.name));
+        assert.isTrue(umColNames.has("superseded_by_thread_id"));
+        assert.isTrue(umColNames.has("superseded_by_run_id"));
+        assert.isTrue(umColNames.has("pinned_by_thread_id"));
+        assert.isTrue(umColNames.has("pinned_by_run_id"));
+      }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: ":memory:" }))),
   );
 });
 

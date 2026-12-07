@@ -2,6 +2,7 @@ import {
   IsoDateTime,
   OrchestratorMcpFailure,
   PROJECT_MEMORY_MAX_DELETE_REASON_CHARS,
+  PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES,
   PROJECT_MEMORY_MAX_ENTRY_BODY_CHARS,
   PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS,
   PROJECT_MEMORY_MAX_GET_BATCH_IDS,
@@ -23,6 +24,7 @@ import {
   ProjectMemoryTombstoneId,
   ThreadId,
   TrimmedNonEmptyString,
+  isMaxUtf8Bytes,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -170,7 +172,10 @@ const ProjectMemoryNoteWriteTool = Tool.make("t3_project_memory_note_write", {
     projectId: Schema.optional(ProjectId),
     category: Schema.optional(ProjectMemoryCategory),
     title: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS)),
-    body: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_MEMORY_MAX_NOTE_BODY_BYTES)),
+    body: TrimmedNonEmptyString.check(
+      Schema.isMaxLength(PROJECT_MEMORY_MAX_NOTE_BODY_BYTES),
+      isMaxUtf8Bytes(PROJECT_MEMORY_MAX_NOTE_BODY_BYTES),
+    ),
     tags: Schema.optional(
       Schema.Array(
         TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_MEMORY_MAX_TAG_CHARS)),
@@ -251,7 +256,10 @@ const ProjectMemoryDeleteTool = Tool.make("t3_project_memory_delete", {
         title: TrimmedNonEmptyString.check(
           Schema.isMaxLength(PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS),
         ),
-        body: TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_MEMORY_MAX_ENTRY_BODY_CHARS)),
+        body: TrimmedNonEmptyString.check(
+          Schema.isMaxLength(PROJECT_MEMORY_MAX_ENTRY_BODY_CHARS),
+          isMaxUtf8Bytes(PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES),
+        ),
         tags: Schema.optional(
           Schema.Array(
             TrimmedNonEmptyString.check(Schema.isMaxLength(PROJECT_MEMORY_MAX_TAG_CHARS)),

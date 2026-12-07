@@ -1451,7 +1451,28 @@ describe("ProjectMemoryDelivery", () => {
             text: "After memory clear",
             startTurnInputs: clearBlockedInputs,
           });
-          assert.isUndefined(clearBlockedInputs[0]?.appContext);
+          assert.lengthOf(clearBlockedInputs[0]?.appContext ?? [], 1);
+          const clearedText = clearBlockedInputs[0]?.appContext?.[0]?.text ?? "";
+          assert.notInclude(clearedText, "Project A Secret");
+          assert.include(clearedText, 'active-count="0"');
+          assert.include(clearedText, 'archived-count="1"');
+          assert.include(clearedText, "[Memory tools]");
+
+          // Purging archived entries leaves zero active and zero archived entries, so delivery becomes empty.
+          yield* memory.purge({ projectId: projectA, confirmProjectId: projectA });
+          const purgeBlockedInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          yield* runRootTurnWithScriptedSession({
+            projectId: projectA,
+            threadId: threadClear,
+            providerThread: ptClear,
+            runId: RunId.make("run:after-mem-purge"),
+            attemptId: RunAttemptId.make("attempt:after-mem-purge"),
+            providerTurnId: ProviderTurnId.make("pturn:after-mem-purge"),
+            ordinal: 2,
+            text: "After memory purge",
+            startTurnInputs: purgeBlockedInputs,
+          });
+          assert.isUndefined(purgeBlockedInputs[0]?.appContext);
         }).pipe(Effect.provide(layer));
       }),
   );

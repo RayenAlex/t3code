@@ -80,7 +80,7 @@ export function utf8ByteLength(value: string): number {
   return bytes;
 }
 
-const isMaxUtf8Bytes = (maxBytes: number) =>
+export const isMaxUtf8Bytes = (maxBytes: number) =>
   Schema.makeFilter((value: string) => utf8ByteLength(value) <= maxBytes, {
     expected: `a UTF-8 string of at most ${maxBytes} bytes`,
   });
@@ -587,12 +587,49 @@ export type ProjectMemoryEvent = typeof ProjectMemoryEvent.Type;
 const SNAPSHOT_SECTION_HEADING_RE = /^##\s+(DECISIONS|LESSONS|INDEX)\s*$/;
 const SNAPSHOT_ENTRY_BULLET_RE = /^-\s+\[([^\]]+)\]\s+(?:\[pinned\]\s+)?(.+)$/;
 const SNAPSHOT_COLLAPSED_SUFFIX_RE = /\s+\[collapsed\]$/;
-const SNAPSHOT_META_SUFFIX_RE = /\s+\((?:tags:|files:)[^)]*\)$/;
+
+function unescapeSnapshotXmlDelimiters(value: string): string {
+  return value.replace(/&(?:lt|gt|amp);/g, (entity) =>
+    entity === "&lt;" ? "<" : entity === "&gt;" ? ">" : "&",
+  );
+}
+
+function isSeparatedTrailingGroupAfterMetaClose(value: string, openParenIndex: number): boolean {
+  let depth = 1;
+  let closed = false;
+  for (let index = openParenIndex + 1; index < value.length - 1; index++) {
+    const ch = value[index]!;
+    if (ch === "(") {
+      if (closed && depth <= 0 && /\s/.test(value[index - 1]!) && value[index - 2] !== ",") {
+        return true;
+      }
+      depth += 1;
+    } else if (ch === ")") {
+      depth -= 1;
+      if (depth <= 0) closed = true;
+    }
+  }
+  return false;
+}
+
+function stripSnapshotMetaSuffix(value: string): string {
+  if (!value.endsWith(")")) return value;
+  for (let index = value.length - 2; index >= 1; index--) {
+    if (value[index] !== "(" || !/\s/.test(value[index - 1]!)) continue;
+    if (!value.startsWith("(tags: ", index) && !value.startsWith("(files: ", index)) continue;
+    if (isSeparatedTrailingGroupAfterMetaClose(value, index)) continue;
+    return value.slice(0, index).trimEnd();
+  }
+  return value;
+}
+
+const SNAPSHOT_FORMAT_V2_RE = /^<project-memory\b[^>]*\bformat="v2"/;
 
 export function parseProjectMemorySnapshotEntryPreviews(
   renderedContent: string,
 ): ReadonlyArray<ProjectMemoryEventEntryPreview> {
   if (renderedContent.length === 0) return [];
+  const isFormatV2 = SNAPSHOT_FORMAT_V2_RE.test(renderedContent.trimStart());
   const entries: ProjectMemoryEventEntryPreview[] = [];
   let currentCategory: ProjectMemoryCategory | null = null;
   for (const rawLine of renderedContent.split(/\r?\n/)) {
@@ -604,13 +641,13 @@ export function parseProjectMemorySnapshotEntryPreviews(
     if (currentCategory === null) continue;
     const bulletMatch = SNAPSHOT_ENTRY_BULLET_RE.exec(rawLine);
     if (bulletMatch === null) continue;
-    const rawId = bulletMatch[1]?.trim() ?? "";
-    const rawTitle = (bulletMatch[2] ?? "")
-      .replace(SNAPSHOT_COLLAPSED_SUFFIX_RE, "")
-      .replace(SNAPSHOT_META_SUFFIX_RE, "")
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .trim();
+    const rawId = unescapeSnapshotXmlDelimiters(bulletMatch[1] ?? "").trim();
+    const rawTitleSegment = bulletMatch[2] ?? "";
+    const rawTitle = unescapeSnapshotXmlDelimiters(
+      isFormatV2
+        ? rawTitleSegment
+        : stripSnapshotMetaSuffix(rawTitleSegment.replace(SNAPSHOT_COLLAPSED_SUFFIX_RE, "")),
+    ).trim();
     if (rawId.length === 0 || rawTitle.length === 0) continue;
     const title =
       rawTitle.length > PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS

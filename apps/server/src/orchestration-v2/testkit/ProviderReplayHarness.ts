@@ -387,8 +387,24 @@ export function layerWithRegistry<Error>(
     layerEffectOutboxProvided,
     TurnItemPositionStore.layer,
   ).pipe(Layer.provide(Layer.merge(layerDatabase, NodeCrypto.layer)));
+  const layerMemoryServices = Layer.mergeAll(
+    ProjectMemoryService.layer,
+    UserMemoryService.layer,
+  ).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        layerStores,
+        layerDatabase,
+        layerServerConfig,
+        layerServerSettings,
+        NodeServices.layer,
+      ),
+    ),
+  );
   const layerEventSinkProvided = EventSink.layerFromStores.pipe(
-    Layer.provide(Layer.mergeAll(layerStores, layerDatabase, ThreadViewers.layer)),
+    Layer.provide(
+      Layer.mergeAll(layerStores, layerDatabase, ThreadViewers.layer, layerMemoryServices),
+    ),
   );
   const layerRuntime = RuntimePolicy.layerEnforcingCeiling.pipe(
     Layer.provide(Layer.merge(layerRuntimeBase, layerServerSettings)),
@@ -467,11 +483,12 @@ export function layerWithRegistry<Error>(
     ),
   );
   const layerProjectMemoryProvided = Layer.mergeAll(
-    ProjectMemoryService.layer,
     ProjectMemoryAccessPolicy.layer,
-    UserMemoryService.layer,
     UserMemoryAccessPolicy.layer,
-  ).pipe(Layer.provide(Layer.mergeAll(layerDatabase, layerServerConfig, layerServerSettings)));
+  ).pipe(
+    Layer.provideMerge(layerMemoryServices),
+    Layer.provide(Layer.mergeAll(layerDatabase, layerServerConfig, layerServerSettings)),
+  );
   const layerProviderSwitchServiceProvided = ProviderSwitchService.layer.pipe(
     Layer.provide(layerProvidedRegistry),
   );
@@ -553,6 +570,8 @@ export function layerWithRegistry<Error>(
         IdAllocator.layer,
         layerStores,
         ThreadCommandExecutor.layer,
+        layerServerConfig,
+        layerServerSettings,
       ),
     ),
   );

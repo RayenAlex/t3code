@@ -1,10 +1,29 @@
-import { type EnvironmentId, type ThreadId, ThreadId as ThreadIdSchema } from "@t3tools/contracts";
+import {
+  type EnvironmentId,
+  type OrchestrationV2Run,
+  type ThreadId,
+  ThreadId as ThreadIdSchema,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 export type MemoryExposureDomain = "project" | "user";
 
-const MAX_ANCESTRY_DEPTH = 64;
+export const ACTIVE_MEMORY_RUN_STATUSES = [
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+] as const satisfies ReadonlyArray<OrchestrationV2Run["status"]>;
+
+const ACTIVE_MEMORY_RUN_STATUS_SET: ReadonlySet<string> = new Set(ACTIVE_MEMORY_RUN_STATUSES);
+
+export function isActiveMemoryRunStatus(status: string): boolean {
+  return ACTIVE_MEMORY_RUN_STATUS_SET.has(status);
+}
+
+export const MAX_ANCESTRY_DEPTH = 64;
+const MAX_WORKFLOW_ANCESTRY_DEPTH = 32;
 
 interface AncestryThreadRow {
   readonly threadId: string;
@@ -32,7 +51,7 @@ function parseAncestryPayload(raw: string): ParsedAncestryPayload {
   return {};
 }
 
-function collectParentThreadIds(payload: ParsedAncestryPayload): ReadonlyArray<ThreadId> {
+export function collectParentThreadIds(payload: ParsedAncestryPayload): ReadonlyArray<ThreadId> {
   const parents: ThreadId[] = [];
   const seen = new Set<string>();
   const push = (candidate: unknown) => {
@@ -46,12 +65,60 @@ function collectParentThreadIds(payload: ParsedAncestryPayload): ReadonlyArray<T
   return parents;
 }
 
+/** True if any workflow run in this thread's causal chain originated from a webhook hook, or depth exceeded. */
+export const hasWorkflowWebhookInChain = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  threadId: ThreadId,
+  initialRunId: string | undefined,
+) {
+  const queue: string[] = [];
+  const queued = new Set<string>();
+  const seen = new Set<string>();
+  const enqueue = (runId: string | null | undefined) => {
+    if (typeof runId !== "string" || runId.length === 0 || queued.has(runId)) return;
+    queued.add(runId);
+    queue.push(runId);
+  };
+  enqueue(initialRunId);
+  const stepRows = yield* sql<{ readonly runId: string }>`
+    SELECT DISTINCT run_id AS "runId"
+    FROM workflow_steps
+    WHERE thread_id = ${threadId}
+  `;
+  for (const row of stepRows) {
+    enqueue(row.runId);
+  }
+
+  while (queue.length > 0 && seen.size < MAX_WORKFLOW_ANCESTRY_DEPTH) {
+    const runId = queue.shift()!;
+    if (seen.has(runId)) continue;
+    seen.add(runId);
+    const rows = yield* sql<{
+      readonly idempotencyKey: string;
+      readonly parentRunId: string | null;
+    }>`
+      SELECT
+        idempotency_key AS "idempotencyKey",
+        parent_run_id AS "parentRunId"
+      FROM workflow_runs
+      WHERE run_id = ${runId}
+      LIMIT 1
+    `;
+    const row = rows[0];
+    if (row === undefined) continue;
+    if (row.idempotencyKey.startsWith("hook:")) return true;
+    enqueue(row.parentRunId);
+  }
+  return queue.length > 0;
+});
+
 /** Walks thread + parent/fork/root ancestry inside the caller's SQLite transaction. */
 const collectThreadAncestryInTx = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
 ) {
   const visited = new Set<string>();
+  const queued = new Set<string>([threadId]);
   const queue: ThreadId[] = [threadId];
   const rowsById = new Map<string, AncestryThreadRow>();
 
@@ -72,7 +139,8 @@ const collectThreadAncestryInTx = Effect.fnUntraced(function* (
 
     const payload = parseAncestryPayload(row.payloadJson);
     for (const parentId of collectParentThreadIds(payload)) {
-      if (!visited.has(parentId)) {
+      if (!queued.has(parentId)) {
+        queued.add(parentId);
         queue.push(parentId);
       }
     }
@@ -81,15 +149,17 @@ const collectThreadAncestryInTx = Effect.fnUntraced(function* (
   return {
     ancestryIds: [...visited].map((id) => ThreadIdSchema.make(id)),
     rowsById,
+    truncated: queue.length > 0,
   };
 });
 
-/** True if this thread or any ancestor has an active or historical guestShare record. */
+/** True if this thread or any ancestor has an active or historical guestShare record (or truncated depth). */
 export const hasGuestShareInAncestryInTx = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
   threadId: ThreadId,
 ) {
-  const { ancestryIds, rowsById } = yield* collectThreadAncestryInTx(sql, threadId);
+  const { ancestryIds, rowsById, truncated } = yield* collectThreadAncestryInTx(sql, threadId);
+  if (truncated) return true;
   for (const row of rowsById.values()) {
     const payload = parseAncestryPayload(row.payloadJson);
     if (payload.guestShare !== undefined && payload.guestShare !== null) {
@@ -149,19 +219,23 @@ export const recordThreadExposureInTx = Effect.fnUntraced(function* (
 /**
  * Authoritative Guest Share safety check executed inside the same SQLite write transaction
  * as `thread.guest-share.open` (as well as pre-flight checks). Checks monotonic exposures
- * across both Project Memory and User Memory plus legacy snapshots/notes/tool invocations.
+ * within `environmentId` across Project Memory and User Memory plus snapshots/notes/tool invocations,
+ * failing closed if ancestry exceeds `MAX_ANCESTRY_DEPTH`.
  */
 export const hasMemoryExposureInAncestryInTx = Effect.fnUntraced(function* (
   sql: SqlClient.SqlClient,
+  environmentId: EnvironmentId,
   threadId: ThreadId,
 ) {
-  const { ancestryIds } = yield* collectThreadAncestryInTx(sql, threadId);
+  const { ancestryIds, truncated } = yield* collectThreadAncestryInTx(sql, threadId);
+  if (truncated) return true;
   if (ancestryIds.length === 0) return false;
 
   const exposureRows = yield* sql<{ readonly hit: number }>`
     SELECT 1 AS hit
     FROM memory_thread_exposures
-    WHERE ${sql.in("thread_id", ancestryIds)}
+    WHERE environment_id = ${environmentId}
+      AND ${sql.in("thread_id", ancestryIds)}
     LIMIT 1
   `;
   if (exposureRows.length > 0) return true;
@@ -169,12 +243,14 @@ export const hasMemoryExposureInAncestryInTx = Effect.fnUntraced(function* (
   const pmSnapshotRows = yield* sql<{ readonly hit: number }>`
     SELECT 1 AS hit
     FROM project_memory_frozen_snapshots
-    WHERE ${sql.in("thread_id", ancestryIds)}
-      AND entry_count > 0
+    WHERE environment_id = ${environmentId}
+      AND ${sql.in("thread_id", ancestryIds)}
+      AND (entry_count > 0 OR byte_length > 0)
       AND (
         last_delivered_at IS NOT NULL
-        OR delivery_state = 'accepted'
+        OR delivery_state IN ('accepted', 'redeliverable-after-compaction')
         OR delivery_nonce IS NOT NULL
+        OR (delivery_state = 'pending' AND delivery_attempted = 1)
       )
     LIMIT 1
   `;
@@ -183,12 +259,14 @@ export const hasMemoryExposureInAncestryInTx = Effect.fnUntraced(function* (
   const umSnapshotRows = yield* sql<{ readonly hit: number }>`
     SELECT 1 AS hit
     FROM user_memory_frozen_snapshots
-    WHERE ${sql.in("thread_id", ancestryIds)}
-      AND entry_count > 0
+    WHERE environment_id = ${environmentId}
+      AND ${sql.in("thread_id", ancestryIds)}
+      AND (entry_count > 0 OR byte_length > 0)
       AND (
         last_delivered_at IS NOT NULL
-        OR delivery_state = 'accepted'
+        OR delivery_state IN ('accepted', 'redeliverable-after-compaction')
         OR delivery_nonce IS NOT NULL
+        OR (delivery_state = 'pending' AND delivery_attempted = 1)
       )
     LIMIT 1
   `;
@@ -197,7 +275,8 @@ export const hasMemoryExposureInAncestryInTx = Effect.fnUntraced(function* (
   const noteRows = yield* sql<{ readonly hit: number }>`
     SELECT 1 AS hit
     FROM project_memory_notes
-    WHERE ${sql.in("thread_id", ancestryIds)}
+    WHERE environment_id = ${environmentId}
+      AND ${sql.in("thread_id", ancestryIds)}
     LIMIT 1
   `;
   if (noteRows.length > 0) return true;

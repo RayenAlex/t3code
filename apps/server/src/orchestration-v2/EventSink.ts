@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type EnvironmentId,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -34,6 +35,7 @@ import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
@@ -46,6 +48,12 @@ import {
   recordRunCaptureOriginInTx,
   revertRolledBackRunsInTx,
 } from "../projectMemory/ProjectMemoryService.ts";
+import {
+  revertUserMemoryRolledBackRunsInTx,
+  UserMemoryService,
+} from "../userMemory/UserMemoryService.ts";
+
+const DEFAULT_LOCAL_ENVIRONMENT_ID = "environment:local" as EnvironmentId;
 
 export class EventSinkWriteError extends Schema.TaggedError<EventSinkWriteError>()(
   "EventSinkWriteError",
@@ -314,6 +322,18 @@ const layerBase: Layer.Layer<
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
     const projectMemory = Option.getOrUndefined(yield* Effect.serviceOption(ProjectMemoryService));
+    const userMemory = Option.getOrUndefined(yield* Effect.serviceOption(UserMemoryService));
+    const serverEnvironment = Option.getOrUndefined(
+      yield* Effect.serviceOption(ServerEnvironment.ServerEnvironmentIdentity),
+    );
+    const resolveOptionalEnvironmentId = () =>
+      projectMemory !== undefined
+        ? projectMemory.resolveEnvironmentId().pipe(Effect.orElseSucceed(() => undefined))
+        : userMemory !== undefined
+          ? userMemory.resolveEnvironmentId().pipe(Effect.orElseSucceed(() => undefined))
+          : serverEnvironment !== undefined
+            ? serverEnvironment.getEnvironmentId.pipe(Effect.orElseSucceed(() => undefined))
+            : Effect.undefined;
     const liveEvents = yield* PubSub.unbounded<OrchestrationV2StoredEvent>();
     const liveEventsByType = new Map<
       OrchestrationV2DomainEvent["type"],
@@ -532,10 +552,17 @@ const layerBase: Layer.Layer<
           }
         }
         for (const [threadId, batch] of rolledBackByThread) {
+          const now = DateTime.formatIso(batch.occurredAt);
+          const runIds = [...batch.runIds];
           yield* revertRolledBackRunsInTx(sql, {
             threadId,
-            runIds: [...batch.runIds],
-            now: DateTime.formatIso(batch.occurredAt),
+            runIds,
+            now,
+          });
+          yield* revertUserMemoryRolledBackRunsInTx(sql, {
+            threadId,
+            runIds,
+            now,
           });
         }
         for (const stored of storedEvents) {
@@ -548,12 +575,7 @@ const layerBase: Layer.Layer<
             `;
             const projectId = threadRows[0]?.projectId;
             if (projectId !== undefined && projectId.length > 0) {
-              const envId =
-                projectMemory === undefined
-                  ? undefined
-                  : yield* projectMemory
-                      .resolveEnvironmentId()
-                      .pipe(Effect.orElseSucceed(() => undefined));
+              const envId = yield* resolveOptionalEnvironmentId();
               yield* recordRunCaptureOriginInTx(sql, {
                 environmentId: envId,
                 projectId: ProjectId.make(projectId),
@@ -642,7 +664,8 @@ const layerBase: Layer.Layer<
           );
           for (const event of normalized) {
             if (event.type === "thread.guest-share-updated" && event.payload.guestShare != null) {
-              const exposed = yield* hasMemoryExposureInAncestryInTx(sql, event.threadId);
+              const envId = (yield* resolveOptionalEnvironmentId()) ?? DEFAULT_LOCAL_ENVIRONMENT_ID;
+              const exposed = yield* hasMemoryExposureInAncestryInTx(sql, envId, event.threadId);
               if (exposed) {
                 return yield* new EventSinkWriteError({
                   eventCount: normalized.length,

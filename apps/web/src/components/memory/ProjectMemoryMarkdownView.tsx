@@ -8,7 +8,6 @@ import type {
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,
-  ArchiveRestoreIcon,
   CheckIcon,
   CopyIcon,
   DownloadIcon,
@@ -29,6 +28,11 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import {
+  ProjectMemoryPinnedBadge,
+  ProjectMemoryRestoreButton,
+  ProjectMemoryRollbackLockedBadge,
+} from "./ProjectMemoryEntryControls";
 import {
   filterProjectMemoryEntries,
   formatProjectMemoryBytes,
@@ -273,6 +277,9 @@ export function ProjectMemoryMarkdownView(props: ProjectMemoryMarkdownViewProps)
                       >
                         {messages(PROJECT_MEMORY_FILTER_LABELS[entry.category])}
                       </Badge>
+                      {entry.pinned === true ? (
+                        <ProjectMemoryPinnedBadge entryId={entry.id} />
+                      ) : null}
                       <span className="font-mono text-2xs text-muted-foreground">{entry.id}</span>
                       <h3 className="min-w-0 break-words font-medium text-foreground">
                         {entry.title}
@@ -288,17 +295,13 @@ export function ProjectMemoryMarkdownView(props: ProjectMemoryMarkdownViewProps)
                         <NetworkIcon aria-hidden />
                         <T>Star graph</T>
                       </Button>
-                      {isArchived ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={!props.canMutate || isBusy}
-                          onClick={() => props.onRestoreEntry(entry)}
-                          data-memory-restore-entry={entry.id}
-                        >
-                          <ArchiveRestoreIcon aria-hidden />
-                          <T>Restore</T>
-                        </Button>
+                      {entry.status === "archived" ? (
+                        <ProjectMemoryRestoreButton
+                          entry={entry}
+                          canMutate={props.canMutate}
+                          isBusy={isBusy}
+                          onRestore={props.onRestoreEntry}
+                        />
                       ) : (
                         <Button
                           size="xs"
@@ -320,10 +323,15 @@ export function ProjectMemoryMarkdownView(props: ProjectMemoryMarkdownViewProps)
 
                   {entry.tags.length > 0 || isArchived ? (
                     <div className="flex flex-wrap items-center gap-1">
-                      {isArchived ? (
-                        <Badge size="sm" variant="outline">
-                          {messages(PROJECT_MEMORY_ARCHIVE_REASON_LABELS[entry.archiveReason])}
-                        </Badge>
+                      {entry.status === "archived" ? (
+                        <>
+                          <Badge size="sm" variant="outline">
+                            {messages(PROJECT_MEMORY_ARCHIVE_REASON_LABELS[entry.archiveReason])}
+                          </Badge>
+                          {entry.archiveReason === "rollback_reverted" ? (
+                            <ProjectMemoryRollbackLockedBadge entryId={entry.id} />
+                          ) : null}
+                        </>
                       ) : null}
                       {entry.tags.map((tag) => (
                         <Badge key={tag} size="sm" variant="secondary">

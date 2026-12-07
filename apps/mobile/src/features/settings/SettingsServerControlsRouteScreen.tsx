@@ -5,12 +5,12 @@ import { AuthSettingsWriteScope } from "@t3tools/contracts";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { AppText as Text } from "../../components/ui/AppText";
+import { USER_MEMORY_MODE_OPTIONS } from "@t3tools/client-runtime/project-memory";
 import {
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
   type ThreadEnvMode,
-  USER_MEMORY_MODES,
   type WorktreeSubmodules,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
@@ -100,28 +100,6 @@ const SUBMODULE_CHOICES: ReadonlyArray<{
     mode: "none",
     label: msg({ context: "do not initialize submodules" })`Skip`,
     description: msg("Leave submodules empty for a setup script."),
-  },
-];
-
-const USER_MEMORY_MODE_OPTIONS: ReadonlyArray<{
-  readonly mode: (typeof USER_MEMORY_MODES)[number];
-  readonly label: string | Msg;
-  readonly description: string | Msg;
-}> = [
-  {
-    mode: "off",
-    label: msg({ context: "project memory mode" })`Off`,
-    description: msg("Do not inject or save user memory."),
-  },
-  {
-    mode: "read-only",
-    label: msg({ context: "project memory mode" })`Read-only`,
-    description: msg("Inject saved user memory without allowing writes."),
-  },
-  {
-    mode: "auto",
-    label: msg({ context: "project memory mode" })`Auto`,
-    description: msg("Inject user memory and allow agents to update preferences."),
   },
 ];
 
