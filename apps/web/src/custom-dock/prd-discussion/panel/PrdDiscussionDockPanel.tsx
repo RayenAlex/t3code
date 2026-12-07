@@ -158,6 +158,71 @@ function PrdDiscussionPanel() {
 
   return (
     <div className="flex flex-col gap-3 p-3" data-prd-discussion-panel="">
+      <div
+        className="rounded-xl border border-border bg-card p-3 shadow-xs"
+        data-steward-dock-card=""
+      >
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
+              {copy.stewardAvatarChar}
+            </div>
+            <div className="min-w-0">
+              <h3 className="truncate text-sm font-semibold">{copy.stewardDockSummaryTitle}</h3>
+              <p className="truncate text-xs text-muted-foreground">
+                {env.stewardRuns[0]?.title || copy.stewardStatusIdle}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {env.stewardOpenQuestions.length > 0 && (
+              <Badge size="sm" variant="warning">
+                {copy.stewardDockPendingGates.replace(
+                  "{count}",
+                  String(env.stewardOpenQuestions.length),
+                )}
+              </Badge>
+            )}
+            {env.activeEnvironmentId !== null && (
+              <Badge
+                size="sm"
+                variant={
+                  !env.workflowsEnabled ? "warning" : env.stewardInstalled ? "success" : "secondary"
+                }
+              >
+                {!env.workflowsEnabled
+                  ? copy.prdWorkflowsOffBadge
+                  : env.stewardInstalled
+                    ? copy.stewardHeaderBadgeReady
+                    : copy.stewardHeaderBadgeNotInstalled}
+              </Badge>
+            )}
+          </div>
+        </div>
+
+        <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
+          {copy.stewardDockSummaryDesc}
+        </p>
+
+        <div className="mt-2.5 flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="default"
+            data-steward-open-workbench=""
+            onClick={() =>
+              openDiscussionShell({
+                mode: "steward",
+                environmentId: env.activeEnvironmentId,
+                stewardRunId: env.stewardRuns[0]?.runId ?? null,
+              })
+            }
+          >
+            <Maximize2 className="size-3.5" />
+            {copy.stewardDockOpenBtn}
+          </Button>
+        </div>
+      </div>
+
       <div className="rounded-xl border border-border bg-card p-3 shadow-xs">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">

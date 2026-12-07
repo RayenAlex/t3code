@@ -1,0 +1,559 @@
+import * as Option from "effect/Option";
+
+import type { ModelSpec } from "../schemas";
+import {
+  decodeStewardViewChunkOption,
+  type StewardViewChunk,
+  type StewardViewStage,
+} from "./stewardSchemas";
+
+const STEWARD_BOUNDS = {
+  maxAlign: 2,
+  maxDesignRev: 2,
+  maxTlaAttempt: 3,
+  maxRuntimeFix: 3,
+  maxAuditCycle: 2,
+  maxRecoverPerStep: 6,
+} as const;
+
+export const STEWARD_INIT_STEP = "run/init";
+
+export function formatAlignBriefStep(round: number, retryAttempt?: number): string {
+  const base = `align/brief/${round}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatAlignConfirmStep(round: number): string {
+  return `align/confirm/${round}`;
+}
+
+export function formatDesignProposalStep(
+  rev: number,
+  seatId: string,
+  retryAttempt?: number,
+): string {
+  const base = `design/proposal/${rev}/${seatId}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatDesignCrossReviewStep(
+  rev: number,
+  seatId: string,
+  retryAttempt?: number,
+): string {
+  const base = `design/cross-review/${rev}/${seatId}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatDesignTlaStep(rev: number, attempt: number, retryAttempt?: number): string {
+  const base = `design/tla/${rev}/${attempt}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatDesignSynthesisStep(rev: number, retryAttempt?: number): string {
+  const base = `design/synthesis/${rev}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatDecisionStep(rev: number): string {
+  return `decision/${rev}`;
+}
+
+export function formatBuildImplementStep(cycle: number, retryAttempt?: number): string {
+  const base = `build/implement/${cycle}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatBuildCeTestsStep(cycle: number, retryAttempt?: number): string {
+  const base = `build/ce-tests/${cycle}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatBuildRuntimeVerifyStep(
+  cycle: number,
+  fixRound: number,
+  retryAttempt?: number,
+): string {
+  const base = `build/runtime-verify/${cycle}/${fixRound}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatBuildSpecAuditStep(cycle: number, retryAttempt?: number): string {
+  const base = `build/spec-audit/${cycle}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatReportAssembleStep(cycle: number): string {
+  return `report/assemble/${cycle}`;
+}
+
+export function formatSignoffStep(cycle: number): string {
+  return `signoff/${cycle}`;
+}
+
+export function formatReportDeliverStep(cycle: number): string {
+  return `report/deliver/${cycle}`;
+}
+
+export function formatRecoverStep(failedStepPath: string, k: number): string {
+  const cleanPath = failedStepPath.replace(/^\/+|\/+$/g, "");
+  if (cleanPath === "") {
+    throw new Error("failedStepPath must be non-empty.");
+  }
+  if (!Number.isInteger(k) || k < 1 || k > STEWARD_BOUNDS.maxRecoverPerStep) {
+    throw new Error(
+      `Recovery attempt k must be an integer in 1..${STEWARD_BOUNDS.maxRecoverPerStep}, got ${k}.`,
+    );
+  }
+  return `recover/${cleanPath}/${k}`;
+}
+
+export function formatViewChunkStep(
+  stage: StewardViewStage,
+  rev: number,
+  chunkIndex: number,
+): string {
+  if (!Number.isInteger(rev) || rev < 1) {
+    throw new Error(`View revision must be a positive integer, got ${rev}.`);
+  }
+  if (!Number.isInteger(chunkIndex) || chunkIndex < 0) {
+    throw new Error(`View chunkIndex must be a non-negative integer, got ${chunkIndex}.`);
+  }
+  return `view/${stage}/r${rev}/chunk/${chunkIndex}`;
+}
+
+export function formatDrainStep(checkpointId: string, k: number): string {
+  const clean = checkpointId.replace(/^\/+|\/+$/g, "");
+  if (clean === "") {
+    throw new Error("checkpointId must be non-empty.");
+  }
+  if (!Number.isInteger(k) || k < 1) {
+    throw new Error(`Drain sequence k must be a positive integer, got ${k}.`);
+  }
+  return `${clean}/drain/${k}`;
+}
+
+export type ParsedStewardStep =
+  | { readonly kind: "init" }
+  | { readonly kind: "align_brief"; readonly round: number; readonly retryAttempt: number }
+  | { readonly kind: "align_confirm"; readonly round: number }
+  | {
+      readonly kind: "design_proposal";
+      readonly rev: number;
+      readonly seatId: string;
+      readonly retryAttempt: number;
+    }
+  | {
+      readonly kind: "design_cross_review";
+      readonly rev: number;
+      readonly seatId: string;
+      readonly retryAttempt: number;
+    }
+  | {
+      readonly kind: "design_tla";
+      readonly rev: number;
+      readonly attempt: number;
+      readonly retryAttempt: number;
+    }
+  | { readonly kind: "design_synthesis"; readonly rev: number; readonly retryAttempt: number }
+  | { readonly kind: "decision"; readonly rev: number }
+  | { readonly kind: "build_implement"; readonly cycle: number; readonly retryAttempt: number }
+  | { readonly kind: "build_ce_tests"; readonly cycle: number; readonly retryAttempt: number }
+  | {
+      readonly kind: "build_runtime_verify";
+      readonly cycle: number;
+      readonly fixRound: number;
+      readonly retryAttempt: number;
+    }
+  | { readonly kind: "build_spec_audit"; readonly cycle: number; readonly retryAttempt: number }
+  | { readonly kind: "report_assemble"; readonly cycle: number }
+  | { readonly kind: "signoff"; readonly cycle: number }
+  | { readonly kind: "report_deliver"; readonly cycle: number }
+  | { readonly kind: "recover"; readonly failedStepPath: string; readonly k: number }
+  | {
+      readonly kind: "view_chunk";
+      readonly stage: StewardViewStage;
+      readonly rev: number;
+      readonly chunkIndex: number;
+    }
+  | { readonly kind: "drain"; readonly checkpointId: string; readonly k: number };
+
+const ALIGN_BRIEF_RE = /^align\/brief\/(\d+)(?:\/retry\/(\d+))?$/;
+const ALIGN_CONFIRM_RE = /^align\/confirm\/(\d+)$/;
+const DESIGN_PROPOSAL_RE = /^design\/proposal\/(\d+)\/([a-zA-Z0-9_-]+)(?:\/retry\/(\d+))?$/;
+const DESIGN_CROSS_REVIEW_RE = /^design\/cross-review\/(\d+)\/([a-zA-Z0-9_-]+)(?:\/retry\/(\d+))?$/;
+const DESIGN_TLA_RE = /^design\/tla\/(\d+)\/(\d+)(?:\/retry\/(\d+))?$/;
+const DESIGN_SYNTHESIS_RE = /^design\/synthesis\/(\d+)(?:\/retry\/(\d+))?$/;
+const DECISION_RE = /^decision\/(\d+)$/;
+const BUILD_IMPLEMENT_RE = /^build\/implement\/(\d+)(?:\/retry\/(\d+))?$/;
+const BUILD_CE_TESTS_RE = /^build\/ce-tests\/(\d+)(?:\/retry\/(\d+))?$/;
+const BUILD_RUNTIME_VERIFY_RE = /^build\/runtime-verify\/(\d+)\/(\d+)(?:\/retry\/(\d+))?$/;
+const BUILD_SPEC_AUDIT_RE = /^build\/spec-audit\/(\d+)(?:\/retry\/(\d+))?$/;
+const REPORT_ASSEMBLE_RE = /^report\/assemble\/(\d+)$/;
+const SIGNOFF_RE = /^signoff\/(\d+)(?:\/late-check)?$/;
+const REPORT_DELIVER_RE = /^report\/deliver\/(\d+)$/;
+const RECOVER_RE = /^recover\/(.+)\/(\d+)$/;
+const VIEW_CHUNK_RE = /^view\/(plan|align|design|build|report)\/r(\d+)\/chunk\/(\d+)$/;
+const DRAIN_RE = /^(.+)\/drain\/(\d+)$/;
+
+function parseOptionalInt(raw: string | undefined, fallback = 0): number {
+  return raw === undefined ? fallback : Number.parseInt(raw, 10);
+}
+
+export function parseStewardStepName(name: string): ParsedStewardStep | null {
+  if (name === STEWARD_INIT_STEP) return { kind: "init" };
+
+  let match = VIEW_CHUNK_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "view_chunk",
+      stage: match[1] as StewardViewStage,
+      rev: Number.parseInt(match[2]!, 10),
+      chunkIndex: Number.parseInt(match[3]!, 10),
+    };
+  }
+
+  match = RECOVER_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "recover",
+      failedStepPath: match[1]!,
+      k: Number.parseInt(match[2]!, 10),
+    };
+  }
+
+  match = DRAIN_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "drain",
+      checkpointId: match[1]!,
+      k: Number.parseInt(match[2]!, 10),
+    };
+  }
+
+  match = ALIGN_BRIEF_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "align_brief",
+      round: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = ALIGN_CONFIRM_RE.exec(name);
+  if (match !== null) {
+    return { kind: "align_confirm", round: Number.parseInt(match[1]!, 10) };
+  }
+
+  match = DESIGN_PROPOSAL_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "design_proposal",
+      rev: Number.parseInt(match[1]!, 10),
+      seatId: match[2]!,
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = DESIGN_CROSS_REVIEW_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "design_cross_review",
+      rev: Number.parseInt(match[1]!, 10),
+      seatId: match[2]!,
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = DESIGN_TLA_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "design_tla",
+      rev: Number.parseInt(match[1]!, 10),
+      attempt: Number.parseInt(match[2]!, 10),
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = DESIGN_SYNTHESIS_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "design_synthesis",
+      rev: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = DECISION_RE.exec(name);
+  if (match !== null) {
+    return { kind: "decision", rev: Number.parseInt(match[1]!, 10) };
+  }
+
+  match = BUILD_IMPLEMENT_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_implement",
+      cycle: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = BUILD_CE_TESTS_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_ce_tests",
+      cycle: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = BUILD_RUNTIME_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_runtime_verify",
+      cycle: Number.parseInt(match[1]!, 10),
+      fixRound: Number.parseInt(match[2]!, 10),
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = BUILD_SPEC_AUDIT_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_spec_audit",
+      cycle: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = REPORT_ASSEMBLE_RE.exec(name);
+  if (match !== null) {
+    return { kind: "report_assemble", cycle: Number.parseInt(match[1]!, 10) };
+  }
+
+  match = SIGNOFF_RE.exec(name);
+  if (match !== null) {
+    return { kind: "signoff", cycle: Number.parseInt(match[1]!, 10) };
+  }
+
+  match = REPORT_DELIVER_RE.exec(name);
+  if (match !== null) {
+    return { kind: "report_deliver", cycle: Number.parseInt(match[1]!, 10) };
+  }
+
+  return null;
+}
+
+export function findDuplicateStepNames(names: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const duplicates: Array<string> = [];
+  for (const name of names) {
+    if (seen.has(name)) {
+      if (!duplicates.includes(name)) duplicates.push(name);
+    } else {
+      seen.add(name);
+    }
+  }
+  return duplicates;
+}
+
+export function assertUniqueStepSequence(names: ReadonlyArray<string>): void {
+  const duplicates = findDuplicateStepNames(names);
+  if (duplicates.length > 0) {
+    throw new Error(`Duplicate steward step names detected: ${duplicates.join(", ")}`);
+  }
+}
+
+export interface StewardViewStepInput {
+  readonly name: string;
+  readonly status?: string | undefined;
+  readonly result?: unknown;
+}
+
+export interface ReassembledStewardStage {
+  readonly stage: StewardViewStage;
+  readonly rev: number;
+  readonly data: unknown;
+  readonly sourceThreadIds: ReadonlyArray<string>;
+  readonly totalChunks: number;
+}
+
+export interface StewardStageDiagnostic {
+  readonly stage: StewardViewStage;
+  readonly rev: number;
+  readonly reason: "incomplete_chunks" | "invalid_chunk" | "parse_error";
+  readonly diagnostic: string;
+}
+
+function tryReassembleRevisionChunks(
+  stage: StewardViewStage,
+  rev: number,
+  chunks: ReadonlyArray<StewardViewChunk>,
+):
+  | { readonly ok: true; readonly stage: ReassembledStewardStage }
+  | { readonly ok: false; readonly diagnostic: StewardStageDiagnostic } {
+  const sorted = [...chunks].sort((a, b) => a.chunkIndex - b.chunkIndex);
+  const expectedTotal = sorted[0]?.totalChunks ?? 0;
+  if (!Number.isInteger(expectedTotal) || expectedTotal < 1 || sorted.length !== expectedTotal) {
+    return {
+      ok: false,
+      diagnostic: {
+        stage,
+        rev,
+        reason: "incomplete_chunks",
+        diagnostic: `Expected ${expectedTotal} chunks, got ${sorted.length}.`,
+      },
+    };
+  }
+
+  let joined = "";
+  for (let i = 0; i < sorted.length; i++) {
+    const chunk = sorted[i]!;
+    if (
+      chunk.stage !== stage ||
+      chunk.rev !== rev ||
+      chunk.chunkIndex !== i ||
+      chunk.totalChunks !== expectedTotal
+    ) {
+      return {
+        ok: false,
+        diagnostic: {
+          stage,
+          rev,
+          reason: "invalid_chunk",
+          diagnostic: `Non-contiguous or mismatched chunk at index ${i}.`,
+        },
+      };
+    }
+    joined += chunk.slice;
+  }
+
+  try {
+    const data = JSON.parse(joined) as unknown;
+    const sourceThreadIds = [...new Set(sorted.flatMap((c) => c.sourceThreadIds))];
+    return {
+      ok: true,
+      stage: {
+        stage,
+        rev,
+        data,
+        sourceThreadIds,
+        totalChunks: expectedTotal,
+      },
+    };
+  } catch (cause) {
+    return {
+      ok: false,
+      diagnostic: {
+        stage,
+        rev,
+        reason: "parse_error",
+        diagnostic: cause instanceof Error ? cause.message : String(cause),
+      },
+    };
+  }
+}
+
+export function reassembleStewardViewStages(steps: ReadonlyArray<StewardViewStepInput>): {
+  readonly stages: Readonly<Partial<Record<StewardViewStage, ReassembledStewardStage>>>;
+  readonly diagnostics: ReadonlyArray<StewardStageDiagnostic>;
+} {
+  const byStage = new Map<StewardViewStage, Map<number, Array<StewardViewChunk>>>();
+  const invalidRevs = new Set<string>();
+  const diagnostics: Array<StewardStageDiagnostic> = [];
+
+  for (const step of steps) {
+    const parsed = parseStewardStepName(step.name);
+    if (parsed?.kind !== "view_chunk") continue;
+    if (step.status !== undefined && step.status !== "completed") {
+      continue;
+    }
+
+    const revKey = `${parsed.stage}\0${parsed.rev}`;
+    const decoded = decodeStewardViewChunkOption(step.result);
+    if (Option.isNone(decoded)) {
+      invalidRevs.add(revKey);
+      diagnostics.push({
+        stage: parsed.stage,
+        rev: parsed.rev,
+        reason: "invalid_chunk",
+        diagnostic: `${step.name}:invalid_chunk_payload`,
+      });
+      continue;
+    }
+
+    const chunk = decoded.value;
+    if (
+      chunk.stage !== parsed.stage ||
+      chunk.rev !== parsed.rev ||
+      chunk.chunkIndex !== parsed.chunkIndex
+    ) {
+      invalidRevs.add(revKey);
+      diagnostics.push({
+        stage: parsed.stage,
+        rev: parsed.rev,
+        reason: "invalid_chunk",
+        diagnostic: `${step.name}:metadata_mismatch`,
+      });
+      continue;
+    }
+
+    let stageMap = byStage.get(parsed.stage);
+    if (stageMap === undefined) {
+      stageMap = new Map();
+      byStage.set(parsed.stage, stageMap);
+    }
+    const list = stageMap.get(parsed.rev) ?? [];
+    list.push(chunk);
+    stageMap.set(parsed.rev, list);
+  }
+
+  const stages: Partial<Record<StewardViewStage, ReassembledStewardStage>> = {};
+  for (const [stage, revMap] of byStage.entries()) {
+    const descRevs = [...revMap.keys()].sort((a, b) => b - a);
+    for (const rev of descRevs) {
+      if (invalidRevs.has(`${stage}\0${rev}`)) continue;
+      const chunks = revMap.get(rev)!;
+      const attempt = tryReassembleRevisionChunks(stage, rev, chunks);
+      if (attempt.ok) {
+        stages[stage] = attempt.stage;
+        break;
+      }
+      diagnostics.push(attempt.diagnostic);
+    }
+  }
+
+  return { stages, diagnostics };
+}
+
+export function toModelKey(model: ModelSpec | undefined): string {
+  if (model === undefined) return "__default__";
+  const instanceId = model.instanceId.trim();
+  const modelName = model.model.trim();
+  if (instanceId === "" && modelName === "") return "__default__";
+  return `${instanceId}\0${modelName}`;
+}
+
+export function isAuditorIndependent(
+  auditorModel: ModelSpec | undefined,
+  actualWriters: ReadonlyArray<string>,
+): {
+  readonly independent: boolean;
+  readonly auditorKey: string;
+} {
+  const auditorKey = toModelKey(auditorModel);
+  return {
+    independent: !actualWriters.includes(auditorKey),
+    auditorKey,
+  };
+}
+
+export function formatModelShortLabel(model: ModelSpec | undefined, fallbackLabel: string): string {
+  if (model === undefined) return fallbackLabel;
+  const effortOpt = model.options?.find((opt) => opt.id === "effort");
+  const effortSuffix =
+    effortOpt !== undefined && typeof effortOpt.value === "string" && effortOpt.value.trim() !== ""
+      ? ` · ${effortOpt.value.trim()}`
+      : "";
+  return `${model.model}${effortSuffix}`;
+}

@@ -1,0 +1,1999 @@
+import { RegistryContext } from "@effect/atom-react";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
+import {
+  EMPTY_ENVIRONMENT_THREAD_STATE,
+  type EnvironmentThreadState,
+} from "@t3tools/client-runtime/state/threads";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
+  PlanId,
+  ProjectId,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  RunId,
+  ThreadId,
+  TurnItemId,
+  type OrchestrationV2ThreadProjection,
+  type ServerProvider,
+  type WorkflowDefinitionFiles,
+  type WorkflowQuestion,
+  type WorkflowRun,
+  type WorkflowRunDetail,
+  type WorkflowStep,
+  type WorkflowStoreEntry,
+} from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
+import { AsyncResult, Atom } from "effect/reactivity";
+import { useEffect, useSyncExternalStore, type ComponentProps } from "react";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import enCopy from "../../copy/en.json";
+import { appAtomRegistry } from "../../../rpc/atomRegistry";
+import { render } from "../../../../test/render";
+import { chunkJsonForView, PRD_DISCUSSION_WORKFLOW_NAME } from "../schemas";
+import {
+  closeDiscussionShell,
+  discussionShellStore,
+  openDiscussionShell,
+} from "../store/discussionShellStore";
+import {
+  CHIEF_STEWARD_TEAM_CONFIG_KEY,
+  CHIEF_STEWARD_WORKFLOW_NAME,
+  type StewardAlignViewPayload,
+  type StewardBuildStepEntry,
+  type StewardBuildViewPayload,
+  type StewardDecisionOption,
+  type StewardDesignViewPayload,
+  type StewardReportViewPayload,
+  type StewardViewStage,
+} from "../steward/stewardSchemas";
+import { formatViewChunkStep } from "../steward/stewardSteps";
+import { CHIEF_STEWARD_BUNDLE, CHIEF_STEWARD_WORKFLOW_SOURCE } from "../workflow/bundledWorkflow";
+import { DiscussionShell } from "../views/DiscussionShell";
+
+const ENVIRONMENT_ID = EnvironmentId.make("env-steward-e2e");
+const PROJECT_ID = ProjectId.make("proj-steward-1");
+const PROJECT_ROOT = "/srv/projects/t3code";
+const STEWARD_RUN_ID = "run-steward-1";
+const RUN_TITLE = "大总管：给会话加多维标签";
+const REQUIREMENT = "给历史会话加上可以筛选的多维标签";
+const STEWARD_THREAD = ThreadId.make("thread-steward-1");
+const CODER_THREAD = ThreadId.make("thread-steward-coder");
+const AUDITOR_THREAD = ThreadId.make("thread-steward-auditor");
+const T0 = "2026-12-06T10:00:00.000Z";
+const T1 = "2026-12-06T10:05:00.000Z";
+const COMMIT_SHA = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+
+type WorkflowSummaryLite = {
+  readonly name: string;
+  readonly version: number;
+  readonly triggers: ReadonlyArray<string>;
+};
+
+type CommandKind = "start" | "answer" | "signal" | "storeList" | "storeSet" | "saveDefinition";
+
+function emptyDefinitions(): WorkflowDefinitionFiles {
+  return {
+    directory: "/srv/t3-steward-dev/workflows",
+    single: false,
+    files: [],
+    problems: [],
+    revision: 1,
+    problem: null,
+  };
+}
+
+const hoisted = vi.hoisted(() => ({
+  liveRequest: { kind: "live" },
+  workflowsEnabled: true,
+  snapshot: {
+    workflows: [] as ReadonlyArray<WorkflowSummaryLite>,
+    runs: [] as ReadonlyArray<WorkflowRun>,
+    questions: [] as ReadonlyArray<WorkflowQuestion>,
+  },
+  runDetails: {} as Record<string, WorkflowRunDetail>,
+  definitionFiles: emptyDefinitions(),
+  projects: [] as ReadonlyArray<EnvironmentProject>,
+  storeEntries: [] as Array<WorkflowStoreEntry>,
+  etagSequence: 0,
+  commands: [] as Array<{ readonly kind: CommandKind; readonly input: Record<string, unknown> }>,
+  failures: {} as Partial<Record<CommandKind, string>>,
+  signalDelivery: "delivered" as "delivered" | "buffered",
+  threadStates: {} as Record<string, EnvironmentThreadState>,
+  threadReaders: new Map<string, number>(),
+}));
+
+const initialShellState = discussionShellStore.getState();
+
+const canStartAtom = Atom.make(true);
+const canAnswerAtom = Atom.make(true);
+const canSignalAtom = Atom.make(true);
+const canStoreReadAtom = Atom.make(true);
+const canStoreWriteAtom = Atom.make(true);
+const canSaveAtom = Atom.make(true);
+
+const definitionTick = Atom.make(0);
+const definitionAtom = Atom.make((get) => {
+  get(definitionTick);
+  return AsyncResult.success(hoisted.definitionFiles);
+});
+
+const serverSettingsAtom = Atom.make({
+  ...DEFAULT_SERVER_SETTINGS,
+  providerInstances: {
+    ...DEFAULT_SERVER_SETTINGS.providerInstances,
+    "inst-1": { driver: ProviderDriverKind.make("codex"), enabled: true, config: {} },
+    "inst-2": { driver: ProviderDriverKind.make("antigravity"), enabled: true, config: {} },
+  },
+});
+
+const mockProviders: ReadonlyArray<ServerProvider> = [
+  {
+    instanceId: ProviderInstanceId.make("inst-1"),
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: T0,
+    models: [{ slug: "gpt-6.2-sol", name: "GPT-6.2-Sol", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  },
+  {
+    instanceId: ProviderInstanceId.make("inst-2"),
+    driver: ProviderDriverKind.make("antigravity"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: T0,
+    models: [{ slug: "gemini-4-neon", name: "Gemini 4 Neon", isCustom: false, capabilities: null }],
+    slashCommands: [],
+    skills: [],
+  },
+];
+
+function commandKind(input: Record<string, unknown>): CommandKind {
+  if ("source" in input) return "saveDefinition";
+  if ("prefix" in input) return "storeList";
+  if ("expectedEtag" in input) return "storeSet";
+  if ("messageId" in input) return "signal";
+  if ("choice" in input) return "answer";
+  if ("workflow" in input) return "start";
+  throw new Error(`Unexpected atom command input: ${Object.keys(input).join(", ")}`);
+}
+
+async function runCommand(
+  kind: CommandKind,
+  input: Record<string, unknown>,
+): Promise<AsyncResult.AsyncResult<unknown, unknown>> {
+  const problem = hoisted.failures[kind];
+  if (problem !== undefined) {
+    delete hoisted.failures[kind];
+    return AsyncResult.failure(Cause.fail({ problem }));
+  }
+  switch (kind) {
+    case "saveDefinition": {
+      const { name, source } = input as { readonly name: string; readonly source: string };
+      hoisted.definitionFiles = {
+        ...hoisted.definitionFiles,
+        revision: hoisted.definitionFiles.revision + 1,
+        files: [
+          {
+            name,
+            source,
+            workflows:
+              name === CHIEF_STEWARD_BUNDLE.filename
+                ? [...CHIEF_STEWARD_BUNDLE.targetVersions]
+                : [],
+            problems: [],
+          },
+        ],
+      };
+      appAtomRegistry.set(definitionTick, appAtomRegistry.get(definitionTick) + 1);
+      return AsyncResult.success({ changed: true, problems: [] });
+    }
+    case "storeList": {
+      const { prefix } = input as { readonly prefix: string };
+      return AsyncResult.success({
+        entries: hoisted.storeEntries.filter((entry) => entry.key.startsWith(prefix)),
+      });
+    }
+    case "storeSet": {
+      const { key, value, expectedEtag } = input as {
+        readonly key: string;
+        readonly value: WorkflowStoreEntry["value"];
+        readonly expectedEtag: string | null;
+      };
+      const at = hoisted.storeEntries.findIndex((entry) => entry.key === key);
+      const current = at >= 0 ? hoisted.storeEntries[at] : undefined;
+      const currentEtag = current?.etag ?? null;
+      if (expectedEtag !== currentEtag) {
+        return AsyncResult.success({
+          status: "conflict",
+          key,
+          currentEtag,
+          currentValue: current?.value ?? null,
+        });
+      }
+      hoisted.etagSequence += 1;
+      const entry: WorkflowStoreEntry = { key, value, etag: `etag-${hoisted.etagSequence}` };
+      if (at >= 0) hoisted.storeEntries[at] = entry;
+      else hoisted.storeEntries.push(entry);
+      return AsyncResult.success({ status: "updated", key, value, etag: entry.etag });
+    }
+    case "signal":
+      return AsyncResult.success({ delivery: hoisted.signalDelivery });
+    case "answer":
+      return AsyncResult.success(undefined);
+    case "start":
+      return AsyncResult.success({ runId: "run-started-1" });
+  }
+}
+
+const threadReaders = new Set<() => void>();
+
+function threadKey(environmentId: EnvironmentId | null, threadId: ThreadId | null): string | null {
+  return environmentId !== null && threadId !== null ? `${environmentId}\0${threadId}` : null;
+}
+
+const coderKey = threadKey(ENVIRONMENT_ID, CODER_THREAD)!;
+
+function publishThreadState(threadId: ThreadId, state: EnvironmentThreadState): void {
+  hoisted.threadStates[threadKey(ENVIRONMENT_ID, threadId)!] = state;
+  for (const listener of threadReaders) listener();
+}
+
+function useThreadAtDataSource(
+  environmentId: EnvironmentId | null,
+  threadId: ThreadId | null,
+): EnvironmentThreadState {
+  const key = threadKey(environmentId, threadId);
+  const state = useSyncExternalStore(
+    (listener: () => void) => {
+      threadReaders.add(listener);
+      return () => {
+        threadReaders.delete(listener);
+      };
+    },
+    () =>
+      key === null
+        ? EMPTY_ENVIRONMENT_THREAD_STATE
+        : (hoisted.threadStates[key] ?? EMPTY_ENVIRONMENT_THREAD_STATE),
+  );
+  useEffect(() => {
+    if (key === null) return;
+    hoisted.threadReaders.set(key, (hoisted.threadReaders.get(key) ?? 0) + 1);
+    return () => {
+      const left = (hoisted.threadReaders.get(key) ?? 1) - 1;
+      if (left <= 0) hoisted.threadReaders.delete(key);
+      else hoisted.threadReaders.set(key, left);
+    };
+  }, [key]);
+  return state;
+}
+
+vi.mock(import("../../../components/workflows/useWorkflowEnvironmentIds"), async (original) => ({
+  ...(await original()),
+  useWorkflowEnvironmentIds: (() => (hoisted.workflowsEnabled ? [ENVIRONMENT_ID] : [])) as never,
+}));
+
+vi.mock(import("../../../components/workflows/useWorkflowThreadOpen"), async (original) => ({
+  ...(await original()),
+  useWorkflowThreadOpen: (() => ({ open: "own" as const, label: "Dev Laptop" })) as never,
+}));
+
+vi.mock(import("../../../state/entities"), async (original) => ({
+  ...(await original<typeof import("../../../state/entities")>()),
+  useProjects: (() => hoisted.projects) as never,
+  useVisibleThreadShells: (() => []) as never,
+}));
+
+vi.mock(import("../../../state/environments"), async (original) => ({
+  ...(await original<typeof import("../../../state/environments")>()),
+  useEnvironments: (() => ({
+    environments: [{ environmentId: ENVIRONMENT_ID, label: "Dev Laptop" }],
+    connectedCount: 1,
+    connectingCount: 0,
+  })) as never,
+  usePrimaryEnvironmentId: (() => ENVIRONMENT_ID) as never,
+  useEnvironmentProviders: (() => new Map([[ENVIRONMENT_ID, mockProviders]])) as never,
+}));
+
+vi.mock(import("../../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: (() => true) as never,
+}));
+
+vi.mock(import("../../../state/threads"), async (original) => ({
+  ...(await original<typeof import("../../../state/threads")>()),
+  useEnvironmentThread: ((environmentId: EnvironmentId | null, threadId: ThreadId | null) =>
+    useThreadAtDataSource(environmentId, threadId)) as never,
+}));
+
+vi.mock(import("../../../state/server"), async (original) => {
+  const actual = await original();
+  const permitted = <Command extends { readonly permissionAtom: unknown }>(
+    command: Command,
+    permit: () => Atom.Atom<boolean>,
+  ): Command => ({ ...command, permissionAtom: () => permit() }) as Command;
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      workflowsLive: (() => hoisted.liveRequest) as never,
+      workflowRun: ((target: { readonly input: { readonly runId: string } }) => ({
+        kind: "run",
+        runId: target.input.runId,
+      })) as never,
+      workflowDefinition: (() => definitionAtom) as never,
+      settingsValueAtom: (() => serverSettingsAtom) as never,
+      startWorkflowRun: permitted(actual.serverEnvironment.startWorkflowRun, () => canStartAtom),
+      answerWorkflowQuestion: permitted(
+        actual.serverEnvironment.answerWorkflowQuestion,
+        () => canAnswerAtom,
+      ),
+      signalWorkflowRun: permitted(actual.serverEnvironment.signalWorkflowRun, () => canSignalAtom),
+      workflowsStored: permitted(actual.serverEnvironment.workflowsStored, () => canStoreReadAtom),
+      setWorkflowStoreEntry: permitted(
+        actual.serverEnvironment.setWorkflowStoreEntry,
+        () => canStoreWriteAtom,
+      ),
+      saveWorkflowDefinition: permitted(
+        actual.serverEnvironment.saveWorkflowDefinition,
+        () => canSaveAtom,
+      ),
+    },
+  };
+});
+
+vi.mock(import("../../../state/query"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useEnvironmentQuery: ((request: unknown) => {
+      const real = actual.useEnvironmentQuery(
+        request !== null && Atom.isAtom(request) ? (request as never) : null,
+      );
+      if (request === null || Atom.isAtom(request)) return real;
+      const empty = {
+        data: null,
+        dataUpdatedAt: 0,
+        error: null,
+        failure: null,
+        isPending: false,
+        isSuccess: false,
+        refresh: vi.fn(),
+      };
+      if (request === hoisted.liveRequest) {
+        return {
+          data: hoisted.snapshot,
+          dataUpdatedAt: 1,
+          error: null,
+          failure: null,
+          isPending: false,
+          isSuccess: true,
+          refresh: vi.fn(),
+        };
+      }
+      const req = request as { readonly kind?: string; readonly runId?: string };
+      if (req.kind === "run" && req.runId !== undefined) {
+        const detail = hoisted.runDetails[req.runId] ?? null;
+        return {
+          data: detail,
+          dataUpdatedAt: 1,
+          error: null,
+          failure: null,
+          isPending: detail === null,
+          isSuccess: detail !== null,
+          refresh: vi.fn(),
+        };
+      }
+      return empty;
+    }) as never,
+  };
+});
+
+vi.mock(import("../../../state/use-atom-command"), () => ({
+  useAtomCommand: ((_command: unknown) => async (arg: { readonly input: unknown }) => {
+    const input = arg.input as Record<string, unknown>;
+    const kind = commandKind(input);
+    hoisted.commands.push({ kind, input });
+    return runCommand(kind, input);
+  }) as never,
+}));
+
+vi.mock(import("~/assets/longLivedAssetUrls"), () => ({
+  useLongLivedAssetUrl: () => ({
+    _tag: "Success",
+    url: "about:blank",
+    expiresAt: 1_800_000_000_000,
+  }),
+}));
+
+function textOf(element: Element | null): string {
+  return (element?.textContent ?? "").replaceAll(/\s+/g, " ").trim();
+}
+
+function must<T extends Element>(element: T | null): T extends HTMLElement ? T : HTMLElement {
+  if (element === null) throw new Error("Expected element is missing.");
+  return element as never;
+}
+
+function buttonWithText(root: Element, text: string): HTMLButtonElement | null {
+  return (
+    Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
+      (button) => textOf(button) === text,
+    ) ?? null
+  );
+}
+
+function inputsOf(kind: CommandKind): ReadonlyArray<Record<string, unknown>> {
+  return hoisted.commands
+    .filter((command) => command.kind === kind)
+    .map((command) => command.input);
+}
+
+function makeRun(status: WorkflowRun["status"], overrides: Partial<WorkflowRun> = {}): WorkflowRun {
+  return {
+    runId: STEWARD_RUN_ID,
+    workflow: CHIEF_STEWARD_WORKFLOW_NAME,
+    version: 1,
+    title: RUN_TITLE,
+    status,
+    detail: null,
+    result: null,
+    pauses: 0,
+    retired: false,
+    resumesAt: null,
+    parentRunId: null,
+    parentStep: null,
+    startedAt: T0,
+    updatedAt: T0,
+    endedAt: null,
+    ...overrides,
+  };
+}
+
+function resultStep(name: string, result: unknown): WorkflowStep {
+  return {
+    name,
+    kind: "step",
+    status: "completed",
+    attempts: 1,
+    detail: null,
+    threadId: null,
+    environmentId: null,
+    result: result as WorkflowStep["result"],
+    said: null,
+    startedAt: T0,
+    endedAt: T0,
+  };
+}
+
+function agentStep(
+  name: string,
+  status: "completed" | "failed" | "running",
+  threadId: string | null,
+): WorkflowStep {
+  return {
+    name,
+    kind: "agent",
+    status,
+    attempts: 1,
+    detail: null,
+    threadId,
+    environmentId: null,
+    result: null,
+    said: null,
+    startedAt: T0,
+    endedAt: status === "running" ? null : T0,
+  };
+}
+
+function viewSteps(
+  stage: StewardViewStage,
+  rev: number,
+  data: unknown,
+  sourceThreadIds: ReadonlyArray<string>,
+): ReadonlyArray<WorkflowStep> {
+  return chunkJsonForView(stage, data, sourceThreadIds).map((chunk) =>
+    resultStep(formatViewChunkStep(stage, rev, chunk.chunkIndex), { ...chunk, rev }),
+  );
+}
+
+function question(
+  name: string,
+  kind: string,
+  title: string,
+  choices: ReadonlyArray<string>,
+  data: unknown,
+): WorkflowQuestion {
+  return {
+    runId: STEWARD_RUN_ID,
+    name,
+    kind,
+    askedAt: T0,
+    thread: null,
+    request: { title, choices, data } as unknown as WorkflowQuestion["request"],
+  };
+}
+
+function setScene(scene: {
+  readonly run?: WorkflowRun | undefined;
+  readonly steps: ReadonlyArray<WorkflowStep>;
+  readonly questions?: ReadonlyArray<WorkflowQuestion> | undefined;
+}): void {
+  const run = scene.run ?? makeRun("waiting");
+  hoisted.snapshot = {
+    ...hoisted.snapshot,
+    runs: [run],
+    questions: scene.questions ?? [],
+  };
+  hoisted.runDetails = { [run.runId]: { run, steps: scene.steps, references: [] } };
+}
+
+function threadState(projection: OrchestrationV2ThreadProjection): EnvironmentThreadState {
+  return {
+    data: Option.some(projection),
+    status: "live",
+    error: Option.none(),
+    history: {
+      historyCursor: null,
+      hasMoreHistory: false,
+      loading: false,
+      error: null,
+      expanded: false,
+      latestLocalTurnOrdinal: null,
+    },
+    sequence: 10,
+  };
+}
+
+type TodoStep = {
+  readonly id: string;
+  readonly text: string;
+  readonly status: "pending" | "running" | "completed";
+};
+
+function coderProjection(options: {
+  readonly runStatus: "running" | "completed";
+  readonly liveCommand?: string | undefined;
+  readonly todoSteps?: ReadonlyArray<TodoStep> | undefined;
+}): OrchestrationV2ThreadProjection {
+  const runId = RunId.make("run-live-coder-1");
+  const running = options.runStatus === "running";
+  const item = (id: string, ordinal: number, fields: Record<string, unknown>) => ({
+    id: TurnItemId.make(id),
+    threadId: CODER_THREAD,
+    runId,
+    ordinal,
+    ...fields,
+  });
+  return {
+    runs: [
+      {
+        id: runId,
+        threadId: CODER_THREAD,
+        ordinal: 1,
+        status: options.runStatus,
+        requestedAt: T0,
+        startedAt: T0,
+        completedAt: running ? null : T0,
+      },
+    ],
+    turnItems: [
+      item("item-cmd-done", 0, {
+        type: "command_execution",
+        status: "completed",
+        input: "git status --porcelain",
+      }),
+      ...(options.todoSteps === undefined
+        ? []
+        : [
+            item("item-todo", 1, {
+              type: "todo_list",
+              status: "completed",
+              planId: PlanId.make("plan-live"),
+              steps: options.todoSteps,
+            }),
+          ]),
+      ...(options.liveCommand === undefined
+        ? []
+        : [
+            item("item-cmd-live", 2, {
+              type: "command_execution",
+              status: running ? "running" : "completed",
+              input: options.liveCommand,
+            }),
+          ]),
+    ],
+  } as unknown as OrchestrationV2ThreadProjection;
+}
+
+type ShellRouter = ComponentProps<typeof DiscussionShell>["router"];
+
+function shellElement(router: ShellRouter) {
+  return (
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <DiscussionShell router={router} />
+    </RegistryContext.Provider>
+  );
+}
+
+function resetTestEnv(): Disposable {
+  closeDiscussionShell();
+  discussionShellStore.setState(initialShellState, true);
+  hoisted.workflowsEnabled = true;
+  hoisted.snapshot = {
+    workflows: [
+      { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+      { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
+    ],
+    runs: [],
+    questions: [],
+  };
+  hoisted.runDetails = {};
+  hoisted.definitionFiles = emptyDefinitions();
+  hoisted.projects = [];
+  hoisted.storeEntries = [];
+  hoisted.etagSequence = 0;
+  hoisted.commands = [];
+  hoisted.failures = {};
+  hoisted.signalDelivery = "delivered";
+  hoisted.threadStates = {};
+  hoisted.threadReaders.clear();
+  threadReaders.clear();
+  appAtomRegistry.set(canStartAtom, true);
+  appAtomRegistry.set(canAnswerAtom, true);
+  appAtomRegistry.set(canSignalAtom, true);
+  appAtomRegistry.set(canStoreReadAtom, true);
+  appAtomRegistry.set(canStoreWriteAtom, true);
+  appAtomRegistry.set(canSaveAtom, true);
+  appAtomRegistry.set(definitionTick, appAtomRegistry.get(definitionTick) + 1);
+  return {
+    [Symbol.dispose]: () => {
+      closeDiscussionShell();
+    },
+  };
+}
+
+async function desktop() {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  await page.viewport(1280, 800);
+  return { [Symbol.asyncDispose]: () => page.viewport(width, height) };
+}
+
+const shell = () => must(document.querySelector<HTMLElement>("[data-prd-discussion-shell]"));
+const shellShows = (title: string) =>
+  expect.element(page.getByRole("dialog", { name: title })).toBeVisible();
+const statusPill = (container: HTMLElement) =>
+  textOf(must(container.querySelector("[data-steward-status-pill]")));
+const roster = (container: HTMLElement) =>
+  must(container.querySelector<HTMLElement>("[data-steward-roster-section]"));
+const rosterCards = (container: HTMLElement) =>
+  Array.from(roster(container).querySelectorAll("[data-steward-roster-card]")).map((card) =>
+    card.getAttribute("data-steward-roster-card"),
+  );
+
+function expectNoLeak(root: Element, secrets: ReadonlyArray<string>): void {
+  const text = textOf(root);
+  for (const secret of secrets) expect(text, `leaked in text: ${secret}`).not.toContain(secret);
+  for (const element of root.querySelectorAll("*")) {
+    for (const attribute of Array.from(element.attributes)) {
+      for (const secret of secrets) {
+        expect(attribute.value, `leaked in ${attribute.name}: ${secret}`).not.toContain(secret);
+      }
+    }
+  }
+}
+
+describe("Chief Steward Workbench", () => {
+  it("opens in Chief Steward mode, switches to the PRD Debate Room and back, and installs its workflow", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+    hoisted.snapshot = {
+      ...hoisted.snapshot,
+      workflows: [{ name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] }],
+    };
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    expect(document.querySelector("[data-prd-discussion-shell]")).toBeNull();
+
+    openDiscussionShell({ environmentId: ENVIRONMENT_ID });
+    await shellShows(enCopy.stewardTitle);
+    expect(shell().getAttribute("data-shell-mode")).toBe("steward");
+
+    const header = must(shell().querySelector(":scope > header"));
+    expect(textOf(header.querySelector("h1"))).toBe(enCopy.stewardTitle);
+    expect(textOf(header)).toContain(enCopy.stewardHeaderBadgeNotInstalled);
+    expect(shell().parentElement?.className).toContain("no-drag");
+    for (const [tab, label] of [
+      ["steward", enCopy.stewardModeLabel],
+      ["debate", enCopy.debateModeLabel],
+    ] as const) {
+      const button = must(
+        header.querySelector<HTMLButtonElement>(`[data-shell-mode-tab="${tab}"]`),
+      );
+      expect(textOf(button)).toBe(label);
+      expect(button.disabled).toBe(false);
+      expect(button.closest('[class*="no-drag"]')).not.toBeNull();
+    }
+
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-workbench]")))
+      .toBeVisible();
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusIdle);
+    expect(textOf(screen.container.querySelector("[data-steward-align-composer]"))).toContain(
+      enCopy.stewardAlignInstallHint.replace("{file}", CHIEF_STEWARD_BUNDLE.filename),
+    );
+
+    await userEvent.click(must(header.querySelector('[data-shell-mode-tab="debate"]')));
+    await shellShows(enCopy.prdDiscussionTitle);
+    expect(shell().getAttribute("data-shell-mode")).toBe("debate");
+    await expect.element(screen.getByText(enCopy.prdDebateEmptyTitle)).toBeVisible();
+    expect(screen.container.querySelector("[data-steward-workbench]")).toBeNull();
+    expect(screen.container.querySelector("[data-steward-align-composer]")).toBeNull();
+    expect(screen.container.querySelector("[data-prd-open-new-discussion]")).not.toBeNull();
+
+    await userEvent.click(must(header.querySelector('[data-shell-mode-tab="steward"]')));
+    await shellShows(enCopy.stewardTitle);
+    expect(shell().getAttribute("data-shell-mode")).toBe("steward");
+    expect(screen.container.querySelector("[data-steward-workbench]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-prd-open-new-discussion]")).toBeNull();
+    expect(screen.container.querySelectorAll('[role="tab"]')).toHaveLength(0);
+
+    const installButton = () =>
+      must(
+        screen.container.querySelector<HTMLButtonElement>(
+          "[data-steward-align-composer] [data-prd-install-workflow]",
+        ),
+      );
+    expect(textOf(installButton())).toBe(enCopy.prdInstallButton);
+    await userEvent.click(installButton());
+    await expect
+      .element(must(screen.container.querySelector('[data-prd-install-status="installed"]')))
+      .toBeVisible();
+    expect(inputsOf("saveDefinition")).toEqual([
+      { name: CHIEF_STEWARD_BUNDLE.filename, source: CHIEF_STEWARD_WORKFLOW_SOURCE },
+    ]);
+    expect(textOf(screen.container.querySelector('[data-prd-install-status="installed"]'))).toBe(
+      enCopy.prdInstallSuccess
+        .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
+        .replace("{versions}", "chief-steward@1"),
+    );
+
+    hoisted.snapshot = {
+      ...hoisted.snapshot,
+      workflows: [
+        ...hoisted.snapshot.workflows,
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
+      ],
+    };
+    await refresh();
+    await expect.element(screen.getByText(enCopy.stewardHeaderBadgeReady)).toBeVisible();
+    expect(screen.container.querySelector("[data-prd-workflow-installer]")).toBeNull();
+    expect(screen.container.querySelector("[data-steward-align-input]")).not.toBeNull();
+  });
+
+  it("takes a plain-language goal, adds a third reviewer seat, and saves the team by compare-and-swap", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+    hoisted.projects = [
+      {
+        id: PROJECT_ID,
+        environmentId: ENVIRONMENT_ID,
+        title: "t3code",
+        workspaceRoot: PROJECT_ROOT,
+      },
+    ] as unknown as ReadonlyArray<EnvironmentProject>;
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    await shellShows(enCopy.stewardTitle);
+
+    const composer = () => must(screen.container.querySelector("[data-steward-align-composer]"));
+    await expect.element(composer()).toBeVisible();
+    expect(textOf(composer())).toContain(enCopy.stewardAlignHeading);
+    const goalInput = must(
+      composer().querySelector<HTMLTextAreaElement>("[data-steward-align-input]"),
+    );
+    expect(goalInput.placeholder).toBe(enCopy.stewardAlignPlaceholder);
+    const submit = () =>
+      must(composer().querySelector<HTMLButtonElement>("[data-steward-align-submit]"));
+    expect(submit().disabled).toBe(true);
+
+    const projectTrigger = must(composer().querySelector("[data-steward-project-select]"));
+    expect(textOf(projectTrigger)).toBe(`${enCopy.stewardAlignProjectLabel}: t3code`);
+    expect(textOf(projectTrigger)).not.toContain(PROJECT_ROOT);
+    expect(textOf(projectTrigger)).not.toContain(PROJECT_ID);
+
+    const teamChip = () => must(composer().querySelector("[data-steward-align-team-chip]"));
+    expect(rosterCards(screen.container)).toEqual([
+      "steward",
+      "reviewer:arch-a",
+      "reviewer:arch-b",
+      "coder",
+      "auditor",
+    ]);
+    expect(textOf(teamChip())).toBe(enCopy.stewardAlignTeamChip.replace("{count}", "5"));
+    expect(textOf(roster(screen.container))).toContain(
+      enCopy.stewardRosterSummary.replace("{total}", "5").replace("{active}", "0"),
+    );
+
+    await userEvent.click(
+      must(roster(screen.container).querySelector("[data-steward-toggle-team-config]")),
+    );
+    const panel = () =>
+      must(roster(screen.container).querySelector("[data-steward-team-config-panel]"));
+    await expect.element(panel()).toBeVisible();
+    await expect
+      .element(must(panel().querySelector("[data-steward-both-default-hint]")))
+      .toBeVisible();
+    expect(textOf(panel().querySelector("[data-steward-both-default-hint]"))).toBe(
+      enCopy.stewardConfigBothDefaultHint,
+    );
+    expect(panel().querySelector("[data-steward-same-auditor-warning]")).toBeNull();
+    await userEvent.click(must(panel().querySelector("[data-steward-add-reviewer]")));
+
+    const seatC = () => must(panel().querySelector('[data-steward-reviewer-slot="arch-c"]'));
+    await expect.element(seatC()).toBeVisible();
+    expect(textOf(seatC())).toContain(enCopy.stewardRosterRoleReviewer.replace("{letter}", "C"));
+    expect(rosterCards(screen.container)).not.toContain("reviewer:arch-c");
+
+    const seatTrigger = must(seatC().querySelector<HTMLElement>("[data-prd-seat-model-trigger]"));
+    expect(textOf(seatTrigger)).toBe(enCopy.stewardConfigModelPlaceholder);
+    await userEvent.click(seatTrigger);
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("option", { name: /Gemini 4 Neon/ }).click();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await vi.waitFor(() => expect(textOf(seatTrigger)).toContain("Neon"));
+
+    await userEvent.click(must(panel().querySelector("[data-steward-save-team-config]")));
+    await expect.element(screen.getByText(enCopy.stewardConfigSavedToast)).toBeVisible();
+    const gemini = { instanceId: "inst-2", model: "gemini-4-neon" };
+    expect(inputsOf("storeSet")).toEqual([
+      {
+        key: CHIEF_STEWARD_TEAM_CONFIG_KEY,
+        value: {
+          version: 1,
+          reviewers: [{ id: "arch-a" }, { id: "arch-b" }, { id: "arch-c", model: gemini }],
+        },
+        expectedEtag: null,
+      },
+    ]);
+    await vi.waitFor(() => expect(rosterCards(screen.container)).toContain("reviewer:arch-c"));
+    const seatCCard = () =>
+      must(roster(screen.container).querySelector('[data-steward-roster-card="reviewer:arch-c"]'));
+    expect(textOf(seatCCard())).toContain(
+      enCopy.stewardRosterRoleReviewer.replace("{letter}", "C"),
+    );
+    expect(textOf(seatCCard())).toContain("gemini-4-neon");
+    expect(rosterCards(screen.container)).toEqual([
+      "steward",
+      "reviewer:arch-a",
+      "reviewer:arch-b",
+      "reviewer:arch-c",
+      "coder",
+      "auditor",
+    ]);
+    expect(textOf(roster(screen.container))).toContain(
+      enCopy.stewardRosterSummary.replace("{total}", "6").replace("{active}", "0"),
+    );
+    expect(textOf(teamChip())).toBe(enCopy.stewardAlignTeamChip.replace("{count}", "6"));
+
+    const elsewhere = {
+      version: 1,
+      coder: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+      reviewers: [{ id: "arch-a" }, { id: "arch-b" }, { id: "arch-c", model: gemini }],
+    };
+    hoisted.storeEntries[0] = {
+      key: CHIEF_STEWARD_TEAM_CONFIG_KEY,
+      value: elsewhere,
+      etag: "etag-elsewhere",
+    };
+    await userEvent.click(must(panel().querySelector("[data-steward-add-reviewer]")));
+    await expect
+      .element(must(panel().querySelector('[data-steward-reviewer-slot="arch-d"]')))
+      .toBeVisible();
+    await userEvent.click(must(panel().querySelector("[data-steward-save-team-config]")));
+    await expect.element(screen.getByText(enCopy.stewardConfigConflictNotice)).toBeVisible();
+    expect(inputsOf("storeSet")[1]).toEqual({
+      key: CHIEF_STEWARD_TEAM_CONFIG_KEY,
+      value: {
+        version: 1,
+        reviewers: [
+          { id: "arch-a" },
+          { id: "arch-b" },
+          { id: "arch-c", model: gemini },
+          { id: "arch-d" },
+        ],
+      },
+      expectedEtag: "etag-1",
+    });
+    expect(hoisted.storeEntries).toEqual([
+      { key: CHIEF_STEWARD_TEAM_CONFIG_KEY, value: elsewhere, etag: "etag-elsewhere" },
+    ]);
+    await vi.waitFor(() =>
+      expect(
+        textOf(roster(screen.container).querySelector('[data-steward-roster-card="coder"]')),
+      ).toContain("gpt-6.2-sol"),
+    );
+    expect(panel().querySelector('[data-steward-reviewer-slot="arch-d"]')).toBeNull();
+    expect(panel().querySelector("[data-steward-both-default-hint]")).toBeNull();
+    expect(rosterCards(screen.container)).not.toContain("reviewer:arch-d");
+
+    await userEvent.fill(goalInput, REQUIREMENT);
+    expect(submit().disabled).toBe(false);
+    await userEvent.click(submit());
+    await expect.element(goalInput).toHaveValue("");
+    expect(inputsOf("start")).toEqual([
+      {
+        workflow: CHIEF_STEWARD_WORKFLOW_NAME,
+        version: 1,
+        idempotencyKey: expect.any(String),
+        input: {
+          requirement: REQUIREMENT,
+          project: PROJECT_ROOT,
+          team: {
+            coder: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+            reviewers: elsewhere.reviewers,
+          },
+        },
+      },
+    ]);
+  });
+
+  it("confirms the goal restatement, then takes the business decision with the recommended option marked", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const alignView = (confirmed: boolean): StewardAlignViewPayload => ({
+      round: 1,
+      requirement: REQUIREMENT,
+      project: PROJECT_ROOT,
+      confirmed,
+      summary: "为历史会话加上可筛选的多维标签，让你在百余条记录里快速找回上下文。",
+      goalPoints: ["每个会话可以打多个标签", "侧栏可以按标签筛选", "远程手机端同样可用"],
+      assumptions: ["标签只存在本机", "不改变现有置顶与归档"],
+      outOfScope: ["不做标签自动推荐", "不做文件夹"],
+      plan: {
+        crossReview: true,
+        formalVerify: false,
+        verifyPlan: ["vp test run", "vp run check:changed"],
+        rationale: "两位架构模型并行设计并交叉挑刺，写码后再由另一位模型独立终审。",
+      },
+      threadId: STEWARD_THREAD,
+    });
+    const pendingAlign = alignView(false);
+    const initSteps: ReadonlyArray<WorkflowStep> = [
+      resultStep("run/init", {
+        startedAtMs: Date.parse(T0),
+        startedAtIso: T0,
+        worktreeBranch: "chief-steward/runsteward1",
+        reviewerIds: ["arch-a", "arch-b"],
+      }),
+      agentStep("align/brief/1", "completed", STEWARD_THREAD),
+      ...viewSteps("plan", 1, pendingAlign.plan, [STEWARD_THREAD]),
+      ...viewSteps("align", 1, pendingAlign, [STEWARD_THREAD]),
+    ];
+    const designThreads = [STEWARD_THREAD, "thread-arch-a", "thread-arch-b"];
+    const options: ReadonlyArray<StewardDecisionOption> = [
+      {
+        id: "opt-manual",
+        title: "只做手动标签",
+        badge: "最省",
+        recommended: false,
+        description: "标签全靠你自己打，最稳妥。",
+      },
+      {
+        id: "opt-ai",
+        title: "手动加智能建议",
+        recommended: true,
+        description: "你打标签，模型顺带给出建议。",
+      },
+      {
+        id: "opt-folders",
+        title: "改用文件夹",
+        recommended: false,
+        description: "把会话分进文件夹，不做标签。",
+      },
+    ];
+    const designView = (approved: boolean): StewardDesignViewPayload => ({
+      revision: 1,
+      crossReviewDone: true,
+      formalVerifyDone: false,
+      interceptedRisksCount: 3,
+      zeroCodeTouched: true,
+      headline: "两位架构模型都认为可以直接在现有会话信息上做标签，不必动数据库结构。",
+      highlights: [
+        { title: "架构交叉把关", detail: "两套独立设计在存储位置上不谋而合。" },
+        { title: "提前拦下的风险", detail: "远程手机端的筛选入口原来被漏掉了，已在设计里补上。" },
+      ],
+      decisionQuestion: {
+        prompt: "标签要不要带智能建议？",
+        rationale: "智能建议更省事，但会多调用一次模型。",
+        options,
+      },
+      selectedOptionId: approved ? "opt-folders" : null,
+      approved,
+      threadIds: [STEWARD_THREAD, "thread-arch-a", "thread-arch-b"],
+    });
+    const pendingDesign = designView(false);
+    const alignConfirmedSteps: ReadonlyArray<WorkflowStep> = [
+      ...initSteps,
+      ...viewSteps("align", 2, alignView(true), [STEWARD_THREAD]),
+    ];
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    setScene({
+      steps: initSteps,
+      questions: [
+        question(
+          "align/confirm/1",
+          "align",
+          "大总管复述确认（第 1 轮）",
+          ["confirm", "revise", "cancel"],
+          {
+            round: 1,
+            maxRounds: 2,
+            summary: pendingAlign.summary,
+            goalPoints: pendingAlign.goalPoints,
+            assumptions: pendingAlign.assumptions,
+            outOfScope: pendingAlign.outOfScope,
+            planRationale: pendingAlign.plan.rationale,
+          },
+        ),
+      ],
+    });
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const alignPane = () => must(screen.container.querySelector("[data-steward-align-pane]"));
+    await expect.element(alignPane()).toBeVisible();
+    expect(screen.container.querySelector("[data-steward-align-composer]")).toBeNull();
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusAlign);
+    await expect
+      .element(must(screen.container.querySelector('[data-steward-journey-step="align"]')))
+      .toHaveAttribute("data-active", "true");
+    const restatement = textOf(alignPane());
+    expect(restatement).toContain(enCopy.stewardAlignRestateKicker.replace("{round}", "1"));
+    expect(restatement).toContain(pendingAlign.summary);
+    for (const goal of pendingAlign.goalPoints) expect(restatement).toContain(goal);
+    expect(restatement).toContain(
+      `${enCopy.stewardAlignAssumptionsLabel}: ${pendingAlign.assumptions.join("；")}`,
+    );
+    expect(restatement).toContain(
+      `${enCopy.stewardAlignOutOfScopeLabel}: ${pendingAlign.outOfScope.join("；")}`,
+    );
+    expect(restatement).toContain(pendingAlign.plan.rationale);
+    expectNoLeak(must(screen.container.querySelector("[data-steward-workbench]")), [
+      "vp test run",
+      "check:changed",
+      "run/init",
+      "view/plan/r1",
+    ]);
+
+    const runTrigger = must(screen.container.querySelector("[data-steward-run-select]"));
+    expect(textOf(runTrigger)).toBe(RUN_TITLE);
+    expect(textOf(runTrigger)).not.toContain(STEWARD_RUN_ID);
+
+    await userEvent.click(must(alignPane().querySelector("[data-steward-align-confirm]")));
+    expect(inputsOf("answer")).toEqual([
+      { runId: STEWARD_RUN_ID, name: "align/confirm/1", choice: "confirm" },
+    ]);
+
+    setScene({
+      steps: [
+        ...alignConfirmedSteps,
+        agentStep("design/proposal/1/arch-a", "completed", "thread-arch-a"),
+        agentStep("design/proposal/1/arch-b", "completed", "thread-arch-b"),
+        agentStep("design/cross-review/1/arch-a", "completed", "thread-arch-a"),
+        agentStep("design/cross-review/1/arch-b", "completed", "thread-arch-b"),
+        agentStep("design/synthesis/1", "completed", STEWARD_THREAD),
+        ...viewSteps("design", 1, pendingDesign, designThreads),
+      ],
+      questions: [
+        question(
+          "decision/1",
+          "decision",
+          pendingDesign.decisionQuestion.prompt,
+          ["approve", "revise_design", "cancel"],
+          {
+            revision: 1,
+            maxRevisions: 2,
+            prompt: pendingDesign.decisionQuestion.prompt,
+            rationale: pendingDesign.decisionQuestion.rationale,
+            options,
+          },
+        ),
+      ],
+    });
+    await refresh();
+
+    const designPane = () => must(screen.container.querySelector("[data-steward-design-pane]"));
+    await expect.element(designPane()).toBeVisible();
+    expect(screen.container.querySelector("[data-steward-align-pane]")).toBeNull();
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusDesign);
+    await expect
+      .element(must(screen.container.querySelector('[data-steward-journey-step="design"]')))
+      .toHaveAttribute("data-active", "true");
+    const broadcast = textOf(designPane());
+    expect(broadcast).toContain(enCopy.stewardDesignKicker);
+    expect(broadcast).toContain(enCopy.stewardDesignInterceptedPill.replace("{count}", "3"));
+    for (const highlight of pendingDesign.highlights) {
+      expect(broadcast).toContain(highlight.title);
+      expect(broadcast).toContain(highlight.detail);
+    }
+
+    const decisionCard = () => must(designPane().querySelector("[data-steward-decision-card]"));
+    const decisionOption = (id: string) =>
+      must(decisionCard().querySelector(`[data-steward-decision-option="${id}"]`));
+    expect(textOf(must(decisionCard().querySelector("h3")))).toBe(
+      pendingDesign.decisionQuestion.prompt,
+    );
+    expect(textOf(decisionCard())).toContain(pendingDesign.decisionQuestion.rationale);
+    for (const option of options) {
+      const label = textOf(decisionOption(option.id));
+      expect(label.startsWith(option.title), option.id).toBe(true);
+      const badge = label.slice(option.title.length).replace(option.description, "").trim();
+      const expected =
+        option.badge !== undefined
+          ? option.badge
+          : option.recommended
+            ? enCopy.stewardDecisionRecommended
+            : "";
+      expect(badge, option.id).toBe(expected);
+      expect(decisionOption(option.id).className.includes("ring-primary"), option.id).toBe(
+        option.recommended,
+      );
+    }
+
+    await userEvent.click(decisionOption("opt-folders"));
+    expect(decisionOption("opt-folders").className).toContain("ring-primary");
+    expect(decisionOption("opt-ai").className.includes("ring-primary")).toBe(false);
+    await userEvent.fill(
+      must(decisionCard().querySelector<HTMLTextAreaElement>("textarea")),
+      "先做最小版",
+    );
+    await userEvent.click(must(designPane().querySelector("[data-steward-design-approve]")));
+    expect(inputsOf("answer")[1]).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "decision/1",
+      choice: "approve",
+      reason: "opt-folders: 先做最小版",
+    });
+
+    setScene({
+      steps: [
+        ...alignConfirmedSteps,
+        ...viewSteps("design", 1, pendingDesign, designThreads),
+        ...viewSteps("design", 2, designView(true), designThreads),
+      ],
+    });
+    await refresh();
+    await expect.element(screen.getByText(enCopy.stewardDesignApprovedBadge)).toBeVisible();
+    expect(designPane().querySelector("[data-steward-design-approve]")).toBeNull();
+    expect(decisionCard().querySelector("textarea")).toBeNull();
+    expect(decisionOption("opt-folders").className).toContain("ring-primary");
+    expect(decisionOption("opt-ai").className.includes("ring-primary")).toBe(false);
+  });
+
+  it("shows build progress in plain language, lets go of the thread when collapsed, and opens the live conversation", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const secretCommand =
+      "curl -sS --data @/tmp/secret-payload-9f3a.json 'https://internal.example/hook?token=RAW_TOKEN_LEAK_77'";
+    const testCommand =
+      "vp test run apps/web/src/custom-dock/prd-discussion/__tests__/ChiefSteward.browser.test.tsx";
+    const jsonLabel = '{"cmd":"pnpm vitest run src/**","cwd":"/srv/app","reporter":"json"}';
+    const stepNameLabel = "build/runtime-verify/1/0";
+    const humanLabel = "通读定稿方案与隔离分支现状";
+    const secrets = [
+      "curl",
+      "secret-payload-9f3a",
+      "RAW_TOKEN_LEAK_77",
+      "internal.example",
+      "vp test",
+      "node_modules",
+      "ChiefSteward.browser.test",
+      '"cmd"',
+      "/srv/app",
+      "pnpm",
+      "vitest",
+      "reporter",
+      "CHK_TOKEN_5",
+      '"status"',
+      "build/runtime-verify/1/0",
+    ];
+    const coderModel = "gemini-4-neon (inst-2)";
+    const cleanGit = (step: string) =>
+      resultStep(`git-check/${step}`, { ok: true, headSha: COMMIT_SHA, clean: true, error: null });
+    const base = {
+      worktreePath: "/srv/worktrees/chief-steward-runsteward1",
+      branch: "chief-steward/runsteward1",
+      commitSha: COMMIT_SHA,
+      workingTreeClean: true,
+      hasCounterexamples: true,
+      actualWriters: ["inst-2\0gemini-4-neon"],
+    };
+    const buildSteps = (
+      implement: StewardBuildStepEntry,
+      ce: StewardBuildStepEntry,
+      verify: StewardBuildStepEntry,
+      audit: StewardBuildStepEntry,
+    ): ReadonlyArray<StewardBuildStepEntry> => [implement, ce, verify, audit];
+    const audit: StewardBuildStepEntry = {
+      key: "spec_audit",
+      status: "pending",
+      summary: "等实测绿灯后，由未参与写代码的异构模型做独立终审。",
+      threadId: null,
+    };
+    const reworkView: StewardBuildViewPayload = {
+      ...base,
+      cycle: 1,
+      fixRound: 1,
+      ceTestsPassedSha: COMMIT_SHA,
+      runtimePassedSha: COMMIT_SHA,
+      auditPassedSha: null,
+      steps: buildSteps(
+        {
+          key: "implement",
+          status: "completed",
+          summary: "已在隔离分支完成标签数据与筛选入口的开发。",
+          threadId: CODER_THREAD,
+          modelLabel: coderModel,
+          subSteps: [],
+        },
+        {
+          key: "ce_tests",
+          status: "completed",
+          summary: "已将 2 个并发反例固化为永久自动防线并通过。",
+          threadId: CODER_THREAD,
+          modelLabel: coderModel,
+        },
+        {
+          key: "runtime_verify",
+          status: "completed",
+          summary: "全部自动化检验、场景实测与质量体检已通过。",
+          threadId: CODER_THREAD,
+          modelLabel: coderModel,
+          subSteps: [{ id: "chk-0", label: "✓ 标签筛选场景", status: "done" }],
+        },
+        {
+          key: "spec_audit",
+          status: "rework",
+          summary: "异构终审提出 2 项改进意见，正在进入第 2 轮返工修复。",
+          threadId: AUDITOR_THREAD,
+          modelLabel: "gpt-6.2-sol (inst-1)",
+        },
+      ),
+    };
+    const firstCycleSteps: ReadonlyArray<WorkflowStep> = [
+      resultStep("run/init", { reviewerIds: ["arch-a", "arch-b"] }),
+      agentStep("build/implement/1", "completed", CODER_THREAD),
+      cleanGit("build/implement/1"),
+      agentStep("build/ce-tests/1", "completed", CODER_THREAD),
+      agentStep("build/runtime-verify/1/0", "completed", CODER_THREAD),
+      agentStep("build/runtime-verify/1/1", "completed", CODER_THREAD),
+      agentStep("build/spec-audit/1", "completed", AUDITOR_THREAD),
+      cleanGit("build/spec-audit/1"),
+      ...viewSteps("build", 1, reworkView, [CODER_THREAD, AUDITOR_THREAD]),
+    ];
+    const cycleTwo: StewardBuildViewPayload = {
+      ...base,
+      cycle: 2,
+      fixRound: 0,
+      ceTestsPassedSha: null,
+      runtimePassedSha: null,
+      auditPassedSha: null,
+      steps: buildSteps(
+        {
+          key: "implement",
+          status: "running",
+          summary: "正在根据终审意见在隔离分支上完成返工修复。",
+          threadId: CODER_THREAD,
+          modelLabel: coderModel,
+          subSteps: [],
+        },
+        {
+          key: "ce_tests",
+          status: "pending",
+          summary: "等待编码完成后，把前面查出的 2 个隐患固化为永久单测。",
+          threadId: null,
+        },
+        {
+          key: "runtime_verify",
+          status: "pending",
+          summary: "等待前序步骤完成后执行全套实测与项目体检。",
+          threadId: null,
+        },
+        audit,
+      ),
+    };
+    const secondCycleSteps: ReadonlyArray<WorkflowStep> = [
+      ...firstCycleSteps,
+      agentStep("build/implement/2", "running", CODER_THREAD),
+      ...viewSteps("build", 2, cycleTwo, [CODER_THREAD]),
+    ];
+    const verifyDone: StewardBuildViewPayload = {
+      ...cycleTwo,
+      fixRound: 1,
+      runtimePassedSha: COMMIT_SHA,
+      steps: buildSteps(
+        {
+          key: "implement",
+          status: "completed",
+          summary: "返工修复已完成并提交到隔离分支。",
+          threadId: CODER_THREAD,
+          modelLabel: coderModel,
+          subSteps: [],
+        },
+        cycleTwo.steps[1]!,
+        {
+          key: "runtime_verify",
+          status: "completed",
+          summary: "全部自动化检验、场景实测与质量体检已通过。",
+          threadId: CODER_THREAD,
+          modelLabel: coderModel,
+          subSteps: [
+            { id: "chk-0", label: "✓ 标签筛选场景", status: "done" },
+            { id: "chk-1", label: secretCommand, status: "done" },
+            { id: "chk-2", label: jsonLabel, status: "done" },
+            { id: "chk-3", label: stepNameLabel, status: "running" },
+            {
+              id: "chk-4",
+              label: `健康检查返回 {"status":"ok","token":"CHK_TOKEN_5"}`,
+              status: "pending",
+            },
+            { id: "chk-5", label: testCommand, status: "pending" },
+          ],
+        },
+        audit,
+      ),
+    };
+    const thirdViewSteps: ReadonlyArray<WorkflowStep> = [
+      ...secondCycleSteps,
+      agentStep("build/runtime-verify/2/0", "completed", CODER_THREAD),
+      ...viewSteps("build", 3, verifyDone, [CODER_THREAD]),
+    ];
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    const buildPane = () => must(screen.container.querySelector("[data-steward-build-pane]"));
+    const buildCard = (key: string) =>
+      must(buildPane().querySelector<HTMLElement>(`[data-steward-build-card="${key}"]`));
+    const cardHeader = (key: string) => must(buildCard(key).querySelector(":scope > button"));
+    const cardTitle = (key: string) =>
+      textOf(must(cardHeader(key).querySelector(":scope > div > div")));
+    const cardBadge = (key: string) =>
+      textOf(must(cardHeader(key).querySelector(':scope > [data-slot="badge"]')));
+    const livePanel = () => must(buildPane().querySelector("[data-steward-live-panel]"));
+    const liveAction = () =>
+      textOf(must(livePanel().querySelector(":scope > div:first-child span.truncate")));
+    const liveStepLabels = () =>
+      Array.from(
+        livePanel().querySelectorAll(":scope > div.flex-col.gap-1 > div > svg + span"),
+      ).map(textOf);
+
+    setScene({
+      run: makeRun("running"),
+      steps: firstCycleSteps,
+    });
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+    await expect.element(buildPane()).toBeVisible();
+
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusBuild);
+    expect(
+      Array.from(buildPane().querySelectorAll("[data-steward-build-card]")).map((card) =>
+        card.getAttribute("data-steward-build-card"),
+      ),
+    ).toEqual(["implement", "ce_tests", "runtime_verify", "spec_audit"]);
+    expect(["implement", "ce_tests", "runtime_verify", "spec_audit"].map(cardTitle)).toEqual([
+      enCopy.stewardBuildStepImplementTitle,
+      enCopy.stewardBuildStepCeTitle,
+      enCopy.stewardBuildStepVerifyTitle,
+      enCopy.stewardBuildStepAuditTitle,
+    ]);
+    expect(cardBadge("spec_audit")).toBe(enCopy.stewardBuildStateRework);
+    expect(cardBadge("implement")).toBe(enCopy.stewardBuildStateDone);
+    expect(cardBadge("ce_tests")).toBe(enCopy.stewardBuildStateDone);
+    expect(cardBadge("runtime_verify")).toBe(enCopy.stewardBuildStateDone);
+    expect(buildPane().querySelector("[data-steward-live-panel]")).toBeNull();
+
+    setScene({ run: makeRun("running"), steps: secondCycleSteps });
+    await refresh();
+    await expect.element(buildCard("implement")).toHaveAttribute("data-status", "running");
+    expect(cardBadge("implement")).toBe(enCopy.stewardBuildStateRunningExpand);
+    expect(cardBadge("ce_tests")).toBe(enCopy.stewardBuildStatePending);
+    expect(hoisted.threadReaders.has(coderKey)).toBe(false);
+
+    await userEvent.click(cardHeader("implement"));
+    await expect.element(livePanel()).toHaveAttribute("data-steward-live-panel", CODER_THREAD);
+    expect(cardBadge("implement")).toBe(enCopy.stewardBuildStateRunningCollapse);
+    expect(hoisted.threadReaders.get(coderKey)).toBe(1);
+    expect(liveAction()).toBe("正在根据终审意见在隔离分支上完成返工修复。");
+    expect(textOf(livePanel())).toContain(
+      enCopy.stewardLiveModelPrefix.replace("{model}", coderModel),
+    );
+
+    publishThreadState(
+      CODER_THREAD,
+      threadState(
+        coderProjection({
+          runStatus: "running",
+          liveCommand: secretCommand,
+          todoSteps: [
+            { id: "s-read", text: humanLabel, status: "completed" },
+            { id: "s-json", text: jsonLabel, status: "running" },
+            { id: "s-step", text: stepNameLabel, status: "pending" },
+          ],
+        }),
+      ),
+    );
+    await vi.waitFor(() => expect(liveAction()).toBe(enCopy.stewardLiveCmdGeneric));
+    expect(liveStepLabels()).toEqual([
+      humanLabel,
+      enCopy.stewardLiveCmdGeneric,
+      enCopy.stewardLiveActionWorking,
+    ]);
+    expect(textOf(livePanel())).toContain(enCopy.stewardLiveToolCount.replace("{count}", "2"));
+    expectNoLeak(must(screen.container.querySelector("[data-steward-workbench]")), secrets);
+
+    publishThreadState(
+      CODER_THREAD,
+      threadState(coderProjection({ runStatus: "running", liveCommand: testCommand })),
+    );
+    await vi.waitFor(() => expect(liveAction()).toBe(enCopy.stewardLiveCmdTests));
+    expect(liveStepLabels()).toEqual([]);
+    expectNoLeak(must(screen.container.querySelector("[data-steward-workbench]")), secrets);
+
+    await userEvent.click(cardHeader("implement"));
+    expect(buildPane().querySelector("[data-steward-live-panel]")).toBeNull();
+    expect(cardBadge("implement")).toBe(enCopy.stewardBuildStateRunningExpand);
+    await vi.waitFor(() => expect(hoisted.threadReaders.has(coderKey)).toBe(false));
+
+    publishThreadState(CODER_THREAD, threadState(coderProjection({ runStatus: "completed" })));
+    setScene({ run: makeRun("running"), steps: thirdViewSteps });
+    await refresh();
+    await expect.element(buildCard("runtime_verify")).toHaveAttribute("data-status", "completed");
+    await userEvent.click(cardHeader("runtime_verify"));
+    await expect.element(livePanel()).toHaveAttribute("data-steward-live-panel", CODER_THREAD);
+    expect(liveStepLabels()).toEqual([
+      "✓ 标签筛选场景",
+      enCopy.stewardLiveCmdGeneric,
+      enCopy.stewardLiveCmdGeneric,
+      enCopy.stewardLiveActionWorking,
+      enCopy.stewardLiveCmdGeneric,
+      enCopy.stewardLiveCmdTests,
+    ]);
+    expectNoLeak(must(screen.container.querySelector("[data-steward-workbench]")), secrets);
+
+    await userEvent.click(cardHeader("runtime_verify"));
+    await vi.waitFor(() => expect(hoisted.threadReaders.has(coderKey)).toBe(false));
+    await userEvent.click(cardHeader("implement"));
+    await expect.element(livePanel()).toHaveAttribute("data-steward-live-panel", CODER_THREAD);
+    await userEvent.click(
+      must(
+        livePanel().querySelector<HTMLButtonElement>(
+          `[data-steward-open-live-thread="${CODER_THREAD}"]`,
+        ),
+      ),
+    );
+    expect(vi.mocked(router.navigate).mock.calls).toEqual([
+      [
+        {
+          to: "/workflows",
+          search: { env: ENVIRONMENT_ID, run: STEWARD_RUN_ID, pane: [{ thread: CODER_THREAD }] },
+        },
+      ],
+    ]);
+    await vi.waitFor(() => expect(discussionShellStore.getState().open).toBe(false));
+  });
+
+  it("shows the four green checks and sends the sign-off, including the one for a late message", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const branch = "chief-steward/runsteward1";
+    const trustCards: StewardReportViewPayload["trustCards"] = [
+      {
+        key: "logic",
+        label: "逻辑与并发",
+        statusLabel: "全部通过",
+        detail: "已拦截并设防 2 个并发边界",
+        passed: true,
+      },
+      {
+        key: "behavior",
+        label: "真实 AI 行为",
+        statusLabel: "全部达标",
+        detail: "✓ 标签筛选场景",
+        passed: true,
+      },
+      {
+        key: "hygiene",
+        label: "隐私与体检",
+        statusLabel: "全部绿灯",
+        detail: "类型检查、代码规范、多语言及工作区均已通过",
+        passed: true,
+      },
+      {
+        key: "audit",
+        label: "异构模型终审",
+        statusLabel: "一致通过",
+        detail: "实现与定稿方案逐条对齐",
+        passed: true,
+      },
+    ];
+    const changedFiles = ["apps/web/src/tags/TagStore.ts", "apps/web/src/tags/TagFilter.tsx"];
+    const reportView = (delivered: boolean): StewardReportViewPayload => ({
+      cycle: 1,
+      allPassed: true,
+      delivered,
+      deliveredSha: delivered ? COMMIT_SHA : null,
+      commitSha: COMMIT_SHA,
+      worktreePath: "/srv/worktrees/chief-steward-runsteward1",
+      branch,
+      filesChangedCount: 2,
+      interceptedCount: 2,
+      trustCards,
+      highlights: [
+        "已在隔离分支完成标签数据与筛选入口的开发。",
+        "独立终审确认与定稿方案完全对齐。",
+      ],
+      changedFiles,
+      residualRisks: [],
+      signoffChoice: delivered ? "accept_pr" : null,
+      ...(delivered ? { deliveredAtIso: T1 } : {}),
+    });
+    const reportSteps = (view: StewardReportViewPayload, rev: number) =>
+      viewSteps("report", rev, view, [CODER_THREAD, AUDITOR_THREAD]);
+    const assembled: ReadonlyArray<WorkflowStep> = [
+      resultStep("run/init", { reviewerIds: ["arch-a", "arch-b"] }),
+      agentStep("build/spec-audit/1", "completed", AUDITOR_THREAD),
+      resultStep("report/assemble/1", {
+        cycle: 1,
+        allPassed: true,
+        filesChangedCount: 2,
+        interceptedCount: 2,
+      }),
+    ];
+    const signoffData = {
+      cycle: 1,
+      branch,
+      commitSha: COMMIT_SHA,
+      filesChangedCount: 2,
+      interceptedCount: 2,
+    };
+    const reportPane = () => must(screen.container.querySelector("[data-steward-report-pane]"));
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    setScene({
+      steps: [...assembled, ...reportSteps(reportView(false), 1)],
+      questions: [
+        question(
+          "signoff/1",
+          "signoff",
+          "全部验收已绿灯，请确认签收交付",
+          ["accept_pr", "accept_local", "cancel"],
+          signoffData,
+        ),
+      ],
+    });
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    await expect.element(reportPane()).toBeVisible();
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusReport);
+    await expect
+      .element(must(screen.container.querySelector('[data-steward-journey-step="report"]')))
+      .toHaveAttribute("data-active", "true");
+    const report = textOf(reportPane());
+    expect(report).toContain(enCopy.stewardReportKicker);
+    expect(report).toContain(enCopy.stewardReportGreenPill);
+    expect(report).toContain(branch);
+    for (const highlight of reportView(false).highlights) expect(report).toContain(highlight);
+    const cards = Array.from(reportPane().querySelectorAll("[data-steward-trust-card]"));
+    expect(cards.map((card) => card.getAttribute("data-steward-trust-card"))).toEqual([
+      "logic",
+      "behavior",
+      "hygiene",
+      "audit",
+    ]);
+    for (const [index, card] of cards.entries()) {
+      const expected = trustCards[index]!;
+      expect(Array.from(card.children).map(textOf)).toEqual([
+        expected.label,
+        expected.statusLabel,
+        expected.detail,
+      ]);
+    }
+
+    await userEvent.click(
+      must(
+        buttonWithText(reportPane(), enCopy.stewardReportChangedFilesBtn.replace("{count}", "2")),
+      ),
+    );
+    expect(Array.from(reportPane().querySelectorAll("li")).map(textOf)).toEqual(changedFiles);
+
+    await userEvent.click(must(reportPane().querySelector("[data-steward-signoff-local]")));
+    await userEvent.click(must(reportPane().querySelector("[data-steward-signoff-accept]")));
+    expect(inputsOf("answer")).toEqual([
+      { runId: STEWARD_RUN_ID, name: "signoff/1", choice: "accept_local" },
+      { runId: STEWARD_RUN_ID, name: "signoff/1", choice: "accept_pr" },
+    ]);
+
+    const late = "能不能顺手把筛选也加上？";
+    setScene({
+      steps: [...assembled, ...reportSteps(reportView(false), 1)],
+      questions: [
+        question(
+          "signoff/1/late-check",
+          "signoff",
+          "收到 1 条补充插话，是否仍按当前状态签收？",
+          ["confirm_deliver", "abort"],
+          { cycle: 1, lateInterjections: [late] },
+        ),
+      ],
+    });
+    await refresh();
+    await expect.element(screen.getByText(late)).toBeVisible();
+    expect(textOf(reportPane())).toContain(enCopy.stewardReportLateNotice.replace("{count}", "1"));
+    expect(reportPane().querySelector("[data-steward-signoff-accept]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-local]")).toBeNull();
+    await userEvent.click(must(buttonWithText(reportPane(), enCopy.stewardReportConfirmLateBtn)));
+    expect(inputsOf("answer")[2]).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "signoff/1/late-check",
+      choice: "confirm_deliver",
+    });
+
+    setScene({
+      run: makeRun("completed", { endedAt: T1, updatedAt: T1 }),
+      steps: [
+        ...assembled,
+        ...reportSteps(reportView(false), 1),
+        ...reportSteps(reportView(true), 2),
+      ],
+    });
+    await refresh();
+    await expect.element(screen.getByText(enCopy.stewardReportDeliveredPill)).toBeVisible();
+    const delivered = textOf(reportPane());
+    expect(delivered).toContain(enCopy.stewardReportDeliveredKicker);
+    expect(delivered).not.toContain(enCopy.stewardReportAcceptPrBtn);
+    expect(delivered).not.toContain(late);
+  });
+
+  it("offers only the recovery choices that can work when the failed seat may not be reused", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const gemini = { instanceId: "inst-2", model: "gemini-4-neon" };
+    const recoveries = [
+      "recover/build/implement/1/1",
+      "recover/build/ce-tests/1/1",
+      "recover/build/runtime-verify/1/0/1",
+    ] as const;
+    const recoverData = (name: string, overrides: Record<string, unknown>) => ({
+      recoverStep: name,
+      failedStepPath: name.replace(/^recover\//, "").replace(/\/\d+$/, ""),
+      attemptCount: 1,
+      maxRecover: 6,
+      stage: "隔离分支编码",
+      seatRole: "coder",
+      failureReason: "Agent turn failed: the provider timed out",
+      failedThreadId: CODER_THREAD,
+      failedEnvironment: null,
+      currentModel: gemini,
+      forbidModelKeys: ["inst-3\0claude-opus-5-5"],
+      canSkip: false,
+      canRollback: false,
+      ...overrides,
+    });
+    const failedBuild: StewardBuildViewPayload = {
+      cycle: 1,
+      fixRound: 0,
+      worktreePath: null,
+      branch: "chief-steward/runsteward1",
+      commitSha: null,
+      workingTreeClean: false,
+      hasCounterexamples: false,
+      actualWriters: [],
+      ceTestsPassedSha: null,
+      runtimePassedSha: null,
+      auditPassedSha: null,
+      steps: [
+        { key: "implement", status: "failed", summary: "", threadId: CODER_THREAD },
+        { key: "ce_tests", status: "pending", summary: "", threadId: null },
+        { key: "runtime_verify", status: "pending", summary: "", threadId: null },
+        { key: "spec_audit", status: "pending", summary: "", threadId: null },
+      ],
+    };
+    const choiceCopy = new Set([
+      enCopy.stewardRecoverSwitchBtn,
+      enCopy.stewardRecoverRetryBtn,
+      enCopy.stewardLiveOpenThread,
+      enCopy.stewardRecoverTakeoverBtn,
+      enCopy.stewardRecoverAbortBtn,
+    ]);
+    const recoverCard = () => must(screen.container.querySelector("[data-steward-recover-card]"));
+    const recoverChoices = () =>
+      Array.from(recoverCard().querySelectorAll<HTMLButtonElement>("button"))
+        .map((button) => ({ text: textOf(button), disabled: button.disabled }))
+        .filter((button) => choiceCopy.has(button.text));
+    const scene = (name: string, data: Record<string, unknown>) => ({
+      run: makeRun("waiting"),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a", "arch-b"] }),
+        agentStep("build/implement/1", "failed", CODER_THREAD),
+        ...viewSteps("build", 1, failedBuild, [CODER_THREAD]),
+      ],
+      questions: [
+        question(
+          name,
+          "recover",
+          "需要你协助处理：隔离分支编码 遇到阻塞",
+          ["retry_same", "switch_model", "human_takeover", "abort"],
+          data,
+        ),
+      ],
+    });
+    const recoverPicker = () =>
+      must(recoverCard().querySelector<HTMLElement>("[data-prd-seat-model-trigger]"));
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    setScene(scene(recoveries[0], recoverData(recoveries[0], {})));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    await expect
+      .element(recoverCard())
+      .toHaveAttribute(
+        "data-steward-recover-card",
+        `${STEWARD_RUN_ID}:recover/build/implement/1/1`,
+      );
+    expect(textOf(recoverCard())).toContain(
+      enCopy.stewardRecoverHeading.replace("{stage}", "隔离分支编码"),
+    );
+    expect(textOf(recoverCard())).toContain(
+      enCopy.stewardRecoverAttemptBadge.replace("{attempt}", "1").replace("{max}", "6"),
+    );
+    expect(recoverChoices()).toEqual([
+      { text: enCopy.stewardRecoverSwitchBtn, disabled: false },
+      { text: enCopy.stewardRecoverRetryBtn, disabled: false },
+      { text: enCopy.stewardLiveOpenThread, disabled: false },
+      { text: enCopy.stewardRecoverTakeoverBtn, disabled: false },
+      { text: enCopy.stewardRecoverAbortBtn, disabled: false },
+    ]);
+
+    await userEvent.click(must(buttonWithText(recoverCard(), enCopy.stewardRecoverRetryBtn)));
+    await userEvent.click(must(buttonWithText(recoverCard(), enCopy.stewardRecoverTakeoverBtn)));
+    expect(inputsOf("answer")).toEqual([
+      { runId: STEWARD_RUN_ID, name: recoveries[0], choice: "retry_same" },
+      { runId: STEWARD_RUN_ID, name: recoveries[0], choice: "human_takeover" },
+    ]);
+
+    await userEvent.click(recoverPicker());
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("option", { name: /GPT-6\.2-Sol/ }).click();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await userEvent.click(must(buttonWithText(recoverCard(), enCopy.stewardRecoverSwitchBtn)));
+    expect(inputsOf("answer")[2]).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: recoveries[0],
+      choice: "switch_model",
+      reason: '{"instanceId":"inst-1","model":"gpt-6.2-sol"}',
+    });
+
+    setScene(
+      scene(
+        recoveries[1],
+        recoverData(recoveries[1], { currentModel: null, forbidModelKeys: ["__default__"] }),
+      ),
+    );
+    await refresh();
+    await vi.waitFor(() =>
+      expect(textOf(recoverCard())).toContain(enCopy.stewardRecoverPickerLabel),
+    );
+    expect(recoverChoices()).toEqual([
+      { text: enCopy.stewardRecoverSwitchBtn, disabled: true },
+      { text: enCopy.stewardLiveOpenThread, disabled: false },
+      { text: enCopy.stewardRecoverAbortBtn, disabled: false },
+    ]);
+    expect(textOf(recoverCard())).not.toContain(enCopy.stewardRecoverRetryBtn);
+    expect(textOf(recoverCard())).not.toContain(enCopy.stewardRecoverTakeoverBtn);
+
+    setScene(
+      scene(
+        recoveries[2],
+        recoverData(recoveries[2], { forbidModelKeys: ["inst-2\0gemini-4-neon"] }),
+      ),
+    );
+    await refresh();
+    await vi.waitFor(() =>
+      expect(textOf(recoverCard())).toContain(enCopy.stewardRecoverCollisionError),
+    );
+    expect(recoverChoices()).toEqual([
+      { text: enCopy.stewardRecoverSwitchBtn, disabled: true },
+      { text: enCopy.stewardLiveOpenThread, disabled: false },
+      { text: enCopy.stewardRecoverAbortBtn, disabled: false },
+    ]);
+
+    await userEvent.click(recoverPicker());
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("option", { name: /Gemini 4 Neon/ }).click();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    expect(must(buttonWithText(recoverCard(), enCopy.stewardRecoverSwitchBtn)).disabled).toBe(true);
+    expect(inputsOf("answer")).toHaveLength(3);
+
+    await userEvent.click(must(buttonWithText(recoverCard(), enCopy.stewardRecoverAbortBtn)));
+    expect(inputsOf("answer")[3]).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: recoveries[2],
+      choice: "abort",
+    });
+  });
+
+  it("carries notes to the steward while the task runs, and closes the bar once the task has ended", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const buildView: StewardBuildViewPayload = {
+      cycle: 1,
+      fixRound: 0,
+      worktreePath: null,
+      branch: "chief-steward/runsteward1",
+      commitSha: null,
+      workingTreeClean: false,
+      hasCounterexamples: false,
+      actualWriters: [],
+      ceTestsPassedSha: null,
+      runtimePassedSha: null,
+      auditPassedSha: null,
+      steps: [
+        {
+          key: "implement",
+          status: "running",
+          summary: "正在隔离分支上按定稿方案编码，不触碰你当前工作区。",
+          threadId: null,
+        },
+        {
+          key: "ce_tests",
+          status: "skipped",
+          summary: "前面数学验真未产生额外反例，此项已自动免除。",
+          threadId: null,
+        },
+        { key: "runtime_verify", status: "pending", summary: "", threadId: null },
+        { key: "spec_audit", status: "pending", summary: "", threadId: null },
+      ],
+    };
+    const buildSteps: ReadonlyArray<WorkflowStep> = [
+      resultStep("run/init", { reviewerIds: ["arch-a", "arch-b"] }),
+      ...viewSteps("build", 1, buildView, []),
+    ];
+    const talkInput = () =>
+      must(screen.container.querySelector<HTMLInputElement>("[data-steward-talk-input]"));
+    const talkSend = () =>
+      must(screen.container.querySelector<HTMLButtonElement>("[data-steward-talk-send]"));
+    type Signal = {
+      readonly runId: string;
+      readonly messageId: string;
+      readonly value: { readonly text: string; readonly messageId: string };
+    };
+    const signals = () => inputsOf("signal") as ReadonlyArray<Signal>;
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    await shellShows(enCopy.stewardTitle);
+    expect(screen.container.querySelector("[data-steward-align-composer]")).not.toBeNull();
+    expect(talkInput().disabled).toBe(true);
+
+    setScene({ run: makeRun("running"), steps: buildSteps });
+    await refresh();
+    await expect.element(talkInput()).toBeEnabled();
+    expect(talkInput().placeholder).toBe(enCopy.stewardTalkPlaceholder);
+    expect(talkSend().disabled).toBe(true);
+
+    await userEvent.fill(talkInput(), "顺手把筛选也加上");
+    expect(talkSend().disabled).toBe(false);
+    await userEvent.click(talkSend());
+    await expect
+      .element(must(screen.container.querySelector('[data-steward-talk-feedback="delivered"]')))
+      .toHaveTextContent(enCopy.stewardTalkToastDelivered);
+    expect(signals()).toHaveLength(1);
+    expect(signals()[0]!.runId).toBe(STEWARD_RUN_ID);
+    expect(signals()[0]!.messageId.length).toBeGreaterThan(10);
+    expect(signals()[0]!.value).toEqual({
+      text: "顺手把筛选也加上",
+      messageId: signals()[0]!.messageId,
+    });
+    await expect.element(talkInput()).toHaveValue("");
+
+    hoisted.signalDelivery = "buffered";
+    await userEvent.fill(talkInput(), "另外请补一份使用说明");
+    await userEvent.click(talkSend());
+    await expect
+      .element(must(screen.container.querySelector('[data-steward-talk-feedback="buffered"]')))
+      .toHaveTextContent(enCopy.stewardTalkToastBuffered);
+    expect(signals()).toHaveLength(2);
+    expect(signals()[1]!.messageId).not.toBe(signals()[0]!.messageId);
+    expect(signals()[1]!.value.text).toBe("另外请补一份使用说明");
+
+    hoisted.signalDelivery = "delivered";
+    hoisted.failures.signal = "The run is not active";
+    await userEvent.fill(talkInput(), "这条要重发");
+    await userEvent.click(talkSend());
+    await expect
+      .element(must(screen.container.querySelector('[data-steward-talk-feedback="error"]')))
+      .toHaveTextContent(`${enCopy.stewardTalkToastError}: The run is not active`);
+    expect(talkInput().value).toBe("这条要重发");
+    await userEvent.click(talkSend());
+    await vi.waitFor(() =>
+      expect(
+        screen.container.querySelector('[data-steward-talk-feedback="delivered"]'),
+      ).not.toBeNull(),
+    );
+    expect(signals().map((signal) => signal.messageId)).toEqual([
+      signals()[0]!.messageId,
+      signals()[1]!.messageId,
+      signals()[2]!.messageId,
+      signals()[2]!.messageId,
+    ]);
+    expect(
+      new Set([signals()[0]!.messageId, signals()[1]!.messageId, signals()[2]!.messageId]).size,
+    ).toBe(3);
+    expect(signals()[3]!.value).toEqual({
+      text: "这条要重发",
+      messageId: signals()[2]!.messageId,
+    });
+
+    for (const status of ["completed", "cancelled"] as const) {
+      setScene({ run: makeRun(status, { endedAt: T1 }), steps: buildSteps });
+      await refresh();
+      await expect.element(talkInput()).toBeDisabled();
+      expect(talkInput().placeholder).toBe(enCopy.stewardTalkEndedPlaceholder);
+      expect(talkSend().disabled).toBe(true);
+    }
+    expect(signals()).toHaveLength(4);
+  });
+});

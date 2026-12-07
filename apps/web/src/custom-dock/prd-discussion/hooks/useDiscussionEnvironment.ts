@@ -9,6 +9,7 @@ import {
 import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { PRD_DISCUSSION_WORKFLOW_NAME } from "../schemas";
+import { CHIEF_STEWARD_WORKFLOW_NAME } from "../steward/stewardSchemas";
 
 export interface DiscussionEnvironmentState {
   readonly environments: ReadonlyArray<EnvironmentPresentation>;
@@ -18,6 +19,9 @@ export interface DiscussionEnvironmentState {
   readonly installed: boolean;
   readonly runs: ReadonlyArray<WorkflowRun>;
   readonly openQuestions: ReadonlyArray<WorkflowQuestion>;
+  readonly stewardInstalled: boolean;
+  readonly stewardRuns: ReadonlyArray<WorkflowRun>;
+  readonly stewardOpenQuestions: ReadonlyArray<WorkflowQuestion>;
   readonly isPending: boolean;
 }
 
@@ -71,6 +75,16 @@ export function useDiscussionEnvironment(
     runIds.has(question.runId),
   );
 
+  const stewardInstalled =
+    snapshot?.workflows.some((workflow) => workflow.name === CHIEF_STEWARD_WORKFLOW_NAME) ?? false;
+  const stewardRuns = (snapshot?.runs ?? []).filter(
+    (run) => run.workflow === CHIEF_STEWARD_WORKFLOW_NAME,
+  );
+  const stewardRunIds = new Set(stewardRuns.map((run) => run.runId));
+  const stewardOpenQuestions = (snapshot?.questions ?? []).filter((question) =>
+    stewardRunIds.has(question.runId),
+  );
+
   return {
     environments,
     activeEnvironment,
@@ -79,6 +93,9 @@ export function useDiscussionEnvironment(
     installed,
     runs,
     openQuestions,
+    stewardInstalled,
+    stewardRuns,
+    stewardOpenQuestions,
     isPending: live.isPending,
   };
 }

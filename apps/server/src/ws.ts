@@ -1737,10 +1737,14 @@ export const layerWsRpc = (
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
-      const WS_ALLOWED_START_WORKFLOWS = new Set(["prd-discussion"]);
+      const WS_ALLOWED_START_WORKFLOWS = new Set(["prd-discussion", "chief-steward"]);
       const PRD_DISCUSSION_WORKFLOW_NAME = "prd-discussion";
-      const PRD_DISCUSSION_INTERJECT_CHANNEL_PREFIX = "prd-discussion:interject:";
-      const PRD_DISCUSSION_STORE_PREFIX = "prd-discussion/";
+      const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
+      const WS_SIGNAL_CHANNEL_PREFIXES: Readonly<Record<string, string>> = {
+        [PRD_DISCUSSION_WORKFLOW_NAME]: "prd-discussion:interject:",
+        [CHIEF_STEWARD_WORKFLOW_NAME]: "chief-steward:interject:",
+      };
+      const WS_ALLOWED_STORE_PREFIXES = ["prd-discussion/", "chief-steward/"] as const;
       const PRD_DISCUSSION_RESERVED_STORE_PREFIX = "prd-discussion/release-state/";
       const PRD_DISCUSSION_ALLOWED_MODES = new Set([
         "discuss",
@@ -1752,21 +1756,19 @@ export const layerWsRpc = (
       ]);
       const PRD_DISCUSSION_EXECUTION_MODES = new Set(["execute", "plan_and_execute"]);
       const ensurePrdStorePrefix = (prefix: string): Effect.Effect<void, WorkflowRequestError> =>
-        prefix.startsWith(PRD_DISCUSSION_STORE_PREFIX)
+        WS_ALLOWED_STORE_PREFIXES.some((allowed) => prefix.startsWith(allowed))
           ? Effect.void
           : Effect.fail(
               new WorkflowRequestError({
-                message: `Workflow store reads over WebSocket RPC require the "${PRD_DISCUSSION_STORE_PREFIX}" prefix.`,
+                message: `Workflow store reads over WebSocket RPC require one of the allowed prefixes: ${WS_ALLOWED_STORE_PREFIXES.join(", ")}.`,
               }),
             );
       const ensurePrdStoreWriteKey = (key: string): Effect.Effect<void, WorkflowRequestError> => {
-        if (
-          !key.startsWith(PRD_DISCUSSION_STORE_PREFIX) ||
-          key.slice(PRD_DISCUSSION_STORE_PREFIX.length).trim() === ""
-        ) {
+        const matchedPrefix = WS_ALLOWED_STORE_PREFIXES.find((prefix) => key.startsWith(prefix));
+        if (matchedPrefix === undefined || key.slice(matchedPrefix.length).trim() === "") {
           return Effect.fail(
             new WorkflowRequestError({
-              message: `Workflow store writes over WebSocket RPC require a non-empty key under "${PRD_DISCUSSION_STORE_PREFIX}".`,
+              message: `Workflow store writes over WebSocket RPC require a non-empty key under ${WS_ALLOWED_STORE_PREFIXES.join(" or ")}.`,
             }),
           );
         }
@@ -1820,7 +1822,11 @@ export const layerWsRpc = (
             message: `Workflow "${input.workflow}" does not allow interactionMode "plan".`,
           });
         }
-        if (payload.mode !== undefined) {
+        if (input.workflow === CHIEF_STEWARD_WORKFLOW_NAME) {
+          if (!currentSession.scopes.includes(AuthSourceControlWriteScope)) {
+            return yield* rpcAuthorizationError(AuthSourceControlWriteScope);
+          }
+        } else if (payload.mode !== undefined) {
           if (typeof payload.mode !== "string" || !PRD_DISCUSSION_ALLOWED_MODES.has(payload.mode)) {
             return yield* new WorkflowRequestError({
               message: `Unsupported mode "${String(payload.mode)}" for workflow "${input.workflow}".`,
@@ -2991,29 +2997,43 @@ export const layerWsRpc = (
               }),
             );
           }
-          return serverAuth.listClientSessions(currentSessionId).pipe(
-            Effect.map((sessions) =>
-              EnvironmentAuth.clientSessionLabel(
-                sessions.find((session) => session.current)?.client,
-              ),
-            ),
-            Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
-            // Channel is always derived server-side from runId so clients cannot target arbitrary waits.
-            Effect.flatMap((answeredBy) =>
-              workflows.signalActiveRun(
-                runId,
-                PRD_DISCUSSION_WORKFLOW_NAME,
-                `${PRD_DISCUSSION_INTERJECT_CHANNEL_PREFIX}${runId}`,
-                input.value,
-                {
-                  id: messageId,
-                  answeredBy,
-                  answeredBySession: currentSessionId,
-                },
-              ),
-            ),
-            Effect.map((delivery) => ({ delivery })),
+          return workflows.get(runId).pipe(
             Effect.mapError(toWorkflowRequestError),
+            Effect.flatMap((detail) => {
+              const workflowName = detail.run.workflow;
+              const channelPrefix = WS_SIGNAL_CHANNEL_PREFIXES[workflowName];
+              if (channelPrefix === undefined) {
+                return Effect.fail(
+                  new WorkflowRequestError({
+                    message: `Workflow "${workflowName}" does not support WebSocket signals.`,
+                  }),
+                );
+              }
+              return serverAuth.listClientSessions(currentSessionId).pipe(
+                Effect.map((sessions) =>
+                  EnvironmentAuth.clientSessionLabel(
+                    sessions.find((session) => session.current)?.client,
+                  ),
+                ),
+                Effect.orElseSucceed(() => EnvironmentAuth.clientSessionLabel(undefined)),
+                // Channel is always derived server-side from run.workflow and runId so clients cannot target arbitrary waits.
+                Effect.flatMap((answeredBy) =>
+                  workflows.signalActiveRun(
+                    runId,
+                    workflowName,
+                    `${channelPrefix}${runId}`,
+                    input.value,
+                    {
+                      id: messageId,
+                      answeredBy,
+                      answeredBySession: currentSessionId,
+                    },
+                  ),
+                ),
+                Effect.map((delivery) => ({ delivery })),
+                Effect.mapError(toWorkflowRequestError),
+              );
+            }),
           );
         },
         [WS_METHODS.workflowsStored]: (input) =>

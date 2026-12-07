@@ -21,8 +21,20 @@ import { ModelSpec, type SeatConfig } from "../schemas";
 import { BUILT_IN_ROLES, type BuiltInRoleId } from "./builtInRoles";
 
 const PRD_STORE_PREFIX = "prd-discussion/";
+const CHIEF_STEWARD_STORE_PREFIX = "chief-steward/";
+const ALLOWED_LOCAL_FALLBACK_STORE_PREFIXES = [
+  PRD_STORE_PREFIX,
+  CHIEF_STEWARD_STORE_PREFIX,
+] as const;
 const PRD_ROLE_STORE_PREFIX = "prd-discussion/roles/";
 const PRD_PRESET_STORE_PREFIX = "prd-discussion/presets/";
+
+function hasAllowedFallbackStorePrefix(key: string): boolean {
+  const matchedPrefix = ALLOWED_LOCAL_FALLBACK_STORE_PREFIXES.find((prefix) =>
+    key.startsWith(prefix),
+  );
+  return matchedPrefix !== undefined && key.slice(matchedPrefix.length).trim() !== "";
+}
 
 export interface PrdWorkflowStoreClient {
   readonly list: (input: WorkflowStoreListInput) => Promise<WorkflowStoreListResult>;
@@ -303,7 +315,7 @@ export function createLocalFallbackWorkflowStoreClient(
       return { entries: matched };
     },
     set: async (input) => {
-      if (!input.key.startsWith(PRD_STORE_PREFIX)) {
+      if (!hasAllowedFallbackStorePrefix(input.key)) {
         throw new Error(`Invalid store key prefix: ${input.key}`);
       }
       const existing = entries.get(input.key);
@@ -331,7 +343,7 @@ export function createLocalFallbackWorkflowStoreClient(
       };
     },
     delete: async (input) => {
-      if (!input.key.startsWith(PRD_STORE_PREFIX)) {
+      if (!hasAllowedFallbackStorePrefix(input.key)) {
         throw new Error(`Invalid store key prefix: ${input.key}`);
       }
       const existing = entries.get(input.key);
