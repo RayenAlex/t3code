@@ -1,5 +1,4 @@
 import {
-  isCompactionCommandMessage,
   parseProjectMemorySnapshotEntryPreviews,
   type EnvironmentId,
   type OrchestrationV2ProviderThread,
@@ -20,12 +19,15 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import {
+  isClearSlashCommandText,
+  isMemoryEligibleTurn,
+  PROJECT_MEMORY_APP_CONTEXT_KEY,
+} from "../memory/MemoryDeliveryState.ts";
 import { ProjectMemoryAccessPolicy } from "./ProjectMemoryAccessPolicy.ts";
 import { ProjectMemoryService } from "./ProjectMemoryService.ts";
 
-export const PROJECT_MEMORY_APP_CONTEXT_KEY = "project_memory";
-
-const SLASH_COMMAND_PATTERN = /^\s*\/[^\s/]+(?:\s|$)/u;
+export { PROJECT_MEMORY_APP_CONTEXT_KEY };
 
 export interface ProjectMemoryDeliveryDeps {
   readonly projectMemory: Option.Option<ProjectMemoryService["Service"]>;
@@ -59,51 +61,23 @@ export interface PreparedProjectMemoryDelivery {
   readonly snapshot: ProjectMemoryFrozenSnapshot | null;
   readonly entry: ProviderAdapterV2AppContextEntry | null;
   readonly deliveredBytes: number;
+  readonly deliveryNonce: string | null;
   readonly shouldDeliver: boolean;
   readonly previousDeliveryState: ProjectMemoryDeliveryState | null;
   readonly mutatedToPending: boolean;
   readonly blockedReason: ProjectMemoryAccessDenialReason | null;
 }
 
-const isClearSlashCommandText = (text: string): boolean => {
-  const trimmed = text.trim().toLowerCase();
-  return trimmed === "/clear" || trimmed.startsWith("/clear ");
-};
+const isProjectMemoryEligibleTurn = isMemoryEligibleTurn;
 
-export const isProjectMemoryEligibleTurn = (input: {
-  readonly message: Pick<
-    ProviderAdapterV2TurnMessage,
-    "text" | "attachments" | "createdBy" | "creationSource"
-  >;
-  readonly resume?: boolean | undefined;
-}): boolean => {
-  if (input.resume === true) {
-    return false;
-  }
-  if (
-    isCompactionCommandMessage({
-      role: "user",
-      text: input.message.text,
-      attachments: input.message.attachments,
-      createdBy: input.message.createdBy,
-      creationSource: input.message.creationSource,
-    })
-  ) {
-    return false;
-  }
-  if (SLASH_COMMAND_PATTERN.test(input.message.text)) {
-    return false;
-  }
-  return true;
-};
-
+/** Always uses immutable `frozenAt` (never `lastDeliveredAt`) so redeliveries preserve prefix cache bytes. */
 export function toProjectMemoryAppContextEntry(
   snapshot: Pick<ProjectMemoryFrozenSnapshot, "renderedContent" | "frozenAt" | "lastDeliveredAt">,
 ): ProviderAdapterV2AppContextEntry {
   return {
     key: PROJECT_MEMORY_APP_CONTEXT_KEY,
     text: snapshot.renderedContent,
-    updatedAt: snapshot.lastDeliveredAt ?? snapshot.frozenAt,
+    updatedAt: snapshot.frozenAt,
   };
 }
 
@@ -115,23 +89,13 @@ export function estimateProjectMemoryAppContextEntryBytes(
   return utf8ByteLength(wrapped);
 }
 
-export function mergeProjectMemoryIntoAppContext(
-  baseAppContext: ReadonlyArray<ProviderAdapterV2AppContextEntry>,
-  projectMemoryEntry: ProviderAdapterV2AppContextEntry | null,
-): ReadonlyArray<ProviderAdapterV2AppContextEntry> {
-  if (projectMemoryEntry === null) {
-    return baseAppContext;
-  }
-  const filtered = baseAppContext.filter((entry) => entry.key !== PROJECT_MEMORY_APP_CONTEXT_KEY);
-  return [projectMemoryEntry, ...filtered];
-}
-
 const emptyPreparedDelivery = (
   blockedReason: ProjectMemoryAccessDenialReason | null = null,
 ): PreparedProjectMemoryDelivery => ({
   snapshot: null,
   entry: null,
   deliveredBytes: 0,
+  deliveryNonce: null,
   shouldDeliver: false,
   previousDeliveryState: null,
   mutatedToPending: false,
@@ -293,6 +257,7 @@ export const prepareTurnProjectMemoryDelivery = (
         snapshot: prepared.snapshot,
         entry: null,
         deliveredBytes: 0,
+        deliveryNonce: null,
         shouldDeliver: false,
         previousDeliveryState: prepared.previousDeliveryState,
         mutatedToPending: false,
@@ -318,12 +283,14 @@ export const prepareTurnProjectMemoryDelivery = (
       snapshot: prepared.snapshot,
       entry,
       deliveredBytes: estimateProjectMemoryAppContextEntryBytes(entry),
+      deliveryNonce: prepared.snapshot.deliveryNonce ?? null,
       shouldDeliver: true,
       previousDeliveryState: prepared.previousDeliveryState,
       mutatedToPending:
         markInFlight &&
         prepared.snapshot.deliveryState === "pending" &&
-        prepared.previousDeliveryState !== "pending",
+        (prepared.previousDeliveryState !== "pending" ||
+          prepared.snapshot.deliveryNonce !== (prepared.previousDeliveryNonce ?? null)),
       blockedReason: null,
     } satisfies PreparedProjectMemoryDelivery;
   }).pipe(
@@ -385,6 +352,7 @@ export const settleProjectMemoryDelivery = (
     readonly deliveryState: ProjectMemoryDeliveryState;
     readonly expectedRevision?: number | undefined;
     readonly expectedGeneration?: number | undefined;
+    readonly expectedDeliveryNonce?: string | null | undefined;
     readonly onlyIfCurrentStateIn?: ReadonlyArray<ProjectMemoryDeliveryState> | undefined;
   },
 ): Effect.Effect<boolean> => {
@@ -404,6 +372,9 @@ export const settleProjectMemoryDelivery = (
       ...(input.expectedGeneration === undefined
         ? {}
         : { expectedGeneration: input.expectedGeneration }),
+      ...(input.expectedDeliveryNonce === undefined
+        ? {}
+        : { expectedDeliveryNonce: input.expectedDeliveryNonce }),
       nativeThreadId: input.providerThread.nativeThreadRef?.nativeId ?? null,
       ...(input.onlyIfCurrentStateIn === undefined
         ? {}

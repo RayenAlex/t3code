@@ -2867,6 +2867,7 @@
   "080216bcb7953282": "Navegador de pré-visualização",
   "cc274ca68179cb42": "Acesso dos agentes ao navegador",
   "f10b70ce3d236ea6": "Permite que os agentes usem o navegador de pré-visualização do app.",
+  "8cbe5c1f12b7d312": "User memory",
   "053874d81eaeaa89": "Limites de uso",
   "0b9bf3c26e587da8": "Retomar após limites de uso",
   "537b13fd9a0e132a": "Retoma as threads automaticamente quando os limites de uso delas forem redefinidos. Você pode cancelar a retomada automática em cada thread.",
@@ -12256,8 +12257,12 @@
       "v": "v"
     }
   ],
+  "872a83d507986e00": "Do not inject or save user memory.",
+  "43c416bca5a6ba16": "Inject saved user memory without allowing writes.",
+  "541a579efd0a7a4c": "Inject user memory and allow agents to update preferences.",
   "9a37cdfacc43fef7": [["subtitle"], " ", ["reason"]],
   "3df28e6504fad0c4": "Use o filtro acima para selecionar um ambiente conectado.",
+  "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",
   "5debd2174f396089": "Os checkouts de projeto selecionados usam valores diferentes",
   "2e07ac73a545eb58": "Os ambientes selecionados usam valores diferentes",
   "3c65f5fcf5915911": "Misto",

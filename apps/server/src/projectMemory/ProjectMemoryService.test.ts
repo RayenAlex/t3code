@@ -7,10 +7,13 @@ import {
   PROJECT_MEMORY_MAX_ACTIVE_ENTRIES,
   PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES,
   PROJECT_MEMORY_MAX_ARCHIVED_ENTRIES,
+  PROJECT_MEMORY_MAX_DELETES_PER_RUN,
   PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN,
+  PROJECT_MEMORY_MAX_PINNED_ENTRIES,
   ProjectId,
   ProjectMemoryEntryId,
   ProviderInstanceId,
+  ProviderThreadId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -25,6 +28,7 @@ import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
+import { hasMemoryExposureInAncestryInTx } from "../memory/MemoryIsolation.ts";
 import * as RuntimeLayer from "../orchestration-v2/runtimeLayer.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectEnrichmentService from "../project/ProjectEnrichmentService.ts";
@@ -443,13 +447,8 @@ it.effect(
       }
       const snapshotAfterBytes = yield* memory.renderActiveSnapshot({ projectId });
       assert.isAtMost(snapshotAfterBytes.byteLength, PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES);
-      assert.isBelow(snapshotAfterBytes.entryCount, 7);
-      const archivedBytes = yield* memory.listEntries({ projectId, status: "archived" });
-      assert.isTrue(
-        archivedBytes.entries.every(
-          (e) => e.status === "archived" && e.archiveReason === "budget_evicted",
-        ),
-      );
+      assert.equal(snapshotAfterBytes.entryCount, 7);
+      assert.include(snapshotAfterBytes.renderedContent, "[collapsed]");
 
       // Untrusted delimiters inside entry content must be escaped inside snapshot wrapper.
       yield* memory.add({
@@ -476,7 +475,7 @@ it.effect(
       assert.equal(oversizedErr.code, "budget_exceeded");
       assert.equal((yield* memory.getSummary({ projectId })).revision, beforeOversized.revision);
 
-      // 2) Active count cap (60) and archived cap (300).
+      // 2) Active count cap (60) and permanent archive retention (no 300-entry auto hard-delete).
       const countProject = ProjectId.make("project:count-cap");
       for (
         let index = 0;
@@ -495,7 +494,7 @@ it.effect(
       }
       const capSummary = yield* memory.getSummary({ projectId: countProject });
       assert.equal(capSummary.activeCount, PROJECT_MEMORY_MAX_ACTIVE_ENTRIES);
-      assert.equal(capSummary.archivedCount, PROJECT_MEMORY_MAX_ARCHIVED_ENTRIES);
+      assert.equal(capSummary.archivedCount, PROJECT_MEMORY_MAX_ARCHIVED_ENTRIES + 15);
 
       // Pagination respects limit & cursor.
       const page1 = yield* memory.listEntries({
@@ -923,5 +922,948 @@ it.effect(
           `${projectA}:restore_cleared`,
         ],
       );
+    }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect(
+  "blocks CE-1 paraphrase zombies, enforces rollback_pending, and allows disjoint cross-thread captures",
+  () =>
+    Effect.gen(function* () {
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:ce1-anti-zombie");
+      const threadA = ThreadId.make("thread:ce1-a");
+      const threadB = ThreadId.make("thread:ce1-b");
+      const runSameThread = RunId.make("run:ce1-same-thread");
+      const runOverlapCross = RunId.make("run:ce1-overlap-cross");
+      const runDisjointCross = RunId.make("run:ce1-disjoint-cross");
+      const runPendingRollback = RunId.make("run:ce1-rollback-pending");
+      const runDeleter = RunId.make("run:ce1-deleter");
+      const now = "2026-12-06T12:00:00.000Z";
+
+      let nextOrdinal = 1;
+      const seedRunAndTask = (threadId: ThreadId, runId: RunId, taskId: string) =>
+        Effect.gen(function* () {
+          const ordinal = nextOrdinal++;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_runs (
+              run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, provider_instance_id, payload_json
+            ) VALUES (
+              ${runId}, ${threadId}, ${ordinal}, 'codex', NULL, 'completed', ${now}, ${now}, 'codex', '{}'
+            )
+          `;
+          yield* sql`
+            INSERT INTO project_memory_capture_queue (
+              environment_id, task_id, project_id, thread_id, run_id, attempt_id, run_ordinal,
+              provider_driver, provider_instance_id, checkpoint_evidence_json, explicit_note_ids_json,
+              status, attempts, last_error, next_attempt_at, claimed_at, completed_at, created_at, updated_at
+            ) VALUES (
+              'environment:local', ${taskId}, ${projectId}, ${threadId}, ${runId}, NULL, ${ordinal},
+              'codex', 'codex', '{}', '[]',
+              'running', 1, NULL, NULL, ${now}, NULL, ${now}, ${now}
+            )
+          `;
+        });
+
+      for (const tid of [threadA, threadB]) {
+        yield* sql`
+          INSERT OR IGNORE INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, provider_instance_id, payload_json
+          ) VALUES (
+            ${tid}, ${projectId}, ${tid}, 'codex', 'auto', 'default',
+            NULL, ${now}, ${now}, NULL, NULL, 'codex', '{}'
+          )
+        `;
+      }
+
+      const initial = yield* memory.add({
+        projectId,
+        category: "LESSONS",
+        title: "Avoid raw SQL interpolation",
+        body: "Use parameterized queries in apps/server/src/auth/token.ts.",
+        files: [{ relativePath: "apps/server/src/auth/token.ts" }],
+        source: { kind: "capture", projectId, threadId: threadA },
+      });
+
+      // Record immutable capture origins at start_revision = initial.revision BEFORE the delete.
+      yield* ProjectMemoryService.recordRunCaptureOriginInTx(sql, {
+        projectId,
+        runId: runSameThread,
+        threadId: threadA,
+        now,
+      });
+      yield* ProjectMemoryService.recordRunCaptureOriginInTx(sql, {
+        projectId,
+        runId: runOverlapCross,
+        threadId: threadB,
+        now,
+      });
+      yield* ProjectMemoryService.recordRunCaptureOriginInTx(sql, {
+        projectId,
+        runId: runDisjointCross,
+        threadId: threadB,
+        now,
+      });
+      yield* ProjectMemoryService.recordRunCaptureOriginInTx(sql, {
+        projectId,
+        runId: runPendingRollback,
+        threadId: threadB,
+        now,
+      });
+
+      // Thread A deletes the entry at revision = initial.revision + 1.
+      const deleted = yield* memory.deleteEntryByAgent({
+        projectId,
+        threadId: threadA,
+        runId: runDeleter,
+        entryId: initial.entry!.id,
+        reason: "Verified obsolete in current codebase.",
+      });
+      assert.equal(deleted.deletedEntryId, initial.entry!.id);
+
+      // 1) Same-thread later-delete hard barrier blocks paraphrased draft even with brand-new wording.
+      yield* seedRunAndTask(threadA, runSameThread, "task:ce1-same");
+      const sameRes = yield* memory.commitCapture({
+        taskId: "task:ce1-same",
+        expectedTaskAttempts: 1,
+        projectId,
+        threadId: threadA,
+        runId: runSameThread,
+        expectedRevision: deleted.revision,
+        expectedGeneration: initial.generation,
+        entries: [
+          {
+            category: "DECISIONS",
+            title: "Completely paraphrased fact",
+            body: "Different words from same thread started before delete.",
+            source: { kind: "capture", projectId, threadId: threadA, runId: runSameThread },
+          },
+        ],
+      });
+      assert.equal(sameRes.outcome, "skipped");
+      assert.lengthOf(sameRes.entries, 0);
+
+      // 2) Cross-thread overlapping-scope barrier blocks paraphrased draft in same category/file.
+      yield* seedRunAndTask(threadB, runOverlapCross, "task:ce1-overlap");
+      const overlapRes = yield* memory.commitCapture({
+        taskId: "task:ce1-overlap",
+        expectedTaskAttempts: 1,
+        projectId,
+        threadId: threadB,
+        runId: runOverlapCross,
+        expectedRevision: deleted.revision,
+        expectedGeneration: initial.generation,
+        entries: [
+          {
+            category: "LESSONS",
+            title: "Paraphrased auth lesson",
+            body: "Reworded SQL warning.",
+            files: [{ relativePath: "apps/server/src/auth/token.ts" }],
+            source: { kind: "capture", projectId, threadId: threadB, runId: runOverlapCross },
+          },
+        ],
+      });
+      assert.equal(overlapRes.outcome, "skipped");
+      assert.lengthOf(overlapRes.entries, 0);
+
+      // 3) Cross-thread disjoint-scope witness SUCCEEDS (no false drop!).
+      yield* seedRunAndTask(threadB, runDisjointCross, "task:ce1-disjoint");
+      const disjointRes = yield* memory.commitCapture({
+        taskId: "task:ce1-disjoint",
+        expectedTaskAttempts: 1,
+        projectId,
+        threadId: threadB,
+        runId: runDisjointCross,
+        expectedRevision: deleted.revision,
+        expectedGeneration: initial.generation,
+        entries: [
+          {
+            category: "DECISIONS",
+            title: "UI drawer uses CSS grid",
+            body: "Verified layout choice in apps/web/src/components/Drawer.tsx.",
+            files: [{ relativePath: "apps/web/src/components/Drawer.tsx" }],
+            source: { kind: "capture", projectId, threadId: threadB, runId: runDisjointCross },
+          },
+        ],
+      });
+      assert.equal(disjointRes.outcome, "applied");
+      assert.lengthOf(disjointRes.entries, 1);
+
+      // 4) rollback_pending = 1 defers capture back to pending without burning attempts even if
+      //    a concurrent write bumped revision (stale expectedRevision); once cleared, retry succeeds.
+      yield* ProjectMemoryService.markRunsRollbackPendingInTx(sql, {
+        threadId: threadB,
+        runIds: [runPendingRollback],
+      });
+      yield* seedRunAndTask(threadB, runPendingRollback, "task:ce1-pending-rb");
+      const rbPendingRes = yield* memory.commitCapture({
+        taskId: "task:ce1-pending-rb",
+        expectedTaskAttempts: 1,
+        projectId,
+        threadId: threadB,
+        runId: runPendingRollback,
+        expectedRevision: Math.max(0, disjointRes.revision - 1),
+        expectedGeneration: initial.generation,
+        entries: [
+          {
+            category: "INDEX",
+            title: "Deferred while rollback_pending is set",
+            body: "Racing capture.",
+            files: [{ relativePath: "apps/web/src/components/Other.tsx" }],
+            source: { kind: "capture", projectId, threadId: threadB, runId: runPendingRollback },
+          },
+        ],
+      });
+      assert.equal(rbPendingRes.outcome, "rollback_pending");
+      assert.lengthOf(rbPendingRes.entries, 0);
+      const deferredTaskRows = yield* sql<{ readonly status: string; readonly attempts: number }>`
+        SELECT status, attempts FROM project_memory_capture_queue WHERE task_id = 'task:ce1-pending-rb'
+      `;
+      assert.equal(deferredTaskRows[0]?.status, "pending");
+      assert.equal(deferredTaskRows[0]?.attempts, 0);
+
+      // Simulate worker reclaiming after rollback aborts and clears rollback_pending.
+      yield* ProjectMemoryService.clearRunsRollbackPendingInTx(sql, {
+        threadId: threadB,
+        runIds: [runPendingRollback],
+      });
+      yield* sql`
+        UPDATE project_memory_capture_queue
+        SET status = 'running', attempts = 1
+        WHERE task_id = 'task:ce1-pending-rb'
+      `;
+      const retryAfterAbort = yield* memory.commitCapture({
+        taskId: "task:ce1-pending-rb",
+        expectedTaskAttempts: 1,
+        projectId,
+        threadId: threadB,
+        runId: runPendingRollback,
+        expectedRevision: disjointRes.revision,
+        expectedGeneration: initial.generation,
+        entries: [
+          {
+            category: "INDEX",
+            title: "Deferred while rollback_pending is set",
+            body: "Racing capture succeeds once rollback aborts.",
+            files: [{ relativePath: "apps/web/src/components/Other.tsx" }],
+            source: { kind: "capture", projectId, threadId: threadB, runId: runPendingRollback },
+          },
+        ],
+      });
+      assert.equal(retryAfterAbort.outcome, "applied");
+      assert.lengthOf(retryAfterAbort.entries, 1);
+    }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("blocks CE-2 stale settle nonce ABA and CE-3 pinning of rollback_reverted entries", () =>
+  Effect.gen(function* () {
+    const memory = yield* ProjectMemoryService.ProjectMemoryService;
+    const sql = yield* SqlClient.SqlClient;
+    const projectId = ProjectId.make("project:ce2-ce3");
+    const threadId = ThreadId.make("thread:ce2-ce3");
+    const runId = RunId.make("run:ce2-ce3-replace");
+    const appProviderThreadId = ProviderThreadId.make("pt:ce2-ce3");
+    const providerInstanceId = ProviderInstanceId.make("codex");
+
+    const first = yield* memory.add({
+      projectId,
+      category: "LESSONS",
+      title: "Old fact to replace",
+      body: "Will be deleted and replaced.",
+      source: { kind: "capture", projectId, threadId },
+    });
+
+    // CE-2: Freeze snapshot with nonce N1, then invalidate via delete + replacement, prepare N2,
+    // and verify stale settle with N1 is rejected.
+    const prep1 = yield* memory.prepareDeliverySnapshot({
+      projectId,
+      threadId,
+      appProviderThreadId,
+      providerInstanceId,
+    });
+    assert.isTrue(prep1.shouldDeliver);
+    const nonce1 = prep1.snapshot!.deliveryNonce;
+    assert.isNotNull(nonce1);
+
+    const deleted = yield* memory.deleteEntryByAgent({
+      projectId,
+      threadId,
+      runId,
+      entryId: first.entry!.id,
+      reason: "Contradicted by updated implementation.",
+      replacement: {
+        category: "LESSONS",
+        title: "New verified replacement",
+        body: "Pinned agent_replace entry in LESSONS category.",
+        pinned: true,
+      },
+    });
+    assert.isNotNull(deleted.replacementEntry);
+    assert.isTrue(deleted.replacementEntry!.pinned);
+
+    const prep2 = yield* memory.prepareDeliverySnapshot({
+      projectId,
+      threadId,
+      appProviderThreadId,
+      providerInstanceId,
+    });
+    assert.isTrue(prep2.shouldDeliver);
+    const nonce2 = prep2.snapshot!.deliveryNonce;
+    assert.isNotNull(nonce2);
+    assert.notEqual(nonce2, nonce1);
+
+    const staleSettle = yield* memory.markFrozenSnapshotDeliveryState({
+      projectId,
+      threadId,
+      appProviderThreadId,
+      providerInstanceId,
+      deliveryState: "accepted",
+      expectedDeliveryNonce: nonce1,
+      onlyIfCurrentStateIn: ["pending"],
+    });
+    assert.isFalse(staleSettle);
+
+    const currentSnap = yield* memory.getFrozenSnapshot({
+      projectId,
+      threadId,
+      appProviderThreadId,
+      providerInstanceId,
+    });
+    assert.equal(currentSnap.snapshot?.deliveryState, "pending");
+    assert.equal(currentSnap.snapshot?.deliveryNonce, nonce2);
+
+    // CE-3: Rollback reverts the LESSONS agent_replace entry, clears pinned, and locks setPinned.
+    const revertRes = yield* ProjectMemoryService.revertRolledBackRunsInTx(sql, {
+      threadId,
+      runIds: [runId],
+      now: "2026-12-06T12:10:00.000Z",
+    });
+    assert.equal(revertRes.revertedEntryCount, 1);
+
+    const pinErr = yield* memory
+      .setPinned({
+        projectId,
+        threadId,
+        entryId: deleted.replacementEntry!.id,
+        pinned: true,
+      })
+      .pipe(Effect.flip);
+    assert.equal(pinErr.code, "rollback_reverted_locked");
+  }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect(
+  "enforces pinned cap auto-demotion, delete guards/idempotency, secret rejection, and FTS5 vs scan isomorphism",
+  () =>
+    Effect.gen(function* () {
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:autonomy-guards");
+      const threadId = ThreadId.make("thread:autonomy-guards");
+      const runId = RunId.make("run:autonomy-guards");
+
+      // Secret hard-reject on recordNote and deleteEntryByAgent replacement.
+      const noteSecretErr = yield* memory
+        .recordNote({
+          projectId,
+          threadId,
+          runId,
+          title: "API Key",
+          body: "Use token sk-1234567890abcdef1234567890abcdef for auth.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(noteSecretErr.code, "secret_rejected");
+
+      // Pinned cap (15): pinning 16th entry auto-demotes the oldest pinned entry.
+      const entryIds: ProjectMemoryEntryId[] = [];
+      for (let i = 0; i < PROJECT_MEMORY_MAX_PINNED_ENTRIES + 1; i++) {
+        yield* TestClock.setTime(Date.parse("2026-12-06T10:00:00.000Z") + i * 1_000);
+        const created = yield* memory.add({
+          projectId,
+          category: "DECISIONS",
+          title: `Invariant ${i}`,
+          body: `Core rule number ${i}.`,
+          pinned: false,
+          source: { kind: "manual", projectId, threadId },
+        });
+        entryIds.push(created.entry!.id);
+      }
+      let lastPinRes: ProjectMemoryService.ProjectMemorySetPinnedResult | undefined;
+      for (let i = 0; i < entryIds.length; i++) {
+        yield* TestClock.setTime(Date.parse("2026-12-06T11:00:00.000Z") + i * 1_000);
+        lastPinRes = yield* memory.setPinned({
+          projectId,
+          threadId,
+          entryId: entryIds[i]!,
+          pinned: true,
+        });
+      }
+      assert.deepEqual(lastPinRes?.demotedPinnedIds, [entryIds[0]!]);
+
+      // Pinned delete guard: fails without confirmPinned=true, succeeds with confirmPinned=true.
+      const pinnedTarget = entryIds[1]!;
+      const unconfirmedErr = yield* memory
+        .deleteEntryByAgent({
+          projectId,
+          threadId,
+          runId,
+          entryId: pinnedTarget,
+          reason: "Verified outdated invariant in source.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(unconfirmedErr.code, "pinned_confirmation_required");
+
+      const firstDelete = yield* memory.deleteEntryByAgent({
+        projectId,
+        threadId,
+        runId,
+        entryId: pinnedTarget,
+        confirmPinned: true,
+        reason: "Verified outdated invariant in source.",
+      });
+      assert.isFalse(firstDelete.idempotentReplay);
+
+      // Idempotent replay with same (runId, requestHash) does not double-charge quota.
+      const replayDelete = yield* memory.deleteEntryByAgent({
+        projectId,
+        threadId,
+        runId,
+        entryId: pinnedTarget,
+        confirmPinned: true,
+        reason: "Verified outdated invariant in source.",
+      });
+      assert.isTrue(replayDelete.idempotentReplay);
+      assert.equal(replayDelete.tombstoneId, firstDelete.tombstoneId);
+
+      // Per-run delete cap (<= 5): 4 more deletes succeed, 6th fails with rate_limit_exceeded.
+      for (let i = 2; i < 2 + PROJECT_MEMORY_MAX_DELETES_PER_RUN - 1; i++) {
+        yield* memory.deleteEntryByAgent({
+          projectId,
+          threadId,
+          runId,
+          entryId: entryIds[i]!,
+          confirmPinned: true,
+          reason: `Removing obsolete invariant ${i}.`,
+        });
+      }
+      const capErr = yield* memory
+        .deleteEntryByAgent({
+          projectId,
+          threadId,
+          runId,
+          entryId: entryIds[7]!,
+          confirmPinned: true,
+          reason: "Should exceed per-run delete cap.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(capErr.code, "rate_limit_exceeded");
+
+      // FTS5 trigram vs fallback scan 100% isomorphism (Chinese, 1-2 char terms, curly quotes, pathPrefix boundary, VACUUM).
+      const searchProject = ProjectId.make("project:fts-iso");
+      const e1 = yield* memory.add({
+        projectId: searchProject,
+        category: "LESSONS",
+        title: "数据库连接池配置",
+        body: "Don’t exceed max pool size in Go db driver.",
+        files: [{ relativePath: "apps/server/src/auth/token.ts" }],
+        tags: ["sqlite", "pool"],
+        source: { kind: "manual", projectId: searchProject },
+      });
+      yield* memory.add({
+        projectId: searchProject,
+        category: "INDEX",
+        title: "Auth v2 token helper",
+        body: "Separate module outside apps/server/src/auth/.",
+        files: [{ relativePath: "apps/server/src/auth-v2/token.ts" }],
+        tags: ["auth"],
+        source: { kind: "manual", projectId: searchProject },
+      });
+      yield* memory.archive({ projectId: searchProject, entryId: e1.entry!.id });
+
+      // Run VACUUM to verify doc_id INTEGER PRIMARY KEY AUTOINCREMENT stability.
+      yield* sql`VACUUM`;
+
+      const queries = [
+        { query: "连接池" },
+        { query: "Go db" },
+        { query: "don't pool" },
+        { pathPrefix: "apps/server/src/auth" },
+        { query: "token", pathPrefix: "apps/server/src/auth" },
+      ] as const;
+
+      const ftsResults = [];
+      for (const q of queries) {
+        ftsResults.push(yield* memory.searchEntries({ projectId: searchProject, ...q }));
+      }
+      // Verify directory-boundary pathPrefix matched auth/token.ts but NOT auth-v2/token.ts.
+      assert.deepEqual(
+        ftsResults[3]!.results.map((r) => r.entryId),
+        [e1.entry!.id],
+      );
+
+      // Drop FTS5 virtual table to force deterministic table scan and assert 100% identical results.
+      yield* sql`DROP TRIGGER IF EXISTS pm_search_docs_ai`;
+      yield* sql`DROP TRIGGER IF EXISTS pm_search_docs_au`;
+      yield* sql`DROP TRIGGER IF EXISTS pm_search_docs_ad`;
+      yield* sql`DROP TABLE IF EXISTS project_memory_search_fts`;
+
+      for (let i = 0; i < queries.length; i++) {
+        const scanRes = yield* memory.searchEntries({ projectId: searchProject, ...queries[i]! });
+        assert.deepEqual(
+          scanRes.results.map((r) => r.entryId),
+          ftsResults[i]!.results.map((r) => r.entryId),
+        );
+        assert.equal(scanRes.totalMatched, ftsResults[i]!.totalMatched);
+      }
+    }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect(
+  "enforces tombstoned ID non-reuse, CE-1 cross-category/disjoint scope rules, archived rollback lock, nonce guard, exposure latches, XML pin budget, and path normalization",
+  () =>
+    Effect.gen(function* () {
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const sql = yield* SqlClient.SqlClient;
+      const projectId = ProjectId.make("project:spec-hardening");
+      const threadA = ThreadId.make("thread:spec-a");
+      const threadB = ThreadId.make("thread:spec-b");
+      const threadGuest = ThreadId.make("thread:spec-guest");
+      const threadPinNoop = ThreadId.make("thread:spec-pin-noop");
+      const threadNotes = ThreadId.make("thread:spec-notes");
+      const runDeleter = RunId.make("run:spec-deleter");
+      const runCrossCat = RunId.make("run:spec-cross-cat");
+      const runUnanchored = RunId.make("run:spec-unanchored");
+      const runDisjointSameCat = RunId.make("run:spec-disjoint-same-cat");
+      const runRollbackArchived = RunId.make("run:spec-rb-archived");
+      const now = "2026-12-06T12:30:00.000Z";
+
+      for (const [tid, payload] of [
+        [threadA, {}],
+        [threadB, {}],
+        [threadGuest, { guestShare: { id: "gs:spec", status: "open" } }],
+        [threadPinNoop, {}],
+        [threadNotes, {}],
+      ] as const) {
+        yield* sql`
+          INSERT OR IGNORE INTO orchestration_v2_projection_threads (
+            thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+            active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, provider_instance_id, payload_json
+          ) VALUES (
+            ${tid}, ${projectId}, ${tid}, 'codex', 'auto', 'default',
+            NULL, ${now}, ${now}, NULL, NULL, 'codex', ${JSON.stringify(payload)}
+          )
+        `;
+      }
+
+      let ord = 1;
+      const seedRunAndTask = (threadId: ThreadId, runId: RunId, taskId: string) =>
+        Effect.gen(function* () {
+          const ordinal = ord++;
+          yield* sql`
+            INSERT INTO orchestration_v2_projection_runs (
+              run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, provider_instance_id, payload_json
+            ) VALUES (
+              ${runId}, ${threadId}, ${ordinal}, 'codex', NULL, 'completed', ${now}, ${now}, 'codex', '{}'
+            )
+          `;
+          yield* sql`
+            INSERT INTO project_memory_capture_queue (
+              environment_id, task_id, project_id, thread_id, run_id, attempt_id, run_ordinal,
+              provider_driver, provider_instance_id, checkpoint_evidence_json, explicit_note_ids_json,
+              status, attempts, last_error, next_attempt_at, claimed_at, completed_at, created_at, updated_at
+            ) VALUES (
+              'environment:local', ${taskId}, ${projectId}, ${threadId}, ${runId}, NULL, ${ordinal},
+              'codex', 'codex', '{}', '[]',
+              'running', 1, NULL, NULL, ${now}, NULL, ${now}, ${now}
+            )
+          `;
+        });
+
+      // P1-4 & P0-2: ./, internal /./, and // path normalization matches directory-boundary pathPrefix,
+      //              trailing '/' excludes same-named file, and legacy stored './' paths still match.
+      const base = yield* memory.add({
+        projectId,
+        category: "LESSONS",
+        title: "Auth token invariant",
+        body: "Always verify signature before decoding payload.",
+        files: [{ relativePath: "./apps/server/src/./auth//token.ts" }],
+        source: { kind: "capture", projectId, threadId: threadA },
+      });
+      const sameNamedFile = yield* memory.add({
+        projectId,
+        category: "INDEX",
+        title: "Same-named auth file",
+        body: "A file literally named apps/server/src/auth (not a directory).",
+        files: [{ relativePath: "apps/server/src/auth" }],
+        source: { kind: "manual", projectId, threadId: threadA },
+      });
+      const dirOnlySearch = yield* memory.searchEntries({
+        projectId,
+        pathPrefix: "apps/server/src/auth/",
+      });
+      assert.deepEqual(
+        dirOnlySearch.results.map((r) => r.entryId),
+        [base.entry!.id],
+      );
+      const exactOrDirSearch = yield* memory.searchEntries({
+        projectId,
+        pathPrefix: "apps/server/src/auth",
+      });
+      assert.sameMembers(
+        exactOrDirSearch.results.map((r) => r.entryId),
+        [base.entry!.id, sameNamedFile.entry!.id],
+      );
+      // Simulate pre-upgrade stored './' path in files_json and verify normalized pathPrefix still matches.
+      yield* sql`
+        UPDATE project_memory_entries
+        SET files_json = ${JSON.stringify([{ relativePath: "apps/server/src/./legacy/old.ts" }])}
+        WHERE entry_id = ${sameNamedFile.entry!.id}
+      `;
+      const legacySearch = yield* memory.searchEntries({
+        projectId,
+        pathPrefix: "apps/server/src/legacy",
+      });
+      assert.deepEqual(
+        legacySearch.results.map((r) => r.entryId),
+        [sameNamedFile.entry!.id],
+      );
+
+      // P1-3: shared draft validation rejects secrets in raw file paths (including :// URLs) AND body text.
+      const addSecretPathErr = yield* memory
+        .add({
+          projectId,
+          category: "INDEX",
+          title: "Secret path entry",
+          body: "Must be rejected by shared draft validator.",
+          files: [{ relativePath: "postgres://admin:supersecret@db.internal:5432/app" }],
+          source: { kind: "manual", projectId, threadId: threadA },
+        })
+        .pipe(Effect.flip);
+      assert.equal(addSecretPathErr.code, "secret_rejected");
+
+      const addSecretBodyErr = yield* memory
+        .add({
+          projectId,
+          category: "INDEX",
+          title: "Secret body entry",
+          body: "Token ghp_abcdefghijklmnopqrstuvwxyz123456 must never persist.",
+          source: { kind: "manual", projectId, threadId: threadA },
+        })
+        .pipe(Effect.flip);
+      assert.equal(addSecretBodyErr.code, "secret_rejected");
+
+      // Record cross-thread capture origins BEFORE delete.
+      for (const rid of [runCrossCat, runUnanchored, runDisjointSameCat]) {
+        yield* ProjectMemoryService.recordRunCaptureOriginInTx(sql, {
+          projectId,
+          runId: rid,
+          threadId: threadB,
+          now,
+        });
+      }
+
+      // P1-3: secret in delete reason & file relativePath are hard-rejected.
+      const secretReasonErr = yield* memory
+        .deleteEntryByAgent({
+          projectId,
+          threadId: threadA,
+          runId: runDeleter,
+          entryId: base.entry!.id,
+          reason: "Replaced ghp_abcdefghijklmnopqrstuvwxyz123456 with OAuth.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(secretReasonErr.code, "secret_rejected");
+
+      const secretPathErr = yield* memory
+        .recordNote({
+          projectId,
+          threadId: threadA,
+          runId: runDeleter,
+          title: "Config note",
+          body: "Tracks config path.",
+          files: [{ relativePath: "keys/sk-1234567890abcdef1234567890abcdef.txt" }],
+        })
+        .pipe(Effect.flip);
+      assert.equal(secretPathErr.code, "secret_rejected");
+
+      // Delete base entry with atomic replacement created by runRollbackArchived.
+      const deleted = yield* memory.deleteEntryByAgent({
+        projectId,
+        threadId: threadA,
+        runId: runRollbackArchived,
+        entryId: base.entry!.id,
+        reason: "Verified outdated auth rule.",
+        replacement: {
+          category: "LESSONS",
+          title: "Updated auth rule",
+          body: "Use Ed25519 verification.",
+          pinned: true,
+        },
+      });
+      const replacementId = deleted.replacementEntry!.id;
+
+      // P0-2: Cross-category same-file overlap is blocked; same-category unanchored paraphrase is blocked;
+      //       same-category disjoint-file draft is allowed.
+      yield* seedRunAndTask(threadB, runCrossCat, "task:spec-cross-cat");
+      const crossCatRes = yield* memory.commitCapture({
+        taskId: "task:spec-cross-cat",
+        expectedTaskAttempts: 1,
+        projectId,
+        threadId: threadB,
+        runId: runCrossCat,
+        expectedRevision: deleted.revision,
+        expectedGeneration: base.generation,
+        entries: [
+          {
+            category: "DECISIONS",
+            title: "Cross-category token note",
+            body: "Touches the same deleted file under DECISIONS via internal dot segment.",
+            files: [{ relativePath: "apps/server/src/./auth/token.ts" }],
+            source: { kind: "explicit_note", projectId, threadId: threadB, runId: runCrossCat },
+          },
+        ],
+      });
+      assert.equal(crossCatRes.outcome, "skipped");
+
+      yield* seedRunAndTask(threadB, runUnanchored, "task:spec-unanchored");
+      const unanchoredRes = yield* memory.commitCapture({
+        taskId: "task:spec-unanchored",
+        expectedTaskAttempts: 1,
+        projectId,
+        threadId: threadB,
+        runId: runUnanchored,
+        expectedRevision: deleted.revision,
+        expectedGeneration: base.generation,
+        entries: [
+          {
+            category: "LESSONS",
+            title: "Unanchored paraphrase",
+            body: "Reworded lesson without file anchor.",
+            source: { kind: "capture", projectId, threadId: threadB, runId: runUnanchored },
+          },
+        ],
+      });
+      assert.equal(unanchoredRes.outcome, "skipped");
+
+      yield* seedRunAndTask(threadB, runDisjointSameCat, "task:spec-disjoint-same-cat");
+      const disjointSameCatRes = yield* memory.commitCapture({
+        taskId: "task:spec-disjoint-same-cat",
+        expectedTaskAttempts: 1,
+        projectId,
+        threadId: threadB,
+        runId: runDisjointSameCat,
+        expectedRevision: deleted.revision,
+        expectedGeneration: base.generation,
+        entries: [
+          {
+            category: "LESSONS",
+            title: "Button layout lesson",
+            body: "Unrelated UI lesson.",
+            files: [{ relativePath: "apps/web/src/ui/Button.tsx" }],
+            source: { kind: "capture", projectId, threadId: threadB, runId: runDisjointSameCat },
+          },
+        ],
+      });
+      assert.equal(disjointSameCatRes.outcome, "applied");
+      assert.lengthOf(disjointSameCatRes.entries, 1);
+
+      // P0-6: setPinned no-op branch and listNotes with callerThreadId record exposure latch; guest thread denied.
+      yield* memory.setPinned({
+        projectId,
+        threadId: threadPinNoop,
+        entryId: replacementId,
+        pinned: true,
+      });
+      assert.isTrue(yield* hasMemoryExposureInAncestryInTx(sql, threadPinNoop));
+
+      yield* memory.recordNote({
+        projectId,
+        threadId: threadA,
+        runId: runDeleter,
+        title: "Build command note",
+        body: "Use vp run typecheck.",
+      });
+      const notesRes = yield* memory.listNotes({ projectId, callerThreadId: threadNotes });
+      assert.isAtLeast(notesRes.length, 1);
+      assert.isTrue(yield* hasMemoryExposureInAncestryInTx(sql, threadNotes));
+
+      const guestNotesErr = yield* memory
+        .listNotes({ projectId, callerThreadId: threadGuest })
+        .pipe(Effect.flip);
+      assert.equal(guestNotesErr.code, "access_denied");
+
+      // P0-7: Archiving clears pinned=false; single XML-escaped entry exceeding 6,144B cannot be pinned.
+      const archivedRep = yield* memory.archive({ projectId, entryId: replacementId });
+      assert.isFalse(archivedRep.entry.pinned);
+
+      const xmlHeavy = yield* memory.add({
+        projectId,
+        category: "DECISIONS",
+        title: "XML heavy entry",
+        body: "<".repeat(1_600),
+        pinned: false,
+        source: { kind: "manual", projectId, threadId: threadA },
+      });
+      const xmlPinErr = yield* memory
+        .setPinned({ projectId, threadId: threadA, entryId: xmlHeavy.entry!.id, pinned: true })
+        .pipe(Effect.flip);
+      assert.equal(xmlPinErr.code, "budget_exceeded");
+
+      // P0-3: Already-archived DECISIONS & agent_replace entries from a rolled-back run are locked against
+      //       BOTH restore and setPinned AND invalidate frozen snapshots that captured them.
+      const decisionFromRbRun = yield* memory.add({
+        projectId,
+        category: "DECISIONS",
+        title: "Archived decision from rolled-back run",
+        body: "Archived before rollback, must still lock and invalidate frozen snapshots.",
+        source: { kind: "capture", projectId, threadId: threadA, runId: runRollbackArchived },
+      });
+      const ptRbSnap = ProviderThreadId.make("pt:spec-rb-archived-snap");
+      const piRbSnap = ProviderInstanceId.make("codex");
+      const prepBeforeArchive = yield* memory.prepareDeliverySnapshot({
+        projectId,
+        threadId: threadA,
+        appProviderThreadId: ptRbSnap,
+        providerInstanceId: piRbSnap,
+      });
+      assert.isTrue(prepBeforeArchive.shouldDeliver);
+      yield* memory.archive({ projectId, entryId: decisionFromRbRun.entry!.id });
+
+      yield* ProjectMemoryService.revertRolledBackRunsInTx(sql, {
+        threadId: threadA,
+        runIds: [runRollbackArchived],
+        now: "2026-12-06T12:35:00.000Z",
+      });
+      const restoreLockedErr = yield* memory
+        .restore({ projectId, entryId: replacementId })
+        .pipe(Effect.flip);
+      assert.equal(restoreLockedErr.code, "rollback_reverted_locked");
+      const restoreDecisionLockedErr = yield* memory
+        .restore({ projectId, entryId: decisionFromRbRun.entry!.id })
+        .pipe(Effect.flip);
+      assert.equal(restoreDecisionLockedErr.code, "rollback_reverted_locked");
+      const pinLockedErr = yield* memory
+        .setPinned({ projectId, threadId: threadA, entryId: replacementId, pinned: true })
+        .pipe(Effect.flip);
+      assert.equal(pinLockedErr.code, "rollback_reverted_locked");
+      const invalidatedSnap = yield* memory.getFrozenSnapshot({
+        projectId,
+        threadId: threadA,
+        appProviderThreadId: ptRbSnap,
+        providerInstanceId: piRbSnap,
+      });
+      assert.isTrue(invalidatedSnap.snapshot?.contentInvalidated);
+
+      // P1-5: deleteEntryByAgent rejects completed runs inside the SQLite write transaction.
+      const completedRun = RunId.make("run:spec-completed");
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_runs (
+          run_id, thread_id, ordinal, provider, provider_thread_id, status, requested_at, completed_at, provider_instance_id, payload_json
+        ) VALUES (
+          ${completedRun}, ${threadA}, 99, 'codex', NULL, 'completed', ${now}, ${now}, 'codex', '{}'
+        )
+      `;
+      const completedDeleteErr = yield* memory
+        .deleteEntryByAgent({
+          projectId,
+          threadId: threadA,
+          runId: completedRun,
+          entryId: xmlHeavy.entry!.id,
+          reason: "Should fail because run is already completed.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(completedDeleteErr.code, "access_denied");
+
+      // P0-4: Accepting a snapshot without a matching non-empty expectedDeliveryNonce is strictly refused.
+      const pt = ProviderThreadId.make("pt:spec-nonce");
+      const pi = ProviderInstanceId.make("codex");
+      const prep = yield* memory.prepareDeliverySnapshot({
+        projectId,
+        threadId: threadA,
+        appProviderThreadId: pt,
+        providerInstanceId: pi,
+      });
+      assert.isTrue(prep.shouldDeliver);
+      assert.isFalse(
+        yield* memory.markFrozenSnapshotDeliveryState({
+          projectId,
+          threadId: threadA,
+          appProviderThreadId: pt,
+          providerInstanceId: pi,
+          deliveryState: "accepted",
+          onlyIfCurrentStateIn: ["pending"],
+        }),
+      );
+      assert.isFalse(
+        yield* memory.markFrozenSnapshotDeliveryState({
+          projectId,
+          threadId: threadA,
+          appProviderThreadId: pt,
+          providerInstanceId: pi,
+          deliveryState: "accepted",
+          expectedDeliveryNonce: "",
+          onlyIfCurrentStateIn: ["pending"],
+        }),
+      );
+      assert.isTrue(
+        yield* memory.markFrozenSnapshotDeliveryState({
+          projectId,
+          threadId: threadA,
+          appProviderThreadId: pt,
+          providerInstanceId: pi,
+          deliveryState: "accepted",
+          expectedDeliveryNonce: prep.snapshot!.deliveryNonce,
+          onlyIfCurrentStateIn: ["pending"],
+        }),
+      );
+
+      // P0-1: Tombstoned entry ID cannot be reused even after clear() bumps generation.
+      const cleared = yield* memory.clear({ projectId });
+      const reuseAddErr = yield* memory
+        .add({
+          projectId,
+          entryId: base.entry!.id,
+          category: "LESSONS",
+          title: "Reused tombstoned ID via add",
+          body: "Must be rejected across generations.",
+          source: { kind: "manual", projectId, threadId: threadA },
+        })
+        .pipe(Effect.flip);
+      assert.equal(reuseAddErr.code, "revision_conflict");
+
+      const reuseMarkdown = [
+        "# Project Memory",
+        "",
+        "## LESSONS",
+        `### [${base.entry!.id}] Reused tombstoned ID`,
+        `<!-- entry:v1 ${JSON.stringify({ id: base.entry!.id, category: "LESSONS" })} -->`,
+        "Import must mint a fresh ID instead of reusing the tombstoned ID.",
+        "",
+      ].join("\n");
+      const importRes = yield* memory.importMarkdown({
+        projectId,
+        expectedRevision: cleared.revision,
+        markdown: reuseMarkdown,
+        strategy: "replace",
+      });
+      assert.equal(importRes.addedCount, 1);
+      const afterImport = yield* memory.searchEntries({ projectId, status: "active" });
+      assert.lengthOf(afterImport.results, 1);
+      assert.notEqual(afterImport.results[0]!.entryId, base.entry!.id);
+
+      // P0-1: Even after purge(), tombstoned entry IDs remain non-reusable for the same project.
+      yield* memory.purge({ projectId, confirmProjectId: projectId });
+      const reuseAfterPurgeErr = yield* memory
+        .add({
+          projectId,
+          entryId: base.entry!.id,
+          category: "LESSONS",
+          title: "Reused tombstoned ID after purge",
+          body: "Must still be rejected after purge.",
+          source: { kind: "manual", projectId, threadId: threadA },
+        })
+        .pipe(Effect.flip);
+      assert.equal(reuseAfterPurgeErr.code, "revision_conflict");
     }).pipe(Effect.provide(makeLayer())),
 );

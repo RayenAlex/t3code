@@ -71,6 +71,7 @@ export const PROJECT_MEMORY_PROVENANCE_LABELS: Readonly<
 > = {
   capture: msg({ context: "project memory provenance" })`Captured`,
   explicit_note: msg({ context: "project memory provenance" })`Explicit note`,
+  agent_replace: msg({ context: "project memory provenance" })`Agent replaced`,
   manual: msg({ context: "project memory provenance" })`Manual`,
   import: msg({ context: "project memory provenance" })`Imported`,
 };

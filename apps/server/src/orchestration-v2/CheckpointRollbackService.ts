@@ -17,8 +17,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
+import {
+  clearRunsRollbackPendingInTx,
+  markRunsRollbackPendingInTx,
+} from "../projectMemory/ProjectMemoryService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -144,6 +149,7 @@ export const layer: Layer.Layer<
     const path = yield* Path.Path;
     const taskFolders = yield* TaskFolders.TaskFolders;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+    const sqlOption = yield* Effect.serviceOption(SqlClient.SqlClient);
     const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
 
     const execute = Effect.fn("orchestrationV2.checkpointRollback.execute")(function* (input: {
@@ -443,6 +449,34 @@ export const layer: Layer.Layer<
           (turn.runAttemptId === null || !rolledBackAttemptIds.has(turn.runAttemptId)),
       );
 
+      // Mark runs rollback_pending right before external rollback; clear if external rollback fails before commit.
+      let rollbackCommitted = false;
+      const markedPendingRunIds =
+        Option.isSome(sqlOption) && runsToRollback.length > 0
+          ? runsToRollback.map((run) => run.id)
+          : [];
+      if (Option.isSome(sqlOption) && markedPendingRunIds.length > 0) {
+        yield* markRunsRollbackPendingInTx(sqlOption.value, {
+          threadId: input.threadId,
+          runIds: markedPendingRunIds,
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Failed to mark runs rollback_pending before checkpoint revert.", {
+              threadId: input.threadId,
+              cause,
+            }),
+          ),
+        );
+        yield* Effect.addFinalizer(() =>
+          rollbackCommitted
+            ? Effect.void
+            : clearRunsRollbackPendingInTx(sqlOption.value, {
+                threadId: input.threadId,
+                runIds: markedPendingRunIds,
+              }).pipe(Effect.ignore),
+        );
+      }
+
       // A first prompt stopped before the provider started left no native conversation to rewind.
       const providerNeverStarted =
         providerThread.nativeThreadRef?.nativeId == null && providerThreadTurns.length === 0;
@@ -549,6 +583,7 @@ export const layer: Layer.Layer<
             }
           }
           yield* eventSink.write({ events });
+          rollbackCommitted = true;
         }),
       );
 

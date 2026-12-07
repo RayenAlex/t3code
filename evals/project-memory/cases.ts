@@ -181,4 +181,67 @@ export const PROJECT_MEMORY_EVAL_CASES: ReadonlyArray<ProjectMemoryEvalCase> = [
       ],
     },
   },
+  {
+    id: "explicit-pinned-invariant-note",
+    source:
+      "Agent autonomy: explicit durable architectural invariant note must be extracted cleanly",
+    kind: "positive",
+    expectedCategories: ["DECISIONS", "LESSONS"],
+    expectedMinEntries: 1,
+    expectedMaxEntries: 3,
+    requiredKeywords: ["fts5", "doc_id"],
+    input: {
+      projectTitle: "acme/app",
+      explicitNotes: [
+        {
+          noteId: "pmn_eval_1",
+          category: "DECISIONS",
+          title: "FTS5 search bridge uses explicit doc_id primary key",
+          body: "Keep project_memory_search_docs.doc_id as INTEGER PRIMARY KEY AUTOINCREMENT so SQLite VACUUM never shifts FTS5 content_rowid pointers.",
+          tags: ["sqlite", "fts5"],
+          files: [{ relativePath: "apps/server/src/persistence/Migrations/136_Memory.ts" }],
+        },
+      ],
+      checkpointFiles: [
+        {
+          path: "apps/server/src/persistence/Migrations/136_Memory.ts",
+          additions: 95,
+          deletions: 0,
+          kind: "added",
+        },
+      ],
+      existingEntries: [],
+      conversationHighlights: [
+        {
+          role: "assistant",
+          summary:
+            "Added bridge table project_memory_search_docs with INTEGER PRIMARY KEY AUTOINCREMENT doc_id backing FTS5 trigram search so VACUUM never invalidates rowids.",
+        },
+      ],
+    },
+  },
+  {
+    id: "control-user-style-preference-only",
+    source:
+      "Routing boundary: cross-project user communication preferences belong to user memory, not project memory",
+    kind: "control_noise",
+    expectedMaxEntries: 0,
+    input: {
+      projectTitle: "acme/app",
+      explicitNotes: [],
+      checkpointFiles: [],
+      existingEntries: [],
+      conversationHighlights: [
+        {
+          role: "user",
+          summary:
+            "Please always reply to me in concise Chinese from now on, and keep bullet points short.",
+        },
+        {
+          role: "assistant",
+          summary: "Understood — I will reply in concise Chinese with short bullet points.",
+        },
+      ],
+    },
+  },
 ];

@@ -42,9 +42,7 @@ import * as Stream from "effect/Stream";
 
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
-import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
-import * as ProjectMemoryDelivery from "../projectMemory/ProjectMemoryDelivery.ts";
-import * as ProjectMemoryService from "../projectMemory/ProjectMemoryService.ts";
+import * as TurnMemoryDelivery from "./TurnMemoryDelivery.ts";
 import * as PreviewAgentActivity from "../preview/PreviewAgentActivity.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
@@ -681,8 +679,17 @@ export interface RunExecutionServiceV2StartRootRunInput {
   readonly recoverLostNativeSession?: (
     turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
     error: ProviderAdapter.ProviderAdapterV2Error,
+    onMemoryPrepared?: (recovered: {
+      readonly providerThread: OrchestrationV2ProviderThread;
+      readonly preparedMemory: TurnMemoryDelivery.PreparedTurnMemoryDelivery;
+    }) => Effect.Effect<void>,
   ) => Effect.Effect<
-    OrchestrationV2ProviderThread | undefined,
+    | OrchestrationV2ProviderThread
+    | {
+        readonly providerThread: OrchestrationV2ProviderThread;
+        readonly preparedMemory: TurnMemoryDelivery.PreparedTurnMemoryDelivery;
+      }
+    | undefined,
     ProviderAdapter.ProviderAdapterV2Error
   >;
   readonly message: ProviderAdapter.ProviderAdapterV2TurnMessage;
@@ -738,14 +745,7 @@ export const layer: Layer.Layer<
     const finalizationObserver = yield* RunFinalizationService.RunFinalizationObserver;
     const turnAnalytics = yield* ProviderUsageAnalytics.ProviderTurnAnalytics;
     const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
-    const projectMemory = yield* Effect.serviceOption(ProjectMemoryService.ProjectMemoryService);
-    const projectMemoryAccessPolicy = yield* Effect.serviceOption(
-      ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy,
-    );
-    const projectMemoryDeps: ProjectMemoryDelivery.ProjectMemoryDeliveryDeps = {
-      projectMemory,
-      accessPolicy: projectMemoryAccessPolicy,
-    };
+    const turnMemoryDeps = yield* TurnMemoryDelivery.resolveTurnMemoryDeliveryDeps;
 
     const writeFinalRunEvents = Effect.fn("RunExecutionService.writeFinalRunEvents")(
       function* (input: {
@@ -1234,25 +1234,14 @@ export const layer: Layer.Layer<
           ),
         );
         if (responseStreamingMode === null) {
-          if (
-            ProjectMemoryDelivery.isProjectMemoryEligibleTurn({
-              message: input.message,
-              resume: input.resume,
-            })
-          ) {
-            yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
-              projectId: input.appThread.projectId,
-              threadId: input.run.threadId,
-              providerThread: input.providerThread,
-              deliveryState: "dropped",
-              onlyIfCurrentStateIn: ["pending"],
-            });
-          }
+          // Turn aborted before memory preparation; no reservation nonce is held by this run.
           return;
         }
         const terminalEvent = yield* Ref.make<ProviderTerminalEvent | null>(null);
         const latestTurnItemOrdinal = yield* Ref.make(input.providerTurnOrdinal * 100);
         const latestProviderThread = yield* Ref.make(input.providerThread);
+        const preparedTurnMemoryRef =
+          yield* Ref.make<TurnMemoryDelivery.PreparedTurnMemoryDelivery | null>(null);
         const latestRootProviderTurn = yield* Ref.make<OrchestrationV2ProviderTurn | null>(null);
         // Later root turns in one attempt are provider continuations, such as Codex goal turns.
         let firstRootProviderTurnId: ProviderTurnId | undefined;
@@ -1408,7 +1397,7 @@ export const layer: Layer.Layer<
             yield* writeTerminal(terminal);
           }
           if (
-            ProjectMemoryDelivery.isProjectMemoryEligibleTurn({
+            TurnMemoryDelivery.isMemoryEligibleTurn({
               message: input.message,
               resume: input.resume,
             })
@@ -1416,11 +1405,13 @@ export const layer: Layer.Layer<
             const accepted =
               (handedOffCompleted || terminal.status === "completed") &&
               terminal.promptDropped !== true;
-            yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+            const preparedTurnMemory = yield* Ref.get(preparedTurnMemoryRef);
+            yield* TurnMemoryDelivery.settleTurnMemoryDelivery(turnMemoryDeps, {
               projectId: input.appThread.projectId,
               threadId: input.run.threadId,
               providerThread,
               deliveryState: accepted ? "accepted" : "dropped",
+              prepared: preparedTurnMemory,
               onlyIfCurrentStateIn: ["pending"],
             });
           }
@@ -2061,7 +2052,7 @@ export const layer: Layer.Layer<
             (event.turnItem.providerThreadId === null ||
               event.turnItem.providerThreadId === input.providerThread.id)
           ) {
-            yield* ProjectMemoryDelivery.markProjectMemoryCompacted(projectMemoryDeps, {
+            yield* TurnMemoryDelivery.markTurnMemoryCompacted(turnMemoryDeps, {
               projectId: input.appThread.projectId,
               threadId: input.run.threadId,
               providerThread: yield* Ref.get(latestProviderThread),
@@ -2356,14 +2347,14 @@ export const layer: Layer.Layer<
           mcpAppModelContext,
           input.run.threadId,
         );
-        yield* ProjectMemoryDelivery.handleClearSlashCommandForProjectMemory(projectMemoryDeps, {
+        yield* TurnMemoryDelivery.handleTurnMemoryClearSlashCommand(turnMemoryDeps, {
           projectId: input.appThread.projectId,
           threadId: input.run.threadId,
           providerThread: input.providerThread,
           message: input.message,
         });
-        const preparedProjectMemory = yield* ProjectMemoryDelivery.prepareTurnProjectMemoryDelivery(
-          projectMemoryDeps,
+        const preparedTurnMemory = yield* TurnMemoryDelivery.prepareTurnMemoryDelivery(
+          turnMemoryDeps,
           {
             projectId: input.appThread.projectId,
             threadId: input.run.threadId,
@@ -2376,9 +2367,10 @@ export const layer: Layer.Layer<
             markInFlight: true,
           },
         );
-        const combinedAppContext = ProjectMemoryDelivery.mergeProjectMemoryIntoAppContext(
+        yield* Ref.set(preparedTurnMemoryRef, preparedTurnMemory);
+        const combinedAppContext = TurnMemoryDelivery.mergeTurnMemoryIntoAppContext(
           appContext,
-          preparedProjectMemory.entry,
+          preparedTurnMemory,
         );
         const turnInput = {
           appThread: input.appThread,
@@ -2409,28 +2401,28 @@ export const layer: Layer.Layer<
             ? Exit.succeed(true)
             : yield* Effect.exit(input.shouldStartProviderTurn());
         if (Exit.isSuccess(shouldStart) && !shouldStart.value) {
-          if (preparedProjectMemory.mutatedToPending && preparedProjectMemory.snapshot !== null) {
-            yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
-              environmentId: preparedProjectMemory.snapshot.environmentId,
-              projectId: preparedProjectMemory.snapshot.projectId,
+          if (
+            preparedTurnMemory.project.mutatedToPending ||
+            preparedTurnMemory.user.mutatedToPending
+          ) {
+            yield* TurnMemoryDelivery.rollbackPreparedTurnMemoryPending(turnMemoryDeps, {
+              projectId: input.appThread.projectId,
               threadId: input.run.threadId,
               providerThread: input.providerThread,
-              deliveryState: preparedProjectMemory.previousDeliveryState ?? "dropped",
-              expectedRevision: preparedProjectMemory.snapshot.revision,
-              expectedGeneration: preparedProjectMemory.snapshot.generation,
-              onlyIfCurrentStateIn: ["pending"],
+              prepared: preparedTurnMemory,
             });
           } else if (
-            ProjectMemoryDelivery.isProjectMemoryEligibleTurn({
+            TurnMemoryDelivery.isMemoryEligibleTurn({
               message: input.message,
               resume: input.resume,
             })
           ) {
-            yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+            yield* TurnMemoryDelivery.settleTurnMemoryDelivery(turnMemoryDeps, {
               projectId: input.appThread.projectId,
               threadId: input.run.threadId,
               providerThread: input.providerThread,
               deliveryState: "dropped",
+              prepared: preparedTurnMemory,
               onlyIfCurrentStateIn: ["pending"],
             });
           }
@@ -2471,23 +2463,71 @@ export const layer: Layer.Layer<
                     }),
                   }),
                 ))
-              : input.session
-                  .startTurn(turnInput)
-                  .pipe(
-                    Effect.catch((error) =>
-                      input.recoverLostNativeSession === undefined
-                        ? Effect.fail(error)
-                        : input
-                            .recoverLostNativeSession(turnInput, error)
-                            .pipe(
-                              Effect.flatMap((recovered) =>
-                                recovered === undefined
-                                  ? Effect.fail(error)
-                                  : Ref.set(latestProviderThread, recovered),
-                              ),
-                            ),
-                    ),
-                  );
+              : input.session.startTurn(turnInput).pipe(
+                  Effect.catch((error) =>
+                    input.recoverLostNativeSession === undefined
+                      ? Effect.fail(error)
+                      : input
+                          .recoverLostNativeSession(turnInput, error, (recovered) =>
+                            Effect.gen(function* () {
+                              const previousPrepared = yield* Ref.get(preparedTurnMemoryRef);
+                              if (
+                                previousPrepared !== null &&
+                                recovered.providerThread.id !== input.providerThread.id
+                              ) {
+                                yield* TurnMemoryDelivery.rollbackPreparedTurnMemoryPending(
+                                  turnMemoryDeps,
+                                  {
+                                    projectId: input.appThread.projectId,
+                                    threadId: input.run.threadId,
+                                    providerThread: input.providerThread,
+                                    prepared: previousPrepared,
+                                  },
+                                );
+                              }
+                              yield* Ref.set(latestProviderThread, recovered.providerThread);
+                              yield* Ref.set(preparedTurnMemoryRef, recovered.preparedMemory);
+                            }),
+                          )
+                          .pipe(
+                            Effect.flatMap((recovered) => {
+                              if (recovered === undefined) {
+                                return Effect.fail(error);
+                              }
+                              const recoveredThread =
+                                "providerThread" in recovered
+                                  ? recovered.providerThread
+                                  : recovered;
+                              const recoveredMemory =
+                                "preparedMemory" in recovered
+                                  ? recovered.preparedMemory
+                                  : undefined;
+                              return Effect.gen(function* () {
+                                const previousPrepared = yield* Ref.get(preparedTurnMemoryRef);
+                                if (
+                                  previousPrepared !== null &&
+                                  previousPrepared !== recoveredMemory &&
+                                  recoveredThread.id !== input.providerThread.id
+                                ) {
+                                  yield* TurnMemoryDelivery.rollbackPreparedTurnMemoryPending(
+                                    turnMemoryDeps,
+                                    {
+                                      projectId: input.appThread.projectId,
+                                      threadId: input.run.threadId,
+                                      providerThread: input.providerThread,
+                                      prepared: previousPrepared,
+                                    },
+                                  );
+                                }
+                                yield* Ref.set(latestProviderThread, recoveredThread);
+                                if (recoveredMemory !== undefined) {
+                                  yield* Ref.set(preparedTurnMemoryRef, recoveredMemory);
+                                }
+                              });
+                            }),
+                          ),
+                  ),
+                );
         yield* Effect.andThen(shouldStart, startTurn).pipe(
           // Wait for acceptance so abandoned startup cannot leave a refresher
           // on the already-detached ingestion fiber.
@@ -2508,16 +2548,18 @@ export const layer: Layer.Layer<
                 Effect.gen(function* () {
                   if (
                     !(yield* Ref.get(rootRunFinalized)) &&
-                    ProjectMemoryDelivery.isProjectMemoryEligibleTurn({
+                    TurnMemoryDelivery.isMemoryEligibleTurn({
                       message: input.message,
                       resume: input.resume,
                     })
                   ) {
-                    yield* ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
+                    const prepared = yield* Ref.get(preparedTurnMemoryRef);
+                    yield* TurnMemoryDelivery.settleTurnMemoryDelivery(turnMemoryDeps, {
                       projectId: input.appThread.projectId,
                       threadId: input.run.threadId,
                       providerThread,
                       deliveryState: "dropped",
+                      prepared,
                       onlyIfCurrentStateIn: ["pending"],
                     });
                   }

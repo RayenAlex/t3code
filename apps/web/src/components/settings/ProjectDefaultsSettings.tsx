@@ -1,7 +1,10 @@
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
 import {
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_USER_MEMORY_MODE,
   type ModelSelection,
+  USER_MEMORY_MODES,
+  type UserMemoryMode,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
@@ -23,6 +26,10 @@ import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { runtimeModeConfig, runtimeModeOptions } from "../chat/runtimeModeConfig";
 import { PULL_REQUEST_MERGE_METHOD_LABELS } from "../pullRequest/pullRequestDetail.logic";
 import { TraitsPicker } from "../chat/TraitsPicker";
+import {
+  PROJECT_MEMORY_MODE_DESCRIPTIONS,
+  PROJECT_MEMORY_MODE_LABELS,
+} from "../../state/projectMemory";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
@@ -47,6 +54,9 @@ import {
 const WORKTREE_SUBMODULES_OPTIONS = ["recursive", "top-level", "none"] as const;
 function isWorktreeSubmodules(value: string | null): value is WorktreeSubmodules {
   return value !== null && (WORKTREE_SUBMODULES_OPTIONS as readonly string[]).includes(value);
+}
+function isUserMemoryMode(value: string | null): value is UserMemoryMode {
+  return value !== null && (USER_MEMORY_MODES as readonly string[]).includes(value);
 }
 
 export function ProjectDefaultsSettings({ category }: { category: ProjectSettingsCategory }) {
@@ -107,6 +117,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
   );
   const mixedPermissions = useScopedSettingsMixed(["defaultRuntimeMode"]);
   const PermissionIcon = runtimeModeConfig[settings.defaultRuntimeMode].icon;
+  const mixedUserMemoryMode = useScopedSettingsMixed(["userMemoryMode"]);
   const mixedWorkspace = useScopedSettingsMixed(["defaultThreadEnvMode"]);
   const mixedAutoPull = useScopedSettingsMixed(["defaultAutoPull"]);
   const mixedAgentCredits = useScopedSettingsMixed(["removeAgentCreditsOnMerge"]);
@@ -436,6 +447,52 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             }
           />
           {workspaceRow}
+          {!isProjectScope ? (
+            <SettingsRow
+              serverScoped
+              settingKeys={["userMemoryMode"]}
+              mixed={mixedUserMemoryMode}
+              id="user-memory-mode"
+              title={gt`User memory`}
+              description={gt`Remember cross-project user preferences and habits across local workspaces.`}
+              resetAction={
+                settings.userMemoryMode !== DEFAULT_USER_MEMORY_MODE ? (
+                  <SettingResetButton
+                    ariaLabel={gt`Reset user memory mode to default`}
+                    onClick={() => updateSettings({ userMemoryMode: DEFAULT_USER_MEMORY_MODE })}
+                  />
+                ) : null
+              }
+              control={
+                <Select
+                  value={mixedUserMemoryMode ? null : settings.userMemoryMode}
+                  onValueChange={(value) => {
+                    if (isUserMemoryMode(value)) updateSettings({ userMemoryMode: value });
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt`User memory`}>
+                    <SelectValue>
+                      {mixedUserMemoryMode
+                        ? gt({ context: "values differ across targets" })`Mixed`
+                        : m(PROJECT_MEMORY_MODE_LABELS[settings.userMemoryMode])}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="end" alignItemWithTrigger={false}>
+                    {USER_MEMORY_MODES.map((mode) => (
+                      <SelectItem key={mode} value={mode} className="min-w-64">
+                        <div className="grid gap-0.5">
+                          <span className="font-medium">{m(PROJECT_MEMORY_MODE_LABELS[mode])}</span>
+                          <span className="text-xs leading-4 text-muted-foreground">
+                            {m(PROJECT_MEMORY_MODE_DESCRIPTIONS[mode])}
+                          </span>
+                        </div>
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              }
+            />
+          ) : null}
         </>
       ) : (
         <>

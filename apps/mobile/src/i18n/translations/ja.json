@@ -2753,6 +2753,7 @@
   "080216bcb7953282": "プレビューブラウザー",
   "cc274ca68179cb42": "エージェントのブラウザーアクセス",
   "f10b70ce3d236ea6": "エージェントにアプリ内のプレビューブラウザーの使用を許可します。",
+  "8cbe5c1f12b7d312": "User memory",
   "053874d81eaeaa89": "使用量の上限",
   "0b9bf3c26e587da8": "使用量の上限後に再開",
   "537b13fd9a0e132a": "使用量の上限がリセットされたら、スレッドを自動的に再開します。自動再開は各スレッドでキャンセルできます。",
@@ -11625,8 +11626,12 @@
       "v": "v"
     }
   ],
+  "872a83d507986e00": "Do not inject or save user memory.",
+  "43c416bca5a6ba16": "Inject saved user memory without allowing writes.",
+  "541a579efd0a7a4c": "Inject user memory and allow agents to update preferences.",
   "9a37cdfacc43fef7": [["subtitle"], " ", ["reason"]],
   "3df28e6504fad0c4": "上のフィルターで接続済みの環境を選択してください。",
+  "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",
   "5debd2174f396089": "選択したプロジェクトのチェックアウトで値が異なります",
   "2e07ac73a545eb58": "選択した環境で値が異なります",
   "3c65f5fcf5915911": "混在",

@@ -30,7 +30,17 @@ export const PROJECT_MEMORY_MAX_PAGE_LIMIT = 50;
 export const PROJECT_MEMORY_MAX_SCAN_ROWS = 500;
 export const PROJECT_MEMORY_MAX_RESPONSE_BYTES = 64 * 1024;
 export const PROJECT_MEMORY_MAX_ACTIVE_ENTRIES = 60;
+/** Legacy constant retained for compatibility; archived entries are now permanently retained. */
 export const PROJECT_MEMORY_MAX_ARCHIVED_ENTRIES = 300;
+export const PROJECT_MEMORY_MAX_PINNED_ENTRIES = 15;
+export const PROJECT_MEMORY_MAX_PINNED_SNAPSHOT_BYTES = 6 * 1024;
+export const PROJECT_MEMORY_MAX_DELETES_PER_RUN = 5;
+export const PROJECT_MEMORY_MAX_GET_BATCH_IDS = 5;
+export const PROJECT_MEMORY_DEFAULT_SEARCH_LIMIT = 10;
+export const PROJECT_MEMORY_MAX_SEARCH_LIMIT = 20;
+export const PROJECT_MEMORY_MAX_SEARCH_RESPONSE_BYTES = 16 * 1024;
+export const PROJECT_MEMORY_MIN_DELETE_REASON_CHARS = 5;
+export const PROJECT_MEMORY_MAX_DELETE_REASON_CHARS = 300;
 export const PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS = 160;
 export const PROJECT_MEMORY_MAX_ENTRY_BODY_CHARS = 2_000;
 export const PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES = 2_000;
@@ -80,12 +90,18 @@ export const ProjectMemoryEntryId = TrimmedNonEmptyString.pipe(
 );
 export type ProjectMemoryEntryId = typeof ProjectMemoryEntryId.Type;
 
+export const ProjectMemoryTombstoneId = TrimmedNonEmptyString.pipe(
+  Schema.brand("ProjectMemoryTombstoneId"),
+);
+export type ProjectMemoryTombstoneId = typeof ProjectMemoryTombstoneId.Type;
+
 export const ProjectMemoryEntryStatus = Schema.Literals(["active", "archived"]);
 export type ProjectMemoryEntryStatus = typeof ProjectMemoryEntryStatus.Type;
 
 export const ProjectMemoryProvenanceKind = Schema.Literals([
   "capture",
   "explicit_note",
+  "agent_replace",
   "manual",
   "import",
 ]);
@@ -106,6 +122,9 @@ export const ProjectMemoryOperation = Schema.Literals([
   "archive",
   "restore",
   "supersede",
+  "pin",
+  "unpin",
+  "delete",
   "clear",
   "purge",
   "import",
@@ -186,6 +205,9 @@ const ProjectMemoryBaseEntryFields = {
     Schema.isMaxLength(PROJECT_MEMORY_MAX_RELATED_PATHS_PER_ENTRY),
   ),
   source: ProjectMemorySource,
+  pinned: Schema.optionalKey(Schema.Boolean),
+  pinnedAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
+  lastRecalledAt: Schema.optionalKey(Schema.NullOr(IsoDateTime)),
   supersedesEntryId: Schema.optionalKey(Schema.NullOr(ProjectMemoryEntryId)),
   revision: NonNegativeInt,
   generation: NonNegativeInt,
@@ -292,8 +314,13 @@ export const ProjectMemoryFrozenSnapshot = Schema.Struct({
   generation: NonNegativeInt,
   deliveryState: ProjectMemoryDeliveryState,
   entryCount: NonNegativeInt,
+  pinnedCount: Schema.optionalKey(NonNegativeInt),
+  collapsedCount: Schema.optionalKey(NonNegativeInt),
+  archivedCount: Schema.optionalKey(NonNegativeInt),
   byteLength: NonNegativeInt,
   renderedContent: Schema.String.check(isMaxUtf8Bytes(PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES)),
+  deliveryNonce: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
+  contentInvalidated: Schema.optionalKey(Schema.Boolean),
   frozenAt: IsoDateTime,
   lastDeliveredAt: Schema.NullOr(IsoDateTime),
 });
@@ -472,6 +499,8 @@ export const ProjectMemoryRevisionChangeReason = Schema.Literals([
   "supersede",
   "archive",
   "restore",
+  "pin",
+  "delete",
   "clear",
   "restore_cleared",
   "purge",
@@ -556,7 +585,8 @@ export const ProjectMemoryEvent = Schema.Union([
 export type ProjectMemoryEvent = typeof ProjectMemoryEvent.Type;
 
 const SNAPSHOT_SECTION_HEADING_RE = /^##\s+(DECISIONS|LESSONS|INDEX)\s*$/;
-const SNAPSHOT_ENTRY_BULLET_RE = /^-\s+\[([^\]]+)\]\s+(.+)$/;
+const SNAPSHOT_ENTRY_BULLET_RE = /^-\s+\[([^\]]+)\]\s+(?:\[pinned\]\s+)?(.+)$/;
+const SNAPSHOT_COLLAPSED_SUFFIX_RE = /\s+\[collapsed\]$/;
 const SNAPSHOT_META_SUFFIX_RE = /\s+\((?:tags:|files:)[^)]*\)$/;
 
 export function parseProjectMemorySnapshotEntryPreviews(
@@ -576,6 +606,7 @@ export function parseProjectMemorySnapshotEntryPreviews(
     if (bulletMatch === null) continue;
     const rawId = bulletMatch[1]?.trim() ?? "";
     const rawTitle = (bulletMatch[2] ?? "")
+      .replace(SNAPSHOT_COLLAPSED_SUFFIX_RE, "")
       .replace(SNAPSHOT_META_SUFFIX_RE, "")
       .replaceAll("&lt;", "<")
       .replaceAll("&gt;", ">")
@@ -600,6 +631,10 @@ export const ProjectMemoryErrorCode = Schema.Literals([
   "revision_conflict",
   "generation_conflict",
   "budget_exceeded",
+  "pinned_confirmation_required",
+  "rate_limit_exceeded",
+  "rollback_reverted_locked",
+  "secret_rejected",
   "invalid_markdown",
   "invalid_path",
   "mode_disabled",

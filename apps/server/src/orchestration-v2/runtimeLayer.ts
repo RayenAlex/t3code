@@ -21,6 +21,8 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
 import * as ProjectMemoryCaptureWorker from "../projectMemory/ProjectMemoryCaptureWorker.ts";
 import * as ProjectMemoryService from "../projectMemory/ProjectMemoryService.ts";
+import * as UserMemoryAccessPolicy from "../userMemory/UserMemoryAccessPolicy.ts";
+import * as UserMemoryService from "../userMemory/UserMemoryService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "../project/ThreadWorkspaceService.ts";
@@ -499,6 +501,8 @@ export const layerProduction = Layer.mergeAll(
   Layer.provideMerge(layerProjectService),
   Layer.provideMerge(ProjectMemoryService.layer),
   Layer.provideMerge(layerProjectMemoryAccessPolicyProvided),
+  Layer.provideMerge(UserMemoryService.layer),
+  Layer.provideMerge(UserMemoryAccessPolicy.layer),
   Layer.provideMerge(ProjectMemoryCaptureWorker.layerSignal),
   Layer.provide(Scheduler.layer),
   Layer.provideMerge(layerEventInfrastructure),

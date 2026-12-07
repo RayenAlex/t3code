@@ -20,9 +20,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as McpAppModelContext from "../mcpApps/McpAppModelContext.ts";
-import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
-import * as ProjectMemoryDelivery from "../projectMemory/ProjectMemoryDelivery.ts";
-import * as ProjectMemoryService from "../projectMemory/ProjectMemoryService.ts";
+import * as TurnMemoryDelivery from "./TurnMemoryDelivery.ts";
 import * as EventSink from "./EventSink.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
@@ -128,14 +126,7 @@ export const layer: Layer.Layer<
     const projections = yield* ProjectionStore.ProjectionStoreV2;
     const sessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
     const mcpAppModelContext = yield* McpAppModelContext.McpAppModelContext;
-    const projectMemory = yield* Effect.serviceOption(ProjectMemoryService.ProjectMemoryService);
-    const projectMemoryAccessPolicy = yield* Effect.serviceOption(
-      ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy,
-    );
-    const projectMemoryDeps: ProjectMemoryDelivery.ProjectMemoryDeliveryDeps = {
-      projectMemory,
-      accessPolicy: projectMemoryAccessPolicy,
-    };
+    const turnMemoryDeps = yield* TurnMemoryDelivery.resolveTurnMemoryDeliveryDeps;
 
     const load = Effect.fn("ProviderTurnControlService.load")(function* (input: {
       readonly threadId: ThreadId;
@@ -464,28 +455,25 @@ export const layer: Layer.Layer<
             input.threadId,
           );
           const steerThreadRecord =
-            Option.isSome(projectMemoryDeps.projectMemory) &&
-            Option.isSome(projectMemoryDeps.accessPolicy)
+            (Option.isSome(turnMemoryDeps.project.projectMemory) &&
+              Option.isSome(turnMemoryDeps.project.accessPolicy)) ||
+            (Option.isSome(turnMemoryDeps.user.userMemory) &&
+              Option.isSome(turnMemoryDeps.user.accessPolicy))
               ? yield* projections.getThreadRecords(input.threadId, []).pipe(
                   Effect.map((projection) => projection.thread),
                   Effect.orElseSucceed(() => undefined),
                 )
               : undefined;
-          let preparedProjectMemory:
-            | ProjectMemoryDelivery.PreparedProjectMemoryDelivery
-            | undefined;
+          let preparedTurnMemory: TurnMemoryDelivery.PreparedTurnMemoryDelivery | undefined;
           if (steerThreadRecord !== undefined) {
-            yield* ProjectMemoryDelivery.handleClearSlashCommandForProjectMemory(
-              projectMemoryDeps,
-              {
-                projectId: steerThreadRecord.projectId,
-                threadId: input.threadId,
-                providerThread: loaded.providerThread,
-                message,
-              },
-            );
-            preparedProjectMemory = yield* ProjectMemoryDelivery.prepareTurnProjectMemoryDelivery(
-              projectMemoryDeps,
+            yield* TurnMemoryDelivery.handleTurnMemoryClearSlashCommand(turnMemoryDeps, {
+              projectId: steerThreadRecord.projectId,
+              threadId: input.threadId,
+              providerThread: loaded.providerThread,
+              message,
+            });
+            preparedTurnMemory = yield* TurnMemoryDelivery.prepareTurnMemoryDelivery(
+              turnMemoryDeps,
               {
                 projectId: steerThreadRecord.projectId,
                 threadId: input.threadId,
@@ -498,9 +486,9 @@ export const layer: Layer.Layer<
               },
             );
           }
-          const combinedAppContext = ProjectMemoryDelivery.mergeProjectMemoryIntoAppContext(
+          const combinedAppContext = TurnMemoryDelivery.mergeTurnMemoryIntoAppContext(
             appContext,
-            preparedProjectMemory?.entry ?? null,
+            preparedTurnMemory,
           );
           yield* loaded.session.value
             .steerTurn({
@@ -533,17 +521,25 @@ export const layer: Layer.Layer<
               },
             })
             .pipe(
-              Effect.onError(() =>
-                preparedProjectMemory?.mutatedToPending && preparedProjectMemory.snapshot !== null
-                  ? ProjectMemoryDelivery.settleProjectMemoryDelivery(projectMemoryDeps, {
-                      environmentId: preparedProjectMemory.snapshot.environmentId,
-                      projectId: preparedProjectMemory.snapshot.projectId,
+              Effect.tap(() =>
+                steerThreadRecord !== undefined && preparedTurnMemory !== undefined
+                  ? TurnMemoryDelivery.settleTurnMemoryDelivery(turnMemoryDeps, {
+                      projectId: steerThreadRecord.projectId,
                       threadId: input.threadId,
                       providerThread: loaded.providerThread,
-                      deliveryState: preparedProjectMemory.previousDeliveryState ?? "dropped",
-                      expectedRevision: preparedProjectMemory.snapshot.revision,
-                      expectedGeneration: preparedProjectMemory.snapshot.generation,
+                      deliveryState: "accepted",
+                      prepared: preparedTurnMemory,
                       onlyIfCurrentStateIn: ["pending"],
+                    })
+                  : Effect.void,
+              ),
+              Effect.onError(() =>
+                steerThreadRecord !== undefined
+                  ? TurnMemoryDelivery.rollbackPreparedTurnMemoryPending(turnMemoryDeps, {
+                      projectId: steerThreadRecord.projectId,
+                      threadId: input.threadId,
+                      providerThread: loaded.providerThread,
+                      prepared: preparedTurnMemory,
                     })
                   : Effect.void,
               ),

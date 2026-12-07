@@ -11,7 +11,7 @@ import {
   RunId,
   RuntimeRequestId,
   NodeId,
-  type ProjectId,
+  ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
 import * as ProviderCommitBatch from "./ProviderCommitBatch.ts";
@@ -39,9 +39,11 @@ import * as EventStore from "./EventStore.ts";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import * as TurnItemPositionStore from "./TurnItemPositionStore.ts";
+import { hasMemoryExposureInAncestryInTx } from "../memory/MemoryIsolation.ts";
 import {
   ProjectMemoryService,
   invalidateMovedThreadFrozenSnapshotsInTx,
+  recordRunCaptureOriginInTx,
   revertRolledBackRunsInTx,
 } from "../projectMemory/ProjectMemoryService.ts";
 
@@ -537,6 +539,30 @@ const layerBase: Layer.Layer<
           });
         }
         for (const stored of storedEvents) {
+          if (stored.event.type === "run.created") {
+            const threadRows = yield* sql<{ readonly projectId: string }>`
+              SELECT project_id AS "projectId"
+              FROM orchestration_v2_projection_threads
+              WHERE thread_id = ${stored.event.threadId}
+              LIMIT 1
+            `;
+            const projectId = threadRows[0]?.projectId;
+            if (projectId !== undefined && projectId.length > 0) {
+              const envId =
+                projectMemory === undefined
+                  ? undefined
+                  : yield* projectMemory
+                      .resolveEnvironmentId()
+                      .pipe(Effect.orElseSucceed(() => undefined));
+              yield* recordRunCaptureOriginInTx(sql, {
+                environmentId: envId,
+                projectId: ProjectId.make(projectId),
+                runId: stored.event.payload.id,
+                threadId: stored.event.threadId,
+                now: DateTime.formatIso(stored.event.occurredAt),
+              });
+            }
+          }
           if (stored.event.type === "thread.metadata-updated") {
             yield* invalidateMovedThreadFrozenSnapshotsInTx(sql, {
               threadId: stored.event.threadId,
@@ -614,6 +640,18 @@ const layerBase: Layer.Layer<
               : events,
             input.moveTurnItemToEnd,
           );
+          for (const event of normalized) {
+            if (event.type === "thread.guest-share-updated" && event.payload.guestShare != null) {
+              const exposed = yield* hasMemoryExposureInAncestryInTx(sql, event.threadId);
+              if (exposed) {
+                return yield* new EventSinkWriteError({
+                  eventCount: normalized.length,
+                  ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
+                  cause: new Error("Threads whose history contains memory cannot be guest-shared."),
+                });
+              }
+            }
+          }
           const committed = yield* eventStore.append({
             ...(input.commandId === undefined ? {} : { commandId: input.commandId }),
             events: normalized,

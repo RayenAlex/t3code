@@ -2844,6 +2844,7 @@
   "080216bcb7953282": "Vorschau-Browser",
   "cc274ca68179cb42": "Browserzugriff für Agenten",
   "f10b70ce3d236ea6": "Agenten den In-App-Vorschau-Browser nutzen lassen.",
+  "8cbe5c1f12b7d312": "User memory",
   "053874d81eaeaa89": "Nutzungslimits",
   "0b9bf3c26e587da8": "Nach Nutzungslimits fortsetzen",
   "537b13fd9a0e132a": "Threads automatisch fortsetzen, wenn ihre Nutzungslimits zurückgesetzt werden. Du kannst das automatische Fortsetzen in jedem Thread abbrechen.",
@@ -12298,8 +12299,12 @@
       "v": "v"
     }
   ],
+  "872a83d507986e00": "Do not inject or save user memory.",
+  "43c416bca5a6ba16": "Inject saved user memory without allowing writes.",
+  "541a579efd0a7a4c": "Inject user memory and allow agents to update preferences.",
   "9a37cdfacc43fef7": [["subtitle"], " ", ["reason"]],
   "3df28e6504fad0c4": "Verwende den Filter oben, um eine verbundene Umgebung auszuwählen.",
+  "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",
   "5debd2174f396089": "Ausgewählte Projekt-Checkouts verwenden unterschiedliche Werte",
   "2e07ac73a545eb58": "Ausgewählte Umgebungen verwenden unterschiedliche Werte",
   "3c65f5fcf5915911": "Gemischt",

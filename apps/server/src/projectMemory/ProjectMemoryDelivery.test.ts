@@ -1342,7 +1342,7 @@ describe("ProjectMemoryDelivery", () => {
           });
           assert.equal(afterFailedSteer.snapshot?.deliveryState, "redeliverable-after-compaction");
 
-          // Succeeding steer sends project_memory via appContext and marks pending.
+          // Succeeding steer sends project_memory via appContext and settles its delivery nonce to accepted.
           shouldFailNextSteer = false;
           yield* turnControl.steer({
             threadId: threadToggle,
@@ -1359,9 +1359,25 @@ describe("ProjectMemoryDelivery", () => {
             appProviderThreadId: ptToggle,
             providerInstanceId: CODEX_INSTANCE,
           });
-          assert.equal(afterSucceededSteer.snapshot?.deliveryState, "pending");
+          assert.equal(afterSucceededSteer.snapshot?.deliveryState, "accepted");
 
-          // If Turn 1's startTurn already owns 'pending', a failed concurrent steer must NOT drop it.
+          // If Turn 1's startTurn already owns 'pending', a failed concurrent steer must NOT drop it or clobber its nonce.
+          yield* memory.markFrozenSnapshotDeliveryState({
+            projectId: projectA,
+            threadId: threadToggle,
+            appProviderThreadId: ptToggle,
+            providerInstanceId: CODEX_INSTANCE,
+            deliveryState: "redeliverable-after-compaction",
+          });
+          const turn1Pending = yield* memory.prepareDeliverySnapshot({
+            projectId: projectA,
+            threadId: threadToggle,
+            appProviderThreadId: ptToggle,
+            providerInstanceId: CODEX_INSTANCE,
+          });
+          assert.equal(turn1Pending.snapshot?.deliveryState, "pending");
+          assert.isString(turn1Pending.snapshot?.deliveryNonce);
+
           shouldFailNextSteer = true;
           const concurrentFail = yield* Effect.exit(
             turnControl.steer({
@@ -1380,6 +1396,10 @@ describe("ProjectMemoryDelivery", () => {
             providerInstanceId: CODEX_INSTANCE,
           });
           assert.equal(stillPendingAfterConcurrentFail.snapshot?.deliveryState, "pending");
+          assert.equal(
+            stillPendingAfterConcurrentFail.snapshot?.deliveryNonce,
+            turn1Pending.snapshot?.deliveryNonce,
+          );
           shouldFailNextSteer = false;
 
           // Disabling project memory mid-turn immediately blocks a subsequent steer and drops pending!

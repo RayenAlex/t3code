@@ -49,6 +49,8 @@ import { ProjectService } from "../project/ProjectService.ts";
 import { ProjectSetupScriptRunner } from "../project/ProjectSetupScriptRunner.ts";
 import { ProjectMemoryAccessPolicy } from "../projectMemory/ProjectMemoryAccessPolicy.ts";
 import { ProjectMemoryService } from "../projectMemory/ProjectMemoryService.ts";
+import { UserMemoryAccessPolicy } from "../userMemory/UserMemoryAccessPolicy.ts";
+import { UserMemoryService } from "../userMemory/UserMemoryService.ts";
 import { IssueService } from "../issue/IssueService.ts";
 import { PullRequestReviewGuideService } from "../pullRequest/PullRequestReviewGuideService.ts";
 import { PullRequestService } from "../pullRequest/PullRequestService.ts";
@@ -96,6 +98,8 @@ const toolHandlerServices = Layer.mergeAll(
   Layer.mock(ProjectSetupScriptRunner)({}),
   Layer.mock(ProjectMemoryAccessPolicy)({}),
   Layer.mock(ProjectMemoryService)({}),
+  Layer.mock(UserMemoryAccessPolicy)({}),
+  Layer.mock(UserMemoryService)({}),
   Layer.mock(ProviderAdapterRegistryV2)({}),
   Layer.mock(ProviderRegistry)({}),
   Layer.mock(PullRequestReviewGuideService)({}),

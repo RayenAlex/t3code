@@ -40,6 +40,7 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_PROJECT_MEMORY_MODE, ProjectMemoryMode } from "./projectMemory.ts";
+import { DEFAULT_USER_MEMORY_MODE, UserMemoryMode } from "./userMemory.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
 import {
@@ -1843,6 +1844,9 @@ export const ServerSettings = Schema.Struct({
   projectMemoryMode: ProjectMemoryMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_MEMORY_MODE)),
   ),
+  userMemoryMode: UserMemoryMode.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_USER_MEMORY_MODE)),
+  ),
   safeData: SafeDataSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 export type ServerSettings = typeof ServerSettings.Type;
@@ -2247,6 +2251,7 @@ export const ServerSettingsPatch = Schema.Struct({
   mcpServers: Schema.optionalKey(Schema.Record(McpServerName, Schema.NullOr(McpServerConfig))),
   disabledSkills: Schema.optionalKey(DisabledSkills),
   projectMemoryMode: Schema.optionalKey(ProjectMemoryMode),
+  userMemoryMode: Schema.optionalKey(UserMemoryMode),
   safeData: Schema.optionalKey(SafeDataSettingsPatch),
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;

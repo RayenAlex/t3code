@@ -18,6 +18,7 @@ import {
   ProjectMemoryImportMarkdownInput,
   ProjectMemoryListEntriesInput,
 } from "./projectMemory.ts";
+import { DEFAULT_USER_MEMORY_MODE } from "./userMemory.ts";
 import { WS_METHODS } from "./rpc.ts";
 import {
   ProviderDriverKind,
@@ -484,5 +485,21 @@ describe("project memory settings, contracts, and client RPC scopes", () => {
         writeManagedFile: true,
       }),
     ).toEqual([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
+  });
+
+  it("defaults userMemoryMode to auto and keeps it environment-scoped", () => {
+    expect(DEFAULT_USER_MEMORY_MODE).toBe("auto");
+    expect(DEFAULT_SERVER_SETTINGS.userMemoryMode).toBe("auto");
+    expect(decodeServerSettings({}).userMemoryMode).toBe("auto");
+    expect(decodeServerSettingsPatch({ userMemoryMode: "read-only" })).toEqual({
+      userMemoryMode: "read-only",
+    });
+    expect(decodeServerSettingsPatch({ userMemoryMode: "off" })).toEqual({
+      userMemoryMode: "off",
+    });
+    expect(() => decodeServerSettingsPatch({ userMemoryMode: "invalid" })).toThrow();
+    expect(
+      (PROJECT_SCOPED_SERVER_SETTING_KEYS as readonly string[]).includes("userMemoryMode"),
+    ).toBe(false);
   });
 });

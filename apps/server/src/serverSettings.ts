@@ -1,6 +1,7 @@
 import {
   DEFAULT_PROJECT_MEMORY_MODE,
   DEFAULT_SERVER_SETTINGS,
+  DEFAULT_USER_MEMORY_MODE,
   type McpServerName,
   type McpServerProjectOverride,
   ModelSelection,
@@ -696,6 +697,7 @@ function decodeSettingsFile(
           sidebarAutoSettleAfterDays: null,
           sidebarAutoSettleOnMerge: false,
           projectMemoryMode: DEFAULT_PROJECT_MEMORY_MODE,
+          userMemoryMode: DEFAULT_USER_MEMORY_MODE,
         };
   return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
 }

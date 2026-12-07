@@ -14,6 +14,8 @@ import {
   type ServerSettings,
   type ServerSettingsPatch,
   type ThreadEnvMode,
+  USER_MEMORY_MODES,
+  type UserMemoryMode,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
 import { msg, part, plural, type Msg } from "gt-i18n";
@@ -25,6 +27,10 @@ import { Text, TextInput, View } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import type { ServerSettingsPage, SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
+import {
+  PROJECT_MEMORY_MODE_DESCRIPTIONS,
+  PROJECT_MEMORY_MODE_LABELS,
+} from "../../state/projectMemory.ts";
 import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
@@ -715,6 +721,17 @@ export function ServerSettingsScreen() {
                 m(msg("Allow agents to use the in-app preview browser.")),
               )}
             </GroupedSection>
+            {!projectSelected
+              ? choices(
+                  "userMemoryMode",
+                  m(msg("User memory")),
+                  USER_MEMORY_MODES.map((mode): Choice<UserMemoryMode> => ({
+                    value: mode,
+                    title: PROJECT_MEMORY_MODE_LABELS[mode],
+                    description: PROJECT_MEMORY_MODE_DESCRIPTIONS[mode],
+                  })),
+                )
+              : null}
             {!projectSelected && autoSettleRef !== null ? (
               <GroupedSection title={m(msg("Usage limits"))}>
                 {toggle(

@@ -909,6 +909,7 @@ function trimProjectMemoryCandidatesToBudget(input: {
   readonly candidates: ReadonlyArray<ProjectMemoryExtractedCandidate>;
   readonly existingEntries: ReadonlyArray<ProjectMemoryActiveEntry>;
   readonly explicitNotes: ReadonlyArray<ProjectMemoryExtractionNoteInput>;
+  readonly pinnedNoteIds: ReadonlySet<string>;
   readonly allowedEvidencePaths: ReadonlySet<string>;
   readonly hasCheckpointFiles: boolean;
   readonly source: Omit<ProjectMemoryService.ProjectMemoryEntryDraft["source"], "kind">;
@@ -1001,12 +1002,18 @@ function trimProjectMemoryCandidatesToBudget(input: {
       score > 0 || (!input.hasCheckpointFiles && input.explicitNotes.length > 0)
         ? ("explicit_note" as const)
         : ("capture" as const);
+    const shouldPin =
+      matchedNoteIds.some((noteId) => input.pinnedNoteIds.has(noteId)) ||
+      (entrySourceKind === "explicit_note" &&
+        input.explicitNotes.length === 1 &&
+        input.pinnedNoteIds.has(input.explicitNotes[0]!.noteId));
     const rawDraft: ProjectMemoryService.ProjectMemoryEntryDraft = {
       category: candidate.category,
       title,
       body,
       tags,
       files,
+      ...(shouldPin ? { pinned: true } : {}),
       source: {
         kind: entrySourceKind,
         ...input.source,
@@ -1499,6 +1506,9 @@ const make = Effect.gen(function* () {
       conversationHighlights: evidence.conversationHighlights,
     });
 
+    const pinnedNoteIds = new Set(
+      sortedNotes.filter((note) => note.pinned === true).map((note) => note.noteId),
+    );
     const trimmed = trimProjectMemoryCandidatesToBudget({
       projectId,
       baseRevision,
@@ -1506,6 +1516,7 @@ const make = Effect.gen(function* () {
       candidates: generated.entries,
       existingEntries: existingActiveEntries,
       explicitNotes: evidence.explicitNotes,
+      pinnedNoteIds,
       allowedEvidencePaths,
       hasCheckpointFiles: evidence.checkpointFiles.length > 0,
       source: {

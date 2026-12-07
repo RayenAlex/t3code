@@ -1,4 +1,5 @@
 import { pipe } from "effect/Function";
+import { RESERVED_MEMORY_APP_CONTEXT_KEYS } from "../../memory/MemoryDeliveryState.ts";
 import * as DocumentText from "../../provider/DocumentText.ts";
 import { brokenRuntimeError } from "../../provider/providerCompatibility.ts";
 import {
@@ -2348,9 +2349,14 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
           function* (threadId: string) {
             const context = (yield* Ref.get(additionalContextByThread)).get(threadId);
             if (!context) return;
+            // Memory snapshots are redelivered via TurnMemoryDelivery with nonce CAS, never from Codex's in-memory cache.
+            const filteredEntries = Object.entries(context).filter(
+              ([key]) => !RESERVED_MEMORY_APP_CONTEXT_KEYS.has(key),
+            );
+            if (filteredEntries.length === 0) return;
             yield* client.request("thread/inject_items", {
               threadId,
-              items: Object.entries(context).map(([key, entry]) =>
+              items: filteredEntries.map(([key, entry]) =>
                 entry.kind === "untrusted"
                   ? {
                       type: "message",

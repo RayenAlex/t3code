@@ -28,6 +28,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
+import { hasMemoryExposureInAncestryInTx } from "../memory/MemoryIsolation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const DEFAULT_LOCAL_ENVIRONMENT_ID = "environment:local" as EnvironmentId;
@@ -727,59 +728,15 @@ const make = Effect.gen(function* () {
   const assertSafeForGuestShare: ProjectMemoryAccessPolicy["Service"]["assertSafeForGuestShare"] =
     Effect.fn("ProjectMemoryAccessPolicy.assertSafeForGuestShare")(function* (threadId) {
       yield* Effect.gen(function* () {
-        const { threadIds, rootProjectId } = yield* collectThreadAncestry(threadId);
-        for (const candidateId of threadIds) {
-          const snapshotRows = yield* sql<{ readonly found: number }>`
-            SELECT 1 AS found
-            FROM project_memory_frozen_snapshots
-            WHERE thread_id = ${candidateId}
-              AND entry_count > 0
-              AND (delivery_state <> 'dropped' OR last_delivered_at IS NOT NULL)
-            LIMIT 1
-          `;
-          if (snapshotRows.length > 0) {
-            return yield* new ProjectMemoryError({
-              code: "access_denied",
-              message: "Threads whose history contains project memory cannot be guest-shared.",
-              ...(rootProjectId === undefined ? {} : { projectId: rootProjectId }),
-              denialReason: "guest_share",
-            });
-          }
-
-          const noteRows = yield* sql<{ readonly found: number }>`
-            SELECT 1 AS found
-            FROM project_memory_notes
-            WHERE thread_id = ${candidateId}
-            LIMIT 1
-          `;
-          if (noteRows.length > 0) {
-            return yield* new ProjectMemoryError({
-              code: "access_denied",
-              message: "Threads whose history contains project memory cannot be guest-shared.",
-              ...(rootProjectId === undefined ? {} : { projectId: rootProjectId }),
-              denialReason: "guest_share",
-            });
-          }
-
-          const toolRows = yield* sql<{ readonly found: number }>`
-            SELECT 1 AS found
-            FROM orchestration_v2_projection_turn_items
-            WHERE thread_id = ${candidateId}
-              AND type = 'dynamic_tool'
-              AND (
-                json_extract(payload_json, '$.toolName') LIKE '%t3_project_memory_%'
-                OR json_extract(payload_json, '$.input.name') LIKE '%t3_project_memory_%'
-              )
-            LIMIT 1
-          `;
-          if (toolRows.length > 0) {
-            return yield* new ProjectMemoryError({
-              code: "access_denied",
-              message: "Threads whose history contains project memory cannot be guest-shared.",
-              ...(rootProjectId === undefined ? {} : { projectId: rootProjectId }),
-              denialReason: "guest_share",
-            });
-          }
+        const { rootProjectId } = yield* collectThreadAncestry(threadId);
+        const exposed = yield* hasMemoryExposureInAncestryInTx(sql, threadId);
+        if (exposed) {
+          return yield* new ProjectMemoryError({
+            code: "access_denied",
+            message: "Threads whose history contains memory cannot be guest-shared.",
+            ...(rootProjectId === undefined ? {} : { projectId: rootProjectId }),
+            denialReason: "guest_share",
+          });
         }
       }).pipe(
         NodeSqliteClient.readOnly,

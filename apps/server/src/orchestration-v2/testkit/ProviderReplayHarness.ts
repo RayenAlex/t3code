@@ -62,6 +62,8 @@ import * as ProviderTurnStartServiceTestkit from "../ProviderTurnStartService.te
 import * as McpAppModelContext from "../../mcpApps/McpAppModelContext.ts";
 import * as ProjectMemoryAccessPolicy from "../../projectMemory/ProjectMemoryAccessPolicy.ts";
 import * as ProjectMemoryService from "../../projectMemory/ProjectMemoryService.ts";
+import * as UserMemoryAccessPolicy from "../../userMemory/UserMemoryAccessPolicy.ts";
+import * as UserMemoryService from "../../userMemory/UserMemoryService.ts";
 import * as PreviewAgentActivity from "../../preview/PreviewAgentActivity.ts";
 import * as RunExecutionService from "../RunExecutionService.ts";
 import * as RunFinalizationService from "../RunFinalizationService.ts";
@@ -467,6 +469,8 @@ export function layerWithRegistry<Error>(
   const layerProjectMemoryProvided = Layer.mergeAll(
     ProjectMemoryService.layer,
     ProjectMemoryAccessPolicy.layer,
+    UserMemoryService.layer,
+    UserMemoryAccessPolicy.layer,
   ).pipe(Layer.provide(Layer.mergeAll(layerDatabase, layerServerConfig, layerServerSettings)));
   const layerProviderSwitchServiceProvided = ProviderSwitchService.layer.pipe(
     Layer.provide(layerProvidedRegistry),

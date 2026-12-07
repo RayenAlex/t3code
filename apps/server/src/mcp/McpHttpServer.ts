@@ -89,6 +89,8 @@ import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import * as ProjectHandlers from "./toolkits/project/handlers.ts";
 import { ProjectMemoryToolkit } from "./toolkits/projectMemory/tools.ts";
 import * as ProjectMemoryHandlers from "./toolkits/projectMemory/handlers.ts";
+import { UserMemoryToolkit } from "./toolkits/userMemory/tools.ts";
+import * as UserMemoryHandlers from "./toolkits/userMemory/handlers.ts";
 import { AttachmentToolkit } from "./toolkits/attachment/tools.ts";
 import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
@@ -1580,6 +1582,11 @@ export const layerProjectMemoryToolkit = toolkitRegistration(
   ProjectMemoryHandlers.layer,
 );
 
+export const layerUserMemoryToolkit = toolkitRegistration(
+  UserMemoryToolkit,
+  UserMemoryHandlers.layer,
+);
+
 // Reports may name any tool this server advertises, read when a report arrives.
 const layerFeedbackToolkit = toolkitRegistration(FeedbackToolkit, FeedbackHandlers.layer).pipe(
   Layer.provide(
@@ -1656,6 +1663,7 @@ export const layerTools = Layer.mergeAll(
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerProjectMemoryToolkit,
+  layerUserMemoryToolkit,
   layerFeedbackToolkit,
   layerEnvironmentToolkit,
   layerThemeToolkit,

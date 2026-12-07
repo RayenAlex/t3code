@@ -869,6 +869,9 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
               categoryCounts: deltaCounts satisfies ProjectMemoryCategoryCounts,
               appliedAt: DateTime.formatIso(yield* DateTime.now),
             });
+          } else if (committed.outcome === "rollback_pending") {
+            fallbackOutcome = "retrying";
+            return;
           } else {
             fallbackOutcome = committed.outcome === "applied" ? "skipped" : committed.outcome;
           }

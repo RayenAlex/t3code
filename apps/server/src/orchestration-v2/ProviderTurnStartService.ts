@@ -55,9 +55,7 @@ import {
 } from "../workspace/restoreMissingWorktree.ts";
 import type * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as EventSink from "./EventSink.ts";
-import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
-import * as ProjectMemoryDelivery from "../projectMemory/ProjectMemoryDelivery.ts";
-import * as ProjectMemoryService from "../projectMemory/ProjectMemoryService.ts";
+import * as TurnMemoryDelivery from "./TurnMemoryDelivery.ts";
 import * as ProviderUsageAnalytics from "../telemetry/ProviderUsageAnalytics.ts";
 import * as ContextHandoffService from "./ContextHandoffService.ts";
 import { canForkBusySourceNatively, isActiveRun } from "./CommandPolicy.ts";
@@ -439,14 +437,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
-    const projectMemory = yield* Effect.serviceOption(ProjectMemoryService.ProjectMemoryService);
-    const projectMemoryAccessPolicy = yield* Effect.serviceOption(
-      ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy,
-    );
-    const projectMemoryDeps: ProjectMemoryDelivery.ProjectMemoryDeliveryDeps = {
-      projectMemory,
-      accessPolicy: projectMemoryAccessPolicy,
-    };
+    const turnMemoryDeps = yield* TurnMemoryDelivery.resolveTurnMemoryDeliveryDeps;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1603,8 +1594,9 @@ export const layer: Layer.Layer<
           missedRuns,
           missedRunIds,
           budget: Effect.gen(function* () {
-            const additionalContextBytes =
-              yield* ProjectMemoryDelivery.estimateTurnProjectMemoryBytes(projectMemoryDeps, {
+            const additionalContextBytes = yield* TurnMemoryDelivery.estimateTurnMemoryBytes(
+              turnMemoryDeps,
+              {
                 projectId: projection.thread.projectId,
                 threadId: projection.thread.id,
                 providerThread: loadedProviderThread,
@@ -1619,7 +1611,8 @@ export const layer: Layer.Layer<
                     : { scheduledTaskId: message.scheduledTaskId }),
                 },
                 freshContext: run.freshContext === true,
-              });
+              },
+            );
             return handoffBudget({
               tokenCap,
               modelContextWindow,
@@ -2521,14 +2514,14 @@ export const layer: Layer.Layer<
           ? {}
           : { scheduledTaskId: message.scheduledTaskId }),
       };
-      yield* ProjectMemoryDelivery.handleClearSlashCommandForProjectMemory(projectMemoryDeps, {
+      yield* TurnMemoryDelivery.handleTurnMemoryClearSlashCommand(turnMemoryDeps, {
         projectId: projection.thread.projectId,
         threadId: projection.thread.id,
         providerThread: runningProviderThread,
         message: turnMessageForMemory,
       });
       if (!(manualResume && unsentResumeMessage === undefined)) {
-        yield* ProjectMemoryDelivery.prepareTurnProjectMemoryDelivery(projectMemoryDeps, {
+        yield* TurnMemoryDelivery.prepareTurnMemoryDelivery(turnMemoryDeps, {
           projectId: projection.thread.projectId,
           threadId: projection.thread.id,
           providerThread: runningProviderThread,
@@ -2718,6 +2711,10 @@ export const layer: Layer.Layer<
         function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           error: ProviderAdapter.ProviderAdapterV2Error,
+          onMemoryPrepared?: (recovered: {
+            readonly providerThread: OrchestrationV2ProviderThread;
+            readonly preparedMemory: TurnMemoryDelivery.PreparedTurnMemoryDelivery;
+          }) => Effect.Effect<void>,
         ) {
           if (
             resumeFellBack ||
@@ -2806,8 +2803,8 @@ export const layer: Layer.Layer<
             deliveredItemIds: freshContext.deliveredItemIds,
             retryHandoff: yield* prepareRetryHandoff(freshContext),
           };
-          const recoveredMemory = yield* ProjectMemoryDelivery.prepareTurnProjectMemoryDelivery(
-            projectMemoryDeps,
+          const recoveredMemory = yield* TurnMemoryDelivery.prepareTurnMemoryDelivery(
+            turnMemoryDeps,
             {
               projectId: projection.thread.projectId,
               threadId: projection.thread.id,
@@ -2823,19 +2820,39 @@ export const layer: Layer.Layer<
             },
           );
           const baseAppContext = (turnInput.appContext ?? []).filter(
-            (entry) => entry.key !== ProjectMemoryDelivery.PROJECT_MEMORY_APP_CONTEXT_KEY,
+            (entry) => !TurnMemoryDelivery.RESERVED_MEMORY_APP_CONTEXT_KEYS.has(entry.key),
           );
-          const recoveredAppContext = ProjectMemoryDelivery.mergeProjectMemoryIntoAppContext(
+          const recoveredAppContext = TurnMemoryDelivery.mergeTurnMemoryIntoAppContext(
             baseAppContext,
-            recoveredMemory.entry,
+            recoveredMemory,
           );
           const { appContext: _previousAppContext, ...turnInputWithoutAppContext } = turnInput;
+          // Publish recovered thread + memory reservation BEFORE starting the turn so an early turn.terminal
+          // settles the new deliveryNonce rather than the stale pre-recovery reservation.
+          if (onMemoryPrepared !== undefined) {
+            yield* onMemoryPrepared({
+              providerThread: recoveredThread,
+              preparedMemory: recoveredMemory,
+            });
+          }
           yield* startWithHandoffs({
             ...turnInputWithoutAppContext,
             providerThread: recoveredThread,
             ...(recoveredAppContext.length === 0 ? {} : { appContext: recoveredAppContext }),
-          });
-          return recoveredThread;
+          }).pipe(
+            Effect.onError(() =>
+              TurnMemoryDelivery.rollbackPreparedTurnMemoryPending(turnMemoryDeps, {
+                projectId: projection.thread.projectId,
+                threadId: projection.thread.id,
+                providerThread: recoveredThread,
+                prepared: recoveredMemory,
+              }),
+            ),
+          );
+          return {
+            providerThread: recoveredThread,
+            preparedMemory: recoveredMemory,
+          };
         },
         Effect.mapError((cause) =>
           cause._tag === "ProviderAdapterTurnStartError"

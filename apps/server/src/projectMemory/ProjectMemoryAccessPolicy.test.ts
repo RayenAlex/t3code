@@ -170,6 +170,8 @@ import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
 import { layerWsRpc } from "../ws.ts";
 import * as ProjectMemoryAccessPolicy from "./ProjectMemoryAccessPolicy.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import * as UserMemoryAccessPolicy from "../userMemory/UserMemoryAccessPolicy.ts";
+import * as UserMemoryService from "../userMemory/UserMemoryService.ts";
 
 const DEFAULT_ENV = EnvironmentId.make("environment:local");
 const PROVIDER_INSTANCE = ProviderInstanceId.make("codex");
@@ -1661,13 +1663,19 @@ it.effect(
           Layer.provide(layerManagedFolders),
         ),
         ProjectMemoryService.layer.pipe(Layer.provide(layerSettings)),
+        UserMemoryAccessPolicy.layer.pipe(Layer.provide(layerSettings)),
+        UserMemoryService.layer.pipe(Layer.provide(layerSettings)),
         layerManagedFolders,
         layerThreads,
       );
       const serverCtx = yield* Layer.build(mcpDepsLayer);
 
       const mcpServerLayer = McpHttpServer.layerMcpTransport(
-        Layer.mergeAll(McpHttpServer.layerProjectMemoryToolkit, McpHttpServer.layerToolSearch),
+        Layer.mergeAll(
+          McpHttpServer.layerProjectMemoryToolkit,
+          McpHttpServer.layerUserMemoryToolkit,
+          McpHttpServer.layerToolSearch,
+        ),
       ).pipe(
         Layer.provide(Layer.succeedContext(serverCtx)),
         Layer.provide(
@@ -1775,11 +1783,23 @@ it.effect(
           };
         });
 
-      // External OAuth client never sees project memory tools and cannot invoke directly or via tool_call.
+      // External OAuth client never sees project or user memory tools and cannot invoke directly or via tool_call.
       const oauthList = yield* callMcp("oauth", "tools/list", {});
       const oauthNames = (oauthList.result?.tools ?? []).map((tool) => tool.name);
-      assert.isFalse(oauthNames.includes("t3_project_memory_note_read"));
-      assert.isFalse(oauthNames.includes("t3_project_memory_note_write"));
+      for (const hiddenTool of [
+        "t3_project_memory_note_read",
+        "t3_project_memory_search",
+        "t3_project_memory_get",
+        "t3_project_memory_note_write",
+        "t3_project_memory_pin",
+        "t3_project_memory_delete",
+        "t3_user_memory_search",
+        "t3_user_memory_get",
+        "t3_user_memory_write",
+        "t3_user_memory_delete",
+      ]) {
+        assert.isFalse(oauthNames.includes(hiddenTool), `OAuth should not see ${hiddenTool}`);
+      }
 
       const oauthDirect = yield* callMcp("oauth", "tools/call", {
         name: "t3_project_memory_note_write",
@@ -1866,6 +1886,66 @@ it.effect(
       assert.isFalse(Boolean(directRead.result?.isError));
       const readText = directRead.result?.content?.[0]?.text ?? "";
       assert.isTrue(readText.includes("Direct note") && readText.includes("Proxy note"));
+
+      // Scratch thread is allowed to use User Memory tools end-to-end while still blocked from Project Memory.
+      const scratchUmWrite = yield* callMcp("scratch", "tools/call", {
+        name: "t3_user_memory_write",
+        arguments: { title: "Concise replies", body: "Keep answers brief.", pinned: true },
+      });
+      assert.isFalse(Boolean(scratchUmWrite.result?.isError));
+      const scratchUmSearch = yield* callMcp("scratch", "tools/call", {
+        name: "t3_user_memory_search",
+        arguments: { query: "Concise" },
+      });
+      assert.isFalse(Boolean(scratchUmSearch.result?.isError));
+      assert.include(scratchUmSearch.result?.content?.[0]?.text ?? "", "Concise replies");
+
+      // Guest / Webhook / LinkOrigin / Linked external callers are blocked from User Memory tools.
+      for (const blockedToken of ["linkedClient", "guest", "webhook", "link"]) {
+        const deniedUm = yield* callMcp(blockedToken, "tools/call", {
+          name: "t3_user_memory_search",
+          arguments: { query: "Concise" },
+        });
+        assert.isTrue(deniedUm.result?.isError === true || deniedUm.error !== undefined);
+      }
+
+      // Authorized normal thread exercises search/get/pin/delete end-to-end over HTTP MCP.
+      const seededEntry = yield* memory.add({
+        projectId: projectNormal,
+        category: "DECISIONS",
+        title: "Use Effect SQLite",
+        body: "All server stores use Effect SQLite transactions.",
+        source: { kind: "manual", projectId: projectNormal },
+      });
+      const pmSearch = yield* callMcp("normal", "tools/call", {
+        name: "t3_project_memory_search",
+        arguments: { query: "Effect SQLite" },
+      });
+      assert.isFalse(Boolean(pmSearch.result?.isError));
+      assert.include(pmSearch.result?.content?.[0]?.text ?? "", seededEntry.entry!.id);
+
+      const pmGet = yield* callMcp("normal", "tools/call", {
+        name: "t3_project_memory_get",
+        arguments: { entryIds: [seededEntry.entry!.id] },
+      });
+      assert.isFalse(Boolean(pmGet.result?.isError));
+      assert.include(pmGet.result?.content?.[0]?.text ?? "", "All server stores use Effect SQLite");
+
+      const pmPin = yield* callMcp("normal", "tools/call", {
+        name: "t3_project_memory_pin",
+        arguments: { entryId: seededEntry.entry!.id, pinned: true },
+      });
+      assert.isFalse(Boolean(pmPin.result?.isError));
+
+      const pmDelete = yield* callMcp("normal", "tools/call", {
+        name: "t3_project_memory_delete",
+        arguments: {
+          entryId: seededEntry.entry!.id,
+          confirmPinned: true,
+          reason: "Verified replaced in test.",
+        },
+      });
+      assert.isFalse(Boolean(pmDelete.result?.isError));
 
       // Pre-write live attribution re-resolution for MCP note write (Scratch -> moved to projectNormal).
       liveThreads.set(scratchThread, projectNormal);
