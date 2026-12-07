@@ -8052,6 +8052,27 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       );
     });
 
+  // Another fetch in the same repository, such as the background status
+  // poll, can win the race for a remote-tracking ref. The loser fails, but
+  // the ref is free again by the time a rerun needs it, so retry once.
+  const executeGitFetchWithRefLockRetry = (
+    operation: string,
+    cwd: string,
+    args: readonly string[],
+    options: ExecuteGitOptions,
+  ) => {
+    const run = executeGitWithStableDiagnostics(operation, cwd, args, {
+      ...options,
+      allowNonZeroExit: true,
+    });
+    return run.pipe(
+      Effect.filterOrElse(
+        (result) => !(result.exitCode !== 0 && isRefLockFailure(result.stderr)),
+        (_result) => run,
+      ),
+    );
+  };
+
   const fetchRemote = Effect.fn("fetchRemote")(function* (input: GitVcsDriver.GitFetchRemoteInput) {
     const args = ["fetch", "--quiet", "--", input.remoteName];
     const options = {
@@ -8059,26 +8080,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       fallbackErrorDetail: `git fetch ${input.remoteName} failed`,
       timeoutMs: FETCH_REMOTE_TIMEOUT_MS,
     };
-    // Another fetch in the same repository, such as the background status
-    // poll, can win the race for a remote-tracking ref. The loser fails, but
-    // the ref is free again by the time a rerun needs it, so retry once.
-    const runFetch = (fetchArgs: readonly string[]) => {
-      const run = executeGitWithStableDiagnostics(
-        "GitVcsDriver.fetchRemote",
-        input.cwd,
-        fetchArgs,
-        {
-          ...options,
-          allowNonZeroExit: true,
-        },
-      );
-      return run.pipe(
-        Effect.filterOrElse(
-          (result) => !(result.exitCode !== 0 && isRefLockFailure(result.stderr)),
-          (_result) => run,
-        ),
-      );
-    };
+    const runFetch = (fetchArgs: readonly string[]) =>
+      executeGitFetchWithRefLockRetry("GitVcsDriver.fetchRemote", input.cwd, fetchArgs, options);
     const fetchAll = runFetch(args).pipe(
       Effect.flatMap((result) =>
         result.exitCode === 0
@@ -8217,17 +8220,47 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       return resolved.exitCode === 0 ? { commitSha: resolved.stdout.trim(), remoteRefName } : null;
     });
 
+  const fetchRemoteTrackingBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteTrackingBranch"] =
+    Effect.fn("fetchRemoteTrackingBranch")(function* (input) {
+      // Storage cleanup runs this every sweep, and a killed fetch strands a `tmp_pack_*`.
+      const args = [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        "--",
+        input.remoteName,
+        `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`,
+      ];
+      const result = yield* executeGitFetchWithRefLockRetry(
+        "GitVcsDriver.fetchRemoteTrackingBranch",
+        input.cwd,
+        args,
+        { timeoutMs: FETCH_REMOTE_TIMEOUT_MS },
+      );
+      if (result.exitCode === 0) return;
+      const reason = classifyGitFailure(result.stderr);
+      return yield* new GitCommandError({
+        ...gitCommandContext({
+          operation: "GitVcsDriver.fetchRemoteTrackingBranch",
+          cwd: input.cwd,
+          args,
+        }),
+        ...(reason === null ? {} : { reason }),
+        detail: fetchFailureDetail(result.stderr) ?? gitFailureDetail(reason),
+        ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
+        stdoutLength: result.stdout.length,
+        stderrLength: result.stderr.length,
+      });
+    });
+
   const fetchRemoteBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteBranch"] = Effect.fn(
     "fetchRemoteBranch",
   )(function* (input) {
-    yield* runGit("GitVcsDriver.fetchRemoteBranch.fetch", input.cwd, [
-      "fetch",
-      "--quiet",
-      "--no-tags",
-      "--",
-      input.remoteName,
-      `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`,
-    ]);
+    yield* fetchRemoteTrackingBranch({
+      cwd: input.cwd,
+      remoteName: input.remoteName,
+      remoteBranch: input.remoteBranch,
+    });
 
     const localBranchAlreadyExists = yield* branchExists(input.cwd, input.localBranch);
     const targetRef = `${input.remoteName}/${input.remoteBranch}`;
@@ -8245,39 +8278,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       { writesSharedConfig: true },
     );
   });
-
-  const fetchRemoteTrackingBranch: GitVcsDriver.GitVcsDriver["Service"]["fetchRemoteTrackingBranch"] =
-    Effect.fn("fetchRemoteTrackingBranch")(function* (input) {
-      // Storage cleanup runs this every sweep, and a killed fetch strands a `tmp_pack_*`.
-      const args = [
-        "fetch",
-        "--quiet",
-        "--no-tags",
-        "--",
-        input.remoteName,
-        `+refs/heads/${input.remoteBranch}:refs/remotes/${input.remoteName}/${input.remoteBranch}`,
-      ];
-      const result = yield* executeGitWithStableDiagnostics(
-        "GitVcsDriver.fetchRemoteTrackingBranch",
-        input.cwd,
-        args,
-        { timeoutMs: FETCH_REMOTE_TIMEOUT_MS, allowNonZeroExit: true },
-      );
-      if (result.exitCode === 0) return;
-      const reason = classifyGitFailure(result.stderr);
-      return yield* new GitCommandError({
-        ...gitCommandContext({
-          operation: "GitVcsDriver.fetchRemoteTrackingBranch",
-          cwd: input.cwd,
-          args,
-        }),
-        ...(reason === null ? {} : { reason }),
-        detail: fetchFailureDetail(result.stderr) ?? gitFailureDetail(reason),
-        ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
-        stdoutLength: result.stdout.length,
-        stderrLength: result.stderr.length,
-      });
-    });
 
   const setBranchUpstream: GitVcsDriver.GitVcsDriver["Service"]["setBranchUpstream"] = Effect.fn(
     "setBranchUpstream",

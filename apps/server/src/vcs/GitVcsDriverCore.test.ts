@@ -1768,7 +1768,20 @@ it.effect.each([
   ),
 );
 
-it.effect("retries a fetch that lost a ref update to another Git process", () =>
+it.effect.each([
+  {
+    name: "fetchRemote",
+    stderr: "error: fetching ref refs/remotes/origin/main failed: incorrect old value provided",
+    run: (driver: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
+      driver.fetchRemote({ cwd, remoteName: "origin", refName: "main" }),
+  },
+  {
+    name: "fetchRemoteTrackingBranch",
+    stderr: "error: cannot lock ref 'refs/remotes/origin/main': is at abc but expected def",
+    run: (driver: GitVcsDriver.GitVcsDriver["Service"], cwd: string) =>
+      driver.fetchRemoteTrackingBranch({ cwd, remoteName: "origin", remoteBranch: "main" }),
+  },
+] as const)("retries $name after losing a ref update to another Git process", (scenario) =>
   Effect.gen(function* () {
     const attempts = yield* Ref.make(0);
     const spawner = ChildProcessSpawner.make((command) =>
@@ -1781,11 +1794,7 @@ it.effect("retries a fetch that lost a ref update to another Git process", () =>
         return ChildProcessSpawner.makeHandle({
           ...makeNonRepositoryHandle(),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
-          stderr: Stream.encodeText(
-            Stream.make(
-              "error: fetching ref refs/remotes/origin/main failed: incorrect old value provided",
-            ),
-          ),
+          stderr: Stream.encodeText(Stream.make(scenario.stderr)),
         });
       }),
     );
@@ -1793,7 +1802,7 @@ it.effect("retries a fetch that lost a ref update to another Git process", () =>
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
     );
     const cwd = yield* makeTmpDir();
-    yield* driver.fetchRemote({ cwd, remoteName: "origin", refName: "main" });
+    yield* scenario.run(driver, cwd);
     assert.equal(yield* Ref.get(attempts), 2);
   }).pipe(
     Effect.provide(
