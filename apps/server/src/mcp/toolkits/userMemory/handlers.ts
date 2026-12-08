@@ -94,6 +94,7 @@ export const layer = McpToolAccess.toLayer(UserMemoryToolkit, {
         .getEntriesByIds({
           environmentId: caller.environmentId,
           threadId: caller.threadId,
+          originProjectId: caller.originProjectId,
           entryIds: input.entryIds,
         })
         .pipe(Effect.mapError(mapUserMemoryError));

@@ -1,7 +1,6 @@
 import {
-  DEFAULT_USER_MEMORY_MODE,
   type EnvironmentId,
-  type ProjectId,
+  ProjectId,
   type ProjectMemoryDeliveryState,
   type ProviderInstanceId,
   type ProviderThreadId,
@@ -30,12 +29,12 @@ import {
   UserMemoryEntryId,
   UserMemoryError,
   type UserMemoryFrozenSnapshot,
-  type UserMemoryMode,
   UserMemorySource,
   UserMemoryTombstoneId,
   utf8ByteLength,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { resolveUserMemoryMode } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
@@ -1035,6 +1034,7 @@ export class UserMemoryService extends Context.Service<
     readonly getEntriesByIds: (input: {
       readonly environmentId?: EnvironmentId;
       readonly threadId?: ThreadId;
+      readonly originProjectId?: ProjectId | null;
       readonly entryIds: ReadonlyArray<UserMemoryEntryId>;
       readonly updateRecalledAt?: boolean;
     }) => Effect.Effect<UserMemoryGetByIdsResult, UserMemoryError>;
@@ -1160,11 +1160,31 @@ const make = Effect.gen(function* () {
     return DEFAULT_LOCAL_ENVIRONMENT_ID;
   });
 
-  const readUserMemoryMode = Effect.fnUntraced(function* () {
+  const readThreadProjectId = Effect.fnUntraced(function* (threadId: ThreadId) {
+    const rows = yield* sql<{ readonly projectId: string }>`
+      SELECT project_id AS "projectId"
+      FROM orchestration_v2_projection_threads
+      WHERE thread_id = ${threadId}
+      LIMIT 1
+    `.pipe(Effect.mapError(mapStorageError("Failed to read thread project attribution.")));
+    const projectId = rows[0]?.projectId;
+    return projectId !== undefined && projectId.length > 0 ? ProjectId.make(projectId) : null;
+  });
+
+  const readUserMemoryMode = Effect.fnUntraced(function* (input: {
+    readonly originProjectId?: ProjectId | null | undefined;
+    readonly threadId?: ThreadId | undefined;
+  }) {
+    const projectId =
+      input.originProjectId !== undefined
+        ? input.originProjectId
+        : input.threadId !== undefined
+          ? yield* readThreadProjectId(input.threadId)
+          : null;
     const settings = yield* serverSettings.getSettings.pipe(
       Effect.mapError(mapStorageError("Failed to read user memory settings.")),
     );
-    return (settings.userMemoryMode ?? DEFAULT_USER_MEMORY_MODE) as UserMemoryMode;
+    return resolveUserMemoryMode(settings, projectId).mode;
   });
 
   const readStateOptional = (environmentId: EnvironmentId) =>
@@ -1743,7 +1763,10 @@ const make = Effect.gen(function* () {
     if (uniqueIds.length === 0) {
       return { entries: [], missingEntryIds: [] } satisfies UserMemoryGetByIdsResult;
     }
-    const mode = yield* readUserMemoryMode();
+    const mode = yield* readUserMemoryMode({
+      originProjectId: input.originProjectId,
+      threadId: input.threadId,
+    });
     const shouldWriteRecall = input.updateRecalledAt !== false && mode === "auto";
 
     return yield* sql
@@ -1794,7 +1817,10 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const environmentId = yield* resolveEnvironmentId(input.environmentId);
     const now = yield* nowIso;
-    const mode = yield* readUserMemoryMode();
+    const mode = yield* readUserMemoryMode({
+      originProjectId: input.originProjectId,
+      threadId: input.threadId,
+    });
     if (mode !== "auto") {
       return yield* new UserMemoryError({
         code: "mode_disabled",
@@ -2165,7 +2191,10 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const environmentId = yield* resolveEnvironmentId(input.environmentId);
     const now = yield* nowIso;
-    const mode = yield* readUserMemoryMode();
+    const mode = yield* readUserMemoryMode({
+      originProjectId: input.originProjectId,
+      threadId: input.threadId,
+    });
     if (mode !== "auto") {
       return yield* new UserMemoryError({
         code: "mode_disabled",

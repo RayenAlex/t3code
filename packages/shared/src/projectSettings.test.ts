@@ -13,6 +13,7 @@ import {
   resolveProjectMemoryMode,
   resolveProjectSettings,
   resolveSendEnvMode,
+  resolveUserMemoryMode,
   resolveWorktreeCleanup,
 } from "./projectSettings.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
@@ -476,6 +477,75 @@ describe("resolveProjectMemoryMode", () => {
     expect(resolved.settings.projectMemoryMode).toBe("read-only");
     expect(resolved.sources.projectMemoryMode).toBe("environment");
     expect(resolveProjectMemoryMode(malformed, projectId)).toEqual({
+      mode: "read-only",
+      source: "environment",
+      origin: "inherit",
+      explicitOff: false,
+    });
+  });
+});
+
+describe("resolveUserMemoryMode", () => {
+  it("resolves environment defaults, per-project overrides, null fallback, and override clearing", () => {
+    expect(resolveUserMemoryMode(DEFAULT_SERVER_SETTINGS, projectId)).toEqual({
+      mode: "auto",
+      source: "environment",
+      origin: "default",
+      explicitOff: false,
+    });
+    expect(resolveUserMemoryMode(DEFAULT_SERVER_SETTINGS, null)).toEqual({
+      mode: "auto",
+      source: "environment",
+      origin: "default",
+      explicitOff: false,
+    });
+
+    const projectOff = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      projectSettingsOverrides: {
+        [projectId]: { userMemoryMode: "off" },
+      },
+    });
+    expect(resolveProjectSettings(projectOff, projectId).settings.userMemoryMode).toBe("off");
+    expect(resolveProjectSettings(projectOff, projectId).sources.userMemoryMode).toBe("project");
+    expect(resolveUserMemoryMode(projectOff, projectId)).toEqual({
+      mode: "off",
+      source: "project",
+      origin: "project",
+      explicitOff: true,
+    });
+    expect(resolveUserMemoryMode(projectOff, otherProjectId)).toEqual({
+      mode: "auto",
+      source: "environment",
+      origin: "default",
+      explicitOff: false,
+    });
+    expect(resolveUserMemoryMode(projectOff, null)).toEqual({
+      mode: "auto",
+      source: "environment",
+      origin: "default",
+      explicitOff: false,
+    });
+
+    const cleared = applyServerSettingsPatch(projectOff, {
+      projectSettingsOverrides: {
+        [projectId]: clearProjectSettingsOverrides(projectOff, projectId, ["userMemoryMode"]),
+      },
+    });
+    expect(resolveUserMemoryMode(cleared, projectId)).toEqual({
+      mode: "auto",
+      source: "environment",
+      origin: "default",
+      explicitOff: false,
+    });
+
+    const malformed = {
+      ...DEFAULT_SERVER_SETTINGS,
+      userMemoryMode: "read-only" as const,
+      projectSettingsOverrides: {
+        [projectId]: { userMemoryMode: null } as never,
+      },
+    };
+    expect(resolveUserMemoryMode(malformed, projectId)).toEqual({
       mode: "read-only",
       source: "environment",
       origin: "inherit",

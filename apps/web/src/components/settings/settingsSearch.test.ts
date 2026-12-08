@@ -81,7 +81,7 @@ describe("searchSettings", () => {
     expect(searchSettings("user memory")[0]).toMatchObject({
       id: "user-memory-mode",
       to: "/settings/threads",
-      scope: "environment-defaults",
+      scope: "project-defaults",
     });
   });
 

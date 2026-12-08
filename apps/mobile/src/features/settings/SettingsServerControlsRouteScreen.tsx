@@ -409,29 +409,27 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                   />
                 </SettingsSection>
                 <AutoSettleSettingsRows write={write} pending={pendingWrites > 0} />
-                {projectSelected ? null : (
-                  <SettingsSection
-                    title={gt`User memory`}
-                    footer={gt`Remember cross-project user preferences and habits across local workspaces.`}
-                    trailing={
-                      pendingWrites === 0 && uniform("userMemoryMode") === null ? (
-                        <MixedValuesLabel projectSelected={false} />
-                      ) : null
-                    }
-                  >
-                    {USER_MEMORY_MODE_OPTIONS.map((option, index) => (
-                      <SettingsChoiceRow
-                        key={option.mode}
-                        label={m(option.label)}
-                        description={m(option.description)}
-                        selected={uniform("userMemoryMode") === option.mode}
-                        separated={index > 0}
-                        disabled={disabledFor("userMemoryMode")}
-                        onPress={() => write({ userMemoryMode: option.mode })}
-                      />
-                    ))}
-                  </SettingsSection>
-                )}
+                <SettingsSection
+                  title={gt`User memory`}
+                  footer={gt`Remember cross-project user preferences and habits across local workspaces.`}
+                  trailing={
+                    pendingWrites === 0 && uniform("userMemoryMode") === null ? (
+                      <MixedValuesLabel projectSelected={projectSelected} />
+                    ) : null
+                  }
+                >
+                  {USER_MEMORY_MODE_OPTIONS.map((option, index) => (
+                    <SettingsChoiceRow
+                      key={option.mode}
+                      label={m(option.label)}
+                      description={m(option.description)}
+                      selected={uniform("userMemoryMode") === option.mode}
+                      separated={index > 0}
+                      disabled={disabledFor("userMemoryMode")}
+                      onPress={() => write({ userMemoryMode: option.mode })}
+                    />
+                  ))}
+                </SettingsSection>
               </>
             ) : null}
 
