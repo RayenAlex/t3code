@@ -1218,6 +1218,7 @@ it.effect(
         Layer.mock(AnalyticsService.AnalyticsService)({}),
         Layer.mock(AntigravityInstallation.AntigravityInstallation)({
           managedDirectory: "/unused",
+          supported: true,
         }),
         Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
         Layer.mock(CheckpointDiffQuery.CheckpointDiffQuery)({}),
