@@ -1402,6 +1402,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "mcpServers",
   "disabledSkills",
   "projectMemoryMode",
+  "userMemoryMode",
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1447,6 +1448,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
   projectMemoryMode: Schema.optionalKey(ProjectMemoryMode),
+  userMemoryMode: Schema.optionalKey(UserMemoryMode),
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 

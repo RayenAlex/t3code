@@ -2,10 +2,13 @@ import {
   type AgentToolsList,
   type AgentToolsMcpServer,
   type AgentToolsSkill,
+  type McpServerConfig,
+  type McpServerVariable,
   mcpServerTransportSummary,
   type ProjectId,
   type ProviderInstanceId,
   type ResolvedMcpServer,
+  type SafeDataSettings,
   type ServerProvider,
   type ServerSettings,
   type ThreadToolOverrides,
@@ -14,6 +17,119 @@ import { applyThreadToolOverrides, isSkillDisabled } from "@t3tools/shared/agent
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
 import type { McpProviderSessionTools } from "@t3tools/provider-core/server/mcpSession";
+
+const SAFE_DATA_MCP_SERVER_NAME = "safe-data";
+const DEFAULT_SAFE_DATA_BRIDGE_COMMAND = "safe-data-mcp-bridge";
+const DAEMON_EXECUTABLE_PATTERN = /^(.*[\\/])?safe-data-daemon(\.exe|\.cmd|\.bat)?$/i;
+const LAUNCHER_PREFIX_PATTERN = /^(?:uv|python(?:\d+(?:\.\d+)*)?|py|poetry|pipx)(?:\.exe)?\s/i;
+
+function splitCommandTokens(raw: string): ReadonlyArray<string> {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let index = 0; index < raw.length; index += 1) {
+    const ch = raw[index]!;
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        tokens.push(current);
+        current = "";
+      }
+      continue;
+    }
+    current += ch;
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
+function replaceDaemonTokenWithBridge(token: string): string | null {
+  const match = DAEMON_EXECUTABLE_PATTERN.exec(token);
+  if (match) {
+    return `${match[1] ?? ""}${DEFAULT_SAFE_DATA_BRIDGE_COMMAND}${match[2] ?? ""}`;
+  }
+  if (token === "safe_data_daemon.daemon") {
+    return "safe_data_daemon.bridge_mcp";
+  }
+  return null;
+}
+
+function deriveSafeDataBridgeCommand(daemonCommand: string): {
+  readonly command: string;
+  readonly args: ReadonlyArray<string>;
+} {
+  const trimmed = daemonCommand.trim();
+  if (trimmed.length === 0) {
+    return { command: DEFAULT_SAFE_DATA_BRIDGE_COMMAND, args: [] };
+  }
+  if (!trimmed.includes('"') && !trimmed.includes("'") && !LAUNCHER_PREFIX_PATTERN.test(trimmed)) {
+    const directReplacement = replaceDaemonTokenWithBridge(trimmed);
+    if (directReplacement !== null) {
+      return { command: directReplacement, args: [] };
+    }
+  }
+  const tokens = splitCommandTokens(trimmed);
+  if (tokens.length === 0) {
+    return { command: DEFAULT_SAFE_DATA_BRIDGE_COMMAND, args: [] };
+  }
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    const replaced = replaceDaemonTokenWithBridge(tokens[index]!);
+    if (replaced !== null) {
+      const updated = [...tokens];
+      updated[index] = replaced;
+      return { command: updated[0]!, args: updated.slice(1) };
+    }
+  }
+  return { command: DEFAULT_SAFE_DATA_BRIDGE_COMMAND, args: [] };
+}
+
+function buildManagedSafeDataMcpServer(safeData: SafeDataSettings): McpServerConfig {
+  const { command, args } = deriveSafeDataBridgeCommand(safeData.daemonCommand);
+  const env: McpServerVariable[] = [{ name: "PYTHONUTF8", value: "1", sensitive: false }];
+  const dataDir = safeData.daemonDataDir.trim();
+  if (dataDir.length > 0) {
+    env.push({ name: "SAFE_DATA_DAEMON_HOME", value: dataDir, sensitive: false });
+  }
+  return {
+    enabled: true,
+    transport: {
+      type: "stdio",
+      command,
+      args,
+      env,
+    },
+  };
+}
+
+function withManagedSafeDataMcpServer(
+  settings: ServerSettings,
+  projectSettings: ServerSettings,
+): ServerSettings {
+  if (!settings.safeData.enabled) {
+    return projectSettings;
+  }
+  if (Object.hasOwn(projectSettings.mcpServers, SAFE_DATA_MCP_SERVER_NAME)) {
+    return projectSettings;
+  }
+  return {
+    ...projectSettings,
+    mcpServers: {
+      ...projectSettings.mcpServers,
+      [SAFE_DATA_MCP_SERVER_NAME]: buildManagedSafeDataMcpServer(settings.safeData),
+    },
+  };
+}
 
 /**
  * A thread's tools from secret-materialized settings: project overrides, then
@@ -25,10 +141,11 @@ export function resolveAgentTools(
   projectId: ProjectId | null,
   threadOverrides?: ThreadToolOverrides,
 ): McpProviderSessionTools {
-  const effective = applyThreadToolOverrides(
+  const project = withManagedSafeDataMcpServer(
+    settings,
     resolveProjectSettings(settings, projectId).settings,
-    threadOverrides,
   );
+  const effective = applyThreadToolOverrides(project, threadOverrides);
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
     .map(([name, server]) => ({ name, transport: server.transport }))
@@ -64,7 +181,10 @@ export function listAgentTools(input: {
   /** The folder the thread's agents work in; its scanned skills replace the machine's, as in the composer. */
   readonly cwd?: string | undefined;
 }): AgentToolsList {
-  const project = resolveProjectSettings(input.settings, input.projectId).settings;
+  const project = withManagedSafeDataMcpServer(
+    input.settings,
+    resolveProjectSettings(input.settings, input.projectId).settings,
+  );
   const effective = applyThreadToolOverrides(project, input.overrides);
   const projectEntries =
     input.projectId === null

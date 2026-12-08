@@ -384,7 +384,7 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "user-memory-mode",
     title: msg("User memory"),
     to: "/settings/threads",
-    scope: "environment-defaults",
+    scope: "project-defaults",
     searchTerms: [
       msg("user memory cross-project preferences habits workspaces off read-only auto"),
     ],

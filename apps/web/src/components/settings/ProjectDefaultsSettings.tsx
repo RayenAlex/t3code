@@ -447,51 +447,49 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
             }
           />
           {workspaceRow}
-          {!isProjectScope ? (
-            <SettingsRow
-              serverScoped
-              settingKeys={["userMemoryMode"]}
-              mixed={mixedUserMemoryMode}
-              {...searchableSetting("user-memory-mode")}
-              description={gt`Remember cross-project user preferences and habits across local workspaces.`}
-              resetAction={
-                settings.userMemoryMode !== DEFAULT_USER_MEMORY_MODE ? (
-                  <SettingResetButton
-                    ariaLabel={gt`Reset user memory mode to default`}
-                    onClick={() => updateSettings({ userMemoryMode: DEFAULT_USER_MEMORY_MODE })}
-                  />
-                ) : null
-              }
-              control={
-                <Select
-                  value={mixedUserMemoryMode ? null : settings.userMemoryMode}
-                  onValueChange={(value) => {
-                    if (isUserMemoryMode(value)) updateSettings({ userMemoryMode: value });
-                  }}
-                >
-                  <SelectTrigger size="sm" aria-label={gt`User memory`}>
-                    <SelectValue>
-                      {mixedUserMemoryMode
-                        ? gt({ context: "values differ across targets" })`Mixed`
-                        : m(USER_MEMORY_MODE_LABELS[settings.userMemoryMode])}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup align="end" alignItemWithTrigger={false}>
-                    {USER_MEMORY_MODE_OPTIONS.map((option) => (
-                      <SelectItem key={option.mode} value={option.mode} className="min-w-64">
-                        <div className="grid gap-0.5">
-                          <span className="font-medium">{m(option.label)}</span>
-                          <span className="text-xs leading-4 text-muted-foreground">
-                            {m(option.description)}
-                          </span>
-                        </div>
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              }
-            />
-          ) : null}
+          <SettingsRow
+            serverScoped
+            settingKeys={["userMemoryMode"]}
+            mixed={mixedUserMemoryMode}
+            {...searchableSetting("user-memory-mode")}
+            description={gt`Remember cross-project user preferences and habits across local workspaces.`}
+            resetAction={
+              settings.userMemoryMode !== DEFAULT_USER_MEMORY_MODE ? (
+                <SettingResetButton
+                  ariaLabel={gt`Reset user memory mode to default`}
+                  onClick={() => updateSettings({ userMemoryMode: DEFAULT_USER_MEMORY_MODE })}
+                />
+              ) : null
+            }
+            control={
+              <Select
+                value={mixedUserMemoryMode ? null : settings.userMemoryMode}
+                onValueChange={(value) => {
+                  if (isUserMemoryMode(value)) updateSettings({ userMemoryMode: value });
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt`User memory`}>
+                  <SelectValue>
+                    {mixedUserMemoryMode
+                      ? gt({ context: "values differ across targets" })`Mixed`
+                      : m(USER_MEMORY_MODE_LABELS[settings.userMemoryMode])}
+                  </SelectValue>
+                </SelectTrigger>
+                <SelectPopup align="end" alignItemWithTrigger={false}>
+                  {USER_MEMORY_MODE_OPTIONS.map((option) => (
+                    <SelectItem key={option.mode} value={option.mode} className="min-w-64">
+                      <div className="grid gap-0.5">
+                        <span className="font-medium">{m(option.label)}</span>
+                        <span className="text-xs leading-4 text-muted-foreground">
+                          {m(option.description)}
+                        </span>
+                      </div>
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            }
+          />
         </>
       ) : (
         <>

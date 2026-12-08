@@ -717,17 +717,15 @@ export function ServerSettingsScreen() {
                 m(msg("Allow agents to use the in-app preview browser.")),
               )}
             </GroupedSection>
-            {!projectSelected
-              ? choices(
-                  "userMemoryMode",
-                  m(msg("User memory")),
-                  USER_MEMORY_MODE_OPTIONS.map((option): Choice<UserMemoryMode> => ({
-                    value: option.mode,
-                    title: option.label,
-                    description: option.description,
-                  })),
-                )
-              : null}
+            {choices(
+              "userMemoryMode",
+              m(msg("User memory")),
+              USER_MEMORY_MODE_OPTIONS.map((option): Choice<UserMemoryMode> => ({
+                value: option.mode,
+                title: option.label,
+                description: option.description,
+              })),
+            )}
             {!projectSelected && autoSettleRef !== null ? (
               <GroupedSection title={m(msg("Usage limits"))}>
                 {toggle(

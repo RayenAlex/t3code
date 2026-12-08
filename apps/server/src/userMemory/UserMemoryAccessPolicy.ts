@@ -1,5 +1,4 @@
 import {
-  DEFAULT_USER_MEMORY_MODE,
   type EnvironmentId,
   OrchestratorMcpFailure,
   type OrchestrationV2LinkOrigin,
@@ -14,6 +13,7 @@ import {
   linkOriginIsFenced,
 } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { resolveUserMemoryMode } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -446,7 +446,7 @@ const make = Effect.gen(function* () {
       const settings = yield* serverSettings.getSettings.pipe(
         Effect.mapError(mapStorageError("Failed to read user memory settings.")),
       );
-      const mode: UserMemoryMode = settings.userMemoryMode ?? DEFAULT_USER_MEMORY_MODE;
+      const { mode } = resolveUserMemoryMode(settings, threadMeta.originProjectId);
       if (mode === "off") {
         return deny("mode_off", { ...threadMeta, mode });
       }

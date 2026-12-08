@@ -90,4 +90,86 @@ describe("listAgentTools", () => {
       resolveAgentTools(settings, projectId, overrides).servers.map((server) => server.name),
     ).toEqual(["github", "tracker"]);
   });
+
+  it("auto-injects managed safe-data MCP when safeData is enabled unless explicitly configured", () => {
+    const safeDataSettings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      safeData: {
+        ...DEFAULT_SERVER_SETTINGS.safeData,
+        enabled: true,
+        daemonCommand: "/home/rayen/.local/bin/safe-data-daemon",
+        daemonDataDir: "/home/rayen/.local/share/safe-data-daemon",
+      },
+    } satisfies ServerSettings;
+
+    const resolved = resolveAgentTools(safeDataSettings, null);
+    expect(resolved.servers).toEqual([
+      {
+        name: "safe-data",
+        transport: {
+          type: "stdio",
+          command: "/home/rayen/.local/bin/safe-data-mcp-bridge",
+          args: [],
+          env: [
+            { name: "PYTHONUTF8", value: "1", sensitive: false },
+            {
+              name: "SAFE_DATA_DAEMON_HOME",
+              value: "/home/rayen/.local/share/safe-data-daemon",
+              sensitive: false,
+            },
+          ],
+        },
+      },
+    ]);
+
+    const listed = listAgentTools({
+      settings: safeDataSettings,
+      projectId: null,
+      overrides: { mcpServers: { "safe-data": false } },
+      providers: [],
+    });
+    expect(listed.mcpServers).toEqual([
+      {
+        name: "safe-data",
+        summary: "/home/rayen/.local/bin/safe-data-mcp-bridge",
+        definedBy: "settings",
+        settingsEnabled: true,
+        enabled: false,
+      },
+    ]);
+    expect(
+      resolveAgentTools(safeDataSettings, null, { mcpServers: { "safe-data": false } }).servers,
+    ).toEqual([]);
+
+    const uvCommandSettings = {
+      ...safeDataSettings,
+      safeData: {
+        ...safeDataSettings.safeData,
+        daemonCommand: "uv run --project /opt/safe safe-data-daemon",
+        daemonDataDir: "",
+      },
+    } satisfies ServerSettings;
+    expect(resolveAgentTools(uvCommandSettings, null).servers).toEqual([
+      {
+        name: "safe-data",
+        transport: {
+          type: "stdio",
+          command: "uv",
+          args: ["run", "--project", "/opt/safe", "safe-data-mcp-bridge"],
+          env: [{ name: "PYTHONUTF8", value: "1", sensitive: false }],
+        },
+      },
+    ]);
+
+    const manualOverrideSettings = {
+      ...safeDataSettings,
+      mcpServers: {
+        "safe-data": {
+          enabled: false,
+          transport: { type: "stdio", command: "/custom/bridge", args: [], env: [] },
+        },
+      },
+    } satisfies ServerSettings;
+    expect(resolveAgentTools(manualOverrideSettings, null).servers).toEqual([]);
+  });
 });

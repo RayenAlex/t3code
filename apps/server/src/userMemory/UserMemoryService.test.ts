@@ -35,6 +35,10 @@ import * as UserMemoryService from "./UserMemoryService.ts";
 
 const makeLayer = (options?: {
   readonly userMemoryMode?: "off" | "read-only" | "auto";
+  readonly projectSettingsOverrides?: Record<
+    string,
+    { readonly userMemoryMode?: "off" | "read-only" | "auto" }
+  >;
   readonly scratchProjectIds?: ReadonlySet<string>;
 }) => {
   const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -47,6 +51,9 @@ const makeLayer = (options?: {
   const layerSettings = ServerSettings.layerTest({
     projectMemoryMode: "auto",
     userMemoryMode: options?.userMemoryMode ?? "auto",
+    ...(options?.projectSettingsOverrides === undefined
+      ? {}
+      : { projectSettingsOverrides: options.projectSettingsOverrides }),
   }).pipe(Layer.provideMerge(layerServerConfig), Layer.provideMerge(layerPersistence));
   const layerManagedFolders = Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
     namedProjectsRoot: "/tmp/t3-named",
@@ -1488,4 +1495,140 @@ it.effect(
       `;
       assert.equal(tombstoneReplRows[0]?.replacementEntryId, existingTargetForRepl.entry.id);
     }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect(
+  "enforces per-project userMemoryMode overrides across policy and service operations",
+  () => {
+    const projectOff = ProjectId.make("project:um-off");
+    const projectReadOnly = ProjectId.make("project:um-readonly");
+    const projectInherit = ProjectId.make("project:um-inherit");
+    const threadOff = ThreadId.make("thread:um-off");
+    const threadReadOnly = ThreadId.make("thread:um-readonly");
+    const threadInherit = ThreadId.make("thread:um-inherit");
+    const threadScratch = ThreadId.make("thread:um-scratch");
+
+    return Effect.gen(function* () {
+      const userMemory = yield* UserMemoryService.UserMemoryService;
+      const policy = yield* UserMemoryAccessPolicy.UserMemoryAccessPolicy;
+      const sql = yield* SqlClient.SqlClient;
+      const now = "2026-12-08T12:00:00.000Z";
+
+      for (const [threadId, projectId] of [
+        [threadOff, projectOff],
+        [threadReadOnly, projectReadOnly],
+        [threadInherit, projectInherit],
+        [threadScratch, ""],
+      ] as const) {
+        yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, provider_instance_id, payload_json
+        ) VALUES (
+          ${threadId}, ${projectId}, 'Test thread', 'codex', 'full-access', 'default',
+          NULL, ${now}, ${now}, NULL, NULL, 'codex', '{}'
+        )
+      `;
+      }
+
+      const seeded = yield* userMemory.writeEntry({
+        threadId: threadInherit,
+        title: "Use concise Chinese summaries",
+        body: "Prefer concise bullet summaries.",
+      });
+
+      const offInject = yield* policy.evaluateAccess({
+        operation: "snapshot_inject",
+        threadId: threadOff,
+        route: "internal",
+      });
+      assert.equal(offInject.access.decision, "blocked");
+      assert.equal(offInject.access.reason, "mode_off");
+      assert.equal(offInject.mode, "off");
+
+      const offWriteErr = yield* userMemory
+        .writeEntry({
+          threadId: threadOff,
+          title: "Blocked write",
+          body: "Should be blocked by project override.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(offWriteErr.code, "mode_disabled");
+      assert.equal(offWriteErr.denialReason, "mode_off");
+
+      const offDeleteErr = yield* userMemory
+        .deleteEntryByAgent({
+          threadId: threadOff,
+          entryId: seeded.entry.id,
+          reason: "Blocked delete on off project.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(offDeleteErr.code, "mode_disabled");
+      assert.equal(offDeleteErr.denialReason, "mode_off");
+
+      const roInject = yield* policy.evaluateAccess({
+        operation: "snapshot_inject",
+        threadId: threadReadOnly,
+        route: "internal",
+      });
+      assert.equal(roInject.access.decision, "allowed");
+      assert.equal(roInject.mode, "read-only");
+
+      const roWrite = yield* policy.evaluateAccess({
+        operation: "mcp_write",
+        threadId: threadReadOnly,
+        route: "mcp",
+      });
+      assert.equal(roWrite.access.decision, "blocked");
+      assert.equal(roWrite.access.reason, "mode_read_only");
+
+      const roWriteErr = yield* userMemory
+        .writeEntry({
+          threadId: threadReadOnly,
+          title: "Blocked read-only write",
+          body: "Should be blocked by project read-only override.",
+        })
+        .pipe(Effect.flip);
+      assert.equal(roWriteErr.code, "mode_disabled");
+      assert.equal(roWriteErr.denialReason, "mode_read_only");
+
+      const roGet = yield* userMemory.getEntriesByIds({
+        threadId: threadReadOnly,
+        entryIds: [seeded.entry.id],
+      });
+      assert.isUndefined(roGet.entries[0]?.lastRecalledAt);
+
+      const inheritWrite = yield* policy.evaluateAccess({
+        operation: "mcp_write",
+        threadId: threadInherit,
+        route: "mcp",
+      });
+      assert.equal(inheritWrite.access.decision, "allowed");
+      assert.equal(inheritWrite.mode, "auto");
+
+      const scratchWrite = yield* policy.evaluateAccess({
+        operation: "mcp_write",
+        threadId: threadScratch,
+        route: "mcp",
+      });
+      assert.equal(scratchWrite.access.decision, "allowed");
+      assert.equal(scratchWrite.mode, "auto");
+
+      const inheritGet = yield* userMemory.getEntriesByIds({
+        threadId: threadInherit,
+        entryIds: [seeded.entry.id],
+      });
+      assert.isDefined(inheritGet.entries[0]?.lastRecalledAt);
+    }).pipe(
+      Effect.provide(
+        makeLayer({
+          userMemoryMode: "auto",
+          projectSettingsOverrides: {
+            [projectOff]: { userMemoryMode: "off" },
+            [projectReadOnly]: { userMemoryMode: "read-only" },
+          },
+        }),
+      ),
+    );
+  },
 );

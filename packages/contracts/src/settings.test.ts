@@ -487,7 +487,8 @@ describe("project memory settings, contracts, and client RPC scopes", () => {
     ).toEqual([AuthOrchestrationReadScope, AuthOrchestrationOperateScope]);
   });
 
-  it("defaults userMemoryMode to auto and keeps it environment-scoped", () => {
+  it("defaults userMemoryMode to auto and validates environment and project patches", () => {
+    const projectId = ProjectId.make("project-user-memory");
     expect(DEFAULT_USER_MEMORY_MODE).toBe("auto");
     expect(DEFAULT_SERVER_SETTINGS.userMemoryMode).toBe("auto");
     expect(decodeServerSettings({}).userMemoryMode).toBe("auto");
@@ -495,15 +496,36 @@ describe("project memory settings, contracts, and client RPC scopes", () => {
       userMemoryMode: "auto",
       defaultAutoPull: true,
     });
-    expect(decodeServerSettingsPatch({ userMemoryMode: "read-only" })).toEqual({
-      userMemoryMode: "read-only",
-    });
-    expect(decodeServerSettingsPatch({ userMemoryMode: "off" })).toEqual({
-      userMemoryMode: "off",
-    });
+    expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).toContain("userMemoryMode");
+    expect(isNullableProjectSettingsOverride("userMemoryMode")).toBe(false);
+    for (const mode of ["off", "read-only", "auto"] as const) {
+      expect(decodeServerSettingsPatch({ userMemoryMode: mode })).toEqual({
+        userMemoryMode: mode,
+      });
+      expect(
+        decodeServerSettingsPatch({
+          projectSettingsOverrides: { [projectId]: { userMemoryMode: mode } },
+        }).projectSettingsOverrides?.[projectId],
+      ).toEqual({ userMemoryMode: mode });
+    }
     expect(() => decodeServerSettingsPatch({ userMemoryMode: "invalid" })).toThrow();
+    expect(() =>
+      decodeServerSettingsPatch({
+        projectSettingsOverrides: { [projectId]: { userMemoryMode: "invalid" } },
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeServerSettingsPatch({
+        projectSettingsOverrides: { [projectId]: { userMemoryMode: null } },
+      }),
+    ).toThrow();
+    expect(requiredScopesForServerSettingsPatch({ userMemoryMode: "off" })).toEqual([
+      AuthSettingsWriteScope,
+    ]);
     expect(
-      (PROJECT_SCOPED_SERVER_SETTING_KEYS as readonly string[]).includes("userMemoryMode"),
-    ).toBe(false);
+      requiredScopesForServerSettingsPatch({
+        projectSettingsOverrides: { [projectId]: { userMemoryMode: "off" } },
+      }),
+    ).toEqual([AuthSettingsWriteScope]);
   });
 });

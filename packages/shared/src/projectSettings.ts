@@ -1,5 +1,6 @@
 import {
   DEFAULT_PROJECT_MEMORY_MODE,
+  DEFAULT_USER_MEMORY_MODE,
   type DisabledSkills,
   type DisabledSkillsProjectOverride,
   type McpServerConfig,
@@ -20,6 +21,7 @@ import {
   type ServerSettings,
   type T3ProjectFile,
   type ThreadEnvMode,
+  type UserMemoryMode,
   type WorktreeCleanupRules,
 } from "@t3tools/contracts";
 import { readCustomModelEntries } from "./model.ts";
@@ -145,8 +147,8 @@ function resolveProjectOverrides(
     const value = overrides[key];
     // Forward-compatible decoding can leave a present undefined, which is not an override.
     if (value === undefined) continue;
-    // Project memory mode is non-nullable; treat a raw null override as inherit rather than clobbering.
-    if (key === "projectMemoryMode" && value === null) continue;
+    // Memory modes are non-nullable; treat a raw null override as inherit rather than clobbering.
+    if ((key === "projectMemoryMode" || key === "userMemoryMode") && value === null) continue;
     // Sparse per-name overrides: the project adds to and switches the
     // environment's entries instead of replacing the whole value, so a server
     // or skill added to the environment later still reaches the project.
@@ -359,6 +361,42 @@ export function resolveProjectMemoryMode(
     mode,
     source: resolved.sources.projectMemoryMode,
     origin: mode === DEFAULT_PROJECT_MEMORY_MODE ? "default" : "inherit",
+    explicitOff: false,
+  };
+}
+
+export interface ResolvedUserMemoryMode {
+  readonly mode: UserMemoryMode;
+  readonly source: ProjectSettingSource;
+  readonly origin: ProjectMemoryModeOrigin;
+  readonly explicitOff: boolean;
+}
+
+export function resolveUserMemoryMode(
+  settings: ServerSettings,
+  projectId: ProjectId | null,
+): ResolvedUserMemoryMode {
+  const resolved = resolveProjectSettings(settings, projectId);
+  const override = resolved.overrides.userMemoryMode;
+  const hasProjectOverride =
+    projectId !== null &&
+    Object.hasOwn(resolved.overrides, "userMemoryMode") &&
+    override !== undefined &&
+    override !== null;
+  if (hasProjectOverride) {
+    const mode = resolved.settings.userMemoryMode ?? DEFAULT_USER_MEMORY_MODE;
+    return {
+      mode,
+      source: "project",
+      origin: "project",
+      explicitOff: mode === "off",
+    };
+  }
+  const mode = resolved.settings.userMemoryMode ?? DEFAULT_USER_MEMORY_MODE;
+  return {
+    mode,
+    source: resolved.sources.userMemoryMode,
+    origin: mode === DEFAULT_USER_MEMORY_MODE ? "default" : "inherit",
     explicitOff: false,
   };
 }
