@@ -17,6 +17,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useEnvironmentScope } from "../../state/session";
 import { vcsEnvironment } from "../../state/vcs";
 import { useGitPanelCopy, type GitPanelCopy } from "./copy";
+import { BranchTrackArrows } from "./GitPanelChanges";
 import { GitPanelDialog } from "./GitPanelDialog";
 import { useGitRailPlacement } from "./leftRailGeometry";
 
@@ -152,20 +153,7 @@ function GitPanelCard({
               {branch}
             </span>
             {repo.hasUpstream && diverged && (
-              <span className="flex shrink-0 gap-1 font-mono text-2xs font-semibold text-info-foreground tabular-nums">
-                {repo.aheadCount > 0 && (
-                  <span>
-                    <span aria-hidden="true">↑{repo.aheadCount}</span>
-                    <span className="sr-only">{copy.ahead(repo.aheadCount)}</span>
-                  </span>
-                )}
-                {repo.behindCount > 0 && (
-                  <span>
-                    <span aria-hidden="true">↓{repo.behindCount}</span>
-                    <span className="sr-only">{copy.behind(repo.behindCount)}</span>
-                  </span>
-                )}
-              </span>
+              <BranchTrackArrows ahead={repo.aheadCount} behind={repo.behindCount} copy={copy} />
             )}
           </span>
           <span className="mt-1.5 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">

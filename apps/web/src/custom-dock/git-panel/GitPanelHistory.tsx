@@ -12,7 +12,7 @@ import { PullRequestGlyph } from "../../components/pullRequest/pullRequestIcons"
 import { Button } from "../../components/ui/button";
 import { cn } from "../../lib/utils";
 import type { GitPanelCopy } from "./copy";
-import { nodeCard, SectionTitle } from "./GitPanelChanges";
+import { BranchTrackArrows, nodeCard, SectionTitle } from "./GitPanelChanges";
 
 function branchName(viewingRef: string) {
   return viewingRef.replace(/^refs\/(?:remotes|heads)\//, "");
@@ -291,28 +291,44 @@ export function GitPanelHistory({
                 <h4 className="mb-1 px-1.5 text-3xs font-medium text-muted-foreground">
                   {prefix === "refs/heads/" ? copy.local : copy.remote}
                 </h4>
-                {refs.map((branch) => (
-                  <Button
-                    key={branch.name}
-                    size="compact"
-                    variant={branch.name === selected ? "secondary" : "ghost-muted"}
-                    className="w-full min-w-0 justify-start"
-                    aria-current={branch.name === selected}
-                    aria-label={branchName(branch.name)}
-                    onClick={() =>
-                      selectBranch(branch.name === checkedOut ? undefined : branch.name)
-                    }
-                  >
-                    <GitBranchIcon />
-                    <span className="truncate font-mono text-2xs">{branchName(branch.name)}</span>
-                    {branch.name === checkedOut && (
-                      <span
-                        className="ms-auto shrink-0 rounded-full bg-(--git-panel-signal) size-1.5"
-                        aria-label={copy.current}
-                      />
-                    )}
-                  </Button>
-                ))}
+                {refs.map((branch) => {
+                  const hasTrack = (branch.ahead ?? 0) > 0 || (branch.behind ?? 0) > 0;
+                  return (
+                    <Button
+                      key={branch.name}
+                      size="compact"
+                      variant={branch.name === selected ? "secondary" : "ghost-muted"}
+                      className="w-full min-w-0 justify-start"
+                      aria-current={branch.name === selected}
+                      aria-label={branchName(branch.name)}
+                      onClick={() =>
+                        selectBranch(branch.name === checkedOut ? undefined : branch.name)
+                      }
+                    >
+                      <GitBranchIcon />
+                      <span className="min-w-0 truncate font-mono text-2xs">
+                        {branchName(branch.name)}
+                      </span>
+                      {hasTrack && (
+                        <BranchTrackArrows
+                          ahead={branch.ahead}
+                          behind={branch.behind}
+                          copy={copy}
+                          className="ms-auto"
+                        />
+                      )}
+                      {branch.name === checkedOut && (
+                        <span
+                          className={cn(
+                            "shrink-0 rounded-full bg-(--git-panel-signal) size-1.5",
+                            !hasTrack && "ms-auto",
+                          )}
+                          aria-label={copy.current}
+                        />
+                      )}
+                    </Button>
+                  );
+                })}
               </div>
             );
           })}

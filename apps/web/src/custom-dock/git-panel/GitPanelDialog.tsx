@@ -9,8 +9,9 @@ import {
 import { AsyncResult } from "effect/reactivity";
 import {
   AlertTriangleIcon,
-  ArrowDownIcon,
+  ArrowDownLeftIcon,
   ArrowUpIcon,
+  ArrowUpRightIcon,
   GitBranchIcon,
   GitCommitHorizontalIcon,
   LayersIcon,
@@ -27,6 +28,7 @@ import { useEnvironmentScope } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useGitPanelCopy, type GitPanelCopy } from "./copy";
 import {
+  BranchTrackArrows,
   DiffCard,
   FileGroups,
   nodeCard,
@@ -86,6 +88,11 @@ function Worktrees({
   readonly onSelect: (path: string) => void;
   readonly onRefresh: () => void;
 }) {
+  const localRefByBranch = new Map(
+    snapshot.refs
+      .filter((ref) => ref.name.startsWith("refs/heads/"))
+      .map((ref) => [ref.name.slice("refs/heads/".length), ref] as const),
+  );
   return (
     <section className={nodeCard} aria-label={copy.worktrees}>
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -101,36 +108,47 @@ function Worktrees({
         </Button>
       </div>
       <div className="mt-2.5 grid max-h-40 grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-2 overflow-y-auto overscroll-contain">
-        {snapshot.worktrees.map((worktree, index) => (
-          <Button
-            key={worktree.path}
-            variant={worktree.path === snapshot.path ? "secondary" : "outline"}
-            size="sm-multiline"
-            aria-pressed={worktree.path === snapshot.path}
-            disabled={busy || worktree.changed === null}
-            onClick={() => onSelect(worktree.path)}
-            className="h-auto min-w-0 justify-start text-start"
-          >
-            <span className="min-w-0 grow py-1.5">
-              <span className="flex min-w-0 justify-between gap-1 text-3xs text-muted-foreground">
-                <span>{index === 0 ? copy.main : copy.linked}</span>
-                <span className="shrink-0 tabular-nums">
-                  {worktree.changed === null
-                    ? copy.unavailable
-                    : worktree.conflicts > 0
-                      ? `${copy.conflict} ${worktree.conflicts}`
-                      : copy.files(worktree.changed)}
+        {snapshot.worktrees.map((worktree, index) => {
+          const track =
+            worktree.branch === null ? undefined : localRefByBranch.get(worktree.branch);
+          return (
+            <Button
+              key={worktree.path}
+              variant={worktree.path === snapshot.path ? "secondary" : "outline"}
+              size="sm-multiline"
+              aria-pressed={worktree.path === snapshot.path}
+              disabled={busy || worktree.changed === null}
+              onClick={() => onSelect(worktree.path)}
+              className="h-auto min-w-0 justify-start text-start"
+            >
+              <span className="min-w-0 grow py-1.5">
+                <span className="flex min-w-0 justify-between gap-1 text-3xs text-muted-foreground">
+                  <span>{index === 0 ? copy.main : copy.linked}</span>
+                  <span className="shrink-0 tabular-nums">
+                    {worktree.changed === null
+                      ? copy.unavailable
+                      : worktree.conflicts > 0
+                        ? `${copy.conflict} ${worktree.conflicts}`
+                        : copy.files(worktree.changed)}
+                  </span>
+                </span>
+                <span className="flex min-w-0 items-center justify-between gap-1.5">
+                  <span className="min-w-0 truncate font-mono text-xs font-semibold">
+                    {worktree.changed === null
+                      ? copy.unavailable
+                      : (worktree.branch ?? copy.detached)}
+                  </span>
+                  {worktree.changed !== null && (
+                    <BranchTrackArrows ahead={track?.ahead} behind={track?.behind} copy={copy} />
+                  )}
+                </span>
+                <span className="block font-mono text-3xs wrap-anywhere text-muted-foreground">
+                  {worktree.path}
                 </span>
               </span>
-              <span className="block truncate font-mono text-xs font-semibold">
-                {worktree.changed === null ? copy.unavailable : (worktree.branch ?? copy.detached)}
-              </span>
-              <span className="block font-mono text-3xs wrap-anywhere text-muted-foreground">
-                {worktree.path}
-              </span>
-            </span>
-          </Button>
-        ))}
+            </Button>
+          );
+        })}
       </div>
     </section>
   );
@@ -413,14 +431,26 @@ function GitPanelWorkspace({
                 {snapshot.upstream ?? copy.noUpstream}
               </span>
               {snapshot.upstream && (
-                <div className="flex gap-1 rounded-full bg-muted px-2 py-0.5 text-2xs tabular-nums text-muted-foreground">
-                  <span className="flex items-center gap-0.5">
-                    <ArrowUpIcon className="size-3" aria-hidden />
-                    {copy.ahead(snapshot.ahead)}
-                  </span>
-                  <span className="flex items-center gap-0.5">
-                    <ArrowDownIcon className="size-3" aria-hidden />
+                <div className="flex gap-1.5 rounded-full bg-muted px-2 py-0.5 text-2xs tabular-nums text-muted-foreground">
+                  <span
+                    className={
+                      snapshot.behind > 0
+                        ? "flex items-center gap-0.5 font-medium text-info-foreground"
+                        : "flex items-center gap-0.5"
+                    }
+                  >
+                    <ArrowDownLeftIcon className="size-3" aria-hidden />
                     {copy.behind(snapshot.behind)}
+                  </span>
+                  <span
+                    className={
+                      snapshot.ahead > 0
+                        ? "flex items-center gap-0.5 font-medium text-success-foreground"
+                        : "flex items-center gap-0.5"
+                    }
+                  >
+                    <ArrowUpRightIcon className="size-3" aria-hidden />
+                    {copy.ahead(snapshot.ahead)}
                   </span>
                 </div>
               )}

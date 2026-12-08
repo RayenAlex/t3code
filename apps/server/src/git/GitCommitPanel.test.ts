@@ -618,12 +618,43 @@ it.layer(fixtureLayer)("Git commit panel", (it) => {
         assert.strictEqual(after.head, before.head);
         assert.strictEqual(after.indexVersion, before.indexVersion);
         assert.strictEqual(after.behind, 1);
+        assert.strictEqual(after.refs.find((item) => item.name === "refs/heads/main")?.behind, 1);
+        assert.strictEqual(
+          after.refs.find((item) => item.name === "refs/heads/main")?.ahead,
+          undefined,
+        );
         assert.deepEqual(after.files, before.files);
         assert.deepEqual(
           (yield* panel.log({ cwd, ref })).commits.map(({ subject }) => subject),
           ["New on upstream"],
         );
       }),
+  );
+
+  it.effect("reports per-branch ahead and behind counts for diverged local branches", () =>
+    Effect.gen(function* () {
+      const { cwd, parent, panel, path, git, fs } = yield* fixture;
+      const origin = path.join(parent, "diverged.git");
+      yield* fs.makeDirectory(origin);
+      yield* git(["init", "--bare", "-b", "main"], origin);
+      yield* git(["remote", "add", "origin", origin]);
+      yield* git(["push", "-u", "origin", "main"]);
+      yield* git(["switch", "-c", "dev"]);
+      yield* git(["push", "-u", "origin", "dev"]);
+      yield* git(["commit", "--allow-empty", "-m", "Upstream dev commit"]);
+      yield* git(["push", "origin", "dev"]);
+      yield* git(["reset", "--hard", "HEAD~1"]);
+      yield* git(["commit", "--allow-empty", "-m", "Local dev commit"]);
+      yield* git(["switch", "main"]);
+
+      const snapshot = yield* panel.inspect({ cwd });
+      const devRef = snapshot.refs.find((item) => item.name === "refs/heads/dev");
+      const mainRef = snapshot.refs.find((item) => item.name === "refs/heads/main");
+      assert.strictEqual(devRef?.ahead, 1);
+      assert.strictEqual(devRef?.behind, 1);
+      assert.strictEqual(mainRef?.ahead, undefined);
+      assert.strictEqual(mainRef?.behind, undefined);
+    }),
   );
 
   it.effect("never merges an incoming remote tip until the fetched commit has been reviewed", () =>

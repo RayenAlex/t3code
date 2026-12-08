@@ -33,6 +33,8 @@ const GitPanelRef = Schema.Struct({
   name: BranchRef,
   oid: ObjectId,
   canFetch: Schema.optionalKey(Schema.Boolean),
+  ahead: Schema.optionalKey(NonNegativeInt),
+  behind: Schema.optionalKey(NonNegativeInt),
 });
 export type GitPanelRef = typeof GitPanelRef.Type;
 

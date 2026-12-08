@@ -435,3 +435,72 @@ it("warns and force-deletes unmerged branches and offers force retry after upstr
     { kind: "deleteBranch", ref: upstreamRef, target: upstreamOid, force: true },
   ]);
 });
+
+it("shows incoming and outgoing track arrows next to diverged local branches", async () => {
+  await page.viewport(1280, 800);
+  const thread = threadWithHistory("git-panel-branch-track-arrows", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+
+  const trackCwd = "/workspace/branch-track-arrows";
+  const devOid = "5".repeat(40);
+  using _inspect = answerRpc(WS_METHODS.gitPanelInspect, () =>
+    Effect.succeed<GitPanelSnapshot>({
+      ...makeSnapshot(false),
+      path: trackCwd,
+      upstream: "origin/main",
+      ahead: 0,
+      behind: 0,
+      files: [],
+      refs: [
+        { name: "refs/heads/main", oid: HEAD_OID },
+        { name: "refs/heads/dev", oid: devOid, ahead: 1, behind: 2 },
+      ],
+      worktrees: [
+        { path: trackCwd, branch: "main", changed: 0, conflicts: 0 },
+        { path: `${trackCwd}/dev`, branch: "dev", changed: 0, conflicts: 0 },
+      ],
+    }),
+  );
+  using _log = answerRpc(WS_METHODS.gitPanelLog, () =>
+    Effect.succeed<GitPanelLog>({
+      head: HEAD_OID,
+      target: HEAD_OID,
+      commits: [],
+      more: false,
+    }),
+  );
+  using _diff = answerRpc(WS_METHODS.gitPanelDiff, () =>
+    Effect.succeed<GitPanelDiff>({ patch: "", truncated: false }),
+  );
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using _screen = await render(
+    <>
+      <AppRoot router={router} />
+      <Dialog open>
+        <GitPanelDialog
+          environmentId={ENVIRONMENT_ID}
+          cwd={trackCwd}
+          worktreePath={undefined}
+          onSelectWorktree={vi.fn()}
+        />
+      </Dialog>
+    </>,
+    { router: false },
+  );
+
+  const devButton = page.getByRole("button", { name: "dev", exact: true });
+  await expect.element(devButton).toBeVisible();
+  await expect.element(devButton.getByText("2 behind")).toBeInTheDocument();
+  await expect.element(devButton.getByText("1 ahead")).toBeInTheDocument();
+  await expect
+    .element(page.getByRole("region", { name: "Worktrees" }).getByText("2 behind"))
+    .toBeInTheDocument();
+});

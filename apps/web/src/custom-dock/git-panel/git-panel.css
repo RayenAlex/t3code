@@ -24,7 +24,7 @@
 
 [data-git-panel-history] {
   display: grid;
-  grid-template-columns: minmax(0, 170px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 210px) minmax(0, 1fr);
 }
 
 @media (max-width: 850px) {
@@ -39,6 +39,6 @@
   }
 
   [data-git-panel-history] {
-    grid-template-columns: minmax(0, 110px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 130px) minmax(0, 1fr);
   }
 }

@@ -1,5 +1,13 @@
 import type { GitPanelDiff, GitPanelDiffInput, GitPanelFile } from "@t3tools/contracts";
-import { CheckIcon, CodeXmlIcon, FileIcon, ListChecksIcon, PlusIcon } from "lucide-react";
+import {
+  ArrowDownLeftIcon,
+  ArrowUpRightIcon,
+  CheckIcon,
+  CodeXmlIcon,
+  FileIcon,
+  ListChecksIcon,
+  PlusIcon,
+} from "lucide-react";
 import type { ReactNode } from "react";
 
 import { Button } from "../../components/ui/button";
@@ -32,6 +40,43 @@ export function SectionTitle({
 
 export const nodeCard =
   "min-w-0 overflow-hidden rounded-2xl border border-border/80 bg-card p-3.5 text-card-foreground shadow-xs";
+
+export function BranchTrackArrows({
+  ahead = 0,
+  behind = 0,
+  copy,
+  className,
+}: {
+  readonly ahead: number | undefined;
+  readonly behind: number | undefined;
+  readonly copy: GitPanelCopy;
+  readonly className?: string;
+}) {
+  if (ahead <= 0 && behind <= 0) return null;
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 font-mono text-2xs leading-none font-semibold tabular-nums",
+        className,
+      )}
+    >
+      {behind > 0 && (
+        <span className="inline-flex items-center gap-0.5 text-info-foreground">
+          <ArrowDownLeftIcon className="size-3 shrink-0" aria-hidden />
+          <span aria-hidden>{behind}</span>
+          <span className="sr-only">{copy.behind(behind)}</span>
+        </span>
+      )}
+      {ahead > 0 && (
+        <span className="inline-flex items-center gap-0.5 text-success-foreground">
+          <ArrowUpRightIcon className="size-3 shrink-0" aria-hidden />
+          <span aria-hidden>{ahead}</span>
+          <span className="sr-only">{copy.ahead(ahead)}</span>
+        </span>
+      )}
+    </span>
+  );
+}
 
 const groups = ["conflict", "staged", "unstaged", "untracked"] as const;
 

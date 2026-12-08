@@ -108,18 +108,31 @@ export function resolveRemoteTrackingBranch(
   };
 }
 
+function parseUpstreamTrack(track: string | undefined) {
+  if (!track) return undefined;
+  const ahead = Number(/\bahead (\d+)\b/.exec(track)?.[1] ?? 0);
+  const behind = Number(/\bbehind (\d+)\b/.exec(track)?.[1] ?? 0);
+  return ahead > 0 || behind > 0
+    ? { ...(ahead > 0 ? { ahead } : {}), ...(behind > 0 ? { behind } : {}) }
+    : undefined;
+}
+
 export function parseRefs(stdout: string, remotes?: ReadonlyArray<string>): GitPanelRef[] {
   const refs: GitPanelRef[] = [];
   const defaultRefs = new Set<string>();
   for (const line of stdout.split(/\r?\n/)) {
-    const [name, oid, symref] = line.split("\0");
+    const [name, oid, symref, track] = line.split("\0");
     if (!name || !oid || !isObjectId(oid)) continue;
     if (!symref) {
-      refs.push(
-        remotes !== undefined && name.startsWith(REMOTE_REFS)
-          ? { name, oid, canFetch: resolveRemoteTrackingBranch(name, remotes) !== null }
-          : { name, oid },
-      );
+      const counts = name.startsWith("refs/heads/") ? parseUpstreamTrack(track) : undefined;
+      refs.push({
+        name,
+        oid,
+        ...(remotes !== undefined && name.startsWith(REMOTE_REFS)
+          ? { canFetch: resolveRemoteTrackingBranch(name, remotes) !== null }
+          : {}),
+        ...counts,
+      });
     } else if (name.startsWith(REMOTE_REFS) && name.endsWith("/HEAD")) {
       defaultRefs.add(symref);
     }

@@ -317,12 +317,16 @@ const make = Effect.gen(function* () {
       const [current, rawRefs, remotes, staged, unstaged] = yield* Effect.all(
         [
           readCheckout(cwd),
-          run(cwd, [
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(symref)",
-            "refs/heads/",
-            REMOTE_REFS,
-          ]),
+          run(
+            cwd,
+            [
+              "for-each-ref",
+              "--format=%(refname)%00%(objectname)%00%(symref)%00%(upstream:track,nobracket)",
+              "refs/heads/",
+              REMOTE_REFS,
+            ],
+            { env: { LANGUAGE: "C", LC_ALL: "C" } },
+          ),
           readRemotes(cwd),
           run(cwd, ["diff", "--cached", ...SAFE_DIFF, "--numstat", "-z"]),
           run(cwd, ["diff", ...SAFE_DIFF, "--numstat", "-z"]),
