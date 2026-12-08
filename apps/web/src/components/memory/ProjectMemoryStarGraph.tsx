@@ -9,7 +9,6 @@ import type {
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,
-  ArchiveRestoreIcon,
   BookMarkedIcon,
   FileCodeIcon,
   FileTextIcon,
@@ -21,6 +20,11 @@ import { useRef } from "react";
 import { PROJECT_MEMORY_MODE_LABELS } from "../../state/projectMemory";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import {
+  ProjectMemoryPinnedBadge,
+  ProjectMemoryRestoreButton,
+  ProjectMemoryRollbackLockedBadge,
+} from "./ProjectMemoryEntryControls";
 import {
   formatProjectMemoryEntryMarkdown,
   PROJECT_MEMORY_ARCHIVE_REASON_LABELS,
@@ -342,10 +346,18 @@ export function ProjectMemoryStarGraph(props: ProjectMemoryStarGraphProps) {
                 >
                   {messages(PROJECT_MEMORY_CATEGORY_LABELS[selectedEntry.category])}
                 </Badge>
+                {selectedEntry.pinned === true ? (
+                  <ProjectMemoryPinnedBadge entryId={selectedEntry.id} />
+                ) : null}
                 {selectedEntry.status === "archived" ? (
-                  <Badge size="sm" variant="outline">
-                    {messages(PROJECT_MEMORY_ARCHIVE_REASON_LABELS[selectedEntry.archiveReason])}
-                  </Badge>
+                  <>
+                    <Badge size="sm" variant="outline">
+                      {messages(PROJECT_MEMORY_ARCHIVE_REASON_LABELS[selectedEntry.archiveReason])}
+                    </Badge>
+                    {selectedEntry.archiveReason === "rollback_reverted" ? (
+                      <ProjectMemoryRollbackLockedBadge entryId={selectedEntry.id} />
+                    ) : null}
+                  </>
                 ) : null}
                 <span className="font-mono text-2xs text-muted-foreground">{selectedEntry.id}</span>
                 <strong className="min-w-0 break-words text-foreground">
@@ -362,15 +374,12 @@ export function ProjectMemoryStarGraph(props: ProjectMemoryStarGraphProps) {
                   <T>Open in Markdown</T>
                 </Button>
                 {selectedEntry.status === "archived" ? (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={!props.canMutate || props.busyEntryId === selectedEntry.id}
-                    onClick={() => props.onRestoreEntry(selectedEntry)}
-                  >
-                    <ArchiveRestoreIcon aria-hidden />
-                    <T>Restore</T>
-                  </Button>
+                  <ProjectMemoryRestoreButton
+                    entry={selectedEntry}
+                    canMutate={props.canMutate}
+                    isBusy={props.busyEntryId === selectedEntry.id}
+                    onRestore={props.onRestoreEntry}
+                  />
                 ) : (
                   <Button
                     size="xs"

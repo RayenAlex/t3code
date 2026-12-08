@@ -312,6 +312,12 @@
   "b1b6544a2908aef6": "Issues",
   "883cb1fd1467ce6f": "Nutzung",
   "88c67f948fc2492a": "Der Server dieser Umgebung unterstützt das Projektgedächtnis noch nicht. Aktualisiere den T3 Code-Server und starte ihn neu, um es zu aktivieren.",
+  "59e61e665099eea4": "Aus",
+  "872a83d507986e00": "Benutzerspeicher weder einfügen noch speichern.",
+  "4e9632c0e1b723b3": "Schreibgeschützt",
+  "43c416bca5a6ba16": "Gespeicherten Benutzerspeicher ohne Schreibzugriff einfügen.",
+  "fe4fed2d3fded5ff": "Automatisch",
+  "541a579efd0a7a4c": "Benutzerspeicher einfügen und Agenten erlauben, Einstellungen zu aktualisieren.",
   "a4656c0da1840e7b": [
     ["names"],
     " erfordert ",
@@ -9570,12 +9576,9 @@
     " sie bereits."
   ],
   "c318521a16601632": "Diese Umgebung ist gerade nicht erreichbar. Versuche es erneut, sobald sie wieder verbunden ist.",
-  "8b845b5a3fe9099b": "Decision",
-  "8f1d538724a09a8f": "Lesson",
+  "8b845b5a3fe9099b": "Entscheidung",
+  "8f1d538724a09a8f": "Erkenntnis",
   "f2dee521643a122a": "Index",
-  "59e61e665099eea4": "Aus",
-  "4e9632c0e1b723b3": "Schreibgeschützt",
-  "fe4fed2d3fded5ff": "Automatisch",
   "9b0d69dc16755d85": "Projektspeicher weder einfügen noch erfassen.",
   "2e42f270c1f3168c": "Vorhandenen Projektspeicher in neue Züge einfügen, ohne neue Einträge zu erfassen.",
   "621ccc7c7d8deeee": "Projektspeicher einfügen und Entscheidungen, Erkenntnisse sowie Indexeinträge asynchron erfassen.",
@@ -10609,18 +10612,18 @@
   "c49793ad30124210": "Panel maximieren",
   "624adfca6a962529": ["Panelgröße wiederherstellen (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Panel maximieren (", ["shortcut"], ")"],
-  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "94760e59c8c972c2": ["+", ["count"], " Speicher"],
   "0aec74273ecac465": [
     [
       "count",
       "plural",
       {
-        "one": ["Captured ", ["count"], " project memory item"],
-        "other": ["Captured ", ["count"], " project memory items"]
+        "one": [["count"], " Projektspeichereintrag erfasst"],
+        "other": [["count"], " Projektspeichereinträge erfasst"]
       }
     ]
   ],
-  "af581ff11e25ba19": "Capturing project memory in background…",
+  "af581ff11e25ba19": "Projektspeicher wird im Hintergrund erfasst…",
   "6235ffd3f9e6e53e": "Die Zwischenablage-API ist beim Kopieren des Plans nicht verfügbar.",
   "b2087513c8c98673": "Der Plan konnte nicht in die Zwischenablage kopiert werden.",
   "4ec45d8f95fdcfe2": "Plan konnte nicht kopiert werden",
@@ -11231,12 +11234,12 @@
       "count",
       "plural",
       {
-        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
-        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+        "one": ["Projektspeicher geladen · v", ["revision"], " · ", ["count"], " Eintrag"],
+        "other": ["Projektspeicher geladen · v", ["revision"], " · ", ["count"], " Einträge"]
       }
     ]
   ],
-  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
+  "150aa56af6e48ec5": "Eingefrorener Projektspeicher-Schnappschuss in diesen Zug eingefügt.",
   "46a1f59b084a6fbe": "Startet",
   "9d5919ee08628e3e": "Läuft",
   "e5a415ec6e6134ad": "Eingereiht",
@@ -13478,6 +13481,10 @@
   "c437138069a08cb9": "Dieses Bild ist zu groß oder hat keine verwendbaren Abmessungen. Speichere es stattdessen.",
   "4f4ef19ac038646d": "Bilder können in diesem Browser nicht kopiert werden.",
   "d884ad0270324bcf": "Das Bild konnte nicht in PNG umgewandelt werden.",
+  "537b57571e2cf774": "Angeheftet",
+  "ec227b93c2822a69": "Durch Checkpoint-Rollback gesperrt und kann nicht wiederhergestellt werden.",
+  "4a959ec3c1b2973f": "Nach Rollback gesperrt",
+  "4fc630d6b2bf647f": "Wiederherstellen",
   "77885ded62843051": ["Die ausgewählte Datei überschreitet das Importlimit von ", ["limit"], "."],
   "ee46afaceede2e48": ["v", ["revision"]],
   "36514f79e3e45b42": "Verwaltetes Projektspeicher-Markdown",
@@ -13517,7 +13524,6 @@
   "d6944222aa3617ff": "Keine archivierten Projektspeichereinträge.",
   "d367cb034c2588d0": "Noch keine aktiven Einträge in dieser Kategorie.",
   "1ec8eb9dc2aab3f6": "Sterngraph",
-  "4fc630d6b2bf647f": "Wiederherstellen",
   "c6e1d4f94545dc5a": "Archivieren",
   "fcbce7a967704a9e": "Diff",
   "612aa299a2b444bd": "Weitere werden geladen…",
@@ -13625,7 +13631,7 @@
   "475c4c931ec06067": "Durch Import ersetzt",
   "f68bddf1e5686714": "Erfasst",
   "ee98e60d90d9ac51": "Explizite Notiz",
-  "783a964f4b3e4042": "Agent replaced",
+  "783a964f4b3e4042": "Durch Agent ersetzt",
   "fb29ebc48e4c7e32": "Manuell",
   "9da9910111507026": "Importiert",
   "4c55f95d7bf70897": "Einstellungen konnten nicht gelesen werden",
@@ -18410,9 +18416,9 @@
   "68ed8b9e3bc92b69": "Standardberechtigungen für neue Threads. Projekte können sie überschreiben.",
   "bd34acae7e784884": "Standardberechtigungen auf Standard zurücksetzen",
   "87116d3aa4641da2": "Standardberechtigungen",
-  "8cbe5c1f12b7d312": "User memory",
-  "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",
-  "55d23fbe6b932f1d": "Reset user memory mode to default",
+  "c822115fdafed523": "Projektübergreifende Benutzereinstellungen und Gewohnheiten in lokalen Arbeitsbereichen merken.",
+  "55d23fbe6b932f1d": "Benutzerspeichermodus auf Standard zurücksetzen",
+  "8cbe5c1f12b7d312": "Benutzerspeicher",
   "5dd232f61ab522d2": "Automatisch pullen",
   "5c38d73cf458df9c": "Hält den Standard-Branch dieses Projekts aktuell, wenn der Checkout keine lokalen Änderungen oder Commits hat.",
   "46184b754fe5b194": "Hält den Standard-Branch aktuell, wenn der Checkout keine lokalen Änderungen oder Commits hat. Projekte können das überschreiben.",
@@ -21663,6 +21669,7 @@
   "467875da50db85b7": "neuer thread projekt anbieter reasoning aufwand",
   "7faaa0f1c83fec5b": "ausweich agent anbieter nutzung aufgebraucht neue threads",
   "6d8e3d01a4c7a48f": "neuer thread standard laufzeitmodus beaufsichtigt genehmigungen änderungen automatisch annehmen vollzugriff",
+  "a622a9343eb5fcb8": "benutzerspeicher projektübergreifend einstellungen präferenzen gewohnheiten arbeitsbereiche aus schreibgeschützt automatisch",
   "07b88f0e514ec75b": "Farbschema",
   "814fc53dfb629524": "darstellung hell dunkel system modus",
   "8892e553d5365d77": "Designs",

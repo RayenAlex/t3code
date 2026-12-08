@@ -92,6 +92,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { nextDeliveryAction } from "../memory/MemoryDeliveryState.ts";
 import {
   hasGuestShareInAncestryInTx,
+  isActiveMemoryRunStatus,
   recordThreadExposureInTx,
 } from "../memory/MemoryIsolation.ts";
 import {
@@ -100,6 +101,7 @@ import {
   computeRequestHash,
   containsHighConfidenceSecret,
   normalizeMemoryRelativePath,
+  normalizeSearchText,
 } from "../memory/MemorySanitization.ts";
 import {
   buildSearchSnippet,
@@ -211,6 +213,7 @@ interface FrozenSnapshotDbRow {
   readonly byteLength: number;
   readonly renderedContent: string;
   readonly deliveryNonce?: string | null;
+  readonly deliveryAttempted?: number | null;
   readonly contentInvalidated?: number | null;
   readonly frozenAt: string;
   readonly lastDeliveredAt: string | null;
@@ -721,8 +724,28 @@ function normalizeTags(
   const result: string[] = [];
   const seen = new Set<string>();
   for (const raw of rawTags) {
+    if (containsHighConfidenceSecret(raw)) {
+      return Effect.fail(
+        new ProjectMemoryError({
+          code: "secret_rejected",
+          message:
+            "Project memory tag appears to contain a high-confidence secret or credential and was rejected.",
+          projectId,
+        }),
+      );
+    }
     const tag = raw.trim();
     if (tag.length === 0) continue;
+    if (containsHighConfidenceSecret(tag)) {
+      return Effect.fail(
+        new ProjectMemoryError({
+          code: "secret_rejected",
+          message:
+            "Project memory tag appears to contain a high-confidence secret or credential and was rejected.",
+          projectId,
+        }),
+      );
+    }
     if (tag.length > PROJECT_MEMORY_MAX_TAG_CHARS) {
       return Effect.fail(
         new ProjectMemoryError({
@@ -836,13 +859,6 @@ const validateNormalizedDraft = Effect.fn("ProjectMemoryService.validateNormaliz
         projectId,
       });
     }
-    if (title.length > PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS) {
-      return yield* new ProjectMemoryError({
-        code: "budget_exceeded",
-        message: `Project memory title exceeds ${PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS} characters.`,
-        projectId,
-      });
-    }
     const body = draft.body.trim();
     if (body.length === 0) {
       return yield* new ProjectMemoryError({
@@ -851,18 +867,25 @@ const validateNormalizedDraft = Effect.fn("ProjectMemoryService.validateNormaliz
         projectId,
       });
     }
-    if (body.length > PROJECT_MEMORY_MAX_ENTRY_BODY_CHARS || utf8ByteLength(body) > maxBodyBytes) {
-      return yield* new ProjectMemoryError({
-        code: "budget_exceeded",
-        message: `Project memory body exceeds ${maxBodyBytes} UTF-8 bytes.`,
-        projectId,
-      });
-    }
     if (containsHighConfidenceSecret(title) || containsHighConfidenceSecret(body)) {
       return yield* new ProjectMemoryError({
         code: "secret_rejected",
         message:
           "Project memory entry appears to contain a high-confidence secret or credential and was rejected.",
+        projectId,
+      });
+    }
+    if (title.length > PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS) {
+      return yield* new ProjectMemoryError({
+        code: "budget_exceeded",
+        message: `Project memory title exceeds ${PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS} characters.`,
+        projectId,
+      });
+    }
+    if (body.length > PROJECT_MEMORY_MAX_ENTRY_BODY_CHARS || utf8ByteLength(body) > maxBodyBytes) {
+      return yield* new ProjectMemoryError({
+        code: "budget_exceeded",
+        message: `Project memory body exceeds ${maxBodyBytes} UTF-8 bytes.`,
         projectId,
       });
     }
@@ -961,12 +984,14 @@ function isSameActiveContent(
     readonly body: string;
     readonly tags: ReadonlyArray<string>;
     readonly files: ReadonlyArray<ProjectMemoryFileAnchor>;
+    readonly pinned?: boolean | undefined;
   },
 ): boolean {
   if (
     existing.category !== candidate.category ||
     existing.title !== candidate.title ||
     existing.body !== candidate.body ||
+    (existing.pinned === true) !== (candidate.pinned === true) ||
     existing.tags.length !== candidate.tags.length ||
     existing.files.length !== candidate.files.length
   ) {
@@ -1069,6 +1094,290 @@ const enforceArchiveCapWithSql = (
   },
 ) => Effect.void;
 
+const selectEntriesByStatusWithSql = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly status: "active" | "archived" | "all";
+    readonly order: "lru" | "newest";
+  },
+) {
+  const rows = yield* sql<EntryDbRow>`
+    SELECT
+      entry_id AS "entryId",
+      project_id AS "projectId",
+      category,
+      status,
+      title,
+      body,
+      tags_json AS "tagsJson",
+      files_json AS "filesJson",
+      source_json AS "sourceJson",
+      pinned,
+      pinned_at AS "pinnedAt",
+      last_recalled_at AS "lastRecalledAt",
+      supersedes_entry_id AS "supersedesEntryId",
+      superseded_by_entry_id AS "supersededByEntryId",
+      archive_reason AS "archiveReason",
+      archived_at AS "archivedAt",
+      cleared_generation AS "clearedGeneration",
+      canonical_key AS "canonicalKey",
+      revision,
+      generation,
+      created_at AS "createdAt",
+      updated_at AS "updatedAt"
+    FROM project_memory_entries
+    WHERE environment_id = ${input.environmentId}
+      AND project_id = ${input.projectId}
+      ${input.status === "all" ? sql`` : sql`AND status = ${input.status}`}
+    ORDER BY ${
+      input.order === "lru"
+        ? sql`updated_at ASC, revision ASC, rowid ASC`
+        : sql`updated_at DESC, revision DESC, entry_id DESC`
+    }
+  `;
+  return rows.map(decodeDbEntry);
+});
+
+const enforceActiveAndArchiveBudgetsWithSql = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly revision: number;
+    readonly generation: number;
+    readonly now: string;
+    readonly protectedIds: ReadonlySet<string>;
+  },
+) {
+  const activeEntries = (yield* selectEntriesByStatusWithSql(sql, {
+    environmentId: input.environmentId,
+    projectId: input.projectId,
+    status: "active",
+    order: "lru",
+  })) as ProjectMemoryActiveEntry[];
+
+  const archivedCountRows = yield* sql<{ readonly count: number }>`
+    SELECT COUNT(*) AS count
+    FROM project_memory_entries
+    WHERE environment_id = ${input.environmentId}
+      AND project_id = ${input.projectId}
+      AND status = 'archived'
+  `;
+  const existingArchivedCount = Number(archivedCountRows[0]?.count ?? 0);
+
+  if (input.protectedIds.size === 1) {
+    const single = activeEntries.find((entry) => input.protectedIds.has(entry.id));
+    if (single !== undefined) {
+      const singleLayout = ProjectMemoryMarkdown.layoutProjectMemorySnapshot({
+        projectId: input.projectId,
+        revision: input.revision,
+        generation: input.generation,
+        entries: [single],
+        archivedCount: existingArchivedCount,
+      });
+      if (singleLayout.outerByteLength > PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES) {
+        return yield* new ProjectMemoryError({
+          code: "budget_exceeded",
+          message: `Project memory entry exceeds ${PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES}-byte snapshot budget with wrapper.`,
+          projectId: input.projectId,
+        });
+      }
+    }
+  }
+
+  const layout = ProjectMemoryMarkdown.layoutProjectMemorySnapshot({
+    projectId: input.projectId,
+    revision: input.revision,
+    generation: input.generation,
+    entries: activeEntries,
+    archivedCount: existingArchivedCount,
+    protectedIds: input.protectedIds,
+  });
+
+  if (layout.outerByteLength > PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES) {
+    return yield* new ProjectMemoryError({
+      code: "budget_exceeded",
+      message: `Project memory active snapshot exceeds ${PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES} bytes.`,
+      projectId: input.projectId,
+    });
+  }
+
+  const demotedPinnedIds: ProjectMemoryEntryId[] = layout.demotedPinnedIds.map((id) =>
+    ProjectMemoryEntryId.make(id),
+  );
+  if (demotedPinnedIds.length > 0) {
+    yield* sql`
+      UPDATE project_memory_entries
+      SET
+        pinned = 0,
+        pinned_at = NULL,
+        updated_at = ${input.now},
+        revision = ${input.revision}
+      WHERE environment_id = ${input.environmentId}
+        AND project_id = ${input.projectId}
+        AND ${sql.in("entry_id", demotedPinnedIds)}
+        AND status = 'active'
+    `;
+  }
+
+  const evictedEntryIds: ProjectMemoryEntryId[] = layout.evictedActiveIds.map((id) =>
+    ProjectMemoryEntryId.make(id),
+  );
+  if (evictedEntryIds.length > 0) {
+    yield* sql`
+      UPDATE project_memory_entries
+      SET
+        status = 'archived',
+        pinned = 0,
+        pinned_at = NULL,
+        archive_reason = 'budget_evicted',
+        archived_at = ${input.now},
+        updated_at = ${input.now},
+        revision = ${input.revision}
+      WHERE environment_id = ${input.environmentId}
+        AND project_id = ${input.projectId}
+        AND ${sql.in("entry_id", evictedEntryIds)}
+        AND status = 'active'
+    `;
+  }
+
+  return {
+    remainingActiveIds: new Set<ProjectMemoryEntryId>(
+      layout.activeEntryIds.map((id) => ProjectMemoryEntryId.make(id)),
+    ),
+    demotedPinnedIds,
+    evictedEntryIds,
+  };
+});
+
+function normalizedFilesEntryTextSql(sql: SqlClient.SqlClient, rowAlias: string) {
+  return sql`lower(replace(replace(
+    CASE
+      WHEN json_extract(${sql.literal(rowAlias)}.value, '$.line') IS NOT NULL
+        THEN json_extract(${sql.literal(rowAlias)}.value, '$.relativePath') || ':' || json_extract(${sql.literal(rowAlias)}.value, '$.line')
+      ELSE json_extract(${sql.literal(rowAlias)}.value, '$.relativePath')
+    END,
+    char(8217), ''''
+  ), char(8216), ''''))`;
+}
+
+export interface ProjectMemorySearchQueryRow extends EntryDbRow {
+  readonly totalMatched: number;
+  readonly matchScore: number;
+}
+
+export const searchEntriesQuery = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly statusFilter: "all" | "active" | "archived";
+    readonly category: ProjectMemoryCategory | undefined;
+    readonly useFts: boolean;
+    readonly ftsMatch: string | null;
+    readonly allTerms: ReadonlyArray<string>;
+    readonly termsJson: string;
+    readonly limit: number | null;
+  },
+) => {
+  const ftsCandidatePredicate =
+    input.useFts && input.ftsMatch !== null
+      ? sql`
+          AND e.entry_id IN (
+            SELECT d.entry_id
+            FROM project_memory_search_fts
+            CROSS JOIN project_memory_search_docs AS d
+            WHERE project_memory_search_fts.rowid = d.doc_id
+              AND project_memory_search_fts MATCH ${input.ftsMatch}
+              AND d.environment_id = ${input.environmentId}
+              AND d.project_id = ${input.projectId}
+          )
+        `
+      : sql``;
+
+  const normalizedFilesExpr = normalizedFilesEntryTextSql(sql, "fl");
+
+  const termsPredicate =
+    input.allTerms.length === 0
+      ? sql``
+      : sql`
+          AND NOT EXISTS (
+            SELECT 1
+            FROM json_each(${input.termsJson}) AS t
+            WHERE instr(lower(replace(replace(e.title, char(8217), ''''), char(8216), '''')), t.value) = 0
+              AND instr(lower(replace(replace(e.body, char(8217), ''''), char(8216), '''')), t.value) = 0
+              AND NOT EXISTS (
+                SELECT 1 FROM json_each(e.tags_json) AS tg
+                WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), t.value) > 0
+              )
+              AND NOT EXISTS (
+                SELECT 1 FROM json_each(e.files_json) AS fl
+                WHERE instr(${normalizedFilesExpr}, t.value) > 0
+              )
+          )
+        `;
+
+  const scoreExpr =
+    input.allTerms.length === 0
+      ? sql`0`
+      : sql`COALESCE((
+          SELECT SUM(
+            CASE
+              WHEN instr(lower(replace(replace(e.title, char(8217), ''''), char(8216), '''')), t.value) > 0 THEN 4.0
+              WHEN EXISTS (
+                SELECT 1 FROM json_each(e.tags_json) AS tg
+                WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), t.value) > 0
+              ) THEN 2.5
+              WHEN EXISTS (
+                SELECT 1 FROM json_each(e.files_json) AS fl
+                WHERE instr(${normalizedFilesExpr}, t.value) > 0
+              ) THEN 2.0
+              ELSE 1.0
+            END
+          )
+          FROM json_each(${input.termsJson}) AS t
+        ), 0)`;
+
+  return sql<ProjectMemorySearchQueryRow>`
+    SELECT
+      e.entry_id AS "entryId",
+      e.project_id AS "projectId",
+      e.category,
+      e.status,
+      e.title,
+      e.body,
+      e.tags_json AS "tagsJson",
+      e.files_json AS "filesJson",
+      e.source_json AS "sourceJson",
+      e.pinned,
+      e.pinned_at AS "pinnedAt",
+      e.last_recalled_at AS "lastRecalledAt",
+      e.supersedes_entry_id AS "supersedesEntryId",
+      e.superseded_by_entry_id AS "supersededByEntryId",
+      e.archive_reason AS "archiveReason",
+      e.archived_at AS "archivedAt",
+      e.cleared_generation AS "clearedGeneration",
+      e.canonical_key AS "canonicalKey",
+      e.revision,
+      e.generation,
+      e.created_at AS "createdAt",
+      e.updated_at AS "updatedAt",
+      ${scoreExpr} AS "matchScore",
+      COUNT(*) OVER() AS "totalMatched"
+    FROM project_memory_entries AS e
+    WHERE e.environment_id = ${input.environmentId}
+      AND e.project_id = ${input.projectId}
+      ${input.statusFilter === "all" ? sql`` : sql`AND e.status = ${input.statusFilter}`}
+      ${input.category === undefined ? sql`` : sql`AND e.category = ${input.category}`}
+      ${ftsCandidatePredicate}
+      ${termsPredicate}
+    ORDER BY "matchScore" DESC, e.pinned DESC, e.updated_at DESC, e.revision DESC, e.entry_id DESC
+    ${input.limit === null ? sql`` : sql`LIMIT ${input.limit}`}
+  `;
+};
+
 /** Persists immutable `(start_revision, start_generation)` when `run.created` is first projected. */
 export const recordRunCaptureOriginInTx = Effect.fn(
   "ProjectMemoryService.recordRunCaptureOriginInTx",
@@ -1124,6 +1433,7 @@ export const markRunsRollbackPendingInTx = Effect.fn(
     SET rollback_pending = 1
     WHERE thread_id = ${input.threadId}
       AND ${sql.in("run_id", input.runIds)}
+      AND rollback_pending = 0
   `;
 });
 
@@ -1141,6 +1451,24 @@ export const clearRunsRollbackPendingInTx = Effect.fn(
   yield* sql`
     UPDATE project_memory_capture_origins
     SET rollback_pending = 0
+    WHERE thread_id = ${input.threadId}
+      AND ${sql.in("run_id", input.runIds)}
+      AND rollback_pending = 1
+  `;
+});
+
+/** Marks runs as permanently reverted (`rollback_pending = 2`) once rollback commits. */
+const markRunsRollbackRevertedInTx = Effect.fnUntraced(function* (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly runIds: ReadonlyArray<RunId>;
+  },
+) {
+  if (input.runIds.length === 0) return;
+  yield* sql`
+    UPDATE project_memory_capture_origins
+    SET rollback_pending = 2
     WHERE thread_id = ${input.threadId}
       AND ${sql.in("run_id", input.runIds)}
   `;
@@ -1173,7 +1501,7 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
       };
     }
 
-    yield* markRunsRollbackPendingInTx(sql, {
+    yield* markRunsRollbackRevertedInTx(sql, {
       threadId: input.threadId,
       runIds: input.runIds,
     });
@@ -1260,13 +1588,17 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
       readonly entryId: string;
       readonly status: "active" | "archived";
       readonly archiveReason: string | null;
+      readonly supersededByEntryId: string | null;
+      readonly clearedGeneration: number | null;
     }>`
       SELECT
         environment_id AS "environmentId",
         project_id AS "projectId",
         entry_id AS "entryId",
         status,
-        archive_reason AS "archiveReason"
+        archive_reason AS "archiveReason",
+        superseded_by_entry_id AS "supersededByEntryId",
+        cleared_generation AS "clearedGeneration"
       FROM project_memory_entries
       WHERE source_thread_id = ${input.threadId}
         AND ${sql.in("source_run_id", input.runIds)}
@@ -1289,7 +1621,12 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
           readonly environmentId: EnvironmentId;
           readonly projectId: ProjectId;
           readonly activeEntryIds: Array<string>;
-          readonly archivedEntryIds: Array<string>;
+          readonly archivedRows: Array<{
+            readonly entryId: string;
+            readonly archiveReason: string | null;
+            readonly supersededByEntryId: string | null;
+            readonly clearedGeneration: number | null;
+          }>;
         }
       >();
       for (const row of affectedEntries) {
@@ -1300,14 +1637,20 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
             environmentId: row.environmentId as EnvironmentId,
             projectId: ProjectId.make(row.projectId),
             activeEntryIds: [],
-            archivedEntryIds: [],
+            archivedRows: [],
           };
           grouped.set(key, existing);
         }
         if (row.status === "active") {
           existing.activeEntryIds.push(row.entryId);
         } else {
-          existing.archivedEntryIds.push(row.entryId);
+          existing.archivedRows.push({
+            entryId: row.entryId,
+            archiveReason: row.archiveReason,
+            supersededByEntryId: row.supersededByEntryId,
+            clearedGeneration:
+              row.clearedGeneration === null ? null : Number(row.clearedGeneration),
+          });
         }
       }
 
@@ -1319,6 +1662,7 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
           input.now,
         );
         const nextRevision = state.revision + 1;
+        const archivedEntryIds = group.archivedRows.map((row) => row.entryId);
         if (group.activeEntryIds.length > 0) {
           yield* sql`
             UPDATE project_memory_entries
@@ -1328,6 +1672,7 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
               pinned_at = NULL,
               archive_reason = 'rollback_reverted',
               archived_at = ${input.now},
+              cleared_generation = NULL,
               updated_at = ${input.now},
               revision = ${nextRevision}
             WHERE environment_id = ${group.environmentId}
@@ -1336,22 +1681,112 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
               AND status = 'active'
           `;
         }
-        if (group.archivedEntryIds.length > 0) {
+        if (archivedEntryIds.length > 0) {
           yield* sql`
             UPDATE project_memory_entries
             SET
               archive_reason = 'rollback_reverted',
               pinned = 0,
               pinned_at = NULL,
+              cleared_generation = NULL,
               updated_at = ${input.now},
               revision = ${nextRevision}
             WHERE environment_id = ${group.environmentId}
               AND project_id = ${group.projectId}
-              AND ${sql.in("entry_id", group.archivedEntryIds)}
+              AND ${sql.in("entry_id", archivedEntryIds)}
               AND status = 'archived'
           `;
         }
-        // Invalidate frozen snapshots referencing any reverted or rollback-locked entry.
+        // Only restore predecessors superseded by entries whose active/superseded chain wasn't cleared
+        // or explicitly archived by the user, and whose generation postdates any active clear.
+        const eligibleSuccessorIds = new Set<string>(group.activeEntryIds);
+        let expanded = true;
+        while (expanded) {
+          expanded = false;
+          for (const archivedRow of group.archivedRows) {
+            if (
+              !eligibleSuccessorIds.has(archivedRow.entryId) &&
+              archivedRow.archiveReason === "superseded" &&
+              archivedRow.clearedGeneration === null &&
+              archivedRow.supersededByEntryId !== null &&
+              eligibleSuccessorIds.has(archivedRow.supersededByEntryId)
+            ) {
+              eligibleSuccessorIds.add(archivedRow.entryId);
+              expanded = true;
+            }
+          }
+        }
+        const runIdSet = new Set<string>(input.runIds);
+        const supersededPredecessors =
+          eligibleSuccessorIds.size === 0
+            ? []
+            : yield* sql<{
+                readonly entryId: string;
+                readonly sourceThreadId: string | null;
+                readonly sourceRunId: string | null;
+                readonly generation: number;
+              }>`
+                SELECT
+                  entry_id AS "entryId",
+                  source_thread_id AS "sourceThreadId",
+                  source_run_id AS "sourceRunId",
+                  generation
+                FROM project_memory_entries
+                WHERE environment_id = ${group.environmentId}
+                  AND project_id = ${group.projectId}
+                  AND status = 'archived'
+                  AND archive_reason = 'superseded'
+                  AND ${sql.in("superseded_by_entry_id", [...eligibleSuccessorIds])}
+                  AND NOT EXISTS (
+                    SELECT 1
+                    FROM project_memory_tombstones AS tb
+                    WHERE tb.environment_id = project_memory_entries.environment_id
+                      AND tb.project_id = project_memory_entries.project_id
+                      AND tb.deleted_entry_id = project_memory_entries.entry_id
+                  )
+              `;
+        const restoredPredecessorIds = supersededPredecessors
+          .filter(
+            (row) =>
+              (row.sourceThreadId !== input.threadId ||
+                row.sourceRunId === null ||
+                !runIdSet.has(row.sourceRunId)) &&
+              (state.lastClearedGeneration === null ||
+                Number(row.generation) >= state.lastClearedGeneration),
+          )
+          .map((row) => row.entryId);
+
+        let evictedOnRestoreIds: ReadonlyArray<ProjectMemoryEntryId> = [];
+        if (restoredPredecessorIds.length > 0) {
+          yield* sql`
+            UPDATE project_memory_entries
+            SET
+              status = 'active',
+              archive_reason = NULL,
+              archived_at = NULL,
+              superseded_by_entry_id = NULL,
+              cleared_generation = NULL,
+              generation = ${state.generation},
+              updated_at = ${input.now},
+              revision = ${nextRevision}
+            WHERE environment_id = ${group.environmentId}
+              AND project_id = ${group.projectId}
+              AND ${sql.in("entry_id", restoredPredecessorIds)}
+              AND status = 'archived'
+              AND archive_reason = 'superseded'
+          `;
+          const restoreBudget = yield* enforceActiveAndArchiveBudgetsWithSql(sql, {
+            environmentId: group.environmentId,
+            projectId: group.projectId,
+            revision: nextRevision,
+            generation: state.generation,
+            now: input.now,
+            protectedIds: new Set(restoredPredecessorIds),
+          });
+          evictedOnRestoreIds = restoreBudget.evictedEntryIds;
+        }
+
+        // Invalidate only frozen snapshots referencing reverted or newly evicted entries so unrelated in-flight sessions settle cleanly.
         const snapshotRows = yield* sql<{
           readonly threadId: string;
           readonly appProviderThreadId: string;
@@ -1368,10 +1803,14 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
             AND project_id = ${group.projectId}
             AND content_invalidated = 0
         `;
-        const revertedSet = new Set([...group.activeEntryIds, ...group.archivedEntryIds]);
+        const invalidatedEntrySet = new Set([
+          ...group.activeEntryIds,
+          ...archivedEntryIds,
+          ...evictedOnRestoreIds,
+        ]);
         for (const snap of snapshotRows) {
           const snapIds = decodeStoredStringArray(snap.entryIdsJson);
-          if (snapIds.some((id) => revertedSet.has(id))) {
+          if (snapIds.some((id) => invalidatedEntrySet.has(id))) {
             yield* sql`
               UPDATE project_memory_frozen_snapshots
               SET
@@ -1405,7 +1844,7 @@ export const revertRolledBackRunsInTx = Effect.fn("ProjectMemoryService.revertRo
             AND ${sql.in("run_id", input.runIds)}
             AND operation = 'capture'
         `;
-        revertedEntryCount += group.activeEntryIds.length + group.archivedEntryIds.length;
+        revertedEntryCount += group.activeEntryIds.length + archivedEntryIds.length;
         revertedProjects.push({
           environmentId: group.environmentId,
           projectId: group.projectId,
@@ -1647,48 +2086,12 @@ const make = Effect.gen(function* () {
     });
   });
 
-  const selectEntriesByStatus = Effect.fnUntraced(function* (input: {
+  const selectEntriesByStatus = (input: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
     readonly status: "active" | "archived" | "all";
     readonly order: "lru" | "newest";
-  }) {
-    const rows = yield* sql<EntryDbRow>`
-      SELECT
-        entry_id AS "entryId",
-        project_id AS "projectId",
-        category,
-        status,
-        title,
-        body,
-        tags_json AS "tagsJson",
-        files_json AS "filesJson",
-        source_json AS "sourceJson",
-        pinned,
-        pinned_at AS "pinnedAt",
-        last_recalled_at AS "lastRecalledAt",
-        supersedes_entry_id AS "supersedesEntryId",
-        superseded_by_entry_id AS "supersededByEntryId",
-        archive_reason AS "archiveReason",
-        archived_at AS "archivedAt",
-        cleared_generation AS "clearedGeneration",
-        canonical_key AS "canonicalKey",
-        revision,
-        generation,
-        created_at AS "createdAt",
-        updated_at AS "updatedAt"
-      FROM project_memory_entries
-      WHERE environment_id = ${input.environmentId}
-        AND project_id = ${input.projectId}
-        ${input.status === "all" ? sql`` : sql`AND status = ${input.status}`}
-      ORDER BY ${
-        input.order === "lru"
-          ? sql`updated_at ASC, revision ASC, rowid ASC`
-          : sql`updated_at DESC, revision DESC, entry_id DESC`
-      }
-    `;
-    return rows.map(decodeDbEntry);
-  });
+  }) => selectEntriesByStatusWithSql(sql, input);
 
   const insertActiveEntryInTx = Effect.fnUntraced(function* (input: {
     readonly environmentId: EnvironmentId;
@@ -1841,114 +2244,14 @@ const make = Effect.gen(function* () {
     readonly protectedIds: ReadonlySet<string>;
   }) => enforceArchiveCapWithSql(sql, input);
 
-  const enforceActiveAndArchiveBudgetsInTx = Effect.fnUntraced(function* (input: {
+  const enforceActiveAndArchiveBudgetsInTx = (input: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;
     readonly revision: number;
     readonly generation: number;
     readonly now: string;
     readonly protectedIds: ReadonlySet<string>;
-  }) {
-    const activeEntries = (yield* selectEntriesByStatus({
-      environmentId: input.environmentId,
-      projectId: input.projectId,
-      status: "active",
-      order: "lru",
-    })) as ProjectMemoryActiveEntry[];
-
-    const archivedCountRows = yield* sql<{ readonly count: number }>`
-      SELECT COUNT(*) AS count
-      FROM project_memory_entries
-      WHERE environment_id = ${input.environmentId}
-        AND project_id = ${input.projectId}
-        AND status = 'archived'
-    `;
-    const existingArchivedCount = Number(archivedCountRows[0]?.count ?? 0);
-
-    if (input.protectedIds.size === 1) {
-      const single = activeEntries.find((entry) => input.protectedIds.has(entry.id));
-      if (single !== undefined) {
-        const singleLayout = ProjectMemoryMarkdown.layoutProjectMemorySnapshot({
-          projectId: input.projectId,
-          revision: input.revision,
-          generation: input.generation,
-          entries: [single],
-          archivedCount: existingArchivedCount,
-        });
-        if (singleLayout.outerByteLength > PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES) {
-          return yield* new ProjectMemoryError({
-            code: "budget_exceeded",
-            message: `Project memory entry exceeds ${PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES}-byte snapshot budget with wrapper.`,
-            projectId: input.projectId,
-          });
-        }
-      }
-    }
-
-    const layout = ProjectMemoryMarkdown.layoutProjectMemorySnapshot({
-      projectId: input.projectId,
-      revision: input.revision,
-      generation: input.generation,
-      entries: activeEntries,
-      archivedCount: existingArchivedCount,
-      protectedIds: input.protectedIds,
-    });
-
-    if (layout.outerByteLength > PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES) {
-      return yield* new ProjectMemoryError({
-        code: "budget_exceeded",
-        message: `Project memory active snapshot exceeds ${PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES} bytes.`,
-        projectId: input.projectId,
-      });
-    }
-
-    const demotedPinnedIds: ProjectMemoryEntryId[] = layout.demotedPinnedIds.map((id) =>
-      ProjectMemoryEntryId.make(id),
-    );
-    if (demotedPinnedIds.length > 0) {
-      yield* sql`
-        UPDATE project_memory_entries
-        SET
-          pinned = 0,
-          pinned_at = NULL,
-          updated_at = ${input.now},
-          revision = ${input.revision}
-        WHERE environment_id = ${input.environmentId}
-          AND project_id = ${input.projectId}
-          AND ${sql.in("entry_id", demotedPinnedIds)}
-          AND status = 'active'
-      `;
-    }
-
-    const evictedEntryIds: ProjectMemoryEntryId[] = layout.evictedActiveIds.map((id) =>
-      ProjectMemoryEntryId.make(id),
-    );
-    if (evictedEntryIds.length > 0) {
-      yield* sql`
-        UPDATE project_memory_entries
-        SET
-          status = 'archived',
-          pinned = 0,
-          pinned_at = NULL,
-          archive_reason = 'budget_evicted',
-          archived_at = ${input.now},
-          updated_at = ${input.now},
-          revision = ${input.revision}
-        WHERE environment_id = ${input.environmentId}
-          AND project_id = ${input.projectId}
-          AND ${sql.in("entry_id", evictedEntryIds)}
-          AND status = 'active'
-      `;
-    }
-
-    return {
-      remainingActiveIds: new Set<ProjectMemoryEntryId>(
-        layout.activeEntryIds.map((id) => ProjectMemoryEntryId.make(id)),
-      ),
-      demotedPinnedIds,
-      evictedEntryIds,
-    };
-  });
+  }) => enforceActiveAndArchiveBudgetsWithSql(sql, input);
 
   const markNotesConsumedInTx = Effect.fnUntraced(function* (input: {
     readonly environmentId: EnvironmentId;
@@ -2144,6 +2447,33 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  const normalizeUnicodeListSearchText = (value: string): string =>
+    value.replaceAll("\u2019", "'").replaceAll("\u2018", "'").toLowerCase();
+
+  const matchesUnicodeListSearch = (entry: ProjectMemoryEntry, needle: string): boolean => {
+    if (normalizeUnicodeListSearchText(entry.title).includes(needle)) return true;
+    if (normalizeUnicodeListSearchText(entry.body).includes(needle)) return true;
+    if (entry.tags.some((tag) => normalizeUnicodeListSearchText(tag).includes(needle))) return true;
+    return entry.files.some((file) =>
+      normalizeUnicodeListSearchText(
+        file.line === undefined ? file.relativePath : `${file.relativePath}:${file.line}`,
+      ).includes(needle),
+    );
+  };
+
+  const compareUtf8Binary = (a: string, b: string): number =>
+    Buffer.compare(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
+
+  const isAfterPaginationCursor = (
+    entry: ProjectMemoryEntry,
+    cursor: PaginationCursor,
+  ): boolean => {
+    const updatedAtCmp = compareUtf8Binary(entry.updatedAt, cursor.updatedAt);
+    if (updatedAtCmp !== 0) return updatedAtCmp < 0;
+    if (entry.revision !== cursor.revision) return entry.revision < cursor.revision;
+    return compareUtf8Binary(entry.id, cursor.entryId) < 0;
+  };
+
   const listEntries: ProjectMemoryService["Service"]["listEntries"] = Effect.fn(
     "ProjectMemoryService.listEntries",
   )(function* (input) {
@@ -2154,9 +2484,19 @@ const make = Effect.gen(function* () {
       Math.max(input.limit ?? PROJECT_MEMORY_DEFAULT_PAGE_LIMIT, 1),
       PROJECT_MEMORY_MAX_PAGE_LIMIT,
     );
+    if (input.search?.includes("\0")) {
+      return yield* new ProjectMemoryError({
+        code: "invalid_markdown",
+        message: "Search query must not contain NUL characters.",
+        projectId: input.projectId,
+      });
+    }
     const cursor =
       input.cursor === undefined ? null : yield* decodeCursor(input.cursor, input.projectId);
-    const searchNeedle = input.search?.trim().toLowerCase() ?? "";
+    const rawSearch = (input.search ?? "").trim();
+    const searchNeedle = normalizeSearchText(rawSearch);
+    const unicodeSearchNeedle = normalizeUnicodeListSearchText(rawSearch);
+    const hasNonAsciiSearch = rawSearch.length > 0 && /[^\x00-\x7f]/.test(rawSearch);
 
     return yield* Effect.gen(function* () {
       const state = yield* readStateOptional(environmentId, input.projectId);
@@ -2166,67 +2506,134 @@ const make = Effect.gen(function* () {
         state?.lastClearedGeneration ?? null,
       );
 
-      const scanRows = yield* sql<EntryDbRow>`
-        SELECT
-          entry_id AS "entryId",
-          project_id AS "projectId",
-          category,
-          status,
-          title,
-          body,
-          tags_json AS "tagsJson",
-          files_json AS "filesJson",
-          source_json AS "sourceJson",
-          pinned,
-          pinned_at AS "pinnedAt",
-          last_recalled_at AS "lastRecalledAt",
-          supersedes_entry_id AS "supersedesEntryId",
-          superseded_by_entry_id AS "supersededByEntryId",
-          archive_reason AS "archiveReason",
-          archived_at AS "archivedAt",
-          cleared_generation AS "clearedGeneration",
-          canonical_key AS "canonicalKey",
-          revision,
-          generation,
-          created_at AS "createdAt",
-          updated_at AS "updatedAt"
-        FROM project_memory_entries
-        WHERE environment_id = ${environmentId}
-          AND project_id = ${input.projectId}
-          ${statusFilter === "all" ? sql`` : sql`AND status = ${statusFilter}`}
-          ${input.category === undefined ? sql`` : sql`AND category = ${input.category}`}
-          ${
-            cursor === null
-              ? sql``
-              : sql`AND (
-                  updated_at < ${cursor.updatedAt}
-                  OR (updated_at = ${cursor.updatedAt} AND revision < ${cursor.revision})
-                  OR (updated_at = ${cursor.updatedAt} AND revision = ${cursor.revision} AND entry_id < ${cursor.entryId})
-                )`
-          }
-        ORDER BY updated_at DESC, revision DESC, entry_id DESC
-        LIMIT ${PROJECT_MEMORY_MAX_SCAN_ROWS + 1}
-      `;
+      let matchingEntries: ProjectMemoryEntry[];
+      let hitScanCap: boolean;
+      let totalCount: number;
 
-      const hitScanCap = scanRows.length > PROJECT_MEMORY_MAX_SCAN_ROWS;
-      const boundedRows = scanRows.slice(0, PROJECT_MEMORY_MAX_SCAN_ROWS).map(decodeDbEntry);
-      const matchingEntries =
-        searchNeedle.length === 0
-          ? boundedRows
-          : boundedRows.filter((entry) => {
-              if (
-                entry.title.toLowerCase().includes(searchNeedle) ||
-                entry.body.toLowerCase().includes(searchNeedle)
-              ) {
-                return true;
-              }
-              if (entry.tags.some((tag) => tag.toLowerCase().includes(searchNeedle))) {
-                return true;
-              }
-              return entry.files.some((file) =>
-                file.relativePath.toLowerCase().includes(searchNeedle),
-              );
-            });
+      if (hasNonAsciiSearch) {
+        // SQLite's built-in lower() folds ASCII only; filter in JS with Unicode toLowerCase() before pagination.
+        const candidateRows = yield* sql<EntryDbRow>`
+          SELECT
+            entry_id AS "entryId",
+            project_id AS "projectId",
+            category,
+            status,
+            title,
+            body,
+            tags_json AS "tagsJson",
+            files_json AS "filesJson",
+            source_json AS "sourceJson",
+            pinned,
+            pinned_at AS "pinnedAt",
+            last_recalled_at AS "lastRecalledAt",
+            supersedes_entry_id AS "supersedesEntryId",
+            superseded_by_entry_id AS "supersededByEntryId",
+            archive_reason AS "archiveReason",
+            archived_at AS "archivedAt",
+            cleared_generation AS "clearedGeneration",
+            canonical_key AS "canonicalKey",
+            revision,
+            generation,
+            created_at AS "createdAt",
+            updated_at AS "updatedAt"
+          FROM project_memory_entries
+          WHERE environment_id = ${environmentId}
+            AND project_id = ${input.projectId}
+            ${statusFilter === "all" ? sql`` : sql`AND status = ${statusFilter}`}
+            ${input.category === undefined ? sql`` : sql`AND category = ${input.category}`}
+          ORDER BY updated_at DESC, revision DESC, entry_id DESC
+        `;
+        const allMatches = candidateRows
+          .map(decodeDbEntry)
+          .filter((entry) => matchesUnicodeListSearch(entry, unicodeSearchNeedle));
+        totalCount = allMatches.length;
+        const afterCursor =
+          cursor === null
+            ? allMatches
+            : allMatches.filter((entry) => isAfterPaginationCursor(entry, cursor));
+        hitScanCap = afterCursor.length > PROJECT_MEMORY_MAX_SCAN_ROWS;
+        matchingEntries = afterCursor.slice(0, PROJECT_MEMORY_MAX_SCAN_ROWS);
+      } else {
+        const normalizedListFilesExpr = normalizedFilesEntryTextSql(sql, "fl");
+        const searchPredicate =
+          searchNeedle.length === 0
+            ? sql``
+            : sql`
+                AND (
+                  instr(lower(replace(replace(title, char(8217), ''''), char(8216), '''')), ${searchNeedle}) > 0
+                  OR instr(lower(replace(replace(body, char(8217), ''''), char(8216), '''')), ${searchNeedle}) > 0
+                  OR EXISTS (
+                    SELECT 1 FROM json_each(tags_json) AS tg
+                    WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), ${searchNeedle}) > 0
+                  )
+                  OR EXISTS (
+                    SELECT 1 FROM json_each(files_json) AS fl
+                    WHERE instr(${normalizedListFilesExpr}, ${searchNeedle}) > 0
+                  )
+                )
+              `;
+
+        const scanRows = yield* sql<EntryDbRow>`
+          SELECT
+            entry_id AS "entryId",
+            project_id AS "projectId",
+            category,
+            status,
+            title,
+            body,
+            tags_json AS "tagsJson",
+            files_json AS "filesJson",
+            source_json AS "sourceJson",
+            pinned,
+            pinned_at AS "pinnedAt",
+            last_recalled_at AS "lastRecalledAt",
+            supersedes_entry_id AS "supersedesEntryId",
+            superseded_by_entry_id AS "supersededByEntryId",
+            archive_reason AS "archiveReason",
+            archived_at AS "archivedAt",
+            cleared_generation AS "clearedGeneration",
+            canonical_key AS "canonicalKey",
+            revision,
+            generation,
+            created_at AS "createdAt",
+            updated_at AS "updatedAt"
+          FROM project_memory_entries
+          WHERE environment_id = ${environmentId}
+            AND project_id = ${input.projectId}
+            ${statusFilter === "all" ? sql`` : sql`AND status = ${statusFilter}`}
+            ${input.category === undefined ? sql`` : sql`AND category = ${input.category}`}
+            ${searchPredicate}
+            ${
+              cursor === null
+                ? sql``
+                : sql`AND (
+                    updated_at < ${cursor.updatedAt}
+                    OR (updated_at = ${cursor.updatedAt} AND revision < ${cursor.revision})
+                    OR (updated_at = ${cursor.updatedAt} AND revision = ${cursor.revision} AND entry_id < ${cursor.entryId})
+                  )`
+            }
+          ORDER BY updated_at DESC, revision DESC, entry_id DESC
+          LIMIT ${PROJECT_MEMORY_MAX_SCAN_ROWS + 1}
+        `;
+
+        hitScanCap = scanRows.length > PROJECT_MEMORY_MAX_SCAN_ROWS;
+        matchingEntries = scanRows.slice(0, PROJECT_MEMORY_MAX_SCAN_ROWS).map(decodeDbEntry);
+
+        if (cursor === null && !hitScanCap) {
+          totalCount = matchingEntries.length;
+        } else {
+          const countRows = yield* sql<{ readonly total: number }>`
+            SELECT COUNT(*) AS total
+            FROM project_memory_entries
+            WHERE environment_id = ${environmentId}
+              AND project_id = ${input.projectId}
+              ${statusFilter === "all" ? sql`` : sql`AND status = ${statusFilter}`}
+              ${input.category === undefined ? sql`` : sql`AND category = ${input.category}`}
+              ${searchPredicate}
+          `;
+          totalCount = Number(countRows[0]?.total ?? 0);
+        }
+      }
 
       const pageEntries: ProjectMemoryEntry[] = [];
       let estimatedBytes = 512;
@@ -2255,23 +2662,6 @@ const make = Effect.gen(function* () {
               entryId: lastEntry.id,
             })
           : null;
-
-      let totalCount: number;
-      if (searchNeedle.length > 0) {
-        totalCount = matchingEntries.length;
-      } else if (cursor === null && !hitScanCap) {
-        totalCount = matchingEntries.length;
-      } else {
-        const countRows = yield* sql<{ readonly total: number }>`
-          SELECT COUNT(*) AS total
-          FROM project_memory_entries
-          WHERE environment_id = ${environmentId}
-            AND project_id = ${input.projectId}
-            ${statusFilter === "all" ? sql`` : sql`AND status = ${statusFilter}`}
-            ${input.category === undefined ? sql`` : sql`AND category = ${input.category}`}
-        `;
-        totalCount = Number(countRows[0]?.total ?? 0);
-      }
 
       return {
         projectId: input.projectId,
@@ -2343,6 +2733,7 @@ const make = Effect.gen(function* () {
         byte_length AS "byteLength",
         rendered_content AS "renderedContent",
         delivery_nonce AS "deliveryNonce",
+        delivery_attempted AS "deliveryAttempted",
         content_invalidated AS "contentInvalidated",
         frozen_at AS "frozenAt",
         last_delivered_at AS "lastDeliveredAt"
@@ -2395,12 +2786,28 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const hasActiveEntryInTx = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+  ) {
+    const rows = yield* sql<{ readonly hit: number }>`
+      SELECT 1 AS hit
+      FROM project_memory_entries
+      WHERE environment_id = ${environmentId}
+        AND project_id = ${projectId}
+        AND status = 'active'
+      LIMIT 1
+    `;
+    return rows.length > 0;
+  });
+
   const evaluateFrozenDeliveryAction = (input: {
     readonly existing: FrozenSnapshotDbRow | null;
     readonly currentGeneration: number;
     readonly nativeThreadId: string | null;
     readonly freshContext: boolean;
     readonly forceRedeliverIfAccepted: boolean;
+    readonly hasActiveEntries: boolean;
   }) => {
     const { existing } = input;
     const action = nextDeliveryAction({
@@ -2420,6 +2827,7 @@ const make = Effect.gen(function* () {
       nativeThreadId: input.nativeThreadId,
       freshContext: input.freshContext,
       forceRedeliverIfAccepted: input.forceRedeliverIfAccepted,
+      hasActiveEntries: input.hasActiveEntries,
     });
     if (action.kind === "rebuild" || existing === null) {
       return { kind: "freeze_latest" as const };
@@ -2460,6 +2868,7 @@ const make = Effect.gen(function* () {
           byte_length AS "byteLength",
           rendered_content AS "renderedContent",
           delivery_nonce AS "deliveryNonce",
+          delivery_attempted AS "deliveryAttempted",
           content_invalidated AS "contentInvalidated",
           frozen_at AS "frozenAt",
           last_delivered_at AS "lastDeliveredAt"
@@ -2515,12 +2924,17 @@ const make = Effect.gen(function* () {
         appProviderThreadId: input.appProviderThreadId,
         providerInstanceId: input.providerInstanceId,
       });
+      const hasActiveEntries =
+        existing !== null && Number(existing.entryCount) === 0
+          ? yield* hasActiveEntryInTx(environmentId, input.projectId)
+          : false;
       const action = evaluateFrozenDeliveryAction({
         existing,
         currentGeneration,
         nativeThreadId,
         freshContext: input.freshContext === true,
         forceRedeliverIfAccepted: input.forceRedeliverIfAccepted === true,
+        hasActiveEntries,
       });
       if (action.kind === "empty") {
         return {
@@ -2546,7 +2960,7 @@ const make = Effect.gen(function* () {
         revision: currentRevision,
         generation: currentGeneration,
       });
-      if (rendered.entryCount === 0) {
+      if (rendered.renderedContent.length === 0) {
         return {
           snapshot: null,
           shouldDeliver: false,
@@ -2563,6 +2977,9 @@ const make = Effect.gen(function* () {
           generation: currentGeneration,
           deliveryState: "pending",
           entryCount: rendered.entryCount,
+          pinnedCount: rendered.pinnedCount,
+          collapsedCount: rendered.collapsedCount,
+          archivedCount: rendered.archivedCount,
           byteLength: rendered.byteLength,
           renderedContent: rendered.renderedContent,
           frozenAt: now,
@@ -2607,12 +3024,17 @@ const make = Effect.gen(function* () {
             });
             const previousDeliveryState = existing?.deliveryState ?? null;
             const previousDeliveryNonce = existing?.deliveryNonce ?? null;
+            const hasActiveEntries =
+              existing !== null && Number(existing.entryCount) === 0
+                ? yield* hasActiveEntryInTx(environmentId, input.projectId)
+                : false;
             const action = evaluateFrozenDeliveryAction({
               existing,
               currentGeneration,
               nativeThreadId,
               freshContext: input.freshContext === true,
               forceRedeliverIfAccepted: input.forceRedeliverIfAccepted === true,
+              hasActiveEntries,
             });
 
             if (action.kind === "empty") {
@@ -2666,16 +3088,20 @@ const make = Effect.gen(function* () {
                   ? existingNonce
                   : `pmn_${SecureRandom.uuidV4Unsafe().replaceAll("-", "")}`
                 : existingNonce;
+              const existingDeliveryAttempted = Number(action.existing.deliveryAttempted ?? 1);
+              const nextDeliveryAttempted = markInFlight ? 1 : existingDeliveryAttempted;
               if (
                 targetState !== action.existing.deliveryState ||
                 nextNativeThreadId !== action.existing.nativeThreadId ||
-                nextNonce !== (action.existing.deliveryNonce ?? null)
+                nextNonce !== (action.existing.deliveryNonce ?? null) ||
+                nextDeliveryAttempted !== existingDeliveryAttempted
               ) {
                 yield* sql`
                   UPDATE project_memory_frozen_snapshots
                   SET
                     delivery_state = ${targetState},
                     delivery_nonce = ${nextNonce},
+                    delivery_attempted = ${nextDeliveryAttempted},
                     native_thread_id = ${nextNativeThreadId},
                     updated_at = ${now}
                   WHERE environment_id = ${environmentId}
@@ -2685,7 +3111,7 @@ const make = Effect.gen(function* () {
                     AND provider_instance_id = ${input.providerInstanceId}
                 `;
               }
-              if (markInFlight && Number(action.existing.entryCount) > 0) {
+              if (markInFlight && action.existing.renderedContent.length > 0) {
                 yield* recordThreadExposureInTx(sql, {
                   environmentId,
                   threadId: input.threadId,
@@ -2711,7 +3137,7 @@ const make = Effect.gen(function* () {
               revision: currentRevision,
               generation: currentGeneration,
             });
-            if (rendered.entryCount === 0) {
+            if (rendered.renderedContent.length === 0) {
               if (existing !== null && existing.deliveryState !== "dropped") {
                 yield* sql`
                   UPDATE project_memory_frozen_snapshots
@@ -2732,6 +3158,7 @@ const make = Effect.gen(function* () {
             }
 
             const preservedLastDeliveredAt = existing?.lastDeliveredAt ?? null;
+            const deliveryAttempted = markInFlight ? 1 : 0;
             const deliveryNonce = markInFlight
               ? `pmn_${SecureRandom.uuidV4Unsafe().replaceAll("-", "")}`
               : null;
@@ -2754,6 +3181,7 @@ const make = Effect.gen(function* () {
                 byte_length,
                 rendered_content,
                 delivery_nonce,
+                delivery_attempted,
                 content_invalidated,
                 frozen_at,
                 last_delivered_at,
@@ -2777,6 +3205,7 @@ const make = Effect.gen(function* () {
                 ${rendered.byteLength},
                 ${rendered.renderedContent},
                 ${deliveryNonce},
+                ${deliveryAttempted},
                 0,
                 ${now},
                 ${preservedLastDeliveredAt},
@@ -2796,6 +3225,7 @@ const make = Effect.gen(function* () {
                 byte_length = excluded.byte_length,
                 rendered_content = excluded.rendered_content,
                 delivery_nonce = excluded.delivery_nonce,
+                delivery_attempted = excluded.delivery_attempted,
                 content_invalidated = 0,
                 frozen_at = excluded.frozen_at,
                 last_delivered_at = excluded.last_delivered_at,
@@ -2832,7 +3262,7 @@ const make = Effect.gen(function* () {
                 lastDeliveredAt: preservedLastDeliveredAt,
               },
               shouldDeliver: true,
-              previousDeliveryState,
+              previousDeliveryState: null,
               previousDeliveryNonce,
             } satisfies ProjectMemoryPrepareDeliveryResult;
           }),
@@ -2867,6 +3297,7 @@ const make = Effect.gen(function* () {
               UPDATE project_memory_frozen_snapshots
               SET
                 delivery_state = ${input.deliveryState},
+                delivery_attempted = ${input.deliveryState === "accepted" ? 1 : sql`delivery_attempted`},
                 last_delivered_at = ${
                   input.deliveryState === "accepted" ? now : sql`last_delivered_at`
                 },
@@ -2937,8 +3368,11 @@ const make = Effect.gen(function* () {
                 AND app_provider_thread_id = ${input.appProviderThreadId}
                 AND provider_instance_id = ${input.providerInstanceId}
                 AND generation = ${currentGeneration}
-                AND entry_count > 0
-                AND delivery_state IN ('accepted', 'pending', 'dropped')
+                AND byte_length > 0
+                AND (
+                  delivery_state = 'accepted'
+                  OR (delivery_state = 'pending' AND delivery_attempted = 1)
+                )
               RETURNING 1 AS updated
             `;
             return rows.length > 0;
@@ -2965,7 +3399,8 @@ const make = Effect.gen(function* () {
               UPDATE project_memory_frozen_snapshots
               SET
                 delivery_state = 'dropped',
-                generation = -1,
+                revision = 0,
+                generation = 0,
                 delivery_nonce = NULL,
                 content_invalidated = 1,
                 rendered_content = '',
@@ -3534,7 +3969,7 @@ const make = Effect.gen(function* () {
                 updated_at = ${now}
               WHERE environment_id = ${environmentId}
                 AND task_id = ${input.taskId}
-                AND attempts = ${input.expectedTaskAttempts}
+                ${input.expectedTaskAttempts === undefined ? sql`` : sql`AND attempts = ${input.expectedTaskAttempts}`}
                 AND status = 'running'
             `;
             return {
@@ -3610,6 +4045,7 @@ const make = Effect.gen(function* () {
               AND project_id = ${input.projectId}
               AND deleted_at_generation = ${liveState.generation}
               AND deleted_at_revision > ${originRev}
+              AND delete_run_reverted_at IS NULL
           `;
 
           // Tier 1: Same-thread later-run deletion -> hard barrier blocks entire stale capture (defeats paraphrases)
@@ -4003,10 +4439,13 @@ const make = Effect.gen(function* () {
           }
           if (existing.status === "archived") {
             return {
-              entry: existing,
-              revision: state.revision,
-              generation: state.generation,
-            } satisfies ProjectMemoryArchiveEntryResult;
+              changed: false as const,
+              result: {
+                entry: existing,
+                revision: state.revision,
+                generation: state.generation,
+              } satisfies ProjectMemoryArchiveEntryResult,
+            };
           }
 
           const nextRevision = state.revision + 1;
@@ -4049,24 +4488,30 @@ const make = Effect.gen(function* () {
           };
 
           return {
-            entry: archived,
-            revision: nextRevision,
-            generation: state.generation,
-          } satisfies ProjectMemoryArchiveEntryResult;
+            changed: true as const,
+            result: {
+              entry: archived,
+              revision: nextRevision,
+              generation: state.generation,
+            } satisfies ProjectMemoryArchiveEntryResult,
+          };
         }),
       )
       .pipe(
         Effect.mapError(
           mapStorageError(input.projectId, "Failed to archive project memory entry."),
         ),
-        Effect.tap(() =>
-          notifyRevisionChanged({
-            environmentId,
-            projectId: input.projectId,
-            reason: "archive",
-            updatedAt: now,
-          }),
+        Effect.tap(({ changed }) =>
+          changed
+            ? notifyRevisionChanged({
+                environmentId,
+                projectId: input.projectId,
+                reason: "archive",
+                updatedAt: now,
+              })
+            : Effect.void,
         ),
+        Effect.map(({ result }) => result),
       );
   });
 
@@ -4116,10 +4561,13 @@ const make = Effect.gen(function* () {
           }
           if (existing.status === "active") {
             return {
-              entry: existing,
-              revision: state.revision,
-              generation: state.generation,
-            } satisfies ProjectMemoryRestoreEntryResult;
+              changed: false as const,
+              result: {
+                entry: existing,
+                revision: state.revision,
+                generation: state.generation,
+              } satisfies ProjectMemoryRestoreEntryResult,
+            };
           }
 
           const nextRevision = state.revision + 1;
@@ -4169,24 +4617,30 @@ const make = Effect.gen(function* () {
           };
 
           return {
-            entry: restored,
-            revision: nextRevision,
-            generation: state.generation,
-          } satisfies ProjectMemoryRestoreEntryResult;
+            changed: true as const,
+            result: {
+              entry: restored,
+              revision: nextRevision,
+              generation: state.generation,
+            } satisfies ProjectMemoryRestoreEntryResult,
+          };
         }),
       )
       .pipe(
         Effect.mapError(
           mapStorageError(input.projectId, "Failed to restore project memory entry."),
         ),
-        Effect.tap(() =>
-          notifyRevisionChanged({
-            environmentId,
-            projectId: input.projectId,
-            reason: "restore",
-            updatedAt: now,
-          }),
+        Effect.tap(({ changed }) =>
+          changed
+            ? notifyRevisionChanged({
+                environmentId,
+                projectId: input.projectId,
+                reason: "restore",
+                updatedAt: now,
+              })
+            : Effect.void,
         ),
+        Effect.map(({ result }) => result),
       );
   });
 
@@ -4206,8 +4660,6 @@ const make = Effect.gen(function* () {
               input.expectedGeneration,
             );
 
-            const nextRevision = state.revision + 1;
-            const nextGeneration = state.generation + 1;
             const activeRows = yield* sql<{ readonly entryId: string }>`
               SELECT entry_id AS "entryId"
               FROM project_memory_entries
@@ -4216,30 +4668,39 @@ const make = Effect.gen(function* () {
                 AND status = 'active'
             `;
             const clearedIds = activeRows.map((row) => row.entryId);
-
-            if (clearedIds.length > 0) {
-              yield* sql`
-                UPDATE project_memory_entries
-                SET
-                  status = 'archived',
-                  pinned = 0,
-                  pinned_at = NULL,
-                  archive_reason = 'cleared',
-                  archived_at = ${now},
-                  cleared_generation = ${nextGeneration},
-                  updated_at = ${now},
-                  revision = ${nextRevision},
-                  generation = ${nextGeneration}
-                WHERE environment_id = ${environmentId}
-                  AND project_id = ${input.projectId}
-                  AND status = 'active'
-              `;
-              yield* enforceArchiveCapInTx({
-                environmentId,
+            if (clearedIds.length === 0) {
+              return {
                 projectId: input.projectId,
-                protectedIds: new Set(clearedIds),
-              });
+                clearedCount: 0,
+                revision: state.revision,
+                generation: state.generation,
+              } satisfies ProjectMemoryClearResult;
             }
+
+            const nextRevision = state.revision + 1;
+            const nextGeneration = state.generation + 1;
+
+            yield* sql`
+              UPDATE project_memory_entries
+              SET
+                status = 'archived',
+                pinned = 0,
+                pinned_at = NULL,
+                archive_reason = 'cleared',
+                archived_at = ${now},
+                cleared_generation = ${nextGeneration},
+                updated_at = ${now},
+                revision = ${nextRevision},
+                generation = ${nextGeneration}
+              WHERE environment_id = ${environmentId}
+                AND project_id = ${input.projectId}
+                AND status = 'active'
+            `;
+            yield* enforceArchiveCapInTx({
+              environmentId,
+              projectId: input.projectId,
+              protectedIds: new Set(clearedIds),
+            });
 
             yield* sql`
               UPDATE project_memory_frozen_snapshots
@@ -4256,7 +4717,7 @@ const make = Effect.gen(function* () {
               SET
                 revision = ${nextRevision},
                 generation = ${nextGeneration},
-                last_cleared_generation = ${clearedIds.length > 0 ? nextGeneration : null},
+                last_cleared_generation = ${nextGeneration},
                 updated_at = ${now}
               WHERE environment_id = ${environmentId} AND project_id = ${input.projectId}
             `;
@@ -4271,13 +4732,15 @@ const make = Effect.gen(function* () {
         )
         .pipe(
           Effect.mapError(mapStorageError(input.projectId, "Failed to clear project memory.")),
-          Effect.tap(() =>
-            notifyRevisionChanged({
-              environmentId,
-              projectId: input.projectId,
-              reason: "clear",
-              updatedAt: now,
-            }),
+          Effect.tap((result) =>
+            result.clearedCount > 0
+              ? notifyRevisionChanged({
+                  environmentId,
+                  projectId: input.projectId,
+                  reason: "clear",
+                  updatedAt: now,
+                })
+              : Effect.void,
           ),
         );
     },
@@ -4777,6 +5240,7 @@ const make = Effect.gen(function* () {
                   body: candidate.body,
                   tags: candidate.tags,
                   files: candidate.files,
+                  pinned: candidate.pinned === true,
                   source: sourceTemplate,
                   canonicalKey: parsed.headerCanonicalKey,
                 },
@@ -4819,7 +5283,17 @@ const make = Effect.gen(function* () {
                 (candidate.id !== null ? existingById.get(candidate.id) : undefined) ??
                 existingByCategoryTitle.get(`${candidate.category}\0${candidate.title}`);
 
-              if (matched !== undefined && isSameActiveContent(matched, candidate)) {
+              const resolvedPinned =
+                candidate.pinned !== undefined
+                  ? candidate.pinned
+                  : matched !== undefined
+                    ? matched.pinned === true
+                    : false;
+
+              if (
+                matched !== undefined &&
+                isSameActiveContent(matched, { ...candidate, pinned: resolvedPinned })
+              ) {
                 skippedCount++;
                 continue;
               }
@@ -4839,6 +5313,7 @@ const make = Effect.gen(function* () {
                   body: candidate.body,
                   tags: candidate.tags,
                   files: candidate.files,
+                  pinned: resolvedPinned,
                   source: sourceTemplate,
                   supersedesEntryId: matched?.id ?? null,
                   canonicalKey: parsed.headerCanonicalKey,
@@ -5250,117 +5725,17 @@ const make = Effect.gen(function* () {
       const useFts = ftsMatch !== null && ftsAvailableRows.length > 0;
       const termsJson = encodeStoredStringArray(allTerms);
 
-      interface SearchHitRow extends EntryDbRow {
-        readonly totalMatched: number;
-        readonly matchScore: number;
-      }
-
-      const ftsCandidatePredicate = useFts
-        ? sql`
-            AND EXISTS (
-              SELECT 1
-              FROM project_memory_search_docs AS d
-              JOIN (
-                SELECT rowid
-                FROM project_memory_search_fts
-                WHERE project_memory_search_fts MATCH ${ftsMatch}
-              ) AS h ON h.rowid = d.doc_id
-              WHERE d.environment_id = e.environment_id
-                AND d.project_id = e.project_id
-                AND d.entry_id = e.entry_id
-            )
-          `
-        : sql``;
-
-      const termsPredicate =
-        allTerms.length === 0
-          ? sql``
-          : sql`
-              AND NOT EXISTS (
-                SELECT 1
-                FROM json_each(${termsJson}) AS t
-                WHERE instr(lower(replace(replace(e.title, char(8217), ''''), char(8216), '''')), t.value) = 0
-                  AND instr(lower(replace(replace(e.body, char(8217), ''''), char(8216), '''')), t.value) = 0
-                  AND NOT EXISTS (
-                    SELECT 1 FROM json_each(e.tags_json) AS tg
-                    WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), t.value) > 0
-                  )
-                  AND NOT EXISTS (
-                    SELECT 1 FROM json_each(e.files_json) AS fl
-                    WHERE instr(lower(
-                      CASE
-                        WHEN json_extract(fl.value, '$.line') IS NOT NULL
-                          THEN json_extract(fl.value, '$.relativePath') || ':' || json_extract(fl.value, '$.line')
-                        ELSE json_extract(fl.value, '$.relativePath')
-                      END
-                    ), t.value) > 0
-                  )
-              )
-            `;
-
-      const scoreExpr =
-        allTerms.length === 0
-          ? sql`0`
-          : sql`COALESCE((
-              SELECT SUM(
-                CASE
-                  WHEN instr(lower(replace(replace(e.title, char(8217), ''''), char(8216), '''')), t.value) > 0 THEN 4.0
-                  WHEN EXISTS (
-                    SELECT 1 FROM json_each(e.tags_json) AS tg
-                    WHERE instr(lower(replace(replace(tg.value, char(8217), ''''), char(8216), '''')), t.value) > 0
-                  ) THEN 2.5
-                  WHEN EXISTS (
-                    SELECT 1 FROM json_each(e.files_json) AS fl
-                    WHERE instr(lower(
-                      CASE
-                        WHEN json_extract(fl.value, '$.line') IS NOT NULL
-                          THEN json_extract(fl.value, '$.relativePath') || ':' || json_extract(fl.value, '$.line')
-                        ELSE json_extract(fl.value, '$.relativePath')
-                      END
-                    ), t.value) > 0
-                  ) THEN 2.0
-                  ELSE 1.0
-                END
-              )
-              FROM json_each(${termsJson}) AS t
-            ), 0)`;
-
-      const rows = yield* sql<SearchHitRow>`
-        SELECT
-          e.entry_id AS "entryId",
-          e.project_id AS "projectId",
-          e.category,
-          e.status,
-          e.title,
-          e.body,
-          e.tags_json AS "tagsJson",
-          e.files_json AS "filesJson",
-          e.source_json AS "sourceJson",
-          e.pinned,
-          e.pinned_at AS "pinnedAt",
-          e.last_recalled_at AS "lastRecalledAt",
-          e.supersedes_entry_id AS "supersedesEntryId",
-          e.superseded_by_entry_id AS "supersededByEntryId",
-          e.archive_reason AS "archiveReason",
-          e.archived_at AS "archivedAt",
-          e.cleared_generation AS "clearedGeneration",
-          e.canonical_key AS "canonicalKey",
-          e.revision,
-          e.generation,
-          e.created_at AS "createdAt",
-          e.updated_at AS "updatedAt",
-          ${scoreExpr} AS "matchScore",
-          COUNT(*) OVER() AS "totalMatched"
-        FROM project_memory_entries AS e
-        WHERE e.environment_id = ${environmentId}
-          AND e.project_id = ${input.projectId}
-          ${statusFilter === "all" ? sql`` : sql`AND e.status = ${statusFilter}`}
-          ${input.category === undefined ? sql`` : sql`AND e.category = ${input.category}`}
-          ${ftsCandidatePredicate}
-          ${termsPredicate}
-        ORDER BY "matchScore" DESC, e.pinned DESC, e.updated_at DESC, e.revision DESC, e.entry_id DESC
-        ${prefixValue === null ? sql`LIMIT ${limit}` : sql``}
-      `;
+      const rows = yield* searchEntriesQuery(sql, {
+        environmentId,
+        projectId: input.projectId,
+        statusFilter,
+        category: input.category,
+        useFts,
+        ftsMatch,
+        allTerms,
+        termsJson,
+        limit: prefixValue === null ? limit : null,
+      });
 
       const filteredDecoded = rows
         .map((row) => decodeDbEntry(row))
@@ -5547,6 +5922,23 @@ const make = Effect.gen(function* () {
             }
           }
           const state = yield* ensureAndReadStateInTx(environmentId, input.projectId, now);
+          if (input.pinned) {
+            const tombstoned = yield* sql<{ readonly hit: number }>`
+              SELECT 1 AS hit
+              FROM project_memory_tombstones
+              WHERE environment_id = ${environmentId}
+                AND project_id = ${input.projectId}
+                AND deleted_entry_id = ${input.entryId}
+              LIMIT 1
+            `;
+            if (tombstoned.length > 0) {
+              return yield* new ProjectMemoryError({
+                code: "revision_conflict",
+                message: `Project memory entry '${input.entryId}' was permanently deleted and cannot be restored.`,
+                projectId: input.projectId,
+              });
+            }
+          }
           const existing = (yield* fetchEntriesByIds(environmentId, input.projectId, [
             input.entryId,
           ]))[0];
@@ -5557,19 +5949,27 @@ const make = Effect.gen(function* () {
               projectId: input.projectId,
             });
           }
-          // TLC CE-3 Guard: never resurrect a rollback_reverted entry via pin!
-          if (
-            input.pinned &&
-            existing.status === "archived" &&
-            existing.archiveReason === "rollback_reverted"
-          ) {
-            return yield* new ProjectMemoryError({
-              code: "rollback_reverted_locked",
-              message: `Entry '${input.entryId}' belongs to a rolled-back checkpoint and cannot be pinned back to active; write a new entry if the fact is verified in current code.`,
-              projectId: input.projectId,
-            });
+          // TLC CE-3 Guard: never resurrect a rollback_reverted or user-cleared entry via pin.
+          if (input.pinned && existing.status === "archived") {
+            if (existing.archiveReason === "rollback_reverted") {
+              return yield* new ProjectMemoryError({
+                code: "rollback_reverted_locked",
+                message: `Entry '${input.entryId}' belongs to a rolled-back checkpoint and cannot be pinned back to active; write a new entry if the fact is verified in current code.`,
+                projectId: input.projectId,
+              });
+            }
+            if (existing.archiveReason === "cleared") {
+              return yield* new ProjectMemoryError({
+                code: "access_denied",
+                message: `Entry '${input.entryId}' was explicitly cleared by the user and cannot be pinned back to active by an agent.`,
+                projectId: input.projectId,
+              });
+            }
           }
-          if (existing.status === "active" && (existing.pinned === true) === input.pinned) {
+          if (
+            (existing.status === "archived" && !input.pinned) ||
+            (existing.status === "active" && (existing.pinned === true) === input.pinned)
+          ) {
             if (input.threadId !== undefined) {
               yield* recordThreadExposureInTx(sql, {
                 environmentId,
@@ -5579,22 +5979,28 @@ const make = Effect.gen(function* () {
               });
             }
             return {
-              entry: existing,
-              demotedPinnedIds: [] as ReadonlyArray<ProjectMemoryEntryId>,
-              evictedEntryIds: [] as ReadonlyArray<ProjectMemoryEntryId>,
-              revision: state.revision,
-            } satisfies ProjectMemorySetPinnedResult;
+              changed: false as const,
+              result: {
+                entry: existing,
+                demotedPinnedIds: [] as ReadonlyArray<ProjectMemoryEntryId>,
+                evictedEntryIds: [] as ReadonlyArray<ProjectMemoryEntryId>,
+                revision: state.revision,
+              } satisfies ProjectMemorySetPinnedResult,
+            };
           }
 
           const nextRevision = state.revision + 1;
           yield* sql`
             UPDATE project_memory_entries
             SET
-              status = ${input.pinned ? "active" : existing.status},
+              status = 'active',
               pinned = ${input.pinned ? 1 : 0},
               pinned_at = ${input.pinned ? now : null},
-              archive_reason = ${input.pinned ? null : existing.status === "archived" ? existing.archiveReason : null},
-              archived_at = ${input.pinned ? null : existing.status === "archived" ? existing.archivedAt : null},
+              archive_reason = NULL,
+              archived_at = NULL,
+              superseded_by_entry_id = NULL,
+              cleared_generation = NULL,
+              generation = ${state.generation},
               updated_at = ${now},
               revision = ${nextRevision}
             WHERE environment_id = ${environmentId}
@@ -5643,23 +6049,29 @@ const make = Effect.gen(function* () {
             });
           }
           return {
-            entry: updated,
-            demotedPinnedIds: budgetOutcome.demotedPinnedIds,
-            evictedEntryIds: budgetOutcome.evictedEntryIds,
-            revision: nextRevision,
-          } satisfies ProjectMemorySetPinnedResult;
+            changed: true as const,
+            result: {
+              entry: updated,
+              demotedPinnedIds: budgetOutcome.demotedPinnedIds,
+              evictedEntryIds: budgetOutcome.evictedEntryIds,
+              revision: nextRevision,
+            } satisfies ProjectMemorySetPinnedResult,
+          };
         }),
       )
       .pipe(
         Effect.mapError(mapStorageError(input.projectId, "Failed to update project memory pin.")),
-        Effect.tap(() =>
-          notifyRevisionChanged({
-            environmentId,
-            projectId: input.projectId,
-            reason: "pin",
-            updatedAt: now,
-          }),
+        Effect.tap(({ changed }) =>
+          changed
+            ? notifyRevisionChanged({
+                environmentId,
+                projectId: input.projectId,
+                reason: "pin",
+                updatedAt: now,
+              })
+            : Effect.void,
         ),
+        Effect.map(({ result }) => result),
       );
     return result;
   });
@@ -5752,7 +6164,7 @@ const make = Effect.gen(function* () {
               LIMIT 1
             `;
             const runStatus = runStatusRows[0]?.status;
-            if (runStatus !== undefined && runStatus !== "running") {
+            if (runStatus !== undefined && !isActiveMemoryRunStatus(runStatus)) {
               return yield* new ProjectMemoryError({
                 code: runStatus === "rolled_back" ? "revision_conflict" : "access_denied",
                 message:
@@ -5777,10 +6189,10 @@ const make = Effect.gen(function* () {
                 AND run_id = ${input.runId}
               LIMIT 1
             `;
-            if (Number(pendingRbRows[0]?.rollbackPending ?? 0) === 1) {
+            if (Number(pendingRbRows[0]?.rollbackPending ?? 0) >= 1) {
               return yield* new ProjectMemoryError({
                 code: "revision_conflict",
-                message: `Run '${input.runId}' has a pending rollback and cannot delete project memory.`,
+                message: `Run '${input.runId}' has a pending or reverted rollback and cannot delete project memory.`,
                 projectId: input.projectId,
               });
             }

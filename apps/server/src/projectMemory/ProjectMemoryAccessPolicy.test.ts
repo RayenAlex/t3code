@@ -1,4 +1,5 @@
 import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
@@ -39,6 +40,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
@@ -105,7 +107,9 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerThreadRelay from "../peer/PeerThreadRelay.ts";
 import * as ThreadHandoff from "../peer/handoff/ThreadHandoff.ts";
 import * as DatabaseStorage from "../persistence/DatabaseStorage.ts";
+import * as Migrations from "../persistence/Migrations.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
+import { hasMemoryExposureInAncestryInTx } from "../memory/MemoryIsolation.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import * as PreviewManager from "../preview/Manager.ts";
@@ -1572,6 +1576,7 @@ it.effect(
       const webhookThread = ThreadId.make("thread:mcp-webhook");
       const linkThread = ThreadId.make("thread:mcp-link");
       const scratchThread = ThreadId.make("thread:mcp-scratch");
+      const bgSubagentThread = ThreadId.make("thread:mcp-bg-subagent");
 
       const liveThreads = new Map<ThreadId, ProjectId>([
         [normalThread, projectNormal],
@@ -1581,6 +1586,7 @@ it.effect(
         [webhookThread, projectNormal],
         [linkThread, projectNormal],
         [scratchThread, projectScratch],
+        [bgSubagentThread, projectScratch],
       ]);
 
       const layerSettings = ServerSettings.layerTest({
@@ -1615,6 +1621,7 @@ it.effect(
       scopeMap.set("webhook", makeThreadScope(webhookThread));
       scopeMap.set("link", makeThreadScope(linkThread));
       scopeMap.set("scratch", makeThreadScope(scratchThread));
+      scopeMap.set("bgSubagent", makeThreadScope(bgSubagentThread));
       scopeMap.set(
         "linkedClient",
         makeThreadScope(normalThread, {
@@ -1642,11 +1649,14 @@ it.effect(
             runtimeMode: "auto",
             interactionMode: "default",
             activeProviderThreadId: null,
-            activeRunId: RunId.make(`run:${threadId}`),
+            activeRunId: threadId === bgSubagentThread ? null : RunId.make(`run:${threadId}`),
             providerInstanceId: PROVIDER_INSTANCE,
             archivedAt: null,
             deletedAt: null,
-            pendingBackgroundTasks: [],
+            pendingBackgroundTasks:
+              threadId === bgSubagentThread
+                ? [{ kind: "subagent", providerInstanceId: PROVIDER_INSTANCE }]
+                : [],
           } as never);
         },
       });
@@ -1893,12 +1903,40 @@ it.effect(
         arguments: { title: "Concise replies", body: "Keep answers brief.", pinned: true },
       });
       assert.isFalse(Boolean(scratchUmWrite.result?.isError));
+      const scratchUmWrittenId = (
+        JSON.parse(scratchUmWrite.result?.content?.[0]?.text ?? "{}") as {
+          readonly entry?: { readonly id?: string };
+        }
+      ).entry?.id;
+      assert.isDefined(scratchUmWrittenId);
+
+      // Superseding a pinned user memory entry via MCP fails without confirmPinned=true and succeeds with it.
+      const scratchUmSupDeny = yield* callMcp("scratch", "tools/call", {
+        name: "t3_user_memory_write",
+        arguments: {
+          title: "Ultra concise replies",
+          body: "Keep answers ultra brief.",
+          supersedesEntryId: scratchUmWrittenId,
+        },
+      });
+      assert.isTrue(scratchUmSupDeny.result?.isError === true);
+      const scratchUmSupAllow = yield* callMcp("scratch", "tools/call", {
+        name: "t3_user_memory_write",
+        arguments: {
+          title: "Ultra concise replies",
+          body: "Keep answers ultra brief.",
+          supersedesEntryId: scratchUmWrittenId,
+          confirmPinned: true,
+        },
+      });
+      assert.isFalse(Boolean(scratchUmSupAllow.result?.isError));
+
       const scratchUmSearch = yield* callMcp("scratch", "tools/call", {
         name: "t3_user_memory_search",
         arguments: { query: "Concise" },
       });
       assert.isFalse(Boolean(scratchUmSearch.result?.isError));
-      assert.include(scratchUmSearch.result?.content?.[0]?.text ?? "", "Concise replies");
+      assert.include(scratchUmSearch.result?.content?.[0]?.text ?? "", "Ultra concise replies");
 
       // Guest / Webhook / LinkOrigin / Linked external callers are blocked from User Memory tools.
       for (const blockedToken of ["linkedClient", "guest", "webhook", "link"]) {
@@ -1917,6 +1955,7 @@ it.effect(
         body: "All server stores use Effect SQLite transactions.",
         source: { kind: "manual", projectId: projectNormal },
       });
+      assert.isNull(seededEntry.entry!.lastRecalledAt);
       const pmSearch = yield* callMcp("normal", "tools/call", {
         name: "t3_project_memory_search",
         arguments: { query: "Effect SQLite" },
@@ -1930,6 +1969,52 @@ it.effect(
       });
       assert.isFalse(Boolean(pmGet.result?.isError));
       assert.include(pmGet.result?.content?.[0]?.text ?? "", "All server stores use Effect SQLite");
+      const recalledRows = yield* sql<{ readonly lastRecalledAt: string | null }>`
+        SELECT last_recalled_at AS "lastRecalledAt"
+        FROM project_memory_entries
+        WHERE environment_id = ${DEFAULT_ENV}
+          AND project_id = ${projectNormal}
+          AND entry_id = ${seededEntry.entry!.id}
+      `;
+      assert.isNotNull(recalledRows[0]?.lastRecalledAt);
+
+      // UTF-8 byte limits reject multibyte payloads at the MCP schema layer before service execution.
+      const overUserBody = "汉".repeat(300);
+      const umWriteBytesErr = yield* callMcp("scratch", "tools/call", {
+        name: "t3_user_memory_write",
+        arguments: { title: "Multibyte check", body: overUserBody },
+      });
+      assert.isDefined(umWriteBytesErr.error);
+      assert.include(umWriteBytesErr.error?.message ?? "", "600 bytes");
+
+      const umDeleteReplBytesErr = yield* callMcp("scratch", "tools/call", {
+        name: "t3_user_memory_delete",
+        arguments: {
+          entryId: scratchUmWrittenId!,
+          reason: "Replace with oversized body.",
+          replacement: { title: "Replacement", body: overUserBody },
+        },
+      });
+      assert.isDefined(umDeleteReplBytesErr.error);
+      assert.include(umDeleteReplBytesErr.error?.message ?? "", "600 bytes");
+
+      const pmNoteBytesErr = yield* callMcp("normal", "tools/call", {
+        name: "t3_project_memory_note_write",
+        arguments: { title: "Multibyte note", body: "汉".repeat(501) },
+      });
+      assert.isDefined(pmNoteBytesErr.error);
+      assert.include(pmNoteBytesErr.error?.message ?? "", "1500 bytes");
+
+      const pmDeleteReplBytesErr = yield* callMcp("normal", "tools/call", {
+        name: "t3_project_memory_delete",
+        arguments: {
+          entryId: seededEntry.entry!.id,
+          reason: "Replace with oversized body.",
+          replacement: { title: "Oversized replacement", body: "汉".repeat(667) },
+        },
+      });
+      assert.isDefined(pmDeleteReplBytesErr.error);
+      assert.include(pmDeleteReplBytesErr.error?.message ?? "", "2000 bytes");
 
       const pmPin = yield* callMcp("normal", "tools/call", {
         name: "t3_project_memory_pin",
@@ -1969,5 +2054,205 @@ it.effect(
       assert.equal(notes.length, 2);
       assert.equal(notes[0]!.runId, RunId.make(`run:${normalThread}`));
       assert.deepEqual(notes.map((n) => n.title).toSorted(), ["Direct note", "Proxy note"]);
+
+      // P1-12: Background subagent without activeRunId (caller.runId === null) and active run during rollback_pending
+      // are both rejected by t3_user_memory_write.
+      yield* insertThread(sql, { threadId: bgSubagentThread, projectId: projectScratch });
+      const bgSearchAllowed = yield* callMcp("bgSubagent", "tools/call", {
+        name: "t3_user_memory_search",
+        arguments: { query: "Concise" },
+      });
+      assert.isFalse(Boolean(bgSearchAllowed.result?.isError));
+      const bgWriteDenied = yield* callMcp("bgSubagent", "tools/call", {
+        name: "t3_user_memory_write",
+        arguments: { title: "Bg write denied", body: "Should fail without active run." },
+      });
+      assert.isTrue(bgWriteDenied.result?.isError === true);
+      const bgSearchAfter = yield* callMcp("bgSubagent", "tools/call", {
+        name: "t3_user_memory_search",
+        arguments: { query: "Bg write denied" },
+      });
+      assert.notInclude(bgSearchAfter.result?.content?.[0]?.text ?? "", "Bg write denied");
+
+      // Active scratch run with rollback_pending on the thread is also rejected by t3_user_memory_write.
+      yield* sql`
+        INSERT INTO user_memory_rollback_pending (thread_id, run_id, created_at)
+        VALUES (${scratchThread}, ${RunId.make(`run:${scratchThread}`)}, ${NOW})
+        ON CONFLICT (thread_id, run_id) DO NOTHING
+      `;
+      const pendingRbWrite = yield* callMcp("scratch", "tools/call", {
+        name: "t3_user_memory_write",
+        arguments: {
+          title: "Pending rollback write",
+          body: "Should be blocked by rollback fence.",
+        },
+      });
+      assert.isTrue(pendingRbWrite.result?.isError === true || pendingRbWrite.error !== undefined);
+      const pendingBlockedSearch = yield* callMcp("scratch", "tools/call", {
+        name: "t3_user_memory_search",
+        arguments: { query: "Pending rollback write" },
+      });
+      assert.notInclude(
+        pendingBlockedSearch.result?.content?.[0]?.text ?? "",
+        "Pending rollback write",
+      );
+      yield* sql`
+        DELETE FROM user_memory_rollback_pending
+        WHERE thread_id = ${scratchThread}
+      `;
     }).pipe(Effect.scoped, Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "hardens P1-07 legacy pending upgrade migration, P2-10 environment_id isolation, and P2-07 deep ancestry fail-closed bounds",
+  () =>
+    Effect.gen(function* () {
+      // 1) P1-07: Real 135 -> latest SQLite migration backfills legacy pending snapshots and blocks Guest Share.
+      const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pm-upgrade-135-138-" });
+          const dbPath = path.join(tempDir, "statev2.sqlite");
+          const legacyThreadId = ThreadId.make("thread:legacy-pending-135");
+          const legacyProjectId = ProjectId.make("project:legacy-pending-135");
+
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* Migrations.runMigrations({ toMigrationInclusive: 135 });
+            yield* insertProject(sql, {
+              projectId: legacyProjectId,
+              workspaceRoot: "/tmp/legacy-135",
+            });
+            yield* insertThread(sql, {
+              threadId: legacyThreadId,
+              projectId: legacyProjectId,
+            });
+            yield* sql`
+              INSERT INTO project_memory_frozen_snapshots (
+                environment_id, project_id, thread_id, app_provider_thread_id, provider_instance_id,
+                native_thread_id, revision, generation, delivery_state, entry_ids_json, entry_count,
+                byte_length, rendered_content, frozen_at, last_delivered_at, updated_at
+              ) VALUES (
+                ${DEFAULT_ENV}, ${legacyProjectId}, ${legacyThreadId}, 'pt:legacy-135', ${PROVIDER_INSTANCE},
+                NULL, 1, 0, 'pending', '["pme_legacy"]', 1,
+                128, '<project-memory>legacy</project-memory>', ${NOW}, NULL, ${NOW}
+              )
+            `;
+          }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: dbPath })));
+
+          const layerConfig = ServerConfig.layerTest(tempDir, {
+            prefix: "t3-pm-legacy-test-",
+          }).pipe(Layer.provideMerge(layerPlatform));
+          const layerDb = SqlitePersistence.layerFromPath(dbPath).pipe(
+            Layer.provideMerge(layerConfig),
+          );
+          const layerSettings = ServerSettings.layerTest({
+            projectMemoryMode: "auto",
+          }).pipe(Layer.provideMerge(layerConfig), Layer.provideMerge(layerDb));
+          const layerManagedFolders = Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/tmp/projects",
+            isScratchProject: () => Effect.succeed(false),
+          });
+          const layerUpgraded = Layer.mergeAll(
+            ProjectMemoryAccessPolicy.layer,
+            ProjectMemoryService.layer,
+          ).pipe(Layer.provideMerge(layerManagedFolders), Layer.provideMerge(layerSettings));
+
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const policy = yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
+            const snapRows = yield* sql<{ readonly deliveryAttempted: number }>`
+              SELECT delivery_attempted AS "deliveryAttempted"
+              FROM project_memory_frozen_snapshots
+              WHERE environment_id = ${DEFAULT_ENV}
+                AND thread_id = ${legacyThreadId}
+            `;
+            assert.equal(snapRows[0]?.deliveryAttempted, 1);
+
+            const exposureRows = yield* sql<{ readonly domain: string }>`
+              SELECT domain FROM memory_thread_exposures
+              WHERE environment_id = ${DEFAULT_ENV} AND thread_id = ${legacyThreadId}
+            `;
+            assert.lengthOf(exposureRows, 1);
+            assert.isTrue(yield* hasMemoryExposureInAncestryInTx(sql, DEFAULT_ENV, legacyThreadId));
+            const guestErr = yield* policy
+              .assertSafeForGuestShare(legacyThreadId)
+              .pipe(Effect.flip);
+            assert.equal(guestErr.code, "access_denied");
+          }).pipe(Effect.provide(layerUpgraded));
+        }),
+      ).pipe(Effect.provide(layerPlatform));
+
+      // 2) P2-10 & P2-07: Cross-environment isolation and >64 ancestry truncation fail-closed checks.
+      const policyLayer = makePolicyLayer();
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const policy = yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
+        const userPolicy = yield* UserMemoryAccessPolicy.UserMemoryAccessPolicy;
+
+        const envA = EnvironmentId.make("env:isolation-alpha");
+        const envB = EnvironmentId.make("env:isolation-beta");
+        const projectId = ProjectId.make("project:iso-bounds");
+        const sharedThreadId = ThreadId.make("thread:same-across-envs");
+
+        yield* insertProject(sql, { projectId, workspaceRoot: "/tmp/iso-bounds" });
+        yield* insertThread(sql, { threadId: sharedThreadId, projectId });
+        yield* sql`
+          INSERT INTO memory_thread_exposures (environment_id, thread_id, domain, first_exposed_at)
+          VALUES (${envA}, ${sharedThreadId}, 'project', ${NOW})
+        `;
+        yield* sql`
+          INSERT INTO project_memory_notes (
+            environment_id, note_id, project_id, thread_id, run_id, category,
+            title, body, tags_json, files_json, pinned, status, created_at, updated_at
+          ) VALUES (
+            ${envA}, 'pmn_iso_1', ${projectId}, ${sharedThreadId}, NULL, 'DECISIONS',
+            'EnvA Note', 'Scoped to EnvA', '[]', '[]', 0, 'pending', ${NOW}, ${NOW}
+          )
+        `;
+
+        assert.isTrue(yield* hasMemoryExposureInAncestryInTx(sql, envA, sharedThreadId));
+        assert.isFalse(yield* hasMemoryExposureInAncestryInTx(sql, envB, sharedThreadId));
+
+        // Build a clean 66-deep nested thread chain (depth 0 .. 65) with zero guestShare rows,
+        // verifying depth > 64 truncation fails closed across access policies and guest-share checks.
+        let parentId: ThreadId | null = null;
+        let deepLeafThreadId = ThreadId.make("thread:depth-0");
+        for (let depth = 0; depth <= 65; depth += 1) {
+          const tid = ThreadId.make(`thread:depth-${depth}`);
+          yield* insertThread(sql, {
+            threadId: tid,
+            projectId,
+            ...(parentId === null ? {} : { payload: { lineage: { parentThreadId: parentId } } }),
+          });
+          parentId = tid;
+          deepLeafThreadId = tid;
+        }
+
+        const guestErr = yield* policy.assertSafeForGuestShare(deepLeafThreadId).pipe(Effect.flip);
+        assert.equal(guestErr.code, "access_denied");
+        const pmEval = yield* policy.evaluateAccess({
+          operation: "mcp_read",
+          projectId,
+          threadId: deepLeafThreadId,
+        });
+        assert.equal(pmEval.access.decision, "blocked");
+        assert.equal(pmEval.access.reason, "guest_share");
+        const umEval = yield* userPolicy.evaluateAccess({
+          operation: "mcp_read",
+          threadId: deepLeafThreadId,
+        });
+        assert.equal(umEval.access.decision, "blocked");
+        assert.equal(umEval.access.reason, "guest_share");
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            policyLayer,
+            UserMemoryAccessPolicy.layer.pipe(Layer.provide(policyLayer)),
+          ),
+        ),
+      );
+    }),
 );

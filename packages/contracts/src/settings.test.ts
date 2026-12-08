@@ -491,6 +491,10 @@ describe("project memory settings, contracts, and client RPC scopes", () => {
     expect(DEFAULT_USER_MEMORY_MODE).toBe("auto");
     expect(DEFAULT_SERVER_SETTINGS.userMemoryMode).toBe("auto");
     expect(decodeServerSettings({}).userMemoryMode).toBe("auto");
+    expect(decodeServerSettings({ userMemoryMode: "bogus", defaultAutoPull: true })).toMatchObject({
+      userMemoryMode: "auto",
+      defaultAutoPull: true,
+    });
     expect(decodeServerSettingsPatch({ userMemoryMode: "read-only" })).toEqual({
       userMemoryMode: "read-only",
     });

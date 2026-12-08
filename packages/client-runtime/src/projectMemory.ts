@@ -20,12 +20,13 @@ import {
   type ProjectMemorySubscribeEventsInput,
   type RunId,
   type ThreadId,
+  type UserMemoryMode,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
-import { msg, type M } from "gt-i18n";
+import { msg, type M, type Msg } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "./connection/registry.ts";
 import * as EnvironmentSupervisor from "./connection/supervisor.ts";
@@ -114,6 +115,36 @@ const UNKNOWN_PROJECT_MEMORY_RPC_RE = /Unknown request tag:\s*projectMemory\./i;
 export const PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE = msg(
   "This environment's server does not support project memory yet. Update and restart its T3 Code server to enable it.",
 );
+
+export interface UserMemoryModeOption {
+  readonly mode: UserMemoryMode;
+  readonly label: string | Msg;
+  readonly description: string | Msg;
+}
+
+export const USER_MEMORY_MODE_OPTIONS: ReadonlyArray<UserMemoryModeOption> = [
+  {
+    mode: "off",
+    label: msg({ context: "project memory mode" })`Off`,
+    description: msg("Do not inject or save user memory."),
+  },
+  {
+    mode: "read-only",
+    label: msg({ context: "project memory mode" })`Read-only`,
+    description: msg("Inject saved user memory without allowing writes."),
+  },
+  {
+    mode: "auto",
+    label: msg({ context: "project memory mode" })`Auto`,
+    description: msg("Inject user memory and allow agents to update preferences."),
+  },
+];
+
+export const USER_MEMORY_MODE_LABELS: Readonly<Record<UserMemoryMode, string | Msg>> = {
+  off: USER_MEMORY_MODE_OPTIONS[0]!.label,
+  "read-only": USER_MEMORY_MODE_OPTIONS[1]!.label,
+  auto: USER_MEMORY_MODE_OPTIONS[2]!.label,
+};
 
 export function isProjectMemoryUnsupportedServerError(error: unknown): boolean {
   if (typeof error === "string") {

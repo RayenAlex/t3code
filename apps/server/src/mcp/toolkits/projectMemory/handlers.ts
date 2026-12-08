@@ -148,6 +148,7 @@ export const layer = McpToolAccess.toLayer(ProjectMemoryToolkit, {
           projectId: caller.projectId,
           threadId: caller.threadId,
           entryIds: input.entryIds,
+          updateRecall: true,
         })
         .pipe(Effect.mapError(mapProjectMemoryError));
 

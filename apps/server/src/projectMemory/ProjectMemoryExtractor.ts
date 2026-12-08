@@ -844,6 +844,25 @@ function toPreviewActiveEntry(input: {
   };
 }
 
+function fitsSnapshotWithoutCollapseOrEviction(input: {
+  readonly projectId: ProjectId;
+  readonly revision: number;
+  readonly generation: number;
+  readonly entries: ReadonlyArray<ProjectMemoryActiveEntry>;
+}): boolean {
+  const layout = ProjectMemoryMarkdown.layoutProjectMemorySnapshot({
+    projectId: input.projectId,
+    revision: input.revision,
+    generation: input.generation,
+    entries: input.entries,
+  });
+  return (
+    layout.collapsedCount === 0 &&
+    layout.evictedActiveIds.length === 0 &&
+    layout.outerByteLength <= PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES
+  );
+}
+
 function fitDraftToSnapshotWrapperBudget(input: {
   readonly projectId: ProjectId;
   readonly revision: number;
@@ -853,23 +872,21 @@ function fitDraftToSnapshotWrapperBudget(input: {
 }): ProjectMemoryService.ProjectMemoryEntryDraft | null {
   let current: ProjectMemoryService.ProjectMemoryEntryDraft = input.draft;
   const fitsSingle = (candidate: ProjectMemoryService.ProjectMemoryEntryDraft) =>
-    utf8ByteLength(
-      ProjectMemoryMarkdown.renderProjectMemorySnapshot({
-        projectId: input.projectId,
-        revision: input.revision,
-        generation: input.generation,
-        entries: [
-          toPreviewActiveEntry({
-            index: 0,
-            projectId: input.projectId,
-            revision: input.revision,
-            generation: input.generation,
-            draft: candidate,
-            now: input.now,
-          }),
-        ],
-      }),
-    ) <= PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES;
+    fitsSnapshotWithoutCollapseOrEviction({
+      projectId: input.projectId,
+      revision: input.revision,
+      generation: input.generation,
+      entries: [
+        toPreviewActiveEntry({
+          index: 0,
+          projectId: input.projectId,
+          revision: input.revision,
+          generation: input.generation,
+          draft: candidate,
+          now: input.now,
+        }),
+      ],
+    });
 
   if (fitsSingle(current)) return current;
 
@@ -1039,15 +1056,14 @@ function trimProjectMemoryCandidatesToBudget(input: {
       draft: fitted,
       now: input.now,
     });
-    const combinedBytes = utf8ByteLength(
-      ProjectMemoryMarkdown.renderProjectMemorySnapshot({
+    if (
+      !fitsSnapshotWithoutCollapseOrEviction({
         projectId: input.projectId,
         revision: nextRevision,
         generation: input.baseGeneration,
         entries: [...acceptedPreviews, preview],
-      }),
-    );
-    if (combinedBytes > PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES) {
+      })
+    ) {
       break;
     }
 

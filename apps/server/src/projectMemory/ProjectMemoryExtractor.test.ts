@@ -214,12 +214,11 @@ function makeExtractorHarness(options?: {
         });
 
   const layerMemory = Layer.mergeAll(
-    ProjectMemoryService.layer,
     ProjectMemoryAccessPolicy.layer,
     RuntimeLayer.layerEventSink,
     layerRegistry,
     layerTextGeneration,
-  ).pipe(Layer.provideMerge(layerProjectDeps));
+  ).pipe(Layer.provideMerge(ProjectMemoryService.layer), Layer.provideMerge(layerProjectDeps));
 
   const baseHarness = ProjectMemoryExtractor.layer.pipe(Layer.provideMerge(layerMemory));
   return options?.fetchImpl
@@ -1404,6 +1403,70 @@ it.effect(
         });
         assert.equal(committed.revision, 2);
         assert.equal(committed.entries.length, plan.drafts.length);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "P2-09: stops batch candidate merging before uncollapsed snapshot size exceeds PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:budget-uncollapsed");
+      const threadId = ThreadId.make("thread:budget-uncollapsed");
+      const runId = RunId.make("run:budget-uncollapsed");
+
+      // Each candidate uses 1,300 raw `<` chars (<= 2,000B body limit), which XML-escapes to ~5,200B.
+      // Two candidates (~10,600B) fit expanded under 12,288B; a third pushes total > 12,288B unless collapsed.
+      const xmlBody = "<".repeat(1_300);
+      const candidates = [0, 1, 2].map((index) => ({
+        category: "DECISIONS" as const,
+        title: `XML escaped rule ${index}`,
+        body: `${index}:${xmlBody}`,
+        tags: [],
+        files: [],
+        supersedesEntryId: null,
+      }));
+
+      const layer = makeExtractorHarness({
+        extractProjectMemory: () => Effect.succeed({ entries: candidates }),
+      });
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId,
+          runId,
+          checkpointFiles: [{ path: "apps/server/src/app.ts", additions: 5, deletions: 0 }],
+        });
+
+        const plan = yield* extractor.extractForRun({ projectId, threadId, runId });
+        assert.equal(plan.status, "extracted");
+        assert.lengthOf(plan.drafts, 2);
+
+        const layout = ProjectMemoryMarkdown.layoutProjectMemorySnapshot({
+          projectId,
+          revision: 1,
+          generation: 0,
+          entries: plan.drafts.map((draft, index) => ({
+            id: ProjectMemoryEntryId.make(`pm_uncollapsed_${index}`),
+            projectId,
+            category: draft.category,
+            title: draft.title,
+            body: draft.body,
+            tags: draft.tags ?? [],
+            files: draft.files ?? [],
+            source: { ...draft.source, capturedAt: NOW },
+            revision: 1,
+            generation: 0,
+            createdAt: NOW,
+            updatedAt: NOW,
+            status: "active" as const,
+          })),
+        });
+        assert.equal(layout.collapsedCount, 0);
+        assert.isAtMost(layout.outerByteLength, PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES);
       }).pipe(Effect.provide(layer));
     }),
 );

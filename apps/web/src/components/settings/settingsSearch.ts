@@ -381,6 +381,15 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "user-memory-mode",
+    title: msg("User memory"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg("user memory cross-project preferences habits workspaces off read-only auto"),
+    ],
+  },
+  {
     id: "color-scheme",
     title: msg("Color scheme"),
     to: "/settings/appearance",

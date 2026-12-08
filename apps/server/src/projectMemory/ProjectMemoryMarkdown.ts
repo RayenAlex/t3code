@@ -19,6 +19,7 @@ import {
   PROJECT_MEMORY_MAX_TAG_CHARS,
   type ProjectId,
   type ProjectMemoryActiveEntry,
+  ProjectMemoryArchiveReason,
   type ProjectMemoryCategory,
   type ProjectMemoryEntry,
   ProjectMemoryError,
@@ -32,6 +33,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 
+import { containsHighConfidenceSecret } from "../memory/MemorySanitization.ts";
 import {
   estimateOuterWrapperOverheadBytes,
   layoutSnapshot,
@@ -49,16 +51,21 @@ const EntryMetaCommentPayload = Schema.Struct({
   id: Schema.optionalKey(Schema.String),
   category: Schema.optionalKey(Schema.Literals(PROJECT_MEMORY_CATEGORIES)),
   status: Schema.optionalKey(Schema.Literals(["active", "archived"])),
+  pinned: Schema.optionalKey(Schema.Boolean),
   tags: Schema.optionalKey(Schema.Array(Schema.String)),
   files: Schema.optionalKey(
     Schema.Array(
       Schema.Struct({
         relativePath: Schema.String,
         line: Schema.optionalKey(Schema.Number),
+        visibleInWorktree: Schema.optionalKey(Schema.Boolean),
       }),
     ),
   ),
+  archiveReason: Schema.optionalKey(ProjectMemoryArchiveReason),
 });
+
+type EntryMetaCommentDto = typeof EntryMetaCommentPayload.Type;
 
 const decodeEntryMetaPayload = Schema.decodeUnknownSync(
   Schema.fromJsonString(EntryMetaCommentPayload),
@@ -588,16 +595,16 @@ export function renderProjectMemoryMarkdown(input: {
     : [];
 
   const formatEntry = (entry: ProjectMemoryEntry): string => {
-    const metaJson = sanitizeCommentClose(
-      JSON.stringify({
-        id: entry.id,
-        category: entry.category,
-        status: entry.status,
-        ...(entry.tags.length > 0 ? { tags: entry.tags } : {}),
-        ...(entry.files.length > 0 ? { files: entry.files } : {}),
-        ...(entry.status === "archived" ? { archiveReason: entry.archiveReason } : {}),
-      }),
-    );
+    const metaDto = {
+      id: entry.id,
+      category: entry.category,
+      status: entry.status,
+      pinned: entry.pinned === true,
+      ...(entry.tags.length > 0 ? { tags: entry.tags } : {}),
+      ...(entry.files.length > 0 ? { files: entry.files } : {}),
+      ...(entry.status === "archived" ? { archiveReason: entry.archiveReason } : {}),
+    } satisfies EntryMetaCommentDto;
+    const metaJson = sanitizeCommentClose(JSON.stringify(metaDto));
     return [`### [${entry.id}] ${entry.title}`, `<!-- entry:v1 ${metaJson} -->`, entry.body].join(
       "\n",
     );
@@ -629,6 +636,7 @@ export interface ParsedProjectMemoryEntry {
   readonly id: string | null;
   readonly category: ProjectMemoryCategory;
   readonly status: "active" | "archived";
+  readonly pinned?: boolean;
   readonly title: string;
   readonly body: string;
   readonly tags: ReadonlyArray<string>;
@@ -928,8 +936,24 @@ export const parseProjectMemoryMarkdown = Effect.fn(
     }
     const tags: string[] = [];
     for (const rawTag of rawTags) {
+      if (containsHighConfidenceSecret(rawTag)) {
+        return yield* new ProjectMemoryError({
+          code: "secret_rejected",
+          message:
+            "Project memory tag appears to contain a high-confidence secret or credential and was rejected.",
+          projectId: input.projectId,
+        });
+      }
       const tag = rawTag.trim();
       if (tag.length === 0) continue;
+      if (containsHighConfidenceSecret(tag)) {
+        return yield* new ProjectMemoryError({
+          code: "secret_rejected",
+          message:
+            "Project memory tag appears to contain a high-confidence secret or credential and was rejected.",
+          projectId: input.projectId,
+        });
+      }
       if (tag.length > PROJECT_MEMORY_MAX_TAG_CHARS) {
         return yield* new ProjectMemoryError({
           code: "budget_exceeded",
@@ -964,6 +988,7 @@ export const parseProjectMemoryMarkdown = Effect.fn(
       id,
       category,
       status,
+      ...(parsedMeta?.pinned === undefined ? {} : { pinned: parsedMeta.pinned }),
       title: pending.title,
       body,
       tags,

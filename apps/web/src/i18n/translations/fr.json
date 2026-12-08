@@ -312,6 +312,12 @@
   "b1b6544a2908aef6": "Tickets",
   "883cb1fd1467ce6f": "Utilisation",
   "88c67f948fc2492a": "Le serveur de cet environnement ne prend pas encore en charge la mémoire du projet. Mettez à jour et redémarrez son serveur T3 Code pour l'activer.",
+  "59e61e665099eea4": "Désactivé",
+  "872a83d507986e00": "Ne pas injecter ni enregistrer la mémoire utilisateur.",
+  "4e9632c0e1b723b3": "Lecture seule",
+  "43c416bca5a6ba16": "Injecter la mémoire utilisateur enregistrée sans autoriser d'écriture.",
+  "fe4fed2d3fded5ff": "Auto",
+  "541a579efd0a7a4c": "Injecter la mémoire utilisateur et autoriser les agents à mettre à jour les préférences.",
   "a4656c0da1840e7b": [
     ["names"],
     " nécessite ",
@@ -9542,12 +9548,9 @@
     " l’atteint déjà."
   ],
   "c318521a16601632": "Cet environnement est injoignable pour le moment. Réessaie une fois qu’il est reconnecté.",
-  "8b845b5a3fe9099b": "Decision",
-  "8f1d538724a09a8f": "Lesson",
+  "8b845b5a3fe9099b": "Décision",
+  "8f1d538724a09a8f": "Leçon",
   "f2dee521643a122a": "Index",
-  "59e61e665099eea4": "Désactivé",
-  "4e9632c0e1b723b3": "Lecture seule",
-  "fe4fed2d3fded5ff": "Auto",
   "9b0d69dc16755d85": "Ne pas injecter ni capturer la mémoire du projet.",
   "2e42f270c1f3168c": "Injecter la mémoire existante du projet dans les nouveaux tours sans capturer de nouveaux éléments.",
   "621ccc7c7d8deeee": "Injecter la mémoire du projet et capturer de manière asynchrone les décisions, leçons et éléments d'index.",
@@ -10582,18 +10585,18 @@
   "c49793ad30124210": "Agrandir le panneau",
   "624adfca6a962529": ["Rétablir la taille du panneau (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Agrandir le panneau (", ["shortcut"], ")"],
-  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "94760e59c8c972c2": ["+", ["count"], " mémoire"],
   "0aec74273ecac465": [
     [
       "count",
       "plural",
       {
-        "one": ["Captured ", ["count"], " project memory item"],
-        "other": ["Captured ", ["count"], " project memory items"]
+        "one": [["count"], " élément de mémoire du projet capturé"],
+        "other": [["count"], " éléments de mémoire du projet capturés"]
       }
     ]
   ],
-  "af581ff11e25ba19": "Capturing project memory in background…",
+  "af581ff11e25ba19": "Capture de la mémoire du projet en arrière-plan…",
   "6235ffd3f9e6e53e": "L’API Presse-papiers n’est pas disponible pour copier le plan.",
   "b2087513c8c98673": "Impossible de copier le plan dans le presse-papiers.",
   "4ec45d8f95fdcfe2": "Impossible de copier le plan",
@@ -11173,12 +11176,12 @@
       "count",
       "plural",
       {
-        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
-        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+        "one": ["Mémoire du projet chargée · v", ["revision"], " · ", ["count"], " élément"],
+        "other": ["Mémoire du projet chargée · v", ["revision"], " · ", ["count"], " éléments"]
       }
     ]
   ],
-  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
+  "150aa56af6e48ec5": "Instantané figé de la mémoire du projet injecté dans ce tour.",
   "46a1f59b084a6fbe": "Démarrage",
   "9d5919ee08628e3e": "En cours",
   "e5a415ec6e6134ad": "En file d’attente",
@@ -13419,6 +13422,10 @@
   "c437138069a08cb9": "Cette image est trop grande ou n’a pas de dimensions exploitables. Essayez plutôt de l’enregistrer.",
   "4f4ef19ac038646d": "La copie d’image n’est pas disponible dans ce navigateur.",
   "d884ad0270324bcf": "Impossible de convertir l’image en PNG.",
+  "537b57571e2cf774": "Épinglé",
+  "ec227b93c2822a69": "Verrouillé par un retour arrière de point de contrôle et impossible à restaurer.",
+  "4a959ec3c1b2973f": "Verrouillé après rollback",
+  "4fc630d6b2bf647f": "Restaurer",
   "77885ded62843051": [
     "Le fichier sélectionné dépasse la limite d'importation de ",
     ["limit"],
@@ -13462,7 +13469,6 @@
   "d6944222aa3617ff": "Aucune entrée archivée dans la mémoire du projet.",
   "d367cb034c2588d0": "Aucune entrée active dans cette catégorie pour l'instant.",
   "1ec8eb9dc2aab3f6": "Graphe en étoile",
-  "4fc630d6b2bf647f": "Restaurer",
   "c6e1d4f94545dc5a": "Archiver",
   "fcbce7a967704a9e": "Diff",
   "612aa299a2b444bd": "Chargement…",
@@ -13570,7 +13576,7 @@
   "475c4c931ec06067": "Remplacé par importation",
   "f68bddf1e5686714": "Capturé",
   "ee98e60d90d9ac51": "Note explicite",
-  "783a964f4b3e4042": "Agent replaced",
+  "783a964f4b3e4042": "Remplacé par l'agent",
   "fb29ebc48e4c7e32": "Manuel",
   "9da9910111507026": "Importé",
   "4c55f95d7bf70897": "Impossible de lire les paramètres",
@@ -18427,9 +18433,9 @@
   "68ed8b9e3bc92b69": "Autorisations par défaut des nouveaux fils. Les projets peuvent les remplacer.",
   "bd34acae7e784884": "Réinitialiser les autorisations par défaut à la valeur par défaut",
   "87116d3aa4641da2": "Autorisations par défaut",
-  "8cbe5c1f12b7d312": "User memory",
-  "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",
-  "55d23fbe6b932f1d": "Reset user memory mode to default",
+  "c822115fdafed523": "Mémoriser les préférences et habitudes utilisateur entre projets dans les espaces de travail locaux.",
+  "55d23fbe6b932f1d": "Réinitialiser le mode de mémoire utilisateur par défaut",
+  "8cbe5c1f12b7d312": "Mémoire utilisateur",
   "5dd232f61ab522d2": "Pull automatique",
   "5c38d73cf458df9c": "Maintient la branche par défaut de ce projet à jour quand le checkout n’a ni modifications ni commits locaux.",
   "46184b754fe5b194": "Maintient la branche par défaut à jour quand le checkout n’a ni modifications ni commits locaux. Les projets peuvent le remplacer.",
@@ -21715,6 +21721,7 @@
   "467875da50db85b7": "nouveau fil projet fournisseur effort de raisonnement",
   "7faaa0f1c83fec5b": "secours agent fournisseur plus de quota nouveaux fils",
   "6d8e3d01a4c7a48f": "nouveau fil mode d’exécution par défaut supervisé approbations acceptation auto des modifications accès complet",
+  "a622a9343eb5fcb8": "mémoire utilisateur entre projets préférences habitudes espaces de travail désactivé lecture seule auto",
   "07b88f0e514ec75b": "Jeu de couleurs",
   "814fc53dfb629524": "apparence clair sombre système mode",
   "8892e553d5365d77": "Thèmes",

@@ -137,10 +137,10 @@ export default Effect.gen(function* () {
       'project',
       MIN(COALESCE(last_delivered_at, frozen_at))
     FROM project_memory_frozen_snapshots
-    WHERE entry_count > 0
+    WHERE (entry_count > 0 OR byte_length > 0)
       AND (
         last_delivered_at IS NOT NULL
-        OR delivery_state = 'accepted'
+        OR delivery_state IN ('accepted', 'pending', 'redeliverable-after-compaction')
         OR delivery_nonce IS NOT NULL
       )
     GROUP BY environment_id, thread_id
@@ -149,7 +149,7 @@ export default Effect.gen(function* () {
   // 7. VACUUM-safe doc_id bridge + external-content FTS5 trigram index inside a SAVEPOINT.
   // Only SQLITE_ERROR (missing FTS5/trigram tokenizer) falls back to table scan; I/O errors fail migration.
   yield* sql`SAVEPOINT pm_fts_setup`;
-  const ftsCreated = yield* Effect.gen(function* () {
+  yield* Effect.gen(function* () {
     yield* sql`
       CREATE TABLE project_memory_search_docs (
         doc_id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -214,13 +214,14 @@ export default Effect.gen(function* () {
             FROM json_each(NEW.tags_json)
           ), ''),
           COALESCE((
-            SELECT group_concat(lower(
+            SELECT group_concat(lower(replace(replace(
               CASE
                 WHEN json_extract(value, '$.line') IS NOT NULL
                   THEN json_extract(value, '$.relativePath') || ':' || json_extract(value, '$.line')
                 ELSE json_extract(value, '$.relativePath')
-              END
-            ), char(10))
+              END,
+              char(8217), ''''
+            ), char(8216), '''')), char(10))
             FROM json_each(NEW.files_json)
           ), '')
         );
@@ -241,13 +242,14 @@ export default Effect.gen(function* () {
             FROM json_each(NEW.tags_json)
           ), ''),
           files_text = COALESCE((
-            SELECT group_concat(lower(
+            SELECT group_concat(lower(replace(replace(
               CASE
                 WHEN json_extract(value, '$.line') IS NOT NULL
                   THEN json_extract(value, '$.relativePath') || ':' || json_extract(value, '$.line')
                 ELSE json_extract(value, '$.relativePath')
-              END
-            ), char(10))
+              END,
+              char(8217), ''''
+            ), char(8216), '''')), char(10))
             FROM json_each(NEW.files_json)
           ), '')
         WHERE environment_id = OLD.environment_id
@@ -278,18 +280,18 @@ export default Effect.gen(function* () {
           FROM json_each(e.tags_json)
         ), ''),
         COALESCE((
-          SELECT group_concat(lower(
+          SELECT group_concat(lower(replace(replace(
             CASE
               WHEN json_extract(value, '$.line') IS NOT NULL
                 THEN json_extract(value, '$.relativePath') || ':' || json_extract(value, '$.line')
               ELSE json_extract(value, '$.relativePath')
-            END
-          ), char(10))
+            END,
+            char(8217), ''''
+          ), char(8216), '''')), char(10))
           FROM json_each(e.files_json)
         ), '')
       FROM project_memory_entries AS e
     `;
-    return true;
   }).pipe(
     Effect.catchIf(isSqliteLogicError, (cause) =>
       Effect.gen(function* () {
@@ -298,13 +300,8 @@ export default Effect.gen(function* () {
           "Project memory FTS5 trigram index unavailable; search will use deterministic table scan.",
           cause,
         );
-        return false;
       }),
     ),
   );
-  if (ftsCreated) {
-    yield* sql`RELEASE SAVEPOINT pm_fts_setup`;
-  } else {
-    yield* sql`RELEASE SAVEPOINT pm_fts_setup`;
-  }
+  yield* sql`RELEASE SAVEPOINT pm_fts_setup`;
 });

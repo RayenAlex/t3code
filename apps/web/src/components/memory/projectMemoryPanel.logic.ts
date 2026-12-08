@@ -147,6 +147,7 @@ export function formatProjectMemoryEntryMarkdown(entry: ProjectMemoryEntry): str
       id: entry.id,
       category: entry.category,
       status: entry.status,
+      pinned: entry.pinned === true,
       ...(entry.tags.length > 0 ? { tags: entry.tags } : {}),
       ...(entry.files.length > 0 ? { files: entry.files } : {}),
       ...(entry.status === "archived" ? { archiveReason: entry.archiveReason } : {}),

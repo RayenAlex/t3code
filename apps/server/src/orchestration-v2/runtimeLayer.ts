@@ -118,6 +118,11 @@ const layerLegacyV1ThreadImporterProvided = LegacyV1ThreadImporter.layer.pipe(
   Layer.provide(layerEventSink),
 );
 
+const layerMemoryServices = Layer.mergeAll(
+  ProjectMemoryService.layer,
+  UserMemoryService.layer,
+).pipe(Layer.provide(ProjectStore.layer));
+
 export const layerProjectService = ProjectService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -126,9 +131,10 @@ export const layerProjectService = ProjectService.layer.pipe(
       layerEventSink,
       IdAllocator.layer,
       layerLegacyV1ThreadImporterProvided,
-      ProjectMemoryService.layer,
     ),
   ),
+  // Build memory services before layerEventSink so EventSink memoizes with live memory services.
+  Layer.provide(layerMemoryServices),
 );
 
 const layerProviderEventIngestorProvided = ProviderEventIngestor.layer.pipe(
@@ -499,10 +505,10 @@ export const layerProduction = Layer.mergeAll(
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerProjectService),
-  Layer.provideMerge(ProjectMemoryService.layer),
   Layer.provideMerge(layerProjectMemoryAccessPolicyProvided),
-  Layer.provideMerge(UserMemoryService.layer),
   Layer.provideMerge(UserMemoryAccessPolicy.layer),
+  // Provide before ProjectMemoryAccessPolicy and ProjectService so layerEventSink receives memory services.
+  Layer.provideMerge(layerMemoryServices),
   Layer.provideMerge(ProjectMemoryCaptureWorker.layerSignal),
   Layer.provide(Scheduler.layer),
   Layer.provideMerge(layerEventInfrastructure),

@@ -320,7 +320,13 @@ export function resolveWorkEntryToolPresentation(
     entry.toolData,
     resolve,
   );
-  if (definition === null || presentation === null || failed || status !== "completed") {
+  if (
+    definition === null ||
+    presentation === null ||
+    failed ||
+    status !== "completed" ||
+    definition.summaryAction === null
+  ) {
     return presentation;
   }
   const outcomeLabel = t3ToolOutcomeLabel(
@@ -442,6 +448,7 @@ function computeToolGroupAction(entry: WorkLogPresentationEntry): ToolGroupActio
   if (presentation?.action !== undefined) return presentation.action;
   if (presentation?.icon === "browser") return "browser";
   if (presentation?.icon === "device") return "device";
+  if (presentation !== null) return "other";
   if (entry.requestKind === "file-read" || entry.viewedImagePath !== undefined) return "read";
   if (entry.itemType === "approval_request" || entry.itemType === "user_input_request") {
     return workLogEntryIsToolLike(entry) ? "other" : "update";

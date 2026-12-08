@@ -20,6 +20,7 @@ const SECTIONS = [
     ],
   },
   { title: "Code", rows: [{ id: "SettingsProjectOverview", label: "Projects" }] },
+  { title: "Agents", rows: [{ id: "SettingsThreads", label: "Threads" }] },
   {
     title: "Server settings",
     rows: [
@@ -51,6 +52,7 @@ describe("filterSettingsSections", () => {
       query: "server settings",
       expected: [["Server settings", ["Provider accounts", "Source control & issues"]]],
     },
+    { query: "user memory", expected: [["Agents", ["Threads"]]] },
   ])("$query", ({ query, expected }) => {
     expect(visible(query)).toEqual(expected);
   });

@@ -68,8 +68,9 @@ import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as VcsProcess from "./vcs/VcsProcess.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as Ws from "./ws.ts";
-import { RpcGroup, RpcMessage, RpcServer } from "effect/rpc";
+import { RpcClient, RpcGroup, RpcMessage, RpcSerialization, RpcServer } from "effect/rpc";
 import * as RpcTest from "effect/rpc/RpcTest";
+import * as Socket from "effect/socket/Socket";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
   applyShellStreamEvents,
@@ -1673,6 +1674,166 @@ it.live.each([
           }),
       );
       assert.equal(socket.extensions, extensions);
+    }).pipe(Effect.scoped),
+);
+
+it.live(
+  "OBS-02: real WebSocket encoding + client decoding succeeds for projectMemory.getFrozenSnapshot after /clear",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:obs02-ws");
+      const threadId = ThreadId.make("thread:obs02-ws");
+      const appProviderThreadId = ProviderThreadId.make("pt:obs02-ws");
+      const providerInstanceId = ProviderInstanceId.make("codex");
+      const now = "2026-12-07T04:00:00.000Z";
+
+      const configCtx = yield* Layer.build(Layer.fresh(layerConfigSources));
+      const sql = Context.get(configCtx, SqlClient.SqlClient);
+      const managedFolders = Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+        namedProjectsRoot: process.cwd(),
+        isScratchProject: () => Effect.succeed(false),
+      });
+      const memoryLayers = Layer.mergeAll(
+        ProjectMemoryService.layer,
+        ProjectMemoryAccessPolicy.layer,
+      ).pipe(
+        Layer.provideMerge(managedFolders),
+        Layer.provideMerge(Layer.succeedContext(configCtx)),
+      );
+      const memoryCtx = yield* Layer.build(memoryLayers);
+      const projectMemory = Context.get(memoryCtx, ProjectMemoryService.ProjectMemoryService);
+
+      yield* sql`
+        INSERT INTO projection_projects (
+          project_id, title, workspace_root, default_model_selection_json, scripts_json,
+          created_at, updated_at, archived_at, deleted_at
+        ) VALUES (
+          ${projectId}, 'OBS02 Project', '/tmp/obs02', NULL, '[]', ${now}, ${now}, NULL, NULL
+        )
+      `;
+      yield* sql`
+        INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          active_provider_thread_id, created_at, updated_at, archived_at, deleted_at, provider_instance_id, payload_json
+        ) VALUES (
+          ${threadId}, ${projectId}, 'OBS02 Thread', 'codex', 'auto', 'default',
+          ${appProviderThreadId}, ${now}, ${now}, NULL, NULL, ${providerInstanceId}, '{}'
+        )
+      `;
+
+      yield* projectMemory.add({
+        projectId,
+        category: "DECISIONS",
+        title: "OBS-02 contract",
+        body: "Frozen snapshot generation must remain NonNegativeInt after /clear.",
+        source: { kind: "manual", projectId, threadId },
+      });
+      const prepared = yield* projectMemory.prepareDeliverySnapshot({
+        projectId,
+        threadId,
+        appProviderThreadId,
+        providerInstanceId,
+      });
+      assert.isTrue(prepared.shouldDeliver);
+
+      const didReset = yield* projectMemory.resetFrozenSnapshotForClear({
+        projectId,
+        threadId,
+        appProviderThreadId,
+        providerInstanceId,
+      });
+      assert.isTrue(didReset);
+
+      const services = Layer.mergeAll(
+        layerUnusedConfigRpcServices,
+        Layer.mock(ServerBrowser.ServerBrowser)({
+          profileReporter: Effect.succeed(() => Effect.void),
+        }),
+        Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+          authenticateWebSocketUpgrade: () =>
+            Effect.succeed({
+              sessionId: AuthSessionId.make("obs02-test"),
+              subject: "obs02-test",
+              method: "bearer-access-token",
+              scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+            }),
+        }),
+        Layer.mock(SessionStore.SessionStore)({
+          cookieName: "obs02-test",
+          legacyCookieName: undefined,
+          markConnected: () => Effect.void,
+          markDisconnected: () => Effect.void,
+          awaitInvalidation: () => Effect.never,
+        }),
+        Layer.mock(AnalyticsService.AnalyticsService)({ recordOwners: () => Effect.void }),
+        managedFolders,
+        Layer.mock(ThreadWorkspaceService.ThreadWorkspaceService)({}),
+        Layer.mock(ProviderRegistry.ProviderRegistry)({}),
+        Layer.mock(UsageLimitSources.UsageLimitSources)({}),
+        Layer.mock(ExternalLauncher.ExternalLauncher)({}),
+        Layer.mock(RemoteOpenTargets.RemoteOpenTargets)({}),
+        Layer.mock(DirectEndpoints.DirectEndpoints)({}),
+        Layer.mock(ServerEnvironment.ServerEnvironment)({}),
+        Layer.mock(VcsProcess.VcsProcess)({
+          run: (input) =>
+            Effect.fail(
+              new VcsProcessSpawnError({
+                operation: input.operation,
+                command: input.command,
+                cwd: input.cwd,
+                cause: "No VCS commands in the OBS-02 fixture",
+              }),
+            ),
+        }),
+        ProviderInstallationGate.layer,
+        FetchHttpClient.layer,
+        Layer.mock(MagpieGlmQuota.MagpieGlmQuota)({ binding: undefined }),
+        Layer.mock(AgyMonitorService.AgyMonitorService)({}),
+      );
+      const serverCtx = yield* Layer.build(
+        HttpRouter.serve(Ws.layer, { disableListenLog: true }).pipe(
+          Layer.provideMerge(
+            NodeHttpServer.layer(NodeHttp.createServer, {
+              host: "127.0.0.1",
+              port: 0,
+            }),
+          ),
+          Layer.provide(Layer.mergeAll(services, Layer.succeedContext(memoryCtx))),
+          Layer.provide(Layer.succeedContext(configCtx)),
+        ),
+      );
+      const server = Context.get(serverCtx, HttpServer.HttpServer);
+      const origin = HttpServer.formatAddress(server.address).replace(/^http/, "ws");
+      const wsUrl = `${origin}/ws?${ORCHESTRATION_PROTOCOL_QUERY_PARAM}=${ORCHESTRATION_PROTOCOL_VERSION}`;
+      const protocolLayer = RpcClient.layerProtocolSocket().pipe(
+        Layer.provide(
+          Socket.layerWebSocket(wsUrl).pipe(
+            Layer.provide(
+              Layer.succeed(
+                Socket.WebSocketConstructor,
+                (url, protocols) =>
+                  new WebSocket(url, protocols as string | string[] | undefined, {
+                    origin: "t3code://app",
+                  }) as unknown as globalThis.WebSocket,
+              ),
+            ),
+          ),
+        ),
+        Layer.provide(RpcSerialization.layerJson),
+      );
+      const response = yield* Effect.gen(function* () {
+        const client = yield* RpcClient.make(WsRpcGroup);
+        return yield* client[WS_METHODS.projectMemoryGetFrozenSnapshot]({
+          projectId,
+          threadId,
+          providerInstanceId,
+        });
+      }).pipe(Effect.provide(protocolLayer), Effect.scoped);
+      assert.isNotNull(response.snapshot);
+      assert.equal(response.snapshot?.deliveryState, "dropped");
+      assert.equal(response.snapshot?.revision, 0);
+      assert.equal(response.snapshot?.generation, 0);
+      assert.isTrue(response.snapshot?.contentInvalidated);
     }).pipe(Effect.scoped),
 );
 

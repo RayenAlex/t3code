@@ -7,6 +7,7 @@ import {
   liveThoughtLine,
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
+  toolGroupAction,
   toolItemForDisplay,
   type WorkLogPresentationEntry,
   workEntryIndicatesToolFailure,
@@ -158,6 +159,94 @@ describe("resolveWorkEntryToolPresentation", () => {
       });
     },
   );
+
+  it("presents all memory MCP tools and does not misclassify them as file operations", () => {
+    const memoryEntries: ReadonlyArray<{
+      readonly tool: string;
+      readonly input?: Record<string, unknown>;
+      readonly status: "inProgress" | "completed" | "failed";
+      readonly kind: string;
+      readonly expected: string;
+    }> = [
+      {
+        tool: "t3_project_memory_note_read",
+        status: "completed",
+        kind: "read",
+        expected: "Read project memory notes",
+      },
+      {
+        tool: "t3_project_memory_search",
+        status: "inProgress",
+        kind: "search",
+        expected: "Searching project memory",
+      },
+      {
+        tool: "t3_project_memory_get",
+        status: "completed",
+        kind: "read",
+        expected: "Read project memory entries",
+      },
+      {
+        tool: "t3_project_memory_note_write",
+        status: "completed",
+        kind: "edit",
+        expected: "Wrote a project memory note",
+      },
+      {
+        tool: "t3_project_memory_pin",
+        input: { pinned: false },
+        status: "completed",
+        kind: "edit",
+        expected: "Unpinned a project memory entry",
+      },
+      {
+        tool: "t3_project_memory_delete",
+        status: "failed",
+        kind: "delete",
+        expected: "Failed to delete a project memory entry",
+      },
+      {
+        tool: "t3_user_memory_search",
+        status: "completed",
+        kind: "search",
+        expected: "Searched user memory",
+      },
+      {
+        tool: "t3_user_memory_get",
+        status: "completed",
+        kind: "read",
+        expected: "Read user memory entries",
+      },
+      {
+        tool: "t3_user_memory_write",
+        status: "inProgress",
+        kind: "edit",
+        expected: "Saving user memory",
+      },
+      {
+        tool: "t3_user_memory_delete",
+        status: "completed",
+        kind: "delete",
+        expected: "Deleted a user memory entry",
+      },
+    ];
+    for (const item of memoryEntries) {
+      const entry: WorkLogPresentationEntry = {
+        id: item.tool,
+        createdAt: "2026-12-07T00:00:00.000Z",
+        tone: "tool",
+        label: `mcp__t3-code__${item.tool}`,
+        itemType: "dynamic_tool",
+        toolLifecycleStatus: item.status,
+        toolData: { kind: item.kind, ...(item.input ? { input: item.input } : {}) },
+      };
+      expect(resolveWorkEntryToolPresentation(entry)).toEqual({
+        displayName: item.expected,
+        icon: "t3-code",
+      });
+      expect(toolGroupAction(entry)).toBe("other");
+    }
+  });
 });
 
 describe("workEntriesViewedImages", () => {

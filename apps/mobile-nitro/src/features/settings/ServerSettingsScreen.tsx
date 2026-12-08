@@ -1,3 +1,4 @@
+import { USER_MEMORY_MODE_OPTIONS } from "@t3tools/client-runtime/project-memory";
 import { supportsSharedSettingsSync } from "@t3tools/client-runtime/state/shared-settings";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
@@ -14,7 +15,6 @@ import {
   type ServerSettings,
   type ServerSettingsPatch,
   type ThreadEnvMode,
-  USER_MEMORY_MODES,
   type UserMemoryMode,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
@@ -27,10 +27,6 @@ import { Text, TextInput, View } from "nitro-ui-renderer";
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
 import type { ServerSettingsPage, SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import {
-  PROJECT_MEMORY_MODE_DESCRIPTIONS,
-  PROJECT_MEMORY_MODE_LABELS,
-} from "../../state/projectMemory.ts";
 import { readEnvironmentScope, serverEnvironment } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { GroupedRow, GroupedSection } from "../../ui/Grouped.tsx";
@@ -725,10 +721,10 @@ export function ServerSettingsScreen() {
               ? choices(
                   "userMemoryMode",
                   m(msg("User memory")),
-                  USER_MEMORY_MODES.map((mode): Choice<UserMemoryMode> => ({
-                    value: mode,
-                    title: PROJECT_MEMORY_MODE_LABELS[mode],
-                    description: PROJECT_MEMORY_MODE_DESCRIPTIONS[mode],
+                  USER_MEMORY_MODE_OPTIONS.map((option): Choice<UserMemoryMode> => ({
+                    value: option.mode,
+                    title: option.label,
+                    description: option.description,
                   })),
                 )
               : null}

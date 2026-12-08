@@ -98,12 +98,12 @@ export interface T3McpToolDefinition {
   readonly displayName: string;
   readonly labels: readonly [action: string, running: string, completed: string, detail: string];
   readonly icon: "t3-code" | "browser" | "device" | "pull-request";
-  readonly summaryAction: T3McpToolSummaryAction;
+  readonly summaryAction: T3McpToolSummaryAction | null;
 }
 
 function tool(
   labels: T3McpToolDefinition["labels"],
-  summaryAction: T3McpToolSummaryAction,
+  summaryAction: T3McpToolSummaryAction | null,
   icon: T3McpToolDefinition["icon"] = "t3-code",
   displayName = `${labels[0]} ${labels[3]}`,
 ): T3McpToolDefinition {
@@ -129,6 +129,11 @@ const PULL_REQUEST_SEARCH = tool(
   ["Search", "Searching", "Searched", "pull requests"],
   "search-repo-prs",
   "pull-request",
+);
+
+const PROJECT_MEMORY_UNPIN = tool(
+  ["Unpin", "Unpinning", "Unpinned", "a project memory entry"],
+  null,
 );
 
 const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
@@ -458,6 +463,17 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_project_update: tool(["Update", "Updating", "Updated", "a project"], "project-update"),
   t3_project_delete: tool(["Delete", "Deleting", "Deleted", "a project"], "project-delete"),
   t3_project_clone: tool(["Clone", "Cloning", "Cloned", "a repository"], "project-clone"),
+  t3_project_memory_note_read: tool(["Read", "Reading", "Read", "project memory notes"], null),
+  t3_project_memory_search: tool(["Search", "Searching", "Searched", "project memory"], null),
+  t3_project_memory_get: tool(["Read", "Reading", "Read", "project memory entries"], null),
+  t3_project_memory_note_write: tool(["Write", "Writing", "Wrote", "a project memory note"], null),
+  t3_project_memory_pin: tool(["Pin", "Pinning", "Pinned", "a project memory entry"], null),
+  t3_project_memory_delete: tool(["Delete", "Deleting", "Deleted", "a project memory entry"], null),
+  t3_user_memory_search: tool(["Search", "Searching", "Searched", "user memory"], null),
+  t3_user_memory_get: tool(["Read", "Reading", "Read", "user memory entries"], null),
+  t3_user_memory_write: tool(["Save", "Saving", "Saved", "user memory"], null),
+  t3_user_memory_delete: tool(["Delete", "Deleting", "Deleted", "a user memory entry"], null),
+  t3_feedback: tool(["Send", "Sending", "Sent", "feedback"], null),
   t3_attachment_prepare_upload: tool(
     ["Prepare", "Preparing", "Prepared", "an attachment upload"],
     "attachment-prepare",
@@ -561,6 +577,7 @@ export function resolveT3McpToolDefinition(
     if (typeof query === "string" && query.trim() !== "") return PULL_REQUEST_SEARCH;
   }
   if (name === "t3_mcp_server_update" && fields?.server === null) return MCP_SERVER_REMOVE;
+  if (name === "t3_project_memory_pin" && fields?.pinned === false) return PROJECT_MEMORY_UNPIN;
   const action = fields?.action;
   const actionTool = typeof action === "string" ? ACTION_TOOLS[name]?.(action) : undefined;
   return actionTool !== undefined && Object.hasOwn(T3_MCP_TOOLS, actionTool)

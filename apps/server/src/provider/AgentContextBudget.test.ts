@@ -5,6 +5,7 @@ import { ProviderInstanceId } from "@t3tools/contracts";
 import { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { T3_MCP_TOOL_NAMES } from "@t3tools/shared/t3McpToolPresentation";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -24,6 +25,7 @@ import { TaskFolders } from "../workspace/TaskFolders.ts";
 import { WorkspaceFolders } from "../workspace/WorkspaceFolders.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolExposure from "../mcp/McpToolExposure.ts";
 import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
 import {
   CLAUDE_PROVIDER,
@@ -205,5 +207,20 @@ it.effect("agent context matches the committed budget", () =>
       measured,
       "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
     ).toEqual(budget);
+  }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+const TRANSPORT_ONLY_MCP_TOOLS: ReadonlySet<string> = new Set([
+  McpToolExposure.TOOL_SEARCH,
+  McpToolExposure.TOOL_CALL,
+]);
+
+it.effect("registers every built-in McpHttpServer tool in T3_MCP_TOOL_NAMES", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    const unregistered = mcp.tools
+      .map(({ tool }) => tool.name)
+      .filter((name) => !TRANSPORT_ONLY_MCP_TOOLS.has(name) && !T3_MCP_TOOL_NAMES.has(name));
+    expect(unregistered).toEqual([]);
   }).pipe(Effect.provide(layerAdvertisedTools)),
 );

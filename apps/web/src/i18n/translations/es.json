@@ -304,6 +304,12 @@
   "b1b6544a2908aef6": "Incidencias",
   "883cb1fd1467ce6f": "Uso",
   "88c67f948fc2492a": "El servidor de este entorno aún no admite la memoria del proyecto. Actualiza y reinicia su servidor de T3 Code para habilitarla.",
+  "59e61e665099eea4": "Desactivado",
+  "872a83d507986e00": "No inyectar ni guardar memoria de usuario.",
+  "4e9632c0e1b723b3": "Solo lectura",
+  "43c416bca5a6ba16": "Inyectar la memoria de usuario guardada sin permitir escrituras.",
+  "fe4fed2d3fded5ff": "Automático",
+  "541a579efd0a7a4c": "Inyectar la memoria de usuario y permitir que los agentes actualicen las preferencias.",
   "a4656c0da1840e7b": [
     "Usar ",
     ["names"],
@@ -9480,12 +9486,9 @@
     " ya lo alcanza."
   ],
   "c318521a16601632": "No se puede acceder a este entorno ahora. Inténtalo de nuevo cuando se vuelva a conectar.",
-  "8b845b5a3fe9099b": "Decision",
-  "8f1d538724a09a8f": "Lesson",
-  "f2dee521643a122a": "Index",
-  "59e61e665099eea4": "Desactivado",
-  "4e9632c0e1b723b3": "Solo lectura",
-  "fe4fed2d3fded5ff": "Automático",
+  "8b845b5a3fe9099b": "Decisión",
+  "8f1d538724a09a8f": "Lección",
+  "f2dee521643a122a": "Índice",
   "9b0d69dc16755d85": "No inyectar ni capturar memoria del proyecto.",
   "2e42f270c1f3168c": "Inyectar la memoria existente del proyecto en nuevos turnos sin capturar nuevos elementos.",
   "621ccc7c7d8deeee": "Inyectar la memoria del proyecto y capturar de forma asíncrona decisiones, lecciones y elementos de índice.",
@@ -10511,18 +10514,18 @@
   "c49793ad30124210": "Maximizar el panel",
   "624adfca6a962529": ["Restaurar el tamaño del panel (", ["shortcut"], ")"],
   "045ede436cff0fe1": ["Maximizar el panel (", ["shortcut"], ")"],
-  "94760e59c8c972c2": ["+", ["count"], " memory"],
+  "94760e59c8c972c2": ["+", ["count"], " memoria"],
   "0aec74273ecac465": [
     [
       "count",
       "plural",
       {
-        "one": ["Captured ", ["count"], " project memory item"],
-        "other": ["Captured ", ["count"], " project memory items"]
+        "one": ["Se capturó ", ["count"], " elemento de memoria del proyecto"],
+        "other": ["Se capturaron ", ["count"], " elementos de memoria del proyecto"]
       }
     ]
   ],
-  "af581ff11e25ba19": "Capturing project memory in background…",
+  "af581ff11e25ba19": "Capturando memoria del proyecto en segundo plano…",
   "6235ffd3f9e6e53e": "La API del portapapeles no está disponible al copiar el plan.",
   "b2087513c8c98673": "No se pudo copiar el plan al portapapeles.",
   "4ec45d8f95fdcfe2": "No se pudo copiar el plan",
@@ -11096,12 +11099,12 @@
       "count",
       "plural",
       {
-        "one": ["Loaded project memory · v", ["revision"], " · ", ["count"], " item"],
-        "other": ["Loaded project memory · v", ["revision"], " · ", ["count"], " items"]
+        "one": ["Memoria del proyecto cargada · v", ["revision"], " · ", ["count"], " elemento"],
+        "other": ["Memoria del proyecto cargada · v", ["revision"], " · ", ["count"], " elementos"]
       }
     ]
   ],
-  "150aa56af6e48ec5": "Frozen project memory snapshot injected into this turn.",
+  "150aa56af6e48ec5": "Instantánea congelada de la memoria del proyecto inyectada en este turno.",
   "46a1f59b084a6fbe": "Iniciando",
   "9d5919ee08628e3e": "En ejecución",
   "e5a415ec6e6134ad": "En cola",
@@ -13339,6 +13342,10 @@
   "c437138069a08cb9": "Esta imagen es demasiado grande o no tiene dimensiones utilizables. Prueba a guardarla.",
   "4f4ef19ac038646d": "Este navegador no puede copiar imágenes.",
   "d884ad0270324bcf": "No se pudo convertir la imagen a PNG.",
+  "537b57571e2cf774": "Fijado",
+  "ec227b93c2822a69": "Bloqueado por la reversión de un checkpoint y no se puede restaurar.",
+  "4a959ec3c1b2973f": "Bloqueado tras reversión",
+  "4fc630d6b2bf647f": "Restaurar",
   "77885ded62843051": [
     "El archivo seleccionado supera el límite de importación de ",
     ["limit"],
@@ -13382,7 +13389,6 @@
   "d6944222aa3617ff": "No hay entradas archivadas de memoria del proyecto.",
   "d367cb034c2588d0": "Aún no hay entradas activas en esta categoría.",
   "1ec8eb9dc2aab3f6": "Grafo estelar",
-  "4fc630d6b2bf647f": "Restaurar",
   "c6e1d4f94545dc5a": "Archivar",
   "fcbce7a967704a9e": "Diff",
   "612aa299a2b444bd": "Cargando más…",
@@ -13491,7 +13497,7 @@
   "475c4c931ec06067": "Reemplazado por importación",
   "f68bddf1e5686714": "Capturado",
   "ee98e60d90d9ac51": "Nota explícita",
-  "783a964f4b3e4042": "Agent replaced",
+  "783a964f4b3e4042": "Reemplazado por agente",
   "fb29ebc48e4c7e32": "Manual",
   "9da9910111507026": "Importado",
   "4c55f95d7bf70897": "No se pudieron leer los ajustes",
@@ -18338,9 +18344,9 @@
   "68ed8b9e3bc92b69": "Permisos predeterminados para los nuevos hilos. Los proyectos pueden anularlos.",
   "bd34acae7e784884": "Restablecer los permisos predeterminados al valor predeterminado",
   "87116d3aa4641da2": "Permisos predeterminados",
-  "8cbe5c1f12b7d312": "User memory",
-  "c822115fdafed523": "Remember cross-project user preferences and habits across local workspaces.",
-  "55d23fbe6b932f1d": "Reset user memory mode to default",
+  "c822115fdafed523": "Recordar preferencias y hábitos del usuario entre proyectos en espacios de trabajo locales.",
+  "55d23fbe6b932f1d": "Restablecer el modo de memoria de usuario al valor predeterminado",
+  "8cbe5c1f12b7d312": "Memoria de usuario",
   "5dd232f61ab522d2": "Hacer pull automáticamente",
   "5c38d73cf458df9c": "Mantiene actualizada la rama predeterminada de este proyecto cuando el checkout no tiene cambios ni commits locales.",
   "46184b754fe5b194": "Mantiene actualizada la rama predeterminada cuando el checkout no tiene cambios ni commits locales. Los proyectos pueden anularlo.",
@@ -21586,6 +21592,7 @@
   "467875da50db85b7": "hilo nuevo proyecto proveedor esfuerzo de razonamiento",
   "7faaa0f1c83fec5b": "alternativo agente proveedor sin uso hilos nuevos",
   "6d8e3d01a4c7a48f": "hilo nuevo modo de ejecución predeterminado supervisado aprobaciones aceptar ediciones automáticamente acceso total",
+  "a622a9343eb5fcb8": "memoria de usuario entre proyectos preferencias hábitos espacios de trabajo desactivado solo lectura automático",
   "07b88f0e514ec75b": "Esquema de colores",
   "814fc53dfb629524": "apariencia claro oscuro modo del sistema",
   "8892e553d5365d77": "Temas",

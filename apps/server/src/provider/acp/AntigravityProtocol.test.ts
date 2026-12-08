@@ -808,6 +808,23 @@ describe("Antigravity served reads", () => {
     );
     expect(t3Call.data.rawInput).toEqual({ message: "Hello" });
 
+    const memoryCall = normalizeAntigravityToolCall(
+      parseToolUpdate(
+        normalizeAntigravitySessionUpdate({
+          sessionId: "session-1",
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "call_t3_pm_get",
+            title: "Run mcp_t3-code_t3_project_memory_get",
+            kind: "read",
+            status: "in_progress",
+            rawInput: { entryIds: ["pm_1"], toolSummary: "Read project memory" },
+          },
+        }),
+      ).toolCall,
+    );
+    expect(memoryCall.data.rawInput).toEqual({ entryIds: ["pm_1"] });
+
     const proxiedT3Call = normalizeAntigravityToolCall(
       parseToolUpdate(
         normalizeAntigravitySessionUpdate({

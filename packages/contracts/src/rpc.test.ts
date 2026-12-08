@@ -147,17 +147,49 @@ describe("WebSocket RPC contracts", () => {
       [
         `<project-memory untrusted="true" project-id="p1" revision="2" generation="0">`,
         "## DECISIONS",
-        "- [pm_1] Use SQLite &lt;v2&gt; (tags: db | files: apps/server/src/db.ts)",
+        "- [pm_1] Use SQLite &lt;v2&gt; &amp; JSON (tags: db | files: apps/server/src/db.ts)",
         "  Details line",
+        "- [pm_2] [pinned] Route guard (v2) (files: apps/web/src/routes/(settings)/index.tsx, src/(auth)/login.ts:12)",
+        "- [pm_3] [pinned] Keep &lt;raw&gt; (v3) (tags: ui | files: src/a/(b/(c))/d.ts) [collapsed]",
+        "- [pme_rock&amp;roll] Unmatched open paren path (files: src/unmatched(.ts)",
+        "- [pm_6] Unmatched close paren path (tags: db | files: src/unmatched).ts) [collapsed]",
+        "- [pm_7] Mixed unmatched paths (files: src/unmatched(.ts, src/unmatched).ts, src/(auth)/login.ts)",
         "## LESSONS",
-        "- [pm_2] Keep animations finite",
+        "- [pm_4] Keep animations finite",
         "  Body",
+        "- [pm_5] Mention (tags: fake) (note)",
         "</project-memory>",
       ].join("\n"),
     );
     expect(previews).toEqual([
-      { id: "pm_1", category: "DECISIONS", title: "Use SQLite <v2>" },
-      { id: "pm_2", category: "LESSONS", title: "Keep animations finite" },
+      { id: "pm_1", category: "DECISIONS", title: "Use SQLite <v2> & JSON" },
+      { id: "pm_2", category: "DECISIONS", title: "Route guard (v2)" },
+      { id: "pm_3", category: "DECISIONS", title: "Keep <raw> (v3)" },
+      { id: "pme_rock&roll", category: "DECISIONS", title: "Unmatched open paren path" },
+      { id: "pm_6", category: "DECISIONS", title: "Unmatched close paren path" },
+      { id: "pm_7", category: "DECISIONS", title: "Mixed unmatched paths" },
+      { id: "pm_4", category: "LESSONS", title: "Keep animations finite" },
+      { id: "pm_5", category: "LESSONS", title: "Mention (tags: fake) (note)" },
+    ]);
+
+    const v2Previews = parseProjectMemorySnapshotEntryPreviews(
+      [
+        `<project-memory untrusted="true" format="v2" project-id="p1" revision="3" generation="0">`,
+        "## DECISIONS",
+        "- [pm_v2_1] Parser note (tags: example) ends here)",
+        "  Body text",
+        "- [pm_v2_2] [pinned] File path with label",
+        "  [collapsed]",
+        "- [pm_v2_3] Review steps [collapsed]",
+        "  (tags: draft)",
+        "  Expanded body text",
+        "</project-memory>",
+      ].join("\n"),
+    );
+    expect(v2Previews).toEqual([
+      { id: "pm_v2_1", category: "DECISIONS", title: "Parser note (tags: example) ends here)" },
+      { id: "pm_v2_2", category: "DECISIONS", title: "File path with label" },
+      { id: "pm_v2_3", category: "DECISIONS", title: "Review steps [collapsed]" },
     ]);
   });
 });

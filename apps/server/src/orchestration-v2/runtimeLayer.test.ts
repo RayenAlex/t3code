@@ -88,6 +88,7 @@ import { ROLLBACK_FAILED_MESSAGE } from "./CheckpointRollbackService.ts";
 import * as EffectWorker from "./EffectWorker.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventSink from "./EventSink.ts";
+import * as ProjectMemoryService from "../projectMemory/ProjectMemoryService.ts";
 import * as ProviderRuntimeRecoveryService from "./ProviderRuntimeRecoveryService.ts";
 import * as EventStore from "./EventStore.ts";
 import * as ProjectionReplay from "./testkit/ProjectionReplay.ts";
@@ -13023,4 +13024,192 @@ it.layer(layerQueueResumeDisabledInstanceTest)(
       }),
     );
   },
+);
+
+it.effect(
+  "wires ProjectMemoryService and non-default ServerEnvironmentIdentity through RuntimeLayer production assembly for run origins and rollback",
+  () =>
+    Effect.gen(function* () {
+      const fixedUuidEnvId = EnvironmentId.make("9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d");
+      const layerEnvIdentity = Layer.succeed(ServerEnvironment.ServerEnvironmentIdentity, {
+        getEnvironmentId: Effect.succeed(fixedUuidEnvId),
+      });
+      // Mirror server.ts: pull RuntimeLayer.layerProjectService alongside RuntimeLayer.layer and EventSink
+      // while providing ServerEnvironmentIdentity and SqlitePersistence underneath.
+      const layerSubgraph = Layer.mergeAll(
+        RuntimeLayer.layer.pipe(Layer.provide(RuntimeLayer.layerProjectService)),
+        RuntimeLayer.layerProjectService,
+        RuntimeLayer.layerEventSink,
+        ProjectMemoryService.layer,
+      ).pipe(
+        Layer.provideMerge(RuntimeLayer.layerProjectService),
+        Layer.provideMerge(
+          Layer.mock(ProjectEnrichmentService.ProjectEnrichmentService)({
+            peek: () =>
+              Effect.succeed({
+                repositoryIdentity: null,
+                faviconPath: null,
+                repositoryIdentityResolved: false,
+              }),
+            getAvailable: () =>
+              Effect.succeed({
+                repositoryIdentity: null,
+                faviconPath: null,
+                repositoryIdentityResolved: false,
+              }),
+            invalidate: () => Effect.void,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(WorkspacePaths.WorkspacePaths)({
+            normalizeWorkspaceRoot: (workspaceRoot) => Effect.succeed(workspaceRoot),
+          }),
+        ),
+        Layer.provide(McpSessionRegistryTestkit.layer),
+        Layer.provide(McpProviderSessions.layer),
+        Layer.provideMerge(SqlitePersistence.layerMemory),
+        Layer.provide(layerCheckpointStoreTest),
+        Layer.provide(layerServerConfig),
+        Layer.provide(ServerSettings.layerTest({ projectMemoryMode: "auto" })),
+        Layer.provide(layerTestProviderInstanceRegistry),
+        Layer.provide(layerGitWorkflowTest),
+        Layer.provideMerge(layerPlatformTest),
+        Layer.provideMerge(layerEnvIdentity),
+      );
+
+      yield* Effect.gen(function* () {
+        const projects = yield* ProjectService.ProjectService;
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const events = yield* EventSink.EventSinkV2;
+        const sql = yield* SqlClient.SqlClient;
+        const projectMemory = yield* ProjectMemoryService.ProjectMemoryService;
+
+        const resolvedEnv = yield* projectMemory.resolveEnvironmentId();
+        assert.equal(resolvedEnv, fixedUuidEnvId);
+
+        const projectId = ProjectId.make("p0-01-prod-wiring-project");
+        const threadId = ThreadId.make("p0-01-prod-wiring-thread");
+
+        yield* projects.create({
+          commandId: CommandId.make("p0-01:create-project"),
+          projectId,
+          title: "Production Layer Wiring",
+          workspaceRoot: "/work/p0-01-prod-wiring",
+        });
+
+        // Advance revision to 2 BEFORE run.created to assert start_revision capture.
+        yield* projectMemory.add({
+          projectId,
+          category: "DECISIONS",
+          title: "Baseline 1",
+          body: "Initial invariant before run starts.",
+          source: { kind: "manual", projectId },
+        });
+        yield* projectMemory.add({
+          projectId,
+          category: "DECISIONS",
+          title: "Baseline 2",
+          body: "Second invariant before run starts.",
+          source: { kind: "manual", projectId },
+        });
+
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("p0-01:create-thread"),
+          threadId,
+          projectId,
+          title: "P0-01 Run Origin Thread",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "message.dispatch",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make("p0-01:dispatch-run"),
+          threadId,
+          messageId: MessageId.make("p0-01:message"),
+          text: "Start run with live memory wiring",
+          attachments: [],
+          dispatchMode: { type: "defer_start" },
+        });
+
+        const projection = yield* orchestrator.getThreadProjection(threadId);
+        const createdRun = projection.runs[0]!;
+        const originRows = yield* sql<{
+          readonly environmentId: string;
+          readonly startRevision: number;
+          readonly startGeneration: number;
+        }>`
+          SELECT
+            environment_id AS "environmentId",
+            start_revision AS "startRevision",
+            start_generation AS "startGeneration"
+          FROM project_memory_capture_origins
+          WHERE project_id = ${projectId}
+            AND run_id = ${createdRun.id}
+        `;
+        assert.lengthOf(originRows, 1);
+        assert.equal(originRows[0]?.environmentId, fixedUuidEnvId);
+        assert.equal(originRows[0]?.startRevision, 2);
+
+        const decisionFromRun = yield* projectMemory.add({
+          projectId,
+          category: "DECISIONS",
+          title: "Tentative run decision",
+          body: "Must be reverted and emit rollback notification.",
+          source: {
+            kind: "explicit_note",
+            projectId,
+            threadId,
+            runId: createdRun.id,
+          },
+        });
+        assert.equal(decisionFromRun.entry?.status, "active");
+
+        const rollbackEventFiber = yield* projectMemory.subscribeEvents({ projectId }).pipe(
+          Stream.filter(
+            (event) => event.type === "revision_changed" && event.reason === "rollback",
+          ),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+        const now = yield* DateTime.now;
+        yield* events.write({
+          events: [
+            {
+              id: EventId.make("p0-01:run-rolled-back"),
+              type: "run.updated",
+              threadId,
+              runId: createdRun.id,
+              occurredAt: now,
+              payload: { ...createdRun, status: "rolled_back", completedAt: now },
+            },
+          ],
+        });
+
+        const notifications = yield* Fiber.join(rollbackEventFiber);
+        assert.lengthOf(notifications, 1);
+        assert.deepStrictEqual(
+          yield* sql<{
+            readonly status: string;
+            readonly archiveReason: string | null;
+          }>`
+            SELECT status, archive_reason AS "archiveReason"
+            FROM project_memory_entries
+            WHERE environment_id = ${fixedUuidEnvId}
+              AND project_id = ${projectId}
+              AND entry_id = ${decisionFromRun.entry!.id}
+          `,
+          [{ status: "archived", archiveReason: "rollback_reverted" }],
+        );
+      }).pipe(Effect.scoped, Effect.provide(layerSubgraph));
+    }),
 );

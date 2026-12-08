@@ -109,6 +109,12 @@ export const layer = McpToolAccess.toLayer(UserMemoryToolkit, {
       const policy = yield* UserMemoryAccessPolicy.UserMemoryAccessPolicy;
       const userMemory = yield* UserMemoryService.UserMemoryService;
       const caller = yield* policy.authorizeMcpToolCall({ operation: "mcp_write" });
+      if (caller.runId === null) {
+        return yield* new OrchestratorMcpFailure({
+          code: "parent_not_active",
+          message: "User memory write requires an active run on the calling thread.",
+        });
+      }
       const result = yield* userMemory
         .writeEntry({
           environmentId: caller.environmentId,
@@ -119,11 +125,13 @@ export const layer = McpToolAccess.toLayer(UserMemoryToolkit, {
           providerInstanceId: caller.providerInstanceId,
           title: input.title,
           body: input.body,
+          requireActiveRun: true,
           ...(input.tags === undefined ? {} : { tags: input.tags }),
           ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
           ...(input.supersedesEntryId === undefined
             ? {}
             : { supersedesEntryId: input.supersedesEntryId }),
+          ...(input.confirmPinned === undefined ? {} : { confirmPinned: input.confirmPinned }),
         })
         .pipe(Effect.mapError(mapUserMemoryError));
 

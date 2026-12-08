@@ -19,7 +19,11 @@ export function normalizeSearchText(value: string): string {
 }
 
 export function sanitizeXmlDelimiters(value: string): string {
-  return value.replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+  return value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+export function sanitizeXmlAttributeValue(value: string): string {
+  return sanitizeXmlDelimiters(value).replaceAll('"', "&quot;").replaceAll("'", "&#39;");
 }
 
 /** Shared canonical workspace-relative path normalization for both anchor writes and search queries. */

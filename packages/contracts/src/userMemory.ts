@@ -16,7 +16,7 @@ import {
   PROJECT_MEMORY_MIN_DELETE_REASON_CHARS,
   ProjectMemoryAccessDenialReason,
   ProjectMemoryDeliveryState,
-  utf8ByteLength,
+  isMaxUtf8Bytes,
 } from "./projectMemory.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
@@ -40,11 +40,6 @@ export const USER_MEMORY_DEFAULT_SEARCH_LIMIT = 10;
 export const USER_MEMORY_MAX_SEARCH_LIMIT = 20;
 export const USER_MEMORY_MAX_SEARCH_RESPONSE_BYTES = 16 * 1024;
 
-const isMaxUtf8Bytes = (maxBytes: number) =>
-  Schema.makeFilter((value: string) => utf8ByteLength(value) <= maxBytes, {
-    expected: `a UTF-8 string of at most ${maxBytes} bytes`,
-  });
-
 export const UserMemoryEntryId = TrimmedNonEmptyString.pipe(Schema.brand("UserMemoryEntryId"));
 export type UserMemoryEntryId = typeof UserMemoryEntryId.Type;
 
@@ -56,7 +51,12 @@ export type UserMemoryTombstoneId = typeof UserMemoryTombstoneId.Type;
 export const UserMemoryEntryStatus = Schema.Literals(["active", "archived"]);
 export type UserMemoryEntryStatus = typeof UserMemoryEntryStatus.Type;
 
-export const UserMemoryArchiveReason = Schema.Literals(["superseded", "budget_evicted", "manual"]);
+export const UserMemoryArchiveReason = Schema.Literals([
+  "superseded",
+  "budget_evicted",
+  "manual",
+  "rollback_reverted",
+]);
 export type UserMemoryArchiveReason = typeof UserMemoryArchiveReason.Type;
 
 export const UserMemoryProvenanceKind = Schema.Literals([
@@ -162,6 +162,7 @@ export const UserMemoryWriteInput = Schema.Struct({
   ),
   pinned: Schema.optionalKey(Schema.Boolean),
   supersedesEntryId: Schema.optionalKey(UserMemoryEntryId),
+  confirmPinned: Schema.optionalKey(Schema.Boolean),
 });
 export type UserMemoryWriteInput = typeof UserMemoryWriteInput.Type;
 

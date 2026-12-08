@@ -28,14 +28,18 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
-import { hasMemoryExposureInAncestryInTx } from "../memory/MemoryIsolation.ts";
+import {
+  ACTIVE_MEMORY_RUN_STATUSES,
+  MAX_ANCESTRY_DEPTH,
+  collectParentThreadIds,
+  hasMemoryExposureInAncestryInTx,
+  hasWorkflowWebhookInChain,
+  isActiveMemoryRunStatus,
+} from "../memory/MemoryIsolation.ts";
 import * as ServerSettings from "../serverSettings.ts";
 
 const DEFAULT_LOCAL_ENVIRONMENT_ID = "environment:local" as EnvironmentId;
-const MAX_ANCESTRY_DEPTH = 64;
-const MAX_WORKFLOW_ANCESTRY_DEPTH = 32;
 
-const ACTIVE_RUN_STATUSES = new Set(["preparing", "starting", "running", "waiting"]);
 const isProjectMemoryError = Schema.is(ProjectMemoryError);
 
 export type ProjectMemoryAccessOperation =
@@ -192,20 +196,6 @@ function routePermitsOperation(
   return route === "mcp";
 }
 
-function collectParentThreadIds(payload: ThreadPayloadShape): ReadonlyArray<ThreadId> {
-  const parents: ThreadId[] = [];
-  const seen = new Set<string>();
-  const push = (candidate: unknown) => {
-    if (typeof candidate !== "string" || candidate.length === 0 || seen.has(candidate)) return;
-    seen.add(candidate);
-    parents.push(ThreadId.make(candidate));
-  };
-  push(payload.lineage?.parentThreadId);
-  push(payload.forkedFrom?.threadId);
-  push(payload.lineage?.rootThreadId);
-  return parents;
-}
-
 export class ProjectMemoryAccessPolicy extends Context.Service<
   ProjectMemoryAccessPolicy,
   {
@@ -298,13 +288,13 @@ const make = Effect.gen(function* () {
         provider
       FROM orchestration_v2_projection_runs
       WHERE thread_id = ${threadId}
-        AND status IN ('preparing', 'starting', 'running', 'waiting')
+        AND ${sql.in("status", ACTIVE_MEMORY_RUN_STATUSES)}
       ORDER BY ordinal DESC
       LIMIT 1
     `.pipe(
       Effect.map((rows) => {
         const row = rows[0];
-        if (row === undefined || !ACTIVE_RUN_STATUSES.has(row.status)) return null;
+        if (row === undefined || !isActiveMemoryRunStatus(row.status)) return null;
         return row;
       }),
     );
@@ -342,49 +332,6 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const hasWorkflowWebhookInChain = Effect.fnUntraced(function* (
-    threadId: ThreadId,
-    initialRunId: string | undefined,
-  ) {
-    const queue: string[] = [];
-    const seen = new Set<string>();
-    if (typeof initialRunId === "string" && initialRunId.length > 0) {
-      queue.push(initialRunId);
-    }
-    const stepRows = yield* sql<{ readonly runId: string }>`
-      SELECT DISTINCT run_id AS "runId"
-      FROM workflow_steps
-      WHERE thread_id = ${threadId}
-    `;
-    for (const row of stepRows) {
-      if (row.runId.length > 0) queue.push(row.runId);
-    }
-
-    while (queue.length > 0 && seen.size < MAX_WORKFLOW_ANCESTRY_DEPTH) {
-      const runId = queue.shift()!;
-      if (seen.has(runId)) continue;
-      seen.add(runId);
-      const rows = yield* sql<{
-        readonly idempotencyKey: string;
-        readonly parentRunId: string | null;
-      }>`
-        SELECT
-          idempotency_key AS "idempotencyKey",
-          parent_run_id AS "parentRunId"
-        FROM workflow_runs
-        WHERE run_id = ${runId}
-        LIMIT 1
-      `;
-      const row = rows[0];
-      if (row === undefined) continue;
-      if (row.idempotencyKey.startsWith("hook:")) return true;
-      if (row.parentRunId !== null && row.parentRunId.length > 0 && !seen.has(row.parentRunId)) {
-        queue.push(row.parentRunId);
-      }
-    }
-    return false;
-  });
-
   const hasWebhookTaskId = Effect.fnUntraced(function* (taskId: string) {
     const rows = yield* sql<{ readonly found: number }>`
       SELECT 1 AS found
@@ -418,6 +365,7 @@ const make = Effect.gen(function* () {
       { threadId: rootThreadId, prefetched: rootRow },
     ];
     const visited = new Set<string>();
+    const queued = new Set<string>([rootThreadId]);
     let detectedWebhook = false;
     let detectedLinkOrigin = false;
     let detectedDeparted = false;
@@ -483,7 +431,7 @@ const make = Effect.gen(function* () {
         if (
           webhookTasks.length > 0 ||
           webhookMessages.length > 0 ||
-          (yield* hasWorkflowWebhookInChain(next.threadId, payload.workflowRun?.runId))
+          (yield* hasWorkflowWebhookInChain(sql, next.threadId, payload.workflowRun?.runId))
         ) {
           detectedWebhook = true;
         }
@@ -506,7 +454,8 @@ const make = Effect.gen(function* () {
       }
 
       for (const parentId of collectParentThreadIds(payload)) {
-        if (!visited.has(parentId)) {
+        if (!queued.has(parentId)) {
+          queued.add(parentId);
           queue.push({ threadId: parentId });
         }
       }
@@ -515,12 +464,14 @@ const make = Effect.gen(function* () {
     if (detectedWebhook) return "external_webhook";
     if (detectedLinkOrigin) return "link_origin";
     if (detectedDeparted) return "remote_environment";
+    if (queue.length > 0) return "guest_share";
     return null;
   });
 
   const collectThreadAncestry = Effect.fnUntraced(function* (rootThreadId: ThreadId) {
     const queue: ThreadId[] = [rootThreadId];
     const visited = new Set<ThreadId>();
+    const queued = new Set<string>([rootThreadId]);
     let rootProjectId: ProjectId | undefined;
 
     while (queue.length > 0 && visited.size < MAX_ANCESTRY_DEPTH) {
@@ -535,7 +486,8 @@ const make = Effect.gen(function* () {
       }
       const payload = parseThreadPayload(row.payloadJson);
       for (const parentId of collectParentThreadIds(payload)) {
-        if (!visited.has(parentId)) {
+        if (!queued.has(parentId)) {
+          queued.add(parentId);
           queue.push(parentId);
         }
       }
@@ -727,9 +679,10 @@ const make = Effect.gen(function* () {
 
   const assertSafeForGuestShare: ProjectMemoryAccessPolicy["Service"]["assertSafeForGuestShare"] =
     Effect.fn("ProjectMemoryAccessPolicy.assertSafeForGuestShare")(function* (threadId) {
+      const localEnvironmentId = yield* resolveLocalEnvironmentId();
       yield* Effect.gen(function* () {
         const { rootProjectId } = yield* collectThreadAncestry(threadId);
-        const exposed = yield* hasMemoryExposureInAncestryInTx(sql, threadId);
+        const exposed = yield* hasMemoryExposureInAncestryInTx(sql, localEnvironmentId, threadId);
         if (exposed) {
           return yield* new ProjectMemoryError({
             code: "access_denied",

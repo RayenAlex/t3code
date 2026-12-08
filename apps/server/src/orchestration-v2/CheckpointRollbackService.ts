@@ -24,6 +24,10 @@ import {
   clearRunsRollbackPendingInTx,
   markRunsRollbackPendingInTx,
 } from "../projectMemory/ProjectMemoryService.ts";
+import {
+  clearUserMemoryRunsRollbackPendingInTx,
+  markUserMemoryRunsRollbackPendingInTx,
+} from "../userMemory/UserMemoryService.ts";
 import type * as ServerConfig from "../config.ts";
 import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
@@ -456,24 +460,44 @@ export const layer: Layer.Layer<
           ? runsToRollback.map((run) => run.id)
           : [];
       if (Option.isSome(sqlOption) && markedPendingRunIds.length > 0) {
-        yield* markRunsRollbackPendingInTx(sqlOption.value, {
-          threadId: input.threadId,
-          runIds: markedPendingRunIds,
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Failed to mark runs rollback_pending before checkpoint revert.", {
-              threadId: input.threadId,
-              cause,
+        yield* sqlOption.value
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* markRunsRollbackPendingInTx(sqlOption.value, {
+                threadId: input.threadId,
+                runIds: markedPendingRunIds,
+              });
+              yield* markUserMemoryRunsRollbackPendingInTx(sqlOption.value, {
+                threadId: input.threadId,
+                runIds: markedPendingRunIds,
+              });
             }),
-          ),
-        );
+          )
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Failed to mark runs rollback_pending before checkpoint revert.", {
+                threadId: input.threadId,
+                cause,
+              }),
+            ),
+          );
         yield* Effect.addFinalizer(() =>
           rollbackCommitted
             ? Effect.void
-            : clearRunsRollbackPendingInTx(sqlOption.value, {
-                threadId: input.threadId,
-                runIds: markedPendingRunIds,
-              }).pipe(Effect.ignore),
+            : sqlOption.value
+                .withTransaction(
+                  Effect.gen(function* () {
+                    yield* clearRunsRollbackPendingInTx(sqlOption.value, {
+                      threadId: input.threadId,
+                      runIds: markedPendingRunIds,
+                    });
+                    yield* clearUserMemoryRunsRollbackPendingInTx(sqlOption.value, {
+                      threadId: input.threadId,
+                      runIds: markedPendingRunIds,
+                    });
+                  }),
+                )
+                .pipe(Effect.ignore),
         );
       }
 

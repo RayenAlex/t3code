@@ -158,6 +158,7 @@ import { ProjectMemoryMarkdownView } from "./ProjectMemoryMarkdownView";
 import { ProjectMemoryPanel } from "./ProjectMemoryPanel";
 import {
   filterProjectMemoryEntries,
+  formatProjectMemoryEntryMarkdown,
   formatProjectMemoryRawMarkdown,
   resolveFilterCounts,
   resolveFilterTabForEntry,
@@ -561,6 +562,10 @@ describe("projectMemoryPanel.logic", () => {
     expect(raw).toContain("## DECISIONS");
     expect(raw).toContain("### [D-8f3a] SQLite authoritative store");
     expect(raw).toContain("<!-- entry:v1 ");
+    expect(formatProjectMemoryEntryMarkdown(entries[0]!)).toContain('"pinned":false');
+    expect(formatProjectMemoryEntryMarkdown({ ...entries[0]!, pinned: true })).toContain(
+      '"pinned":true',
+    );
   });
 });
 
@@ -605,8 +610,18 @@ describe("ProjectMemoryMarkdownView & ProjectMemoryStarGraph rendering", () => {
       onOpenDiff: () => {},
     };
 
-    const cardsHtml = renderMarkup(<ProjectMemoryMarkdownView {...baseProps} subView="rendered" />);
+    const cardsHtml = renderMarkup(
+      <ProjectMemoryMarkdownView
+        {...baseProps}
+        entries={entries.map((entry) =>
+          entry.id === "D-8f3a" ? { ...entry, pinned: true } : entry,
+        )}
+        subView="rendered"
+      />,
+    );
     expect(cardsHtml).toContain('data-memory-entry-id="D-8f3a"');
+    expect(cardsHtml).toContain('data-memory-pinned-badge="D-8f3a"');
+    expect(cardsHtml).toContain("Pinned");
     expect(cardsHtml).toContain('data-focused="true"');
     expect(cardsHtml).toContain('data-memory-locate-graph="D-8f3a"');
     expect(cardsHtml).toContain('data-memory-archive-entry="D-8f3a"');
@@ -618,10 +633,29 @@ describe("ProjectMemoryMarkdownView & ProjectMemoryStarGraph rendering", () => {
     expect(cardsHtml).toContain("data-memory-export-download");
     expect(cardsHtml).toContain("data-memory-import-open");
 
+    const rollbackArchived = makeArchivedEntry({
+      id: ProjectMemoryEntryId.make("D-lock1"),
+      category: "DECISIONS",
+      title: "Reverted on checkpoint rollback",
+      body: "Captured during a rolled-back turn.",
+      archiveReason: "rollback_reverted",
+    });
     const archiveHtml = renderMarkup(
-      <ProjectMemoryMarkdownView {...baseProps} filterTab="ARCHIVE" subView="rendered" />,
+      <ProjectMemoryMarkdownView
+        {...baseProps}
+        entries={[...entries, rollbackArchived]}
+        filterTab="ARCHIVE"
+        subView="rendered"
+      />,
     );
     expect(archiveHtml).toContain('data-memory-restore-entry="D-3d11"');
+    expect(archiveHtml).toMatch(/<button[^>]*data-memory-restore-entry="D-3d11"[^>]*>/);
+    expect(archiveHtml).not.toMatch(
+      /<button[^>]*disabled=""[^>]*data-memory-restore-entry="D-3d11"/,
+    );
+    expect(archiveHtml).toMatch(/<button[^>]*disabled=""[^>]*data-memory-restore-entry="D-lock1"/);
+    expect(archiveHtml).toContain('data-memory-rollback-locked="D-lock1"');
+    expect(archiveHtml).toContain("Locked after rollback");
     expect(archiveHtml).toContain("Legacy multi-file JSON draft");
 
     const rawHtml = renderMarkup(<ProjectMemoryMarkdownView {...baseProps} subView="raw" />);
@@ -643,7 +677,9 @@ describe("ProjectMemoryMarkdownView & ProjectMemoryStarGraph rendering", () => {
         projectName="T3 Code"
         revision={14}
         mode="auto"
-        entries={entries}
+        entries={entries.map((entry) =>
+          entry.id === "D-8f3a" ? { ...entry, pinned: true } : entry,
+        )}
         activeCount={3}
         archivedCount={1}
         categoryCounts={{ DECISIONS: 1, LESSONS: 1, INDEX: 1 }}
@@ -661,6 +697,8 @@ describe("ProjectMemoryMarkdownView & ProjectMemoryStarGraph rendering", () => {
     );
 
     expect(graphHtml).toContain("data-star-graph-svg");
+    expect(graphHtml).toContain('data-memory-pinned-badge="D-8f3a"');
+    expect(graphHtml).toContain("Pinned");
     expect(graphHtml).toContain('data-graph-hit-area="true"');
     // Core radius is 22 -> hit area radius is 22 + 14 = 36; active entry radius 14 -> 28.
     expect(graphHtml).toContain(`r="${22 + STAR_GRAPH_HIT_AREA_PADDING}"`);
@@ -692,6 +730,39 @@ describe("ProjectMemoryMarkdownView & ProjectMemoryStarGraph rendering", () => {
     );
     expect(threadHtml).toContain("Current thread");
     expect(threadHtml).toContain("Reused via frozen snapshot");
+
+    const rollbackArchived = makeArchivedEntry({
+      id: ProjectMemoryEntryId.make("D-lock-graph"),
+      category: "DECISIONS",
+      title: "Rolled-back graph decision",
+      body: "Archived by checkpoint rollback.",
+      archiveReason: "rollback_reverted",
+    });
+    const rollbackGraphHtml = renderMarkup(
+      <ProjectMemoryStarGraph
+        projectName="T3 Code"
+        revision={14}
+        mode="auto"
+        entries={[...entries, rollbackArchived]}
+        activeCount={3}
+        archivedCount={2}
+        categoryCounts={{ DECISIONS: 1, LESSONS: 1, INDEX: 1 }}
+        currentThreadId={THREAD_GEMINI}
+        frozenSnapshot={createFrozenSnapshot()}
+        selectedNodeId="D-lock-graph"
+        canMutate={true}
+        onSelectNode={() => {}}
+        onOpenInMarkdown={() => {}}
+        onOpenFile={() => {}}
+        onOpenDiff={() => {}}
+        onArchiveEntry={() => {}}
+        onRestoreEntry={() => {}}
+      />,
+    );
+    expect(rollbackGraphHtml).toContain('data-memory-rollback-locked="D-lock-graph"');
+    expect(rollbackGraphHtml).toMatch(
+      /<button[^>]*disabled=""[^>]*data-memory-restore-entry="D-lock-graph"/,
+    );
   });
 });
 
