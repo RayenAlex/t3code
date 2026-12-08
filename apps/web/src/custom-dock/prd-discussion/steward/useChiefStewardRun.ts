@@ -17,6 +17,7 @@ import {
   decodeStewardBuildViewOption,
   decodeStewardDecisionQuestionOption,
   decodeStewardDesignViewOption,
+  decodeStewardEscalationQuestionOption,
   decodeStewardPlanOption,
   decodeStewardRecoverQuestionOption,
   decodeStewardReportViewOption,
@@ -30,16 +31,21 @@ import {
   type StewardDecisionQuestionData,
   type StewardDesignViewPayload,
   type StewardDynamicPlan,
+  type StewardEscalationQuestionData,
+  type StewardExecutionPlan,
   type StewardJourneyStage,
   type StewardRecoverQuestionData,
   type StewardReportViewPayload,
+  type StewardReviewerSeat,
   type StewardRunPhase,
   type StewardRunResult,
   type StewardSignoffQuestionData,
   type StewardTeamConfig,
+  type StewardTier,
 } from "./stewardSchemas";
 import {
   formatModelShortLabel,
+  getActiveReviewersForTier,
   parseStewardStepName,
   reassembleStewardViewStages,
 } from "./stewardSteps";
@@ -54,6 +60,11 @@ export type StewardActiveGate =
       readonly kind: "decision";
       readonly question: WorkflowQuestion;
       readonly data: StewardDecisionQuestionData | null;
+    }
+  | {
+      readonly kind: "escalation";
+      readonly question: WorkflowQuestion;
+      readonly data: StewardEscalationQuestionData | null;
     }
   | {
       readonly kind: "signoff";
@@ -92,6 +103,12 @@ export interface ParsedChiefStewardRun {
   readonly build: StewardBuildViewPayload | null;
   readonly report: StewardReportViewPayload | null;
   readonly result: StewardRunResult | null;
+  readonly executionPlan: StewardExecutionPlan | null;
+  readonly effectiveTier: StewardTier;
+  readonly designSkipped: boolean;
+  readonly baseRef: string | null;
+  readonly baseCommitSha: string | null;
+  readonly activeSeatCount: number;
   readonly activeGate: StewardActiveGate | null;
   readonly activeThreadsByStep: ReadonlyMap<
     string,
@@ -128,6 +145,14 @@ function classifyGateQuestion(question: WorkflowQuestion): StewardActiveGate {
       data: Option.isSome(decoded) ? decoded.value : null,
     };
   }
+  if (kindRaw === "escalation" || question.name.startsWith("escalation/")) {
+    const decoded = decodeStewardEscalationQuestionOption(reqData);
+    return {
+      kind: "escalation",
+      question,
+      data: Option.isSome(decoded) ? decoded.value : null,
+    };
+  }
   if (kindRaw === "signoff" || question.name.startsWith("signoff/")) {
     const decoded = decodeStewardSignoffQuestionOption(reqData);
     return {
@@ -159,6 +184,7 @@ function derivePhase(params: {
   readonly report: StewardReportViewPayload | null;
   readonly activeGate: StewardActiveGate | null;
   readonly steps: ReadonlyArray<WorkflowStep>;
+  readonly designSkipped: boolean;
 }): StewardRunPhase {
   if (params.run.status === "completed") return "done";
   if (params.run.status === "cancelled" || params.run.status === "stopped") return "cancelled";
@@ -166,8 +192,17 @@ function derivePhase(params: {
   if (params.activeGate?.kind === "signoff" || params.report !== null) {
     return "report";
   }
-  if (params.build !== null || params.steps.some((step) => step.name.startsWith("build/"))) {
+  if (
+    params.activeGate?.kind === "escalation" ||
+    params.build !== null ||
+    params.steps.some(
+      (step) => step.name.startsWith("build/") || step.name.startsWith("escalation/"),
+    )
+  ) {
     return "build";
+  }
+  if (params.designSkipped) {
+    return params.align?.confirmed === true || params.design?.skipped === true ? "build" : "align";
   }
   if (
     params.activeGate?.kind === "decision" ||
@@ -238,12 +273,43 @@ function parseChiefStewardRunDetail(input: {
       : Option.none<StewardRunResult>();
   const result = Option.isSome(decodedResult) ? decodedResult.value : null;
 
+  const executionPlan =
+    report?.executionPlan ??
+    build?.executionPlan ??
+    align?.executionPlan ??
+    plan?.executionPlan ??
+    align?.plan.executionPlan ??
+    null;
+  const effectiveTier: StewardTier =
+    executionPlan?.effectiveTier ?? result?.effectiveTier ?? "large";
+  const designSkipped = executionPlan?.designSkipped === true || design?.skipped === true;
+
   const detailQuestions = input.detail?.questions;
   const questions = (
     detailQuestions && detailQuestions.length > 0 ? detailQuestions : (input.openQuestions ?? [])
   ).filter((q) => q.runId === input.run.runId);
   const activeQuestion = questions[0] ?? null;
   const activeGate = activeQuestion !== null ? classifyGateQuestion(activeQuestion) : null;
+
+  const baseRef =
+    report?.baseRef ??
+    build?.baseRef ??
+    align?.baseRef ??
+    executionPlan?.baseRef ??
+    result?.baseRef ??
+    (activeGate?.kind === "align" || activeGate?.kind === "signoff"
+      ? activeGate.data?.baseRef
+      : undefined) ??
+    null;
+  const baseCommitSha =
+    report?.baseCommitSha ??
+    build?.baseCommitSha ??
+    executionPlan?.baseCommitSha ??
+    result?.baseCommitSha ??
+    (activeGate?.kind === "signoff" || activeGate?.kind === "escalation"
+      ? activeGate.data?.baseCommitSha
+      : undefined) ??
+    null;
 
   const phase = derivePhase({
     run: input.run,
@@ -253,6 +319,7 @@ function parseChiefStewardRunDetail(input: {
     report,
     activeGate,
     steps,
+    designSkipped,
   });
 
   const activeThreadsByStep = new Map<
@@ -281,10 +348,12 @@ function parseChiefStewardRunDetail(input: {
   }
 
   const effectiveTeam = input.teamConfig;
-  const reviewers =
-    effectiveTeam.reviewers && effectiveTeam.reviewers.length >= 2
-      ? effectiveTeam.reviewers
-      : input.teamConfig.reviewers;
+  const reviewers: ReadonlyArray<StewardReviewerSeat> =
+    executionPlan !== null
+      ? executionPlan.activeReviewerIds.map(
+          (id) => effectiveTeam.reviewers.find((seat) => seat.id === id) ?? { id },
+        )
+      : getActiveReviewersForTier(effectiveTeam.reviewers, effectiveTier);
 
   const stewardStep = findLatestStepForKinds(
     steps,
@@ -295,13 +364,14 @@ function parseChiefStewardRunDetail(input: {
   );
   const stewardRunning = stewardStep?.status === "running" && input.run.endedAt === null;
 
-  const coderStep = findLatestStepForKinds(
-    steps,
-    (name) =>
-      name.startsWith("build/implement/") ||
-      name.startsWith("build/ce-tests/") ||
-      name.startsWith("build/runtime-verify/"),
-  );
+  const coderStep = findLatestStepForKinds(steps, (name) => {
+    const parsedStep = parseStewardStepName(name);
+    return (
+      parsedStep?.kind === "build_implement" ||
+      parsedStep?.kind === "build_ce_tests" ||
+      parsedStep?.kind === "build_runtime_verify"
+    );
+  });
   const coderRunning = coderStep?.status === "running" && input.run.endedAt === null;
 
   const auditorStep = findLatestStepForKinds(steps, (name) => name.startsWith("build/spec-audit/"));
@@ -348,11 +418,9 @@ function parseChiefStewardRunDetail(input: {
       );
       const revRunning = revStep?.status === "running" && input.run.endedAt === null;
       const revDone =
-        phase === "build" ||
-        phase === "report" ||
-        phase === "done" ||
-        design !== null ||
-        revStep?.status === "completed";
+        revStep?.status === "completed" ||
+        (!designSkipped &&
+          (phase === "build" || phase === "report" || phase === "done" || design !== null));
       return {
         key: `reviewer:${seat.id}`,
         badgeCode: letter,
@@ -441,6 +509,12 @@ function parseChiefStewardRunDetail(input: {
     build,
     report,
     result,
+    executionPlan,
+    effectiveTier,
+    designSkipped,
+    baseRef,
+    baseCommitSha,
+    activeSeatCount: roster.length,
     activeGate,
     activeThreadsByStep,
     roster,

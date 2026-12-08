@@ -1,4 +1,7 @@
 import type { WorkflowDefinitionFiles, WorkflowDefinitionProblem } from "@t3tools/contracts";
+import domesticChecklistPromptMd from "../steward/prompts/domestic-checklist.md?raw";
+import domesticExploratoryPromptMd from "../steward/prompts/domestic-exploratory.md?raw";
+import frontierPromptMd from "../steward/prompts/frontier.md?raw";
 import chiefStewardWorkflowTemplate from "./chief-steward.template.txt?raw";
 import prdDiscussionWorkflowTemplate from "./prd-discussion.template.txt?raw";
 
@@ -22,9 +25,58 @@ export const PRD_DISCUSSION_BUNDLE: BundledWorkflowSpec = {
   source: PRD_DISCUSSION_WORKFLOW_SOURCE,
 };
 
+const PROMPT_PACK_PLACEHOLDERS: ReadonlyArray<readonly [placeholder: string, rawMarkdown: string]> =
+  [
+    ['"__CHIEF_STEWARD_PROMPT_PACK_FRONTIER__"', frontierPromptMd],
+    ['"__CHIEF_STEWARD_PROMPT_PACK_DOMESTIC_EXPLORATORY__"', domesticExploratoryPromptMd],
+    ['"__CHIEF_STEWARD_PROMPT_PACK_DOMESTIC_CHECKLIST__"', domesticChecklistPromptMd],
+  ];
+
+function serializeMarkdownAsMultilineArrayExpr(rawMarkdown: string): string {
+  const normalized = rawMarkdown.replace(/\r\n/g, "\n").trim();
+  const lines = normalized === "" ? [""] : normalized.split("\n");
+  const serializedLines = lines.map((line) => `  ${JSON.stringify(line)},`).join("\n");
+  return `[\n${serializedLines}\n].join("\\n")`;
+}
+
+function replaceTemplatePlaceholderOnce(
+  source: string,
+  placeholder: string,
+  replacement: string,
+): string {
+  let matchCount = 0;
+  let searchFrom = 0;
+  while (true) {
+    const idx = source.indexOf(placeholder, searchFrom);
+    if (idx === -1) break;
+    matchCount += 1;
+    searchFrom = idx + placeholder.length;
+  }
+  if (matchCount !== 1) {
+    throw new Error(
+      `Expected placeholder ${placeholder} exactly once in chief-steward.template.txt, found ${matchCount}.`,
+    );
+  }
+  return source.replace(placeholder, () => replacement);
+}
+
+function buildChiefStewardWorkflowSource(template: string): string {
+  let built = template;
+  for (const [placeholder, rawMarkdown] of PROMPT_PACK_PLACEHOLDERS) {
+    built = replaceTemplatePlaceholderOnce(
+      built,
+      placeholder,
+      serializeMarkdownAsMultilineArrayExpr(rawMarkdown),
+    );
+  }
+  return built;
+}
+
 const CHIEF_STEWARD_WORKFLOW_FILENAME = "chief-steward.ts";
-const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = ["chief-steward@1"];
-export const CHIEF_STEWARD_WORKFLOW_SOURCE = chiefStewardWorkflowTemplate;
+const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = ["chief-steward@1", "chief-steward@2"];
+export const CHIEF_STEWARD_WORKFLOW_SOURCE = buildChiefStewardWorkflowSource(
+  chiefStewardWorkflowTemplate,
+);
 export const CHIEF_STEWARD_BUNDLE: BundledWorkflowSpec = {
   id: "chief-steward",
   filename: CHIEF_STEWARD_WORKFLOW_FILENAME,

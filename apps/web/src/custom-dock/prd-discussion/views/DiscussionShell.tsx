@@ -317,15 +317,23 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
               <Badge
                 size="sm"
                 variant={
-                  !env.workflowsEnabled ? "warning" : modeInstalled ? "success" : "secondary"
+                  !env.workflowsEnabled
+                    ? "warning"
+                    : mode === "steward" && env.stewardNeedsUpgrade
+                      ? "warning"
+                      : modeInstalled
+                        ? "success"
+                        : "secondary"
                 }
               >
                 {!env.workflowsEnabled
                   ? copy.prdWorkflowsOffBadge
                   : mode === "steward"
-                    ? env.stewardInstalled
-                      ? copy.stewardHeaderBadgeReady
-                      : copy.stewardHeaderBadgeNotInstalled
+                    ? env.stewardNeedsUpgrade
+                      ? copy.stewardHeaderBadgeUpgrade
+                      : env.stewardInstalled
+                        ? copy.stewardHeaderBadgeReady
+                        : copy.stewardHeaderBadgeNotInstalled
                     : env.installed
                       ? copy.prdInstalledBadge
                       : copy.prdNotInstalledBadge}
@@ -481,6 +489,8 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
               environmentId={env.activeEnvironmentId}
               workflowsEnabled={env.workflowsEnabled}
               stewardInstalled={env.stewardInstalled}
+              stewardV2Installed={env.stewardV2Installed}
+              stewardNeedsUpgrade={env.stewardNeedsUpgrade}
               runs={env.stewardRuns}
               openQuestions={env.stewardOpenQuestions}
               selectedRunId={selectedStewardRunId}

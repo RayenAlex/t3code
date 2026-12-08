@@ -1,8 +1,13 @@
+import { DEFAULT_VARIANT_CHOICE_ID } from "@t3tools/shared/model";
 import * as Option from "effect/Option";
 
 import type { ModelSpec } from "../schemas";
+import { normalizeStewardModelTail } from "./promptProfiles";
 import {
   decodeStewardViewChunkOption,
+  type StewardReviewerSeat,
+  type StewardTeamConfig,
+  type StewardTier,
   type StewardViewChunk,
   type StewardViewStage,
 } from "./stewardSchemas";
@@ -157,6 +162,11 @@ export type ParsedStewardStep =
     }
   | { readonly kind: "design_synthesis"; readonly rev: number; readonly retryAttempt: number }
   | { readonly kind: "decision"; readonly rev: number }
+  | {
+      readonly kind: "escalation_confirm";
+      readonly detail: string;
+      readonly cycle: number | null;
+    }
   | { readonly kind: "build_implement"; readonly cycle: number; readonly retryAttempt: number }
   | { readonly kind: "build_ce_tests"; readonly cycle: number; readonly retryAttempt: number }
   | {
@@ -185,7 +195,9 @@ const DESIGN_CROSS_REVIEW_RE = /^design\/cross-review\/(\d+)\/([a-zA-Z0-9_-]+)(?
 const DESIGN_TLA_RE = /^design\/tla\/(\d+)\/(\d+)(?:\/retry\/(\d+))?$/;
 const DESIGN_SYNTHESIS_RE = /^design\/synthesis\/(\d+)(?:\/retry\/(\d+))?$/;
 const DECISION_RE = /^decision\/(\d+)$/;
+const ESCALATION_CONFIRM_RE = /^escalation\/confirm\/(.+)$/;
 const BUILD_IMPLEMENT_RE = /^build\/implement\/(\d+)(?:\/retry\/(\d+))?$/;
+const BUILD_IMPLEMENT_VERIFY_RE = /^build\/implement-verify\/(\d+)(?:\/(\d+))?(?:\/retry\/(\d+))?$/;
 const BUILD_CE_TESTS_RE = /^build\/ce-tests\/(\d+)(?:\/retry\/(\d+))?$/;
 const BUILD_RUNTIME_VERIFY_RE = /^build\/runtime-verify\/(\d+)\/(\d+)(?:\/retry\/(\d+))?$/;
 const BUILD_SPEC_AUDIT_RE = /^build\/spec-audit\/(\d+)(?:\/retry\/(\d+))?$/;
@@ -289,12 +301,29 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     return { kind: "decision", rev: Number.parseInt(match[1]!, 10) };
   }
 
+  match = ESCALATION_CONFIRM_RE.exec(name);
+  if (match !== null) {
+    const detail = match[1]!;
+    const firstSegment = detail.split("/")[0] ?? "";
+    const cycle = /^\d+$/.test(firstSegment) ? Number.parseInt(firstSegment, 10) : null;
+    return { kind: "escalation_confirm", detail, cycle };
+  }
+
   match = BUILD_IMPLEMENT_RE.exec(name);
   if (match !== null) {
     return {
       kind: "build_implement",
       cycle: Number.parseInt(match[1]!, 10),
       retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = BUILD_IMPLEMENT_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_implement",
+      cycle: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[3]),
     };
   }
 
@@ -526,12 +555,40 @@ export function reassembleStewardViewStages(steps: ReadonlyArray<StewardViewStep
   return { stages, diagnostics };
 }
 
+export function getActiveReviewersForTier(
+  reviewers: ReadonlyArray<StewardReviewerSeat>,
+  tier: StewardTier,
+): ReadonlyArray<StewardReviewerSeat> {
+  if (tier === "small") return [];
+  if (tier === "medium") return reviewers.slice(0, 1);
+  return reviewers;
+}
+
+export function getActiveSeatCountForTier(config: StewardTeamConfig, tier: StewardTier): number {
+  return 3 + getActiveReviewersForTier(config.reviewers, tier).length;
+}
+
 export function toModelKey(model: ModelSpec | undefined): string {
   if (model === undefined) return "__default__";
   const instanceId = model.instanceId.trim();
   const modelName = model.model.trim();
   if (instanceId === "" && modelName === "") return "__default__";
   return `${instanceId}\0${modelName}`;
+}
+
+export function normalizeModelIdentity(model: ModelSpec | undefined): string {
+  if (model === undefined) return "__default__";
+  const normalized = normalizeStewardModelTail(model.model);
+  return normalized === "" ? "__default__" : normalized;
+}
+
+function normalizeWriterIdentity(writer: string): string {
+  const trimmed = writer.trim();
+  if (trimmed === "" || trimmed === "__default__") return "__default__";
+  const sep = trimmed.indexOf("\0");
+  const modelPart = sep >= 0 ? trimmed.slice(sep + 1) : trimmed;
+  const normalized = normalizeStewardModelTail(modelPart);
+  return normalized === "" ? "__default__" : normalized;
 }
 
 export function isAuditorIndependent(
@@ -542,18 +599,61 @@ export function isAuditorIndependent(
   readonly auditorKey: string;
 } {
   const auditorKey = toModelKey(auditorModel);
+  if (actualWriters.includes(auditorKey)) {
+    return {
+      independent: false,
+      auditorKey,
+    };
+  }
+  const auditorIdentity = normalizeModelIdentity(auditorModel);
+  const sameNormalizedModel = actualWriters.some(
+    (writer) => normalizeWriterIdentity(writer) === auditorIdentity,
+  );
   return {
-    independent: !actualWriters.includes(auditorKey),
+    independent: !sameNormalizedModel,
     auditorKey,
   };
 }
 
+export function formatModelDisplayName(rawModel: string): string {
+  const trimmed = rawModel.trim();
+  if (trimmed === "") return "";
+  const segments = trimmed.split(/[\\/]/).filter((part) => part.trim() !== "");
+  const tail = segments.at(-1)?.trim();
+  return tail && tail !== "" ? tail : trimmed;
+}
+
+const REASONING_OPTION_IDS: ReadonlyArray<string> = [
+  "effort",
+  "reasoningEffort",
+  "thought_level",
+  "variant",
+  "thinking",
+  "thinking_level",
+  "reasoning_effort",
+  "reasoning",
+];
+
+function findReasoningOptionValue(model: ModelSpec): string | null {
+  for (const id of REASONING_OPTION_IDS) {
+    const found = model.options?.find(
+      (opt) =>
+        opt.id === id &&
+        typeof opt.value === "string" &&
+        opt.value.trim() !== "" &&
+        opt.value.trim() !== DEFAULT_VARIANT_CHOICE_ID,
+    );
+    if (found !== undefined && typeof found.value === "string") {
+      return found.value.trim();
+    }
+  }
+  return null;
+}
+
 export function formatModelShortLabel(model: ModelSpec | undefined, fallbackLabel: string): string {
   if (model === undefined) return fallbackLabel;
-  const effortOpt = model.options?.find((opt) => opt.id === "effort");
-  const effortSuffix =
-    effortOpt !== undefined && typeof effortOpt.value === "string" && effortOpt.value.trim() !== ""
-      ? ` · ${effortOpt.value.trim()}`
-      : "";
-  return `${model.model}${effortSuffix}`;
+  const reasoningValue = findReasoningOptionValue(model);
+  const effortSuffix = reasoningValue !== null ? ` · ${reasoningValue}` : "";
+  const displayName = formatModelDisplayName(model.model);
+  return `${displayName}${effortSuffix}`;
 }

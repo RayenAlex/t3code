@@ -59,15 +59,15 @@ export function StewardLivePanel({
   return (
     <div
       data-steward-live-panel={threadId ?? "pending"}
-      className="flex flex-col gap-2 border-t border-border bg-info/5 px-3 py-2.5 pl-11"
+      className="flex flex-col gap-3 border-t border-border bg-info/5 px-4 py-3.5 pl-14"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex min-w-0 items-center gap-1.5 font-medium text-foreground">
-          <Activity className="size-3.5 shrink-0 text-info-foreground" />
+      <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+        <div className="flex min-w-0 items-center gap-2 font-semibold text-foreground">
+          <Activity className="size-4 shrink-0 text-info-foreground" />
           <span className="shrink-0">{copy.stewardLiveNowPrefix}</span>
           <span className="min-w-0 truncate">{progress.currentActionText}</span>
         </div>
-        <div className="flex flex-wrap items-center gap-2 text-2xs text-muted-foreground">
+        <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
           {startedAtMs > 0 && (
             <span className="tabular-nums">
               <ClockLabel
@@ -78,7 +78,6 @@ export function StewardLivePanel({
               />
             </span>
           )}
-          <span>{copy.stewardLiveModelPrefix.replace("{model}", modelLabel)}</span>
           {progress.toolCount > 0 && (
             <span>{copy.stewardLiveToolCount.replace("{count}", String(progress.toolCount))}</span>
           )}
@@ -86,24 +85,24 @@ export function StewardLivePanel({
       </div>
 
       {subSteps.length > 0 && (
-        <div className="flex flex-col gap-1">
+        <div data-steward-live-substeps="" className="flex flex-col gap-1.5">
           {subSteps.map((step) => (
             <div
               key={step.id}
               className={
                 step.stage === "Done"
-                  ? "flex items-center gap-1.5 text-2xs text-success-foreground"
+                  ? "flex items-center gap-2 text-sm text-success-foreground"
                   : step.stage === "Now"
-                    ? "flex items-center gap-1.5 text-2xs font-medium text-foreground"
-                    : "flex items-center gap-1.5 text-2xs text-muted-foreground"
+                    ? "flex items-center gap-2 text-sm font-medium text-foreground"
+                    : "flex items-center gap-2 text-sm text-muted-foreground"
               }
             >
               {step.stage === "Done" ? (
-                <CheckCircle2 className="size-3 shrink-0" />
+                <CheckCircle2 className="size-3.5 shrink-0" />
               ) : step.stage === "Now" ? (
-                <Play className="size-3 shrink-0" />
+                <Play className="size-3.5 shrink-0" />
               ) : (
-                <Circle className="size-3 shrink-0" />
+                <Circle className="size-3.5 shrink-0" />
               )}
               <span className="min-w-0 flex-1 truncate">{step.label}</span>
             </div>
@@ -111,11 +110,15 @@ export function StewardLivePanel({
         </div>
       )}
 
-      {threadId !== null && onOpenThread !== undefined && (
-        <div className="flex items-center justify-start pt-0.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+        <span className="rounded-md bg-info/10 px-2.5 py-1 font-mono text-xs text-info-foreground">
+          {copy.stewardLiveModelPrefix.replace("{model}", modelLabel)}
+        </span>
+
+        {threadId !== null && onOpenThread !== undefined && (
           <Button
             type="button"
-            size="xs"
+            size="sm"
             variant="outline"
             data-steward-open-live-thread={threadId}
             onClick={(event) => {
@@ -123,11 +126,11 @@ export function StewardLivePanel({
               onOpenThread({ environmentId, threadId, ...(runId ? { runId } : {}) });
             }}
           >
-            <ArrowUpRight className="size-3" />
+            <ArrowUpRight className="size-3.5" />
             {copy.stewardLiveOpenThread}
           </Button>
-        </div>
-      )}
+        )}
+      </div>
     </div>
   );
 }
