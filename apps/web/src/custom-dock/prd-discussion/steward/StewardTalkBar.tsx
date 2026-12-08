@@ -20,6 +20,7 @@ export interface StewardTalkBarProps {
   readonly runId: string | null;
   readonly runStatus: string | null;
   readonly runEndedAt: string | null;
+  readonly lockedForSignoff?: boolean | undefined;
 }
 
 type TalkFeedback =
@@ -47,6 +48,7 @@ export function StewardTalkBar({
   runId,
   runStatus,
   runEndedAt,
+  lockedForSignoff = false,
 }: StewardTalkBarProps) {
   const copy = useDockCopy();
   const canSignal = useAtomValue(serverEnvironment.signalWorkflowRun.permissionAtom(environmentId));
@@ -72,13 +74,15 @@ export function StewardTalkBar({
     runId === null ||
     runEndedAt != null ||
     (runStatus !== null && TERMINAL_STATUSES.has(runStatus));
-  const isDisabled = environmentId === null || !canSignal || runEnded;
+  const isDisabled = environmentId === null || !canSignal || runEnded || lockedForSignoff;
 
   const placeholder = !canSignal
     ? copy.stewardTalkNoPermPlaceholder
     : runEnded
       ? copy.stewardTalkEndedPlaceholder
-      : copy.stewardTalkPlaceholder;
+      : lockedForSignoff
+        ? copy.stewardTalkLockedSubmitting
+        : copy.stewardTalkPlaceholder;
 
   const submitTalk = async () => {
     const trimmed = text.trim();
@@ -123,7 +127,8 @@ export function StewardTalkBar({
   return (
     <footer
       data-steward-talkbar=""
-      className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-background px-4 py-2.5"
+      data-locked-signoff={lockedForSignoff ? "true" : "false"}
+      className="flex shrink-0 flex-wrap items-center gap-3 border-t border-border bg-card px-5 py-3"
     >
       <div className="min-w-0 flex-1">
         <Input
@@ -150,8 +155,8 @@ export function StewardTalkBar({
           data-steward-talk-feedback={feedback.kind}
           className={
             feedback.kind === "error"
-              ? "text-xs text-destructive"
-              : "text-xs text-success-foreground"
+              ? "text-sm text-destructive"
+              : "text-sm text-success-foreground"
           }
         >
           {feedback.kind === "delivered"
@@ -164,7 +169,7 @@ export function StewardTalkBar({
 
       <Button
         type="button"
-        size="sm"
+        size="default"
         variant="default"
         data-steward-talk-send=""
         disabled={isDisabled || submitting || text.trim() === ""}

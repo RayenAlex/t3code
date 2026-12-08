@@ -636,6 +636,7 @@ function resetTestEnv(): Disposable {
     workflows: [
       { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
+      { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
     ],
     runs: [],
     questions: [],
@@ -769,7 +770,7 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(screen.container.querySelector('[data-prd-install-status="installed"]'))).toBe(
       enCopy.prdInstallSuccess
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
-        .replace("{versions}", "chief-steward@1"),
+        .replace("{versions}", "chief-steward@1, chief-steward@2"),
     );
 
     hoisted.snapshot = {
@@ -777,6 +778,20 @@ describe("Chief Steward Workbench", () => {
       workflows: [
         ...hoisted.snapshot.workflows,
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
+      ],
+    };
+    await refresh();
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-upgrade-badge]")))
+      .toBeVisible();
+    expect(textOf(header)).toContain(enCopy.stewardHeaderBadgeUpgrade);
+    expect(screen.container.querySelector("[data-prd-workflow-installer]")).not.toBeNull();
+
+    hoisted.snapshot = {
+      ...hoisted.snapshot,
+      workflows: [
+        ...hoisted.snapshot.workflows,
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
       ],
     };
     await refresh();
@@ -818,6 +833,16 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(projectTrigger)).not.toContain(PROJECT_ID);
 
     const teamChip = () => must(composer().querySelector("[data-steward-align-team-chip]"));
+    expect(screen.container.querySelector("[data-steward-roster-section]")).toBeNull();
+    await userEvent.click(must(composer().querySelector('[data-steward-tier-option="small"]')));
+    expect(screen.container.querySelector('[data-steward-journey-step="design"]')).toBeNull();
+    expect(textOf(teamChip())).toBe(enCopy.stewardAlignTeamChip.replace("{count}", "3"));
+
+    await userEvent.click(must(composer().querySelector('[data-steward-tier-option="large"]')));
+    expect(screen.container.querySelector('[data-steward-journey-step="design"]')).not.toBeNull();
+    expect(textOf(teamChip())).toBe(enCopy.stewardAlignTeamChip.replace("{count}", "5"));
+
+    await userEvent.click(must(screen.container.querySelector("[data-steward-team-drawer-btn]")));
     expect(rosterCards(screen.container)).toEqual([
       "steward",
       "reviewer:arch-a",
@@ -825,7 +850,6 @@ describe("Chief Steward Workbench", () => {
       "coder",
       "auditor",
     ]);
-    expect(textOf(teamChip())).toBe(enCopy.stewardAlignTeamChip.replace("{count}", "5"));
     expect(textOf(roster(screen.container))).toContain(
       enCopy.stewardRosterSummary.replace("{total}", "5").replace("{active}", "0"),
     );
@@ -939,11 +963,12 @@ describe("Chief Steward Workbench", () => {
     expect(inputsOf("start")).toEqual([
       {
         workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-        version: 1,
+        version: 2,
         idempotencyKey: expect.any(String),
         input: {
           requirement: REQUIREMENT,
           project: PROJECT_ROOT,
+          requestedTier: "large",
           team: {
             coder: { instanceId: "inst-1", model: "gpt-6.2-sol" },
             reviewers: elsewhere.reviewers,
@@ -1391,7 +1416,7 @@ describe("Chief Steward Workbench", () => {
       textOf(must(livePanel().querySelector(":scope > div:first-child span.truncate")));
     const liveStepLabels = () =>
       Array.from(
-        livePanel().querySelectorAll(":scope > div.flex-col.gap-1 > div > svg + span"),
+        livePanel().querySelectorAll("[data-steward-live-substeps] > div > svg + span"),
       ).map(textOf);
 
     setScene({
@@ -1427,11 +1452,7 @@ describe("Chief Steward Workbench", () => {
     setScene({ run: makeRun("running"), steps: secondCycleSteps });
     await refresh();
     await expect.element(buildCard("implement")).toHaveAttribute("data-status", "running");
-    expect(cardBadge("implement")).toBe(enCopy.stewardBuildStateRunningExpand);
     expect(cardBadge("ce_tests")).toBe(enCopy.stewardBuildStatePending);
-    expect(hoisted.threadReaders.has(coderKey)).toBe(false);
-
-    await userEvent.click(cardHeader("implement"));
     await expect.element(livePanel()).toHaveAttribute("data-steward-live-panel", CODER_THREAD);
     expect(cardBadge("implement")).toBe(enCopy.stewardBuildStateRunningCollapse);
     expect(hoisted.threadReaders.get(coderKey)).toBe(1);

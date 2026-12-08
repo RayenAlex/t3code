@@ -1,4 +1,4 @@
-// Self-contained T3 Code workflow definition: chief-steward@1
+// Self-contained T3 Code workflow definitions: chief-steward@1 and chief-steward@2
 // No relative or package imports: WorkflowRuntime injects T3, Effect, Schema, Option, Duration, Schedule on globalThis.
 
 type WorkspaceStrategyValue =
@@ -20,6 +20,8 @@ interface AgentCallOptions {
   readonly environment?: string;
   readonly thread?: AgentThreadHandle;
   readonly workspace?: WorkspaceStrategyValue;
+  readonly runtimeMode?: "approval-required" | "full-access" | "auto-accept-edits";
+  readonly interactionMode?: "default" | "plan";
   readonly timeout?: string;
 }
 
@@ -92,11 +94,13 @@ declare const Schema: {
   readonly Void: any;
   readonly Unknown: any;
   readonly Json: any;
+  readonly Literal: (literal: string) => any;
   readonly Array: (item: any) => any;
   readonly Union: (members: ReadonlyArray<any>) => any;
   readonly Literals: (literals: ReadonlyArray<string>) => any;
   readonly NullOr: (item: any) => any;
   readonly optional: (item: any) => any;
+  readonly Record: (key: any, value: any) => any;
   readonly Struct: (fields: Record<string, any>) => any;
 };
 
@@ -157,8 +161,15 @@ interface InterjectionSignalValue {
 
 const WORKFLOW_NAME = "chief-steward";
 const WORKFLOW_VERSION = 1;
+const WORKFLOW_VERSION_V2 = 2;
 const INTERJECT_CHANNEL_PREFIX = "chief-steward:interject:";
 const VIEW_CHUNK_MAX_JSON_CHARS = 6_500;
+
+const PROMPT_PACK_FRONTIER: string = "__CHIEF_STEWARD_PROMPT_PACK_FRONTIER__";
+const PROMPT_PACK_DOMESTIC_EXPLORATORY: string =
+  "__CHIEF_STEWARD_PROMPT_PACK_DOMESTIC_EXPLORATORY__";
+const PROMPT_PACK_DOMESTIC_CHECKLIST: string =
+  "__CHIEF_STEWARD_PROMPT_PACK_DOMESTIC_CHECKLIST__";
 
 const MAX_ALIGN = 2;
 const MAX_DESIGN_REV = 2;
@@ -771,10 +782,10 @@ const ResultSchema = Schema.Struct({
 });
 
 // ============================================================================
-// Workflow Definition: chief-steward@1
+// Workflow Definition: chief-steward@1 (Frozen)
 // ============================================================================
 
-T3.workflow(
+const chiefStewardV1 = T3.workflow(
   WORKFLOW_NAME,
   {
     version: WORKFLOW_VERSION,
@@ -2712,3 +2723,4509 @@ T3.workflow(
       };
     }),
 );
+
+// ============================================================================
+// chief-steward@2 Types, Pure Helpers, Disk Git Helpers & Schemas
+// ============================================================================
+
+type StewardTierValue = "small" | "medium" | "large";
+type StewardRequestedTierValue = "auto" | StewardTierValue;
+type StewardPromptProfileValue =
+  | "auto"
+  | "frontier"
+  | "domestic-exploratory"
+  | "domestic-checklist"
+  | "off";
+type StewardPromptPackIdValue = "frontier" | "domestic-exploratory" | "domestic-checklist";
+type StewardPromptInjectScopeValue = "build_audit" | "all";
+type StewardAuditVerdictValue = "approved" | "blocked" | "insufficient_evidence";
+type StewardAuditModeValue = "heterogeneous" | "self_degraded";
+type StewardEscalationTriggerKind = "size" | "sensitive_path" | "skip_align_exceeded";
+
+interface ScopeSignalsValue {
+  readonly estimatedFiles: number;
+  readonly crossModule: boolean;
+  readonly touchesAuthOrSecurity: boolean;
+  readonly touchesConcurrencyOrStateMachine: boolean;
+  readonly touchesBillingOrMigration: boolean;
+  readonly touchesPublicContract: boolean;
+  readonly summary?: string | undefined;
+}
+
+interface ExecutionPlanValue {
+  readonly requestedTier: StewardRequestedTierValue;
+  readonly effectiveTier: StewardTierValue;
+  readonly floorTier: StewardTierValue;
+  readonly userDowngraded: boolean;
+  readonly skipAlignConfirm: boolean;
+  readonly designSkipped: boolean;
+  readonly decisionGateRequired: boolean;
+  readonly activeReviewerIds: ReadonlyArray<string>;
+  readonly crossReview: boolean;
+  readonly formalVerify: boolean;
+  readonly maxAuditCycles: number;
+  readonly escalated: boolean;
+  readonly escalationReason: string | null;
+  readonly escalationMode: "auto_verify_audit" | "paused_confirm" | null;
+  readonly auditMode?: StewardAuditModeValue | undefined;
+  readonly baseRef: string;
+  readonly baseCommitSha: string | null;
+  readonly startFromOrigin: boolean;
+}
+
+interface DeliveredFileValue {
+  readonly path: string;
+  readonly previousPath?: string | null | undefined;
+  readonly status: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly binary?: boolean | undefined;
+  readonly category: "production" | "test" | "config";
+}
+
+interface AuditCoverageItemValue {
+  readonly goalIndex: number;
+  readonly status: string;
+  readonly evidenceFiles: ReadonlyArray<string>;
+  readonly note: string;
+}
+
+const TIER_RANK: Readonly<Record<StewardTierValue, number>> = {
+  small: 1,
+  medium: 2,
+  large: 3,
+};
+
+const VALID_REQUESTED_TIERS = new Set<string>(["auto", "small", "medium", "large"]);
+const VALID_TIERS = new Set<string>(["small", "medium", "large"]);
+const VALID_PROMPT_PROFILES = new Set<string>([
+  "auto",
+  "frontier",
+  "domestic-exploratory",
+  "domestic-checklist",
+  "off",
+]);
+
+const DOMESTIC_EXPLORATORY_MODEL_RE =
+  /(^|[^a-z0-9])(glm|zhipu|minimax|qwen|qmodel|kimi|moonshot|step-|hunyuan|hy4|doubao|ernie)/i;
+const DOMESTIC_CHECKLIST_MODEL_RE = /(^|[^a-z0-9])(deepseek)/i;
+
+const SENSITIVE_ESCALATION_PATH_RE =
+  /(^|\/)(auth|permission|security|migration|migrations|ws\.ts)|packages\/contracts\//i;
+const LOCKFILE_NAME_RE =
+  /(^|\/)(pnpm-lock\.yaml|package-lock\.json|yarn\.lock|bun\.lock|bun\.lockb|Cargo\.lock|uv\.lock|poetry\.lock|Podfile\.lock|Gemfile\.lock|composer\.lock|flake\.lock)$/i;
+const SNAPSHOT_FILE_RE = /(\.snap$|\/__snapshots__\/|^__snapshots__\/)/i;
+const GENERATED_FILE_RE =
+  /((^|\/)(dist|build|coverage|\.next|\.turbo|generated|__generated__)\/|\.(generated|gen|g)\.[^.]+$|\.d\.ts$)/i;
+const DEPENDENCY_CHANGE_RE =
+  /(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|package-lock\.json|yarn\.lock|bun\.lockb?|Cargo\.toml|Cargo\.lock|pyproject\.toml|uv\.lock|requirements[^/]*\.txt)$/i;
+const TEST_FILE_RE =
+  /((^|\/)(__tests__|__mocks__|test|tests|e2e|evals)\/|\.(test|spec|e2e|browser\.test|integration\.test)\.[^.]+$|\.snap$)/i;
+const CONFIG_FILE_RE =
+  /((^|\/)(package\.json|tsconfig[^/]*\.json|pnpm-workspace\.yaml|vite\.config\.[^/]+|vitest\.config\.[^/]+|oxlint[^/]*|oxfmt[^/]*|\.env[^/]*|\.github\/|drizzle\.config\.[^/]+|Cargo\.toml|knip\.jsonc?)$|\.(ya?ml|toml|ini|lock|md)$)/i;
+
+const SMALL_ESCALATION_MAX_FILES = 8;
+const SMALL_ESCALATION_MAX_PROD_LINES = 400;
+
+function getNodeBuiltin(id: string): any {
+  const proc = typeof process !== "undefined" ? (process as unknown as {
+    readonly getBuiltinModule?: (name: string) => any;
+  }) : undefined;
+  return proc && typeof proc.getBuiltinModule === "function" ? proc.getBuiltinModule(id) : undefined;
+}
+
+function normalizeGitPath(rawPath: string): string {
+  return rawPath.trim().replace(/\\/g, "/").replace(/^\.\//, "");
+}
+
+function normalizeStewardModelTail(rawModel: string | undefined): string {
+  if (!rawModel) return "";
+  const trimmed = rawModel.trim();
+  if (trimmed === "") return "";
+  const segments = trimmed.split(/[\\/]/).filter((part) => part.trim() !== "");
+  const tail = segments.at(-1)?.trim() ?? trimmed;
+  return tail.replace(/\[[^\]]*\]$/, "").toLowerCase();
+}
+
+function resolveAutoPromptPackId(rawModel: string | undefined): StewardPromptPackIdValue {
+  const tail = normalizeStewardModelTail(rawModel);
+  if (tail === "") return "frontier";
+  if (DOMESTIC_CHECKLIST_MODEL_RE.test(tail)) return "domestic-checklist";
+  if (DOMESTIC_EXPLORATORY_MODEL_RE.test(tail)) return "domestic-exploratory";
+  return "frontier";
+}
+
+function resolveEffectivePromptPackId(
+  profile: StewardPromptProfileValue | undefined,
+  rawModel: string | undefined,
+): StewardPromptPackIdValue | null {
+  const effective = profile ?? "auto";
+  if (effective === "off") return null;
+  if (effective === "auto") return resolveAutoPromptPackId(rawModel);
+  return effective;
+}
+
+function getPromptPackContent(packId: StewardPromptPackIdValue): string {
+  switch (packId) {
+    case "frontier":
+      return PROMPT_PACK_FRONTIER;
+    case "domestic-exploratory":
+      return PROMPT_PACK_DOMESTIC_EXPLORATORY;
+    case "domestic-checklist":
+      return PROMPT_PACK_DOMESTIC_CHECKLIST;
+  }
+}
+
+function buildRoleDisciplinePromptBlock(params: {
+  readonly tier: StewardTierValue;
+  readonly phase: "align" | "design" | "build";
+  readonly roleKind: "steward" | "reviewer" | "coder" | "auditor";
+  readonly seatId: string;
+  readonly model: ModelSpecValue | undefined;
+  readonly seatPromptProfiles: Readonly<Record<string, StewardPromptProfileValue>>;
+  readonly promptInjectScope: StewardPromptInjectScopeValue;
+}): string {
+  // Phase 1 never injects prompt packs.
+  if (params.phase === "align") return "";
+
+  if (params.phase === "design") {
+    if (params.tier !== "large" || params.promptInjectScope !== "all") {
+      return "";
+    }
+    const packId = resolveEffectivePromptPackId(
+      params.seatPromptProfiles[params.seatId],
+      params.model?.model,
+    );
+    if (packId === null) return "";
+    return [
+      getPromptPackContent(packId),
+      "[大型任务设计期纪律补充]\n- 只读建图与契约分析：先追到真实装配点与下游消费者再下结论，严禁修改工作区代码。",
+    ].join("\n\n");
+  }
+
+  // Phase 3: build & audit
+  if (params.tier === "small") {
+    if (params.roleKind === "coder") {
+      return [
+        "轻量档编码执行防线：",
+        "1. 精准单测：只运行与本次改动直接相关的最小单测/集成测试与类型检查，覆盖改动边界。",
+        "2. 禁重容器：禁止为局部验证启动全仓构建、Docker、重型浏览器 E2E 或常驻守护进程。",
+        "3. 干净提交：所有修改须完整 git add + git commit 到当前隔离 worktree 分支并保证工作树干净。",
+      ].join("\n");
+    }
+    if (params.roleKind === "auditor") {
+      return [
+        "轻量档终审防线：",
+        "1. Diff 快审：聚焦基线提交到当前提交的 git diff 与精准验证回执核查功能正确性与回归风险。",
+        "2. 严格只读：严禁修改、新建或删除任何文件（含临时脚本或日志），确保工作树零脏文件。",
+        "3. 严重度分离：仅阻断级功能/契约缺陷进 blockingFindings，非阻断优化建议进 advisoryNotes。",
+      ].join("\n");
+    }
+    return "";
+  }
+
+  // medium or large
+  const packId = resolveEffectivePromptPackId(
+    params.seatPromptProfiles[params.seatId],
+    params.model?.model,
+  );
+  const packText = packId !== null ? getPromptPackContent(packId) : "";
+
+  if (params.roleKind === "coder") {
+    const coderSuffix = [
+      "[编码执行官角色补充约束]",
+      "- 允许改码与复用夹具：可直接修改源码与测试，优先复用目标模块既有测试夹具与测试入口，补全可失败硬判据。",
+      "- 禁止造重容器：严禁为局部验证拉起 Docker、全仓重构建或冗余常驻进程，验证完成即清理临时产物并完成 git commit（workingTreeClean: true）。",
+    ].join("\n");
+    return [packText, coderSuffix].filter(Boolean).join("\n\n");
+  }
+
+  if (params.roleKind === "auditor") {
+    const auditorSuffix = [
+      "[异构终审官严格只读纪律]",
+      "- 严格只读：你正处于只读验收模式，严禁新建、编辑或删除工作区内任何文件（包括临时测试脚本、日志或草稿），必须保持工作树完全干净。",
+      "- 缺证必返 insufficient_evidence：若关键承诺或边界缺少可核验的源码/测试实证，严禁口头推断放行，必须返回 verdict: \"insufficient_evidence\"。",
+      "- 严重度分离：blockingFindings 仅放必须返工修复的阻断性缺陷/契约违背；advisoryNotes 仅放不阻断交付的改善建议。",
+    ].join("\n");
+    return [packText, auditorSuffix].filter(Boolean).join("\n\n");
+  }
+
+  return packText;
+}
+
+function sanitizeScopeSignals(raw: any): ScopeSignalsValue {
+  const est = Number(raw?.estimatedFiles);
+  const estimatedFiles = Number.isFinite(est) && est >= 0 ? Math.round(est) : 0;
+  const summary =
+    typeof raw?.summary === "string" && raw.summary.trim() !== "" ? raw.summary.trim() : undefined;
+  return {
+    estimatedFiles,
+    crossModule: Boolean(raw?.crossModule),
+    touchesAuthOrSecurity: Boolean(raw?.touchesAuthOrSecurity),
+    touchesConcurrencyOrStateMachine: Boolean(raw?.touchesConcurrencyOrStateMachine),
+    touchesBillingOrMigration: Boolean(raw?.touchesBillingOrMigration),
+    touchesPublicContract: Boolean(raw?.touchesPublicContract),
+    ...(summary !== undefined ? { summary } : {}),
+  };
+}
+
+function computeFloorTier(signals: ScopeSignalsValue): StewardTierValue {
+  if (
+    signals.touchesConcurrencyOrStateMachine ||
+    signals.touchesBillingOrMigration ||
+    signals.touchesPublicContract ||
+    signals.estimatedFiles > 15
+  ) {
+    return "large";
+  }
+  if (signals.touchesAuthOrSecurity || signals.crossModule || signals.estimatedFiles > 5) {
+    return "medium";
+  }
+  return "small";
+}
+
+function maxStewardTier(a: StewardTierValue, b: StewardTierValue): StewardTierValue {
+  return TIER_RANK[a] >= TIER_RANK[b] ? a : b;
+}
+
+function resolveInitialRecommendedTier(
+  requestedTier: StewardRequestedTierValue,
+  floorTier: StewardTierValue,
+): StewardTierValue {
+  if (requestedTier === "auto") return floorTier;
+  return maxStewardTier(requestedTier, floorTier);
+}
+
+function parseAlignConfirmAnswer(rawAnswer: any): {
+  readonly overrideTier?: StewardTierValue | undefined;
+  readonly confirmDowngrade: boolean;
+  readonly userText: string;
+} {
+  const directOverride =
+    typeof rawAnswer?.overrideTier === "string" && VALID_TIERS.has(rawAnswer.overrideTier)
+      ? (rawAnswer.overrideTier as StewardTierValue)
+      : undefined;
+  const directConfirmDowngrade = rawAnswer?.confirmDowngrade === true;
+  const rawReason = typeof rawAnswer?.reason === "string" ? rawAnswer.reason.trim() : "";
+
+  if (rawReason.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(rawReason);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        const parsedTier =
+          typeof parsed.overrideTier === "string" && VALID_TIERS.has(parsed.overrideTier)
+            ? (parsed.overrideTier as StewardTierValue)
+            : directOverride;
+        const parsedDowngrade =
+          parsed.confirmDowngrade === true || directConfirmDowngrade;
+        const noteText =
+          typeof parsed.note === "string"
+            ? parsed.note.trim()
+            : typeof parsed.text === "string"
+              ? parsed.text.trim()
+              : typeof parsed.reason === "string"
+                ? parsed.reason.trim()
+                : "";
+        return {
+          ...(parsedTier !== undefined ? { overrideTier: parsedTier } : {}),
+          confirmDowngrade: parsedDowngrade,
+          userText: noteText,
+        };
+      }
+    } catch {
+      // Fallback to treating reason as plain user text
+    }
+  }
+
+  return {
+    ...(directOverride !== undefined ? { overrideTier: directOverride } : {}),
+    confirmDowngrade: directConfirmDowngrade,
+    userText: rawReason,
+  };
+}
+
+function resolveConfirmedTier(
+  recommendedTier: StewardTierValue,
+  floorTier: StewardTierValue,
+  parsed: {
+    readonly overrideTier?: StewardTierValue | undefined;
+    readonly confirmDowngrade: boolean;
+  },
+): {
+  readonly effectiveTier: StewardTierValue;
+  readonly userDowngraded: boolean;
+} {
+  if (parsed.overrideTier === undefined) {
+    return { effectiveTier: recommendedTier, userDowngraded: false };
+  }
+  if (TIER_RANK[parsed.overrideTier] < TIER_RANK[floorTier]) {
+    if (parsed.confirmDowngrade) {
+      return { effectiveTier: parsed.overrideTier, userDowngraded: true };
+    }
+    return { effectiveTier: recommendedTier, userDowngraded: false };
+  }
+  return {
+    effectiveTier: parsed.overrideTier,
+    userDowngraded: TIER_RANK[parsed.overrideTier] < TIER_RANK[recommendedTier],
+  };
+}
+
+function buildExecutionPlan(params: {
+  readonly requestedTier: StewardRequestedTierValue;
+  readonly effectiveTier: StewardTierValue;
+  readonly floorTier: StewardTierValue;
+  readonly userDowngraded: boolean;
+  readonly skipAlignConfirm: boolean;
+  readonly formalVerifySignal: boolean;
+  readonly reviewers: ReadonlyArray<ReviewerSeat>;
+  readonly baseRef: string;
+  readonly baseCommitSha: string | null;
+  readonly startFromOrigin: boolean;
+  readonly decisionGateRequired?: boolean | undefined;
+  readonly escalated?: boolean | undefined;
+  readonly escalationReason?: string | null | undefined;
+  readonly escalationMode?: "auto_verify_audit" | "paused_confirm" | null | undefined;
+  readonly auditMode?: StewardAuditModeValue | undefined;
+}): ExecutionPlanValue {
+  const tier = params.effectiveTier;
+  if (tier === "small") {
+    return {
+      requestedTier: params.requestedTier,
+      effectiveTier: "small",
+      floorTier: params.floorTier,
+      userDowngraded: params.userDowngraded,
+      skipAlignConfirm: params.skipAlignConfirm,
+      designSkipped: true,
+      decisionGateRequired: false,
+      activeReviewerIds: [],
+      crossReview: false,
+      formalVerify: false,
+      maxAuditCycles: 2,
+      escalated: Boolean(params.escalated),
+      escalationReason: params.escalationReason ?? null,
+      escalationMode: params.escalationMode ?? null,
+      ...(params.auditMode !== undefined ? { auditMode: params.auditMode } : {}),
+      baseRef: params.baseRef,
+      baseCommitSha: params.baseCommitSha,
+      startFromOrigin: params.startFromOrigin,
+    };
+  }
+  if (tier === "medium") {
+    return {
+      requestedTier: params.requestedTier,
+      effectiveTier: "medium",
+      floorTier: params.floorTier,
+      userDowngraded: params.userDowngraded,
+      skipAlignConfirm: params.skipAlignConfirm,
+      designSkipped: false,
+      decisionGateRequired: Boolean(params.decisionGateRequired),
+      activeReviewerIds: params.reviewers.slice(0, 1).map((r) => r.id),
+      crossReview: false,
+      formalVerify: false,
+      maxAuditCycles: 2,
+      escalated: Boolean(params.escalated),
+      escalationReason: params.escalationReason ?? null,
+      escalationMode: params.escalationMode ?? null,
+      ...(params.auditMode !== undefined ? { auditMode: params.auditMode } : {}),
+      baseRef: params.baseRef,
+      baseCommitSha: params.baseCommitSha,
+      startFromOrigin: params.startFromOrigin,
+    };
+  }
+  return {
+    requestedTier: params.requestedTier,
+    effectiveTier: "large",
+    floorTier: params.floorTier,
+    userDowngraded: params.userDowngraded,
+    skipAlignConfirm: params.skipAlignConfirm,
+    designSkipped: false,
+    decisionGateRequired: true,
+    activeReviewerIds: params.reviewers.map((r) => r.id),
+    crossReview: true,
+    formalVerify: params.formalVerifySignal,
+    maxAuditCycles: 3,
+    escalated: Boolean(params.escalated),
+    escalationReason: params.escalationReason ?? null,
+    escalationMode: params.escalationMode ?? null,
+    ...(params.auditMode !== undefined ? { auditMode: params.auditMode } : {}),
+    baseRef: params.baseRef,
+    baseCommitSha: params.baseCommitSha,
+    startFromOrigin: params.startFromOrigin,
+  };
+}
+
+function isPhase2Satisfied(
+  plan: ExecutionPlanValue,
+  state: {
+    readonly alignConfirmed: boolean;
+    readonly decisionApproved: boolean;
+    readonly designCompletedWithoutGate: boolean;
+  },
+): boolean {
+  if (!state.alignConfirmed) return false;
+  if (plan.designSkipped) {
+    return true;
+  }
+  if (plan.decisionGateRequired) {
+    return state.decisionApproved;
+  }
+  return state.designCompletedWithoutGate;
+}
+
+function isAuditorHeterogeneous(
+  auditor: ModelSpecValue | undefined,
+  writerKeys: ReadonlySet<string> | ReadonlyArray<string>,
+  writerNormalizedModels: ReadonlySet<string> | ReadonlyArray<string>,
+): {
+  readonly heterogeneous: boolean;
+  readonly auditorKey: string;
+  readonly normalizedModel: string;
+  readonly reason:
+    | "same_model_key"
+    | "same_normalized_model"
+    | "unresolved_default_model"
+    | null;
+} {
+  const keySet = writerKeys instanceof Set ? writerKeys : new Set(writerKeys);
+  const normSet =
+    writerNormalizedModels instanceof Set ? writerNormalizedModels : new Set(writerNormalizedModels);
+  const auditorKey = toModelKey(auditor);
+  const normalizedModel = normalizeStewardModelTail(auditor?.model);
+
+  if (keySet.has(auditorKey)) {
+    return {
+      heterogeneous: false,
+      auditorKey,
+      normalizedModel,
+      reason: "same_model_key",
+    };
+  }
+  // If either side relied on the unresolved environment default ("__default__"),
+  // we cannot prove the actual executed models differ.
+  if (auditorKey === "__default__" || keySet.has("__default__")) {
+    return {
+      heterogeneous: false,
+      auditorKey,
+      normalizedModel,
+      reason: "unresolved_default_model",
+    };
+  }
+  if (normalizedModel !== "" && normSet.has(normalizedModel)) {
+    return {
+      heterogeneous: false,
+      auditorKey,
+      normalizedModel,
+      reason: "same_normalized_model",
+    };
+  }
+  return {
+    heterogeneous: true,
+    auditorKey,
+    normalizedModel,
+    reason: null,
+  };
+}
+
+function isExcludedFromProdLines(filePath: string): boolean {
+  const norm = normalizeGitPath(filePath);
+  return LOCKFILE_NAME_RE.test(norm) || SNAPSHOT_FILE_RE.test(norm) || GENERATED_FILE_RE.test(norm);
+}
+
+function isDependencyPath(filePath: string): boolean {
+  return DEPENDENCY_CHANGE_RE.test(normalizeGitPath(filePath));
+}
+
+function isSensitiveEscalationPath(filePath: string): boolean {
+  return SENSITIVE_ESCALATION_PATH_RE.test(normalizeGitPath(filePath));
+}
+
+function classifyDeliveredFileCategory(filePath: string): "production" | "test" | "config" {
+  const norm = normalizeGitPath(filePath);
+  if (TEST_FILE_RE.test(norm)) return "test";
+  if (LOCKFILE_NAME_RE.test(norm) || CONFIG_FILE_RE.test(norm)) return "config";
+  return "production";
+}
+
+function parseGitRawNumstatZ(rawOutput: string): ReadonlyArray<DeliveredFileValue> {
+  if (!rawOutput) return [];
+  const tokens = rawOutput.split("\0");
+  const rawOrder: Array<string> = [];
+  const rawMeta = new Map<
+    string,
+    { readonly status: string; readonly previousPath: string | null }
+  >();
+  const numstatMeta = new Map<
+    string,
+    {
+      readonly additions: number;
+      readonly deletions: number;
+      readonly binary: boolean;
+      readonly previousPath: string | null;
+    }
+  >();
+
+  let i = 0;
+  while (i < tokens.length) {
+    const tok = tokens[i]!;
+    if (tok === "") {
+      i += 1;
+      continue;
+    }
+    if (tok.startsWith(":")) {
+      const headerParts = tok.slice(1).trim().split(/\s+/);
+      const rawStatus = headerParts.at(-1) ?? "M";
+      const status = rawStatus.charAt(0) || "M";
+      if (status === "R" || status === "C") {
+        const previousPath = tokens[i + 1] ?? "";
+        const filePath = tokens[i + 2] ?? "";
+        i += 3;
+        if (filePath !== "") {
+          if (!rawMeta.has(filePath)) rawOrder.push(filePath);
+          rawMeta.set(filePath, {
+            status,
+            previousPath: previousPath || null,
+          });
+        }
+      } else {
+        const filePath = tokens[i + 1] ?? "";
+        i += 2;
+        if (filePath !== "") {
+          if (!rawMeta.has(filePath)) rawOrder.push(filePath);
+          rawMeta.set(filePath, {
+            status,
+            previousPath: null,
+          });
+        }
+      }
+      continue;
+    }
+
+    const firstTab = tok.indexOf("\t");
+    const secondTab = firstTab >= 0 ? tok.indexOf("\t", firstTab + 1) : -1;
+    if (firstTab >= 0 && secondTab > firstTab) {
+      const addStr = tok.slice(0, firstTab);
+      const delStr = tok.slice(firstTab + 1, secondTab);
+      const rest = tok.slice(secondTab + 1);
+      const binary = addStr === "-" || delStr === "-";
+      const additions = binary ? 0 : Number.parseInt(addStr, 10) || 0;
+      const deletions = binary ? 0 : Number.parseInt(delStr, 10) || 0;
+      let previousPath: string | null = null;
+      let filePath = "";
+      if (rest === "") {
+        previousPath = (tokens[i + 1] ?? "") || null;
+        filePath = tokens[i + 2] ?? "";
+        i += 3;
+      } else {
+        filePath = rest;
+        i += 1;
+      }
+      if (filePath !== "") {
+        if (!rawMeta.has(filePath) && !numstatMeta.has(filePath)) {
+          rawOrder.push(filePath);
+        }
+        numstatMeta.set(filePath, {
+          additions,
+          deletions,
+          binary,
+          previousPath,
+        });
+      }
+      continue;
+    }
+
+    i += 1;
+  }
+
+  return rawOrder.map((filePath) => {
+    const raw = rawMeta.get(filePath);
+    const stat = numstatMeta.get(filePath);
+    const previousPath = raw?.previousPath ?? stat?.previousPath ?? null;
+    const binary = stat?.binary ?? false;
+    return {
+      path: filePath,
+      ...(previousPath !== null ? { previousPath } : {}),
+      status: raw?.status ?? "M",
+      additions: stat?.additions ?? 0,
+      deletions: stat?.deletions ?? 0,
+      ...(binary ? { binary: true } : {}),
+      category: classifyDeliveredFileCategory(filePath),
+    };
+  });
+}
+
+function analyzeMidFlightEscalation(params: {
+  readonly files: ReadonlyArray<DeliveredFileValue>;
+  readonly skipAlignConfirm: boolean;
+}): {
+  readonly shouldEscalate: boolean;
+  readonly pauseForConfirm: boolean;
+  readonly triggerKind: StewardEscalationTriggerKind | null;
+  readonly filesChangedCount: number;
+  readonly prodLinesChanged: number;
+  readonly sensitivePaths: ReadonlyArray<string>;
+  readonly hasDependencyChange: boolean;
+  readonly reason: string | null;
+} {
+  let filesChangedCount = 0;
+  let prodLinesChanged = 0;
+  let hasDependencyChange = false;
+  const sensitivePaths: Array<string> = [];
+
+  for (const file of params.files) {
+    const candidatePaths =
+      typeof file.previousPath === "string" && file.previousPath !== ""
+        ? [file.path, file.previousPath]
+        : [file.path];
+
+    for (const candidatePath of candidatePaths) {
+      if (isDependencyPath(candidatePath)) {
+        hasDependencyChange = true;
+      }
+      if (isSensitiveEscalationPath(candidatePath) && !sensitivePaths.includes(candidatePath)) {
+        sensitivePaths.push(candidatePath);
+      }
+    }
+    if (!isExcludedFromProdLines(file.path)) {
+      filesChangedCount += 1;
+      prodLinesChanged += Math.max(0, file.additions) + Math.max(0, file.deletions);
+    }
+  }
+
+  const hasSensitive = sensitivePaths.length > 0;
+  const sizeExceeded =
+    filesChangedCount > SMALL_ESCALATION_MAX_FILES ||
+    prodLinesChanged > SMALL_ESCALATION_MAX_PROD_LINES;
+
+  if (!hasSensitive && !sizeExceeded && !hasDependencyChange) {
+    return {
+      shouldEscalate: false,
+      pauseForConfirm: false,
+      triggerKind: null,
+      filesChangedCount,
+      prodLinesChanged,
+      sensitivePaths,
+      hasDependencyChange,
+      reason: null,
+    };
+  }
+
+  if (hasSensitive) {
+    return {
+      shouldEscalate: true,
+      pauseForConfirm: true,
+      triggerKind: "sensitive_path",
+      filesChangedCount,
+      prodLinesChanged,
+      sensitivePaths,
+      hasDependencyChange,
+      reason: `实际改动触及敏感边界路径（${sensitivePaths.slice(0, 3).join("、")}），需升档由标准验证与异构终审把关。`,
+    };
+  }
+
+  if (params.skipAlignConfirm) {
+    return {
+      shouldEscalate: true,
+      pauseForConfirm: true,
+      triggerKind: "skip_align_exceeded",
+      filesChangedCount,
+      prodLinesChanged,
+      sensitivePaths,
+      hasDependencyChange,
+      reason:
+        hasDependencyChange && !sizeExceeded
+          ? "快速直通任务触及依赖/锁文件变更，需要由你确认是否升档由标准验证与异构终审把关。"
+          : `快速直通任务实际改动规模超出轻量阈值（${filesChangedCount} 个核心文件 / ${prodLinesChanged} 行改动），需要由你确认是否升档验收或收敛改动面。`,
+    };
+  }
+
+  return {
+    shouldEscalate: true,
+    pauseForConfirm: false,
+    triggerKind: "size",
+    filesChangedCount,
+    prodLinesChanged,
+    sensitivePaths,
+    hasDependencyChange,
+    reason:
+      hasDependencyChange && !sizeExceeded
+        ? "检测到依赖/锁文件变更，已自动升档至标准验证与强制异构终审。"
+        : `实际改动规模超出轻量阈值（${filesChangedCount} 个核心文件 / ${prodLinesChanged} 行改动），已自动升档至标准验证与强制异构终审。`,
+  };
+}
+
+function validateLargeAuditCoverage(params: {
+  readonly goalPoints: ReadonlyArray<string>;
+  readonly requirementCoverage: ReadonlyArray<AuditCoverageItemValue>;
+  readonly diffNameOnlyFiles: ReadonlyArray<string> | null;
+}): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  if (params.goalPoints.length === 0) {
+    return {
+      ok: false,
+      error: "缺少可核验的对齐目标清单（goalPoints 为空），禁止放行大型任务终审。",
+    };
+  }
+  if (params.diffNameOnlyFiles === null) {
+    return {
+      ok: false,
+      error: "无法读取磁盘 git diff 文件集，禁止放行大型任务目标覆盖校验。",
+    };
+  }
+  const diffSet = new Set(params.diffNameOnlyFiles.map(normalizeGitPath).filter(Boolean));
+  if (diffSet.size === 0) {
+    return {
+      ok: false,
+      error: "磁盘 git diff 变更文件集为空，无法核验大型任务目标覆盖实证。",
+    };
+  }
+
+  const byIndex = new Map<number, AuditCoverageItemValue>();
+  for (const item of params.requirementCoverage) {
+    if (
+      !Number.isInteger(item.goalIndex) ||
+      item.goalIndex < 0 ||
+      item.goalIndex >= params.goalPoints.length
+    ) {
+      return {
+        ok: false,
+        error: `requirementCoverage 存在越界或非法目标索引 ${String(item.goalIndex)}。`,
+      };
+    }
+    if (byIndex.has(item.goalIndex)) {
+      return {
+        ok: false,
+        error: `requirementCoverage 存在重复目标索引 ${item.goalIndex}。`,
+      };
+    }
+    byIndex.set(item.goalIndex, item);
+  }
+
+  for (let idx = 0; idx < params.goalPoints.length; idx++) {
+    const entry = byIndex.get(idx);
+    if (!entry) {
+      return {
+        ok: false,
+        error: `requirementCoverage 缺少目标索引 ${idx} 的逐条核验记录。`,
+      };
+    }
+    if (entry.status !== "verified") {
+      return {
+        ok: false,
+        error: `目标 ${idx} 核验状态为 "${entry.status}"，未达到 verified，禁止放行。`,
+      };
+    }
+    const cleanEvidence = entry.evidenceFiles.map(normalizeGitPath).filter(Boolean);
+    if (cleanEvidence.length === 0) {
+      return {
+        ok: false,
+        error: `目标 ${idx} 缺少 evidenceFiles 实证文件路径。`,
+      };
+    }
+    const unverifiedPaths = cleanEvidence.filter((filePath) => !diffSet.has(filePath));
+    if (unverifiedPaths.length > 0) {
+      return {
+        ok: false,
+        error: `目标 ${idx} 引用的实证文件（${unverifiedPaths.join("、")}）未出现在磁盘 git diff --name-only 变更列表中。`,
+      };
+    }
+  }
+
+  return { ok: true };
+}
+
+function evaluateAuditVerdictDecision(params: {
+  readonly tier: StewardTierValue;
+  readonly verdict: StewardAuditVerdictValue;
+  readonly blockingFindings: ReadonlyArray<string>;
+  readonly advisoryNotes: ReadonlyArray<string>;
+  readonly summary: string;
+  readonly goalPoints: ReadonlyArray<string>;
+  readonly requirementCoverage?: ReadonlyArray<AuditCoverageItemValue> | undefined;
+  readonly diffNameOnlyFiles: ReadonlyArray<string> | null;
+}): {
+  readonly action: "approve" | "rework" | "recover_insufficient_evidence";
+  readonly effectiveVerdict: StewardAuditVerdictValue;
+  readonly reworkFindings: ReadonlyArray<string>;
+  readonly advisoryNotes: ReadonlyArray<string>;
+  readonly failureReason: string | null;
+  readonly crossCheckFailed: boolean;
+} {
+  const blocking = params.blockingFindings.map((s) => String(s).trim()).filter(Boolean);
+  const advisory = params.advisoryNotes.map((s) => String(s).trim()).filter(Boolean);
+  const cleanSummary = params.summary.trim();
+
+  if (blocking.length > 0) {
+    return {
+      action: "rework",
+      effectiveVerdict: "blocked",
+      reworkFindings: blocking,
+      advisoryNotes: advisory,
+      failureReason: null,
+      crossCheckFailed: false,
+    };
+  }
+
+  if (params.verdict === "insufficient_evidence") {
+    return {
+      action: "recover_insufficient_evidence",
+      effectiveVerdict: "insufficient_evidence",
+      reworkFindings: [
+        cleanSummary
+          ? `终审判定证据不足（insufficient_evidence），请补充缺失验证与实证：${cleanSummary}`
+          : "终审判定证据不足（insufficient_evidence），请补充缺失验证与实证后重审。",
+      ],
+      advisoryNotes: advisory,
+      failureReason: cleanSummary
+        ? `终审判定证据不足（insufficient_evidence）：${cleanSummary}`
+        : "终审判定证据不足（insufficient_evidence），禁止放行。",
+      crossCheckFailed: false,
+    };
+  }
+
+  if (params.verdict === "blocked") {
+    return {
+      action: "rework",
+      effectiveVerdict: "blocked",
+      reworkFindings: [cleanSummary || "终审判定阻断（blocked），请根据审阅反馈修复后重提。"],
+      advisoryNotes: advisory,
+      failureReason: null,
+      crossCheckFailed: false,
+    };
+  }
+
+  // verdict === "approved" && blocking.length === 0
+  if (params.tier === "large") {
+    const coverageCheck = validateLargeAuditCoverage({
+      goalPoints: params.goalPoints,
+      requirementCoverage: params.requirementCoverage ?? [],
+      diffNameOnlyFiles: params.diffNameOnlyFiles,
+    });
+    if (!coverageCheck.ok) {
+      return {
+        action: "recover_insufficient_evidence",
+        effectiveVerdict: "insufficient_evidence",
+        reworkFindings: [coverageCheck.error],
+        advisoryNotes: advisory,
+        failureReason: `大型任务终审目标覆盖率/Diff 交叉校验未通过（禁止放行）：${coverageCheck.error}`,
+        crossCheckFailed: true,
+      };
+    }
+  }
+
+  return {
+    action: "approve",
+    effectiveVerdict: "approved",
+    reworkFindings: [],
+    advisoryNotes: advisory,
+    failureReason: null,
+    crossCheckFailed: false,
+  };
+}
+
+function runGitInDir(cwd: string, args: ReadonlyArray<string>): string | null {
+  const fsMod = getNodeBuiltin("node:fs");
+  const cpMod = getNodeBuiltin("node:child_process");
+  if (!cpMod || typeof cpMod.execFileSync !== "function") return null;
+  if (fsMod && typeof fsMod.existsSync === "function" && !fsMod.existsSync(cwd)) return null;
+  try {
+    return String(
+      cpMod.execFileSync("git", [...args], {
+        cwd,
+        encoding: "utf8",
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      }),
+    );
+  } catch {
+    return null;
+  }
+}
+
+function resolveBaseGitContextOnDisk(
+  projectPath: string,
+  requestedBaseRef: string,
+): { readonly baseRef: string; readonly initialBaseCommitSha: string | null } {
+  const injected = (globalThis as unknown as {
+    readonly __chiefStewardV2GitMock?: {
+      readonly resolveBaseRef?: (
+        project: string,
+        baseRef: string,
+      ) => { readonly baseRef: string; readonly initialBaseCommitSha: string | null };
+    };
+  }).__chiefStewardV2GitMock;
+  if (injected && typeof injected.resolveBaseRef === "function") {
+    return injected.resolveBaseRef(projectPath, requestedBaseRef);
+  }
+
+  let baseRef = requestedBaseRef.trim() || DEFAULT_BASE_REF;
+  if (baseRef === "HEAD") {
+    const sym = runGitInDir(projectPath, ["symbolic-ref", "--short", "HEAD"]);
+    const trimmedSym = sym ? sym.trim() : "";
+    if (trimmedSym !== "" && trimmedSym !== "HEAD") {
+      baseRef = trimmedSym;
+    }
+  }
+
+  const rev = runGitInDir(projectPath, ["rev-parse", "--verify", `${baseRef}^{commit}`]);
+  const sha = rev ? rev.trim() : "";
+  return {
+    baseRef,
+    initialBaseCommitSha: isValidGitSha(sha) ? sha : null,
+  };
+}
+
+function captureWorktreeBaseCommitOnDisk(
+  targetWorktreePath: string,
+  resolvedBaseRef: string,
+  startFromOrigin: boolean,
+  initialBaseCommitSha: string | null,
+  worktreeBranchName?: string,
+): string | null {
+  const injected = (globalThis as unknown as {
+    readonly __chiefStewardV2GitMock?: {
+      readonly captureBaseCommit?: (
+        cwd: string,
+        baseRef: string,
+        startFromOrigin: boolean,
+        initialSha: string | null,
+      ) => string | null;
+    };
+  }).__chiefStewardV2GitMock;
+  if (injected && typeof injected.captureBaseCommit === "function") {
+    const mocked = injected.captureBaseCommit(
+      targetWorktreePath,
+      resolvedBaseRef,
+      startFromOrigin,
+      initialBaseCommitSha,
+    );
+    return isValidGitSha(mocked) ? mocked.trim() : initialBaseCommitSha;
+  }
+
+  // 1. Oldest reflog entry of the newly created worktree branch gives the exact commit SHA
+  // from which `git worktree add -b` started, regardless of subsequent commits or remote name.
+  if (worktreeBranchName && worktreeBranchName.trim() !== "") {
+    const reflogRaw = runGitInDir(targetWorktreePath, [
+      "reflog",
+      "show",
+      "--format=%H",
+      `refs/heads/${worktreeBranchName.trim()}`,
+    ]);
+    if (reflogRaw) {
+      const entries = reflogRaw
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => isValidGitSha(line));
+      const createdFromSha = entries.at(-1);
+      if (createdFromSha && isValidGitSha(createdFromSha)) {
+        return createdFromSha;
+      }
+    }
+  }
+
+  // 2. When not fetching from remote, initialBaseCommitSha captured at run/init is immutable.
+  if (!startFromOrigin && isValidGitSha(initialBaseCommitSha)) {
+    return initialBaseCommitSha;
+  }
+
+  if (resolvedBaseRef === "HEAD") {
+    return isValidGitSha(initialBaseCommitSha) ? initialBaseCommitSha : null;
+  }
+
+  // 3. Fallback: resolve dynamic remote tracking ref (not limited to origin) + local ref.
+  const candidates: Array<string> = [];
+  if (startFromOrigin) {
+    const upstreamRaw = runGitInDir(targetWorktreePath, [
+      "rev-parse",
+      "--abbrev-ref",
+      "--symbolic-full-name",
+      `${resolvedBaseRef}@{upstream}`,
+    ]);
+    const upstreamRef = upstreamRaw ? upstreamRaw.trim() : "";
+    if (upstreamRef !== "" && !upstreamRef.endsWith("@{upstream}")) {
+      candidates.push(upstreamRef);
+    }
+    candidates.push(`origin/${resolvedBaseRef}`);
+  }
+  candidates.push(resolvedBaseRef);
+
+  for (const ref of candidates) {
+    const mb = runGitInDir(targetWorktreePath, ["merge-base", ref, "HEAD"]);
+    const mbSha = mb ? mb.trim() : "";
+    if (isValidGitSha(mbSha)) return mbSha;
+    const rp = runGitInDir(targetWorktreePath, ["rev-parse", "--verify", `${ref}^{commit}`]);
+    const rpSha = rp ? rp.trim() : "";
+    if (isValidGitSha(rpSha)) return rpSha;
+  }
+
+  return isValidGitSha(initialBaseCommitSha) ? initialBaseCommitSha : null;
+}
+
+function inspectWorktreeDiffOnDisk(
+  targetWorktreePath: string,
+  baseCommitSha: string | null,
+  currentCommitSha: string | null,
+): { readonly ok: boolean; readonly files: ReadonlyArray<DeliveredFileValue> } {
+  const injected = (globalThis as unknown as {
+    readonly __chiefStewardV2GitMock?: {
+      readonly inspectDiff?: (
+        cwd: string,
+        baseSha: string | null,
+        headSha: string | null,
+      ) => {
+        readonly ok: boolean;
+        readonly rawNumstatZ?: string;
+        readonly files?: ReadonlyArray<DeliveredFileValue>;
+      };
+    };
+  }).__chiefStewardV2GitMock;
+  if (injected && typeof injected.inspectDiff === "function") {
+    const res = injected.inspectDiff(targetWorktreePath, baseCommitSha, currentCommitSha);
+    if (Array.isArray(res.files)) {
+      return { ok: res.ok, files: res.files };
+    }
+    if (typeof res.rawNumstatZ === "string") {
+      return { ok: res.ok, files: parseGitRawNumstatZ(res.rawNumstatZ) };
+    }
+    return { ok: res.ok, files: [] };
+  }
+
+  if (!isValidGitSha(baseCommitSha) || !isValidGitSha(currentCommitSha)) {
+    return { ok: false, files: [] };
+  }
+  if (baseCommitSha === currentCommitSha) {
+    return { ok: true, files: [] };
+  }
+  const rawOutput = runGitInDir(targetWorktreePath, [
+    "diff",
+    "--raw",
+    "--numstat",
+    "-M",
+    "-z",
+    `${baseCommitSha}..${currentCommitSha}`,
+  ]);
+  if (rawOutput === null) {
+    return { ok: false, files: [] };
+  }
+  return {
+    ok: true,
+    files: parseGitRawNumstatZ(rawOutput),
+  };
+}
+
+function inspectWorktreeDiffNameOnlyOnDisk(
+  targetWorktreePath: string,
+  baseCommitSha: string | null,
+  currentCommitSha: string | null,
+): ReadonlyArray<string> | null {
+  const injected = (globalThis as unknown as {
+    readonly __chiefStewardV2GitMock?: {
+      readonly inspectDiffNameOnly?: (
+        cwd: string,
+        baseSha: string | null,
+        headSha: string | null,
+      ) => ReadonlyArray<string> | null;
+    };
+  }).__chiefStewardV2GitMock;
+  if (injected && typeof injected.inspectDiffNameOnly === "function") {
+    return injected.inspectDiffNameOnly(targetWorktreePath, baseCommitSha, currentCommitSha);
+  }
+
+  if (!isValidGitSha(baseCommitSha) || !isValidGitSha(currentCommitSha)) {
+    return null;
+  }
+  if (baseCommitSha === currentCommitSha) {
+    return [];
+  }
+  const raw = runGitInDir(targetWorktreePath, [
+    "diff",
+    "--name-only",
+    "-z",
+    `${baseCommitSha}..${currentCommitSha}`,
+  ]);
+  if (raw === null) return null;
+  return raw.split("\0").map(normalizeGitPath).filter(Boolean);
+}
+
+function sanitizeSeatPromptProfiles(raw: any): Readonly<Record<string, StewardPromptProfileValue>> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, StewardPromptProfileValue> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    const key = k.trim();
+    if (key !== "" && typeof v === "string" && VALID_PROMPT_PROFILES.has(v)) {
+      out[key] = v as StewardPromptProfileValue;
+    }
+  }
+  return out;
+}
+
+function normalizePayloadV2(payload: any) {
+  const base = normalizePayload(payload);
+  const rawReqTier = typeof payload?.requestedTier === "string" ? payload.requestedTier.trim() : "auto";
+  const requestedTier: StewardRequestedTierValue = VALID_REQUESTED_TIERS.has(rawReqTier)
+    ? (rawReqTier as StewardRequestedTierValue)
+    : "auto";
+  const skipAlignConfirm = Boolean(payload?.skipAlignConfirm);
+  const teamProfiles = sanitizeSeatPromptProfiles(payload?.team?.seatPromptProfiles);
+  const topProfiles = sanitizeSeatPromptProfiles(payload?.seatPromptProfiles);
+  const seatPromptProfiles: Readonly<Record<string, StewardPromptProfileValue>> = {
+    ...teamProfiles,
+    ...topProfiles,
+  };
+  const rawScope = payload?.promptInjectScope ?? payload?.team?.promptInjectScope;
+  const promptInjectScope: StewardPromptInjectScopeValue =
+    rawScope === "all" ? "all" : "build_audit";
+
+  return {
+    ...base,
+    requestedTier,
+    skipAlignConfirm,
+    seatPromptProfiles,
+    promptInjectScope,
+  };
+}
+
+// ============================================================================
+// chief-steward@2 Schemas
+// ============================================================================
+
+const StewardTierSchema = Schema.Literals(["small", "medium", "large"]);
+const StewardRequestedTierSchema = Schema.Literals(["auto", "small", "medium", "large"]);
+const StewardPromptProfileSchema = Schema.Literals([
+  "auto",
+  "frontier",
+  "domestic-exploratory",
+  "domestic-checklist",
+  "off",
+]);
+const StewardPromptInjectScopeSchema = Schema.Literals(["build_audit", "all"]);
+const StewardAuditVerdictSchema = Schema.Literals([
+  "approved",
+  "blocked",
+  "insufficient_evidence",
+]);
+const StewardAuditModeSchema = Schema.Literals(["heterogeneous", "self_degraded"]);
+
+const PayloadV2Schema = Schema.Struct({
+  requirement: Schema.String,
+  project: Schema.String,
+  baseRef: Schema.optional(Schema.String),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+  agentTimeout: Schema.optional(Schema.String),
+  drainSeconds: Schema.optional(Schema.Number),
+  requestedTier: Schema.optional(StewardRequestedTierSchema),
+  skipAlignConfirm: Schema.optional(Schema.Boolean),
+  seatPromptProfiles: Schema.optional(Schema.Record(Schema.String, StewardPromptProfileSchema)),
+  promptInjectScope: Schema.optional(StewardPromptInjectScopeSchema),
+  attachedThreads: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: Schema.String,
+        environmentId: Schema.optional(Schema.String),
+        title: Schema.String,
+      }),
+    ),
+  ),
+  attachedFiles: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        kind: Schema.String,
+        summary: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+  team: Schema.optional(
+    Schema.Struct({
+      steward: Schema.optional(ModelSpecSchema),
+      coder: Schema.optional(ModelSpecSchema),
+      auditor: Schema.optional(ModelSpecSchema),
+      reviewers: Schema.optional(Schema.Array(ReviewerInputSchema)),
+      seatPromptProfiles: Schema.optional(Schema.Record(Schema.String, StewardPromptProfileSchema)),
+      promptInjectScope: Schema.optional(StewardPromptInjectScopeSchema),
+    }),
+  ),
+});
+
+const RunInitV2Schema = Schema.Struct({
+  startedAtMs: Schema.Number,
+  startedAtIso: Schema.String,
+  worktreeBranch: Schema.String,
+  reviewerIds: Schema.Array(Schema.String),
+  resolvedBaseRef: Schema.String,
+  initialBaseCommitSha: Schema.NullOr(Schema.String),
+});
+
+const BaseCommitCaptureSchema = Schema.Struct({
+  baseCommitSha: Schema.NullOr(Schema.String),
+});
+
+const ScopeSignalsSchema = Schema.Struct({
+  estimatedFiles: Schema.Number,
+  crossModule: Schema.Boolean,
+  touchesAuthOrSecurity: Schema.Boolean,
+  touchesConcurrencyOrStateMachine: Schema.Boolean,
+  touchesBillingOrMigration: Schema.Boolean,
+  touchesPublicContract: Schema.Boolean,
+  summary: Schema.optional(Schema.String),
+});
+
+const ExecutionPlanSchema = Schema.Struct({
+  requestedTier: StewardRequestedTierSchema,
+  effectiveTier: StewardTierSchema,
+  floorTier: StewardTierSchema,
+  userDowngraded: Schema.optional(Schema.Boolean),
+  skipAlignConfirm: Schema.Boolean,
+  designSkipped: Schema.Boolean,
+  decisionGateRequired: Schema.Boolean,
+  activeReviewerIds: Schema.Array(Schema.String),
+  crossReview: Schema.Boolean,
+  formalVerify: Schema.Boolean,
+  maxAuditCycles: Schema.Number,
+  escalated: Schema.Boolean,
+  escalationReason: Schema.optional(Schema.NullOr(Schema.String)),
+  escalationMode: Schema.optional(
+    Schema.NullOr(Schema.Literals(["auto_verify_audit", "paused_confirm"])),
+  ),
+  auditMode: Schema.optional(StewardAuditModeSchema),
+  baseRef: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+});
+
+const AlignBriefOutputV2Schema = Schema.Struct({
+  summary: Schema.String,
+  goalPoints: Schema.Array(Schema.String),
+  assumptions: Schema.Array(Schema.String),
+  outOfScope: Schema.Array(Schema.String),
+  crossReview: Schema.Boolean,
+  formalVerify: Schema.Boolean,
+  tlaScope: Schema.optional(Schema.String),
+  verifyPlan: Schema.Array(Schema.String),
+  planRationale: Schema.String,
+  scopeSignals: ScopeSignalsSchema,
+});
+
+const MediumDesignOptionSchema = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  badge: Schema.optional(Schema.String),
+  recommended: Schema.Boolean,
+  description: Schema.String,
+});
+
+const MediumDesignOutputSchema = Schema.Struct({
+  summary: Schema.String,
+  architectureHighlights: Schema.Array(Schema.String),
+  risksFound: Schema.Array(Schema.String),
+  recommendations: Schema.Array(Schema.String),
+  needsBusinessDecision: Schema.Boolean,
+  decisionPrompt: Schema.optional(Schema.String),
+  decisionRationale: Schema.optional(Schema.String),
+  decisionOptions: Schema.optional(Schema.Array(MediumDesignOptionSchema)),
+  implementationBrief: Schema.String,
+});
+
+const BuildImplementVerifyOutputSchema = Schema.Struct({
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  commitSha: Schema.String,
+  workingTreeClean: Schema.Boolean,
+  passed: Schema.Boolean,
+  summary: Schema.String,
+  filesChanged: Schema.Array(Schema.String),
+  subStepsSummary: Schema.Array(Schema.String),
+  scenarioChecks: Schema.Array(
+    Schema.Struct({
+      label: Schema.String,
+      passed: Schema.Boolean,
+    }),
+  ),
+});
+
+const AuditRequirementCoverageItemSchema = Schema.Struct({
+  goalIndex: Schema.Number,
+  status: Schema.Literals(["verified", "partial", "missing"]),
+  evidenceFiles: Schema.Array(Schema.String),
+  note: Schema.String,
+});
+
+const BuildSpecAuditOutputV2Schema = Schema.Struct({
+  verdict: StewardAuditVerdictSchema,
+  reviewedCommitSha: Schema.String,
+  summary: Schema.String,
+  blockingFindings: Schema.Array(Schema.String),
+  advisoryNotes: Schema.Array(Schema.String),
+  auditHighlights: Schema.Array(Schema.String),
+  requirementCoverage: Schema.optional(Schema.Array(AuditRequirementCoverageItemSchema)),
+});
+
+const BuildSpecAuditLargeOutputV2Schema = Schema.Struct({
+  verdict: StewardAuditVerdictSchema,
+  reviewedCommitSha: Schema.String,
+  summary: Schema.String,
+  blockingFindings: Schema.Array(Schema.String),
+  advisoryNotes: Schema.Array(Schema.String),
+  auditHighlights: Schema.Array(Schema.String),
+  requirementCoverage: Schema.Array(AuditRequirementCoverageItemSchema),
+});
+
+const EscalationCheckSchema = Schema.Struct({
+  shouldEscalate: Schema.Boolean,
+  pauseForConfirm: Schema.Boolean,
+  triggerKind: Schema.NullOr(Schema.Literals(["size", "sensitive_path", "skip_align_exceeded"])),
+  filesChangedCount: Schema.Number,
+  prodLinesChanged: Schema.Number,
+  sensitivePaths: Schema.Array(Schema.String),
+  hasDependencyChange: Schema.Boolean,
+  reason: Schema.NullOr(Schema.String),
+});
+
+const AuditDiffNameOnlySchema = Schema.Struct({
+  files: Schema.NullOr(Schema.Array(Schema.String)),
+});
+
+const DeliveredFileSchema = Schema.Struct({
+  path: Schema.String,
+  previousPath: Schema.optional(Schema.NullOr(Schema.String)),
+  status: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+  binary: Schema.optional(Schema.Boolean),
+  category: Schema.Literals(["production", "test", "config"]),
+});
+
+const ReportAssembleV2Schema = Schema.Struct({
+  cycle: Schema.Number,
+  allPassed: Schema.Boolean,
+  filesChangedCount: Schema.Number,
+  interceptedCount: Schema.Number,
+  changedFiles: Schema.Array(Schema.String),
+  deliveredFiles: Schema.Array(DeliveredFileSchema),
+  advisoryNotes: Schema.Array(Schema.String),
+  auditMode: StewardAuditModeSchema,
+  auditVerdict: StewardAuditVerdictSchema,
+  baseRef: Schema.String,
+  baseCommitSha: Schema.NullOr(Schema.String),
+});
+
+const DeliverGateV2Schema = Schema.Struct({
+  deliveredSha: Schema.String,
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  signoffChoice: Schema.String,
+  deliveredAtIso: Schema.String,
+});
+
+const ResultV2Schema = Schema.Struct({
+  version: Schema.Number,
+  runId: Schema.String,
+  project: Schema.String,
+  requirement: Schema.String,
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  deliveredSha: Schema.String,
+  signoffChoice: Schema.String,
+  actualWriters: Schema.Array(Schema.String),
+  auditorModelKey: Schema.String,
+  cycle: Schema.Number,
+  baseRef: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  effectiveTier: Schema.optional(StewardTierSchema),
+  auditMode: Schema.optional(StewardAuditModeSchema),
+});
+
+// ============================================================================
+// Workflow Definition: chief-steward@2 (Coexists with @1; resumeAfter: [])
+// ============================================================================
+
+const chiefStewardV2 = T3.workflow(
+  WORKFLOW_NAME,
+  {
+    version: WORKFLOW_VERSION_V2,
+    payload: PayloadV2Schema,
+    returns: ResultV2Schema,
+    resumeAfter: [],
+    asks: {
+      align: "需求目标确认",
+      decision: "关键业务拍板",
+      escalation: "风险升级确认",
+      signoff: "交付成果签收",
+      recover: "异常处理介入",
+    },
+  },
+  (rawPayload, run) =>
+    Effect.gen(function* () {
+      const config = normalizePayloadV2(rawPayload);
+      const interjectChannel = `${INTERJECT_CHANNEL_PREFIX}${run.id}`;
+      const worktreeBranch = deriveStewardWorktreeBranch(run.id);
+
+      const claimedStepNames = new Set<string>();
+      const guardStepName = (name: string): string => {
+        if (claimedStepNames.has(name)) {
+          throw new Error(`Duplicate step name attempted in chief-steward@2 run: ${name}`);
+        }
+        claimedStepNames.add(name);
+        return name;
+      };
+
+      const initRecord = (yield* T3.step(
+        guardStepName("run/init"),
+        { returns: RunInitV2Schema },
+        Effect.sync(() => {
+          const startedAtMs = Date.now();
+          const gitBase = resolveBaseGitContextOnDisk(config.project, config.baseRef);
+          return {
+            startedAtMs,
+            startedAtIso: new Date(startedAtMs).toISOString(),
+            worktreeBranch,
+            reviewerIds: config.team.reviewers.map((r) => r.id),
+            resolvedBaseRef: gitBase.baseRef,
+            initialBaseCommitSha: gitBase.initialBaseCommitSha,
+          };
+        }),
+      )) as {
+        readonly startedAtMs: number;
+        readonly startedAtIso: string;
+        readonly worktreeBranch: string;
+        readonly resolvedBaseRef: string;
+        readonly initialBaseCommitSha: string | null;
+      };
+
+      const resolvedBaseRef = initRecord.resolvedBaseRef;
+      let baseCommitSha: string | null = null;
+
+      yield* T3.title(`大总管：${truncateTextSafely(config.requirement, 72)}`);
+      yield* T3.tags(["chief-steward", "v2"]);
+
+      let stewardModel = config.team.steward;
+      let coderModel = config.team.coder;
+      let auditorModel = config.team.auditor;
+      const reviewerModels: Array<ModelSpecValue | undefined> = config.team.reviewers.map(
+        (r) => r.model,
+      );
+
+      let stewardThread: AgentThreadHandle | undefined;
+      let coderThread: AgentThreadHandle | undefined;
+      let auditorThread: AgentThreadHandle | undefined;
+      const reviewerThreads: Array<AgentThreadHandle | undefined> = config.team.reviewers.map(
+        () => undefined,
+      );
+
+      const viewRevs: Record<string, number> = {
+        plan: 0,
+        align: 0,
+        design: 0,
+        build: 0,
+        report: 0,
+      };
+
+      const writeViewChunks = (
+        stage: "plan" | "align" | "design" | "build" | "report",
+        data: unknown,
+        sourceThreadIds: ReadonlyArray<string>,
+      ) =>
+        Effect.gen(function* () {
+          const nextRev = (viewRevs[stage] ?? 0) + 1;
+          viewRevs[stage] = nextRev;
+          const chunks = chunkJsonForView(
+            stage,
+            nextRev,
+            data,
+            sourceThreadIds,
+            VIEW_CHUNK_MAX_JSON_CHARS,
+          );
+          for (const chunk of chunks) {
+            yield* T3.step(
+              guardStepName(`view/${stage}/r${nextRev}/chunk/${chunk.chunkIndex}`),
+              { returns: ViewChunkSchema },
+              Effect.succeed(chunk),
+            );
+          }
+          return nextRev;
+        });
+
+      const pendingInterjections: Array<InterjectionSignalValue> = [];
+      let interjectClosed = false;
+
+      const applyModelOverride = (override: NonNullable<InterjectionSignalValue["seatModelOverride"]>) => {
+        if (override.seatRole === "steward") {
+          stewardModel = override.model;
+          stewardThread = undefined;
+        } else if (override.seatRole === "coder") {
+          coderModel = override.model;
+          coderThread = undefined;
+        } else if (override.seatRole === "auditor") {
+          auditorModel = override.model;
+          auditorThread = undefined;
+        } else {
+          const idx = config.team.reviewers.findIndex((r) => r.id === override.seatRole);
+          if (idx >= 0) {
+            reviewerModels[idx] = override.model;
+            reviewerThreads[idx] = undefined;
+          }
+        }
+      };
+
+      const drainInterjections = (
+        checkpointId: string,
+        options?: { readonly allowModelOverride?: boolean },
+      ) =>
+        Effect.gen(function* () {
+          if (interjectClosed) return [] as ReadonlyArray<InterjectionSignalValue>;
+          const allowOverride = options?.allowModelOverride !== false;
+          const drained: Array<InterjectionSignalValue> = [];
+          for (let k = 1; k <= MAX_DRAIN_PER_CHECKPOINT; k++) {
+            const received = yield* T3.wait(guardStepName(`${checkpointId}/drain/${k}`), {
+              channel: interjectChannel,
+              returns: InterjectionSignalSchema,
+              timeout: `${config.drainSeconds} seconds`,
+            });
+            if (Option.isNone(received)) {
+              break;
+            }
+            const item = received.value as InterjectionSignalValue;
+            drained.push(item);
+            pendingInterjections.push(item);
+            if (allowOverride && item.seatModelOverride !== undefined) {
+              applyModelOverride(item.seatModelOverride);
+            }
+          }
+          return drained;
+        });
+
+      const verifyWorktreeGitStep = (
+        stepName: string,
+        targetPath: string,
+        expectedSha: string | null,
+      ) =>
+        Effect.gen(function* () {
+          const snap = (yield* T3.step(
+            guardStepName(`git-check/${stepName}`),
+            { returns: GitSnapshotCheckSchema },
+            Effect.sync(() => inspectWorktreeGitOnDisk(targetPath)),
+          )) as WorktreeGitSnapshotResult;
+          if (!snap.ok || snap.headSha === null) {
+            return {
+              ok: false as const,
+              headSha: snap.headSha,
+              clean: false,
+              error: snap.error ?? "无法读取隔离工作区的真实 Git HEAD。",
+            };
+          }
+          if (!snap.clean) {
+            return {
+              ok: false as const,
+              headSha: snap.headSha,
+              clean: false,
+              error: "磁盘 Git 核验发现隔离工作区存在未提交或未跟踪改动（working tree is dirty）。",
+            };
+          }
+          if (expectedSha !== null && snap.headSha !== expectedSha) {
+            return {
+              ok: false as const,
+              headSha: snap.headSha,
+              clean: true,
+              error: `磁盘真实 HEAD（${snap.headSha}）与声明提交（${expectedSha}）不一致。`,
+            };
+          }
+          return {
+            ok: true as const,
+            headSha: snap.headSha,
+            clean: true,
+            error: null,
+          };
+        });
+
+      const formatInterjectionBriefBlock = (): string => {
+        if (pendingInterjections.length === 0) return "";
+        const items = pendingInterjections
+          .slice(-8)
+          .map((item, idx) => `${idx + 1}. ${item.author ? `[${item.author}] ` : ""}${item.text}`)
+          .join("\n");
+        return `\n\n用户最新补充意见（必须吸收落实）：\n${items}`;
+      };
+
+      const recoverCounts = new Map<string, number>();
+
+      const askRecovery = (params: {
+        readonly failedStepPath: string;
+        readonly stage: string;
+        readonly failureReason: string;
+        readonly failedThread?: AgentThreadHandle | undefined;
+        readonly currentModel?: ModelSpecValue | undefined;
+        readonly seatRole?: string | undefined;
+        readonly forbidModelKeys?: ReadonlyArray<string> | undefined;
+        readonly previousError?: string | undefined;
+      }) =>
+        Effect.gen(function* () {
+          const prevCount = recoverCounts.get(params.failedStepPath) ?? 0;
+          if (prevCount >= MAX_RECOVER_PER_STEP) {
+            return yield* T3.stop(
+              `步骤 ${params.failedStepPath} 已达到人工恢复上限（${MAX_RECOVER_PER_STEP} 次）：${params.failureReason}`,
+            );
+          }
+          const k = prevCount + 1;
+          recoverCounts.set(params.failedStepPath, k);
+
+          const recoverName = guardStepName(`recover/${params.failedStepPath}/${k}`);
+          const answer = yield* T3.ask(recoverName, {
+            title: `需要你协助处理：${params.stage} 遇到阻塞`,
+            kind: "recover",
+            choices: [
+              { value: "retry_same", description: "原模型重试当前工作" },
+              {
+                value: "switch_model",
+                description: "更换一位模型接手处理",
+                requireReason: true,
+              },
+              { value: "human_takeover", description: "我已手动处理好，继续下一步" },
+              { value: "abort", description: "先中止本次任务" },
+            ],
+            timeout: DEFAULT_GATE_TIMEOUT,
+            data: {
+              recoverStep: recoverName,
+              failedStepPath: params.failedStepPath,
+              attemptCount: k,
+              maxRecover: MAX_RECOVER_PER_STEP,
+              stage: params.stage,
+              seatRole: params.seatRole ?? null,
+              failureReason: truncateTextSafely(params.failureReason, 800),
+              failedThreadId: params.failedThread?.threadId ?? null,
+              failedEnvironment: params.failedThread?.environment ?? null,
+              currentModel: params.currentModel ?? null,
+              forbidModelKeys: params.forbidModelKeys ?? [],
+              canSkip: false,
+              canRollback: false,
+              ...(params.previousError === undefined ? {} : { previousError: params.previousError }),
+            },
+          });
+
+          if (Option.isNone(answer)) {
+            return yield* T3.stop(`恢复确认超时：${params.failedStepPath}`);
+          }
+          return answer.value as { readonly choice: string; readonly reason?: string };
+        });
+
+      const runAgentWithRecover = (params: {
+        readonly baseStepName: string;
+        readonly stage: string;
+        readonly seatRole: string;
+        readonly initialModel: ModelSpecValue | undefined;
+        readonly initialThread?: AgentThreadHandle | undefined;
+        readonly validateResult?: (value: Record<string, any>) => string | null;
+        readonly verifyOnDisk?: (ctx: {
+          readonly value: Record<string, any>;
+          readonly stepName: string;
+        }) => any;
+        readonly buildOptions: (ctx: {
+          readonly activeModel: ModelSpecValue | undefined;
+          readonly activeThread: AgentThreadHandle | undefined;
+          readonly modelSwitched: boolean;
+          readonly attempt: number;
+        }) => AgentCallOptions;
+        readonly onAttemptModel?: (model: ModelSpecValue | undefined) => void;
+      }) =>
+        Effect.gen(function* () {
+          let activeModel = params.initialModel;
+          let activeThread = params.initialThread;
+          let modelSwitched = false;
+
+          for (let attempt = 0; attempt <= MAX_RECOVER_PER_STEP; attempt++) {
+            const stepName = guardStepName(
+              attempt === 0 ? params.baseStepName : `${params.baseStepName}/retry/${attempt}`,
+            );
+            params.onAttemptModel?.(activeModel);
+            const opts = params.buildOptions({ activeModel, activeThread, modelSwitched, attempt });
+            const res = (yield* T3.agent.try(stepName, opts)) as
+              | {
+                  readonly outcome: "done";
+                  readonly value: Record<string, any>;
+                  readonly thread: AgentThreadHandle;
+                }
+              | {
+                  readonly outcome: "failed";
+                  readonly reason: string;
+                  readonly thread?: AgentThreadHandle;
+                };
+
+            let failureReason: string | null = res.outcome === "failed" ? res.reason : null;
+            if (res.outcome === "done" && params.validateResult) {
+              failureReason = params.validateResult(res.value);
+            }
+            if (res.outcome === "done" && failureReason === null && params.verifyOnDisk) {
+              failureReason = (yield* params.verifyOnDisk({
+                value: res.value,
+                stepName,
+              })) as string | null;
+            }
+
+            if (res.outcome === "done" && failureReason === null) {
+              return {
+                value: res.value,
+                thread: res.thread,
+                model: activeModel,
+              };
+            }
+
+            const failedThread = res.thread ?? activeThread;
+            let previousError: string | undefined;
+            while (true) {
+              const decision = (yield* askRecovery({
+                failedStepPath: params.baseStepName,
+                stage: params.stage,
+                failureReason: failureReason ?? "执行未通过校验",
+                failedThread,
+                currentModel: activeModel,
+                seatRole: params.seatRole,
+                previousError,
+              })) as { readonly choice: string; readonly reason?: string };
+
+              if (decision.choice === "abort") {
+                return yield* T3.stop(`用户中止于 ${params.baseStepName}：${failureReason ?? ""}`);
+              }
+              if (decision.choice === "retry_same" || decision.choice === "human_takeover") {
+                activeThread = failedThread;
+                break;
+              }
+              if (decision.choice === "switch_model") {
+                const parsed = parseSwitchModelReason(decision.reason);
+                if (!parsed.ok) {
+                  previousError = parsed.err;
+                  continue;
+                }
+                activeModel = parsed.model;
+                activeThread = undefined;
+                modelSwitched = true;
+                break;
+              }
+            }
+          }
+
+          return yield* T3.stop(`步骤 ${params.baseStepName} 超出最大重试次数。`);
+        });
+
+      // ======================================================================
+      // Phase 1: Discovery, Scope Signals & Objective Tier Locking
+      // ======================================================================
+      let alignConfirmed = false;
+      let alignRound = 1;
+      let alignBrief: Record<string, any> | null = null;
+      let scopeSignals: ScopeSignalsValue = {
+        estimatedFiles: 1,
+        crossModule: false,
+        touchesAuthOrSecurity: false,
+        touchesConcurrencyOrStateMachine: false,
+        touchesBillingOrMigration: false,
+        touchesPublicContract: false,
+      };
+      let executionPlan: ExecutionPlanValue = buildExecutionPlan({
+        requestedTier: config.requestedTier,
+        effectiveTier: config.requestedTier === "auto" ? "medium" : config.requestedTier,
+        floorTier: "small",
+        userDowngraded: false,
+        skipAlignConfirm: false,
+        formalVerifySignal: false,
+        reviewers: config.team.reviewers,
+        baseRef: resolvedBaseRef,
+        baseCommitSha,
+        startFromOrigin: config.startFromOrigin,
+      });
+
+      let dynamicPlan: {
+        readonly round: number;
+        readonly crossReview: boolean;
+        readonly formalVerify: boolean;
+        readonly tlaScope: string;
+        readonly verifyPlan: ReadonlyArray<string>;
+        readonly rationale: string;
+        readonly executionPlan: ExecutionPlanValue;
+        readonly scopeSignals: ScopeSignalsValue;
+      } = {
+        round: 1,
+        crossReview: false,
+        formalVerify: false,
+        tlaScope: "",
+        verifyPlan: ["vp test run", "vp run check:changed"],
+        rationale: "",
+        executionPlan,
+        scopeSignals,
+      };
+
+      const contextAttachmentsSummary = [
+        config.attachedThreads.length > 0
+          ? `引用会话：\n${config.attachedThreads.map((t) => `- ${t.title} (${t.threadId})`).join("\n")}`
+          : "",
+        config.attachedFiles.length > 0
+          ? `附件信息：\n${config.attachedFiles.map((f) => `- ${f.name} [${f.kind}]${f.summary ? `: ${f.summary}` : ""}`).join("\n")}`
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      while (!alignConfirmed && alignRound <= MAX_ALIGN) {
+        const currentAlignRound = alignRound;
+        const alignBriefBrief = [
+          "你是「研发大总管（Chief Steward）」，现在处于第 1 步「需求摸底与目标对齐」。",
+          "请先只读快速摸底代码库受影响模块与契约边界，再用清晰、面向业务决策者的人话（summary/goalPoints/assumptions/outOfScope/planRationale 禁止堆代码、命令行或 JSON）复述你的理解，并如实输出 scopeSignals 供系统客观锁档。",
+          "",
+          `用户原始需求：${config.requirement}`,
+          `用户期望档位：${config.requestedTier}`,
+          contextAttachmentsSummary ? `\n${contextAttachmentsSummary}` : "",
+          formatInterjectionBriefBlock(),
+          "",
+          "请输出：",
+          "1. summary：一句话总结你要带队交付的目标（人话）。",
+          "2. goalPoints：3-5 条具体目标要点（人话）。",
+          "3. assumptions：关键前提或默认边界。",
+          "4. outOfScope：明确这次不做的范围，避免过度设计。",
+          "5. crossReview：是否建议多模型并行设计并交叉挑刺。",
+          "6. formalVerify：是否存在并发/状态机/资金/安全边界风险需要数学状态机穷举（TLC）。",
+          "7. tlaScope：若 formalVerify 为 true，说明要验真的核心状态边界。",
+          "8. verifyPlan：编码后需要执行的精准或全量检验。",
+          "9. planRationale：用一句人话向用户解释为什么采用这套协作档位与验证策略。",
+          "10. scopeSignals：客观摸底信号对象：",
+          "   - estimatedFiles：预计改动文件数（非负整数）",
+          "   - crossModule：是否跨多个包或模块边界",
+          "   - touchesAuthOrSecurity：是否涉及鉴权、权限、密钥或安全边界",
+          "   - touchesConcurrencyOrStateMachine：是否涉及并发竞态、锁、队列或状态机",
+          "   - touchesBillingOrMigration：是否涉及计费、账务或数据库迁移",
+          "   - touchesPublicContract：是否涉及 packages/contracts 或公共协议/API 契约",
+          "   - summary：一句话范围摸底说明（人话）",
+        ].join("\n");
+
+        const briefOutcome = (yield* runAgentWithRecover({
+          baseStepName: `align/brief/${currentAlignRound}`,
+          stage: "需求对齐",
+          seatRole: "steward",
+          initialModel: stewardModel,
+          initialThread: stewardThread,
+          buildOptions: ({ activeModel, activeThread }) =>
+            activeThread !== undefined
+              ? {
+                  thread: activeThread,
+                  brief: alignBriefBrief,
+                  timeout: config.agentTimeout,
+                  returns: AlignBriefOutputV2Schema,
+                }
+              : {
+                  project: config.project,
+                  title: `大总管 · 需求对齐 R${currentAlignRound}`,
+                  brief: alignBriefBrief,
+                  ...(activeModel !== undefined ? { model: activeModel } : {}),
+                  workspace: { type: "root" },
+                  timeout: config.agentTimeout,
+                  returns: AlignBriefOutputV2Schema,
+                },
+        })) as any;
+
+        stewardThread = briefOutcome.thread;
+        stewardModel = briefOutcome.model;
+        alignBrief = briefOutcome.value;
+
+        scopeSignals = sanitizeScopeSignals(alignBrief!.scopeSignals);
+        const floorTier = computeFloorTier(scopeSignals);
+        const recommendedTier = resolveInitialRecommendedTier(config.requestedTier, floorTier);
+        const formalVerifySignal = Boolean(
+          alignBrief!.formalVerify || scopeSignals.touchesConcurrencyOrStateMachine,
+        );
+        const canSkipAlign =
+          config.skipAlignConfirm && floorTier === "small" && recommendedTier === "small";
+        const skipAlignOverridden = config.skipAlignConfirm && !canSkipAlign;
+
+        executionPlan = buildExecutionPlan({
+          requestedTier: config.requestedTier,
+          effectiveTier: recommendedTier,
+          floorTier,
+          userDowngraded: false,
+          skipAlignConfirm: canSkipAlign,
+          formalVerifySignal,
+          reviewers: config.team.reviewers,
+          baseRef: resolvedBaseRef,
+          baseCommitSha,
+          startFromOrigin: config.startFromOrigin,
+        });
+
+        dynamicPlan = {
+          round: currentAlignRound,
+          crossReview: executionPlan.crossReview,
+          formalVerify: executionPlan.formalVerify,
+          tlaScope: String(alignBrief!.tlaScope ?? ""),
+          verifyPlan: Array.isArray(alignBrief!.verifyPlan) ? alignBrief!.verifyPlan : [],
+          rationale: String(alignBrief!.planRationale ?? ""),
+          executionPlan,
+          scopeSignals,
+        };
+
+        yield* writeViewChunks(
+          "plan",
+          dynamicPlan,
+          stewardThread ? [stewardThread.threadId] : [],
+        );
+
+        if (canSkipAlign) {
+          alignConfirmed = true;
+          yield* writeViewChunks(
+            "align",
+            {
+              round: currentAlignRound,
+              requirement: config.requirement,
+              project: config.project,
+              confirmed: true,
+              summary: String(alignBrief!.summary ?? ""),
+              goalPoints: alignBrief!.goalPoints ?? [],
+              assumptions: alignBrief!.assumptions ?? [],
+              outOfScope: alignBrief!.outOfScope ?? [],
+              plan: dynamicPlan,
+              attachedThreads: config.attachedThreads,
+              attachedFiles: config.attachedFiles,
+              threadId: stewardThread?.threadId ?? null,
+              executionPlan,
+              scopeSignals,
+              baseRef: resolvedBaseRef,
+              startFromOrigin: config.startFromOrigin,
+            },
+            stewardThread ? [stewardThread.threadId] : [],
+          );
+          break;
+        }
+
+        yield* writeViewChunks(
+          "align",
+          {
+            round: currentAlignRound,
+            requirement: config.requirement,
+            project: config.project,
+            confirmed: false,
+            summary: String(alignBrief!.summary ?? ""),
+            goalPoints: alignBrief!.goalPoints ?? [],
+            assumptions: alignBrief!.assumptions ?? [],
+            outOfScope: alignBrief!.outOfScope ?? [],
+            plan: dynamicPlan,
+            attachedThreads: config.attachedThreads,
+            attachedFiles: config.attachedFiles,
+            threadId: stewardThread?.threadId ?? null,
+            executionPlan,
+            scopeSignals,
+            baseRef: resolvedBaseRef,
+            startFromOrigin: config.startFromOrigin,
+          },
+          stewardThread ? [stewardThread.threadId] : [],
+        );
+
+        const confirmChoices =
+          currentAlignRound < MAX_ALIGN
+            ? [
+                { value: "confirm", description: "理解准确，按执行方案启动后续流程" },
+                { value: "revise", description: "需要补充或调整需求重点", requireReason: true },
+                { value: "cancel", description: "取消本次任务" },
+              ]
+            : [
+                { value: "confirm", description: "理解准确，按执行方案启动后续流程" },
+                { value: "cancel", description: "取消本次任务" },
+              ];
+
+        const alignAsk = yield* T3.ask(guardStepName(`align/confirm/${currentAlignRound}`), {
+          title: `大总管复述确认（第 ${currentAlignRound} 轮）`,
+          kind: "align",
+          choices: confirmChoices,
+          timeout: DEFAULT_GATE_TIMEOUT,
+          data: {
+            round: currentAlignRound,
+            maxRounds: MAX_ALIGN,
+            summary: String(alignBrief!.summary ?? ""),
+            goalPoints: alignBrief!.goalPoints ?? [],
+            assumptions: alignBrief!.assumptions ?? [],
+            outOfScope: alignBrief!.outOfScope ?? [],
+            planRationale: dynamicPlan.rationale,
+            requestedTier: config.requestedTier,
+            recommendedTier,
+            floorTier,
+            scopeSignals,
+            baseRef: resolvedBaseRef,
+            startFromOrigin: config.startFromOrigin,
+            ...(skipAlignOverridden ? { skipAlignOverridden: true } : {}),
+          },
+        });
+
+        yield* drainInterjections(`align/confirm/${currentAlignRound}`);
+
+        if (Option.isNone(alignAsk)) {
+          return yield* T3.stop("需求确认已超时。");
+        }
+        const alignChoice = String(alignAsk.value.choice ?? "");
+
+        if (alignChoice === "cancel") {
+          return yield* T3.stop("用户已取消本次任务。");
+        }
+        if (alignChoice === "revise" && currentAlignRound < MAX_ALIGN) {
+          const rawRevise =
+            typeof alignAsk.value.reason === "string" ? alignAsk.value.reason.trim() : "";
+          if (rawRevise !== "") {
+            pendingInterjections.push({ text: rawRevise, author: "user" });
+          }
+          alignRound += 1;
+          continue;
+        }
+        if (alignChoice === "confirm") {
+          const parsedConfirm = parseAlignConfirmAnswer(alignAsk.value);
+          if (parsedConfirm.userText !== "") {
+            pendingInterjections.push({ text: parsedConfirm.userText, author: "user" });
+          }
+          const resolvedTier = resolveConfirmedTier(recommendedTier, floorTier, parsedConfirm);
+          executionPlan = buildExecutionPlan({
+            requestedTier: config.requestedTier,
+            effectiveTier: resolvedTier.effectiveTier,
+            floorTier,
+            userDowngraded: resolvedTier.userDowngraded,
+            skipAlignConfirm: false,
+            formalVerifySignal,
+            reviewers: config.team.reviewers,
+            baseRef: resolvedBaseRef,
+            baseCommitSha,
+            startFromOrigin: config.startFromOrigin,
+          });
+          dynamicPlan = {
+            ...dynamicPlan,
+            crossReview: executionPlan.crossReview,
+            formalVerify: executionPlan.formalVerify,
+            executionPlan,
+          };
+          alignConfirmed = true;
+
+          yield* writeViewChunks(
+            "plan",
+            dynamicPlan,
+            stewardThread ? [stewardThread.threadId] : [],
+          );
+          yield* writeViewChunks(
+            "align",
+            {
+              round: currentAlignRound,
+              requirement: config.requirement,
+              project: config.project,
+              confirmed: true,
+              summary: String(alignBrief!.summary ?? ""),
+              goalPoints: alignBrief!.goalPoints ?? [],
+              assumptions: alignBrief!.assumptions ?? [],
+              outOfScope: alignBrief!.outOfScope ?? [],
+              plan: dynamicPlan,
+              attachedThreads: config.attachedThreads,
+              attachedFiles: config.attachedFiles,
+              threadId: stewardThread?.threadId ?? null,
+              executionPlan,
+              scopeSignals,
+              baseRef: resolvedBaseRef,
+              startFromOrigin: config.startFromOrigin,
+            },
+            stewardThread ? [stewardThread.threadId] : [],
+          );
+          break;
+        }
+        return yield* T3.stop(`需求确认收到未知选项：${alignChoice}`);
+      }
+
+      if (!alignConfirmed || alignBrief === null) {
+        return yield* T3.stop("未能完成需求对齐确认，任务停止。");
+      }
+
+      // ======================================================================
+      // Phase 2: Tier-Driven Architecture Design & Decision Gate
+      // ======================================================================
+      let decisionApproved = false;
+      let designCompletedWithoutGate = false;
+      let designRev = 1;
+      let hasCE = false;
+      let approvedOptionId = "";
+      let approvedBusinessNote = "";
+      let implementationBrief = "";
+      let interceptedRisksCount = 0;
+      let designThreadIds: Array<string> = [];
+      let ceChecklist: Array<{ readonly id: string; readonly title: string; readonly mitigation: string }> = [];
+
+      const alignGoalPoints: ReadonlyArray<string> = Array.isArray(alignBrief.goalPoints)
+        ? alignBrief.goalPoints.map(String)
+        : [];
+      const alignAssumptions: ReadonlyArray<string> = Array.isArray(alignBrief.assumptions)
+        ? alignBrief.assumptions.map(String)
+        : [];
+      const alignOutOfScope: ReadonlyArray<string> = Array.isArray(alignBrief.outOfScope)
+        ? alignBrief.outOfScope.map(String)
+        : [];
+
+      if (executionPlan.effectiveTier === "small") {
+        // small tier skips Phase 2 completely (designSkipped: true, never faking decisionApproved)
+        implementationBrief = [
+          `目标摘要：${String(alignBrief.summary ?? "")}`,
+          alignGoalPoints.length > 0
+            ? `目标要点：\n${alignGoalPoints.map((g, i) => `${i + 1}. ${g}`).join("\n")}`
+            : "",
+          alignAssumptions.length > 0 ? `关键前提：${alignAssumptions.join("；")}` : "",
+          alignOutOfScope.length > 0 ? `不做范围：${alignOutOfScope.join("；")}` : "",
+          dynamicPlan.verifyPlan.length > 0
+            ? `建议精准验证：${dynamicPlan.verifyPlan.join("、")}`
+            : "",
+          contextAttachmentsSummary,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        yield* writeViewChunks(
+          "design",
+          {
+            revision: 1,
+            crossReviewDone: false,
+            formalVerifyDone: false,
+            formalConverged: false,
+            statesChecked: 0,
+            interceptedRisksCount: 0,
+            zeroCodeTouched: true,
+            headline: "轻量档位已按计划跳过架构设计与拍板，直接进入隔离分支开发。",
+            highlights: [],
+            decisionQuestion: {
+              prompt: "",
+              rationale: "",
+              options: [],
+            },
+            selectedOptionId: null,
+            approved: false,
+            threadIds: [],
+            skipped: true,
+          },
+          [],
+        );
+      } else if (executionPlan.effectiveTier === "medium") {
+        const leadSeat = config.team.reviewers[0]!;
+        while (!decisionApproved && !designCompletedWithoutGate && designRev <= MAX_DESIGN_REV) {
+          const rev = designRev;
+          const interjectBlock = formatInterjectionBriefBlock();
+
+          const singleOutcome = (yield* runAgentWithRecover({
+            baseStepName: `design/proposal/${rev}/${leadSeat.id}`,
+            stage: "轻量架构设计",
+            seatRole: leadSeat.id,
+            initialModel: reviewerModels[0],
+            initialThread: reviewerThreads[0],
+            buildOptions: ({ activeModel, activeThread }) => {
+              const brief = [
+                `你是「${leadSeat.label}」，当前为标准档（medium）单席轻量设计，请只读审视相关源码并输出结构化技术设计与实现任务书。`,
+                `对齐目标：${alignBrief!.summary}`,
+                `目标要点：${alignGoalPoints.join("；")}`,
+                `关键前提：${alignAssumptions.join("；")}`,
+                `不做的范围：${alignOutOfScope.join("；")}`,
+                interjectBlock,
+                "注意：仅当确实存在需要产品/业务方拍板的产品行为分叉时才设 needsBusinessDecision=true 并给出 2-3 个纯人话选项（decisionOptions）；否则设 needsBusinessDecision=false 直接流转开发。",
+              ]
+                .filter(Boolean)
+                .join("\n\n");
+              return activeThread !== undefined
+                ? {
+                    thread: activeThread,
+                    brief,
+                    timeout: config.agentTimeout,
+                    returns: MediumDesignOutputSchema,
+                  }
+                : {
+                    project: config.project,
+                    title: `${leadSeat.label} · 轻量设计 R${rev}`,
+                    brief,
+                    ...(activeModel !== undefined ? { model: activeModel } : {}),
+                    workspace: { type: "root" },
+                    timeout: config.agentTimeout,
+                    returns: MediumDesignOutputSchema,
+                  };
+            },
+          })) as any;
+
+          reviewerThreads[0] = singleOutcome.thread;
+          reviewerModels[0] = singleOutcome.model;
+          const singleDesign = singleOutcome.value;
+          implementationBrief = String(singleDesign.implementationBrief ?? singleDesign.summary ?? "");
+          interceptedRisksCount = Array.isArray(singleDesign.risksFound)
+            ? singleDesign.risksFound.length
+            : 0;
+          designThreadIds = reviewerThreads[0] ? [reviewerThreads[0].threadId] : [];
+
+          const rawOptions = Array.isArray(singleDesign.decisionOptions)
+            ? singleDesign.decisionOptions
+            : [];
+          const hasGenuineDecision =
+            Boolean(singleDesign.needsBusinessDecision) && rawOptions.length >= 2;
+
+          const designHighlights = [
+            ...(Array.isArray(singleDesign.architectureHighlights)
+              ? singleDesign.architectureHighlights.map((detail: unknown, idx: number) => ({
+                  title: idx === 0 ? "方案要点" : `设计亮点 ${idx + 1}`,
+                  detail: String(detail),
+                }))
+              : []),
+            ...(Array.isArray(singleDesign.risksFound) && singleDesign.risksFound.length > 0
+              ? [
+                  {
+                    title: "已识别风险边界",
+                    detail: singleDesign.risksFound.map(String).join("；"),
+                  },
+                ]
+              : []),
+          ];
+
+          if (!hasGenuineDecision) {
+            executionPlan = {
+              ...executionPlan,
+              decisionGateRequired: false,
+            };
+            dynamicPlan = { ...dynamicPlan, executionPlan };
+            designCompletedWithoutGate = true;
+            yield* writeViewChunks(
+              "design",
+              {
+                revision: rev,
+                crossReviewDone: false,
+                formalVerifyDone: false,
+                formalConverged: false,
+                statesChecked: 0,
+                interceptedRisksCount,
+                zeroCodeTouched: true,
+                headline: String(singleDesign.summary ?? "单席轻量设计已完成，无需业务拍板，自动进入开发。"),
+                highlights: designHighlights,
+                decisionQuestion: {
+                  prompt: "单席轻量设计未发现需业务二选一的分叉，已自动流转至编码阶段。",
+                  rationale: String(singleDesign.summary ?? ""),
+                  options: [],
+                },
+                selectedOptionId: "auto_recommended",
+                approved: true,
+                threadIds: designThreadIds,
+              },
+              designThreadIds,
+            );
+            break;
+          }
+
+          executionPlan = {
+            ...executionPlan,
+            decisionGateRequired: true,
+          };
+          dynamicPlan = { ...dynamicPlan, executionPlan };
+          const mediumDesignView = {
+            revision: rev,
+            crossReviewDone: false,
+            formalVerifyDone: false,
+            formalConverged: false,
+            statesChecked: 0,
+            interceptedRisksCount,
+            zeroCodeTouched: true,
+            headline: String(singleDesign.summary ?? "轻量设计发现需您确认的业务取舍"),
+            highlights: designHighlights,
+            decisionQuestion: {
+              prompt: String(singleDesign.decisionPrompt ?? "请选择业务实现倾向"),
+              rationale: String(singleDesign.decisionRationale ?? singleDesign.summary ?? ""),
+              options: rawOptions,
+            },
+            selectedOptionId: null as string | null,
+            approved: false,
+            threadIds: designThreadIds,
+          };
+
+          yield* writeViewChunks("design", mediumDesignView, designThreadIds);
+
+          const decisionChoices =
+            rev < MAX_DESIGN_REV
+              ? [
+                  { value: "approve", description: "按所选业务拍板开始编码" },
+                  { value: "revise_design", description: "打回设计调整方向", requireReason: true },
+                  { value: "cancel", description: "中止任务" },
+                ]
+              : [
+                  { value: "approve", description: "按所选业务拍板开始编码" },
+                  { value: "cancel", description: "中止任务" },
+                ];
+
+          const decisionAsk = yield* T3.ask(guardStepName(`decision/${rev}`), {
+            title: mediumDesignView.decisionQuestion.prompt,
+            kind: "decision",
+            choices: decisionChoices,
+            timeout: DEFAULT_GATE_TIMEOUT,
+            data: {
+              revision: rev,
+              maxRevisions: MAX_DESIGN_REV,
+              prompt: mediumDesignView.decisionQuestion.prompt,
+              rationale: mediumDesignView.decisionQuestion.rationale,
+              options: mediumDesignView.decisionQuestion.options,
+            },
+          });
+
+          yield* drainInterjections(`decision/${rev}`);
+
+          if (Option.isNone(decisionAsk)) {
+            return yield* T3.stop("设计拍板等待超时。");
+          }
+          const decChoice = String(decisionAsk.value.choice ?? "");
+          const decReason =
+            typeof decisionAsk.value.reason === "string" ? decisionAsk.value.reason.trim() : "";
+
+          if (decChoice === "cancel") {
+            return yield* T3.stop("用户在设计拍板阶段中止了任务。");
+          }
+          if (decChoice === "revise_design" && rev < MAX_DESIGN_REV) {
+            if (decReason !== "") {
+              pendingInterjections.push({ text: decReason, author: "user" });
+            }
+            designRev += 1;
+            continue;
+          }
+          if (decChoice === "approve") {
+            approvedOptionId = decReason || String(rawOptions[0]?.id ?? "recommended");
+            approvedBusinessNote = decReason;
+            decisionApproved = true;
+            yield* writeViewChunks(
+              "design",
+              {
+                ...mediumDesignView,
+                selectedOptionId: approvedOptionId,
+                approved: true,
+              },
+              designThreadIds,
+            );
+            break;
+          }
+          return yield* T3.stop(`设计拍板收到未知选项：${decChoice}`);
+        }
+      } else {
+        // large tier: full 2..4 parallel design + cross-review + conditional TLA+ + mandatory decision gate
+        while (!decisionApproved && designRev <= MAX_DESIGN_REV) {
+          const rev = designRev;
+          const interjectBlock = formatInterjectionBriefBlock();
+
+          const proposalOutcomes = (yield* Effect.all(
+            config.team.reviewers.map((seat, idx) =>
+              runAgentWithRecover({
+                baseStepName: `design/proposal/${rev}/${seat.id}`,
+                stage: "架构设计",
+                seatRole: seat.id,
+                initialModel: reviewerModels[idx],
+                initialThread: reviewerThreads[idx],
+                buildOptions: ({ activeModel, activeThread }) => {
+                  const disciplineBlock = buildRoleDisciplinePromptBlock({
+                    tier: "large",
+                    phase: "design",
+                    roleKind: "reviewer",
+                    seatId: seat.id,
+                    model: activeModel,
+                    seatPromptProfiles: config.seatPromptProfiles,
+                    promptInjectScope: config.promptInjectScope,
+                  });
+                  const brief = [
+                    `你是「${seat.label}」，请从独立视角为以下已对齐需求提出技术设计方案，并提前识别并发、数据一致性、权限边界和回归隐患。`,
+                    `对齐目标：${alignBrief!.summary}`,
+                    `目标要点：${alignGoalPoints.join("；")}`,
+                    `不做的范围：${alignOutOfScope.join("；")}`,
+                    disciplineBlock,
+                    interjectBlock,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n");
+                  return activeThread !== undefined
+                    ? {
+                        thread: activeThread,
+                        brief,
+                        timeout: config.agentTimeout,
+                        returns: ProposalOutputSchema,
+                      }
+                    : {
+                        project: config.project,
+                        title: `${seat.label} · 独立设计 R${rev}`,
+                        brief,
+                        ...(activeModel !== undefined ? { model: activeModel } : {}),
+                        workspace: { type: "root" },
+                        timeout: config.agentTimeout,
+                        returns: ProposalOutputSchema,
+                      };
+                },
+              }),
+            ),
+            { concurrency: config.team.reviewers.length },
+          )) as ReadonlyArray<{
+            readonly value: Record<string, any>;
+            readonly thread: AgentThreadHandle;
+            readonly model: ModelSpecValue | undefined;
+          }>;
+
+          const proposalsSummary = proposalOutcomes.map((out, idx) => {
+            reviewerThreads[idx] = out.thread;
+            reviewerModels[idx] = out.model;
+            return {
+              seatId: config.team.reviewers[idx]!.id,
+              label: config.team.reviewers[idx]!.label,
+              proposal: out.value,
+            };
+          });
+
+          const crossReviews: Array<Record<string, any>> = [];
+          if (executionPlan.crossReview) {
+            const crossOutcomes = (yield* Effect.all(
+              config.team.reviewers.map((seat, idx) =>
+                runAgentWithRecover({
+                  baseStepName: `design/cross-review/${rev}/${seat.id}`,
+                  stage: "交叉挑刺",
+                  seatRole: seat.id,
+                  initialModel: reviewerModels[idx],
+                  initialThread: reviewerThreads[idx],
+                  buildOptions: ({ activeModel, activeThread }) => {
+                    const othersText = proposalsSummary
+                      .filter((p) => p.seatId !== seat.id)
+                      .map((p) => `【${p.label}方案】${JSON.stringify(p.proposal)}`)
+                      .join("\n\n");
+                    const disciplineBlock = buildRoleDisciplinePromptBlock({
+                      tier: "large",
+                      phase: "design",
+                      roleKind: "reviewer",
+                      seatId: seat.id,
+                      model: activeModel,
+                      seatPromptProfiles: config.seatPromptProfiles,
+                      promptInjectScope: config.promptInjectScope,
+                    });
+                    const brief = [
+                      `你是「${seat.label}」，请交叉审阅其他席位的设计方案，找出遗漏隐患、竞态条件、不兼容性或过度复杂处。`,
+                      othersText,
+                      disciplineBlock,
+                    ]
+                      .filter(Boolean)
+                      .join("\n\n");
+                    return activeThread !== undefined
+                      ? {
+                          thread: activeThread,
+                          brief,
+                          timeout: config.agentTimeout,
+                          returns: CrossReviewOutputSchema,
+                        }
+                      : {
+                          project: config.project,
+                          title: `${seat.label} · 交叉评审 R${rev}`,
+                          brief,
+                          ...(activeModel !== undefined ? { model: activeModel } : {}),
+                          workspace: { type: "root" },
+                          timeout: config.agentTimeout,
+                          returns: CrossReviewOutputSchema,
+                        };
+                  },
+                }),
+              ),
+              { concurrency: config.team.reviewers.length },
+            )) as ReadonlyArray<{
+              readonly value: Record<string, any>;
+              readonly thread: AgentThreadHandle;
+              readonly model: ModelSpecValue | undefined;
+            }>;
+
+            for (let idx = 0; idx < crossOutcomes.length; idx++) {
+              reviewerThreads[idx] = crossOutcomes[idx]!.thread;
+              reviewerModels[idx] = crossOutcomes[idx]!.model;
+              crossReviews.push(crossOutcomes[idx]!.value);
+            }
+          }
+
+          let tlaConverged = false;
+          let tlaStatesChecked = 0;
+          const revCounterexamples: Array<{ readonly id: string; readonly title: string; readonly mitigation: string }> = [];
+          let tlaSummary = "";
+
+          if (executionPlan.formalVerify) {
+            for (let tlaAttempt = 1; tlaAttempt <= MAX_TLA_ATTEMPT; tlaAttempt++) {
+              const tlaOutcome = (yield* runAgentWithRecover({
+                baseStepName: `design/tla/${rev}/${tlaAttempt}`,
+                stage: "并发数学验真",
+                seatRole: "steward",
+                initialModel: stewardModel,
+                initialThread: stewardThread,
+                buildOptions: ({ activeModel, activeThread }) => {
+                  const brief = [
+                    `第 ${rev} 版设计第 ${tlaAttempt} 次数学状态机验真（只读建模与校验，不改正式源码）。`,
+                    `验真焦点：${dynamicPlan.tlaScope || alignBrief!.summary}`,
+                    `交叉评审发现：${JSON.stringify(crossReviews)}`,
+                    revCounterexamples.length > 0
+                      ? `此前已发现的反例：${JSON.stringify(revCounterexamples)}`
+                      : "",
+                    "若本机有 TLC 可运行状态穷举；否则做穷举式不变量推演。记录所有抓到的反例与修复规约，并说明是否已收敛。",
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n");
+                  return activeThread !== undefined
+                    ? {
+                        thread: activeThread,
+                        brief,
+                        timeout: config.agentTimeout,
+                        returns: TlaAttemptOutputSchema,
+                      }
+                    : {
+                        project: config.project,
+                        title: `大总管 · 数学验真 R${rev}.${tlaAttempt}`,
+                        brief,
+                        ...(activeModel !== undefined ? { model: activeModel } : {}),
+                        workspace: { type: "root" },
+                        timeout: config.agentTimeout,
+                        returns: TlaAttemptOutputSchema,
+                      };
+                },
+              })) as any;
+
+              stewardThread = tlaOutcome.thread;
+              stewardModel = tlaOutcome.model;
+              const tlaVal = tlaOutcome.value;
+              tlaStatesChecked = Math.max(tlaStatesChecked, Number(tlaVal.statesChecked ?? 0));
+              tlaSummary = String(tlaVal.summary ?? "");
+              if (Array.isArray(tlaVal.counterexamples)) {
+                for (const ce of tlaVal.counterexamples) {
+                  if (ce?.id && !revCounterexamples.some((existing) => existing.id === ce.id)) {
+                    revCounterexamples.push({
+                      id: String(ce.id),
+                      title: String(ce.title ?? ce.id),
+                      mitigation: String(ce.mitigation ?? ""),
+                    });
+                  }
+                }
+              }
+              if (Boolean(tlaVal.converged)) {
+                tlaConverged = true;
+                break;
+              }
+            }
+          }
+
+          hasCE = revCounterexamples.length > 0;
+          ceChecklist = revCounterexamples;
+
+          const synthOutcome = (yield* runAgentWithRecover({
+            baseStepName: `design/synthesis/${rev}`,
+            stage: "大总管汇总拍板单",
+            seatRole: "steward",
+            initialModel: stewardModel,
+            initialThread: stewardThread,
+            buildOptions: ({ activeModel, activeThread }) => {
+              const brief = [
+                "请将所有多模型方案、交叉挑刺和数学验真结果，翻译成【纯人话高管播报】。",
+                "红线：headline、crossReviewBullet、formalVerifyBullet、highlights、decisionPrompt、decisionOptions 绝对禁止出现命令行、JSON、文件名、内部 API 名或技术黑话！",
+                "只有 implementationBrief 是给下一阶段编码模型看的完整技术任务书。",
+                `各席位方案与评审：${JSON.stringify({ proposalsSummary, crossReviews })}`,
+                executionPlan.formalVerify
+                  ? `数学验真结论：converged=${tlaConverged}, states=${tlaStatesChecked}, counterexamples=${JSON.stringify(revCounterexamples)}, summary=${tlaSummary}`
+                  : "本任务未启用数学状态机验真。",
+                "",
+                "请提供 2-3 个清晰的业务决策选项（例如产品默认行为或范围取舍），标明 1 个推荐选项。",
+              ].join("\n\n");
+              return activeThread !== undefined
+                ? {
+                    thread: activeThread,
+                    brief,
+                    timeout: config.agentTimeout,
+                    returns: DesignSynthesisOutputSchema,
+                  }
+                : {
+                    project: config.project,
+                    title: `大总管 · 设计汇报汇总 R${rev}`,
+                    brief,
+                    ...(activeModel !== undefined ? { model: activeModel } : {}),
+                    workspace: { type: "root" },
+                    timeout: config.agentTimeout,
+                    returns: DesignSynthesisOutputSchema,
+                  };
+            },
+          })) as any;
+
+          stewardThread = synthOutcome.thread;
+          stewardModel = synthOutcome.model;
+          const synth = synthOutcome.value;
+          interceptedRisksCount = Number(synth.interceptedRisksCount ?? 0);
+          implementationBrief = String(synth.implementationBrief ?? "");
+          designThreadIds = [
+            ...(stewardThread ? [stewardThread.threadId] : []),
+            ...reviewerThreads.map((t) => t?.threadId ?? "").filter(Boolean),
+          ];
+
+          const designHighlights = [
+            {
+              title: "架构交叉把关",
+              detail: String(synth.crossReviewBullet ?? ""),
+            },
+            ...(synth.formalVerifyBullet
+              ? [{ title: "并发数学穷举", detail: String(synth.formalVerifyBullet) }]
+              : []),
+            ...(Array.isArray(synth.highlights) ? synth.highlights : []),
+          ];
+
+          const baseDesignView = {
+            revision: rev,
+            crossReviewDone: executionPlan.crossReview,
+            formalVerifyDone: executionPlan.formalVerify,
+            formalConverged: tlaConverged,
+            statesChecked: tlaStatesChecked,
+            interceptedRisksCount,
+            zeroCodeTouched: true,
+            headline: String(synth.headline ?? "交叉评审与设计把关已完成"),
+            highlights: designHighlights,
+            decisionQuestion: {
+              prompt: String(synth.decisionPrompt ?? "请确认是否按此方案进入隔离分支开发？"),
+              rationale: String(synth.decisionRationale ?? ""),
+              options:
+                Array.isArray(synth.decisionOptions) && synth.decisionOptions.length > 0
+                  ? synth.decisionOptions
+                  : [
+                      {
+                        id: "recommended",
+                        title: "采用团队推荐方案（推荐）",
+                        badge: "省心",
+                        recommended: true,
+                        description: "按交叉评审收敛后的最稳妥方案立即开始隔离分支开发。",
+                      },
+                    ],
+            },
+            selectedOptionId: null as string | null,
+            approved: false,
+            threadIds: designThreadIds,
+          };
+
+          yield* writeViewChunks("design", baseDesignView, designThreadIds);
+
+          const decisionChoices =
+            rev < MAX_DESIGN_REV
+              ? [
+                  { value: "approve", description: "按所选业务拍板开始编码" },
+                  { value: "revise_design", description: "打回团队调整设计方向", requireReason: true },
+                  { value: "cancel", description: "中止任务" },
+                ]
+              : [
+                  { value: "approve", description: "按所选业务拍板开始编码" },
+                  { value: "cancel", description: "中止任务" },
+                ];
+
+          const decisionAsk = yield* T3.ask(guardStepName(`decision/${rev}`), {
+            title: String(synth.decisionPrompt ?? "方案业务拍板确认"),
+            kind: "decision",
+            choices: decisionChoices,
+            timeout: DEFAULT_GATE_TIMEOUT,
+            data: {
+              revision: rev,
+              maxRevisions: MAX_DESIGN_REV,
+              prompt: baseDesignView.decisionQuestion.prompt,
+              rationale: baseDesignView.decisionQuestion.rationale,
+              options: baseDesignView.decisionQuestion.options,
+            },
+          });
+
+          yield* drainInterjections(`decision/${rev}`);
+
+          if (Option.isNone(decisionAsk)) {
+            return yield* T3.stop("设计拍板等待超时。");
+          }
+          const decChoice = String(decisionAsk.value.choice ?? "");
+          const decReason =
+            typeof decisionAsk.value.reason === "string" ? decisionAsk.value.reason.trim() : "";
+
+          if (decChoice === "cancel") {
+            return yield* T3.stop("用户在设计拍板阶段中止了任务。");
+          }
+          if (decChoice === "revise_design" && rev < MAX_DESIGN_REV) {
+            if (decReason !== "") {
+              pendingInterjections.push({ text: decReason, author: "user" });
+            }
+            designRev += 1;
+            continue;
+          }
+          if (decChoice === "approve") {
+            approvedOptionId =
+              decReason || String(baseDesignView.decisionQuestion.options[0]?.id ?? "recommended");
+            approvedBusinessNote = decReason;
+            decisionApproved = true;
+            yield* writeViewChunks(
+              "design",
+              {
+                ...baseDesignView,
+                selectedOptionId: approvedOptionId,
+                approved: true,
+              },
+              designThreadIds,
+            );
+            break;
+          }
+          return yield* T3.stop(`设计拍板收到未知选项：${decChoice}`);
+        }
+      }
+
+      if (
+        !isPhase2Satisfied(executionPlan, {
+          alignConfirmed,
+          decisionApproved,
+          designCompletedWithoutGate,
+        })
+      ) {
+        return yield* T3.stop("未完成需求确认或设计前置门禁，禁止进入编码阶段。");
+      }
+
+      // ======================================================================
+      // Phase 3: Adaptive Build, Mid-flight Escalation & Three-State Audit
+      // ======================================================================
+      const actualWriters = new Set<string>();
+      const actualWriterNormalizedModels = new Set<string>();
+      const recordWriterModel = (m: ModelSpecValue | undefined) => {
+        actualWriters.add(toModelKey(m));
+        const tail = normalizeStewardModelTail(m?.model);
+        if (tail !== "") {
+          actualWriterNormalizedModels.add(tail);
+        }
+      };
+
+      let worktreePath: string | null = null;
+      let currentBranch = initRecord.worktreeBranch;
+      let currentCommitSha: string | null = null;
+      let treeClean = false;
+      let ceTestsPassedSha: string | null = null;
+      let runtimePassedSha: string | null = null;
+      let auditPassedSha: string | null = null;
+      let settledCycle = 1;
+      let latestBuildFilesChanged: Array<string> = [];
+      let latestBuildSummary = "";
+      let latestVerifyHighlights: Array<string> = [];
+      let latestAuditSummary = "";
+      let latestAuditHighlights: Array<string> = [];
+      let latestAdvisoryNotes: Array<string> = [];
+      let latestAuditVerdict: StewardAuditVerdictValue | null = null;
+      let currentAuditMode: StewardAuditModeValue = "heterogeneous";
+      let reworkFindings: Array<string> = [];
+
+      const captureBaseCommitOnce = (
+        targetWorktreePath: string,
+        cycleNum: number,
+        branchName: string,
+      ) =>
+        Effect.gen(function* () {
+          if (baseCommitSha !== null) return true;
+          const captured = (yield* T3.step(
+            guardStepName(`git-check/base-commit/${cycleNum}`),
+            { returns: BaseCommitCaptureSchema },
+            Effect.sync(() => ({
+              baseCommitSha: captureWorktreeBaseCommitOnDisk(
+                targetWorktreePath,
+                resolvedBaseRef,
+                config.startFromOrigin,
+                initRecord.initialBaseCommitSha,
+                branchName,
+              ),
+            })),
+          )) as { readonly baseCommitSha: string | null };
+          baseCommitSha = captured.baseCommitSha;
+          executionPlan = {
+            ...executionPlan,
+            baseRef: resolvedBaseRef,
+            baseCommitSha,
+          };
+          return baseCommitSha !== null;
+        });
+
+      const publishBuildViewV2 = (params: {
+        readonly cycle: number;
+        readonly fixRound: number;
+        readonly implementState: {
+          readonly status: "pending" | "running" | "completed" | "failed";
+          readonly summary: string;
+          readonly threadId?: string | null;
+          readonly modelLabel?: string | null;
+          readonly label?: string | undefined;
+          readonly subSteps?: ReadonlyArray<{ readonly id: string; readonly label: string; readonly status: string }>;
+        };
+        readonly ceState?: {
+          readonly status: "pending" | "running" | "completed" | "failed" | "skipped";
+          readonly summary: string;
+          readonly threadId?: string | null;
+          readonly modelLabel?: string | null;
+        } | undefined;
+        readonly verifyState?: {
+          readonly status: "pending" | "running" | "completed" | "failed";
+          readonly summary: string;
+          readonly threadId?: string | null;
+          readonly modelLabel?: string | null;
+          readonly subSteps?: ReadonlyArray<{ readonly id: string; readonly label: string; readonly status: string }>;
+        } | undefined;
+        readonly auditState: {
+          readonly status: "pending" | "running" | "completed" | "failed" | "rework";
+          readonly summary: string;
+          readonly threadId?: string | null;
+          readonly modelLabel?: string | null;
+        };
+      }) => {
+        const steps: Array<Record<string, unknown>> = [
+          {
+            key: "implement",
+            status: params.implementState.status,
+            summary: params.implementState.summary,
+            threadId: params.implementState.threadId ?? null,
+            modelLabel: params.implementState.modelLabel ?? formatModelDisplay(coderModel),
+            ...(params.implementState.label !== undefined
+              ? { label: params.implementState.label }
+              : {}),
+            subSteps: params.implementState.subSteps ?? [],
+          },
+        ];
+
+        if (params.ceState !== undefined) {
+          steps.push({
+            key: "ce_tests",
+            status: params.ceState.status,
+            summary: params.ceState.summary,
+            threadId: params.ceState.threadId ?? null,
+            modelLabel: params.ceState.modelLabel ?? formatModelDisplay(coderModel),
+          });
+        }
+
+        if (params.verifyState !== undefined) {
+          steps.push({
+            key: "runtime_verify",
+            status: params.verifyState.status,
+            summary: params.verifyState.summary,
+            threadId: params.verifyState.threadId ?? null,
+            modelLabel: params.verifyState.modelLabel ?? formatModelDisplay(coderModel),
+            subSteps: params.verifyState.subSteps ?? [],
+          });
+        }
+
+        steps.push({
+          key: "spec_audit",
+          status: params.auditState.status,
+          summary: params.auditState.summary,
+          threadId: params.auditState.threadId ?? null,
+          modelLabel: params.auditState.modelLabel ?? formatModelDisplay(auditorModel),
+        });
+
+        const threadIds = [
+          params.implementState.threadId,
+          params.ceState?.threadId,
+          params.verifyState?.threadId,
+          params.auditState.threadId,
+        ].filter((id): id is string => typeof id === "string" && id.length > 0);
+
+        return writeViewChunks(
+          "build",
+          {
+            cycle: params.cycle,
+            fixRound: params.fixRound,
+            worktreePath,
+            branch: currentBranch,
+            commitSha: currentCommitSha,
+            workingTreeClean: treeClean,
+            hasCounterexamples: hasCE,
+            actualWriters: [...actualWriters],
+            ceTestsPassedSha,
+            runtimePassedSha,
+            auditPassedSha,
+            steps,
+            baseRef: resolvedBaseRef,
+            baseCommitSha,
+            executionPlan,
+            escalated: executionPlan.escalated,
+            escalationReason: executionPlan.escalationReason,
+            auditVerdict: latestAuditVerdict,
+            auditMode: currentAuditMode,
+            advisoryNotes: latestAdvisoryNotes,
+          },
+          threadIds,
+        );
+      };
+
+      for (let cycle = 1; cycle <= executionPlan.maxAuditCycles; cycle++) {
+        settledCycle = cycle;
+        yield* drainInterjections(`build/${cycle}/pre`);
+
+        ceTestsPassedSha = null;
+        runtimePassedSha = null;
+        auditPassedSha = null;
+        treeClean = false;
+
+        let usedMergedSmallStep = false;
+        let lastFixRound = 0;
+
+        if (executionPlan.effectiveTier === "small" && !executionPlan.escalated) {
+          usedMergedSmallStep = true;
+
+          yield* publishBuildViewV2({
+            cycle,
+            fixRound: 0,
+            implementState: {
+              label: "编码与精准自测",
+              status: "running",
+              summary:
+                cycle === 1
+                  ? "正在隔离分支上完成编码与精准自测。"
+                  : "正在按反馈收敛修改范围并重新运行精准自测。",
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            auditState: {
+              status: "pending",
+              summary: "等待编码与精准自测提交干净后进行 Diff 快速终审。",
+            },
+          });
+
+          const buildSmallImplementVerifyBrief = (activeModel: ModelSpecValue | undefined) =>
+            [
+              `你现在处于轻量档（small）隔离开发与精准自测单步（第 ${cycle} 轮），请在隔离 worktree 分支中完成编码并执行直接相关的精准测试与类型检查。`,
+              `任务目标：\n${implementationBrief}`,
+              reworkFindings.length > 0
+                ? `上一轮需要修复或收敛的问题：\n${reworkFindings.join("\n")}`
+                : "",
+              buildRoleDisciplinePromptBlock({
+                tier: "small",
+                phase: "build",
+                roleKind: "coder",
+                seatId: "coder",
+                model: activeModel,
+                seatPromptProfiles: config.seatPromptProfiles,
+                promptInjectScope: config.promptInjectScope,
+              }),
+              formatInterjectionBriefBlock(),
+              "",
+              "硬性收尾要求：",
+              "1. 只在精准测试与类型检查全绿后提交：git add + git commit 到当前 worktree 分支，确保工作树完全干净（workingTreeClean: true 且 passed: true）。",
+              "2. 返回真实的 worktreePath、branch 与最新 commitSha，并在 scenarioChecks 中列出真实跑过的检查项。",
+              "3. summary 与 subStepsSummary 用纯人话说明改动与自测结论（禁止堆原始命令）。",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+
+          const smallOutcome = (yield* runAgentWithRecover({
+            baseStepName: `build/implement-verify/${cycle}`,
+            stage: "轻量编码与精准自测",
+            seatRole: "coder",
+            initialModel: coderModel,
+            initialThread: coderThread,
+            onAttemptModel: recordWriterModel,
+            validateResult: (val) => {
+              if (typeof val.worktreePath !== "string" || val.worktreePath.trim() === "") {
+                return "缺少隔离工作区路径（worktreePath）。";
+              }
+              if (typeof val.branch !== "string" || val.branch.trim() === "") {
+                return "缺少分支名称（branch）。";
+              }
+              if (!isValidGitSha(val.commitSha)) {
+                return `提交记录格式非法（commitSha=${String(val.commitSha)}）。`;
+              }
+              if (val.workingTreeClean !== true) {
+                return "工作树尚有未提交改动（workingTreeClean 必须为 true）。";
+              }
+              if (val.passed !== true) {
+                return "轻量精准自测尚未通过（passed 必须为 true）。";
+              }
+              return null;
+            },
+            verifyOnDisk: ({ value, stepName }) =>
+              Effect.gen(function* () {
+                const check = yield* verifyWorktreeGitStep(
+                  stepName,
+                  String(value.worktreePath).trim(),
+                  String(value.commitSha).trim(),
+                );
+                return check.ok ? null : check.error;
+              }),
+            buildOptions: ({ activeModel, activeThread, attempt }) => {
+              const implVerifyBrief = buildSmallImplementVerifyBrief(activeModel);
+              if (activeThread !== undefined) {
+                return {
+                  thread: activeThread,
+                  brief: implVerifyBrief,
+                  timeout: config.agentTimeout,
+                  returns: BuildImplementVerifyOutputSchema,
+                };
+              }
+              const attemptBranch =
+                attempt === 0 ? worktreeBranch : `${worktreeBranch}-r${attempt}`;
+              const worktreeBaseRef =
+                !config.startFromOrigin && isValidGitSha(initRecord.initialBaseCommitSha)
+                  ? initRecord.initialBaseCommitSha!
+                  : resolvedBaseRef;
+              return {
+                project: config.project,
+                title: `编码官 · 编码与精准自测 C${cycle}`,
+                brief: implVerifyBrief,
+                ...(activeModel !== undefined ? { model: activeModel } : {}),
+                workspace:
+                  worktreePath !== null
+                    ? {
+                        type: "existing_worktree" as const,
+                        worktreePath,
+                        branch: currentBranch,
+                      }
+                    : {
+                        type: "worktree" as const,
+                        baseRef: worktreeBaseRef,
+                        branch: attemptBranch,
+                        ...(config.startFromOrigin ? { startFromOrigin: true } : {}),
+                      },
+                timeout: config.agentTimeout,
+                returns: BuildImplementVerifyOutputSchema,
+              };
+            },
+          })) as any;
+
+          coderThread = smallOutcome.thread;
+          coderModel = smallOutcome.model;
+          recordWriterModel(coderModel);
+
+          worktreePath = String(smallOutcome.value.worktreePath).trim();
+          currentBranch = String(smallOutcome.value.branch).trim();
+          currentCommitSha = String(smallOutcome.value.commitSha).trim();
+          treeClean = true;
+          runtimePassedSha = currentCommitSha;
+          latestBuildSummary = String(smallOutcome.value.summary ?? "已完成隔离分支编码与精准自测");
+          latestBuildFilesChanged = Array.isArray(smallOutcome.value.filesChanged)
+            ? smallOutcome.value.filesChanged.map(String)
+            : [];
+          latestVerifyHighlights = Array.isArray(smallOutcome.value.scenarioChecks)
+            ? smallOutcome.value.scenarioChecks.map(
+                (c: any) => `${c.passed ? "✓" : "✗"} ${String(c.label ?? "")}`,
+              )
+            : [];
+
+          const baseCaptured = yield* captureBaseCommitOnce(worktreePath, cycle, currentBranch);
+          if (!baseCaptured) {
+            return yield* T3.stop(
+              `无法固化隔离分支 ${currentBranch} 的真实基线提交 SHA，已暂停任务以免误判升档与签收改动范围。`,
+            );
+          }
+
+          // Mid-flight escalation inspection from real git diff on disk
+          const escCheck = (yield* T3.step(
+            guardStepName(`build/escalation-check/${cycle}`),
+            { returns: EscalationCheckSchema },
+            Effect.sync(() => {
+              const diskDiff = inspectWorktreeDiffOnDisk(
+                worktreePath!,
+                baseCommitSha,
+                currentCommitSha,
+              );
+              if (!diskDiff.ok) {
+                return {
+                  shouldEscalate: true,
+                  pauseForConfirm: true,
+                  triggerKind: "size" as const,
+                  filesChangedCount: latestBuildFilesChanged.length,
+                  prodLinesChanged: 0,
+                  sensitivePaths: [],
+                  hasDependencyChange: false,
+                  reason:
+                    "无法读取磁盘 git diff 进行客观改动规模与敏感路径核验，需要由你确认升档验收或人工排查隔离工作树。",
+                };
+              }
+              const analyzed = analyzeMidFlightEscalation({
+                files: diskDiff.files,
+                skipAlignConfirm: executionPlan.skipAlignConfirm,
+              });
+              return {
+                shouldEscalate: analyzed.shouldEscalate,
+                pauseForConfirm: analyzed.pauseForConfirm,
+                triggerKind: analyzed.triggerKind,
+                filesChangedCount: analyzed.filesChangedCount,
+                prodLinesChanged: analyzed.prodLinesChanged,
+                sensitivePaths: [...analyzed.sensitivePaths],
+                hasDependencyChange: analyzed.hasDependencyChange,
+                reason: analyzed.reason,
+              };
+            }),
+          )) as {
+            readonly shouldEscalate: boolean;
+            readonly pauseForConfirm: boolean;
+            readonly triggerKind: StewardEscalationTriggerKind | null;
+            readonly filesChangedCount: number;
+            readonly prodLinesChanged: number;
+            readonly sensitivePaths: ReadonlyArray<string>;
+            readonly hasDependencyChange: boolean;
+            readonly reason: string | null;
+          };
+
+          if (escCheck.shouldEscalate) {
+            if (escCheck.pauseForConfirm) {
+              const escAsk = yield* T3.ask(guardStepName(`escalation/confirm/c${cycle}`), {
+                title: "实际改动超出轻量边界，请确认是否升档验收",
+                kind: "escalation",
+                choices: [
+                  {
+                    value: "proceed",
+                    description: "风险可控，升档为标准档并补跑聚焦验证与真异构终审",
+                  },
+                  {
+                    value: "shrink",
+                    description: "改动超出预期，让编码官收敛范围后重新提交",
+                  },
+                  {
+                    value: "abort",
+                    description: "中止本次任务，保留当前隔离分支供人工检查",
+                  },
+                ],
+                timeout: DEFAULT_GATE_TIMEOUT,
+                data: {
+                  reason:
+                    escCheck.reason ??
+                    "实际代码改动触发安全或规模升档门槛，需确认处理策略。",
+                  triggerKind: escCheck.triggerKind ?? "size",
+                  fromTier: "small",
+                  toTier: "medium",
+                  filesChangedCount: escCheck.filesChangedCount,
+                  prodLinesChanged: escCheck.prodLinesChanged,
+                  sensitivePaths: escCheck.sensitivePaths,
+                  hasDependencyChange: escCheck.hasDependencyChange,
+                  baseCommitSha,
+                  currentCommitSha,
+                },
+              });
+
+              yield* drainInterjections(`escalation/confirm/c${cycle}`);
+
+              if (Option.isNone(escAsk)) {
+                return yield* T3.stop("升档确认超时，任务已安全暂停在隔离分支。");
+              }
+              const escChoice = String(escAsk.value.choice ?? "");
+              if (escChoice === "abort") {
+                return yield* T3.stop("用户中止升档，改动已保留在隔离分支。");
+              }
+              if (escChoice === "shrink") {
+                runtimePassedSha = null;
+                reworkFindings = [
+                  "实际改动命中敏感边界或超出轻量直通范围，请收敛改动面、回退非必要扩散后重新提交干净 commit。",
+                ];
+                if (cycle >= executionPlan.maxAuditCycles) {
+                  return yield* T3.stop("已达返工轮次上限，改动仍未收敛至轻量安全范围。");
+                }
+                yield* publishBuildViewV2({
+                  cycle,
+                  fixRound: 0,
+                  implementState: {
+                    status: "completed",
+                    label: "编码与精准自测",
+                    summary: latestBuildSummary,
+                    threadId: coderThread?.threadId ?? null,
+                    modelLabel: formatModelDisplay(coderModel),
+                  },
+                  auditState: {
+                    status: "rework",
+                    summary: "用户要求收敛改动范围，正在进入下一轮精简修改。",
+                  },
+                });
+                continue;
+              }
+              if (escChoice !== "proceed") {
+                return yield* T3.stop(`升档确认收到未知选项：${escChoice}`);
+              }
+
+              // proceed -> escalate to medium WITHOUT going back to Phase 2
+              executionPlan = buildExecutionPlan({
+                requestedTier: executionPlan.requestedTier,
+                effectiveTier: "medium",
+                floorTier: executionPlan.floorTier,
+                userDowngraded: executionPlan.userDowngraded,
+                skipAlignConfirm: executionPlan.skipAlignConfirm,
+                formalVerifySignal: executionPlan.formalVerify,
+                reviewers: config.team.reviewers,
+                baseRef: resolvedBaseRef,
+                baseCommitSha,
+                startFromOrigin: config.startFromOrigin,
+                decisionGateRequired: false,
+                escalated: true,
+                escalationReason: escCheck.reason,
+                escalationMode: "paused_confirm",
+              });
+              executionPlan = {
+                ...executionPlan,
+                designSkipped: true,
+                activeReviewerIds: [],
+              };
+              usedMergedSmallStep = false;
+              runtimePassedSha = null;
+            } else {
+              // Pure size overflow without sensitive path & with Phase 1 confirmed -> auto escalate to medium
+              executionPlan = buildExecutionPlan({
+                requestedTier: executionPlan.requestedTier,
+                effectiveTier: "medium",
+                floorTier: executionPlan.floorTier,
+                userDowngraded: executionPlan.userDowngraded,
+                skipAlignConfirm: executionPlan.skipAlignConfirm,
+                formalVerifySignal: executionPlan.formalVerify,
+                reviewers: config.team.reviewers,
+                baseRef: resolvedBaseRef,
+                baseCommitSha,
+                startFromOrigin: config.startFromOrigin,
+                decisionGateRequired: false,
+                escalated: true,
+                escalationReason: escCheck.reason,
+                escalationMode: "auto_verify_audit",
+              });
+              executionPlan = {
+                ...executionPlan,
+                designSkipped: true,
+                activeReviewerIds: [],
+              };
+              usedMergedSmallStep = false;
+              runtimePassedSha = null;
+            }
+          }
+        } else {
+          // medium or large coding phase
+          yield* publishBuildViewV2({
+            cycle,
+            fixRound: 0,
+            implementState: {
+              status: "running",
+              summary:
+                cycle === 1
+                  ? "正在隔离分支上按定稿方案编码，不触碰你当前工作区。"
+                  : "正在根据终审意见在隔离分支上完成返工修复。",
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            ...(hasCE
+              ? {
+                  ceState: {
+                    status: "pending" as const,
+                    summary: `等待编码完成后，把前面查出的 ${ceChecklist.length} 个隐患固化为永久单测。`,
+                  },
+                }
+              : {}),
+            verifyState: {
+              status: "pending",
+              summary: "等待前序步骤完成后执行实测与质量体检。",
+            },
+            auditState: {
+              status: "pending",
+              summary: "等实测绿灯后，由未参与写代码的异构模型做独立终审。",
+            },
+          });
+
+          const buildMediumLargeImplBrief = (activeModel: ModelSpecValue | undefined) =>
+            [
+              `你现在是编码执行官（第 ${cycle} 轮），请在隔离 worktree 分支中完成编码与基础自测。`,
+              `核心目标：${alignBrief.summary}`,
+              approvedOptionId
+                ? `用户拍板选项：${approvedOptionId}${approvedBusinessNote ? `（补充：${approvedBusinessNote}）` : ""}`
+                : "",
+              `详细技术任务书：\n${implementationBrief}`,
+              reworkFindings.length > 0
+                ? `上一轮终审必须修复的阻断问题：\n${reworkFindings.join("\n")}`
+                : "",
+              buildRoleDisciplinePromptBlock({
+                tier: executionPlan.effectiveTier,
+                phase: "build",
+                roleKind: "coder",
+                seatId: "coder",
+                model: activeModel,
+                seatPromptProfiles: config.seatPromptProfiles,
+                promptInjectScope: config.promptInjectScope,
+              }),
+              formatInterjectionBriefBlock(),
+              "",
+              "硬性收尾要求：",
+              "1. 所有改动必须全部 git add + git commit 提交到当前 worktree 分支，确保 git status 工作树完全干净（workingTreeClean: true）。",
+              "2. 返回真实的 worktreePath、branch 与最新完整 commitSha。",
+              "3. summary 与 subStepsSummary 用纯人话说明完成了什么（禁止堆原始命令）。",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+
+          const implOutcome = (yield* runAgentWithRecover({
+            baseStepName: `build/implement/${cycle}`,
+            stage: "隔离分支编码",
+            seatRole: "coder",
+            initialModel: coderModel,
+            initialThread: coderThread,
+            onAttemptModel: recordWriterModel,
+            validateResult: (val) => {
+              if (typeof val.worktreePath !== "string" || val.worktreePath.trim() === "") {
+                return "缺少隔离工作区路径（worktreePath）。";
+              }
+              if (typeof val.branch !== "string" || val.branch.trim() === "") {
+                return "缺少分支名称（branch）。";
+              }
+              if (!isValidGitSha(val.commitSha)) {
+                return `提交记录格式非法（commitSha=${String(val.commitSha)}）。`;
+              }
+              if (val.workingTreeClean !== true) {
+                return "工作树尚有未提交改动（workingTreeClean 必须为 true）。";
+              }
+              return null;
+            },
+            verifyOnDisk: ({ value, stepName }) =>
+              Effect.gen(function* () {
+                const check = yield* verifyWorktreeGitStep(
+                  stepName,
+                  String(value.worktreePath).trim(),
+                  String(value.commitSha).trim(),
+                );
+                return check.ok ? null : check.error;
+              }),
+            buildOptions: ({ activeModel, activeThread, attempt }) => {
+              const implBrief = buildMediumLargeImplBrief(activeModel);
+              if (activeThread !== undefined) {
+                return {
+                  thread: activeThread,
+                  brief: implBrief,
+                  timeout: config.agentTimeout,
+                  returns: BuildImplementOutputSchema,
+                };
+              }
+              const attemptBranch =
+                attempt === 0 ? worktreeBranch : `${worktreeBranch}-r${attempt}`;
+              const worktreeBaseRef =
+                !config.startFromOrigin && isValidGitSha(initRecord.initialBaseCommitSha)
+                  ? initRecord.initialBaseCommitSha!
+                  : resolvedBaseRef;
+              return {
+                project: config.project,
+                title: `编码官 · 隔离分支开发 C${cycle}`,
+                brief: implBrief,
+                ...(activeModel !== undefined ? { model: activeModel } : {}),
+                workspace:
+                  worktreePath !== null
+                    ? {
+                        type: "existing_worktree" as const,
+                        worktreePath,
+                        branch: currentBranch,
+                      }
+                    : {
+                        type: "worktree" as const,
+                        baseRef: worktreeBaseRef,
+                        branch: attemptBranch,
+                        ...(config.startFromOrigin ? { startFromOrigin: true } : {}),
+                      },
+                timeout: config.agentTimeout,
+                returns: BuildImplementOutputSchema,
+              };
+            },
+          })) as any;
+
+          coderThread = implOutcome.thread;
+          coderModel = implOutcome.model;
+          recordWriterModel(coderModel);
+
+          worktreePath = String(implOutcome.value.worktreePath).trim();
+          currentBranch = String(implOutcome.value.branch).trim();
+          currentCommitSha = String(implOutcome.value.commitSha).trim();
+          treeClean = true;
+          ceTestsPassedSha = null;
+          runtimePassedSha = null;
+          auditPassedSha = null;
+          latestBuildSummary = String(implOutcome.value.summary ?? "已完成独立分支代码实现");
+          latestBuildFilesChanged = Array.isArray(implOutcome.value.filesChanged)
+            ? implOutcome.value.filesChanged.map(String)
+            : [];
+
+          const baseCaptured = yield* captureBaseCommitOnce(worktreePath, cycle, currentBranch);
+          if (!baseCaptured) {
+            return yield* T3.stop(
+              `无法固化隔离分支 ${currentBranch} 的真实基线提交 SHA，已暂停任务以免生成不完整的终审与签收证据。`,
+            );
+          }
+
+          if (hasCE) {
+            yield* publishBuildViewV2({
+              cycle,
+              fixRound: 0,
+              implementState: {
+                status: "completed",
+                summary: latestBuildSummary,
+                threadId: coderThread?.threadId ?? null,
+                modelLabel: formatModelDisplay(coderModel),
+              },
+              ceState: {
+                status: "running",
+                summary: `正在把 ${ceChecklist.length} 个并发反例固化为零 sleep 的自动化防线测试。`,
+                threadId: coderThread?.threadId ?? null,
+                modelLabel: formatModelDisplay(coderModel),
+              },
+              verifyState: {
+                status: "pending",
+                summary: "等待并发反例防线测试通过后启动实测。",
+              },
+              auditState: {
+                status: "pending",
+                summary: "等待实测绿灯后进行异构终审。",
+              },
+            });
+
+            const ceBrief = [
+              `请在隔离 worktree（${worktreePath}，分支 ${currentBranch}）中将以下并发/边界反例固化为零 sleep 的确定性单元测试并跑通：`,
+              JSON.stringify(ceChecklist),
+              buildRoleDisciplinePromptBlock({
+                tier: executionPlan.effectiveTier,
+                phase: "build",
+                roleKind: "coder",
+                seatId: "coder",
+                model: coderModel,
+                seatPromptProfiles: config.seatPromptProfiles,
+                promptInjectScope: config.promptInjectScope,
+              }),
+              "完成后必须 git add + git commit 提交改动并确认工作树干净（workingTreeClean: true）且 allPassed: true。",
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+
+            const ceOutcome = (yield* runAgentWithRecover({
+              baseStepName: `build/ce-tests/${cycle}`,
+              stage: "并发反例防线测试",
+              seatRole: "coder",
+              initialModel: coderModel,
+              initialThread: coderThread,
+              onAttemptModel: recordWriterModel,
+              validateResult: (val) => {
+                if (!isValidGitSha(val.commitSha)) return "缺少有效的 commitSha。";
+                if (val.workingTreeClean !== true) return "反例测试完成后工作树未保持干净。";
+                if (val.allPassed !== true) return "反例防线单测尚未全部通过。";
+                return null;
+              },
+              verifyOnDisk: ({ value, stepName }) =>
+                Effect.gen(function* () {
+                  const check = yield* verifyWorktreeGitStep(
+                    stepName,
+                    worktreePath!,
+                    String(value.commitSha).trim(),
+                  );
+                  return check.ok ? null : check.error;
+                }),
+              buildOptions: ({ activeModel, activeThread }) =>
+                activeThread !== undefined
+                  ? {
+                      thread: activeThread,
+                      brief: ceBrief,
+                      timeout: config.agentTimeout,
+                      returns: BuildCeTestsOutputSchema,
+                    }
+                  : {
+                      project: config.project,
+                      title: `编码官 · 反例固化测试 C${cycle}`,
+                      brief: ceBrief,
+                      ...(activeModel !== undefined ? { model: activeModel } : {}),
+                      workspace: {
+                        type: "existing_worktree" as const,
+                        worktreePath: worktreePath!,
+                        branch: currentBranch,
+                      },
+                      timeout: config.agentTimeout,
+                      returns: BuildCeTestsOutputSchema,
+                    },
+            })) as any;
+
+            coderThread = ceOutcome.thread;
+            coderModel = ceOutcome.model;
+            recordWriterModel(coderModel);
+
+            const nextSha = String(ceOutcome.value.commitSha).trim();
+            if (nextSha !== currentCommitSha) {
+              currentCommitSha = nextSha;
+              runtimePassedSha = null;
+              auditPassedSha = null;
+            }
+            treeClean = true;
+            ceTestsPassedSha = currentCommitSha;
+          }
+        }
+
+        if (hasCE && ceTestsPassedSha !== currentCommitSha) {
+          return yield* T3.stop("并发反例防线尚未在当前提交快照上通过校验。");
+        }
+
+        // Focused / Full runtime verification (skipped ONLY if small did not escalate and already verified)
+        if (runtimePassedSha !== currentCommitSha) {
+          let runtimePassed = false;
+          for (let fixRound = 0; fixRound <= MAX_RUNTIME_FIX; fixRound++) {
+            lastFixRound = fixRound;
+            if (!treeClean || !isValidGitSha(currentCommitSha)) {
+              return yield* T3.stop("工作树状态异常或缺少有效提交快照，拒绝执行实测。");
+            }
+
+            yield* publishBuildViewV2({
+              cycle,
+              fixRound,
+              implementState: {
+                status: "completed",
+                summary: latestBuildSummary,
+                threadId: coderThread?.threadId ?? null,
+                modelLabel: formatModelDisplay(coderModel),
+              },
+              ...(hasCE
+                ? {
+                    ceState: {
+                      status: "completed" as const,
+                      summary: `已将 ${ceChecklist.length} 个并发反例固化为永久自动防线并通过。`,
+                      threadId: coderThread?.threadId ?? null,
+                      modelLabel: formatModelDisplay(coderModel),
+                    },
+                  }
+                : {}),
+              verifyState: {
+                status: "running",
+                summary:
+                  fixRound === 0
+                    ? executionPlan.escalated
+                      ? "已自动升档为标准验收，正在补跑聚焦验证与项目体检。"
+                      : "正在跑自动化检验、行为实测与项目体检。"
+                    : `正在执行第 ${fixRound}/${MAX_RUNTIME_FIX} 轮自动修复并复测。`,
+                threadId: coderThread?.threadId ?? null,
+                modelLabel: formatModelDisplay(coderModel),
+              },
+              auditState: {
+                status: "pending",
+                summary: "等待实测全绿后由异构模型独立验收。",
+              },
+            });
+
+            const verifyBrief = [
+              `现在进行第 ${cycle} 轮运行时验证与项目质量体检（第 ${fixRound}/${MAX_RUNTIME_FIX} 次）。`,
+              `工作区：${worktreePath}（分支 ${currentBranch}，当前提交 ${currentCommitSha}）。`,
+              `必跑验证计划：${dynamicPlan.verifyPlan.join("、")}`,
+              hasCE
+                ? "注意：必须同时确保前面固化的 CE 反例单测全数通过（ceTestsIncludedPassed: true）。"
+                : "",
+              buildRoleDisciplinePromptBlock({
+                tier: executionPlan.effectiveTier,
+                phase: "build",
+                roleKind: "coder",
+                seatId: "coder",
+                model: coderModel,
+                seatPromptProfiles: config.seatPromptProfiles,
+                promptInjectScope: config.promptInjectScope,
+              }),
+              fixRound < MAX_RUNTIME_FIX
+                ? "如遇测试、类型、i18n 或 lint 失败，直接在隔离 worktree 内修复并 git commit 干净提交；若全部通过请设 passed: true 且 workingTreeClean: true。"
+                : "这是最后 1 轮自动修复机会，务必核实全部验证通过并保证工作树干净。",
+              formatInterjectionBriefBlock(),
+            ]
+              .filter(Boolean)
+              .join("\n\n");
+
+            const verifyOutcome = (yield* runAgentWithRecover({
+              baseStepName: `build/runtime-verify/${cycle}/${fixRound}`,
+              stage: "真实场景实测与体检",
+              seatRole: "coder",
+              initialModel: coderModel,
+              initialThread: coderThread,
+              onAttemptModel: recordWriterModel,
+              validateResult: (val) => {
+                if (!isValidGitSha(val.commitSha)) return "缺少有效的 commitSha。";
+                if (val.workingTreeClean !== true) return "验证后工作树必须保持干净（已提交所有修复）。";
+                if (val.passed === true && hasCE && val.ceTestsIncludedPassed !== true) {
+                  return "存在数学验真反例时，必须确认反例单测随当前提交一同通过。";
+                }
+                return null;
+              },
+              verifyOnDisk: ({ value, stepName }) =>
+                Effect.gen(function* () {
+                  const check = yield* verifyWorktreeGitStep(
+                    stepName,
+                    worktreePath!,
+                    String(value.commitSha).trim(),
+                  );
+                  return check.ok ? null : check.error;
+                }),
+              buildOptions: ({ activeModel, activeThread }) =>
+                activeThread !== undefined
+                  ? {
+                      thread: activeThread,
+                      brief: verifyBrief,
+                      timeout: config.agentTimeout,
+                      returns: BuildRuntimeVerifyOutputSchema,
+                    }
+                  : {
+                      project: config.project,
+                      title: `编码官 · 实测体检 C${cycle}.F${fixRound}`,
+                      brief: verifyBrief,
+                      ...(activeModel !== undefined ? { model: activeModel } : {}),
+                      workspace: {
+                        type: "existing_worktree" as const,
+                        worktreePath: worktreePath!,
+                        branch: currentBranch,
+                      },
+                      timeout: config.agentTimeout,
+                      returns: BuildRuntimeVerifyOutputSchema,
+                    },
+            })) as any;
+
+            coderThread = verifyOutcome.thread;
+            coderModel = verifyOutcome.model;
+            recordWriterModel(coderModel);
+
+            const nextSha = String(verifyOutcome.value.commitSha).trim();
+            if (nextSha !== currentCommitSha) {
+              currentCommitSha = nextSha;
+              auditPassedSha = null;
+              if (hasCE) {
+                ceTestsPassedSha =
+                  verifyOutcome.value.ceTestsIncludedPassed === true ? currentCommitSha : null;
+              }
+            }
+            treeClean = true;
+
+            latestVerifyHighlights = Array.isArray(verifyOutcome.value.scenarioChecks)
+              ? verifyOutcome.value.scenarioChecks.map(
+                  (c: any) => `${c.passed ? "✓" : "✗"} ${String(c.label ?? "")}`,
+                )
+              : [];
+
+            if (
+              verifyOutcome.value.passed === true &&
+              (!hasCE || verifyOutcome.value.ceTestsIncludedPassed === true)
+            ) {
+              if (hasCE) {
+                ceTestsPassedSha = currentCommitSha;
+              }
+              runtimePassedSha = currentCommitSha;
+              runtimePassed = true;
+              break;
+            }
+          }
+
+          if (!runtimePassed) {
+            let exhaustedErrHint: string | undefined;
+            let shouldContinueNextCycle = false;
+            while (true) {
+              const exhaustedDecision = (yield* askRecovery({
+                failedStepPath: `build/runtime-verify/${cycle}/${lastFixRound}`,
+                stage: "自动修复复测已达 3 轮上限",
+                failureReason:
+                  cycle < executionPlan.maxAuditCycles
+                    ? "自动修复 3 轮后实测或体检仍未全部通过，可换模型重试、原模型进入下一返工轮、手动处理或中止。"
+                    : "自动修复与返工轮次均已达上限，仅可中止后人工检查分支。",
+                failedThread: coderThread,
+                currentModel: coderModel,
+                seatRole: "coder",
+                previousError: exhaustedErrHint,
+              })) as { readonly choice: string; readonly reason?: string };
+
+              if (exhaustedDecision.choice === "abort") {
+                return yield* T3.stop("自动修复已达上限，用户中止交付。");
+              }
+              if (exhaustedDecision.choice === "switch_model") {
+                const parsed = parseSwitchModelReason(exhaustedDecision.reason);
+                if (!parsed.ok) {
+                  exhaustedErrHint = parsed.err;
+                  continue;
+                }
+                if (cycle >= executionPlan.maxAuditCycles) {
+                  return yield* T3.stop("已达返工轮次上限，请检查隔离分支后重新发起任务。");
+                }
+                coderModel = parsed.model;
+                coderThread = undefined;
+                reworkFindings = ["自动修复 3 轮未通过，用户已更换编码模型接手下一轮修复与全量复测。"];
+                shouldContinueNextCycle = true;
+                break;
+              }
+              if (
+                exhaustedDecision.choice === "retry_same" ||
+                exhaustedDecision.choice === "human_takeover"
+              ) {
+                if (cycle >= executionPlan.maxAuditCycles) {
+                  return yield* T3.stop("已达返工轮次上限，请检查隔离分支后重新发起任务。");
+                }
+                reworkFindings =
+                  exhaustedDecision.choice === "human_takeover"
+                    ? ["用户已在隔离分支手动处理实测阻塞，请复核提交与全部检验。"]
+                    : ["自动修复 3 轮未通过，用户要求原模型进入下一返工轮重新排查并修复。"];
+                shouldContinueNextCycle = true;
+                break;
+              }
+            }
+            if (shouldContinueNextCycle) {
+              continue;
+            }
+          }
+        }
+
+        // 3.4 build/spec-audit/<cycle> — Enforce normalized heterogeneity (allow self_degraded ONLY for non-escalated small)
+        const allowSelfDegraded =
+          executionPlan.effectiveTier === "small" && !executionPlan.escalated;
+
+        const initialHetero = isAuditorHeterogeneous(
+          auditorModel,
+          actualWriters,
+          actualWriterNormalizedModels,
+        );
+        if (!initialHetero.heterogeneous && allowSelfDegraded) {
+          currentAuditMode = "self_degraded";
+        } else {
+          currentAuditMode = "heterogeneous";
+          while (
+            !isAuditorHeterogeneous(auditorModel, actualWriters, actualWriterNormalizedModels)
+              .heterogeneous
+          ) {
+            const forbidSet = new Set(actualWriters);
+            forbidSet.add(toModelKey(auditorModel));
+            const collisionDecision = (yield* askRecovery({
+              failedStepPath: `build/spec-audit/${cycle}`,
+              stage: "异构终审席位冲突拦截",
+              failureReason: `当前终审模型（${formatModelDisplay(auditorModel)}）与参与编码的模型相同或规范化模型名一致，为保证终审独立性，必须更换一位不同家族/型号的独立模型。`,
+              currentModel: auditorModel,
+              seatRole: "auditor",
+              forbidModelKeys: [...forbidSet],
+            })) as { readonly choice: string; readonly reason?: string };
+
+            if (collisionDecision.choice === "abort") {
+              return yield* T3.stop("异构终审席位冲突，用户中止任务。");
+            }
+            if (collisionDecision.choice === "switch_model") {
+              const parsed = parseSwitchModelReason(collisionDecision.reason);
+              if (parsed.ok) {
+                auditorModel = parsed.model;
+                auditorThread = undefined;
+              }
+            }
+          }
+        }
+        executionPlan = { ...executionPlan, auditMode: currentAuditMode };
+
+        yield* publishBuildViewV2({
+          cycle,
+          fixRound: lastFixRound,
+          implementState: {
+            status: "completed",
+            ...(usedMergedSmallStep ? { label: "编码与精准自测" } : {}),
+            summary: latestBuildSummary,
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+          },
+          ...(hasCE
+            ? {
+                ceState: {
+                  status: "completed" as const,
+                  summary: `已将 ${ceChecklist.length} 个并发反例固化为永久自动防线并通过。`,
+                  threadId: coderThread?.threadId ?? null,
+                  modelLabel: formatModelDisplay(coderModel),
+                },
+              }
+            : {}),
+          ...(!usedMergedSmallStep
+            ? {
+                verifyState: {
+                  status: "completed" as const,
+                  summary: "全部自动化检验与质量体检已通过。",
+                  threadId: coderThread?.threadId ?? null,
+                  modelLabel: formatModelDisplay(coderModel),
+                  subSteps: latestVerifyHighlights.map((label, idx) => ({
+                    id: `chk-${idx}`,
+                    label,
+                    status: "done",
+                  })),
+                },
+              }
+            : {}),
+          auditState: {
+            status: "running",
+            summary:
+              currentAuditMode === "self_degraded"
+                ? "未配置异构模型，正由当前模型以只读 Diff 快审方式执行轻量降级复核。"
+                : "正在由未参与写代码的异构模型在只读模式下逐条独立验收。",
+            threadId: auditorThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(auditorModel),
+          },
+        });
+
+        const auditBaseStep = `build/spec-audit/${cycle}`;
+        let auditResultVal: Record<string, any> | null = null;
+        let auditDecision: ReturnType<typeof evaluateAuditVerdictDecision> | null = null;
+
+        for (let attempt = 0; attempt <= MAX_RECOVER_PER_STEP; attempt++) {
+          if (!allowSelfDegraded) {
+            while (
+              !isAuditorHeterogeneous(auditorModel, actualWriters, actualWriterNormalizedModels)
+                .heterogeneous
+            ) {
+              const forbidSet = new Set(actualWriters);
+              forbidSet.add(toModelKey(auditorModel));
+              const collision = (yield* askRecovery({
+                failedStepPath: auditBaseStep,
+                stage: "异构终审席位冲突拦截",
+                failureReason: `所选终审模型（${formatModelDisplay(auditorModel)}）与编码写入模型相同或规范化名称重复，请换选独立异构模型。`,
+                currentModel: auditorModel,
+                seatRole: "auditor",
+                forbidModelKeys: [...forbidSet],
+              })) as { readonly choice: string; readonly reason?: string };
+              if (collision.choice === "abort") {
+                return yield* T3.stop("终审独立性校验未通过，用户中止。");
+              }
+              if (collision.choice === "switch_model") {
+                const parsed = parseSwitchModelReason(collision.reason);
+                if (parsed.ok) {
+                  auditorModel = parsed.model;
+                  auditorThread = undefined;
+                }
+              }
+            }
+          }
+
+          const auditStepName = guardStepName(
+            attempt === 0 ? auditBaseStep : `${auditBaseStep}/retry/${attempt}`,
+          );
+          const auditSchema =
+            executionPlan.effectiveTier === "large"
+              ? BuildSpecAuditLargeOutputV2Schema
+              : BuildSpecAuditOutputV2Schema;
+          const auditorDiscipline = buildRoleDisciplinePromptBlock({
+            tier: executionPlan.effectiveTier,
+            phase: "build",
+            roleKind: "auditor",
+            seatId: "auditor",
+            model: auditorModel,
+            seatPromptProfiles: config.seatPromptProfiles,
+            promptInjectScope: config.promptInjectScope,
+          });
+          const goalIndexList =
+            alignGoalPoints.length > 0
+              ? `对齐目标清单（goalIndex 从 0 开始）：\n${alignGoalPoints.map((g, idx) => `${idx}: ${g}`).join("\n")}`
+              : "";
+          const largeCoverageNote =
+            executionPlan.effectiveTier === "large"
+              ? "大型任务强制要求：必须在 requirementCoverage 中覆盖全部 goalIndex（0..N-1），每条须给出 status（verified/partial/missing）及本次真实改动或核验的 evidenceFiles（必须与磁盘 git diff --name-only 一致）。"
+              : "";
+
+          const auditBrief = [
+            currentAuditMode === "self_degraded"
+              ? `你是「轻量复核审阅官」（只读 Diff 快审模式，严禁修改任何文件），现在对第 ${cycle} 轮开发成果进行终审。`
+              : `你是「异构终审官」（只读规划/验收模式，严禁修改或新建任何文件），现在对第 ${cycle} 轮开发成果进行独立终审。`,
+            `工作区：${worktreePath}（分支 ${currentBranch}，基线提交 ${baseCommitSha ?? resolvedBaseRef}，唯一待审提交 ${currentCommitSha}）。`,
+            `用户目标：${alignBrief.summary}`,
+            goalIndexList,
+            `详细契约与任务书：\n${implementationBrief}`,
+            largeCoverageNote,
+            auditorDiscipline,
+            "三态裁决契约：",
+            "1. verdict 仅可取 \"approved\" | \"blocked\" | \"insufficient_evidence\"。",
+            "2. blockingFindings 仅放必须返工修复的阻断性问题；非阻断建议与风格优化一律放入 advisoryNotes。",
+            "3. 若关键逻辑或边界缺少可核验实证，必须设 verdict=\"insufficient_evidence\"，禁止放行。",
+            `4. reviewedCommitSha 必须精确等于 ${currentCommitSha}；summary 与 auditHighlights 请用纯人话表达。`,
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+
+          const auditAttempt = (yield* T3.agent.try(
+            auditStepName,
+            auditorThread !== undefined
+              ? {
+                  thread: auditorThread,
+                  brief: auditBrief,
+                  timeout: config.agentTimeout,
+                  returns: auditSchema,
+                }
+              : {
+                  project: config.project,
+                  title:
+                    currentAuditMode === "self_degraded"
+                      ? `终审官 · Diff 快审 C${cycle}`
+                      : `异构终审官 · 独立验收 C${cycle}`,
+                  brief: auditBrief,
+                  ...(auditorModel !== undefined ? { model: auditorModel } : {}),
+                  workspace: {
+                    type: "existing_worktree" as const,
+                    worktreePath: worktreePath!,
+                    branch: currentBranch,
+                  },
+                  interactionMode: "plan" as const,
+                  timeout: config.agentTimeout,
+                  returns: auditSchema,
+                },
+          )) as any;
+
+          let auditFailure: string | null =
+            auditAttempt.outcome === "failed" ? auditAttempt.reason : null;
+          let candidateDecision: ReturnType<typeof evaluateAuditVerdictDecision> | null = null;
+
+          if (auditAttempt.outcome === "done") {
+            const reviewed = String(auditAttempt.value.reviewedCommitSha ?? "").trim();
+            if (reviewed !== currentCommitSha) {
+              auditFailure = `终审核验的提交（${reviewed}）与当前最新提交（${currentCommitSha}）不一致。`;
+            } else {
+              const diskCheck = yield* verifyWorktreeGitStep(
+                auditStepName,
+                worktreePath!,
+                currentCommitSha,
+              );
+              if (!diskCheck.ok) {
+                auditFailure = diskCheck.error;
+              } else {
+                let diffNameOnlyFiles: ReadonlyArray<string> | null = null;
+                if (executionPlan.effectiveTier === "large") {
+                  const diffStep = (yield* T3.step(
+                    guardStepName(`git-check/audit-diff/${auditStepName}`),
+                    { returns: AuditDiffNameOnlySchema },
+                    Effect.sync(() => ({
+                      files: inspectWorktreeDiffNameOnlyOnDisk(
+                        worktreePath!,
+                        baseCommitSha,
+                        currentCommitSha,
+                      ),
+                    })),
+                  )) as { readonly files: ReadonlyArray<string> | null };
+                  diffNameOnlyFiles = diffStep.files;
+                }
+
+                candidateDecision = evaluateAuditVerdictDecision({
+                  tier: executionPlan.effectiveTier,
+                  verdict: auditAttempt.value.verdict as StewardAuditVerdictValue,
+                  blockingFindings: Array.isArray(auditAttempt.value.blockingFindings)
+                    ? auditAttempt.value.blockingFindings
+                    : [],
+                  advisoryNotes: Array.isArray(auditAttempt.value.advisoryNotes)
+                    ? auditAttempt.value.advisoryNotes
+                    : [],
+                  summary: String(auditAttempt.value.summary ?? ""),
+                  goalPoints: alignGoalPoints,
+                  requirementCoverage: Array.isArray(auditAttempt.value.requirementCoverage)
+                    ? auditAttempt.value.requirementCoverage
+                    : [],
+                  diffNameOnlyFiles,
+                });
+
+                if (
+                  candidateDecision.action === "recover_insufficient_evidence" &&
+                  (candidateDecision.crossCheckFailed || cycle >= executionPlan.maxAuditCycles)
+                ) {
+                  auditFailure = candidateDecision.failureReason ?? "终审判定证据不足，禁止放行。";
+                }
+              }
+            }
+          }
+
+          if (auditAttempt.outcome === "done" && auditFailure === null && candidateDecision !== null) {
+            auditorThread = auditAttempt.thread;
+            auditResultVal = auditAttempt.value;
+            auditDecision = candidateDecision;
+            break;
+          }
+
+          let errHint: string | undefined;
+          while (true) {
+            const decision = (yield* askRecovery({
+              failedStepPath: auditBaseStep,
+              stage: "异构终审",
+              failureReason: auditFailure ?? "终审未完成",
+              failedThread: auditAttempt.thread ?? auditorThread,
+              currentModel: auditorModel,
+              seatRole: "auditor",
+              forbidModelKeys: allowSelfDegraded ? [] : [...actualWriters],
+              previousError: errHint,
+            })) as { readonly choice: string; readonly reason?: string };
+
+            if (decision.choice === "abort") {
+              return yield* T3.stop("终审未放行，用户中止交付。");
+            }
+            if (decision.choice === "retry_same" || decision.choice === "human_takeover") {
+              auditorThread = auditAttempt.thread ?? auditorThread;
+              break;
+            }
+            if (decision.choice === "switch_model") {
+              const parsed = parseSwitchModelReason(decision.reason);
+              if (!parsed.ok) {
+                errHint = parsed.err;
+                continue;
+              }
+              const heteroCheck = isAuditorHeterogeneous(
+                parsed.model,
+                actualWriters,
+                actualWriterNormalizedModels,
+              );
+              if (!allowSelfDegraded && !heteroCheck.heterogeneous) {
+                errHint = "所选模型曾参与写代码或与写入模型规范化名称相同，必须更换为独立异构模型。";
+                continue;
+              }
+              auditorModel = parsed.model;
+              auditorThread = undefined;
+              currentAuditMode = heteroCheck.heterogeneous ? "heterogeneous" : "self_degraded";
+              executionPlan = { ...executionPlan, auditMode: currentAuditMode };
+              break;
+            }
+          }
+        }
+
+        if (auditResultVal === null || auditDecision === null) {
+          return yield* T3.stop("终审超出恢复次数限制。");
+        }
+
+        latestAuditSummary = String(auditResultVal.summary ?? "");
+        latestAuditHighlights = Array.isArray(auditResultVal.auditHighlights)
+          ? auditResultVal.auditHighlights.map(String)
+          : [];
+        if (auditDecision.advisoryNotes.length > 0) {
+          latestAdvisoryNotes = [...auditDecision.advisoryNotes];
+        }
+        latestAuditVerdict = auditDecision.effectiveVerdict;
+
+        if (auditDecision.action === "approve") {
+          auditPassedSha = currentCommitSha;
+          yield* publishBuildViewV2({
+            cycle,
+            fixRound: lastFixRound,
+            implementState: {
+              status: "completed",
+              ...(usedMergedSmallStep ? { label: "编码与精准自测" } : {}),
+              summary: latestBuildSummary,
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            ...(hasCE
+              ? {
+                  ceState: {
+                    status: "completed" as const,
+                    summary: `已将 ${ceChecklist.length} 个并发反例固化为永久自动防线并通过。`,
+                    threadId: coderThread?.threadId ?? null,
+                    modelLabel: formatModelDisplay(coderModel),
+                  },
+                }
+              : {}),
+            ...(!usedMergedSmallStep
+              ? {
+                  verifyState: {
+                    status: "completed" as const,
+                    summary: "全部自动化检验与质量体检已通过。",
+                    threadId: coderThread?.threadId ?? null,
+                    modelLabel: formatModelDisplay(coderModel),
+                  },
+                }
+              : {}),
+            auditState: {
+              status: "completed",
+              summary:
+                latestAuditSummary ||
+                (currentAuditMode === "self_degraded"
+                  ? "轻量 Diff 快审完成（同源降级提醒已附带至报告）。"
+                  : "异构终审已逐条核对完毕，实现与定稿方案完全对齐。"),
+              threadId: auditorThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(auditorModel),
+            },
+          });
+          break;
+        }
+
+        // Rework (blocked, blockingFindings > 0, or insufficient_evidence on cycle < maxAuditCycles)
+        reworkFindings = [...auditDecision.reworkFindings];
+
+        if (cycle >= executionPlan.maxAuditCycles) {
+          return yield* T3.stop(
+            `已达返工轮次上限（${executionPlan.maxAuditCycles} 轮），终审仍未放行（verdict=${auditDecision.effectiveVerdict}）：${reworkFindings.join("；")}`,
+          );
+        }
+
+        yield* publishBuildViewV2({
+          cycle,
+          fixRound: lastFixRound,
+          implementState: {
+            status: "completed",
+            ...(usedMergedSmallStep ? { label: "编码与精准自测" } : {}),
+            summary: latestBuildSummary,
+            threadId: coderThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(coderModel),
+          },
+          ...(hasCE
+            ? {
+                ceState: {
+                  status: "completed" as const,
+                  summary: `第 ${cycle} 轮反例单测已完成，返工后将针对新提交重新校验。`,
+                  threadId: coderThread?.threadId ?? null,
+                  modelLabel: formatModelDisplay(coderModel),
+                },
+              }
+            : {}),
+          ...(!usedMergedSmallStep
+            ? {
+                verifyState: {
+                  status: "completed" as const,
+                  summary: `第 ${cycle} 轮实测已通过，返工提交后将重新执行复测。`,
+                  threadId: coderThread?.threadId ?? null,
+                  modelLabel: formatModelDisplay(coderModel),
+                },
+              }
+            : {}),
+          auditState: {
+            status: "rework",
+            summary:
+              auditDecision.effectiveVerdict === "insufficient_evidence"
+                ? `终审判定证据不足（insufficient_evidence），正在进入第 ${cycle + 1} 轮补证返工。`
+                : `终审提出 ${reworkFindings.length} 项阻断意见，正在进入第 ${cycle + 1} 轮返工修复。`,
+            threadId: auditorThread?.threadId ?? null,
+            modelLabel: formatModelDisplay(auditorModel),
+          },
+        });
+      }
+
+      const finalHeteroAllowed =
+        executionPlan.effectiveTier === "small" &&
+        !executionPlan.escalated &&
+        currentAuditMode === "self_degraded";
+
+      if (
+        !treeClean ||
+        !isValidGitSha(currentCommitSha) ||
+        runtimePassedSha !== currentCommitSha ||
+        auditPassedSha !== currentCommitSha ||
+        latestAuditVerdict !== "approved" ||
+        (hasCE && ceTestsPassedSha !== currentCommitSha) ||
+        (!finalHeteroAllowed &&
+          !isAuditorHeterogeneous(auditorModel, actualWriters, actualWriterNormalizedModels)
+            .heterogeneous)
+      ) {
+        return yield* T3.stop("验收证据链不完整或工作树未干净，拒绝进入交付汇报。");
+      }
+
+      // ======================================================================
+      // Phase 4: Honest Report from Disk Diff, Signoff & Plan-Gated Delivery
+      // ======================================================================
+      const assembled = (yield* T3.step(
+        guardStepName(`report/assemble/${settledCycle}`),
+        { returns: ReportAssembleV2Schema },
+        Effect.sync(() => {
+          const diskDiff = inspectWorktreeDiffOnDisk(
+            worktreePath!,
+            baseCommitSha,
+            currentCommitSha,
+          );
+          const deliveredFiles: ReadonlyArray<DeliveredFileValue> = diskDiff.ok
+            ? diskDiff.files
+            : latestBuildFilesChanged.map((p) => ({
+                path: normalizeGitPath(p),
+                status: "M",
+                additions: 0,
+                deletions: 0,
+                category: classifyDeliveredFileCategory(p),
+              }));
+          const changedFiles = deliveredFiles.map((f) => f.path);
+          return {
+            cycle: settledCycle,
+            allPassed: true,
+            filesChangedCount: deliveredFiles.length,
+            interceptedCount: interceptedRisksCount + ceChecklist.length,
+            changedFiles: [...changedFiles],
+            deliveredFiles: [...deliveredFiles],
+            advisoryNotes: [...latestAdvisoryNotes],
+            auditMode: currentAuditMode,
+            auditVerdict: latestAuditVerdict ?? "approved",
+            baseRef: resolvedBaseRef,
+            baseCommitSha,
+          };
+        }),
+      )) as {
+        readonly cycle: number;
+        readonly allPassed: boolean;
+        readonly filesChangedCount: number;
+        readonly interceptedCount: number;
+        readonly changedFiles: ReadonlyArray<string>;
+        readonly deliveredFiles: ReadonlyArray<DeliveredFileValue>;
+        readonly advisoryNotes: ReadonlyArray<string>;
+        readonly auditMode: StewardAuditModeValue;
+        readonly auditVerdict: StewardAuditVerdictValue;
+        readonly baseRef: string;
+        readonly baseCommitSha: string | null;
+      };
+
+      const isSelfDegraded = assembled.auditMode === "self_degraded";
+      const trustCards = [
+        {
+          key: "logic",
+          label: "逻辑与边界",
+          statusLabel: hasCE
+            ? "全部通过"
+            : executionPlan.effectiveTier === "small"
+              ? "精准已验"
+              : "已通过",
+          detail: hasCE
+            ? `已拦截并设防 ${ceChecklist.length} 个并发边界`
+            : executionPlan.effectiveTier === "small"
+              ? "轻量档跳过重型建模，已完成编码与精准自测"
+              : "核心逻辑与实现契约校验通过",
+          passed: true,
+        },
+        {
+          key: "behavior",
+          label: "实测与验证",
+          statusLabel: "全部达标",
+          detail: latestVerifyHighlights[0] ?? "自动化验证与核心场景检查通过",
+          passed: true,
+        },
+        {
+          key: "hygiene",
+          label: "工作区与体检",
+          statusLabel: "全部绿灯",
+          detail: "工作树完全干净，磁盘真实提交已核验",
+          passed: true,
+        },
+        {
+          key: "audit",
+          label: isSelfDegraded ? "轻量同源终审（降级）" : "异构模型终审",
+          statusLabel: isSelfDegraded ? "同源快审提醒" : "一致通过",
+          detail: isSelfDegraded
+            ? "未配置异构模型，由同源模型完成只读 Diff 快审（建议人工快速抽检关键改动）"
+            : latestAuditHighlights[0] ?? "独立异构模型确认与定稿方案完全对齐",
+          passed: !isSelfDegraded,
+        },
+      ];
+
+      const residualRisks: Array<string> = [];
+      if (isSelfDegraded) {
+        residualRisks.push(
+          "轻量任务未配置异构终审模型，本次终审以降级同源只读 Diff 快审方式放行，建议签收前快速复核关键逻辑。",
+        );
+      }
+
+      const reportBaseView = {
+        cycle: assembled.cycle,
+        allPassed: true,
+        delivered: false,
+        deliveredSha: null as string | null,
+        commitSha: currentCommitSha,
+        worktreePath,
+        branch: currentBranch,
+        filesChangedCount: assembled.filesChangedCount,
+        interceptedCount: assembled.interceptedCount,
+        trustCards,
+        highlights: [
+          latestBuildSummary,
+          ...(latestAuditSummary ? [latestAuditSummary] : []),
+        ].filter(Boolean),
+        changedFiles: assembled.changedFiles,
+        residualRisks,
+        signoffChoice: null as string | null,
+        baseRef: assembled.baseRef,
+        baseCommitSha: assembled.baseCommitSha,
+        deliveredFiles: assembled.deliveredFiles,
+        advisoryNotes: assembled.advisoryNotes,
+        auditMode: assembled.auditMode,
+        auditVerdict: assembled.auditVerdict,
+        executionPlan,
+      };
+
+      const reportThreadIds = [
+        ...(coderThread ? [coderThread.threadId] : []),
+        ...(auditorThread ? [auditorThread.threadId] : []),
+      ];
+
+      yield* writeViewChunks("report", reportBaseView, reportThreadIds);
+
+      const signoffAsk = yield* T3.ask(guardStepName(`signoff/${settledCycle}`), {
+        title: isSelfDegraded
+          ? "验收集成完成（含同源降级快审提醒），请确认签收交付"
+          : "全部验收已绿灯，请确认签收交付",
+        kind: "signoff",
+        choices: [
+          { value: "accept_pr", description: "满意，签收并保留分支准备提交评审" },
+          { value: "accept_local", description: "满意，签收并保留在本地隔离分支" },
+          { value: "cancel", description: "暂不签收，中止交付" },
+        ],
+        timeout: DEFAULT_GATE_TIMEOUT,
+        data: {
+          cycle: settledCycle,
+          branch: currentBranch,
+          worktreePath,
+          commitSha: currentCommitSha,
+          filesChangedCount: assembled.filesChangedCount,
+          interceptedCount: assembled.interceptedCount,
+          baseRef: assembled.baseRef,
+          baseCommitSha: assembled.baseCommitSha,
+          advisoryNotes: assembled.advisoryNotes,
+          auditMode: assembled.auditMode,
+        },
+      });
+
+      if (Option.isNone(signoffAsk)) {
+        return yield* T3.stop("签收确认超时，未执行最终交付。");
+      }
+
+      const signoffChoice = String(signoffAsk.value.choice ?? "");
+      if (signoffChoice !== "accept_pr" && signoffChoice !== "accept_local") {
+        return yield* T3.stop("用户未签收交付，分支结果已安全保留在隔离工作区。");
+      }
+
+      const lateInterjections = yield* drainInterjections(`signoff/${settledCycle}/final`, {
+        allowModelOverride: false,
+      });
+      if (lateInterjections.length > 0) {
+        const lateConfirm = yield* T3.ask(guardStepName(`signoff/${settledCycle}/late-check`), {
+          title: `收到 ${lateInterjections.length} 条补充插话，是否仍按当前状态签收？`,
+          kind: "signoff",
+          choices: [
+            { value: "confirm_deliver", description: "已阅，仍按当前绿灯版本签收交付" },
+            { value: "abort", description: "暂停交付，我要先处理补充意见" },
+          ],
+          timeout: DEFAULT_GATE_TIMEOUT,
+          data: {
+            cycle: settledCycle,
+            lateInterjections: lateInterjections.map((x) => x.text),
+            baseRef: assembled.baseRef,
+            baseCommitSha: assembled.baseCommitSha,
+            advisoryNotes: assembled.advisoryNotes,
+            auditMode: assembled.auditMode,
+          },
+        });
+        const extraLate = yield* drainInterjections(`signoff/${settledCycle}/late-final`, {
+          allowModelOverride: false,
+        });
+        if (extraLate.length > 0) {
+          return yield* T3.stop(
+            `签收确认期间又收到 ${extraLate.length} 条新插话，为避免静默丢失已暂停交付。`,
+          );
+        }
+        if (Option.isNone(lateConfirm) || lateConfirm.value.choice !== "confirm_deliver") {
+          return yield* T3.stop("收到用户最新插话，已暂停最终交付。");
+        }
+      }
+      interjectClosed = true;
+
+      const delivery = (yield* T3.step(
+        guardStepName(`report/deliver/${settledCycle}`),
+        { returns: DeliverGateV2Schema },
+        Effect.sync(() => {
+          if (
+            !isPhase2Satisfied(executionPlan, {
+              alignConfirmed,
+              decisionApproved,
+              designCompletedWithoutGate,
+            })
+          ) {
+            throw new Error(
+              "Inv_EvidenceFreshnessAndGatedDelivery violated: align/design plan prerequisites missing.",
+            );
+          }
+          if (!treeClean || !isValidGitSha(currentCommitSha) || !worktreePath) {
+            throw new Error(
+              "Inv_EvidenceFreshnessAndGatedDelivery violated: dirty tree or missing commitSha.",
+            );
+          }
+          const finalDiskCheck = inspectWorktreeGitOnDisk(worktreePath);
+          if (
+            !finalDiskCheck.ok ||
+            !finalDiskCheck.clean ||
+            finalDiskCheck.headSha !== currentCommitSha
+          ) {
+            throw new Error(
+              `Inv_EvidenceFreshnessAndGatedDelivery violated: disk git check failed (${finalDiskCheck.error ?? `clean=${String(finalDiskCheck.clean)} head=${String(finalDiskCheck.headSha)} expected=${currentCommitSha}`}).`,
+            );
+          }
+          if (
+            runtimePassedSha !== currentCommitSha ||
+            auditPassedSha !== currentCommitSha ||
+            latestAuditVerdict !== "approved"
+          ) {
+            throw new Error(
+              "Inv_EvidenceFreshnessAndGatedDelivery violated: stale verification SHA or unapproved verdict.",
+            );
+          }
+          if (hasCE && ceTestsPassedSha !== currentCommitSha) {
+            throw new Error("Inv_EvidenceFreshnessAndGatedDelivery violated: stale CE test SHA.");
+          }
+          const allowDegraded =
+            executionPlan.effectiveTier === "small" &&
+            !executionPlan.escalated &&
+            currentAuditMode === "self_degraded";
+          if (
+            !allowDegraded &&
+            !isAuditorHeterogeneous(auditorModel, actualWriters, actualWriterNormalizedModels)
+              .heterogeneous
+          ) {
+            throw new Error("Inv_AuditIndependence violated: auditor is not heterogeneous.");
+          }
+          if (!interjectClosed) {
+            throw new Error("Inv_InterjectionNoSilentLoss violated: interjections not closed.");
+          }
+          return {
+            deliveredSha: currentCommitSha,
+            worktreePath,
+            branch: currentBranch,
+            signoffChoice,
+            deliveredAtIso: new Date().toISOString(),
+          };
+        }),
+      )) as {
+        readonly deliveredSha: string;
+        readonly worktreePath: string;
+        readonly branch: string;
+        readonly signoffChoice: string;
+        readonly deliveredAtIso: string;
+      };
+
+      yield* writeViewChunks(
+        "report",
+        {
+          ...reportBaseView,
+          delivered: true,
+          deliveredSha: delivery.deliveredSha,
+          signoffChoice: delivery.signoffChoice,
+          deliveredAtIso: delivery.deliveredAtIso,
+        },
+        reportThreadIds,
+      );
+
+      return {
+        version: WORKFLOW_VERSION_V2,
+        runId: run.id,
+        project: config.project,
+        requirement: config.requirement,
+        worktreePath: delivery.worktreePath,
+        branch: delivery.branch,
+        deliveredSha: delivery.deliveredSha,
+        signoffChoice: delivery.signoffChoice,
+        actualWriters: [...actualWriters],
+        auditorModelKey: toModelKey(auditorModel),
+        cycle: settledCycle,
+        baseRef: assembled.baseRef,
+        baseCommitSha: assembled.baseCommitSha,
+        effectiveTier: executionPlan.effectiveTier,
+        auditMode: assembled.auditMode,
+      };
+    }),
+);
+
+export const __chiefStewardInternal = {
+  WORKFLOW_NAME,
+  WORKFLOW_VERSION,
+  WORKFLOW_VERSION_V2,
+  PROMPT_PACK_FRONTIER,
+  PROMPT_PACK_DOMESTIC_EXPLORATORY,
+  PROMPT_PACK_DOMESTIC_CHECKLIST,
+  definition: chiefStewardV1,
+  definitionV1: chiefStewardV1,
+  definitionV2: chiefStewardV2,
+  definitions: [chiefStewardV1, chiefStewardV2],
+  schemas: {
+    PayloadSchema,
+    PayloadV2Schema,
+    ResultSchema,
+    ResultV2Schema,
+    ScopeSignalsSchema,
+    ExecutionPlanSchema,
+    AlignBriefOutputV2Schema,
+    MediumDesignOutputSchema,
+    BuildImplementVerifyOutputSchema,
+    BuildSpecAuditOutputV2Schema,
+    BuildSpecAuditLargeOutputV2Schema,
+    EscalationCheckSchema,
+    DeliveredFileSchema,
+    ReportAssembleV2Schema,
+  },
+  normalizePayload,
+  normalizePayloadV2,
+  sanitizeScopeSignals,
+  computeFloorTier,
+  maxStewardTier,
+  resolveInitialRecommendedTier,
+  parseAlignConfirmAnswer,
+  resolveConfirmedTier,
+  buildExecutionPlan,
+  isPhase2Satisfied,
+  normalizeStewardModelTail,
+  resolveAutoPromptPackId,
+  resolveEffectivePromptPackId,
+  buildRoleDisciplinePromptBlock,
+  isAuditorHeterogeneous,
+  classifyDeliveredFileCategory,
+  isExcludedFromProdLines,
+  isDependencyPath,
+  isSensitiveEscalationPath,
+  parseGitRawNumstatZ,
+  analyzeMidFlightEscalation,
+  validateLargeAuditCoverage,
+  evaluateAuditVerdictDecision,
+  resolveBaseGitContextOnDisk,
+  captureWorktreeBaseCommitOnDisk,
+  inspectWorktreeDiffOnDisk,
+  inspectWorktreeDiffNameOnlyOnDisk,
+};
+
+export default [chiefStewardV1, chiefStewardV2];

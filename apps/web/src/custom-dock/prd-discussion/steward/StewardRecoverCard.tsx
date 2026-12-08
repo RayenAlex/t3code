@@ -130,15 +130,15 @@ export function StewardRecoverCard({
   return (
     <section
       data-steward-recover-card={questionKey}
-      className="flex flex-col gap-3 rounded-xl border border-warning/45 bg-warning/8 p-4"
+      className="flex flex-col gap-3.5 rounded-xl border border-warning/45 bg-warning/8 p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
+        <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <AlertTriangle className="size-4 shrink-0 text-warning-foreground" />
           <span>{copy.stewardRecoverHeading.replace("{stage}", data?.stage ?? "")}</span>
         </div>
         {data !== null && (
-          <Badge size="sm" variant="warning">
+          <Badge variant="warning">
             {copy.stewardRecoverAttemptBadge
               .replace("{attempt}", String(data.attemptCount))
               .replace("{max}", String(data.maxRecover))}
@@ -146,25 +146,25 @@ export function StewardRecoverCard({
         )}
       </div>
 
-      <p className="text-xs leading-relaxed text-foreground">{formattedReason}</p>
+      <p className="text-sm leading-relaxed text-foreground">{formattedReason}</p>
 
-      {data?.previousError && <p className="text-xs text-destructive">{data.previousError}</p>}
+      {data?.previousError && <p className="text-sm text-destructive">{data.previousError}</p>}
 
       {!canAnswer && (
-        <div className="text-xs text-warning-foreground">{copy.stewardPermissionDenied}</div>
+        <div className="text-sm text-warning-foreground">{copy.stewardPermissionDenied}</div>
       )}
 
       {error !== null && (
         <div
           role="alert"
-          className="rounded-lg border border-destructive/35 bg-destructive/8 px-3 py-2 text-xs text-destructive"
+          className="rounded-lg border border-destructive/35 bg-destructive/8 px-3.5 py-2.5 text-sm text-destructive"
         >
           {error}
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-        <div className="flex flex-col gap-2 rounded-lg border border-border bg-card p-3">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
           <SeatModelPicker
             environmentId={environmentId}
             value={selectedModel}
@@ -178,11 +178,11 @@ export function StewardRecoverCard({
             ariaLabel={copy.stewardRecoverPickerLabel}
           />
           {selectedCollision && (
-            <p className="text-2xs text-destructive">{copy.stewardRecoverCollisionError}</p>
+            <p className="text-xs text-destructive">{copy.stewardRecoverCollisionError}</p>
           )}
           <Button
             type="button"
-            size="xs"
+            size="sm"
             variant="outline"
             disabled={!canAnswer || submitting || selectedModel === undefined || selectedCollision}
             onClick={() => void submitChoice("switch_model")}
@@ -192,11 +192,11 @@ export function StewardRecoverCard({
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3">
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3.5">
           {!currentModelCollides && (
             <Button
               type="button"
-              size="xs"
+              size="sm"
               variant="outline"
               disabled={!canAnswer || submitting}
               onClick={() => void submitChoice("retry_same")}
@@ -211,7 +211,7 @@ export function StewardRecoverCard({
             onOpenThread !== undefined && (
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="outline"
                 onClick={() =>
                   onOpenThread({
@@ -231,7 +231,7 @@ export function StewardRecoverCard({
           {!currentModelCollides && (
             <Button
               type="button"
-              size="xs"
+              size="sm"
               variant="default"
               disabled={!canAnswer || submitting}
               onClick={() => void submitChoice("human_takeover")}
@@ -243,7 +243,7 @@ export function StewardRecoverCard({
 
           <Button
             type="button"
-            size="xs"
+            size="sm"
             variant="destructive-outline"
             disabled={!canAnswer || submitting}
             onClick={() => void submitChoice("abort")}

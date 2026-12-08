@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import { ModelSpec } from "../schemas";
 
 export const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
+export const CHIEF_STEWARD_LATEST_VERSION = 2;
 export const CHIEF_STEWARD_TEAM_CONFIG_KEY = "chief-steward/team-config/default";
 
 export const StewardViewStage = Schema.Literals(["plan", "align", "design", "build", "report"]);
@@ -11,6 +12,80 @@ export type StewardViewStage = typeof StewardViewStage.Type;
 
 export type StewardJourneyStage = "align" | "design" | "build" | "report";
 export type StewardRunPhase = StewardJourneyStage | "done" | "cancelled";
+
+export const StewardTier = Schema.Literals(["small", "medium", "large"]);
+export type StewardTier = typeof StewardTier.Type;
+
+export const StewardRequestedTier = Schema.Literals(["auto", "small", "medium", "large"]);
+export type StewardRequestedTier = typeof StewardRequestedTier.Type;
+
+export const StewardPromptProfile = Schema.Literals([
+  "auto",
+  "frontier",
+  "domestic-exploratory",
+  "domestic-checklist",
+  "off",
+]);
+export type StewardPromptProfile = typeof StewardPromptProfile.Type;
+
+export const StewardPromptInjectScope = Schema.Literals(["build_audit", "all"]);
+export type StewardPromptInjectScope = typeof StewardPromptInjectScope.Type;
+
+export const StewardAuditVerdict = Schema.Literals([
+  "approved",
+  "blocked",
+  "insufficient_evidence",
+]);
+export type StewardAuditVerdict = typeof StewardAuditVerdict.Type;
+
+export const StewardAuditMode = Schema.Literals(["heterogeneous", "self_degraded"]);
+export type StewardAuditMode = typeof StewardAuditMode.Type;
+
+export const StewardScopeSignals = Schema.Struct({
+  estimatedFiles: Schema.Number,
+  crossModule: Schema.Boolean,
+  touchesAuthOrSecurity: Schema.Boolean,
+  touchesConcurrencyOrStateMachine: Schema.Boolean,
+  touchesBillingOrMigration: Schema.Boolean,
+  touchesPublicContract: Schema.Boolean,
+  summary: Schema.optional(Schema.String),
+});
+export type StewardScopeSignals = typeof StewardScopeSignals.Type;
+
+export const StewardExecutionPlan = Schema.Struct({
+  requestedTier: StewardRequestedTier,
+  effectiveTier: StewardTier,
+  floorTier: StewardTier,
+  userDowngraded: Schema.optional(Schema.Boolean),
+  skipAlignConfirm: Schema.Boolean,
+  designSkipped: Schema.Boolean,
+  decisionGateRequired: Schema.Boolean,
+  activeReviewerIds: Schema.Array(Schema.String),
+  crossReview: Schema.Boolean,
+  formalVerify: Schema.Boolean,
+  maxAuditCycles: Schema.Number,
+  escalated: Schema.Boolean,
+  escalationReason: Schema.optional(Schema.NullOr(Schema.String)),
+  escalationMode: Schema.optional(
+    Schema.NullOr(Schema.Literals(["auto_verify_audit", "paused_confirm"])),
+  ),
+  auditMode: Schema.optional(StewardAuditMode),
+  baseRef: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+});
+export type StewardExecutionPlan = typeof StewardExecutionPlan.Type;
+
+export const StewardDeliveredFile = Schema.Struct({
+  path: Schema.String,
+  previousPath: Schema.optional(Schema.NullOr(Schema.String)),
+  status: Schema.String,
+  additions: Schema.Number,
+  deletions: Schema.Number,
+  binary: Schema.optional(Schema.Boolean),
+  category: Schema.Literals(["production", "test", "config"]),
+});
+export type StewardDeliveredFile = typeof StewardDeliveredFile.Type;
 
 export const StewardAttachedThread = Schema.Struct({
   threadId: Schema.String,
@@ -39,6 +114,8 @@ export const StewardTeamConfig = Schema.Struct({
   coder: Schema.optional(ModelSpec),
   auditor: Schema.optional(ModelSpec),
   reviewers: Schema.Array(StewardReviewerSeat),
+  seatPromptProfiles: Schema.optional(Schema.Record(Schema.String, StewardPromptProfile)),
+  promptInjectScope: Schema.optional(StewardPromptInjectScope),
 });
 export type StewardTeamConfig = typeof StewardTeamConfig.Type;
 
@@ -49,6 +126,8 @@ export const StewardDynamicPlan = Schema.Struct({
   tlaScope: Schema.optional(Schema.String),
   verifyPlan: Schema.Array(Schema.String),
   rationale: Schema.String,
+  executionPlan: Schema.optional(StewardExecutionPlan),
+  scopeSignals: Schema.optional(StewardScopeSignals),
 });
 export type StewardDynamicPlan = typeof StewardDynamicPlan.Type;
 
@@ -65,6 +144,10 @@ export const StewardAlignViewPayload = Schema.Struct({
   attachedThreads: Schema.optional(Schema.Array(StewardAttachedThread)),
   attachedFiles: Schema.optional(Schema.Array(StewardAttachedFile)),
   threadId: Schema.optional(Schema.NullOr(Schema.String)),
+  executionPlan: Schema.optional(StewardExecutionPlan),
+  scopeSignals: Schema.optional(StewardScopeSignals),
+  baseRef: Schema.optional(Schema.String),
+  startFromOrigin: Schema.optional(Schema.Boolean),
 });
 export type StewardAlignViewPayload = typeof StewardAlignViewPayload.Type;
 
@@ -101,6 +184,7 @@ export const StewardDesignViewPayload = Schema.Struct({
   selectedOptionId: Schema.NullOr(Schema.String),
   approved: Schema.Boolean,
   threadIds: Schema.Array(Schema.String),
+  skipped: Schema.optional(Schema.Boolean),
 });
 export type StewardDesignViewPayload = typeof StewardDesignViewPayload.Type;
 
@@ -117,6 +201,7 @@ export const StewardBuildStepEntry = Schema.Struct({
   summary: Schema.String,
   threadId: Schema.NullOr(Schema.String),
   modelLabel: Schema.optional(Schema.NullOr(Schema.String)),
+  label: Schema.optional(Schema.String),
   subSteps: Schema.optional(Schema.Array(StewardBuildSubStep)),
 });
 export type StewardBuildStepEntry = typeof StewardBuildStepEntry.Type;
@@ -134,6 +219,14 @@ export const StewardBuildViewPayload = Schema.Struct({
   runtimePassedSha: Schema.NullOr(Schema.String),
   auditPassedSha: Schema.NullOr(Schema.String),
   steps: Schema.Array(StewardBuildStepEntry),
+  baseRef: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  executionPlan: Schema.optional(StewardExecutionPlan),
+  escalated: Schema.optional(Schema.Boolean),
+  escalationReason: Schema.optional(Schema.NullOr(Schema.String)),
+  auditVerdict: Schema.optional(Schema.NullOr(StewardAuditVerdict)),
+  auditMode: Schema.optional(StewardAuditMode),
+  advisoryNotes: Schema.optional(Schema.Array(Schema.String)),
 });
 export type StewardBuildViewPayload = typeof StewardBuildViewPayload.Type;
 
@@ -162,6 +255,13 @@ export const StewardReportViewPayload = Schema.Struct({
   residualRisks: Schema.Array(Schema.String),
   signoffChoice: Schema.NullOr(Schema.String),
   deliveredAtIso: Schema.optional(Schema.String),
+  baseRef: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  deliveredFiles: Schema.optional(Schema.Array(StewardDeliveredFile)),
+  advisoryNotes: Schema.optional(Schema.Array(Schema.String)),
+  auditMode: Schema.optional(StewardAuditMode),
+  auditVerdict: Schema.optional(Schema.NullOr(StewardAuditVerdict)),
+  executionPlan: Schema.optional(StewardExecutionPlan),
 });
 export type StewardReportViewPayload = typeof StewardReportViewPayload.Type;
 
@@ -184,6 +284,13 @@ export const StewardAlignQuestionData = Schema.Struct({
   assumptions: Schema.Array(Schema.String),
   outOfScope: Schema.Array(Schema.String),
   planRationale: Schema.optional(Schema.String),
+  requestedTier: Schema.optional(StewardRequestedTier),
+  recommendedTier: Schema.optional(StewardTier),
+  floorTier: Schema.optional(StewardTier),
+  scopeSignals: Schema.optional(StewardScopeSignals),
+  baseRef: Schema.optional(Schema.String),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+  skipAlignOverridden: Schema.optional(Schema.Boolean),
 });
 export type StewardAlignQuestionData = typeof StewardAlignQuestionData.Type;
 
@@ -196,6 +303,20 @@ export const StewardDecisionQuestionData = Schema.Struct({
 });
 export type StewardDecisionQuestionData = typeof StewardDecisionQuestionData.Type;
 
+export const StewardEscalationQuestionData = Schema.Struct({
+  reason: Schema.String,
+  triggerKind: Schema.Literals(["size", "sensitive_path", "skip_align_exceeded"]),
+  fromTier: StewardTier,
+  toTier: StewardTier,
+  filesChangedCount: Schema.Number,
+  prodLinesChanged: Schema.Number,
+  sensitivePaths: Schema.Array(Schema.String),
+  hasDependencyChange: Schema.Boolean,
+  baseCommitSha: Schema.NullOr(Schema.String),
+  currentCommitSha: Schema.NullOr(Schema.String),
+});
+export type StewardEscalationQuestionData = typeof StewardEscalationQuestionData.Type;
+
 export const StewardSignoffQuestionData = Schema.Struct({
   cycle: Schema.Number,
   branch: Schema.optional(Schema.String),
@@ -204,6 +325,10 @@ export const StewardSignoffQuestionData = Schema.Struct({
   filesChangedCount: Schema.optional(Schema.Number),
   interceptedCount: Schema.optional(Schema.Number),
   lateInterjections: Schema.optional(Schema.Array(Schema.String)),
+  baseRef: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  advisoryNotes: Schema.optional(Schema.Array(Schema.String)),
+  auditMode: Schema.optional(StewardAuditMode),
 });
 export type StewardSignoffQuestionData = typeof StewardSignoffQuestionData.Type;
 
@@ -237,6 +362,10 @@ export const StewardRunResult = Schema.Struct({
   actualWriters: Schema.Array(Schema.String),
   auditorModelKey: Schema.String,
   cycle: Schema.Number,
+  baseRef: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  effectiveTier: Schema.optional(StewardTier),
+  auditMode: Schema.optional(StewardAuditMode),
 });
 export type StewardRunResult = typeof StewardRunResult.Type;
 
@@ -251,6 +380,9 @@ export const decodeStewardAlignQuestionOption =
   Schema.decodeUnknownOption(StewardAlignQuestionData);
 export const decodeStewardDecisionQuestionOption = Schema.decodeUnknownOption(
   StewardDecisionQuestionData,
+);
+export const decodeStewardEscalationQuestionOption = Schema.decodeUnknownOption(
+  StewardEscalationQuestionData,
 );
 export const decodeStewardSignoffQuestionOption = Schema.decodeUnknownOption(
   StewardSignoffQuestionData,

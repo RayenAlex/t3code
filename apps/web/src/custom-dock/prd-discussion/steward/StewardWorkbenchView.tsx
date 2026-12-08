@@ -1,5 +1,5 @@
 import type { EnvironmentId, ProjectId, WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
-import { Plus } from "lucide-react";
+import { ChevronDown, GitBranch, Plus, Users, X } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../../components/ui/badge";
@@ -11,6 +11,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../../components/ui/select";
+import { cn } from "../../../lib/utils";
 import { useDockCopy } from "../../host/panelContext";
 import type { PrdWorkflowStoreClient } from "../roles/roleLibraryStore";
 import { StewardAlignPane, type StewardProjectOption } from "./StewardAlignPane";
@@ -21,7 +22,13 @@ import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardReportPane } from "./StewardReportPane";
 import { StewardRosterSection } from "./StewardRosterSection";
 import { StewardTalkBar } from "./StewardTalkBar";
-import type { StewardJourneyStage, StewardRunPhase } from "./stewardSchemas";
+import type {
+  StewardJourneyStage,
+  StewardRequestedTier,
+  StewardRunPhase,
+  StewardTier,
+} from "./stewardSchemas";
+import { getActiveSeatCountForTier } from "./stewardSteps";
 import { useStewardTeamConfig } from "./teamConfigStore";
 import { useChiefStewardRun } from "./useChiefStewardRun";
 
@@ -29,6 +36,8 @@ export interface StewardWorkbenchViewProps {
   readonly environmentId: EnvironmentId | null;
   readonly workflowsEnabled: boolean;
   readonly stewardInstalled: boolean;
+  readonly stewardV2Installed?: boolean | undefined;
+  readonly stewardNeedsUpgrade?: boolean | undefined;
   readonly runs: ReadonlyArray<WorkflowRun>;
   readonly openQuestions: ReadonlyArray<WorkflowQuestion>;
   readonly selectedRunId: string | null;
@@ -37,6 +46,28 @@ export interface StewardWorkbenchViewProps {
   readonly storeClient?: PrdWorkflowStoreClient | undefined;
   readonly active: boolean;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
+}
+
+function tierShortLabel(tier: StewardTier, copy: ReturnType<typeof useDockCopy>): string {
+  switch (tier) {
+    case "small":
+      return copy.stewardTierSmallShort;
+    case "medium":
+      return copy.stewardTierMediumShort;
+    case "large":
+      return copy.stewardTierLargeShort;
+  }
+}
+
+function tierBadgeVariant(tier: StewardTier): "secondary" | "info" | "warning" {
+  switch (tier) {
+    case "small":
+      return "secondary";
+    case "medium":
+      return "info";
+    case "large":
+      return "warning";
+  }
 }
 
 function statusPillInfo(
@@ -70,6 +101,8 @@ export function StewardWorkbenchView({
   environmentId,
   workflowsEnabled,
   stewardInstalled,
+  stewardV2Installed,
+  stewardNeedsUpgrade,
   runs,
   openQuestions,
   selectedRunId,
@@ -96,7 +129,10 @@ export function StewardWorkbenchView({
   });
 
   const [composingNew, setComposingNew] = useState(activeRun === null);
+  const [teamDrawerOpen, setTeamDrawerOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
+  const [selectedTier, setSelectedTier] = useState<StewardRequestedTier>("auto");
+  const [signoffSubmitting, setSignoffSubmitting] = useState(false);
   const [selectedView, setSelectedView] = useState<StewardJourneyStage>(
     parsed?.currentJourneyStage ?? "align",
   );
@@ -104,7 +140,14 @@ export function StewardWorkbenchView({
     projects[0]?.workspaceRoot ?? "",
   );
 
-  const phaseKey = `${activeRun?.runId ?? "none"}::${parsed?.phase ?? "none"}`;
+  const currentRunId = activeRun?.runId ?? "none";
+  const [trackedRunId, setTrackedRunId] = useState(currentRunId);
+  if (trackedRunId !== currentRunId) {
+    setTrackedRunId(currentRunId);
+    setSignoffSubmitting(false);
+  }
+
+  const phaseKey = `${currentRunId}::${parsed?.phase ?? "none"}`;
   const [trackedPhaseKey, setTrackedPhaseKey] = useState(phaseKey);
   if (trackedPhaseKey !== phaseKey) {
     setTrackedPhaseKey(phaseKey);
@@ -120,14 +163,34 @@ export function StewardWorkbenchView({
   const effectiveProject =
     projects.find((p) => p.workspaceRoot === selectedProjectRoot) ?? projects[0] ?? null;
 
-  const statusPill = statusPillInfo(
-    composingNew || activeRun === null ? null : (parsed?.phase ?? "align"),
-    copy,
-  );
-  const currentPhase: StewardRunPhase =
-    composingNew || activeRun === null ? "align" : (parsed?.phase ?? "align");
-  const activeStage: StewardJourneyStage =
-    composingNew || activeRun === null ? "align" : selectedView;
+  const isComposing = composingNew || activeRun === null;
+  const previewTier: StewardTier = selectedTier === "auto" ? "medium" : selectedTier;
+  const activeTier: StewardTier = isComposing ? previewTier : (parsed?.effectiveTier ?? "medium");
+  const hideDesign = isComposing ? previewTier === "small" : (parsed?.designSkipped ?? false);
+  const activeSeatCount = isComposing
+    ? getActiveSeatCountForTier(teamStore.config, previewTier)
+    : (parsed?.activeSeatCount ?? getActiveSeatCountForTier(teamStore.config, activeTier));
+
+  const statusPill = statusPillInfo(isComposing ? null : (parsed?.phase ?? "align"), copy);
+  const currentPhase: StewardRunPhase = isComposing ? "align" : (parsed?.phase ?? "align");
+  const activeStage: StewardJourneyStage = isComposing
+    ? "align"
+    : hideDesign && selectedView === "design"
+      ? parsed?.currentJourneyStage === "design"
+        ? "build"
+        : (parsed?.currentJourneyStage ?? "build")
+      : selectedView;
+
+  const effectiveBranch = isComposing
+    ? null
+    : (parsed?.report?.branch ?? parsed?.build?.branch ?? null);
+  const effectiveBaseRef = isComposing
+    ? null
+    : (parsed?.baseRef ??
+      parsed?.report?.baseRef ??
+      parsed?.build?.baseRef ??
+      parsed?.align?.baseRef ??
+      null);
 
   const activeDesignMember =
     parsed?.roster.find((m) => m.status === "running" && m.threadId !== null) ??
@@ -139,35 +202,24 @@ export function StewardWorkbenchView({
       data-steward-workbench=""
       className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
     >
-      <div className="mx-auto flex min-h-0 w-full max-w-5xl flex-1 flex-col overflow-hidden border-x border-border bg-card">
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-background px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="grid size-7 shrink-0 place-items-center rounded-lg bg-primary text-xs font-bold text-primary-foreground">
-              {copy.stewardAvatarChar}
-            </div>
-            <div className="min-w-0">
-              <div className="truncate text-xs font-bold text-foreground">{copy.stewardTitle}</div>
-              <p className="truncate text-2xs text-muted-foreground">{copy.stewardSubtitle}</p>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge size="sm" variant={statusPill.variant} data-steward-status-pill="">
-              {statusPill.label}
-            </Badge>
-
-            {runs.length > 0 && (
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border bg-card px-5 py-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          {runs.length > 0 ? (
+            <div className="min-w-0 max-w-md flex-1">
               <Select
                 value={activeRun?.runId ?? ""}
                 onValueChange={(value) => {
                   if (!value) return;
                   setComposingNew(false);
+                  setSignoffSubmitting(false);
                   onSelectRunId(value);
                 }}
               >
-                <SelectTrigger size="xs" data-steward-run-select="">
+                <SelectTrigger size="sm" data-steward-run-select="">
                   <SelectValue>
-                    {activeRun ? activeRun.title || activeRun.runId : copy.stewardRunSelectLabel}
+                    <span className="block truncate">
+                      {activeRun ? activeRun.title || activeRun.runId : copy.stewardRunSelectLabel}
+                    </span>
                   </SelectValue>
                 </SelectTrigger>
                 <SelectPopup>
@@ -178,121 +230,193 @@ export function StewardWorkbenchView({
                   ))}
                 </SelectPopup>
               </Select>
-            )}
+            </div>
+          ) : (
+            <p className="truncate text-sm text-muted-foreground">{copy.stewardSubtitle}</p>
+          )}
 
-            <Button
-              type="button"
-              size="xs"
-              variant={composingNew ? "secondary" : "outline"}
-              data-steward-new-task=""
-              onClick={() => {
-                setComposingNew(true);
-                setSelectedView("align");
-              }}
-            >
-              <Plus className="size-3" />
-              {copy.stewardNewTaskButton}
-            </Button>
+          <Badge size="control" variant={statusPill.variant} data-steward-status-pill="">
+            {statusPill.label}
+          </Badge>
 
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              data-steward-top-config=""
-              onClick={() => setConfigOpen(true)}
-            >
-              {copy.stewardConfigTeamButton}
-            </Button>
-          </div>
+          <Badge
+            size="control"
+            variant={tierBadgeVariant(activeTier)}
+            data-steward-tier-badge={activeTier}
+          >
+            {isComposing && selectedTier === "auto"
+              ? copy.stewardTierAuto
+              : tierShortLabel(activeTier, copy)}
+          </Badge>
+
+          {effectiveBaseRef !== null && effectiveBranch !== null && (
+            <Badge size="control" variant="outline" data-steward-branch-lineage="">
+              <GitBranch className="size-3" />
+              <span className="font-mono">
+                {copy.stewardBaseBranchLineage
+                  .replace("{base}", effectiveBaseRef)
+                  .replace("{branch}", effectiveBranch)}
+              </span>
+            </Badge>
+          )}
         </div>
 
-        <StewardJourneyNav
-          activeView={activeStage}
-          runPhase={currentPhase}
-          onSelectView={(stage) => {
-            if (stage !== "align") setComposingNew(false);
-            setSelectedView(stage);
-          }}
-        />
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant={teamDrawerOpen ? "secondary" : "outline"}
+            data-steward-team-drawer-btn=""
+            aria-expanded={teamDrawerOpen}
+            onClick={() => setTeamDrawerOpen((prev) => !prev)}
+          >
+            <Users className="size-3.5" />
+            {copy.stewardTopTeamBtn.replace("{count}", String(activeSeatCount))}
+            <ChevronDown
+              className={cn("size-3.5 transition-transform", teamDrawerOpen && "rotate-180")}
+            />
+          </Button>
 
-        <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both">
-          <div className="flex flex-col gap-3 p-4">
-            {activeStage === "align" && (
-              <StewardAlignPane
-                environmentId={environmentId}
-                workflowsEnabled={workflowsEnabled}
-                stewardInstalled={stewardInstalled}
-                projects={projects}
-                selectedProjectRoot={effectiveProject?.workspaceRoot ?? ""}
-                onSelectProjectRoot={setSelectedProjectRoot}
-                teamConfig={teamStore.config}
-                onOpenTeamConfig={() => setConfigOpen(true)}
-                composingNew={composingNew || activeRun === null}
-                alignView={parsed?.align ?? null}
-                activeGate={parsed?.activeGate ?? null}
-                onStartedRun={(runId) => {
-                  setComposingNew(false);
-                  onSelectRunId(runId);
-                }}
-                onOpenThread={onOpenThread}
-              />
-            )}
-
-            {activeStage === "design" && (
-              <StewardDesignPane
-                environmentId={environmentId}
-                runId={activeRun?.runId ?? null}
-                designView={parsed?.design ?? null}
-                activeGate={parsed?.activeGate ?? null}
-                activeDesignMember={activeDesignMember}
-                onOpenThread={onOpenThread}
-              />
-            )}
-
-            {activeStage === "build" && (
-              <StewardBuildPane
-                environmentId={environmentId}
-                runId={activeRun?.runId ?? null}
-                buildView={parsed?.build ?? null}
-                activeGate={parsed?.activeGate ?? null}
-                activeThreadsByStep={parsed?.activeThreadsByStep ?? new Map()}
-                onOpenThread={onOpenThread}
-              />
-            )}
-
-            {activeStage === "report" && (
-              <StewardReportPane
-                environmentId={environmentId}
-                reportView={parsed?.report ?? null}
-                activeGate={parsed?.activeGate ?? null}
-                onOpenThread={onOpenThread}
-              />
-            )}
-          </div>
-
-          <StewardRosterSection
-            environmentId={environmentId}
-            projectId={(effectiveProject?.id as ProjectId | undefined) ?? null}
-            workspaceCwd={effectiveProject?.workspaceRoot ?? null}
-            runId={activeRun?.runId ?? null}
-            storeClient={storeClient}
-            teamConfig={teamStore.config}
-            teamConfigEtag={teamStore.etag}
-            onTeamConfigSaved={() => teamStore.refresh()}
-            members={composingNew || activeRun === null ? null : (parsed?.roster ?? null)}
-            configOpen={configOpen}
-            onToggleConfig={(next) => setConfigOpen(next ?? !configOpen)}
-            onOpenThread={onOpenThread}
-          />
+          <Button
+            type="button"
+            size="sm"
+            variant={composingNew ? "secondary" : "outline"}
+            data-steward-new-task=""
+            onClick={() => {
+              setComposingNew(true);
+              setSignoffSubmitting(false);
+              setSelectedView("align");
+            }}
+          >
+            <Plus className="size-3.5" />
+            {copy.stewardNewTaskButton}
+          </Button>
         </div>
-
-        <StewardTalkBar
-          environmentId={environmentId}
-          runId={composingNew ? null : (activeRun?.runId ?? null)}
-          runStatus={composingNew ? null : (activeRun?.status ?? null)}
-          runEndedAt={composingNew ? null : (activeRun?.endedAt ?? null)}
-        />
       </div>
+
+      {teamDrawerOpen && (
+        <div
+          data-steward-team-drawer=""
+          className="max-h-96 shrink-0 overflow-y-auto border-b border-border bg-muted/20 scrollbar-gutter-both"
+        >
+          <div className="mx-auto max-w-5xl px-4 py-3">
+            <div className="mb-3 flex items-center justify-between gap-2 border-b border-border/60 pb-2.5">
+              <span className="text-xs font-semibold text-muted-foreground">
+                {copy.stewardTopTeamDrawerTitle.replace("{count}", String(activeSeatCount))}
+              </span>
+              <Button
+                type="button"
+                size="icon-xs"
+                variant="ghost"
+                aria-label={copy.cancel}
+                data-steward-close-team-drawer=""
+                onClick={() => setTeamDrawerOpen(false)}
+              >
+                <X className="size-3.5" />
+              </Button>
+            </div>
+            <StewardRosterSection
+              environmentId={environmentId}
+              projectId={(effectiveProject?.id as ProjectId | undefined) ?? null}
+              workspaceCwd={effectiveProject?.workspaceRoot ?? null}
+              runId={activeRun?.runId ?? null}
+              storeClient={storeClient}
+              teamConfig={teamStore.config}
+              teamConfigEtag={teamStore.etag}
+              onTeamConfigSaved={() => teamStore.refresh()}
+              members={isComposing ? null : (parsed?.roster ?? null)}
+              configOpen={configOpen}
+              onToggleConfig={(next) => setConfigOpen(next ?? !configOpen)}
+              onOpenThread={onOpenThread}
+              activeTier={activeTier}
+              variant="drawer"
+            />
+          </div>
+        </div>
+      )}
+
+      <StewardJourneyNav
+        activeView={activeStage}
+        runPhase={currentPhase}
+        hideDesign={hideDesign}
+        onSelectView={(stage) => {
+          if (stage !== "align") setComposingNew(false);
+          setSelectedView(stage);
+        }}
+      />
+
+      <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both p-5">
+        <div className="mx-auto flex max-w-5xl flex-col gap-4">
+          {activeStage === "align" && (
+            <StewardAlignPane
+              environmentId={environmentId}
+              workflowsEnabled={workflowsEnabled}
+              stewardInstalled={stewardInstalled}
+              stewardV2Installed={stewardV2Installed}
+              stewardNeedsUpgrade={stewardNeedsUpgrade}
+              projects={projects}
+              selectedProjectRoot={effectiveProject?.workspaceRoot ?? ""}
+              onSelectProjectRoot={setSelectedProjectRoot}
+              selectedTier={selectedTier}
+              onSelectTier={setSelectedTier}
+              teamConfig={teamStore.config}
+              onOpenTeamConfig={() => {
+                setTeamDrawerOpen(true);
+                setConfigOpen(true);
+              }}
+              composingNew={isComposing}
+              alignView={parsed?.align ?? null}
+              activeGate={parsed?.activeGate ?? null}
+              onStartedRun={(runId) => {
+                setComposingNew(false);
+                setSignoffSubmitting(false);
+                onSelectRunId(runId);
+              }}
+              onOpenThread={onOpenThread}
+            />
+          )}
+
+          {activeStage === "design" && (
+            <StewardDesignPane
+              environmentId={environmentId}
+              runId={activeRun?.runId ?? null}
+              designView={parsed?.design ?? null}
+              activeGate={parsed?.activeGate ?? null}
+              activeDesignMember={activeDesignMember}
+              onOpenThread={onOpenThread}
+            />
+          )}
+
+          {activeStage === "build" && (
+            <StewardBuildPane
+              environmentId={environmentId}
+              runId={activeRun?.runId ?? null}
+              buildView={parsed?.build ?? null}
+              activeGate={parsed?.activeGate ?? null}
+              activeThreadsByStep={parsed?.activeThreadsByStep ?? new Map()}
+              onOpenThread={onOpenThread}
+            />
+          )}
+
+          {activeStage === "report" && (
+            <StewardReportPane
+              environmentId={environmentId}
+              reportView={parsed?.report ?? null}
+              activeGate={parsed?.activeGate ?? null}
+              onOpenThread={onOpenThread}
+              onSignoffSubmittingChange={setSignoffSubmitting}
+            />
+          )}
+        </div>
+      </div>
+
+      <StewardTalkBar
+        environmentId={environmentId}
+        runId={composingNew ? null : (activeRun?.runId ?? null)}
+        runStatus={composingNew ? null : (activeRun?.status ?? null)}
+        runEndedAt={composingNew ? null : (activeRun?.endedAt ?? null)}
+        lockedForSignoff={!isComposing && signoffSubmitting}
+      />
     </div>
   );
 }

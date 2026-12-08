@@ -1,7 +1,14 @@
+import * as NodeBuffer from "node:buffer";
+import * as NodeModule from "node:module";
+import * as Duration from "effect/Duration";
+import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import enCopy from "../../copy/en.json";
 import { createLocalFallbackWorkflowStoreClient } from "../roles/roleLibraryStore";
+import { STEWARD_PROMPT_PACKS } from "../steward/promptProfiles";
 import { CHIEF_STEWARD_TEAM_CONFIG_KEY } from "../steward/stewardSchemas";
 import {
   STEWARD_INIT_STEP,
@@ -19,6 +26,8 @@ import {
   formatDesignSynthesisStep,
   formatDesignTlaStep,
   formatDrainStep,
+  formatModelDisplayName,
+  formatModelShortLabel,
   formatRecoverStep,
   formatReportAssembleStep,
   formatReportDeliverStep,
@@ -270,12 +279,94 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     }
   });
 
-  it("keeps bundled chief-steward template self-contained and sanitizes raw shell commands", () => {
-    expect(CHIEF_STEWARD_BUNDLE.targetVersions).toEqual(["chief-steward@1"]);
+  it("keeps bundled chief-steward template self-contained and sanitizes raw shell commands", async () => {
+    expect(CHIEF_STEWARD_BUNDLE.targetVersions).toEqual(["chief-steward@1", "chief-steward@2"]);
     expect(PRD_DISCUSSION_BUNDLE.targetVersions).toEqual(["prd-discussion@1", "prd-discussion@2"]);
     expect(CHIEF_STEWARD_WORKFLOW_SOURCE).toContain("chief-steward");
     expect(CHIEF_STEWARD_WORKFLOW_SOURCE).toContain("resumeAfter: []");
     expect(CHIEF_STEWARD_WORKFLOW_SOURCE).not.toMatch(/(?:^|\n)\s*import\s+[^;]*from\s+["']\./);
+    expect(CHIEF_STEWARD_WORKFLOW_SOURCE).not.toContain("__CHIEF_STEWARD_PROMPT_PACK_");
+    expect(CHIEF_STEWARD_WORKFLOW_SOURCE).not.toContain("T3.store");
+
+    for (const pack of Object.values(STEWARD_PROMPT_PACKS)) {
+      for (const line of pack.content.split("\n")) {
+        expect(CHIEF_STEWARD_WORKFLOW_SOURCE).toContain(JSON.stringify(line));
+      }
+    }
+    const promptArraySection = CHIEF_STEWARD_WORKFLOW_SOURCE.slice(
+      CHIEF_STEWARD_WORKFLOW_SOURCE.indexOf("const PROMPT_PACK_FRONTIER"),
+      CHIEF_STEWARD_WORKFLOW_SOURCE.indexOf("const MAX_ALIGN"),
+    );
+    for (const sourceLine of promptArraySection.split("\n")) {
+      expect(sourceLine.length).toBeLessThan(1_000);
+    }
+
+    const strippedJs = NodeModule.stripTypeScriptTypes(CHIEF_STEWARD_WORKFLOW_SOURCE, {
+      mode: "strip",
+    });
+    const g = globalThis as Record<string, unknown>;
+    const prevGlobals = {
+      T3: g.T3,
+      Effect: g.Effect,
+      Schema: g.Schema,
+      Option: g.Option,
+      Duration: g.Duration,
+    };
+    const registeredWorkflows: Array<{ readonly name: string; readonly version: number }> = [];
+    g.Effect = Effect;
+    g.Schema = Schema;
+    g.Option = Option;
+    g.Duration = Duration;
+    g.T3 = {
+      workflow: (name: string, options: Record<string, unknown>, body: unknown) => {
+        const def = { name, ...options, body };
+        registeredWorkflows.push({ name, version: Number(options.version) });
+        return def;
+      },
+      step: Object.assign(() => Effect.void, { try: () => Effect.void }),
+      agent: Object.assign(() => Effect.void, { try: () => Effect.void }),
+      ask: () => Effect.void,
+      wait: () => Effect.void,
+      stop: (reason: string) => Effect.fail(reason),
+      title: () => Effect.void,
+      tags: () => Effect.void,
+    };
+
+    try {
+      const modUrl = `data:text/javascript;base64,${NodeBuffer.Buffer.from(strippedJs, "utf8").toString("base64")}`;
+      const evaluated = (await import(/* @vite-ignore */ modUrl)) as {
+        readonly default: ReadonlyArray<{ readonly name: string; readonly version: number }>;
+        readonly __chiefStewardInternal: Record<string, any>;
+      };
+
+      expect(registeredWorkflows).toEqual([
+        { name: "chief-steward", version: 1 },
+        { name: "chief-steward", version: 2 },
+      ]);
+      expect(evaluated.default.map((d) => `${d.name}@${d.version}`)).toEqual([
+        "chief-steward@1",
+        "chief-steward@2",
+      ]);
+
+      const internal = evaluated.__chiefStewardInternal;
+      expect(internal.PROMPT_PACK_FRONTIER).toBe(STEWARD_PROMPT_PACKS.frontier.content);
+      expect(internal.PROMPT_PACK_DOMESTIC_EXPLORATORY).toBe(
+        STEWARD_PROMPT_PACKS["domestic-exploratory"].content,
+      );
+      expect(internal.PROMPT_PACK_DOMESTIC_CHECKLIST).toBe(
+        STEWARD_PROMPT_PACKS["domestic-checklist"].content,
+      );
+
+      for (const schema of Object.values(internal.schemas)) {
+        expect(() => Schema.toJsonSchemaDocument(schema as Schema.Top)).not.toThrow();
+      }
+    } finally {
+      g.T3 = prevGlobals.T3;
+      g.Effect = prevGlobals.Effect;
+      g.Schema = prevGlobals.Schema;
+      g.Option = prevGlobals.Option;
+      g.Duration = prevGlobals.Duration;
+    }
 
     expect(sanitizeCommandDetailToHuman("vp test run foo.test.ts", enCopy)).toBe(
       enCopy.stewardLiveCmdTests,
@@ -306,5 +397,1169 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       enCopy.stewardLiveActionWorking,
     );
     expect(sanitizeSubStepLabel("   ", enCopy)).toBe(enCopy.stewardLiveActionWorking);
+
+    expect(formatModelDisplayName("account:bigmodel-individual-coding-plan\\GLM-5.4")).toBe(
+      "GLM-5.4",
+    );
+    expect(formatModelDisplayName("remote-magpie/codex/gpt-6.2-sol")).toBe("gpt-6.2-sol");
+    expect(
+      formatModelShortLabel(
+        {
+          instanceId: "inst-1",
+          model: "account:bigmodel-individual-coding-plan\\GLM-5.4",
+          options: [{ id: "effort", value: "high" }],
+        },
+        "Default",
+      ),
+    ).toBe("GLM-5.4 · high");
+  });
+
+  it("enforces v2 tier floor, downgrade confirmation, prompt matrix, escalation, and three-state audit rules", async () => {
+    const strippedJs = NodeModule.stripTypeScriptTypes(CHIEF_STEWARD_WORKFLOW_SOURCE, {
+      mode: "strip",
+    });
+    const g = globalThis as Record<string, unknown>;
+    const prevGlobals = {
+      T3: g.T3,
+      Effect: g.Effect,
+      Schema: g.Schema,
+      Option: g.Option,
+      Duration: g.Duration,
+    };
+    g.Effect = Effect;
+    g.Schema = Schema;
+    g.Option = Option;
+    g.Duration = Duration;
+    g.T3 = {
+      workflow: (name: string, options: Record<string, unknown>, body: unknown) => ({
+        name,
+        ...options,
+        body,
+      }),
+      step: Object.assign(() => Effect.void, { try: () => Effect.void }),
+      agent: Object.assign(() => Effect.void, { try: () => Effect.void }),
+      ask: () => Effect.void,
+      wait: () => Effect.void,
+      stop: (reason: string) => Effect.fail(reason),
+      title: () => Effect.void,
+      tags: () => Effect.void,
+    };
+
+    let internal: Record<string, any>;
+    try {
+      const modUrl = `data:text/javascript;base64,${NodeBuffer.Buffer.from(strippedJs, "utf8").toString("base64")}`;
+      const evaluated = (await import(/* @vite-ignore */ modUrl)) as {
+        readonly __chiefStewardInternal: Record<string, any>;
+      };
+      internal = evaluated.__chiefStewardInternal;
+    } finally {
+      g.T3 = prevGlobals.T3;
+      g.Effect = prevGlobals.Effect;
+      g.Schema = prevGlobals.Schema;
+      g.Option = prevGlobals.Option;
+      g.Duration = prevGlobals.Duration;
+    }
+
+    expect(
+      internal.computeFloorTier({
+        estimatedFiles: 5,
+        crossModule: false,
+        touchesAuthOrSecurity: false,
+        touchesConcurrencyOrStateMachine: false,
+        touchesBillingOrMigration: false,
+        touchesPublicContract: false,
+      }),
+    ).toBe("small");
+    expect(
+      internal.computeFloorTier({
+        estimatedFiles: 6,
+        crossModule: false,
+        touchesAuthOrSecurity: false,
+        touchesConcurrencyOrStateMachine: false,
+        touchesBillingOrMigration: false,
+        touchesPublicContract: false,
+      }),
+    ).toBe("medium");
+    expect(
+      internal.computeFloorTier({
+        estimatedFiles: 2,
+        crossModule: true,
+        touchesAuthOrSecurity: false,
+        touchesConcurrencyOrStateMachine: false,
+        touchesBillingOrMigration: false,
+        touchesPublicContract: false,
+      }),
+    ).toBe("medium");
+    expect(
+      internal.computeFloorTier({
+        estimatedFiles: 1,
+        crossModule: false,
+        touchesAuthOrSecurity: true,
+        touchesConcurrencyOrStateMachine: false,
+        touchesBillingOrMigration: false,
+        touchesPublicContract: false,
+      }),
+    ).toBe("medium");
+    expect(
+      internal.computeFloorTier({
+        estimatedFiles: 16,
+        crossModule: false,
+        touchesAuthOrSecurity: false,
+        touchesConcurrencyOrStateMachine: false,
+        touchesBillingOrMigration: false,
+        touchesPublicContract: false,
+      }),
+    ).toBe("large");
+    expect(
+      internal.computeFloorTier({
+        estimatedFiles: 1,
+        crossModule: false,
+        touchesAuthOrSecurity: false,
+        touchesConcurrencyOrStateMachine: false,
+        touchesBillingOrMigration: false,
+        touchesPublicContract: true,
+      }),
+    ).toBe("large");
+
+    expect(internal.resolveInitialRecommendedTier("small", "large")).toBe("large");
+    expect(internal.resolveInitialRecommendedTier("large", "small")).toBe("large");
+    expect(internal.resolveInitialRecommendedTier("auto", "medium")).toBe("medium");
+
+    const unconfirmedDowngrade = internal.parseAlignConfirmAnswer({
+      choice: "confirm",
+      reason: JSON.stringify({ overrideTier: "small", confirmDowngrade: false }),
+    });
+    expect(internal.resolveConfirmedTier("medium", "medium", unconfirmedDowngrade)).toEqual({
+      effectiveTier: "medium",
+      userDowngraded: false,
+    });
+
+    const aboveFloorAdjustment = internal.parseAlignConfirmAnswer({
+      choice: "confirm",
+      reason: JSON.stringify({ overrideTier: "medium" }),
+    });
+    expect(internal.resolveConfirmedTier("large", "small", aboveFloorAdjustment)).toEqual({
+      effectiveTier: "medium",
+      userDowngraded: true,
+    });
+
+    const confirmedDowngrade = internal.parseAlignConfirmAnswer({
+      choice: "confirm",
+      reason: JSON.stringify({
+        overrideTier: "small",
+        confirmDowngrade: true,
+        note: "just fix copy",
+      }),
+    });
+    expect(confirmedDowngrade.userText).toBe("just fix copy");
+    expect(internal.resolveConfirmedTier("medium", "medium", confirmedDowngrade)).toEqual({
+      effectiveTier: "small",
+      userDowngraded: true,
+    });
+
+    const reviewers = [{ id: "arch-a" }, { id: "arch-b" }, { id: "arch-c" }];
+    const smallPlan = internal.buildExecutionPlan({
+      requestedTier: "auto",
+      effectiveTier: "small",
+      floorTier: "small",
+      userDowngraded: false,
+      skipAlignConfirm: true,
+      formalVerifySignal: false,
+      reviewers,
+      baseRef: "main",
+      baseCommitSha: null,
+      startFromOrigin: false,
+    });
+    expect(smallPlan).toMatchObject({
+      designSkipped: true,
+      decisionGateRequired: false,
+      activeReviewerIds: [],
+      crossReview: false,
+      formalVerify: false,
+      maxAuditCycles: 2,
+    });
+    expect(
+      internal.isPhase2Satisfied(smallPlan, {
+        alignConfirmed: true,
+        decisionApproved: false,
+        designCompletedWithoutGate: false,
+      }),
+    ).toBe(true);
+
+    const mediumPlan = internal.buildExecutionPlan({
+      requestedTier: "auto",
+      effectiveTier: "medium",
+      floorTier: "medium",
+      userDowngraded: false,
+      skipAlignConfirm: false,
+      formalVerifySignal: false,
+      reviewers,
+      baseRef: "main",
+      baseCommitSha: null,
+      startFromOrigin: false,
+    });
+    expect(mediumPlan).toMatchObject({
+      designSkipped: false,
+      decisionGateRequired: false,
+      activeReviewerIds: ["arch-a"],
+      crossReview: false,
+      formalVerify: false,
+      maxAuditCycles: 2,
+    });
+    expect(
+      internal.isPhase2Satisfied(mediumPlan, {
+        alignConfirmed: true,
+        decisionApproved: false,
+        designCompletedWithoutGate: true,
+      }),
+    ).toBe(true);
+
+    const largePlan = internal.buildExecutionPlan({
+      requestedTier: "large",
+      effectiveTier: "large",
+      floorTier: "large",
+      userDowngraded: false,
+      skipAlignConfirm: false,
+      formalVerifySignal: true,
+      reviewers,
+      baseRef: "main",
+      baseCommitSha: null,
+      startFromOrigin: false,
+    });
+    expect(largePlan).toMatchObject({
+      designSkipped: false,
+      decisionGateRequired: true,
+      activeReviewerIds: ["arch-a", "arch-b", "arch-c"],
+      crossReview: true,
+      formalVerify: true,
+      maxAuditCycles: 3,
+    });
+
+    expect(
+      internal.buildRoleDisciplinePromptBlock({
+        tier: "large",
+        phase: "align",
+        roleKind: "steward",
+        seatId: "steward",
+        model: { instanceId: "i1", model: "GLM-5.4" },
+        seatPromptProfiles: {},
+        promptInjectScope: "all",
+      }),
+    ).toBe("");
+
+    const smallCoderPrompt = internal.buildRoleDisciplinePromptBlock({
+      tier: "small",
+      phase: "build",
+      roleKind: "coder",
+      seatId: "coder",
+      model: { instanceId: "i1", model: "GLM-5.4" },
+      seatPromptProfiles: {},
+      promptInjectScope: "build_audit",
+    });
+    expect(smallCoderPrompt).toContain("精准单测");
+    expect(smallCoderPrompt).not.toContain(STEWARD_PROMPT_PACKS["domestic-exploratory"].content);
+
+    const mediumGlmCoderPrompt = internal.buildRoleDisciplinePromptBlock({
+      tier: "medium",
+      phase: "build",
+      roleKind: "coder",
+      seatId: "coder",
+      model: { instanceId: "i1", model: "account:bigmodel\\GLM-5.4[high]" },
+      seatPromptProfiles: {},
+      promptInjectScope: "build_audit",
+    });
+    expect(mediumGlmCoderPrompt).toContain(STEWARD_PROMPT_PACKS["domestic-exploratory"].content);
+    expect(mediumGlmCoderPrompt).toContain("编码执行官角色补充约束");
+
+    const largeDeepseekAuditorPrompt = internal.buildRoleDisciplinePromptBlock({
+      tier: "large",
+      phase: "build",
+      roleKind: "auditor",
+      seatId: "auditor",
+      model: { instanceId: "i2", model: "deepseek/DeepSeek-V4.1" },
+      seatPromptProfiles: {},
+      promptInjectScope: "build_audit",
+    });
+    expect(largeDeepseekAuditorPrompt).toContain(
+      STEWARD_PROMPT_PACKS["domestic-checklist"].content,
+    );
+    expect(largeDeepseekAuditorPrompt).toContain("insufficient_evidence");
+    expect(largeDeepseekAuditorPrompt).toContain("严禁新建、编辑或删除");
+
+    const offProfilePrompt = internal.buildRoleDisciplinePromptBlock({
+      tier: "medium",
+      phase: "build",
+      roleKind: "auditor",
+      seatId: "auditor",
+      model: { instanceId: "i3", model: "claude-opus-5" },
+      seatPromptProfiles: { auditor: "off" },
+      promptInjectScope: "build_audit",
+    });
+    expect(offProfilePrompt).not.toContain(STEWARD_PROMPT_PACKS.frontier.content);
+    expect(offProfilePrompt).toContain("严格只读");
+
+    expect(
+      internal.buildRoleDisciplinePromptBlock({
+        tier: "medium",
+        phase: "design",
+        roleKind: "reviewer",
+        seatId: "arch-a",
+        model: { instanceId: "i1", model: "claude-opus-5" },
+        seatPromptProfiles: {},
+        promptInjectScope: "all",
+      }),
+    ).toBe("");
+    expect(
+      internal.buildRoleDisciplinePromptBlock({
+        tier: "large",
+        phase: "design",
+        roleKind: "reviewer",
+        seatId: "arch-a",
+        model: { instanceId: "i1", model: "claude-opus-5" },
+        seatPromptProfiles: {},
+        promptInjectScope: "all",
+      }),
+    ).toContain(STEWARD_PROMPT_PACKS.frontier.content);
+
+    expect(
+      internal.isAuditorHeterogeneous(
+        { instanceId: "inst-b", model: "remote-magpie/zhipu/glm-5.4" },
+        ["inst-a\0account:bigmodel\\GLM-5.4[high]"],
+        [internal.normalizeStewardModelTail("account:bigmodel\\GLM-5.4[high]")],
+      ).heterogeneous,
+    ).toBe(false);
+    expect(
+      internal.isAuditorHeterogeneous(
+        { instanceId: "inst-b", model: "remote-magpie/codex/gpt-6.2-sol" },
+        ["inst-a\0account:bigmodel\\GLM-5.4[high]"],
+        [internal.normalizeStewardModelTail("account:bigmodel\\GLM-5.4[high]")],
+      ).heterogeneous,
+    ).toBe(true);
+    expect(
+      internal.isAuditorHeterogeneous(
+        { instanceId: "inst-b", model: "remote-magpie/codex/gpt-6.2-sol" },
+        ["__default__"],
+        [],
+      ),
+    ).toMatchObject({ heterogeneous: false, reason: "unresolved_default_model" });
+    expect(
+      internal.isAuditorHeterogeneous(
+        undefined,
+        ["inst-a\0remote-magpie/codex/gpt-6.2-sol"],
+        ["gpt-6.2-sol"],
+      ),
+    ).toMatchObject({ heterogeneous: false, reason: "unresolved_default_model" });
+
+    const rawNumstatZ = [
+      ":100644 100644 aaaa bbbb M",
+      "pnpm-lock.yaml",
+      ":100644 100644 cccc dddd M",
+      "apps/web/src/__tests__/foo.test.ts",
+      ":100644 100644 eeee ffff R090",
+      "apps/web/src/oldName.ts",
+      "apps/web/src/newName.ts",
+      "2500\t1200\tpnpm-lock.yaml",
+      "30\t5\tapps/web/src/__tests__/foo.test.ts",
+      "20\t10\t",
+      "apps/web/src/oldName.ts",
+      "apps/web/src/newName.ts",
+      "",
+    ].join("\0");
+    const parsedFiles = internal.parseGitRawNumstatZ(rawNumstatZ);
+    expect(parsedFiles).toEqual([
+      {
+        path: "pnpm-lock.yaml",
+        status: "M",
+        additions: 2500,
+        deletions: 1200,
+        category: "config",
+      },
+      {
+        path: "apps/web/src/__tests__/foo.test.ts",
+        status: "M",
+        additions: 30,
+        deletions: 5,
+        category: "test",
+      },
+      {
+        path: "apps/web/src/newName.ts",
+        previousPath: "apps/web/src/oldName.ts",
+        status: "R",
+        additions: 20,
+        deletions: 10,
+        category: "production",
+      },
+    ]);
+
+    const lockfileOnlyEsc = internal.analyzeMidFlightEscalation({
+      files: parsedFiles,
+      skipAlignConfirm: false,
+    });
+    expect(lockfileOnlyEsc.shouldEscalate).toBe(true);
+    expect(lockfileOnlyEsc.pauseForConfirm).toBe(false);
+    expect(lockfileOnlyEsc.hasDependencyChange).toBe(true);
+    expect(lockfileOnlyEsc.filesChangedCount).toBe(2);
+    expect(lockfileOnlyEsc.prodLinesChanged).toBe(65);
+
+    const renameOutSensitive = internal.analyzeMidFlightEscalation({
+      files: [
+        {
+          path: "src/helpers/token.ts",
+          previousPath: "src/auth/token.ts",
+          status: "R",
+          additions: 0,
+          deletions: 0,
+          category: "production",
+        },
+      ],
+      skipAlignConfirm: false,
+    });
+    expect(renameOutSensitive).toMatchObject({
+      shouldEscalate: true,
+      pauseForConfirm: true,
+      triggerKind: "sensitive_path",
+    });
+
+    const rawPathZ = [":100644 100644 1111 2222 A", " bin\\data ", "1\t0\t bin\\data ", ""].join(
+      "\0",
+    );
+    expect(internal.parseGitRawNumstatZ(rawPathZ)[0]?.path).toBe(" bin\\data ");
+
+    const sensitiveEsc = internal.analyzeMidFlightEscalation({
+      files: [
+        {
+          path: "packages/contracts/src/workflow.ts",
+          status: "M",
+          additions: 5,
+          deletions: 1,
+          category: "production",
+        },
+      ],
+      skipAlignConfirm: false,
+    });
+    expect(sensitiveEsc).toMatchObject({
+      shouldEscalate: true,
+      pauseForConfirm: true,
+      triggerKind: "sensitive_path",
+    });
+
+    const pureSizeEsc = internal.analyzeMidFlightEscalation({
+      files: [
+        {
+          path: "apps/web/src/feature.ts",
+          status: "M",
+          additions: 450,
+          deletions: 10,
+          category: "production",
+        },
+      ],
+      skipAlignConfirm: false,
+    });
+    expect(pureSizeEsc).toMatchObject({
+      shouldEscalate: true,
+      pauseForConfirm: false,
+      triggerKind: "size",
+    });
+
+    const skipAlignEsc = internal.analyzeMidFlightEscalation({
+      files: [
+        {
+          path: "apps/web/src/feature.ts",
+          status: "M",
+          additions: 450,
+          deletions: 10,
+          category: "production",
+        },
+      ],
+      skipAlignConfirm: true,
+    });
+    expect(skipAlignEsc).toMatchObject({
+      shouldEscalate: true,
+      pauseForConfirm: true,
+      triggerKind: "skip_align_exceeded",
+    });
+
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "medium",
+        verdict: "approved",
+        blockingFindings: [],
+        advisoryNotes: ["Consider renaming helper"],
+        summary: "Looks good",
+        goalPoints: ["Goal A"],
+        diffNameOnlyFiles: null,
+      }),
+    ).toMatchObject({
+      action: "approve",
+      effectiveVerdict: "approved",
+      advisoryNotes: ["Consider renaming helper"],
+    });
+
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "medium",
+        verdict: "approved",
+        blockingFindings: ["Broken edge case"],
+        advisoryNotes: [],
+        summary: "Missed edge case",
+        goalPoints: ["Goal A"],
+        diffNameOnlyFiles: null,
+      }),
+    ).toMatchObject({
+      action: "rework",
+      effectiveVerdict: "blocked",
+      reworkFindings: ["Broken edge case"],
+    });
+
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "medium",
+        verdict: "insufficient_evidence",
+        blockingFindings: [],
+        advisoryNotes: [],
+        summary: "Missing test verification",
+        goalPoints: ["Goal A"],
+        diffNameOnlyFiles: null,
+      }),
+    ).toMatchObject({
+      action: "recover_insufficient_evidence",
+      effectiveVerdict: "insufficient_evidence",
+    });
+
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "large",
+        verdict: "approved",
+        blockingFindings: [],
+        advisoryNotes: [],
+        summary: "All checked",
+        goalPoints: ["Goal 0", "Goal 1"],
+        requirementCoverage: [
+          { goalIndex: 0, status: "verified", evidenceFiles: ["src/a.ts"], note: "ok" },
+          { goalIndex: 1, status: "verified", evidenceFiles: ["src/hallucinated.ts"], note: "ok" },
+        ],
+        diffNameOnlyFiles: ["src/a.ts", "src/b.ts"],
+      }),
+    ).toMatchObject({
+      action: "recover_insufficient_evidence",
+      effectiveVerdict: "insufficient_evidence",
+      crossCheckFailed: true,
+    });
+
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "large",
+        verdict: "approved",
+        blockingFindings: [],
+        advisoryNotes: [],
+        summary: "All checked",
+        goalPoints: ["Goal 0"],
+        requirementCoverage: [
+          { goalIndex: 0, status: "verified", evidenceFiles: ["src/a.ts"], note: "ok" },
+        ],
+        diffNameOnlyFiles: null,
+      }),
+    ).toMatchObject({
+      action: "recover_insufficient_evidence",
+      crossCheckFailed: true,
+    });
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "large",
+        verdict: "approved",
+        blockingFindings: [],
+        advisoryNotes: [],
+        summary: "All checked",
+        goalPoints: ["Goal 0"],
+        requirementCoverage: [
+          { goalIndex: 0, status: "verified", evidenceFiles: ["src/a.ts"], note: "ok" },
+        ],
+        diffNameOnlyFiles: [],
+      }),
+    ).toMatchObject({
+      action: "recover_insufficient_evidence",
+      crossCheckFailed: true,
+    });
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "large",
+        verdict: "approved",
+        blockingFindings: [],
+        advisoryNotes: [],
+        summary: "All checked",
+        goalPoints: ["Goal 0"],
+        requirementCoverage: [
+          {
+            goalIndex: 0,
+            status: "verified",
+            evidenceFiles: ["src/a.ts", "src/not-in-diff.ts"],
+            note: "ok",
+          },
+        ],
+        diffNameOnlyFiles: ["src/a.ts"],
+      }),
+    ).toMatchObject({
+      action: "recover_insufficient_evidence",
+      crossCheckFailed: true,
+    });
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "large",
+        verdict: "approved",
+        blockingFindings: [],
+        advisoryNotes: [],
+        summary: "All checked",
+        goalPoints: [],
+        requirementCoverage: [],
+        diffNameOnlyFiles: ["src/a.ts"],
+      }),
+    ).toMatchObject({
+      action: "recover_insufficient_evidence",
+      crossCheckFailed: true,
+    });
+
+    expect(
+      internal.evaluateAuditVerdictDecision({
+        tier: "large",
+        verdict: "approved",
+        blockingFindings: [],
+        advisoryNotes: ["Optional refactor"],
+        summary: "All verified",
+        goalPoints: ["Goal 0", "Goal 1"],
+        requirementCoverage: [
+          { goalIndex: 0, status: "verified", evidenceFiles: ["src/a.ts"], note: "ok" },
+          { goalIndex: 1, status: "verified", evidenceFiles: ["src/b.ts"], note: "ok" },
+        ],
+        diffNameOnlyFiles: ["src/a.ts", "src/b.ts"],
+      }),
+    ).toMatchObject({
+      action: "approve",
+      effectiveVerdict: "approved",
+      advisoryNotes: ["Optional refactor"],
+    });
+  });
+
+  it("executes chief-steward@2 small fast-path, escalation, plan-mode audit, and preserves chief-steward@1", async () => {
+    type SimEffect =
+      | { readonly _tag: "sync"; readonly fn: () => unknown }
+      | { readonly _tag: "succeed"; readonly val: unknown }
+      | { readonly _tag: "fail"; readonly err: unknown }
+      | { readonly _tag: "gen"; readonly body: () => Generator<any, any, any> }
+      | { readonly _tag: "all"; readonly items: ReadonlyArray<SimEffect> }
+      | { readonly _tag: "step"; readonly name: string; readonly eff: SimEffect }
+      | { readonly _tag: "agent"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "ask"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "wait"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "stop"; readonly reason: string }
+      | { readonly _tag: "noop" };
+
+    const makeSim = (node: Record<string, unknown>) => ({
+      ...node,
+      *[Symbol.iterator](): Generator<any, any, any> {
+        return yield node;
+      },
+    });
+
+    const runSim = (eff: SimEffect): any => {
+      switch (eff._tag) {
+        case "sync":
+          return eff.fn();
+        case "succeed":
+          return eff.val;
+        case "fail":
+          throw eff.err instanceof Error ? eff.err : new Error(String(eff.err));
+        case "noop":
+          return undefined;
+        case "stop":
+          throw new Error(`WORKFLOW_STOP:${eff.reason}`);
+        case "all":
+          return eff.items.map((item) => runSim(item));
+        case "step":
+          return runSim(eff.eff);
+        case "gen": {
+          const iter = eff.body();
+          let step = iter.next();
+          while (!step.done) {
+            const val = runSim(step.value as SimEffect);
+            step = iter.next(val);
+          }
+          return step.value;
+        }
+        case "agent":
+          return currentAgentHandler(eff.name, eff.opts);
+        case "ask":
+          return Option.some(currentAskHandler(eff.name, eff.opts));
+        case "wait":
+          return Option.none();
+      }
+    };
+
+    let currentAgentHandler: (name: string, opts: Record<string, any>) => any = () => ({});
+    let currentAskHandler: (name: string, opts: Record<string, any>) => any = () => ({});
+
+    const strippedJs = NodeModule.stripTypeScriptTypes(CHIEF_STEWARD_WORKFLOW_SOURCE, {
+      mode: "strip",
+    });
+    const g = globalThis as Record<string, unknown>;
+    const prevGlobals = {
+      T3: g.T3,
+      Effect: g.Effect,
+      Schema: g.Schema,
+      Option: g.Option,
+      Duration: g.Duration,
+      __chiefStewardGitInspector: g.__chiefStewardGitInspector,
+      __chiefStewardV2GitMock: g.__chiefStewardV2GitMock,
+    };
+
+    g.Effect = {
+      gen: (body: () => Generator<any, any, any>) => makeSim({ _tag: "gen", body }),
+      all: (items: ReadonlyArray<SimEffect>) => makeSim({ _tag: "all", items }),
+      sync: (fn: () => unknown) => makeSim({ _tag: "sync", fn }),
+      succeed: (val: unknown) => makeSim({ _tag: "succeed", val }),
+      fail: (err: unknown) => makeSim({ _tag: "fail", err }),
+    };
+    g.Schema = Schema;
+    g.Option = Option;
+    g.Duration = Duration;
+    g.T3 = {
+      workflow: (name: string, options: Record<string, unknown>, body: unknown) => ({
+        name,
+        ...options,
+        body,
+      }),
+      step: Object.assign(
+        (name: string, _opts: unknown, eff: SimEffect) => makeSim({ _tag: "step", name, eff }),
+        {
+          try: (name: string, _opts: unknown, eff: SimEffect) =>
+            makeSim({ _tag: "step", name, eff }),
+        },
+      ),
+      agent: Object.assign(
+        (name: string, opts: Record<string, any>) => makeSim({ _tag: "agent", name, opts }),
+        {
+          try: (name: string, opts: Record<string, any>) => makeSim({ _tag: "agent", name, opts }),
+        },
+      ),
+      ask: (name: string, opts: Record<string, any>) => makeSim({ _tag: "ask", name, opts }),
+      wait: (name: string, opts: Record<string, any>) => makeSim({ _tag: "wait", name, opts }),
+      stop: (reason: string) => makeSim({ _tag: "stop", reason }),
+      title: () => makeSim({ _tag: "noop" }),
+      tags: () => makeSim({ _tag: "noop" }),
+    };
+
+    const BASE_SHA = "1111111111111111111111111111111111111111";
+    const HEAD_SHA = "2222222222222222222222222222222222222222";
+    g.__chiefStewardGitInspector = () => ({
+      ok: true,
+      headSha: HEAD_SHA,
+      clean: true,
+      error: null,
+    });
+
+    try {
+      const modUrl = `data:text/javascript;base64,${NodeBuffer.Buffer.from(strippedJs, "utf8").toString("base64")}`;
+      const evaluated = (await import(/* @vite-ignore */ modUrl)) as {
+        readonly __chiefStewardInternal: {
+          readonly definitionV1: {
+            readonly body: (p: any, r: { readonly id: string }) => SimEffect;
+          };
+          readonly definitionV2: {
+            readonly body: (p: any, r: { readonly id: string }) => SimEffect;
+          };
+        };
+      };
+      const v1 = evaluated.__chiefStewardInternal.definitionV1;
+      const v2 = evaluated.__chiefStewardInternal.definitionV2;
+
+      let mockDiffFiles: Array<Record<string, unknown>> = [
+        {
+          path: "apps/web/src/copyFix.ts",
+          status: "M",
+          additions: 4,
+          deletions: 2,
+          category: "production",
+        },
+      ];
+      g.__chiefStewardV2GitMock = {
+        resolveBaseRef: () => ({ baseRef: "feat/demo", initialBaseCommitSha: BASE_SHA }),
+        captureBaseCommit: () => BASE_SHA,
+        inspectDiff: () => ({ ok: true, files: mockDiffFiles }),
+      };
+
+      const seenAgentsA: Array<{ readonly name: string; readonly opts: Record<string, any> }> = [];
+      const seenAsksA: Array<string> = [];
+      currentAgentHandler = (name, opts) => {
+        seenAgentsA.push({ name, opts });
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-steward" },
+            value: {
+              summary: "Fix typo in helper",
+              goalPoints: ["Fix typo"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              verifyPlan: ["vp test run"],
+              planRationale: "Small copy fix",
+              scopeSignals: {
+                estimatedFiles: 1,
+                crossModule: false,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: false,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: false,
+              },
+            },
+          };
+        }
+        if (name === "build/implement-verify/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder" },
+            value: {
+              worktreePath: "/wt/run-a",
+              branch: "chief-steward/runa",
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              passed: true,
+              summary: "Fixed typo and verified",
+              filesChanged: ["apps/web/src/staleSelfReport.ts"],
+              subStepsSummary: ["Fixed typo"],
+              scenarioChecks: [{ label: "Unit test", passed: true }],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-auditor" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: HEAD_SHA,
+              summary: "Quick diff looks clean",
+              blockingFindings: [],
+              advisoryNotes: ["Nice minimal fix"],
+              auditHighlights: ["Diff verified"],
+            },
+          };
+        }
+        throw new Error(`Unexpected agent step in Scenario A: ${name}`);
+      };
+      currentAskHandler = (name, opts) => {
+        seenAsksA.push(name);
+        if (name === "signoff/1") {
+          expect(opts.data.auditMode).toBe("self_degraded");
+          expect(opts.data.baseCommitSha).toBe(BASE_SHA);
+          expect(opts.data.filesChangedCount).toBe(1);
+          expect(opts.data.advisoryNotes).toEqual(["Nice minimal fix"]);
+          return { choice: "accept_local" };
+        }
+        throw new Error(`Unexpected ask in Scenario A: ${name}`);
+      };
+
+      const resA = runSim(
+        v2.body(
+          {
+            requirement: "Fix typo",
+            project: "/repo",
+            requestedTier: "auto",
+            skipAlignConfirm: true,
+          },
+          { id: "run-a" },
+        ),
+      );
+      expect(seenAsksA).toEqual(["signoff/1"]);
+      expect(seenAgentsA.map((a) => a.name)).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "build/spec-audit/1",
+      ]);
+      expect(seenAgentsA[2]?.opts.interactionMode).toBe("plan");
+      expect(seenAgentsA[1]?.opts.brief).not.toContain(STEWARD_PROMPT_PACKS.frontier.content);
+      expect(resA).toMatchObject({
+        version: 2,
+        deliveredSha: HEAD_SHA,
+        baseRef: "feat/demo",
+        baseCommitSha: BASE_SHA,
+        effectiveTier: "small",
+        auditMode: "self_degraded",
+      });
+
+      mockDiffFiles = [
+        {
+          path: "packages/contracts/src/workflow.ts",
+          status: "M",
+          additions: 12,
+          deletions: 2,
+          category: "production",
+        },
+      ];
+      const seenAgentsB: Array<{ readonly name: string; readonly opts: Record<string, any> }> = [];
+      const seenAsksB: Array<{ readonly name: string; readonly data: any }> = [];
+      currentAgentHandler = (name, opts) => {
+        seenAgentsB.push({ name, opts });
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-steward-b" },
+            value: {
+              summary: "Adjust small handler",
+              goalPoints: ["Adjust handler"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              verifyPlan: ["vp test run"],
+              planRationale: "Cross-module check",
+              scopeSignals: {
+                estimatedFiles: 2,
+                crossModule: true,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: false,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: false,
+              },
+            },
+          };
+        }
+        if (name === "build/implement-verify/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-b" },
+            value: {
+              worktreePath: "/wt/run-b",
+              branch: "chief-steward/runb",
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              passed: true,
+              summary: "Adjusted handler and contracts",
+              filesChanged: ["packages/contracts/src/workflow.ts"],
+              subStepsSummary: ["Updated handler"],
+              scenarioChecks: [{ label: "Unit test", passed: true }],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-b" },
+            value: {
+              passed: true,
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              ceTestsIncludedPassed: false,
+              summary: "Focused verify passed",
+              scenarioChecks: [{ label: "Contract test", passed: true }],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-auditor-b" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: HEAD_SHA,
+              summary: "Verified with heterogeneous model",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: ["Contracts match"],
+            },
+          };
+        }
+        throw new Error(`Unexpected agent step in Scenario B: ${name}`);
+      };
+      currentAskHandler = (name, opts) => {
+        seenAsksB.push({ name, data: opts.data });
+        if (name === "align/confirm/1") {
+          expect(opts.data.skipAlignOverridden).toBe(true);
+          expect(opts.data.recommendedTier).toBe("medium");
+          return {
+            choice: "confirm",
+            reason: JSON.stringify({ overrideTier: "small", confirmDowngrade: true }),
+          };
+        }
+        if (name === "escalation/confirm/c1") {
+          expect(opts.kind).toBe("escalation");
+          expect(opts.data.triggerKind).toBe("sensitive_path");
+          expect(opts.data.sensitivePaths).toEqual(["packages/contracts/src/workflow.ts"]);
+          return { choice: "proceed" };
+        }
+        if (name === "recover/build/spec-audit/1/1") {
+          return {
+            choice: "switch_model",
+            reason: JSON.stringify({ instanceId: "inst-codex", model: "gpt-6.2-sol" }),
+          };
+        }
+        if (name === "signoff/1") {
+          expect(opts.data.auditMode).toBe("heterogeneous");
+          return { choice: "accept_pr" };
+        }
+        throw new Error(`Unexpected ask in Scenario B: ${name}`);
+      };
+
+      const resB = runSim(
+        v2.body(
+          {
+            requirement: "Adjust handler",
+            project: "/repo",
+            requestedTier: "auto",
+            skipAlignConfirm: true,
+            team: {
+              coder: { instanceId: "inst-1", model: "account:bigmodel\\GLM-5.4[high]" },
+              auditor: { instanceId: "inst-2", model: "remote-magpie/zhipu/glm-5.4" },
+              reviewers: [{ id: "arch-a" }, { id: "arch-b" }],
+            },
+          },
+          { id: "run-b" },
+        ),
+      );
+      expect(seenAsksB.map((a) => a.name)).toEqual([
+        "align/confirm/1",
+        "escalation/confirm/c1",
+        "recover/build/spec-audit/1/1",
+        "signoff/1",
+      ]);
+      expect(seenAgentsB.map((a) => a.name)).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "build/runtime-verify/1/0",
+        "build/spec-audit/1",
+      ]);
+      expect(seenAgentsB[3]?.opts.interactionMode).toBe("plan");
+      expect(resB).toMatchObject({
+        version: 2,
+        deliveredSha: HEAD_SHA,
+        effectiveTier: "medium",
+        auditMode: "heterogeneous",
+      });
+
+      currentAgentHandler = (name) => {
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-v1-s" },
+            value: {
+              summary: "v1 summary",
+              goalPoints: ["v1 goal"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              verifyPlan: ["vp test run"],
+              planRationale: "v1 rationale",
+            },
+          };
+        }
+        if (name.startsWith("design/proposal/1/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: `th-${name}` },
+            value: {
+              summary: "prop",
+              architectureHighlights: [],
+              risksFound: [],
+              recommendations: [],
+            },
+          };
+        }
+        if (name === "design/synthesis/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-v1-s" },
+            value: {
+              headline: "v1 design",
+              crossReviewBullet: "checked",
+              interceptedRisksCount: 0,
+              highlights: [],
+              decisionPrompt: "approve?",
+              decisionRationale: "ok",
+              decisionOptions: [
+                { id: "opt1", title: "Opt 1", recommended: true, description: "d" },
+              ],
+              implementationBrief: "do v1",
+            },
+          };
+        }
+        if (name === "build/implement/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-v1-c" },
+            value: {
+              worktreePath: "/wt/v1",
+              branch: "chief-steward/v1",
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              summary: "v1 done",
+              filesChanged: ["a.ts"],
+              subStepsSummary: [],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-v1-c" },
+            value: {
+              passed: true,
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              ceTestsIncludedPassed: false,
+              summary: "ok",
+              scenarioChecks: [],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-v1-a" },
+            value: {
+              approved: true,
+              reviewedCommitSha: HEAD_SHA,
+              summary: "ok",
+              findings: [],
+              auditHighlights: [],
+            },
+          };
+        }
+        throw new Error(`Unexpected v1 agent step: ${name}`);
+      };
+      currentAskHandler = (name) => {
+        if (name === "align/confirm/1") return { choice: "confirm" };
+        if (name === "decision/1") return { choice: "approve", reason: "opt1" };
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected v1 ask: ${name}`);
+      };
+
+      const resV1 = runSim(
+        v1.body(
+          {
+            requirement: "v1 task",
+            project: "/repo",
+            team: {
+              coder: { instanceId: "inst-a", model: "glm-5.4" },
+              auditor: { instanceId: "inst-b", model: "gpt-6.2-sol" },
+            },
+          },
+          { id: "run-v1" },
+        ),
+      );
+      expect(resV1).toMatchObject({
+        version: 1,
+        deliveredSha: HEAD_SHA,
+        signoffChoice: "accept_local",
+      });
+    } finally {
+      g.T3 = prevGlobals.T3;
+      g.Effect = prevGlobals.Effect;
+      g.Schema = prevGlobals.Schema;
+      g.Option = prevGlobals.Option;
+      g.Duration = prevGlobals.Duration;
+      g.__chiefStewardGitInspector = prevGlobals.__chiefStewardGitInspector;
+      g.__chiefStewardV2GitMock = prevGlobals.__chiefStewardV2GitMock;
+    }
   });
 });

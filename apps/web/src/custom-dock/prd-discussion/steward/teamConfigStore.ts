@@ -12,10 +12,17 @@ import {
 import {
   CHIEF_STEWARD_TEAM_CONFIG_KEY,
   decodeStewardTeamConfigOption,
+  type StewardPromptProfile,
   type StewardReviewerSeat,
   type StewardTeamConfig,
+  type StewardTier,
 } from "./stewardSchemas";
-import { isAuditorIndependent, toModelKey } from "./stewardSteps";
+import {
+  getActiveReviewersForTier,
+  isAuditorIndependent,
+  normalizeModelIdentity,
+  toModelKey,
+} from "./stewardSteps";
 
 export const STEWARD_REVIEWER_MIN = 2;
 export const STEWARD_REVIEWER_MAX = 4;
@@ -35,7 +42,8 @@ export type TeamConfigValidationError =
 
 export type TeamConfigValidationWarning =
   | "auditor_matches_coder"
-  | "auditor_and_coder_both_default";
+  | "auditor_and_coder_both_default"
+  | "reviewers_same_model";
 
 export interface TeamConfigValidationResult {
   readonly ok: boolean;
@@ -43,7 +51,10 @@ export interface TeamConfigValidationResult {
   readonly warnings: ReadonlyArray<TeamConfigValidationWarning>;
 }
 
-export function validateTeamConfig(config: StewardTeamConfig): TeamConfigValidationResult {
+export function validateTeamConfig(
+  config: StewardTeamConfig,
+  activeTier: StewardTier = "large",
+): TeamConfigValidationResult {
   const errors: Array<TeamConfigValidationError> = [];
   const warnings: Array<TeamConfigValidationWarning> = [];
 
@@ -78,6 +89,20 @@ export function validateTeamConfig(config: StewardTeamConfig): TeamConfigValidat
     }
   }
 
+  const activeReviewers = getActiveReviewersForTier(config.reviewers, activeTier);
+  if (activeReviewers.length >= 2) {
+    const seenReviewerModels = new Set<string>();
+    for (const seat of activeReviewers) {
+      if (seat.model === undefined || seat.model.model.trim() === "") continue;
+      const identity = normalizeModelIdentity(seat.model);
+      if (seenReviewerModels.has(identity)) {
+        warnings.push("reviewers_same_model");
+        break;
+      }
+      seenReviewerModels.add(identity);
+    }
+  }
+
   return {
     ok: errors.length === 0,
     errors,
@@ -107,6 +132,37 @@ function normalizeReviewersPool(
   return normalized;
 }
 
+function isStewardPromptProfileValue(value: unknown): value is StewardPromptProfile {
+  return (
+    value === "auto" ||
+    value === "frontier" ||
+    value === "domestic-exploratory" ||
+    value === "domestic-checklist" ||
+    value === "off"
+  );
+}
+
+function normalizeSeatPromptProfiles(
+  profiles: Readonly<Record<string, StewardPromptProfile>> | undefined,
+  reviewers: ReadonlyArray<StewardReviewerSeat>,
+): Readonly<Record<string, StewardPromptProfile>> | undefined {
+  if (profiles === undefined) return undefined;
+  const validSeatIds = new Set<string>([
+    "steward",
+    "coder",
+    "auditor",
+    ...reviewers.map((seat) => seat.id),
+  ]);
+  const cleaned: Record<string, StewardPromptProfile> = {};
+  for (const [rawSeatId, profile] of Object.entries(profiles)) {
+    const seatId = rawSeatId.trim();
+    if (seatId === "" || !validSeatIds.has(seatId)) continue;
+    if (!isStewardPromptProfileValue(profile)) continue;
+    cleaned[seatId] = profile;
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+}
+
 export function parseTeamConfigWithFallback(raw: unknown): {
   readonly config: StewardTeamConfig;
   readonly usedFallback: boolean;
@@ -123,6 +179,14 @@ export function parseTeamConfigWithFallback(raw: unknown): {
   if (normalizedReviewers === null) {
     return { config: createDefaultStewardTeamConfig(), usedFallback: true };
   }
+  const cleanedProfiles = normalizeSeatPromptProfiles(
+    candidate.seatPromptProfiles,
+    normalizedReviewers,
+  );
+  const promptInjectScope =
+    candidate.promptInjectScope === "build_audit" || candidate.promptInjectScope === "all"
+      ? candidate.promptInjectScope
+      : undefined;
   return {
     config: {
       version: 1,
@@ -130,6 +194,8 @@ export function parseTeamConfigWithFallback(raw: unknown): {
       ...(candidate.coder ? { coder: candidate.coder } : {}),
       ...(candidate.auditor ? { auditor: candidate.auditor } : {}),
       reviewers: normalizedReviewers,
+      ...(cleanedProfiles !== undefined ? { seatPromptProfiles: cleanedProfiles } : {}),
+      ...(promptInjectScope !== undefined ? { promptInjectScope } : {}),
     },
     usedFallback: false,
   };

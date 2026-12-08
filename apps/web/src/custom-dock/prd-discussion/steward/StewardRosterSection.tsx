@@ -8,8 +8,12 @@ import { useDockCopy } from "../../host/panelContext";
 import type { PrdWorkflowStoreClient } from "../roles/roleLibraryStore";
 import { StewardLivePanel, type StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardTeamConfigPanel } from "./StewardTeamConfigPanel";
-import type { StewardTeamConfig } from "./stewardSchemas";
-import { formatModelShortLabel } from "./stewardSteps";
+import type { StewardTeamConfig, StewardTier } from "./stewardSchemas";
+import {
+  formatModelDisplayName,
+  formatModelShortLabel,
+  getActiveReviewersForTier,
+} from "./stewardSteps";
 import type { StewardRosterMemberState } from "./useChiefStewardRun";
 
 export interface StewardRosterSectionProps {
@@ -25,14 +29,18 @@ export interface StewardRosterSectionProps {
   readonly configOpen: boolean;
   readonly onToggleConfig: (open?: boolean) => void;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
+  readonly activeTier?: StewardTier | undefined;
+  readonly variant?: "sidebar" | "drawer" | undefined;
 }
 
 function buildIdleRoster(
   environmentId: EnvironmentId | null,
   teamConfig: StewardTeamConfig,
   copy: ReturnType<typeof useDockCopy>,
+  activeTier: StewardTier,
 ): ReadonlyArray<StewardRosterMemberState> {
   if (environmentId === null) return [];
+  const activeReviewers = getActiveReviewersForTier(teamConfig.reviewers, activeTier);
   return [
     {
       key: "steward",
@@ -46,7 +54,7 @@ function buildIdleRoster(
       environmentId,
       startedAtMs: 0,
     },
-    ...teamConfig.reviewers.map((seat, idx): StewardRosterMemberState => ({
+    ...activeReviewers.map((seat, idx): StewardRosterMemberState => ({
       key: `reviewer:${seat.id}`,
       badgeCode: String.fromCharCode(65 + idx),
       roleKind: "reviewer",
@@ -140,23 +148,27 @@ export function StewardRosterSection({
   configOpen,
   onToggleConfig,
   onOpenThread,
+  activeTier = "large",
+  variant = "sidebar",
 }: StewardRosterSectionProps) {
   const copy = useDockCopy();
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
 
-  const effectiveMembers = members ?? buildIdleRoster(environmentId, teamConfig, copy);
+  const effectiveMembers = members ?? buildIdleRoster(environmentId, teamConfig, copy, activeTier);
   const activeCount = effectiveMembers.filter((m) => m.status === "running").length;
   const reviewerKeys = effectiveMembers.filter((m) => m.roleKind === "reviewer").map((m) => m.key);
+  const isDrawer = variant === "drawer";
 
   return (
     <section
       data-steward-roster-section=""
-      className="flex flex-col gap-3 border-t border-border bg-muted/25 px-4 py-3.5"
+      data-steward-roster-variant={variant}
+      className={cn("flex flex-col gap-3.5", isDrawer ? "p-1" : "p-4")}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-xs font-semibold text-foreground">{copy.stewardRosterTitle}</h2>
-          <Badge size="sm" variant="info">
+          <h2 className="text-base font-semibold text-foreground">{copy.stewardRosterTitle}</h2>
+          <Badge variant="info">
             {copy.stewardRosterSummary
               .replace("{total}", String(effectiveMembers.length))
               .replace("{active}", String(activeCount))}
@@ -164,7 +176,7 @@ export function StewardRosterSection({
         </div>
         <Button
           type="button"
-          size="xs"
+          size="sm"
           variant="outline"
           data-steward-toggle-team-config=""
           onClick={() => onToggleConfig(!configOpen)}
@@ -183,10 +195,16 @@ export function StewardRosterSection({
           etag={teamConfigEtag}
           onSaved={onTeamConfigSaved}
           onClose={() => onToggleConfig(false)}
+          activeTier={activeTier}
         />
       )}
 
-      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+      <div
+        className={cn(
+          "grid grid-cols-1 gap-2.5 sm:grid-cols-2",
+          !isDrawer && "lg:flex lg:flex-col",
+        )}
+      >
         {effectiveMembers.map((member) => {
           const roleIdx =
             member.roleKind === "reviewer" ? Math.max(0, reviewerKeys.indexOf(member.key)) : 0;
@@ -194,14 +212,15 @@ export function StewardRosterSection({
           const pill = statusPillMeta(member.status, copy);
           const canExpand = member.threadId !== null || member.status === "running";
           const isExpanded = canExpand && expandedKey === member.key;
+          const displayModel = formatModelDisplayName(member.modelLabel);
 
           return (
             <div
               key={member.key}
               data-steward-roster-card={member.key}
               className={cn(
-                "overflow-hidden rounded-lg border bg-card transition-colors",
-                member.status === "running" ? "border-info/50" : "border-border",
+                "overflow-hidden rounded-xl border bg-card transition-colors",
+                member.status === "running" ? "border-info/55 bg-info/5" : "border-border",
               )}
             >
               <button
@@ -212,13 +231,13 @@ export function StewardRosterSection({
                   setExpandedKey(isExpanded ? null : member.key);
                 }}
                 className={cn(
-                  "flex w-full items-start gap-2.5 p-2.5 text-left",
+                  "flex w-full items-start gap-3 p-3.5 text-left",
                   canExpand && "cursor-pointer hover:bg-muted/40",
                 )}
               >
                 <span
                   className={cn(
-                    "grid size-7 shrink-0 place-items-center rounded-md border text-xs font-bold",
+                    "grid size-8 shrink-0 place-items-center rounded-lg border text-sm font-bold",
                     member.status === "running"
                       ? "border-info/45 bg-info/12 text-info-foreground"
                       : member.status === "done"
@@ -230,17 +249,15 @@ export function StewardRosterSection({
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-xs font-semibold text-foreground">
+                    <span className="truncate text-sm font-semibold text-foreground">
                       {roleTitle}
                     </span>
-                    <Badge size="sm" variant={pill.variant}>
-                      {pill.label}
-                    </Badge>
+                    <Badge variant={pill.variant}>{pill.label}</Badge>
                   </div>
-                  <div className="mt-0.5 truncate text-2xs font-medium text-info-foreground">
-                    {member.modelLabel}
+                  <div className="mt-1 truncate font-mono text-xs font-medium text-info-foreground">
+                    {displayModel}
                   </div>
-                  <p className="mt-0.5 line-clamp-2 text-2xs text-muted-foreground">
+                  <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                     {member.doing}
                   </p>
                 </div>
@@ -252,7 +269,7 @@ export function StewardRosterSection({
                   threadId={member.threadId}
                   runId={runId ?? undefined}
                   startedAtMs={member.startedAtMs}
-                  modelLabel={member.modelLabel}
+                  modelLabel={displayModel}
                   fallbackDescription={member.doing}
                   onOpenThread={onOpenThread}
                 />

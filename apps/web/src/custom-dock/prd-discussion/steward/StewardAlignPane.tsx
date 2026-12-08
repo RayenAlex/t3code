@@ -3,12 +3,23 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
-import { CheckCircle2, FileText, MessageSquarePlus, Paperclip, X } from "lucide-react";
+import type { EnvironmentId, ProjectId, VcsRef } from "@t3tools/contracts";
+import { useLocale } from "gt-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  FileText,
+  GitBranch,
+  MessageSquarePlus,
+  Paperclip,
+  X,
+} from "lucide-react";
 import { useRef, useState, type ChangeEvent } from "react";
 
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
+import { Checkbox } from "../../../components/ui/checkbox";
+import { Input } from "../../../components/ui/input";
 import { Popover, PopoverPopup, PopoverTrigger } from "../../../components/ui/popover";
 import {
   Select,
@@ -17,24 +28,33 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../../../components/ui/select";
+import { Switch } from "../../../components/ui/switch";
 import { Textarea } from "../../../components/ui/textarea";
 import { randomUUID } from "../../../lib/utils";
 import { useVisibleThreadShells } from "../../../state/entities";
+import { gitEnvironment } from "../../../state/git";
+import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
+import { vcsEnvironment } from "../../../state/vcs";
 import { useDockCopy } from "../../host/panelContext";
 import { WorkflowInstallerCard } from "../views/WorkflowInstallerCard";
 import { CHIEF_STEWARD_BUNDLE } from "../workflow/bundledWorkflow";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
 import {
+  CHIEF_STEWARD_LATEST_VERSION,
   CHIEF_STEWARD_WORKFLOW_NAME,
   type StewardAlignQuestionData,
   type StewardAlignViewPayload,
   type StewardAttachedFile,
   type StewardAttachedThread,
+  type StewardRequestedTier,
+  type StewardScopeSignals,
   type StewardTeamConfig,
+  type StewardTier,
 } from "./stewardSchemas";
+import { getActiveSeatCountForTier } from "./stewardSteps";
 import type { StewardActiveGate } from "./useChiefStewardRun";
 
 export interface StewardProjectOption {
@@ -47,9 +67,13 @@ export interface StewardAlignPaneProps {
   readonly environmentId: EnvironmentId | null;
   readonly workflowsEnabled: boolean;
   readonly stewardInstalled: boolean;
+  readonly stewardV2Installed?: boolean | undefined;
+  readonly stewardNeedsUpgrade?: boolean | undefined;
   readonly projects: ReadonlyArray<StewardProjectOption>;
   readonly selectedProjectRoot: string;
   readonly onSelectProjectRoot: (root: string) => void;
+  readonly selectedTier?: StewardRequestedTier | undefined;
+  readonly onSelectTier?: ((tier: StewardRequestedTier) => void) | undefined;
   readonly teamConfig: StewardTeamConfig;
   readonly onOpenTeamConfig: () => void;
   readonly composingNew: boolean;
@@ -57,6 +81,116 @@ export interface StewardAlignPaneProps {
   readonly activeGate: StewardActiveGate | null;
   readonly onStartedRun: (runId: string) => void;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
+}
+
+const TIER_RANK: Readonly<Record<StewardTier, number>> = {
+  small: 0,
+  medium: 1,
+  large: 2,
+};
+
+const REQUESTED_TIERS: ReadonlyArray<StewardRequestedTier> = ["auto", "small", "medium", "large"];
+const CONCRETE_TIERS: ReadonlyArray<StewardTier> = ["small", "medium", "large"];
+
+const SCOPE_SIGNAL_LABELS = {
+  zh: {
+    filesPrefix: "预估",
+    filesSuffix: "个文件",
+    crossModule: "跨模块",
+    auth: "鉴权 / 安全",
+    concurrency: "并发 / 状态机",
+    billing: "计费 / 迁移",
+    contract: "公共契约",
+    adjustTierPrompt: "调整本次档位",
+  },
+  en: {
+    filesPrefix: "~",
+    filesSuffix: "files",
+    crossModule: "cross-module",
+    auth: "auth / security",
+    concurrency: "concurrency / state machine",
+    billing: "billing / migration",
+    contract: "public contract",
+    adjustTierPrompt: "Adjust tier",
+  },
+} as const;
+
+function tierShortLabel(tier: StewardTier, copy: ReturnType<typeof useDockCopy>): string {
+  switch (tier) {
+    case "small":
+      return copy.stewardTierSmallShort;
+    case "medium":
+      return copy.stewardTierMediumShort;
+    case "large":
+      return copy.stewardTierLargeShort;
+  }
+}
+
+function requestedTierLabel(
+  tier: StewardRequestedTier,
+  copy: ReturnType<typeof useDockCopy>,
+): string {
+  switch (tier) {
+    case "auto":
+      return copy.stewardTierAuto;
+    case "small":
+      return copy.stewardTierSmall;
+    case "medium":
+      return copy.stewardTierMedium;
+    case "large":
+      return copy.stewardTierLarge;
+  }
+}
+
+function sanitizeBranchName(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (trimmed === "" || trimmed.toUpperCase() === "HEAD") return null;
+  return trimmed;
+}
+
+function resolveGitPanelLogRef(
+  branchName: string | null,
+  refs: ReadonlyArray<VcsRef>,
+): string | null {
+  if (!branchName) return null;
+  if (/^refs\/(?:heads|remotes)\/[^\0]+$/.test(branchName)) {
+    return branchName;
+  }
+  if (/[\s\0]/.test(branchName)) return null;
+  const matched = refs.find((r) => r.name === branchName);
+  if (matched?.isRemote) return `refs/remotes/${branchName}`;
+  return `refs/heads/${branchName}`;
+}
+
+function buildScopeSignalChips(
+  signals: StewardScopeSignals,
+  isZh: boolean,
+): ReadonlyArray<{ readonly key: string; readonly text: string; readonly risky: boolean }> {
+  const dict = SCOPE_SIGNAL_LABELS[isZh ? "zh" : "en"];
+  const chips: Array<{ readonly key: string; readonly text: string; readonly risky: boolean }> = [
+    {
+      key: "estimatedFiles",
+      text: `${dict.filesPrefix} ${signals.estimatedFiles} ${dict.filesSuffix}`,
+      risky: signals.estimatedFiles > 5,
+    },
+  ];
+  if (signals.crossModule) {
+    chips.push({ key: "crossModule", text: dict.crossModule, risky: true });
+  }
+  if (signals.touchesAuthOrSecurity) {
+    chips.push({ key: "auth", text: dict.auth, risky: true });
+  }
+  if (signals.touchesConcurrencyOrStateMachine) {
+    chips.push({ key: "concurrency", text: dict.concurrency, risky: true });
+  }
+  if (signals.touchesBillingOrMigration) {
+    chips.push({ key: "billing", text: dict.billing, risky: true });
+  }
+  if (signals.touchesPublicContract) {
+    chips.push({ key: "contract", text: dict.contract, risky: true });
+  }
+  return chips;
 }
 
 function extractFailure(result: {
@@ -78,9 +212,13 @@ export function StewardAlignPane({
   environmentId,
   workflowsEnabled,
   stewardInstalled,
+  stewardV2Installed,
+  stewardNeedsUpgrade,
   projects,
   selectedProjectRoot,
   onSelectProjectRoot,
+  selectedTier,
+  onSelectTier,
   teamConfig,
   onOpenTeamConfig,
   composingNew,
@@ -90,6 +228,8 @@ export function StewardAlignPane({
   onOpenThread,
 }: StewardAlignPaneProps) {
   const copy = useDockCopy();
+  const locale = useLocale();
+  const isZh = locale.split("-")[0] === "zh";
   const visibleThreads = useVisibleThreadShells(composingNew && environmentId !== null);
   const canStart = useAtomValue(serverEnvironment.startWorkflowRun.permissionAtom(environmentId));
   const canAnswer = useAtomValue(
@@ -105,20 +245,90 @@ export function StewardAlignPane({
   });
 
   const [requirement, setRequirement] = useState("");
+  const [internalTier, setInternalTier] = useState<StewardRequestedTier>("auto");
+  const [skipAlignConfirm, setSkipAlignConfirm] = useState(false);
+  const [baseBranchOverride, setBaseBranchOverride] = useState<{
+    readonly projectRoot: string;
+    readonly value: string;
+  } | null>(null);
+  const [startFromOrigin, setStartFromOrigin] = useState(false);
   const [attachedThreads, setAttachedThreads] = useState<ReadonlyArray<StewardAttachedThread>>([]);
   const [attachedFiles, setAttachedFiles] = useState<ReadonlyArray<StewardAttachedFile>>([]);
   const [threadPickerOpen, setThreadPickerOpen] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
+  const alignGateKey =
+    activeGate?.kind === "align"
+      ? `${activeGate.question.runId}:${activeGate.question.name}`
+      : "none";
+  const [trackedAlignGateKey, setTrackedAlignGateKey] = useState(alignGateKey);
+  const [overrideTier, setOverrideTier] = useState<StewardTier | null>(null);
+  const [confirmDowngrade, setConfirmDowngrade] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseReason, setReviseReason] = useState("");
   const [gateBusy, setGateBusy] = useState(false);
   const [gateError, setGateError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  if (trackedAlignGateKey !== alignGateKey) {
+    setTrackedAlignGateKey(alignGateKey);
+    setOverrideTier(null);
+    setConfirmDowngrade(false);
+    setReviseOpen(false);
+    setReviseReason("");
+    setGateBusy(false);
+    setGateError(null);
+  }
+
+  const requestedTier = selectedTier ?? internalTier;
+  const setRequestedTier = (next: StewardRequestedTier) => {
+    setInternalTier(next);
+    if (next !== "small") {
+      setSkipAlignConfirm(false);
+    }
+    onSelectTier?.(next);
+  };
+
   const selectedProject =
     projects.find((p) => p.workspaceRoot === selectedProjectRoot) ?? projects[0] ?? null;
+  const activeCwd = selectedProject?.workspaceRoot ?? "";
+
+  const vcsStatusQuery = useEnvironmentQuery(
+    composingNew && environmentId !== null && activeCwd !== ""
+      ? vcsEnvironment.status({ environmentId, input: { cwd: activeCwd } })
+      : null,
+  );
+  const vcsRefsQuery = useEnvironmentQuery(
+    composingNew && environmentId !== null && activeCwd !== ""
+      ? vcsEnvironment.listRefs({ environmentId, input: { cwd: activeCwd, limit: 100 } })
+      : null,
+  );
+
+  const refsList = vcsRefsQuery.data?.refs ?? [];
+  const isGitRepo = vcsRefsQuery.data?.isRepo ?? vcsStatusQuery.data?.isRepo ?? true;
+  const checkedOutBranch =
+    sanitizeBranchName(vcsStatusQuery.data?.refName) ??
+    sanitizeBranchName(refsList.find((r) => r.current)?.name) ??
+    sanitizeBranchName(refsList.find((r) => r.isDefault)?.name);
+
+  const hasManualBranchOverride =
+    baseBranchOverride !== null && baseBranchOverride.projectRoot === activeCwd;
+  const rawBaseBranchInput = hasManualBranchOverride
+    ? baseBranchOverride.value
+    : (checkedOutBranch ?? "");
+  const effectiveBaseRef = sanitizeBranchName(rawBaseBranchInput);
+
+  const panelLogRef = resolveGitPanelLogRef(effectiveBaseRef, refsList);
+  const branchLogQuery = useEnvironmentQuery(
+    composingNew && environmentId !== null && activeCwd !== "" && isGitRepo && panelLogRef !== null
+      ? gitEnvironment.panelLog({
+          environmentId,
+          input: { cwd: activeCwd, ref: panelLogRef },
+        })
+      : null,
+  );
+
   const projectThreads = visibleThreads
     .filter(
       (thread) =>
@@ -126,6 +336,10 @@ export function StewardAlignPane({
         (selectedProject === null || thread.projectId === selectedProject.id),
     )
     .slice(0, 12);
+
+  const v2Ready = stewardV2Installed ?? (stewardNeedsUpgrade === true ? false : stewardInstalled);
+  const needsUpgrade = stewardInstalled && (stewardNeedsUpgrade === true || !v2Ready);
+  const canLaunchV2 = stewardInstalled && v2Ready && stewardNeedsUpgrade !== true;
 
   const handleFilesSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -160,7 +374,7 @@ export function StewardAlignPane({
       starting ||
       environmentId === null ||
       !workflowsEnabled ||
-      !stewardInstalled ||
+      !canLaunchV2 ||
       !canStart ||
       selectedProject === null ||
       requirement.trim() === ""
@@ -171,15 +385,20 @@ export function StewardAlignPane({
     setStarting(true);
     setStartError(null);
 
+    const safeBaseRef = sanitizeBranchName(rawBaseBranchInput);
     const result = await startRun({
       environmentId,
       input: {
         workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-        version: 1,
+        version: CHIEF_STEWARD_LATEST_VERSION,
         idempotencyKey: randomUUID(),
         input: {
           requirement: requirement.trim(),
           project: selectedProject.workspaceRoot,
+          requestedTier,
+          ...(safeBaseRef !== null ? { baseRef: safeBaseRef } : {}),
+          ...(startFromOrigin ? { startFromOrigin: true } : {}),
+          ...(requestedTier === "small" && skipAlignConfirm ? { skipAlignConfirm: true } : {}),
           ...(attachedThreads.length > 0 ? { attachedThreads: [...attachedThreads] } : {}),
           ...(attachedFiles.length > 0 ? { attachedFiles: [...attachedFiles] } : {}),
           team: {
@@ -190,6 +409,12 @@ export function StewardAlignPane({
               id: r.id,
               ...(r.model ? { model: r.model } : {}),
             })),
+            ...(teamConfig.seatPromptProfiles !== undefined
+              ? { seatPromptProfiles: teamConfig.seatPromptProfiles }
+              : {}),
+            ...(teamConfig.promptInjectScope !== undefined
+              ? { promptInjectScope: teamConfig.promptInjectScope }
+              : {}),
           },
         },
       },
@@ -209,47 +434,44 @@ export function StewardAlignPane({
     onStartedRun(result.value.runId);
   };
 
-  const handleAlignDecision = async (choice: "confirm" | "revise" | "cancel") => {
-    if (gateBusy || environmentId === null || activeGate?.kind !== "align" || !canAnswer) {
-      return;
-    }
-    if (choice === "revise" && reviseReason.trim() === "") {
-      setGateError(copy.stewardAlignRevisePlaceholder);
-      return;
-    }
-
-    setGateBusy(true);
-    setGateError(null);
-    const result = await answerQuestion({
-      environmentId,
-      input: {
-        runId: activeGate.question.runId,
-        name: activeGate.question.name,
-        choice,
-        ...(reviseReason.trim() !== "" ? { reason: reviseReason.trim() } : {}),
-      },
-    });
-
-    setGateBusy(false);
-    if (result._tag === "Failure") {
-      if (!isAtomCommandInterrupted(result)) {
-        setGateError(extractFailure(result));
-      }
-      return;
-    }
-    setReviseOpen(false);
-    setReviseReason("");
-  };
-
   if (composingNew) {
-    const totalSeats = 3 + teamConfig.reviewers.length;
+    const previewTier: StewardTier = requestedTier === "auto" ? "medium" : requestedTier;
+    const activeSeatCount = getActiveSeatCountForTier(teamConfig, previewTier);
+    const latestCommit = branchLogQuery.data?.commits[0] ?? null;
+    const branchOptions =
+      effectiveBaseRef !== null && !refsList.some((r) => r.name === effectiveBaseRef)
+        ? [
+            {
+              name: effectiveBaseRef,
+              current: true,
+              isDefault: false,
+              isRemote: false,
+              worktreePath: null,
+            } as VcsRef,
+            ...refsList,
+          ]
+        : refsList;
+
     return (
-      <section data-steward-align-composer="" className="flex flex-col gap-3">
-        {environmentId !== null && workflowsEnabled && !stewardInstalled && (
-          <div className="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning/8 p-3.5 text-xs">
-            <p className="text-foreground">
-              {copy.stewardAlignInstallHint.replace("{file}", CHIEF_STEWARD_BUNDLE.filename)}
-            </p>
+      <section data-steward-align-composer="" className="flex flex-col gap-4">
+        {environmentId !== null && workflowsEnabled && (!stewardInstalled || needsUpgrade) && (
+          <div
+            data-steward-installer-banner=""
+            className="flex flex-col gap-2.5 rounded-xl border border-warning/40 bg-warning/8 p-4 text-sm"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {needsUpgrade && (
+                <Badge size="sm" variant="warning" data-steward-upgrade-badge="">
+                  {copy.stewardHeaderBadgeUpgrade}
+                </Badge>
+              )}
+              <p className="text-foreground">
+                {(!stewardInstalled
+                  ? copy.stewardAlignInstallHint
+                  : copy.stewardAlignUpgradeHint
+                ).replace("{file}", CHIEF_STEWARD_BUNDLE.filename)}
+              </p>
+            </div>
             <WorkflowInstallerCard
               environmentId={environmentId}
               workflowsEnabled={workflowsEnabled}
@@ -260,53 +482,192 @@ export function StewardAlignPane({
           </div>
         )}
 
-        <div className="flex flex-col gap-3 rounded-xl border border-primary/40 bg-background p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-semibold text-foreground">{copy.stewardAlignHeading}</h2>
+        <div className="flex flex-col gap-4 rounded-xl border border-primary/40 bg-card p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <h2 className="text-base font-semibold text-foreground">{copy.stewardAlignHeading}</h2>
             <div className="flex flex-wrap items-center gap-2">
               {projects.length > 0 ? (
-                <Select
-                  value={selectedProject?.workspaceRoot ?? ""}
-                  onValueChange={(value) => {
-                    if (value) onSelectProjectRoot(value);
-                  }}
-                >
-                  <SelectTrigger size="xs" data-steward-project-select="">
-                    <SelectValue>
-                      {selectedProject
-                        ? `${copy.stewardAlignProjectLabel}: ${selectedProject.name}`
-                        : copy.stewardAlignProjectFallback}
-                    </SelectValue>
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {projects.map((proj) => (
-                      <SelectItem key={proj.id} value={proj.workspaceRoot}>
-                        {proj.name}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
+                <div className="min-w-44">
+                  <Select
+                    value={selectedProject?.workspaceRoot ?? ""}
+                    onValueChange={(value) => {
+                      if (value) onSelectProjectRoot(value);
+                    }}
+                  >
+                    <SelectTrigger size="sm" data-steward-project-select="">
+                      <SelectValue>
+                        {selectedProject
+                          ? `${copy.stewardAlignProjectLabel}: ${selectedProject.name}`
+                          : copy.stewardAlignProjectFallback}
+                      </SelectValue>
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {projects.map((proj) => (
+                        <SelectItem key={proj.id} value={proj.workspaceRoot}>
+                          {proj.name}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                </div>
               ) : (
-                <Badge size="sm" variant="warning">
-                  {copy.stewardAlignNoProject}
-                </Badge>
+                <Badge variant="warning">{copy.stewardAlignNoProject}</Badge>
               )}
 
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="outline"
                 data-steward-align-team-chip=""
                 onClick={onOpenTeamConfig}
               >
-                {copy.stewardAlignTeamChip.replace("{count}", String(totalSeats))}
+                {copy.stewardAlignTeamChip.replace("{count}", String(activeSeatCount))}
               </Button>
             </div>
           </div>
 
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-semibold text-muted-foreground">
+              {copy.stewardTierLabel}
+            </span>
+            <div
+              data-steward-tier-selector=""
+              className="inline-flex flex-wrap gap-1 rounded-lg border border-border bg-muted/40 p-1"
+            >
+              {REQUESTED_TIERS.map((tier) => {
+                const selected = requestedTier === tier;
+                return (
+                  <Button
+                    key={tier}
+                    type="button"
+                    size="sm"
+                    variant={selected ? "default" : "ghost"}
+                    aria-pressed={selected}
+                    data-steward-tier-option={tier}
+                    disabled={starting}
+                    onClick={() => setRequestedTier(tier)}
+                  >
+                    {requestedTierLabel(tier, copy)}
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+
+          {requestedTier === "small" && (
+            <div className="flex flex-col gap-1.5 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5">
+              <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium text-foreground">
+                <Checkbox
+                  data-steward-skip-align-checkbox=""
+                  checked={skipAlignConfirm}
+                  disabled={starting}
+                  onCheckedChange={(checked) => setSkipAlignConfirm(Boolean(checked))}
+                />
+                <span>{copy.stewardSkipAlignLabel}</span>
+              </label>
+              <p className="pl-6 text-xs text-muted-foreground">{copy.stewardSkipAlignFloorHint}</p>
+            </div>
+          )}
+
+          {selectedProject !== null && (
+            <div
+              data-steward-base-branch-section=""
+              className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                  <GitBranch className="size-3.5" />
+                  <span>{copy.stewardBaseBranchLabel}</span>
+                </div>
+
+                {latestCommit !== null && (
+                  <span
+                    data-steward-base-commit-preview=""
+                    className="max-w-md truncate font-mono text-xs text-muted-foreground"
+                  >
+                    {latestCommit.oid.slice(0, 7)} · {latestCommit.subject}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3">
+                {isGitRepo && branchOptions.length > 0 ? (
+                  <div className="min-w-52 flex-1">
+                    <Select
+                      value={effectiveBaseRef ?? ""}
+                      onValueChange={(value) => {
+                        if (typeof value !== "string") return;
+                        setBaseBranchOverride({ projectRoot: activeCwd, value });
+                      }}
+                    >
+                      <SelectTrigger size="sm" data-steward-base-branch-select="">
+                        <SelectValue>
+                          <span className="block truncate font-mono">
+                            {effectiveBaseRef ?? copy.stewardBaseBranchPlaceholder}
+                          </span>
+                        </SelectValue>
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {branchOptions.map((ref) => (
+                          <SelectItem key={ref.name} value={ref.name}>
+                            <span className="font-mono">{ref.name}</span>
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                ) : (
+                  <div className="min-w-52 flex-1">
+                    <Input
+                      size="sm"
+                      font="mono"
+                      data-steward-base-branch-input=""
+                      value={rawBaseBranchInput}
+                      disabled={starting}
+                      placeholder={
+                        vcsRefsQuery.isPending
+                          ? copy.stewardBaseBranchLoading
+                          : copy.stewardBaseBranchPlaceholder
+                      }
+                      onChange={(event) =>
+                        setBaseBranchOverride({
+                          projectRoot: activeCwd,
+                          value: event.target.value,
+                        })
+                      }
+                    />
+                  </div>
+                )}
+
+                {isGitRepo && (
+                  <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                    <Switch
+                      size="sm"
+                      data-steward-start-from-origin=""
+                      checked={startFromOrigin}
+                      disabled={starting}
+                      onCheckedChange={(checked) => setStartFromOrigin(Boolean(checked))}
+                    />
+                    <span>{copy.stewardBaseBranchOriginToggle}</span>
+                  </label>
+                )}
+              </div>
+
+              {vcsStatusQuery.data?.hasWorkingTreeChanges === true && (
+                <div
+                  data-steward-dirty-workspace-notice=""
+                  className="flex items-start gap-2 rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+                >
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+                  <span>{copy.stewardBaseBranchDirtyNotice}</span>
+                </div>
+              )}
+            </div>
+          )}
+
           <Textarea
             data-steward-align-input=""
-            rows={3}
+            rows={5}
             value={requirement}
             disabled={starting}
             placeholder={copy.stewardAlignPlaceholder}
@@ -370,7 +731,7 @@ export function StewardAlignPane({
                   render={
                     <Button
                       type="button"
-                      size="xs"
+                      size="sm"
                       variant="outline"
                       data-steward-attach-thread=""
                     />
@@ -381,11 +742,11 @@ export function StewardAlignPane({
                 </PopoverTrigger>
                 <PopoverPopup align="start" side="top">
                   <div className="flex w-72 flex-col gap-1.5 p-2">
-                    <span className="px-1 text-2xs font-semibold text-muted-foreground">
+                    <span className="px-1 text-xs font-semibold text-muted-foreground">
                       {copy.stewardAlignAddThreadPickerTitle}
                     </span>
                     {projectThreads.length === 0 ? (
-                      <p className="px-1 py-2 text-xs text-muted-foreground">
+                      <p className="px-1 py-2 text-sm text-muted-foreground">
                         {copy.stewardAlignAddThreadEmpty}
                       </p>
                     ) : (
@@ -409,7 +770,7 @@ export function StewardAlignPane({
                                     ],
                               );
                             }}
-                            className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-muted"
+                            className="flex items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted"
                           >
                             <span className="min-w-0 flex-1 truncate">{thread.title}</span>
                             {already && (
@@ -433,7 +794,7 @@ export function StewardAlignPane({
               />
               <Button
                 type="button"
-                size="xs"
+                size="sm"
                 variant="outline"
                 data-steward-attach-file=""
                 onClick={() => fileInputRef.current?.click()}
@@ -445,14 +806,14 @@ export function StewardAlignPane({
 
             <Button
               type="button"
-              size="sm"
+              size="default"
               variant="default"
               data-steward-align-submit=""
               disabled={
                 starting ||
                 environmentId === null ||
                 !workflowsEnabled ||
-                !stewardInstalled ||
+                !canLaunchV2 ||
                 !canStart ||
                 selectedProject === null ||
                 requirement.trim() === ""
@@ -477,6 +838,78 @@ export function StewardAlignPane({
   const round = alignView?.round ?? gateData?.round ?? 1;
   const canRevise = gateData !== null && gateData.round < gateData.maxRounds;
 
+  const recommendedTier =
+    gateData?.recommendedTier ??
+    alignView?.executionPlan?.effectiveTier ??
+    alignView?.plan.executionPlan?.effectiveTier ??
+    null;
+  const floorTier =
+    gateData?.floorTier ??
+    alignView?.executionPlan?.floorTier ??
+    alignView?.plan.executionPlan?.floorTier ??
+    null;
+  const scopeSignals =
+    gateData?.scopeSignals ?? alignView?.scopeSignals ?? alignView?.plan.scopeSignals ?? null;
+  const skipAlignOverridden = gateData?.skipAlignOverridden === true;
+  const confirmBaseRef =
+    alignView?.baseRef ?? gateData?.baseRef ?? alignView?.executionPlan?.baseRef ?? null;
+
+  const chosenTier: StewardTier | null = overrideTier ?? recommendedTier;
+  const isTierOverridden =
+    overrideTier !== null && (recommendedTier === null || overrideTier !== recommendedTier);
+  const isBelowFloor =
+    chosenTier !== null && floorTier !== null && TIER_RANK[chosenTier] < TIER_RANK[floorTier];
+  const willSkipDesign =
+    chosenTier === "small" ||
+    (chosenTier === null && alignView?.executionPlan?.designSkipped === true);
+
+  const handleAlignDecision = async (choice: "confirm" | "revise" | "cancel") => {
+    if (gateBusy || environmentId === null || activeGate?.kind !== "align" || !canAnswer) {
+      return;
+    }
+    if (choice === "revise" && reviseReason.trim() === "") {
+      setGateError(copy.stewardAlignRevisePlaceholder);
+      return;
+    }
+    if (choice === "confirm" && isBelowFloor && !confirmDowngrade) {
+      return;
+    }
+
+    const reasonPayload =
+      choice === "revise"
+        ? reviseReason.trim()
+        : choice === "confirm" && isTierOverridden && overrideTier !== null
+          ? JSON.stringify({
+              overrideTier,
+              ...(isBelowFloor ? { confirmDowngrade: true } : {}),
+            })
+          : undefined;
+
+    setGateBusy(true);
+    setGateError(null);
+    const result = await answerQuestion({
+      environmentId,
+      input: {
+        runId: activeGate.question.runId,
+        name: activeGate.question.name,
+        choice,
+        ...(reasonPayload !== undefined && reasonPayload !== "" ? { reason: reasonPayload } : {}),
+      },
+    });
+
+    setGateBusy(false);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        setGateError(extractFailure(result));
+      }
+      return;
+    }
+    setReviseOpen(false);
+    setReviseReason("");
+  };
+
+  const signalChips = scopeSignals !== null ? buildScopeSignalChips(scopeSignals, isZh) : [];
+
   return (
     <section data-steward-align-pane="" className="flex flex-col gap-3">
       {environmentId !== null && activeGate?.kind === "recover" && (
@@ -489,35 +922,123 @@ export function StewardAlignPane({
       )}
 
       {displaySummary === null ? (
-        <div className="rounded-xl border border-border bg-card p-4 text-xs text-muted-foreground">
+        <div className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">
           {copy.stewardAlignInProgress}
         </div>
       ) : (
-        <div className="flex flex-col gap-3 rounded-xl border border-border bg-background p-4">
+        <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-muted-foreground">
+            <span className="text-sm font-semibold text-muted-foreground">
               {copy.stewardAlignRestateKicker.replace("{round}", String(round))}
             </span>
-            {alignView?.confirmed && (
-              <Badge size="sm" variant="success">
-                {copy.stewardBuildStateDone}
-              </Badge>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {confirmBaseRef && (
+                <Badge size="sm" variant="outline" data-steward-align-base-ref="">
+                  <GitBranch className="size-3" />
+                  <span className="font-mono">{confirmBaseRef}</span>
+                </Badge>
+              )}
+              {alignView?.confirmed && (
+                <Badge variant="success">{copy.stewardBuildStateDone}</Badge>
+              )}
+            </div>
           </div>
 
-          <p className="text-sm font-medium text-foreground">{displaySummary}</p>
+          {skipAlignOverridden && (
+            <div
+              role="alert"
+              data-steward-skip-overridden=""
+              className="flex items-start gap-2 rounded-lg border border-warning/45 bg-warning/10 px-3.5 py-2.5 text-sm text-warning-foreground"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              <span>
+                {copy.stewardAlignSkipOverriddenNotice.replace(
+                  "{tier}",
+                  tierShortLabel(floorTier ?? recommendedTier ?? "medium", copy),
+                )}
+              </span>
+            </div>
+          )}
+
+          {(recommendedTier !== null || floorTier !== null) && (
+            <div
+              data-steward-align-tier-summary=""
+              className="flex flex-col gap-2 rounded-lg border border-border bg-background px-3.5 py-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-foreground">
+                  {copy.stewardAlignTierRecommend
+                    .replace(
+                      "{tier}",
+                      tierShortLabel(recommendedTier ?? floorTier ?? "medium", copy),
+                    )
+                    .replace(
+                      "{floor}",
+                      tierShortLabel(floorTier ?? recommendedTier ?? "small", copy),
+                    )}
+                </span>
+
+                {activeGate?.kind === "align" && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground">
+                      {SCOPE_SIGNAL_LABELS[isZh ? "zh" : "en"].adjustTierPrompt}
+                    </span>
+                    <div className="inline-flex gap-1 rounded-md border border-border bg-muted/40 p-0.5">
+                      {CONCRETE_TIERS.map((tier) => {
+                        const selected = (chosenTier ?? "medium") === tier;
+                        return (
+                          <Button
+                            key={tier}
+                            type="button"
+                            size="xs"
+                            variant={selected ? "default" : "ghost"}
+                            data-steward-align-override-tier={tier}
+                            disabled={gateBusy}
+                            onClick={() => {
+                              setOverrideTier(tier);
+                              setConfirmDowngrade(false);
+                            }}
+                          >
+                            {tierShortLabel(tier, copy)}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {signalChips.length > 0 && (
+                <div data-steward-scope-signals="" className="flex flex-wrap gap-1.5">
+                  {signalChips.map((chip) => (
+                    <Badge key={chip.key} size="sm" variant={chip.risky ? "warning" : "secondary"}>
+                      {chip.text}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+
+              {scopeSignals?.summary && scopeSignals.summary.trim() !== "" && (
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {scopeSignals.summary}
+                </p>
+              )}
+            </div>
+          )}
+
+          <p className="text-base font-medium leading-relaxed text-foreground">{displaySummary}</p>
 
           {displayGoals.length > 0 && (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-2xs font-semibold text-muted-foreground">
+            <div className="flex flex-col gap-2">
+              <span className="text-xs font-semibold text-muted-foreground">
                 {copy.stewardAlignGoalPointsLabel}
               </span>
               {displayGoals.map((goal) => (
                 <div
                   key={goal}
-                  className="flex items-start gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs text-foreground"
+                  className="flex items-start gap-2.5 rounded-lg border border-border bg-background px-3.5 py-2.5 text-sm text-foreground"
                 >
-                  <CheckCircle2 className="mt-0.5 size-3.5 shrink-0 text-primary" />
+                  <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" />
                   <span>{goal}</span>
                 </div>
               ))}
@@ -525,32 +1046,49 @@ export function StewardAlignPane({
           )}
 
           {displayAssumptions.length > 0 && (
-            <div className="text-xs text-muted-foreground">
+            <div className="text-sm leading-relaxed text-muted-foreground">
               <strong className="text-foreground">{copy.stewardAlignAssumptionsLabel}: </strong>
               {displayAssumptions.join("；")}
             </div>
           )}
 
           {displayOutOfScope.length > 0 && (
-            <div className="text-xs text-muted-foreground">
+            <div className="text-sm leading-relaxed text-muted-foreground">
               <strong className="text-foreground">{copy.stewardAlignOutOfScopeLabel}: </strong>
               {displayOutOfScope.join("；")}
             </div>
           )}
 
           {displayPlan !== "" && (
-            <div className="rounded-lg border border-border bg-card px-3 py-2 text-xs text-muted-foreground">
+            <div className="rounded-lg border border-border bg-background px-3.5 py-2.5 text-sm leading-relaxed text-muted-foreground">
               <strong className="text-foreground">{copy.stewardAlignStrategyLabel}: </strong>
               {displayPlan}
             </div>
           )}
 
           {activeGate?.kind === "align" && (
-            <div className="flex flex-col gap-2.5 border-t border-border pt-3">
+            <div className="flex flex-col gap-3 border-t border-border pt-3.5">
               {!canAnswer && (
-                <div className="text-xs text-warning-foreground">
+                <div className="text-sm text-warning-foreground">
                   {copy.stewardPermissionDenied}
                 </div>
+              )}
+
+              {isBelowFloor && chosenTier !== null && (
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-warning/45 bg-warning/10 px-3.5 py-2.5 text-sm font-medium text-warning-foreground">
+                  <Checkbox
+                    data-steward-confirm-downgrade=""
+                    checked={confirmDowngrade}
+                    disabled={gateBusy}
+                    onCheckedChange={(checked) => setConfirmDowngrade(Boolean(checked))}
+                  />
+                  <span>
+                    {copy.stewardAlignOverrideDowngradeLabel.replace(
+                      "{tier}",
+                      tierShortLabel(chosenTier, copy),
+                    )}
+                  </span>
+                </label>
               )}
 
               {reviseOpen && canRevise && (
@@ -566,12 +1104,12 @@ export function StewardAlignPane({
                 />
               )}
 
-              {gateError !== null && <div className="text-xs text-destructive">{gateError}</div>}
+              {gateError !== null && <div className="text-sm text-destructive">{gateError}</div>}
 
               <div className="flex flex-wrap items-center justify-end gap-2">
                 <Button
                   type="button"
-                  size="xs"
+                  size="sm"
                   variant="ghost"
                   disabled={!canAnswer || gateBusy}
                   onClick={() => void handleAlignDecision("cancel")}
@@ -582,7 +1120,7 @@ export function StewardAlignPane({
                 {canRevise && (
                   <Button
                     type="button"
-                    size="xs"
+                    size="sm"
                     variant="outline"
                     disabled={!canAnswer || gateBusy}
                     onClick={() => {
@@ -599,13 +1137,17 @@ export function StewardAlignPane({
 
                 <Button
                   type="button"
-                  size="sm"
+                  size="default"
                   variant="default"
                   data-steward-align-confirm=""
-                  disabled={!canAnswer || gateBusy}
+                  disabled={!canAnswer || gateBusy || (isBelowFloor && !confirmDowngrade)}
                   onClick={() => void handleAlignDecision("confirm")}
                 >
-                  {gateBusy ? copy.stewardSubmittingGate : copy.stewardAlignConfirmBtn}
+                  {gateBusy
+                    ? copy.stewardSubmittingGate
+                    : willSkipDesign
+                      ? copy.stewardAlignConfirmStartBuildBtn
+                      : copy.stewardAlignConfirmBtn}
                 </Button>
               </div>
             </div>

@@ -187,14 +187,22 @@ function PrdDiscussionPanel() {
               <Badge
                 size="sm"
                 variant={
-                  !env.workflowsEnabled ? "warning" : env.stewardInstalled ? "success" : "secondary"
+                  !env.workflowsEnabled
+                    ? "warning"
+                    : env.stewardNeedsUpgrade
+                      ? "warning"
+                      : env.stewardInstalled
+                        ? "success"
+                        : "secondary"
                 }
               >
                 {!env.workflowsEnabled
                   ? copy.prdWorkflowsOffBadge
-                  : env.stewardInstalled
-                    ? copy.stewardHeaderBadgeReady
-                    : copy.stewardHeaderBadgeNotInstalled}
+                  : env.stewardNeedsUpgrade
+                    ? copy.stewardHeaderBadgeUpgrade
+                    : env.stewardInstalled
+                      ? copy.stewardHeaderBadgeReady
+                      : copy.stewardHeaderBadgeNotInstalled}
               </Badge>
             )}
           </div>
