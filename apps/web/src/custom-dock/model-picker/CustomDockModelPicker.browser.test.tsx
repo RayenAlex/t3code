@@ -204,6 +204,7 @@ function Composer({
         showProviderUnavailable={false}
         providerSetupInstanceId={undefined}
         onOpenProviderSetup={() => {}}
+        onAddProvider={undefined}
         providerCatalogPending={false}
         isSendBusy={false}
         multipleModelsEnabled={!locked}

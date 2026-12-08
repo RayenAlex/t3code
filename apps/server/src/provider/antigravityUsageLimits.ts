@@ -337,7 +337,6 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         };
       }
     }
-
     const endpoints = ENDPOINTS[input.authMethod];
     const fetchWindows = Effect.fn("AntigravityUsageProbe.fetchWindows")(function* <E>(
       operation: string,

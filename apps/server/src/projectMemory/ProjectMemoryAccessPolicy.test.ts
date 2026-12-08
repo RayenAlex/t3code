@@ -1200,7 +1200,7 @@ it.effect(
         ProjectMemoryService.layer.pipe(Layer.provide(layerSettings)),
         FeatureFlags.layerTest(),
         ThreadViewers.layer,
-        Layer.succeed(BuiltInDrivers.SourceControlDrivers, []),
+        Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),
         Layer.mock(DocumentText.DocumentText)({}),
         Layer.mock(SecretCheck.SecretCheck)({}),
         Layer.mock(WorkspacePaths.WorkspacePaths)({}),

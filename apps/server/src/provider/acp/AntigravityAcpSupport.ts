@@ -276,15 +276,12 @@ export function antigravityThinkingConfig(
 }
 
 /**
- * Runtime 1.4 lists `gemini-3.8-flash` where 1.3 listed `gemini-3.8-flash-high`. The agent
- * still accepts the old IDs, so pass them through; the current model may have no thinking option.
+ * The listed model a runtime 1.3 ID belongs to: 1.4 lists `gemini-3.8-flash` where 1.3 listed
+ * `gemini-3.8-flash-high`. The agent still accepts a saved old ID, so pass it through; the
+ * current model may have no thinking option.
  */
-function legacyAntigravityFamily(
-  configOptions: ReadonlyArray<EffectAcpSchema.SessionConfigOption>,
-  model: string,
-) {
-  return antigravityModelOptions(configOptions)
-    .map((option) => option.value)
+export function legacyAntigravityFamily(listed: ReadonlyArray<string>, model: string) {
+  return listed
     .filter((family) => model.startsWith(`${family}-`))
     .toSorted((left, right) => right.length - left.length)[0];
 }
@@ -297,12 +294,14 @@ function resolveAntigravityModel(input: {
   const modelConfig = input.configOptions.find((option) => option.id === "model");
   const current = modelConfig?.type === "select" ? modelConfig.currentValue : undefined;
   if (input.model && input.model !== ANTIGRAVITY_DEFAULT_MODEL) return input.model;
-  const options = antigravityModelOptions(input.configOptions);
-  return input.defaultModel &&
-    (options.some((option) => option.value === input.defaultModel) ||
-      legacyAntigravityFamily(input.configOptions, input.defaultModel) !== undefined)
-    ? input.defaultModel
-    : current;
+  if (!input.defaultModel) return current;
+  const listed = antigravityModelOptions(input.configOptions).map((option) => option.value);
+  // A 1.3 ID also sets a thinking level, so the alias selects the family the picker shows.
+  return (
+    (listed.includes(input.defaultModel)
+      ? input.defaultModel
+      : legacyAntigravityFamily(listed, input.defaultModel)) ?? current
+  );
 }
 
 /** Never replace a saved selection with the default returned by a cold resume. */
@@ -326,18 +325,18 @@ export const applyAntigravityAcpModelSelection = Effect.fn("applyAntigravityAcpM
     });
     const explicit = Boolean(input.model) && input.model !== ANTIGRAVITY_DEFAULT_MODEL;
     if (resolved === undefined || (!explicit && resolved === current)) return current;
-    const options = antigravityModelOptions(configOptions);
+    const listed = antigravityModelOptions(configOptions).map((option) => option.value);
     const canonicalRelay = canonicalizeAntigravityRelayModel(resolved);
-    const selected = options.some((option) => option.value === resolved)
+    const selected = listed.includes(resolved)
       ? resolved
-      : canonicalRelay !== resolved && options.some((option) => option.value === canonicalRelay)
+      : canonicalRelay !== resolved && listed.includes(canonicalRelay)
         ? canonicalRelay
         : undefined;
     if (selected !== undefined) {
       yield* input.runtime.setModel(selected).pipe(Effect.mapError(input.mapError));
       return selected;
     }
-    const legacyFamily = legacyAntigravityFamily(configOptions, resolved);
+    const legacyFamily = legacyAntigravityFamily(listed, resolved);
     if (legacyFamily !== undefined) {
       yield* input.runtime
         .setConfigOption("model", resolved, { allowUnlistedValue: true })
