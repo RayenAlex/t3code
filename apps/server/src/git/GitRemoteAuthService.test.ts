@@ -13,7 +13,10 @@ import {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpServer, HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Layer from "effect/Layer";
@@ -24,7 +27,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Redacted from "effect/Redacted";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
+import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -36,9 +41,12 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsAutomaticFetchInterval from "../vcs/VcsAutomaticFetchInterval.ts";
 import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";
+import { withGitCheckoutLease, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitCommitPanel from "./GitCommitPanel.ts";
 import * as GitManager from "./GitManager.ts";
 import * as GitRemoteAuthService from "./GitRemoteAuthService.ts";
@@ -53,6 +61,8 @@ interface HttpGitServerOptions {
   allowPublicGet?: boolean;
   denyAllWith403?: boolean;
   onBeforeReceivePack?: () => void;
+  onBeforeAuthChallenge?: () => Effect.Effect<void>;
+  onBeforeReceivePackEffect?: () => Effect.Effect<void>;
 }
 
 interface StartedHttpGitServer {
@@ -86,6 +96,9 @@ function startHttpGitServer(
       if (!opts.allowPublicGet || isWrite) {
         const authHeader = req.headers.authorization;
         if (!authHeader || !authHeader.startsWith("Basic ")) {
+          if (opts.onBeforeAuthChallenge) {
+            yield* opts.onBeforeAuthChallenge();
+          }
           authCalls.push("missing");
           return HttpServerResponse.text("Authentication required", {
             status: 401,
@@ -109,6 +122,9 @@ function startHttpGitServer(
 
       if (pathname.includes("git-receive-pack") && req.method === "POST") {
         opts.onBeforeReceivePack?.();
+        if (opts.onBeforeReceivePackEffect) {
+          yield* opts.onBeforeReceivePackEffect();
+        }
       }
 
       const bodyArrayBuffer = yield* req.arrayBuffer.pipe(Effect.orDie);
@@ -184,10 +200,17 @@ function startHttpGitServer(
   });
 }
 
-function makeTestLayers(isolatedEnv: NodeJS.ProcessEnv) {
+function makeTestLayers(
+  isolatedEnv: NodeJS.ProcessEnv,
+  options?: {
+    readonly spawnerLayer?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
+  },
+) {
+  const baseServices = options?.spawnerLayer
+    ? Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, options.spawnerLayer)
+    : Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
   const platform = Layer.mergeAll(
-    NodeServices.layer,
-    NodeCrypto.layer,
+    baseServices,
     Layer.succeed(HostProcess.Environment, isolatedEnv),
   );
   const serverConfig = ServerConfig.layerTest(process.cwd(), {
@@ -204,17 +227,19 @@ function makeTestLayers(isolatedEnv: NodeJS.ProcessEnv) {
     VcsDriverRegistry.VcsDriverRegistry,
     Effect.gen(function* () {
       const path = yield* Path.Path;
-      return {
-        resolve: (input: { readonly cwd: string }) =>
-          Effect.succeed({
+      const makeHandle = (input: { readonly cwd: string }) =>
+        ({
+          kind: "git",
+          repository: {
             kind: "git",
-            repository: {
-              kind: "git",
-              rootPath: input.cwd,
-              commonDir: path.join(input.cwd, ".git"),
-              isBare: false,
-            },
-          } as unknown as VcsDriverRegistry.VcsDriverHandle),
+            rootPath: input.cwd,
+            commonDir: path.join(input.cwd, ".git"),
+            isBare: false,
+          },
+        }) as unknown as VcsDriverRegistry.VcsDriverHandle;
+      return {
+        resolve: (input: { readonly cwd: string }) => Effect.succeed(makeHandle(input)),
+        detect: (input: { readonly cwd: string }) => Effect.succeed(makeHandle(input)),
       } as unknown as VcsDriverRegistry.VcsDriverRegistry["Service"];
     }),
   ).pipe(Layer.provide(platform));
@@ -290,6 +315,35 @@ function makeTestLayers(isolatedEnv: NodeJS.ProcessEnv) {
   );
 
   return remoteAuth;
+}
+
+function makeTestLayersWithBroadcaster(
+  isolatedEnv: NodeJS.ProcessEnv,
+  options?: {
+    readonly spawnerLayer?: Layer.Layer<ChildProcessSpawner.ChildProcessSpawner>;
+  },
+) {
+  const remoteAuth = makeTestLayers(isolatedEnv, options);
+  const broadcaster = VcsStatusBroadcaster.layer.pipe(
+    Layer.provide(
+      Layer.mock(BackgroundPolicy.BackgroundPolicy)({
+        shouldRunScopeWork: () => Effect.succeed(true),
+      }),
+    ),
+    Layer.provide(
+      Layer.succeed(
+        VcsAutomaticFetchInterval.VcsAutomaticFetchInterval,
+        Effect.succeed(Duration.seconds(30)),
+      ),
+    ),
+    Layer.provide(
+      Layer.succeed(VcsStatusBroadcaster.VcsAutoPullPolicy, {
+        isEnabled: () => Effect.succeed(true),
+      }),
+    ),
+    Layer.provideMerge(remoteAuth),
+  );
+  return broadcaster;
 }
 
 const SESSION_A = "auth-session-a" as AuthSessionId;
@@ -1044,6 +1098,767 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             void Option.none();
             void driver;
           }).pipe(Effect.provide(makeTestLayers(env)));
+        }),
+    );
+
+    it.effect(
+      "CE-01 & CE-02: rejects expired, cancelled, and consumed permits, aborts on remote URL drift, and preserves stacked commit SHA on drift",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpRoot = yield* fs
+            .makeTempDirectoryScoped({ prefix: "t3-ce01-02-" })
+            .pipe(Effect.flatMap((d) => fs.realPath(d)));
+          const gitConfigGlobal = path.join(tmpRoot, "gitconfig");
+          const credStoreFile = path.join(tmpRoot, "git-credentials");
+          yield* fs.writeFileString(
+            gitConfigGlobal,
+            `[credential]\n\thelper = store --file=${credStoreFile.replaceAll("\\", "/")}\n`,
+          );
+          const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: tmpRoot,
+            GIT_CONFIG_GLOBAL: gitConfigGlobal,
+            GIT_CONFIG_NOSYSTEM: "1",
+          };
+
+          yield* Effect.gen(function* () {
+            const repo = yield* setupHttpRepoPair({});
+            const panel = yield* GitCommitPanel.GitCommitPanel;
+            const workflow = yield* GitWorkflowService.GitWorkflowService;
+            const authSvc = yield* GitRemoteAuthService.GitRemoteAuthService;
+
+            // 1. Expired permit via TestClock (zero sleep)
+            yield* fs.writeFileString(path.join(repo.localRepo, "file.txt"), "exp\n");
+            yield* repo.gitExec(["add", "file.txt"]);
+            yield* repo.gitExec(["commit", "-m", "exp commit"]);
+            const snapExp = yield* panel.inspect({ cwd: repo.localRepo });
+            const errExp = yield* panel
+              .apply(
+                {
+                  cwd: repo.localRepo,
+                  indexVersion: snapExp.indexVersion,
+                  action: { kind: "push" },
+                },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(Effect.flip);
+            const issuedExp = yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snapExp.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: errExp,
+            });
+            yield* TestClock.adjust("11 minutes");
+            const expiredReplay = yield* authSvc
+              .resume(
+                {
+                  permitId: issuedExp.remoteAuth!.permitId!,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: true,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope, AuthSettingsWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.flip);
+            assert.instanceOf(expiredReplay, GitRemoteAuthPermitError);
+            assert.strictEqual(
+              (expiredReplay as GitRemoteAuthPermitError).reason,
+              "not_found_or_expired",
+            );
+
+            // 2. Cancelled permit cannot be replayed
+            const snapCan = yield* panel.inspect({ cwd: repo.localRepo });
+            const errCan = yield* panel
+              .apply(
+                {
+                  cwd: repo.localRepo,
+                  indexVersion: snapCan.indexVersion,
+                  action: { kind: "push" },
+                },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(Effect.flip);
+            const issuedCan = yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snapCan.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: errCan,
+            });
+            const cancelledRes = yield* authSvc.cancel(
+              { permitId: issuedCan.remoteAuth!.permitId! },
+              { sessionId: SESSION_A },
+            );
+            assert.isTrue(cancelledRes.cancelled);
+            const replayCancelled = yield* authSvc
+              .resume(
+                {
+                  permitId: issuedCan.remoteAuth!.permitId!,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: true,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope, AuthSettingsWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.flip);
+            assert.instanceOf(replayCancelled, GitRemoteAuthPermitError);
+            assert.strictEqual((replayCancelled as GitRemoteAuthPermitError).reason, "cancelled");
+
+            // 3. Consumed permit cannot be replayed after success
+            const issuedOk = yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snapCan.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: errCan,
+            });
+            yield* authSvc.resume(
+              {
+                permitId: issuedOk.remoteAuth!.permitId!,
+                mode: "credentials",
+                username: "alice",
+                secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                remember: false,
+              },
+              {
+                sessionId: SESSION_A,
+                scopes: [AuthSourceControlWriteScope],
+                isTransportConfidential: true,
+              },
+            );
+            const replayConsumed = yield* authSvc
+              .resume(
+                {
+                  permitId: issuedOk.remoteAuth!.permitId!,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: false,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.flip);
+            assert.instanceOf(replayConsumed, GitRemoteAuthPermitError);
+            assert.strictEqual(
+              (replayConsumed as GitRemoteAuthPermitError).reason,
+              "not_found_or_expired",
+            );
+
+            // 4. CE-02: Stacked commit_push HEAD drift while waiting aborts without re-running commit and preserves committedSha
+            yield* fs.writeFileString(path.join(repo.localRepo, "stacked-drift.txt"), "s1\n");
+            const stackedInput = {
+              actionId: "stacked-drift-1",
+              cwd: repo.localRepo,
+              action: "commit_push" as const,
+              commitMessage: "feat: initial stacked commit",
+            };
+            const stackedErr = yield* workflow
+              .runStackedAction(stackedInput, {
+                actionId: "stacked-drift-1",
+                remoteExecOptions: { nonInteractive: true },
+                onPushAuthFailure: ({ error, branchStep, commitStep, currentBranch }) =>
+                  authSvc.issuePermitForFailure({
+                    kind: "stacked",
+                    stackedInput,
+                    resumeContext: { branchStep, commitStep, currentBranch },
+                    authSessionId: SESSION_A,
+                    error,
+                  }),
+              })
+              .pipe(Effect.flip);
+            if (stackedErr._tag !== "GitCommandError") {
+              return assert.fail(`expected GitCommandError, got ${stackedErr._tag}`);
+            }
+            const committedSha = yield* repo.gitExec(["rev-parse", "HEAD"]);
+            assert.strictEqual(stackedErr.remoteAuth?.committedSha, committedSha);
+
+            // Drift HEAD with another local commit while waiting
+            yield* fs.writeFileString(path.join(repo.localRepo, "extra-drift.txt"), "s2\n");
+            yield* repo.gitExec(["add", "extra-drift.txt"]);
+            yield* repo.gitExec(["commit", "-m", "drift after commit_push"]);
+            const driftedHead = yield* repo.gitExec(["rev-parse", "HEAD"]);
+
+            const callsBeforeStackedDrift = repo.server.authCalls.length;
+            const stackedDriftErr = yield* authSvc
+              .resume(
+                {
+                  permitId: stackedErr.remoteAuth!.permitId!,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: true,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope, AuthSettingsWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.flip);
+            assert.instanceOf(stackedDriftErr, GitRemoteAuthPermitError);
+            assert.strictEqual(
+              (stackedDriftErr as GitRemoteAuthPermitError).reason,
+              "state_drifted",
+            );
+            assert.strictEqual(
+              (stackedDriftErr as GitRemoteAuthPermitError).committedSha,
+              committedSha,
+            );
+            assert.strictEqual(yield* repo.gitExec(["rev-parse", "HEAD"]), driftedHead);
+            assert.strictEqual(repo.server.authCalls.length, callsBeforeStackedDrift);
+
+            // 5. CE-02: Remote URL drift while waiting aborts before HTTP contact
+            const snapUrl = yield* panel.inspect({ cwd: repo.localRepo });
+            const errUrl = yield* panel
+              .apply(
+                {
+                  cwd: repo.localRepo,
+                  indexVersion: snapUrl.indexVersion,
+                  action: { kind: "push" },
+                },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(Effect.flip);
+            const issuedUrl = yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snapUrl.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: errUrl,
+            });
+            yield* repo.gitExec(["remote", "set-url", "origin", "http://127.0.0.1:9/evil.git"]);
+            const callsBeforeUrlDrift = repo.server.authCalls.length;
+            const urlDriftErr = yield* authSvc
+              .resume(
+                {
+                  permitId: issuedUrl.remoteAuth!.permitId!,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: true,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope, AuthSettingsWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.flip);
+            assert.instanceOf(urlDriftErr, GitRemoteAuthPermitError);
+            assert.strictEqual((urlDriftErr as GitRemoteAuthPermitError).reason, "state_drifted");
+            assert.strictEqual(repo.server.authCalls.length, callsBeforeUrlDrift);
+            assert.isFalse(yield* fs.exists(credStoreFile));
+          }).pipe(Effect.provide(makeTestLayers(env)));
+        }),
+    );
+
+    it.effect(
+      "CE-06: cancel before delivery aborts immediately, cancel after delivery reconciles safely and skips persistence",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpRoot = yield* fs
+            .makeTempDirectoryScoped({ prefix: "t3-ce06-" })
+            .pipe(Effect.flatMap((d) => fs.realPath(d)));
+          const gitConfigGlobal = path.join(tmpRoot, "gitconfig");
+          const credStoreFile = path.join(tmpRoot, "git-credentials");
+          yield* fs.writeFileString(
+            gitConfigGlobal,
+            `[credential]\n\thelper = store --file=${credStoreFile.replaceAll("\\", "/")}\n`,
+          );
+          const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: tmpRoot,
+            GIT_CONFIG_GLOBAL: gitConfigGlobal,
+            GIT_CONFIG_NOSYSTEM: "1",
+          };
+
+          yield* Effect.gen(function* () {
+            const challengeGate = {
+              started: yield* Deferred.make<void>(),
+              release: yield* Deferred.make<void>(),
+              armed: false,
+            };
+            const receiveGate = {
+              started: yield* Deferred.make<void>(),
+              release: yield* Deferred.make<void>(),
+              armed: false,
+            };
+            const repo = yield* setupHttpRepoPair({
+              serverOpts: {
+                onBeforeAuthChallenge: () =>
+                  challengeGate.armed
+                    ? Deferred.succeed(challengeGate.started, undefined).pipe(
+                        Effect.andThen(Deferred.await(challengeGate.release)),
+                      )
+                    : Effect.void,
+                onBeforeReceivePackEffect: () =>
+                  receiveGate.armed
+                    ? Deferred.succeed(receiveGate.started, undefined).pipe(
+                        Effect.andThen(Deferred.await(receiveGate.release)),
+                      )
+                    : Effect.void,
+              },
+            });
+            const panel = yield* GitCommitPanel.GitCommitPanel;
+            const authSvc = yield* GitRemoteAuthService.GitRemoteAuthService;
+
+            yield* fs.writeFileString(path.join(repo.localRepo, "ce06.txt"), "c1\n");
+            yield* repo.gitExec(["add", "ce06.txt"]);
+            yield* repo.gitExec(["commit", "-m", "ce06 commit"]);
+            const snap = yield* panel.inspect({ cwd: repo.localRepo });
+            const rawErr = yield* panel
+              .apply(
+                { cwd: repo.localRepo, indexVersion: snap.indexVersion, action: { kind: "push" } },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(Effect.flip);
+
+            // (a) Cancel BEFORE credential delivery
+            const permitBefore = (yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snap.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: rawErr,
+            })).remoteAuth!.permitId!;
+
+            const authCountBefore = repo.server.authCalls.length;
+            challengeGate.armed = true;
+            const resumeBeforeFiber = yield* authSvc
+              .resume(
+                {
+                  permitId: permitBefore,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: true,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope, AuthSettingsWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.result, Effect.forkChild({ startImmediately: true }));
+
+            yield* Deferred.await(challengeGate.started);
+            const cancelBeforeRes = yield* authSvc.cancel(
+              { permitId: permitBefore },
+              { sessionId: SESSION_A },
+            );
+            assert.isTrue(cancelBeforeRes.cancelled);
+            yield* Deferred.succeed(challengeGate.release, undefined);
+            challengeGate.armed = false;
+
+            const resumeBeforeExit = yield* Fiber.join(resumeBeforeFiber);
+            assert.strictEqual(resumeBeforeExit._tag, "Failure");
+            if (resumeBeforeExit._tag === "Failure") {
+              assert.instanceOf(resumeBeforeExit.failure, GitRemoteAuthPermitError);
+              assert.strictEqual(
+                (resumeBeforeExit.failure as GitRemoteAuthPermitError).reason,
+                "cancelled",
+              );
+            }
+            // No authenticated HTTP call was ever sent
+            assert.isFalse(
+              repo.server.authCalls.slice(authCountBefore).some((c) => c === "ok:alice"),
+            );
+            assert.isFalse(yield* fs.exists(credStoreFile));
+
+            // (b) Cancel AFTER credential delivery -> safe reconciliation + persistence skipped
+            const permitAfter = (yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snap.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: rawErr,
+            })).remoteAuth!.permitId!;
+
+            receiveGate.armed = true;
+            const resumeAfterFiber = yield* authSvc
+              .resume(
+                {
+                  permitId: permitAfter,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: true,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope, AuthSettingsWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.forkChild({ startImmediately: true }));
+
+            yield* Deferred.await(receiveGate.started);
+            const cancelAfterRes = yield* authSvc.cancel(
+              { permitId: permitAfter },
+              { sessionId: SESSION_A },
+            );
+            assert.isTrue(cancelAfterRes.cancelled);
+            yield* Deferred.succeed(receiveGate.release, undefined);
+            receiveGate.armed = false;
+
+            const resumeAfterResult = yield* Fiber.join(resumeAfterFiber);
+            assert.strictEqual(resumeAfterResult.result.outcome._tag, "panel");
+            assert.strictEqual(resumeAfterResult.result.credentialSaveStatus, "not_requested");
+            assert.isFalse(yield* fs.exists(credStoreFile));
+          }).pipe(Effect.provide(makeTestLayers(env)));
+        }),
+    );
+
+    it.effect(
+      "CE-08: holds zero locks while waiting, avoids self-deadlock on panel resume, and avoids AB-BA deadlock with VcsStatusBroadcaster",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const delegateSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const tmpRoot = yield* fs
+            .makeTempDirectoryScoped({ prefix: "t3-ce08-" })
+            .pipe(Effect.flatMap((d) => fs.realPath(d)));
+          const gitConfigGlobal = path.join(tmpRoot, "gitconfig");
+          yield* fs.writeFileString(gitConfigGlobal, "");
+          const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: tmpRoot,
+            GIT_CONFIG_GLOBAL: gitConfigGlobal,
+            GIT_CONFIG_NOSYSTEM: "1",
+          };
+
+          const pullGate = {
+            started: yield* Deferred.make<void>(),
+            release: yield* Deferred.make<void>(),
+            armed: false,
+          };
+          const spawnerLayer = Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              Effect.gen(function* () {
+                if (
+                  ChildProcess.isStandardCommand(command) &&
+                  pullGate.armed &&
+                  command.args.includes("pull")
+                ) {
+                  pullGate.armed = false;
+                  yield* Deferred.succeed(pullGate.started, undefined);
+                  yield* Deferred.await(pullGate.release);
+                }
+                return yield* delegateSpawner.spawn(command);
+              }),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const repo = yield* setupHttpRepoPair({});
+            const panel = yield* GitCommitPanel.GitCommitPanel;
+            const authSvc = yield* GitRemoteAuthService.GitRemoteAuthService;
+            const broadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
+
+            // Advance remote bare repo via another clone so local is behind and maybeAutoPull triggers pullCurrentBranch
+            const otherDir = path.join(repo.tmpDir, "other-ce08");
+            yield* repo.gitExec(["clone", repo.bareRepo, otherDir], repo.tmpDir);
+            yield* repo.gitExec(["config", "user.name", "Other"], otherDir);
+            yield* repo.gitExec(["config", "user.email", "other@example.invalid"], otherDir);
+            yield* fs.writeFileString(path.join(otherDir, "remote.txt"), "from-remote\n");
+            yield* repo.gitExec(["add", "remote.txt"], otherDir);
+            yield* repo.gitExec(["commit", "-m", "remote ahead"], otherDir);
+            yield* repo.gitExec(["push", "origin", "main"], otherDir);
+
+            // Fail a foreground pull to obtain a waiting permit (permit stays ISSUED)
+            const pullErr = yield* GitWorkflowService.GitWorkflowService.use((wf) =>
+              wf.pullCurrentBranch(repo.localRepo, { nonInteractive: true }),
+            ).pipe(Effect.flip);
+            const pullPermit = yield* authSvc.issuePermitForFailure({
+              kind: "pull",
+              cwd: repo.localRepo,
+              authSessionId: SESSION_A,
+              error: pullErr,
+            });
+            assert.isDefined(pullPermit.remoteAuth?.permitId);
+
+            // (1) Waiting period holds ZERO locks: both checkoutLease and exclusive workspaceLease acquire immediately
+            yield* withGitCheckoutLease(repo.localRepo, Effect.void);
+            yield* withWorkspaceLease(repo.localRepo, Effect.void);
+
+            // (2) Interleave VcsStatusBroadcaster.refreshStatus (holds remoteWriteLock -> checkoutLease -> shared(workspaceLease))
+            // paused in maybeAutoPull's pullCurrentBranch with foreground pull resume (zero AB-BA deadlock)
+            repo.server.setAllowPublicGet(true);
+            yield* GitVcsDriver.GitVcsDriver.use((d) =>
+              d.bumpStatusRefreshCooldownGeneration(repo.localRepo, "origin"),
+            );
+            pullGate.armed = true;
+            const bgRefreshFiber = yield* broadcaster
+              .refreshStatus(repo.localRepo)
+              .pipe(Effect.forkChild({ startImmediately: true }));
+
+            yield* Deferred.await(pullGate.started);
+            repo.server.setAllowPublicGet(false);
+
+            // While background refreshStatus -> maybeAutoPull is paused holding remoteWriteLock -> checkoutLease -> shared(workspaceLease),
+            // enqueue foreground pull resume (acquires checkoutLease -> shared(workspaceLease), waits cleanly for background without AB-BA deadlock).
+            const fgPullFiber = yield* authSvc
+              .resume(
+                {
+                  permitId: pullPermit.remoteAuth!.permitId!,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: false,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.forkChild({ startImmediately: true }));
+
+            // Release background pull gate so both complete cleanly without deadlock
+            yield* Deferred.succeed(pullGate.release, undefined);
+            yield* Fiber.join(bgRefreshFiber);
+            const fgPullRes = yield* Fiber.join(fgPullFiber);
+            assert.strictEqual(fgPullRes.result.outcome._tag, "pull");
+
+            // (3) Verify panel_push resume (exclusive workspaceLease inside GitCommitPanel.apply) does NOT self-deadlock
+            // and triggers post-success refreshStatus outside leases
+            yield* fs.writeFileString(path.join(repo.localRepo, "ce08-local.txt"), "push\n");
+            yield* repo.gitExec(["add", "ce08-local.txt"]);
+            yield* repo.gitExec(["commit", "-m", "ce08 push"]);
+            const snapPush = yield* panel.inspect({ cwd: repo.localRepo });
+            const pushErr = yield* panel
+              .apply(
+                {
+                  cwd: repo.localRepo,
+                  indexVersion: snapPush.indexVersion,
+                  action: { kind: "push" },
+                },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(Effect.flip);
+            const pushPermit = yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snapPush.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: pushErr,
+            });
+            const pushResumed = yield* authSvc.resume(
+              {
+                permitId: pushPermit.remoteAuth!.permitId!,
+                mode: "credentials",
+                username: "alice",
+                secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                remember: false,
+              },
+              {
+                sessionId: SESSION_A,
+                scopes: [AuthSourceControlWriteScope],
+                isTransportConfidential: true,
+              },
+            );
+            assert.strictEqual(pushResumed.result.outcome._tag, "panel");
+            yield* broadcaster.refreshStatus(repo.localRepo, { localOnly: false });
+          }).pipe(Effect.provide(makeTestLayersWithBroadcaster(env, { spawnerLayer })));
+        }),
+    );
+
+    it.effect(
+      "CE-10: survives WS reconnect via authSessionId, enforces non-interactive vs desktop SSO env, and covers ref-lock retry within 2-delivery budget",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const delegateSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const tmpRoot = yield* fs
+            .makeTempDirectoryScoped({ prefix: "t3-ce10-" })
+            .pipe(Effect.flatMap((d) => fs.realPath(d)));
+          const gitConfigGlobal = path.join(tmpRoot, "gitconfig");
+          const credStoreFile = path.join(tmpRoot, "git-credentials");
+          const storeConfig = `[credential]\n\thelper = store --file=${credStoreFile.replaceAll("\\", "/")}\n`;
+          yield* fs.writeFileString(gitConfigGlobal, storeConfig);
+          const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: tmpRoot,
+            GIT_CONFIG_GLOBAL: gitConfigGlobal,
+            GIT_CONFIG_NOSYSTEM: "1",
+          };
+
+          const observedRemoteEnvs: Array<{
+            readonly args: ReadonlyArray<string>;
+            readonly env: ChildProcess.StandardCommand["options"]["env"];
+          }> = [];
+          let injectRefLockOnNextCredFetch = false;
+
+          const spawnerLayer = Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              Effect.gen(function* () {
+                if (
+                  ChildProcess.isStandardCommand(command) &&
+                  command.command.endsWith("git") &&
+                  (command.args.includes("fetch") || command.args.includes("push"))
+                ) {
+                  observedRemoteEnvs.push({
+                    args: command.args.map(String),
+                    env: command.options.env,
+                  });
+                }
+                if (
+                  injectRefLockOnNextCredFetch &&
+                  ChildProcess.isStandardCommand(command) &&
+                  command.args.includes("fetch") &&
+                  command.options.env?.T3_GIT_CRED_IPC_TOKEN !== undefined
+                ) {
+                  injectRefLockOnNextCredFetch = false;
+                  // Run the real git fetch first so credential delivery #1 actually happens,
+                  // then return a simulated concurrent ref-lock failure to trigger executeGitFetchWithRefLockRetry
+                  const realHandle = yield* delegateSpawner.spawn(command).pipe(Effect.orDie);
+                  yield* realHandle.exitCode.pipe(Effect.ignore);
+                  return ChildProcessSpawner.makeHandle({
+                    ...realHandle,
+                    stdout: Stream.empty,
+                    stderr: Stream.encodeText(
+                      Stream.make(
+                        "error: cannot lock ref 'refs/remotes/origin/main': is at 0000000000000000000000000000000000000000 but expected 1111111111111111111111111111111111111111\n",
+                      ),
+                    ),
+                    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
+                    exitStatus: Effect.succeed({
+                      _tag: "Exited",
+                      code: ChildProcessSpawner.ExitCode(1),
+                    }),
+                    isRunning: Effect.succeed(false),
+                    kill: () => Effect.void,
+                  });
+                }
+                return yield* delegateSpawner.spawn(command);
+              }),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const repo = yield* setupHttpRepoPair({ helperLine: storeConfig });
+            const panel = yield* GitCommitPanel.GitCommitPanel;
+            const authSvc = yield* GitRemoteAuthService.GitRemoteAuthService;
+            const driver = yield* GitVcsDriver.GitVcsDriver;
+
+            // (b) Verify desktop local (allowInteractiveCredentialHelper: true) vs remote/non-interactive env
+            observedRemoteEnvs.length = 0;
+            yield* driver
+              .fetchRemoteTrackingBranch({
+                cwd: repo.localRepo,
+                remoteName: "origin",
+                remoteBranch: "main",
+                allowInteractiveCredentialHelper: true,
+              })
+              .pipe(Effect.flip);
+            const desktopFirstEnv = observedRemoteEnvs.at(-1)?.env;
+            assert.strictEqual(desktopFirstEnv?.GIT_TERMINAL_PROMPT, "0");
+            assert.strictEqual(desktopFirstEnv?.SSH_ASKPASS_REQUIRE, "never");
+            assert.isUndefined(desktopFirstEnv?.GCM_INTERACTIVE);
+
+            observedRemoteEnvs.length = 0;
+            const fetchErr = yield* panel
+              .apply(
+                {
+                  cwd: repo.localRepo,
+                  indexVersion: (yield* panel.inspect({ cwd: repo.localRepo })).indexVersion,
+                  action: { kind: "fetchBranch", ref: "refs/remotes/origin/main" },
+                },
+                { remoteExecOptions: { allowInteractiveCredentialHelper: false } },
+              )
+              .pipe(Effect.flip);
+            const remoteFirstEnv = observedRemoteEnvs.at(-1)?.env;
+            assert.strictEqual(remoteFirstEnv?.GIT_TERMINAL_PROMPT, "0");
+            assert.strictEqual(remoteFirstEnv?.GCM_INTERACTIVE, "never");
+            assert.strictEqual(remoteFirstEnv?.SSH_ASKPASS_REQUIRE, "never");
+
+            // (a) Permit survives WS reconnect when authSessionId matches
+            const fetchPermit = yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: (yield* panel.inspect({ cwd: repo.localRepo })).indexVersion,
+                action: { kind: "fetchBranch", ref: "refs/remotes/origin/main" },
+              },
+              authSessionId: SESSION_A,
+              error: fetchErr,
+            });
+
+            // (c) Simulate ref-lock failure after credential delivery #1 -> retry #2 succeeds within 2-delivery budget!
+            injectRefLockOnNextCredFetch = true;
+            observedRemoteEnvs.length = 0;
+            const resumed = yield* authSvc.resume(
+              {
+                permitId: fetchPermit.remoteAuth!.permitId!,
+                mode: "credentials",
+                username: "alice",
+                secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                remember: true,
+              },
+              {
+                // Fresh caller context after simulated WS reconnect with same authSessionId
+                sessionId: SESSION_A,
+                scopes: [AuthSourceControlWriteScope, AuthSettingsWriteScope],
+                isTransportConfidential: true,
+              },
+            );
+            assert.strictEqual(resumed.result.outcome._tag, "panel");
+            if (resumed.result.outcome._tag === "panel") {
+              assert.strictEqual(resumed.result.outcome.result.outcome, "branch_fetched");
+            }
+            // Retry used credential slot (GCM_INTERACTIVE=never forced) and executed twice due to ref-lock retry
+            const credFetchRuns = observedRemoteEnvs.filter(
+              (entry) => entry.env?.T3_GIT_CRED_IPC_TOKEN !== undefined,
+            );
+            assert.strictEqual(credFetchRuns.length, 2);
+            assert.strictEqual(credFetchRuns[0]?.env?.GCM_INTERACTIVE, "never");
+            assert.strictEqual(resumed.result.credentialSaveStatus, "submitted");
+            assert.isTrue(yield* fs.exists(credStoreFile));
+          }).pipe(Effect.provide(makeTestLayers(env, { spawnerLayer })));
         }),
     );
   },

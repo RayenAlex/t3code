@@ -9608,4 +9608,77 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
         }),
       ),
   );
+
+  it.effect(
+    "CE-09: foreground fetchRemoteTrackingBranch success advances cooldownGen so in-flight stale background failure does not trigger false cooldown",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir("git-ce09-fg-local-");
+          const bareRemote = yield* makeTmpDir("git-ce09-fg-bare-");
+          yield* initRepoWithCommit(cwd);
+          yield* git(bareRemote, ["init", "--bare", "--initial-branch=main", "--template="]);
+          yield* git(cwd, ["push", bareRemote, "main:main"]);
+          yield* git(cwd, ["remote", "add", "origin", bareRemote]);
+          yield* git(cwd, ["fetch", "origin"]);
+          yield* git(cwd, ["config", "branch.main.remote", "origin"]);
+          yield* git(cwd, ["config", "branch.main.merge", "refs/heads/main"]);
+
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const bgFetchStarted = yield* Deferred.make<void>();
+          const releaseBgFetch = yield* Deferred.make<void>();
+          let bgDryRunCalls = 0;
+
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              if (
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("fetch") &&
+                command.args.includes("--dry-run")
+              ) {
+                bgDryRunCalls += 1;
+                if (bgDryRunCalls === 1) {
+                  yield* Deferred.succeed(bgFetchStarted, undefined);
+                  yield* Deferred.await(releaseBgFetch);
+                  return ChildProcessSpawner.makeHandle({
+                    ...makeNonRepositoryHandle(),
+                    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+                    stderr: Stream.encodeText(Stream.make("fatal: Authentication failed")),
+                  });
+                }
+              }
+              return yield* delegate.spawn(command);
+            }),
+          );
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provide(layerServerConfig),
+          );
+
+          const bgFiber = yield* driver
+            .statusDetailsRemote(cwd)
+            .pipe(
+              Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+              Effect.forkChild({ startImmediately: true }),
+            );
+          yield* Deferred.await(bgFetchStarted);
+
+          // Real foreground authenticated fetch succeeds while bgFiber is in-flight -> advances cooldownGen
+          yield* driver.fetchRemoteTrackingBranch({
+            cwd,
+            remoteName: "origin",
+            remoteBranch: "main",
+          });
+
+          yield* Deferred.succeed(releaseBgFetch, undefined);
+          yield* Fiber.join(bgFiber);
+
+          // Subsequent statusDetailsRemote must immediately re-fetch instead of hitting 30s..15m cooldown
+          yield* driver
+            .statusDetailsRemote(cwd)
+            .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+          assert.strictEqual(bgDryRunCalls, 2);
+        }),
+      ),
+  );
 });

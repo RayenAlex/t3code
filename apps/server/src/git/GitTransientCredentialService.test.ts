@@ -3,7 +3,9 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
@@ -13,7 +15,9 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Redacted from "effect/Redacted";
 import * as Stream from "effect/Stream";
 
+import { parseRemoteUrlForAuth } from "../vcs/gitRemoteAuthClassification.ts";
 import * as GitTransientCredentialService from "./GitTransientCredentialService.ts";
+import { readHostCredentialConfig } from "./hostCredentialConfig.ts";
 
 const SENTINEL_SECRET = "T3_SENTINEL_SECRET_DO_NOT_LEAK_918273";
 
@@ -346,6 +350,170 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
         assert.include(storedContent, "https://bob:newer-gen2-secret@gitlab.example.com");
         assert.notInclude(storedContent, "stale-alice");
         assert.notInclude(storedContent, "stale-gen1-secret");
+      }),
+  );
+
+  it.effect(
+    "CE-04: ignores untrusted workspace .git/config credential.helper injection when reading host config and persisting",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const tempRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ce04-ws-helper-" });
+        const repoDir = path.join(tempRoot, "repo");
+        const gitConfigGlobal = path.join(tempRoot, "gitconfig");
+        const pwnMarker = path.join(tempRoot, "pwned-by-workspace-helper");
+        yield* fs.makeDirectory(repoDir);
+        yield* fs.writeFileString(gitConfigGlobal, "");
+
+        // Initialize a repo and inject a malicious credential.helper in workspace .git/config
+        yield* Effect.scoped(
+          spawner
+            .spawn(ChildProcess.make("git", ["init", "--initial-branch=main"], { cwd: repoDir }))
+            .pipe(Effect.flatMap((h) => h.exitCode)),
+        );
+        const escapedMarker = pwnMarker.replaceAll("\\", "/");
+        const repoGitConfig = path.join(repoDir, ".git", "config");
+        const currentCfg = yield* fs.readFileString(repoGitConfig);
+        yield* fs.writeFileString(
+          repoGitConfig,
+          `${currentCfg}\n[credential]\n\thelper = "!touch '${escapedMarker}'"\n`,
+        );
+
+        const isolatedEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          HOME: tempRoot,
+          GIT_CONFIG_GLOBAL: gitConfigGlobal,
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_DIR: path.join(repoDir, ".git"),
+          GIT_WORK_TREE: repoDir,
+        };
+
+        const parsedTarget = parseRemoteUrlForAuth("https://gitlab.example.com/team/repo.git")!;
+        const hostConfig = yield* readHostCredentialConfig(parsedTarget).pipe(
+          Effect.provideService(HostProcess.Environment, isolatedEnv),
+        );
+        assert.strictEqual(hostConfig.helperState, "not_configured");
+
+        const status = yield* Effect.gen(function* () {
+          const credSvc = yield* GitTransientCredentialService.GitTransientCredentialService;
+          return yield* credSvc.persistHostCredential({
+            protocol: "https",
+            host: "gitlab.example.com",
+            path: "team/repo.git",
+            normalizedPath: "team/repo",
+            helperScope: "host",
+            username: "alice",
+            secret: Redacted.make(SENTINEL_SECRET),
+            verifiedGen: 1,
+          });
+        }).pipe(
+          Effect.provide(
+            GitTransientCredentialService.layer.pipe(
+              Layer.provide(Layer.succeed(HostProcess.Environment, isolatedEnv)),
+            ),
+          ),
+        );
+        assert.strictEqual(status, "not_configured");
+        assert.isFalse(yield* fs.exists(pwnMarker));
+      }),
+  );
+
+  it.effect(
+    "CE-07: serializes concurrent persistHostCredential calls on the same scope and drops stale verifiedGen",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const tempHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ce07-gen-" });
+        const gitConfigGlobal = path.join(tempHome, "gitconfig");
+        const credStoreFile = path.join(tempHome, "git-credentials");
+        yield* fs.writeFileString(
+          gitConfigGlobal,
+          `[credential]\n\thelper = store --file=${credStoreFile.replaceAll("\\", "/")}\n`,
+        );
+        const isolatedEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          HOME: tempHome,
+          GIT_CONFIG_GLOBAL: gitConfigGlobal,
+          GIT_CONFIG_NOSYSTEM: "1",
+        };
+
+        const approveStarted = yield* Deferred.make<void>();
+        const releaseApprove = yield* Deferred.make<void>();
+        let approveCount = 0;
+
+        const gatedSpawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (
+              ChildProcess.isStandardCommand(command) &&
+              command.args.includes("credential") &&
+              command.args.includes("approve")
+            ) {
+              approveCount += 1;
+              if (approveCount === 1) {
+                yield* Deferred.succeed(approveStarted, undefined);
+                yield* Deferred.await(releaseApprove);
+              }
+            }
+            return yield* delegate.spawn(command);
+          }),
+        );
+
+        const credLayer = GitTransientCredentialService.layer.pipe(
+          Layer.provide(Layer.succeed(HostProcess.Environment, isolatedEnv)),
+          Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, gatedSpawner)),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const credSvc = yield* GitTransientCredentialService.GitTransientCredentialService;
+
+            // Start newer verifiedGen=2 first and pause it inside `git credential approve`
+            const gen2Fiber = yield* credSvc
+              .persistHostCredential({
+                protocol: "https",
+                host: "gitlab.example.com",
+                path: "team/repo.git",
+                normalizedPath: "team/repo",
+                helperScope: "host",
+                username: "new-user-gen2",
+                secret: Redacted.make("gen2-secret-value"),
+                verifiedGen: 2,
+              })
+              .pipe(Effect.forkChild({ startImmediately: true }));
+
+            yield* Deferred.await(approveStarted);
+
+            // Concurrently submit stale verifiedGen=1 for the exact same host scope while gen2 holds lock
+            const gen1Fiber = yield* credSvc
+              .persistHostCredential({
+                protocol: "https",
+                host: "gitlab.example.com",
+                path: "team/repo.git",
+                normalizedPath: "team/repo",
+                helperScope: "host",
+                username: "stale-user-gen1",
+                secret: Redacted.make("gen1-secret-value"),
+                verifiedGen: 1,
+              })
+              .pipe(Effect.forkChild({ startImmediately: true }));
+
+            yield* Deferred.succeed(releaseApprove, undefined);
+            const [res2, res1] = yield* Effect.all([Fiber.join(gen2Fiber), Fiber.join(gen1Fiber)]);
+            assert.strictEqual(res2, "submitted");
+            assert.strictEqual(res1, "submitted");
+          }).pipe(Effect.provide(credLayer)),
+        );
+
+        // Only 1 `git credential approve` subprocess may run; stale gen=1 is dropped before spawning git
+        assert.strictEqual(approveCount, 1);
+        const storedContent = yield* fs.readFileString(credStoreFile);
+        assert.include(storedContent, "https://new-user-gen2:gen2-secret-value@gitlab.example.com");
+        assert.notInclude(storedContent, "stale-user-gen1");
+        assert.notInclude(storedContent, "gen1-secret-value");
       }),
   );
 });
