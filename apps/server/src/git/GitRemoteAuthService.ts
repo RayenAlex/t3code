@@ -3,7 +3,7 @@ import {
   AuthSourceControlWriteScope,
   type AuthEnvironmentScope,
   type AuthSessionId,
-  type GitCommandError,
+  GitCommandError,
   type GitPanelApplyInput,
   type GitPanelApplyResult,
   type GitRemoteAuthCancelInput,
@@ -25,6 +25,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 
 import { containsControlCharacters } from "../vcs/gitRemoteAuthClassification.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
@@ -41,7 +42,7 @@ export interface GitRemoteAuthCallerContext {
   readonly sessionId: AuthSessionId;
   readonly scopes: ReadonlyArray<AuthEnvironmentScope>;
   readonly isTransportConfidential: boolean;
-  readonly hasLiveScope?: (scope: AuthEnvironmentScope) => boolean;
+  readonly hasLiveScope?: (scope: AuthEnvironmentScope) => boolean | Effect.Effect<boolean>;
 }
 
 type PermitState = "ISSUED" | "CLAIMED" | "CANCELLED" | "CONSUMED";
@@ -76,7 +77,10 @@ interface StoredRemoteAuthPermit {
   readonly failedStage: "push" | "fetch" | "pull";
   readonly sourceOid: string | null;
   readonly targetRef: string | null;
+  readonly targetUpstreamRemote: string | null;
+  readonly targetUpstreamMergeRef: string | null;
   readonly canonicalTarget: GitVcsDriver.GitResolvedRemoteAuthTarget;
+  readonly hooksPolicy: GitVcsDriver.RepositoryHooksPolicy;
   readonly canRetryWithCredentials: boolean;
   readonly canSwitchAccount: boolean;
   readonly expiresAtMs: number;
@@ -86,6 +90,35 @@ interface StoredRemoteAuthPermit {
   state: PermitState;
   cancelRequested: boolean;
   activeControl: ActivePermitControl | null;
+}
+
+const isGitRemoteAuthPermitError = Schema.is(GitRemoteAuthPermitError);
+
+function extractWrappedPermitError(error: unknown): GitRemoteAuthPermitError | null {
+  let current: unknown = error;
+  const visited = new Set<unknown>();
+  while (current !== null && current !== undefined && typeof current === "object") {
+    if (visited.has(current)) return null;
+    visited.add(current);
+    if (isGitRemoteAuthPermitError(current)) return current;
+    if ("cause" in current) {
+      current = (current as { readonly cause?: unknown }).cause;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+function checkCallerScope(
+  caller: GitRemoteAuthCallerContext,
+  scope: AuthEnvironmentScope,
+): Effect.Effect<boolean> {
+  if (!caller.hasLiveScope) {
+    return Effect.succeed(caller.scopes.includes(scope));
+  }
+  const result = caller.hasLiveScope(scope);
+  return Effect.isEffect(result) ? result : Effect.succeed(result);
 }
 
 export type GitRemoteAuthFailureSource =
@@ -312,6 +345,13 @@ const make = Effect.gen(function* () {
           : source.stackedInput.cwd;
 
     const direction = directionForOperation(operationKind);
+    const shouldPinExplicitRemoteName =
+      operationKind === "panel_fetch_branch" || operationKind === "panel_merge";
+    const rawHooksPolicy = yield* GitVcsDriver.RepositoryHooks;
+    const hooksPolicy: GitVcsDriver.RepositoryHooksPolicy =
+      rawHooksPolicy._tag === "approved-push"
+        ? { _tag: "approved-push", digest: rawHooksPolicy.digest }
+        : { _tag: "none" };
     const [canonicalCwd, gitCommonDir, canonicalTarget, sourceOid, statusDetails] =
       yield* Effect.all([
         canonicalize(rawCwd),
@@ -319,7 +359,9 @@ const make = Effect.gen(function* () {
         git.resolveRemoteAuthTarget({
           cwd: rawCwd,
           direction,
-          ...(remoteAuth.remoteName ? { remoteName: remoteAuth.remoteName } : {}),
+          ...(shouldPinExplicitRemoteName && remoteAuth.remoteName
+            ? { remoteName: remoteAuth.remoteName }
+            : {}),
         }),
         readHeadOid(rawCwd),
         git.statusDetails(rawCwd).pipe(Effect.orElseSucceed(() => null)),
@@ -340,6 +382,18 @@ const make = Effect.gen(function* () {
       targetRef = statusDetails?.branch ?? null;
     }
 
+    const [targetUpstreamRemote, targetUpstreamMergeRef] =
+      operationKind === "pull" && targetRef
+        ? yield* Effect.all([
+            git
+              .readConfigValue(rawCwd, `branch.${targetRef}.remote`)
+              .pipe(Effect.orElseSucceed(() => null)),
+            git
+              .readConfigValue(rawCwd, `branch.${targetRef}.merge`)
+              .pipe(Effect.orElseSucceed(() => null)),
+          ])
+        : ([null, null] as const);
+
     const committedSha =
       source.kind === "stacked" && source.resumeContext.commitStep.status === "created"
         ? source.resumeContext.commitStep.commitSha
@@ -347,6 +401,9 @@ const make = Effect.gen(function* () {
 
     const nowMs = yield* Clock.currentTimeMillis;
     prunePermits(nowMs);
+    if (permits.size >= MAX_PERMITS) {
+      return source.error;
+    }
 
     const permitId = Buffer.from(crypto.getRandomValues(new Uint8Array(24))).toString("base64url");
     const payload: PermitOperationPayload =
@@ -369,7 +426,10 @@ const make = Effect.gen(function* () {
       failedStage: failedStageForOperation(operationKind),
       sourceOid,
       targetRef,
+      targetUpstreamRemote,
+      targetUpstreamMergeRef,
       canonicalTarget,
+      hooksPolicy,
       canRetryWithCredentials: remoteAuth.canRetryWithCredentials,
       canSwitchAccount: remoteAuth.canSwitchAccount,
       expiresAtMs: nowMs + PERMIT_TTL_MS,
@@ -436,13 +496,15 @@ const make = Effect.gen(function* () {
           ? permit.payload.cwd
           : permit.payload.stackedInput.cwd;
 
+    const shouldPinExplicitRemoteName =
+      permit.operationKind === "panel_fetch_branch" || permit.operationKind === "panel_merge";
     const [canonicalCwd, gitCommonDir, currentTarget] = yield* Effect.all([
       canonicalize(rawCwd),
       readGitCommonDir(rawCwd),
       git.resolveRemoteAuthTarget({
         cwd: rawCwd,
         direction: directionForOperation(permit.operationKind),
-        remoteName: permit.canonicalTarget.remoteName,
+        ...(shouldPinExplicitRemoteName ? { remoteName: permit.canonicalTarget.remoteName } : {}),
       }),
     ]);
 
@@ -451,6 +513,8 @@ const make = Effect.gen(function* () {
       gitCommonDir !== permit.gitCommonDir ||
       !currentTarget ||
       currentTarget.multiPushUrl ||
+      currentTarget.remoteName !== permit.canonicalTarget.remoteName ||
+      currentTarget.strippedUrl !== permit.canonicalTarget.strippedUrl ||
       currentTarget.transport !== permit.canonicalTarget.transport ||
       currentTarget.host.toLowerCase() !== permit.canonicalTarget.host.toLowerCase() ||
       currentTarget.normalizedPath !== permit.canonicalTarget.normalizedPath
@@ -482,6 +546,7 @@ const make = Effect.gen(function* () {
     }
 
     if (
+      permit.operationKind === "pull" ||
       permit.operationKind === "panel_push" ||
       permit.operationKind === "panel_merge" ||
       permit.payload.kind === "stacked"
@@ -491,7 +556,7 @@ const make = Effect.gen(function* () {
         git.readCurrentBranch(rawCwd).pipe(Effect.orElseSucceed(() => null)),
       ]);
       if (
-        headOid !== permit.sourceOid ||
+        (permit.operationKind !== "pull" && headOid !== permit.sourceOid) ||
         (permit.targetRef !== null && currentBranch !== permit.targetRef)
       ) {
         return yield* new GitRemoteAuthPermitError({
@@ -500,6 +565,26 @@ const make = Effect.gen(function* () {
             "The checked-out branch or HEAD commit changed before retry. Start the operation again.",
           ...(permit.committedSha ? { committedSha: permit.committedSha } : {}),
         });
+      }
+      if (permit.operationKind === "pull" && currentBranch) {
+        const [currentUpstreamRemote, currentUpstreamMergeRef] = yield* Effect.all([
+          git
+            .readConfigValue(rawCwd, `branch.${currentBranch}.remote`)
+            .pipe(Effect.orElseSucceed(() => null)),
+          git
+            .readConfigValue(rawCwd, `branch.${currentBranch}.merge`)
+            .pipe(Effect.orElseSucceed(() => null)),
+        ]);
+        if (
+          currentUpstreamRemote !== permit.targetUpstreamRemote ||
+          currentUpstreamMergeRef !== permit.targetUpstreamMergeRef
+        ) {
+          return yield* new GitRemoteAuthPermitError({
+            reason: "state_drifted",
+            detail:
+              "The upstream tracking configuration changed before retry. Start the pull again.",
+          });
+        }
       }
     }
   });
@@ -544,9 +629,7 @@ const make = Effect.gen(function* () {
       });
     }
 
-    const hasWriteScope = (caller.hasLiveScope ?? ((s) => caller.scopes.includes(s)))(
-      AuthSourceControlWriteScope,
-    );
+    const hasWriteScope = yield* checkCallerScope(caller, AuthSourceControlWriteScope);
     if (!hasWriteScope) {
       return yield* new GitRemoteAuthPermitError({
         reason: "permission_denied",
@@ -556,9 +639,7 @@ const make = Effect.gen(function* () {
     }
 
     if (input.remember === true) {
-      const hasSettingsScope = (caller.hasLiveScope ?? ((s) => caller.scopes.includes(s)))(
-        AuthSettingsWriteScope,
-      );
+      const hasSettingsScope = yield* checkCallerScope(caller, AuthSettingsWriteScope);
       if (!hasSettingsScope) {
         return yield* new GitRemoteAuthPermitError({
           reason: "permission_denied",
@@ -613,14 +694,54 @@ const make = Effect.gen(function* () {
     permit.state = "CLAIMED";
 
     const runClaimed = Effect.gen(function* () {
-      yield* verifyNoStateDrift(permit);
+      const beforeRemoteExecution = Effect.gen(function* () {
+        if (permit.cancelRequested) {
+          return yield* new GitRemoteAuthPermitError({
+            reason: "cancelled",
+            detail: "Authentication was cancelled.",
+            ...(permit.committedSha ? { committedSha: permit.committedSha } : {}),
+          });
+        }
+        const liveWriteScope = yield* checkCallerScope(caller, AuthSourceControlWriteScope);
+        if (!liveWriteScope) {
+          return yield* new GitRemoteAuthPermitError({
+            reason: "permission_denied",
+            detail: "This session does not have source control write permission.",
+            ...(permit.committedSha ? { committedSha: permit.committedSha } : {}),
+          });
+        }
+        yield* verifyNoStateDrift(permit);
+      }).pipe(
+        Effect.catchIf(isGitRemoteAuthPermitError, (permitError) =>
+          Effect.fail(
+            new GitCommandError({
+              operation: "GitRemoteAuthService.verifyBeforeExecute",
+              command: "git",
+              cwd: permit.canonicalCwd,
+              detail: permitError.detail,
+              cause: permitError,
+            }),
+          ),
+        ),
+      );
 
       const executeWithOptions = Effect.fn("executeWithOptions")(function* (
         remoteExecOptions: GitVcsDriver.GitRemoteExecutionOptions,
       ) {
+        const pinnedRemoteOptions: GitVcsDriver.GitRemoteExecutionOptions = {
+          ...remoteExecOptions,
+          ...(permit.targetRef !== null && permit.operationKind !== "panel_fetch_branch"
+            ? { expectedBranch: permit.targetRef }
+            : {}),
+          expectedRemoteName: permit.canonicalTarget.remoteName,
+          ...(permit.targetUpstreamMergeRef !== null
+            ? { expectedUpstreamMergeRef: permit.targetUpstreamMergeRef }
+            : {}),
+          beforeRemoteExecution,
+        };
         if (permit.payload.kind === "panel") {
           const panelResult = yield* gitCommitPanel.apply(permit.payload.applyInput, {
-            remoteExecOptions,
+            remoteExecOptions: pinnedRemoteOptions,
             skipIndexVersionCheck: true,
           });
           return {
@@ -633,7 +754,7 @@ const make = Effect.gen(function* () {
         if (permit.payload.kind === "pull") {
           const pullResult = yield* gitWorkflow.pullCurrentBranch(
             permit.payload.cwd,
-            remoteExecOptions,
+            pinnedRemoteOptions,
           );
           return {
             kind: "pull" as const,
@@ -644,7 +765,7 @@ const make = Effect.gen(function* () {
         const stackedInput = permit.payload.stackedInput;
         const stackedResult = yield* gitWorkflow.runStackedAction(stackedInput, {
           actionId: stackedInput.actionId,
-          remoteExecOptions,
+          remoteExecOptions: pinnedRemoteOptions,
           resumeFromPush: permit.payload.resumeContext,
         });
         return {
@@ -756,6 +877,7 @@ const make = Effect.gen(function* () {
             })();
 
       const executed = yield* executionEffect.pipe(
+        Effect.provideService(GitVcsDriver.RepositoryHooks, permit.hooksPolicy),
         Effect.catchIf(
           (error): error is GitCommandError =>
             typeof error === "object" &&
@@ -764,6 +886,10 @@ const make = Effect.gen(function* () {
             error._tag === "GitCommandError",
           (gitError) =>
             Effect.gen(function* () {
+              const abortPermitError = extractWrappedPermitError(gitError.cause);
+              if (abortPermitError) {
+                return yield* abortPermitError;
+              }
               if (redirectRejected) {
                 return yield* new GitRemoteAuthPermitError({
                   reason: "state_drifted",
@@ -823,9 +949,7 @@ const make = Effect.gen(function* () {
       if (input.mode === "credentials" && input.remember === true) {
         if (permit.cancelRequested || !hasDeliveredCredential || !terminalRemoteSuccess) {
           credentialSaveStatus = "not_requested";
-        } else if (
-          !(caller.hasLiveScope ?? ((s) => caller.scopes.includes(s)))(AuthSettingsWriteScope)
-        ) {
+        } else if (!(yield* checkCallerScope(caller, AuthSettingsWriteScope))) {
           credentialSaveStatus = "skipped_no_permission";
         } else if (permit.canonicalTarget.helperState === "not_configured") {
           credentialSaveStatus = "not_configured";
@@ -840,6 +964,12 @@ const make = Effect.gen(function* () {
             username: normalizedUsername,
             secret: input.secret,
             verifiedGen: verifiedGenCounter,
+            requireTrustedHelper: permit.canonicalTarget.helperState !== "plaintext_store",
+            canSaveNow: Effect.fn("GitRemoteAuthService.canSaveNow")(function* () {
+              if (permit.cancelRequested) return "cancelled" as const;
+              const allowed = yield* checkCallerScope(caller, AuthSettingsWriteScope);
+              return allowed ? ("ok" as const) : ("no_permission" as const);
+            }),
           });
         }
       }

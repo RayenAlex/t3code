@@ -473,6 +473,12 @@ export class SessionStore extends Context.Service<
     readonly revoke: (
       sessionId: AuthSessionId,
     ) => Effect.Effect<boolean, SessionCredentialInternalError>;
+    readonly activeScopesOf: (
+      sessionId: AuthSessionId,
+    ) => Effect.Effect<
+      Option.Option<ReadonlyArray<AuthEnvironmentScope>>,
+      SessionCredentialInternalError
+    >;
     readonly revokeAllExcept: (
       sessionId: AuthSessionId,
     ) => Effect.Effect<number, SessionCredentialInternalError>;
@@ -1338,6 +1344,24 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const activeScopesOf: SessionStore["Service"]["activeScopesOf"] = Effect.fn(
+    "SessionStore.activeScopesOf",
+  )(function* (sessionId) {
+    const row = yield* authSessions
+      .getById({ sessionId })
+      .pipe(
+        Effect.mapError((cause) => new SessionCredentialVerificationError({ sessionId, cause })),
+      );
+    if (Option.isNone(row) || row.value.revokedAt !== null) {
+      return Option.none();
+    }
+    const now = yield* DateTime.now;
+    if (row.value.expiresAt.epochMilliseconds <= now.epochMilliseconds) {
+      return Option.none();
+    }
+    return Option.some(row.value.scopes);
+  });
+
   return SessionStore.of({
     cookieName,
     legacyCookieName,
@@ -1353,6 +1377,7 @@ const make = Effect.gen(function* () {
       return Stream.fromPubSub(changesPubSub);
     },
     revoke,
+    activeScopesOf,
     revokeAllExcept,
     proofKeyThumbprintOf,
     revokeByProofKey,

@@ -82,10 +82,12 @@ const PERMISSION_DENIED_SIGNAL_PATTERN =
   /(?:The requested URL returned error: 403\b|403 Forbidden|Permission to .+ denied to\b|You are not allowed to (?:push|write|access)\b|Write access to repository not granted|Insufficient permission)/i;
 const HTTP_AUTH_DIAGNOSTIC_PATTERN =
   /^fatal: (?:Authentication failed|could not read Username|could not read Password|unable to access .+: The requested URL returned error: 401\b)/im;
-const HTTP_TOKEN_REJECTED_DIAGNOSTIC_PATTERN =
-  /^fatal: (?:Authentication failed|unable to access .+: The requested URL returned error: 401\b)/im;
+const HTTP_EXPLICIT_TOKEN_SIGNAL_PATTERN =
+  /(?:HTTP Basic: Access denied|Password authentication is not available|Support for password authentication was removed|Personal Access Token|\btoken\b)/i;
 const HTTP_HOSTED_AUTH_SIGNAL_PATTERN =
   /(?:HTTP Basic: Access denied|Invalid username or (?:password|token)|Password authentication is not available|Support for password authentication was removed|Personal Access Token|401 Unauthorized)/i;
+const REMOTE_ACCESS_DIAGNOSTIC_PATTERN =
+  /^fatal: (?:unable to access |Could not read from remote repository|Authentication failed|could not read (?:Username|Password)|the remote end hung up unexpectedly)/im;
 
 const KNOWN_TOKEN_PREFIX_PATTERN =
   /^(?:ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|gldt-|gloas-|glcbt-|ATATT|xox[bp]-|sk-|AKIA|Bearer\s)/;
@@ -180,9 +182,13 @@ export function parseRemoteUrlForAuth(rawUrl: string): ParsedRemoteUrl | null {
     const stripped = new URL(parsed.toString());
     stripped.username = "";
     stripped.password = "";
+    stripped.search = "";
+    stripped.hash = "";
     const strippedUrl = stripped.toString();
 
     const display = new URL(strippedUrl);
+    display.search = "";
+    display.hash = "";
     if (safeUsername !== null) {
       display.username = safeUsername;
     }
@@ -339,9 +345,11 @@ export function classifyRemoteAuthStage1(
     return null;
   }
 
+  const hasRemoteAccessDiagnostic = REMOTE_ACCESS_DIAGNOSTIC_PATTERN.test(gitDiagnosticText);
+
   if (
     PERMISSION_DENIED_403_DIAGNOSTIC_PATTERN.test(gitDiagnosticText) ||
-    ((hasPushRejection || gitDiagnosticLines.length > 0) &&
+    ((hasPushRejection || hasRemoteAccessDiagnostic) &&
       PERMISSION_DENIED_SIGNAL_PATTERN.test(fullDiagnosticScopeText))
   ) {
     return {
@@ -357,19 +365,19 @@ export function classifyRemoteAuthStage1(
     return {
       kind: "http_auth",
       reason: "authentication_failed",
-      tokenRejected: HTTP_TOKEN_REJECTED_DIAGNOSTIC_PATTERN.test(gitDiagnosticText),
+      tokenRejected: HTTP_EXPLICIT_TOKEN_SIGNAL_PATTERN.test(fullDiagnosticScopeText),
     };
   }
 
   if (
-    gitDiagnosticLines.length > 0 &&
+    hasRemoteAccessDiagnostic &&
     !hasPushRejection &&
     HTTP_HOSTED_AUTH_SIGNAL_PATTERN.test(fullDiagnosticScopeText)
   ) {
     return {
       kind: "http_auth",
       reason: "authentication_failed",
-      tokenRejected: true,
+      tokenRejected: HTTP_EXPLICIT_TOKEN_SIGNAL_PATTERN.test(fullDiagnosticScopeText),
     };
   }
 
@@ -488,8 +496,15 @@ export function parseHostCredentialConfigFromNullList(
     }
   }
 
-  const lastHelper = helpers.at(-1);
-  const helperState = lastHelper === undefined ? "not_configured" : classifyHelperValue(lastHelper);
+  const helperStates = helpers.map(classifyHelperValue);
+  const helperState: GitRemoteAuthHelperState =
+    helperStates.length === 0
+      ? "not_configured"
+      : helperStates.includes("plaintext_store")
+        ? "plaintext_store"
+        : helperStates.includes("trusted_available")
+          ? "trusted_available"
+          : "cache_only";
   return {
     helperState,
     helperScope: useHttpPath ? "path" : "host",
@@ -562,8 +577,7 @@ export function buildSanitizedRemoteAuthMetadata(input: {
   }
 
   const useTokenCategory: GitRemoteAuthCategory =
-    parsedUrl.transport === "https" &&
-    (providerHint !== "generic" || stage1.tokenRejected || input.previousAttemptFailed === true)
+    parsedUrl.transport === "https" && (providerHint !== "generic" || stage1.tokenRejected)
       ? "https_token"
       : "http_credentials";
 

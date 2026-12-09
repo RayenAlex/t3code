@@ -928,12 +928,12 @@ describe("pullCurrentBranch", () => {
       const paddingSpawner = ChildProcessSpawner.make((command) =>
         Effect.gen(function* () {
           const handle = yield* delegate.spawn(command);
-          const isPull =
+          const isCheckout =
             ChildProcess.isStandardCommand(command) &&
-            command.args.includes("pull") &&
+            (command.args.includes("pull") || command.args.includes("merge")) &&
             command.args.includes("--ff-only");
-          if (isPull) onPull?.(command.args.map(String));
-          return isPull
+          if (isCheckout) onPull?.(command.args.map(String));
+          return isCheckout
             ? ChildProcessSpawner.makeHandle({
                 ...handle,
                 [stream]: Stream.concat(handle[stream], Stream.make(padding)),
@@ -990,7 +990,7 @@ describe("pullCurrentBranch", () => {
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             const handle = yield* delegate.spawn(command);
-            if (!ChildProcess.isStandardCommand(command) || !command.args.includes("fetch"))
+            if (!ChildProcess.isStandardCommand(command) || !command.args.includes("--dry-run"))
               return handle;
             const commandCwd = String(command.options.cwd);
             if (commandCwd === targetPath) targetFetches++;
@@ -1199,20 +1199,39 @@ describe("pullCurrentBranch", () => {
         const pullResolvedCommonDir = yield* Deferred.make<void>();
         const pullStarted = yield* Deferred.make<void>();
         const events: string[] = [];
+        let statusFetchCount = 0;
         const spawner = ChildProcessSpawner.make((command) =>
           Effect.gen(function* () {
             if (!ChildProcess.isStandardCommand(command)) return yield* delegate.spawn(command);
             const target = NodeFS.realpathSync.native(String(command.options.cwd)) === targetPath;
-            if (target && command.args.includes("pull")) {
-              events.push("pull-spawn");
-              yield* Deferred.succeed(pullStarted, undefined);
+            const isStatusFetch = target && command.args.includes("fetch") && statusFetchCount < 2;
+            if (isStatusFetch) {
+              statusFetchCount++;
+            } else if (
+              target &&
+              (command.args.includes("pull") ||
+                command.args.includes("merge") ||
+                command.args.includes("fetch"))
+            ) {
+              if (!events.includes("pull-spawn")) {
+                events.push("pull-spawn");
+                yield* Deferred.succeed(pullStarted, undefined);
+              }
             }
             const handle = yield* delegate.spawn(command);
-            if (target && command.args.includes("fetch")) {
+            if (isStatusFetch) {
               yield* Deferred.succeed(fetchStarted, undefined);
               yield* Deferred.await(releaseFetch);
-              yield* handle.exitCode;
-              events.push("fetch-exit");
+              return ChildProcessSpawner.makeHandle({
+                ...handle,
+                exitCode: handle.exitCode.pipe(
+                  Effect.tap(() =>
+                    Effect.sync(() => {
+                      events.push("fetch-exit");
+                    }),
+                  ),
+                ),
+              });
             }
             return handle;
           }),
@@ -1354,10 +1373,10 @@ describe("pullCurrentBranch", () => {
       ),
   );
 
-  // A slow smudge filter (LFS) can hold the checkout past 30 seconds; killing it there leaves a
+  // A slow smudge filter (LFS) can hold the checkout past 5 minutes; killing it there leaves a
   // half-updated working tree. The automatic pulls and pull request refresh use these defaults.
-  it.effect.each(["pull", "read-tree"] as const)(
-    "lets a slow %s checkout finish instead of killing it at 30 seconds",
+  it.effect.each(["merge", "read-tree"] as const)(
+    "lets a slow %s checkout finish instead of killing it at 30 seconds or the fetch deadline",
     (subcommand) =>
       Effect.gen(function* () {
         const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -1383,12 +1402,12 @@ describe("pullCurrentBranch", () => {
         );
 
         const move =
-          subcommand === "pull"
+          subcommand === "merge"
             ? Effect.asVoid(driver.pullCurrentBranch(cwd))
             : Effect.asVoid(driver.refreshCheckedOutBranch({ cwd, targetCommit: remoteHead }));
         const moving = yield* move.pipe(Effect.forkChild({ startImmediately: true }));
         yield* Deferred.await(checkoutStarted);
-        yield* TestClock.adjust("60 seconds");
+        yield* TestClock.adjust("600 seconds");
         yield* Deferred.succeed(releaseCheckout, undefined);
 
         yield* Fiber.join(moving);

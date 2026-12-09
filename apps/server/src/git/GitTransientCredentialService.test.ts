@@ -514,6 +514,82 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
         assert.include(storedContent, "https://new-user-gen2:gen2-secret-value@gitlab.example.com");
         assert.notInclude(storedContent, "stale-user-gen1");
         assert.notInclude(storedContent, "gen1-secret-value");
+
+        // Block persisting into plaintext_store when requireTrustedHelper=true, and verify canSaveNow gates inside lock
+        yield* Effect.gen(function* () {
+          const credSvc = yield* GitTransientCredentialService.GitTransientCredentialService;
+          const rejectedPlaintext = yield* credSvc.persistHostCredential({
+            protocol: "https",
+            host: "gitlab.example.com",
+            path: "team/repo.git",
+            normalizedPath: "team/repo",
+            helperScope: "host",
+            username: "blocked-plaintext",
+            secret: Redacted.make("blocked-secret"),
+            verifiedGen: 3,
+            requireTrustedHelper: true,
+          });
+          assert.strictEqual(rejectedPlaintext, "failed");
+
+          const cancelledInQueue = yield* credSvc.persistHostCredential({
+            protocol: "https",
+            host: "gitlab.example.com",
+            path: "team/repo.git",
+            normalizedPath: "team/repo",
+            helperScope: "host",
+            username: "cancelled-user",
+            secret: Redacted.make("cancelled-secret"),
+            verifiedGen: 4,
+            canSaveNow: () => Effect.succeed("cancelled" as const),
+          });
+          assert.strictEqual(cancelledInQueue, "not_requested");
+
+          const noPermInQueue = yield* credSvc.persistHostCredential({
+            protocol: "https",
+            host: "gitlab.example.com",
+            path: "team/repo.git",
+            normalizedPath: "team/repo",
+            helperScope: "host",
+            username: "noscope-user",
+            secret: Redacted.make("noscope-secret"),
+            verifiedGen: 5,
+            canSaveNow: () => Effect.succeed("no_permission" as const),
+          });
+          assert.strictEqual(noPermInQueue, "skipped_no_permission");
+        }).pipe(Effect.provide(credLayer));
+        assert.strictEqual(approveCount, 1);
+
+        // Strip inherited GIT_TRACE* / GIT_CURL_VERBOSE env variables from transient execution env
+        const traceEnvLayer = GitTransientCredentialService.layer.pipe(
+          Layer.provide(
+            Layer.succeed(HostProcess.Environment, {
+              ...isolatedEnv,
+              GIT_TRACE_CURL: "1",
+              GIT_CURL_VERBOSE: "1",
+              GIT_TRACE2_EVENT: "/tmp/leak.jsonl",
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const svc = yield* GitTransientCredentialService.GitTransientCredentialService;
+          yield* svc.withTransientCredential(
+            {
+              protocol: "https",
+              host: "gitlab.example.com",
+              normalizedPath: "team/repo",
+              username: "alice",
+              secret: Redacted.make(SENTINEL_SECRET),
+              strippedUrl: "https://gitlab.example.com/team/repo.git",
+              rawConfiguredUrls: ["https://gitlab.example.com/team/repo.git"],
+            },
+            (ctx) =>
+              Effect.sync(() => {
+                assert.isUndefined(ctx.env.GIT_TRACE_CURL);
+                assert.isUndefined(ctx.env.GIT_CURL_VERBOSE);
+                assert.isUndefined(ctx.env.GIT_TRACE2_EVENT);
+              }),
+          );
+        }).pipe(Effect.provide(traceEnvLayer));
       }),
   );
 });

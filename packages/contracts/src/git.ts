@@ -499,7 +499,7 @@ export type GitCommandFailureReason = typeof GitCommandFailureReason.Type;
 
 export const GIT_FAILURE_REASON_DETAILS: Partial<Record<GitCommandFailureReason, string>> = {
   authentication_failed:
-    "Git could not authenticate with the remote. Provide valid credentials or a token, then retry.",
+    "Git could not authenticate with the remote. Check your credentials, token, or SSH key configuration, then retry.",
   host_key_unverified:
     "The remote SSH host key could not be verified. Verify the host fingerprint, then retry.",
   push_rejected_by_remote:

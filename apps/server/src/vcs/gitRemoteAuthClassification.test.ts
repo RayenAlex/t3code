@@ -310,5 +310,59 @@ describe("gitRemoteAuthClassification", () => {
       targetUrl,
     );
     assert.strictEqual(resetHelper.helperState, "not_configured");
+
+    // Store followed by manager still writes plaintext to store on `git credential approve`.
+    const mixedStoreThenManager = parseHostCredentialConfigFromNullList(
+      ["credential.helper\nstore", "credential.helper\nmanager-core", ""].join("\0"),
+      targetUrl,
+    );
+    assert.strictEqual(mixedStoreThenManager.helperState, "plaintext_store");
+  });
+
+  it("strips query and fragment from displayRemoteUrl, keeps generic HTTPS on credentials, and blocks unrelated fatal+remote mixing", () => {
+    const withQueryAndFrag = parseRemoteUrlForAuth(
+      "https://alice:secret-pw@git.corp.local/team/app.git?private_token=SENSITIVE_QUERY_SECRET#frag",
+    );
+    assert.isNotNull(withQueryAndFrag);
+    assert.strictEqual(withQueryAndFrag!.displayRemoteUrl, "https://git.corp.local/team/app.git");
+    assert.notInclude(withQueryAndFrag!.displayRemoteUrl, "SENSITIVE_QUERY_SECRET");
+    assert.notInclude(withQueryAndFrag!.displayRemoteUrl, "frag");
+
+    // Generic HTTPS plain 401/auth failure stays http_credentials (never misleads with PAT required).
+    const genericHttpsUrl = parseRemoteUrlForAuth("https://git.corp.local/team/app.git")!;
+    const genericStage1 = classifyRemoteAuthStage1(
+      "fatal: Authentication failed for 'https://git.corp.local/team/app.git/'",
+      "push",
+    );
+    assert.isNotNull(genericStage1);
+    const genericMeta = buildSanitizedRemoteAuthMetadata({
+      stage1: genericStage1!,
+      parsedUrl: genericHttpsUrl,
+      hostConfig: {
+        helperState: "trusted_available",
+        helperScope: "host",
+        configuredUsername: null,
+      },
+      previousAttemptFailed: true,
+    });
+    assert.strictEqual(genericMeta?.category, "http_credentials");
+    assert.strictEqual(genericMeta?.subReason, "http_credentials_required");
+
+    // Unrelated Git diagnostic + spoofed `remote:` output must not fabricate 403 or 401 classification.
+    assert.isNull(
+      classifyRemoteAuthStage1(
+        [
+          "remote: 403 Forbidden - Permission to repo denied to user",
+          "fatal: not a valid object name HEAD",
+        ].join("\n"),
+        "fetch",
+      ),
+    );
+    assert.isNull(
+      classifyRemoteAuthStage1(
+        ["remote: 401 Unauthorized", "fatal: bad revision 'missing-ref'"].join("\n"),
+        "fetch",
+      ),
+    );
   });
 });

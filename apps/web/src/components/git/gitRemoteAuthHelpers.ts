@@ -1,9 +1,11 @@
+import type { PreparedConnection } from "@t3tools/client-runtime/connection";
 import type {
   GitCommandError,
   GitRemoteAuthMetadata,
   GitRemoteAuthPermitError,
   GitRemoteAuthProviderHint,
 } from "@t3tools/contracts";
+import { normalizeHostname } from "@t3tools/shared/hostClassification";
 import * as Cause from "effect/Cause";
 import { msg } from "gt-react";
 
@@ -77,7 +79,8 @@ export function resolveRemoteAuthViewMode(
   switchingAccount: boolean,
 ): GitRemoteAuthViewMode {
   if (switchingAccount && (remoteAuth.transport === "http" || remoteAuth.transport === "https")) {
-    return remoteAuth.transport === "https" && remoteAuth.providerHint !== "generic"
+    return remoteAuth.transport === "https" &&
+      (remoteAuth.providerHint !== "generic" || remoteAuth.subReason === "token_invalid")
       ? "https_token"
       : "http_credentials";
   }
@@ -98,6 +101,50 @@ export function resolveRemoteAuthViewMode(
     case "permission_denied":
       return "permission_denied";
   }
+}
+
+function isLoopbackHostnameForTransport(hostname: string): boolean {
+  const normalized = normalizeHostname(hostname);
+  return (
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    (normalized.startsWith("127.") && /^127(?:\.\d{1,3}){3}$/.test(normalized))
+  );
+}
+
+export function isConfidentialRemoteAuthTransport(prepared: PreparedConnection | null): boolean {
+  if (prepared !== null) {
+    if (prepared.target._tag === "RelayConnectionTarget") {
+      return true;
+    }
+    if (
+      prepared.target._tag === "BearerConnectionTarget" &&
+      prepared.target.connectionId.startsWith("local:")
+    ) {
+      return true;
+    }
+    try {
+      const url = new URL(prepared.socketUrl);
+      if (url.protocol === "wss:" || url.protocol === "https:") {
+        return true;
+      }
+      if (url.protocol === "ws:" || url.protocol === "http:") {
+        return isLoopbackHostnameForTransport(url.hostname);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }
+  if (typeof window === "undefined") {
+    return false;
+  }
+  if (window.location.protocol === "https:") {
+    return true;
+  }
+  return (
+    window.location.protocol === "http:" && isLoopbackHostnameForTransport(window.location.hostname)
+  );
 }
 
 export function providerDisplayLabel(hint: GitRemoteAuthProviderHint): string | null {

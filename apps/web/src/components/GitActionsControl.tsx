@@ -1051,6 +1051,7 @@ function CheckoutGitActionsControl({
   const remoteAuth = useGitRemoteAuthController({
     environmentId: activeEnvironmentId,
     cwd: gitCwd,
+    threadId: activeThreadRef?.threadId ?? owner?.threadId ?? null,
   });
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   const vcsActionState = useAtomValue(vcsActionManager.stateAtom(sourceControlScope));
@@ -2226,6 +2227,7 @@ function CheckoutGitActionsControl({
         canWriteSettings={remoteAuth.canWriteSettings}
         canWriteSourceControl={remoteAuth.canWriteSourceControl}
         isSubmitting={remoteAuth.isSubmitting}
+        isTransportConfidential={remoteAuth.isTransportConfidential}
         onCancel={remoteAuth.cancelAndClose}
         onRetryWithoutCredentials={() =>
           remoteAuth.submitResume({ mode: "retry_without_credentials" })

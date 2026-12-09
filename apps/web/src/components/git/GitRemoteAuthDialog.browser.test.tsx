@@ -23,6 +23,7 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 
 import { Dialog } from "../ui/dialog";
+import { isConfidentialRemoteAuthTransport } from "./gitRemoteAuthHelpers";
 import {
   ENVIRONMENT_ID,
   answerRpc,
@@ -510,6 +511,141 @@ it("immediately hides the modal and discards typed secret when active cwd switch
       .element(page.getByRole("heading", { name: "Re-enter Git access token" }))
       .not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain("ephemeral-pat-secret");
+  } finally {
+    await screen[Symbol.asyncDispose]();
+  }
+});
+
+it("allows immediate cancel while resume is running and clears secret when switching threadId on the same checkout", async () => {
+  await page.viewport(1280, 800);
+  const thread = threadWithHistory("git-remote-auth-cancel-inflight", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+  using _panelStubs = makeInspectAndLogStubs();
+
+  const events: string[] = [];
+  const releaseResumeRef: { current: (() => void) | null } = { current: null };
+  using _apply = answerRpc(WS_METHODS.gitPanelApply, () =>
+    Effect.fail(
+      new GitCommandError({
+        operation: "GitVcsDriver.pushCurrentBranch",
+        command: "git push",
+        cwd: WORKSPACE_CWD,
+        reason: "authentication_failed",
+        detail: "Authentication failed.",
+        remoteAuth: {
+          category: "https_token",
+          subReason: "token_invalid",
+          transport: "https",
+          host: "github.com",
+          displayRemoteUrl: "https://github.com/org/repo.git",
+          providerHint: "github",
+          suggestedUsername: "alice",
+          isPlaintextHttp: false,
+          helperState: "trusted_available",
+          helperScope: "host",
+          canRetryWithCredentials: true,
+          canSwitchAccount: true,
+          permitId: "permit-cancel-inflight",
+        },
+      }),
+    ),
+  );
+  using _resume = answerRpc(WS_METHODS.gitRemoteAuthResume, () =>
+    Effect.callback<never, GitCommandError>((resume) => {
+      events.push("resume:start");
+      releaseResumeRef.current = () =>
+        resume(
+          Effect.fail(
+            new GitCommandError({
+              operation: "GitVcsDriver.pushCurrentBranch",
+              command: "git push",
+              cwd: WORKSPACE_CWD,
+              reason: "authentication_failed",
+              detail: "Late failure after cancel",
+            }),
+          ),
+        );
+    }),
+  );
+  using _cancel = answerRpc(WS_METHODS.gitRemoteAuthCancel, (input: GitRemoteAuthCancelInput) => {
+    events.push(`cancel:${input.permitId}`);
+    return Effect.succeed({ cancelled: true });
+  });
+
+  // Verify client confidentiality check blocks plain remote ws:// connections while allowing loopback/wss/relay.
+  expect(
+    isConfidentialRemoteAuthTransport({
+      socketUrl: "ws://remote.example.com:3773/ws",
+      target: { _tag: "PrimaryConnectionTarget" },
+    } as never),
+  ).toBe(false);
+  expect(
+    isConfidentialRemoteAuthTransport({
+      socketUrl: "wss://remote.example.com:3773/ws",
+      target: { _tag: "PrimaryConnectionTarget" },
+    } as never),
+  ).toBe(true);
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  const screen = await render(
+    <>
+      <AppRoot router={router} />
+      <Dialog open>
+        <GitPanelDialog
+          environmentId={ENVIRONMENT_ID}
+          cwd={WORKSPACE_CWD}
+          threadId="thread-1"
+          worktreePath={undefined}
+          onSelectWorktree={vi.fn()}
+        />
+      </Dialog>
+    </>,
+    { router: false },
+  );
+
+  try {
+    // 1. Trigger auth dialog, submit, and immediately cancel while resume RPC is in flight.
+    await page.getByRole("button", { name: "Push current branch" }).click();
+    await page.getByLabelText("Personal Access Token (PAT) or password").fill("token-inflight");
+    await page.getByRole("button", { name: "Authenticate & Continue" }).click();
+
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeEnabled();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    await expect
+      .element(page.getByRole("heading", { name: "Re-enter Git access token" }))
+      .not.toBeInTheDocument();
+    expect(events).toEqual(["resume:start", "cancel:permit-cancel-inflight"]);
+    releaseResumeRef.current?.();
+    await expect.element(page.getByText("Late failure after cancel")).not.toBeInTheDocument();
+
+    // 2. Re-open and switch threadId on same cwd -> modal closes and clears typed secret.
+    await page.getByRole("button", { name: "Push current branch" }).click();
+    await page.getByLabelText("Personal Access Token (PAT) or password").fill("thread-secret-pat");
+    await screen.rerender(
+      <>
+        <AppRoot router={router} />
+        <Dialog open>
+          <GitPanelDialog
+            environmentId={ENVIRONMENT_ID}
+            cwd={WORKSPACE_CWD}
+            threadId="thread-2"
+            worktreePath={undefined}
+            onSelectWorktree={vi.fn()}
+          />
+        </Dialog>
+      </>,
+    );
+    await expect
+      .element(page.getByRole("heading", { name: "Re-enter Git access token" }))
+      .not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("thread-secret-pat");
   } finally {
     await screen[Symbol.asyncDispose]();
   }

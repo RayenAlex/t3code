@@ -444,7 +444,14 @@ export const make = Effect.gen(function* () {
     pullCurrentBranch: Effect.fn("GitWorkflowService.pullCurrentBranch")(function (cwd, options) {
       return ensureGitCommand("GitWorkflowService.pullCurrentBranch", cwd).pipe(
         Effect.flatMap((handle) =>
-          withCheckoutLease(handle.repository.rootPath, git.pullCurrentBranch(cwd, options)),
+          withCheckoutLease(
+            handle.repository.rootPath,
+            options?.beforeRemoteExecution
+              ? options.beforeRemoteExecution.pipe(
+                  Effect.andThen(git.pullCurrentBranch(cwd, options)),
+                )
+              : git.pullCurrentBranch(cwd, options),
+          ),
         ),
       );
     }),
@@ -453,7 +460,11 @@ export const make = Effect.gen(function* () {
         Effect.flatMap((handle) =>
           withCheckoutLease(
             handle.repository.rootPath,
-            gitManager.runStackedAction(input, options),
+            options?.remoteExecOptions?.beforeRemoteExecution
+              ? options.remoteExecOptions.beforeRemoteExecution.pipe(
+                  Effect.andThen(gitManager.runStackedAction(input, options)),
+                )
+              : gitManager.runStackedAction(input, options),
           ),
         ),
       );

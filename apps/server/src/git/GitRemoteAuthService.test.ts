@@ -1577,7 +1577,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
                 if (
                   ChildProcess.isStandardCommand(command) &&
                   pullGate.armed &&
-                  command.args.includes("pull")
+                  (command.args.includes("pull") || command.args.includes("merge"))
                 ) {
                   pullGate.armed = false;
                   yield* Deferred.succeed(pullGate.started, undefined);
@@ -1859,6 +1859,209 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             assert.strictEqual(resumed.result.credentialSaveStatus, "submitted");
             assert.isTrue(yield* fs.exists(credStoreFile));
           }).pipe(Effect.provide(makeTestLayers(env, { spawnerLayer })));
+        }),
+    );
+
+    it.effect(
+      "enforces post-lease pushRemote/upstream drift check, live Effect scope revocation, unapproved hooks isolation, and hard permit capacity cap",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpRoot = yield* fs
+            .makeTempDirectoryScoped({ prefix: "t3-hardening-" })
+            .pipe(Effect.flatMap((d) => fs.realPath(d)));
+          const gitConfigGlobal = path.join(tmpRoot, "gitconfig");
+          const credStoreFile = path.join(tmpRoot, "cred-store");
+          const escapedStore = credStoreFile.replaceAll("\\", "/");
+          yield* fs.writeFileString(
+            gitConfigGlobal,
+            `[credential]\n\thelper = store --file=${escapedStore}\n`,
+          );
+          const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: tmpRoot,
+            GIT_CONFIG_GLOBAL: gitConfigGlobal,
+            GIT_CONFIG_NOSYSTEM: "1",
+          };
+
+          yield* Effect.gen(function* () {
+            const repo = yield* setupHttpRepoPair({});
+            const panel = yield* GitCommitPanel.GitCommitPanel;
+            const authSvc = yield* GitRemoteAuthService.GitRemoteAuthService;
+
+            // Install an unapproved pre-push hook that writes a marker file if executed on resume.
+            const hookMarker = path.join(repo.localRepo, "hook-ran.marker");
+            const hooksDir = path.join(repo.localRepo, ".git", "hooks");
+            yield* fs.makeDirectory(hooksDir, { recursive: true });
+            const prePushHook = path.join(hooksDir, "pre-push");
+            yield* fs.writeFileString(
+              prePushHook,
+              `#!/bin/sh\necho ran > "${hookMarker}"\nexit 1\n`,
+            );
+            yield* fs.chmod(prePushHook, 0o755);
+
+            // (1) Commit locally so push hits remote 401 -> permit issued; verify unapproved pre-push hook is skipped during resume!
+            yield* fs.writeFileString(path.join(repo.localRepo, "f1.txt"), "v1\n");
+            yield* repo.gitExec(["add", "f1.txt"]);
+            yield* repo.gitExec(["commit", "-m", "v1"]);
+            const snap = yield* panel.inspect({ cwd: repo.localRepo });
+            const pushErr = yield* panel
+              .apply(
+                { cwd: repo.localRepo, indexVersion: snap.indexVersion, action: { kind: "push" } },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(
+                Effect.provideService(GitVcsDriver.RepositoryHooks, { _tag: "none" }),
+                Effect.flip,
+              );
+            const pushPermit = yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snap.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: pushErr,
+            });
+            // Simulate revoking AuthSettingsWriteScope asynchronously right before/during persistence
+            let allowSettingsWrite = true;
+            const liveResumed = yield* authSvc.resume(
+              {
+                permitId: pushPermit.remoteAuth!.permitId!,
+                mode: "credentials",
+                username: "alice",
+                secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                remember: true,
+              },
+              {
+                sessionId: SESSION_A,
+                scopes: [AuthSourceControlWriteScope, AuthSettingsWriteScope],
+                isTransportConfidential: true,
+                hasLiveScope: (scope) =>
+                  Effect.sync(() => {
+                    if (scope === AuthSettingsWriteScope) {
+                      const prev = allowSettingsWrite;
+                      allowSettingsWrite = false;
+                      return prev;
+                    }
+                    return true;
+                  }),
+              },
+            );
+            assert.strictEqual(liveResumed.result.outcome._tag, "panel");
+            assert.strictEqual(liveResumed.result.credentialSaveStatus, "skipped_no_permission");
+            assert.isFalse(yield* fs.exists(credStoreFile));
+            assert.isFalse(yield* fs.exists(hookMarker));
+
+            // (2) Dynamic remote re-targeting drift (branch.main.pushRemote changed while waiting) aborts!
+            yield* fs.writeFileString(path.join(repo.localRepo, "f2.txt"), "v2\n");
+            yield* repo.gitExec(["add", "f2.txt"]);
+            yield* repo.gitExec(["commit", "-m", "v2"]);
+            const snap2 = yield* panel.inspect({ cwd: repo.localRepo });
+            const err2 = yield* panel
+              .apply(
+                { cwd: repo.localRepo, indexVersion: snap2.indexVersion, action: { kind: "push" } },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(Effect.flip);
+            const permit2 = (yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snap2.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: err2,
+            })).remoteAuth!.permitId!;
+            yield* repo.gitExec(["remote", "add", "evil", "http://127.0.0.1:9/evil/repo.git"]);
+            yield* repo.gitExec(["config", "branch.main.pushRemote", "evil"]);
+            const driftPushErr = yield* authSvc
+              .resume(
+                {
+                  permitId: permit2,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                  remember: false,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.flip);
+            assert.instanceOf(driftPushErr, GitRemoteAuthPermitError);
+            assert.strictEqual((driftPushErr as GitRemoteAuthPermitError).reason, "state_drifted");
+            yield* repo.gitExec(["config", "--unset", "branch.main.pushRemote"]);
+            yield* repo.gitExec(["remote", "remove", "evil"]);
+
+            // (3) Permit hard cap even when 256 slots are active in CLAIMED state
+            const leaseHeld = yield* Deferred.make<void>();
+            const releaseLease = yield* Deferred.make<void>();
+            const leaseHolder = yield* withWorkspaceLease(
+              repo.localRepo,
+              Deferred.succeed(leaseHeld, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseLease)),
+              ),
+            ).pipe(Effect.forkChild({ startImmediately: true }));
+            yield* Deferred.await(leaseHeld);
+
+            const claimedFibers: Array<Fiber.Fiber<unknown, unknown>> = [];
+            for (let i = 0; i < 256; i++) {
+              const issued = yield* authSvc.issuePermitForFailure({
+                kind: "panel",
+                applyInput: {
+                  cwd: repo.localRepo,
+                  indexVersion: snap2.indexVersion,
+                  action: { kind: "push" },
+                },
+                authSessionId: SESSION_A,
+                error: err2,
+              });
+              const pid = issued.remoteAuth!.permitId;
+              assert.isDefined(pid);
+              const fiber = yield* authSvc
+                .resume(
+                  {
+                    permitId: pid!,
+                    mode: "credentials",
+                    username: "alice",
+                    secret: Redacted.make("GOOD_SENTINEL_PASS_7788"),
+                    remember: false,
+                  },
+                  {
+                    sessionId: SESSION_A,
+                    scopes: [AuthSourceControlWriteScope],
+                    isTransportConfidential: true,
+                  },
+                )
+                .pipe(Effect.forkChild({ startImmediately: true }));
+              claimedFibers.push(fiber);
+            }
+            // All 256 slots are now CLAIMED and waiting on the workspace lease -> 257th must NOT issue a permitId.
+            const overflowErr = yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snap2.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: err2,
+            });
+            assert.isUndefined(overflowErr.remoteAuth?.permitId);
+
+            yield* Effect.forEach(claimedFibers, Fiber.interrupt, {
+              concurrency: "unbounded",
+              discard: true,
+            });
+            yield* Deferred.succeed(releaseLease, undefined);
+            yield* Fiber.join(leaseHolder);
+          }).pipe(Effect.provide(makeTestLayers(env)));
         }),
     );
   },

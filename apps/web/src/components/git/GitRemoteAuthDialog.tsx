@@ -37,6 +37,7 @@ import type { GitRemoteAuthModalSession } from "./useGitRemoteAuthController";
 export interface GitRemoteAuthDialogProps {
   readonly session: GitRemoteAuthModalSession | null;
   readonly isSubmitting: boolean;
+  readonly isTransportConfidential?: boolean;
   readonly supportsResume: boolean;
   readonly canWriteSourceControl: boolean;
   readonly canWriteSettings: boolean;
@@ -179,6 +180,7 @@ interface GitRemoteAuthFormContentProps {
   readonly session: GitRemoteAuthModalSession;
   readonly remoteAuth: GitRemoteAuthMetadata;
   readonly isSubmitting: boolean;
+  readonly isTransportConfidential: boolean;
   readonly canAttemptResume: boolean;
   readonly canWriteSettings: boolean;
   readonly onSubmitCredentials: GitRemoteAuthDialogProps["onSubmitCredentials"];
@@ -225,7 +227,7 @@ function GitRemoteAuthFormContent(props: GitRemoteAuthFormContentProps) {
       return;
     }
     if (isCredentialMode) {
-      if (secret.length === 0) return;
+      if (!props.isTransportConfidential || secret.length === 0) return;
       const submittedUsername = username;
       const submittedSecret = secret;
       const submittedRemember = remember;
@@ -308,6 +310,16 @@ function GitRemoteAuthFormContent(props: GitRemoteAuthFormContentProps) {
               <AlertTriangleIcon aria-hidden />
               <AlertDescription>
                 {gt`The username or secret was rejected (previous input was not saved). Please check and try again.`}
+              </AlertDescription>
+            </Alert>
+          )}
+
+          {isCredentialMode && !props.isTransportConfidential && (
+            <Alert variant="error" size="compact">
+              <ShieldAlertIcon aria-hidden />
+              <AlertTitle>{gt`Encrypted connection required`}</AlertTitle>
+              <AlertDescription>
+                {gt`Credentials cannot be submitted over an unencrypted remote connection. Switch to HTTPS/WSS, T3 Connect, or a local loopback connection.`}
               </AlertDescription>
             </Alert>
           )}
@@ -558,17 +570,15 @@ function GitRemoteAuthFormContent(props: GitRemoteAuthFormContentProps) {
           </div>
 
           <div className="flex shrink-0 items-center justify-end gap-2">
-            <Button
-              disabled={props.isSubmitting}
-              onClick={props.onCancel}
-              type="button"
-              variant="outline"
-            >
+            <Button onClick={props.onCancel} type="button" variant="outline">
               {gt`Cancel`}
             </Button>
             {props.canAttemptResume && (
               <Button
-                disabled={props.isSubmitting || (isCredentialMode && secret.length === 0)}
+                disabled={
+                  props.isSubmitting ||
+                  (isCredentialMode && (!props.isTransportConfidential || secret.length === 0))
+                }
                 form={formId}
                 type="submit"
                 variant="default"
@@ -600,24 +610,26 @@ export function GitRemoteAuthDialog(props: GitRemoteAuthDialogProps) {
 
   const formKey =
     session && remoteAuth
-      ? `${session.environmentId}\0${session.cwd}\0${remoteAuth.permitId ?? "static"}\0${session.switchingAccount ? "switch" : "normal"}`
+      ? `${session.environmentId}\0${session.cwd}\0${session.threadId ?? ""}\0${remoteAuth.permitId ?? "static"}\0${session.switchingAccount ? "switch" : "normal"}`
       : "closed";
+  const isTransportConfidential = props.isTransportConfidential ?? true;
 
   return (
     <Dialog
       onOpenChange={(open) => {
-        if (!open && !props.isSubmitting) {
+        if (!open) {
           props.onCancel();
         }
       }}
       open={session !== null && remoteAuth !== null}
     >
-      <DialogPopup className="max-w-lg" showCloseButton={!props.isSubmitting}>
+      <DialogPopup className="max-w-lg" showCloseButton>
         {session && remoteAuth && (
           <GitRemoteAuthFormContent
             canAttemptResume={canAttemptResume}
             canWriteSettings={props.canWriteSettings}
             isSubmitting={props.isSubmitting}
+            isTransportConfidential={isTransportConfidential}
             key={formKey}
             onCancel={props.onCancel}
             onRetryWithoutCredentials={props.onRetryWithoutCredentials}

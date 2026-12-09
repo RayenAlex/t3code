@@ -299,6 +299,10 @@ export interface GitRemoteExecutionOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
   readonly previousRemoteAuthAttemptFailed?: boolean;
+  readonly expectedBranch?: string | undefined;
+  readonly expectedRemoteName?: string | undefined;
+  readonly expectedUpstreamMergeRef?: string | undefined;
+  readonly beforeRemoteExecution?: Effect.Effect<void, GitCommandError>;
 }
 
 export interface GitResolvedRemoteAuthTarget {

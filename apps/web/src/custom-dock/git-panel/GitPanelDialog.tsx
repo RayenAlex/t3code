@@ -46,11 +46,13 @@ import { GitPanelHistory } from "./GitPanelHistory";
 export function GitPanelDialog({
   environmentId,
   cwd,
+  threadId,
   worktreePath,
   onSelectWorktree,
 }: {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
+  readonly threadId?: string | null;
   readonly worktreePath: string | undefined;
   readonly onSelectWorktree: (path: string | undefined) => void;
 }) {
@@ -71,6 +73,7 @@ export function GitPanelDialog({
       <GitPanelWorkspace
         key={draftPath}
         environmentId={environmentId}
+        threadId={threadId ?? null}
         target={{ cwd, ...(worktreePath === undefined ? {} : { worktreePath }) }}
         message={message}
         onMessage={(value) => setDrafts((current) => ({ ...current, [draftPath]: value }))}
@@ -176,6 +179,7 @@ function resolveFileSelection(
 
 function GitPanelWorkspace({
   environmentId,
+  threadId,
   target,
   message,
   onMessage,
@@ -183,6 +187,7 @@ function GitPanelWorkspace({
   copy,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly threadId: string | null;
   readonly target: GitPanelTarget;
   readonly message: string;
   readonly onMessage: (value: string) => void;
@@ -214,6 +219,7 @@ function GitPanelWorkspace({
   const remoteAuth = useGitRemoteAuthController({
     environmentId,
     cwd: target.worktreePath ?? target.cwd,
+    threadId,
   });
   const applyCommand = useAtomCommand(gitEnvironment.panelApply, { reportFailure: false });
   const snapshotAtom = gitEnvironment.panelSnapshot({ environmentId, input: target });
@@ -656,6 +662,7 @@ function GitPanelWorkspace({
         canWriteSettings={remoteAuth.canWriteSettings}
         canWriteSourceControl={remoteAuth.canWriteSourceControl}
         isSubmitting={remoteAuth.isSubmitting}
+        isTransportConfidential={remoteAuth.isTransportConfidential}
         onCancel={remoteAuth.cancelAndClose}
         onRetryWithoutCredentials={() =>
           remoteAuth.submitResume({ mode: "retry_without_credentials" })

@@ -28,7 +28,11 @@ import {
   normalizeCredentialPath,
   parseRemoteUrlForAuth,
 } from "../vcs/gitRemoteAuthClassification.ts";
-import { gitConfigEnv, unsetInheritedRepositoryEnv } from "../vcs/VcsProcess.ts";
+import {
+  gitConfigEnv,
+  unsetInheritedRepositoryEnv,
+  unsetInheritedTraceEnv,
+} from "../vcs/VcsProcess.ts";
 import { readHostCredentialConfig } from "./hostCredentialConfig.ts";
 
 const CREDENTIAL_HELPER_SCRIPT = `
@@ -104,6 +108,8 @@ export interface PersistHostCredentialInput {
   readonly username: string;
   readonly secret: Redacted.Redacted<string>;
   readonly verifiedGen: number;
+  readonly requireTrustedHelper?: boolean;
+  readonly canSaveNow?: () => Effect.Effect<"ok" | "cancelled" | "no_permission">;
 }
 
 function quoteShSingle(value: string): string {
@@ -396,6 +402,7 @@ const make = Effect.gen(function* () {
           }
 
           const env: NodeJS.ProcessEnv = {
+            ...unsetInheritedTraceEnv(hostEnv, hostPlatform),
             ...urlRewriteEnv,
             GIT_TERMINAL_PROMPT: "0",
             GCM_INTERACTIVE: "never",
@@ -449,6 +456,12 @@ const make = Effect.gen(function* () {
       const lock = getScopeLock(scopeKey);
       return yield* lock.withPermit(
         Effect.gen(function* () {
+          if (input.canSaveNow) {
+            const gate = yield* input.canSaveNow();
+            if (gate === "cancelled") return "not_requested" as const;
+            if (gate === "no_permission") return "skipped_no_permission" as const;
+          }
+
           const latestGen = latestVerifiedGenByScope.get(scopeKey) ?? 0;
           if (input.verifiedGen < latestGen) {
             return "submitted";
@@ -468,10 +481,20 @@ const make = Effect.gen(function* () {
           if (hostConfig.helperState === "not_configured") {
             return "not_configured";
           }
+          if (input.requireTrustedHelper === true && hostConfig.helperState === "plaintext_store") {
+            return "failed";
+          }
+
+          if (input.canSaveNow) {
+            const gateBeforeSpawn = yield* input.canSaveNow();
+            if (gateBeforeSpawn === "cancelled") return "not_requested" as const;
+            if (gateBeforeSpawn === "no_permission") return "skipped_no_permission" as const;
+          }
 
           const env: NodeJS.ProcessEnv = {
             ...hostEnv,
             ...unsetInheritedRepositoryEnv(hostEnv, hostPlatform),
+            ...unsetInheritedTraceEnv(hostEnv, hostPlatform),
             GIT_OPTIONAL_LOCKS: "0",
             GIT_TERMINAL_PROMPT: "0",
             LANGUAGE: "C",

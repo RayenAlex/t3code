@@ -621,6 +621,9 @@ const make = Effect.gen(function* () {
                   "Finish the merge or switch to a branch with a commit before pushing.",
                 );
               }
+              if (applyOptions?.remoteExecOptions?.beforeRemoteExecution) {
+                yield* applyOptions.remoteExecOptions.beforeRemoteExecution;
+              }
               const result = yield* git.pushCurrentBranch(
                 cwd,
                 current.branch,
@@ -646,6 +649,9 @@ const make = Effect.gen(function* () {
                   cwd,
                   "Select an existing remote tracking branch to refresh.",
                 );
+              }
+              if (applyOptions?.remoteExecOptions?.beforeRemoteExecution) {
+                yield* applyOptions.remoteExecOptions.beforeRemoteExecution;
               }
               yield* fetchTrackingBranch(cwd, action.ref, applyOptions?.remoteExecOptions);
               return { path: cwd, outcome: "branch_fetched" } as const;
@@ -673,6 +679,9 @@ const make = Effect.gen(function* () {
               if (action.ref.startsWith(REMOTE_REFS)) {
                 const tracking = resolveRemoteTrackingBranch(action.ref, yield* readRemotes(cwd));
                 if (tracking !== null) {
+                  if (applyOptions?.remoteExecOptions?.beforeRemoteExecution) {
+                    yield* applyOptions.remoteExecOptions.beforeRemoteExecution;
+                  }
                   yield* git.fetchRemoteTrackingBranch({
                     cwd,
                     ...tracking,

@@ -2109,7 +2109,7 @@ function isLoopbackAddress(address: string | undefined): boolean {
   return isLoopbackIpv4(normalized) || normalized === "::1";
 }
 
-function deriveConnectionSecurityContext(
+export function deriveConnectionSecurityContext(
   request: HttpServerRequest.HttpServerRequest,
   session: EnvironmentAuth.AuthenticatedSession,
   platform: NodeJS.Platform,
@@ -2135,16 +2135,26 @@ function deriveConnectionSecurityContext(
         !hasForwardedFor &&
         session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT)) &&
     hasGuiDisplay;
-  const forwardedProto = request.headers["x-forwarded-proto"];
-  const isEncrypted =
-    (typeof forwardedProto === "string" && forwardedProto.toLowerCase().includes("https")) ||
-    request.protocol === "https" ||
-    Boolean(source?.socket?.encrypted);
+  const rawForwardedProto = request.headers["x-forwarded-proto"];
+  const rawForwarded = request.headers.forwarded;
+  const hasForwardedProto =
+    typeof rawForwardedProto === "string" && rawForwardedProto.trim().length > 0;
+  const hasForwardedHeader = typeof rawForwarded === "string" && rawForwarded.trim().length > 0;
+  const hasProxyHeaders = hasForwardedFor || hasForwardedProto || hasForwardedHeader;
+  const lastForwardedProto = hasForwardedProto
+    ? rawForwardedProto.split(",").at(-1)?.trim().toLowerCase()
+    : undefined;
+  const isDirectTls = request.protocol === "https" || Boolean(source?.socket?.encrypted);
+  const isDirectLoopback = isLoopback && !hasProxyHeaders;
+  // Loopback peers carrying proxy headers are local reverse proxies (e.g. Tailscale Serve);
+  // trust TLS only when that final local hop explicitly reports `https`.
+  const isTrustedLocalTlsProxy = isLoopback && lastForwardedProto === "https";
   const isTransportConfidential =
-    isLoopback ||
-    isEncrypted ||
     session.subject === "desktop-bootstrap" ||
-    session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT;
+    session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT ||
+    isDirectTls ||
+    isDirectLoopback ||
+    isTrustedLocalTlsProxy;
   return { isDesktopLocal, isTransportConfidential };
 }
 
@@ -4864,6 +4874,16 @@ export const layerWsRpc = (
             sessionId: currentSessionId,
             scopes: currentSession.scopes,
             isTransportConfidential: connectionSecurity.isTransportConfidential,
+            hasLiveScope: (scope) =>
+              sessions.activeScopesOf(currentSessionId).pipe(
+                Effect.map((maybeScopes) =>
+                  Option.match(maybeScopes, {
+                    onNone: () => false,
+                    onSome: (scopes) => scopes.includes(scope),
+                  }),
+                ),
+                Effect.orElseSucceed(() => false),
+              ),
           });
           if (execution.postSuccessContext.kind === "panel") {
             const { outcome, actionKind } = execution.postSuccessContext;

@@ -17,11 +17,17 @@ import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { gitEnvironment } from "../../state/git";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
-import { readEnvironmentScope, useEnvironmentScope } from "../../state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  usePreparedConnection,
+  readPreparedConnection,
+} from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   extractGitCommandErrorFromCause,
   extractGitRemoteAuthPermitErrorFromCause,
+  isConfidentialRemoteAuthTransport,
 } from "./gitRemoteAuthHelpers";
 
 export interface GitRemoteAuthOpenInput {
@@ -35,6 +41,7 @@ export interface GitRemoteAuthOpenInput {
 }
 
 export interface GitRemoteAuthModalSession extends GitRemoteAuthOpenInput {
+  readonly threadId: string | null;
   readonly switchingAccount: boolean;
   readonly lastUsername: string | null;
   readonly inlineError: string | null;
@@ -65,10 +72,12 @@ export function formatCredentialSaveNotice(
 export function useGitRemoteAuthController(context: {
   readonly environmentId: EnvironmentId | null;
   readonly cwd: string | null;
+  readonly threadId?: string | null;
 }) {
   const [session, setSession] = useState<GitRemoteAuthModalSession | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const cancelledPermitIdsRef = useRef<Set<string>>(new Set());
 
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(context.environmentId));
   const supportsResume = serverConfig?.environment.capabilities.gitRemoteAuthResume === true;
@@ -77,15 +86,22 @@ export function useGitRemoteAuthController(context: {
     AuthSourceControlWriteScope,
   );
   const canWriteSettings = useEnvironmentScope(context.environmentId, AuthSettingsWriteScope);
+  const preparedConnection = usePreparedConnection(context.environmentId);
+  const isTransportConfidential = isConfidentialRemoteAuthTransport(
+    preparedConnection._tag === "Some" ? preparedConnection.value : null,
+  );
 
   const resumeCommand = useAtomCommand(gitEnvironment.remoteAuthResume, { reportFailure: false });
   const cancelCommand = useAtomCommand(gitEnvironment.remoteAuthCancel, { reportFailure: false });
+
+  const normalizedThreadId = context.threadId ?? null;
 
   // Derive active session synchronously so switching project/repo/thread/env drops secret UI immediately.
   const activeSession =
     session !== null &&
     context.environmentId === session.environmentId &&
-    context.cwd === session.cwd
+    context.cwd === session.cwd &&
+    normalizedThreadId === session.threadId
       ? session
       : null;
 
@@ -93,8 +109,11 @@ export function useGitRemoteAuthController(context: {
     if (!input.gitError.remoteAuth) {
       return false;
     }
+    setIsSubmitting(false);
+    submittingRef.current = false;
     setSession({
       ...input,
+      threadId: normalizedThreadId,
       switchingAccount: false,
       lastUsername: null,
       inlineError: null,
@@ -162,9 +181,24 @@ export function useGitRemoteAuthController(context: {
       return;
     }
 
+    const snapshotSession = activeSession;
+    if (payload.mode === "credentials") {
+      const preparedForSend = readPreparedConnection(snapshotSession.environmentId);
+      if (!isConfidentialRemoteAuthTransport(preparedForSend)) {
+        setSession({
+          ...snapshotSession,
+          inlineError: m(
+            msg(
+              "Refusing to send credentials over an unencrypted remote connection. Use HTTPS, WSS, T3 Connect, or local loopback.",
+            ),
+          ),
+        });
+        return;
+      }
+    }
+
     submittingRef.current = true;
     setIsSubmitting(true);
-    const snapshotSession = activeSession;
     const allowRemember =
       payload.mode === "credentials" &&
       payload.remember &&
@@ -189,6 +223,13 @@ export function useGitRemoteAuthController(context: {
       (result) => ({ kind: "result" as const, result }),
       (error: unknown) => ({ kind: "thrown" as const, error }),
     );
+
+    if (cancelledPermitIdsRef.current.has(permitId)) {
+      if (outcome.kind === "result" && outcome.result._tag === "Success") {
+        invalidateVcsRefs(appAtomRegistry, { environmentId: snapshotSession.environmentId });
+      }
+      return;
+    }
 
     submittingRef.current = false;
     setIsSubmitting(false);
@@ -223,6 +264,8 @@ export function useGitRemoteAuthController(context: {
 
   const cancelAndClose = () => {
     const current = activeSession;
+    submittingRef.current = false;
+    setIsSubmitting(false);
     setSession(null);
     if (!current || current.permitInvalidated) {
       return;
@@ -231,6 +274,7 @@ export function useGitRemoteAuthController(context: {
     if (!permitId || !supportsResume || !canWriteSourceControl) {
       return;
     }
+    cancelledPermitIdsRef.current.add(permitId);
     void cancelCommand({
       environmentId: current.environmentId,
       input: { permitId },
@@ -257,6 +301,7 @@ export function useGitRemoteAuthController(context: {
   return {
     activeSession,
     isSubmitting,
+    isTransportConfidential,
     supportsResume,
     canWriteSourceControl,
     canWriteSettings,

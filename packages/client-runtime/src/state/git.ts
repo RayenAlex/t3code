@@ -76,10 +76,10 @@ export function createGitEnvironmentAtoms<R, E>(
     remoteAuthCancel: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:git:remote-auth-cancel",
       tag: WS_METHODS.gitRemoteAuthCancel,
-      scheduler: vcsCommandScheduler,
       concurrency: {
-        mode: "serial",
-        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.permitId]),
+        mode: "singleFlight",
+        key: ({ environmentId, input }) =>
+          JSON.stringify(["cancel", environmentId, input.permitId]),
       },
     }),
   };

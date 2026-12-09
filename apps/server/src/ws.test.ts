@@ -241,6 +241,7 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import {
+  deriveConnectionSecurityContext,
   layerWsRpc,
   sameProvidersIgnoringCheckedAt,
   subscribeOrchestrationV2Shell,
@@ -7625,3 +7626,78 @@ it.effect("vcs.refreshStatus omits the full status payload when omitResult is tr
     ]);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
+
+it("derives transport confidentiality without trusting spoofed forwarded headers or proxied plaintext HTTP", () => {
+  const makeReq = (input: {
+    readonly remoteAddress?: string;
+    readonly encrypted?: boolean;
+    readonly protocol?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+  }) =>
+    ({
+      protocol: input.protocol ?? "http",
+      headers: input.headers ?? {},
+      source: {
+        socket: {
+          remoteAddress: input.remoteAddress ?? "203.0.113.10",
+          ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
+        },
+      },
+    }) as never;
+
+  const baseSession = {
+    sessionId: AuthSessionId.make("sess-1"),
+    subject: "one-time-token",
+    method: "bearer-access-token" as const,
+    scopes: [],
+  };
+
+  // Spoofed x-forwarded-proto on remote non-TLS socket must remain non-confidential.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "203.0.113.10",
+        headers: { "x-forwarded-proto": "https" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+
+  // Proxied plaintext HTTP arriving from loopback reverse proxy must remain non-confidential.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { "x-forwarded-for": "203.0.113.10", "x-forwarded-proto": "http" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+
+  // Loopback proxy terminating TLS as final hop (e.g. Tailscale Serve) counts as confidential.
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { "x-forwarded-for": "100.64.0.2", "x-forwarded-proto": "https" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+
+  // Direct unproxied loopback counts as confidential.
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      makeReq({ remoteAddress: "127.0.0.1" }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+});
