@@ -775,6 +775,14 @@ const make = Effect.gen(function* () {
             ...(permit.committedSha ? { committedSha: permit.committedSha } : {}),
           });
         }
+        const nowBeforeExecMs = yield* Clock.currentTimeMillis;
+        if (nowBeforeExecMs > permit.expiresAtMs) {
+          return yield* new GitRemoteAuthPermitError({
+            reason: "not_found_or_expired",
+            detail: "This authentication session expired. Run the Git operation again.",
+            ...(permit.committedSha ? { committedSha: permit.committedSha } : {}),
+          });
+        }
         const liveWriteScope = yield* checkCallerScope(caller, AuthSourceControlWriteScope);
         if (!liveWriteScope) {
           return yield* new GitRemoteAuthPermitError({
@@ -834,9 +842,11 @@ const make = Effect.gen(function* () {
           ...(permit.targetPushBranch !== null
             ? { expectedPushBranch: permit.targetPushBranch }
             : {}),
-          ...(needsStrippedUrlOverride
-            ? { overrideRemoteUrl: permit.canonicalTarget.strippedUrl }
-            : {}),
+          ...(remoteExecOptions.overrideRemoteUrl
+            ? { overrideRemoteUrl: remoteExecOptions.overrideRemoteUrl }
+            : needsStrippedUrlOverride
+              ? { overrideRemoteUrl: permit.canonicalTarget.strippedUrl }
+              : {}),
           beforeRemoteExecution,
           onBeforeLocalCheckout,
         };
@@ -913,6 +923,7 @@ const make = Effect.gen(function* () {
                   nonInteractive: true,
                   gitArgsPrefix: credCtx.gitArgsPrefix,
                   env: credCtx.env,
+                  overrideRemoteUrl: credCtx.overrideRemoteUrl,
                   previousRemoteAuthAttemptFailed: true,
                 }).pipe(
                   Effect.ensuring(
@@ -1070,7 +1081,8 @@ const make = Effect.gen(function* () {
             username: normalizedUsername,
             secret: input.secret,
             verifiedGen,
-            requireTrustedHelper: permit.canonicalTarget.helperState !== "plaintext_store",
+            requireTrustedHelper: permit.canonicalTarget.helperState === "trusted_available",
+            expectedHelperState: permit.canonicalTarget.helperState,
             isCancelledNow: () => permit.cancelRequested,
             canSaveNow: Effect.fn("GitRemoteAuthService.canSaveNow")(function* () {
               if (permit.cancelRequested) return "cancelled" as const;

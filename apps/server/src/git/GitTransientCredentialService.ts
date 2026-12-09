@@ -4,6 +4,7 @@ import * as NodeSocketServer from "@effect/platform-node/NodeSocketServer";
 import type {
   GitRemoteAuthCredentialSaveStatus,
   GitRemoteAuthHelperScope,
+  GitRemoteAuthHelperState,
   GitRemoteAuthTransport,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -84,6 +85,7 @@ const MAX_IPC_BODY_BYTES = 16_384;
 export interface TransientCredentialExecutionContext {
   readonly gitArgsPrefix: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
+  readonly overrideRemoteUrl: string;
   readonly hasDelivered: () => boolean;
   readonly wasRedirectRejected: () => boolean;
   readonly disposeNow: () => void;
@@ -109,18 +111,47 @@ export interface PersistHostCredentialInput {
   readonly secret: Redacted.Redacted<string>;
   readonly verifiedGen: number;
   readonly requireTrustedHelper?: boolean;
+  readonly expectedHelperState?: GitRemoteAuthHelperState;
   readonly canSaveNow?: () => Effect.Effect<"ok" | "cancelled" | "no_permission">;
   readonly isCancelledNow?: () => boolean;
 }
 
-function urlHasEmbeddedUserinfo(rawUrl: string): boolean {
-  if (!/^https?:\/\//i.test(rawUrl.trim())) return false;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    return parsed.username.length > 0 || parsed.password.length > 0;
-  } catch {
+const APPROVE_ERROR_STDERR_PATTERN =
+  /(?:^|\n)\s*(?:fatal|error):|is not a git command|command not found|permission denied|access denied|rejected|failed|cannot\b/i;
+
+function parseCredentialFillAttrs(stdout: string): Record<string, string> {
+  const attrs: Record<string, string> = {};
+  for (const line of stdout.split(/\r?\n/)) {
+    if (line === "") break;
+    const eqIndex = line.indexOf("=");
+    if (eqIndex > 0) {
+      attrs[line.slice(0, eqIndex)] = line.slice(eqIndex + 1);
+    }
+  }
+  return attrs;
+}
+
+function isHelperTrustDowngraded(
+  expected: GitRemoteAuthHelperState | undefined,
+  actual: GitRemoteAuthHelperState,
+  requireTrustedHelper: boolean | undefined,
+): boolean {
+  if (requireTrustedHelper === true && actual !== "trusted_available") {
     return true;
   }
+  if (expected === "trusted_available" && actual !== "trusted_available") {
+    return true;
+  }
+  if (
+    expected === "cache_only" &&
+    (actual === "plaintext_store" || actual === "untrusted_custom")
+  ) {
+    return true;
+  }
+  if (expected === "untrusted_custom" && actual === "plaintext_store") {
+    return true;
+  }
+  return false;
 }
 
 function quoteShSingle(value: string): string {
@@ -396,21 +427,31 @@ const make = Effect.gen(function* () {
             helperCommand = `!${quoteShSingle(nodeExec)} ${quoteShSingle(normalizedScript)}`;
           }
 
+          // Git applies `insteadOf`/`pushInsteadOf` only once per URL. Routing through a
+          // per-run alias mapped to `strippedUrl` prevents user-configured `insteadOf` rules
+          // from re-injecting old userinfo and keeps raw configured URLs (including query tokens)
+          // out of child process environment variables.
+          const overrideRemoteUrl = `t3-auth-target-${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString("hex")}:`;
           const urlRewriteEnv: NodeJS.ProcessEnv = {};
           const mergedForRewrite = { ...hostEnv };
-          for (const rawUrl of input.rawConfiguredUrls) {
-            if (rawUrl && rawUrl !== input.strippedUrl && !urlHasEmbeddedUserinfo(rawUrl)) {
-              Object.assign(
-                urlRewriteEnv,
-                gitConfigEnv(
-                  { ...mergedForRewrite, ...urlRewriteEnv },
-                  `url.${input.strippedUrl}.insteadOf`,
-                  rawUrl,
-                  hostPlatform,
-                ),
-              );
-            }
-          }
+          Object.assign(
+            urlRewriteEnv,
+            gitConfigEnv(
+              mergedForRewrite,
+              `url.${input.strippedUrl}.insteadOf`,
+              overrideRemoteUrl,
+              hostPlatform,
+            ),
+          );
+          Object.assign(
+            urlRewriteEnv,
+            gitConfigEnv(
+              { ...mergedForRewrite, ...urlRewriteEnv },
+              `url.${input.strippedUrl}.pushInsteadOf`,
+              overrideRemoteUrl,
+              hostPlatform,
+            ),
+          );
 
           const env: NodeJS.ProcessEnv = {
             ...unsetInheritedTraceEnv(hostEnv, hostPlatform),
@@ -438,6 +479,7 @@ const make = Effect.gen(function* () {
           return yield* use({
             gitArgsPrefix,
             env,
+            overrideRemoteUrl,
             hasDelivered: () => slot.deliveryCount > 0,
             wasRedirectRejected: () => slot.rejectedRedirect,
             disposeNow,
@@ -459,12 +501,11 @@ const make = Effect.gen(function* () {
       }
 
       const normalizedHost = normalizeCredentialHost(input.protocol, input.host);
-      const scopeKey =
-        input.helperScope === "path"
-          ? `${input.protocol}://${normalizedHost}/${input.normalizedPath}`
-          : `${input.protocol}://${normalizedHost}`;
+      // Always serialize per host so a `credential.useHttpPath` flip between path and host
+      // cannot let two saves race against the same host record.
+      const hostLockKey = `${input.protocol}://${normalizedHost}`;
 
-      const lock = getScopeLock(scopeKey);
+      const lock = getScopeLock(hostLockKey);
       return yield* lock.withPermit(
         Effect.gen(function* () {
           if (input.canSaveNow) {
@@ -472,12 +513,6 @@ const make = Effect.gen(function* () {
             if (gate === "cancelled") return "not_requested" as const;
             if (gate === "no_permission") return "skipped_no_permission" as const;
           }
-
-          const latestGen = latestVerifiedGenByScope.get(scopeKey) ?? 0;
-          if (input.verifiedGen < latestGen) {
-            return "submitted";
-          }
-          latestVerifiedGenByScope.set(scopeKey, input.verifiedGen);
 
           const parsedTarget = parseRemoteUrlForAuth(
             `${input.protocol}://${input.host}/${input.path}`,
@@ -492,8 +527,28 @@ const make = Effect.gen(function* () {
           if (hostConfig.helperState === "not_configured") {
             return "not_configured";
           }
-          if (input.requireTrustedHelper === true && hostConfig.helperState === "plaintext_store") {
+          if (
+            isHelperTrustDowngraded(
+              input.expectedHelperState,
+              hostConfig.helperState,
+              input.requireTrustedHelper,
+            )
+          ) {
             return "failed";
+          }
+          if (hostConfig.helperScope !== input.helperScope) {
+            return "scope_changed";
+          }
+
+          const verifiedScope = hostConfig.helperScope;
+          const genScopeKey =
+            verifiedScope === "path"
+              ? `${input.protocol}://${normalizedHost}/${input.normalizedPath}`
+              : `${input.protocol}://${normalizedHost}`;
+
+          const latestGen = latestVerifiedGenByScope.get(genScopeKey) ?? 0;
+          if (input.verifiedGen < latestGen) {
+            return "submitted";
           }
 
           const env: NodeJS.ProcessEnv = {
@@ -502,6 +557,8 @@ const make = Effect.gen(function* () {
             ...unsetInheritedTraceEnv(hostEnv, hostPlatform),
             GIT_OPTIONAL_LOCKS: "0",
             GIT_TERMINAL_PROMPT: "0",
+            GCM_INTERACTIVE: "never",
+            GIT_ASKPASS: "",
             LANGUAGE: "C",
           };
           const resolved = yield* resolveSpawnCommand("git", [], { env }).pipe(
@@ -518,48 +575,103 @@ const make = Effect.gen(function* () {
             return "not_requested" as const;
           }
 
+          latestVerifiedGenByScope.set(genScopeKey, input.verifiedGen);
+
           const executable = resolved.shell ? "git" : resolved.command;
-          const args = ["credential", "approve"];
-          const lines = [
+          const useHttpPathArg = `credential.useHttpPath=${verifiedScope === "path" ? "true" : "false"}`;
+          const approveArgs = ["-c", useHttpPathArg, "credential", "approve"];
+          const fillArgs = ["-c", useHttpPathArg, "credential", "fill"];
+          const scopeLines = [
             `protocol=${input.protocol}`,
             `host=${input.host}`,
-            ...(input.helperScope === "path" && input.path.length > 0
-              ? [`path=${input.path}`]
-              : []),
+            ...(verifiedScope === "path" && input.path.length > 0 ? [`path=${input.path}`] : []),
+          ];
+          const approveStdinPayload = `${[
+            ...scopeLines,
             `username=${input.username}`,
             `password=${rawSecret}`,
             "",
-          ];
-          const stdinPayload = `${lines.join("\n")}\n`;
+          ].join("\n")}\n`;
+          const fillStdinPayload = `${[
+            ...scopeLines,
+            ...(input.username.length > 0 ? [`username=${input.username}`] : []),
+            "",
+          ].join("\n")}\n`;
 
-          const runApprove = Effect.scoped(
-            Effect.gen(function* () {
-              const child = yield* spawner.spawn(
-                ChildProcess.make(executable, args, {
-                  cwd: NodeOS.tmpdir(),
-                  env,
-                  forceKillAfter: "1 second",
-                  ...(runsGitWithoutConsole(hostPlatform, executable, args)
-                    ? { detached: true, windowsHide: true }
-                    : {}),
-                }),
-              );
-              const [exitCode] = yield* Effect.all(
-                [
-                  child.exitCode,
-                  Stream.run(Stream.encodeText(Stream.make(stdinPayload)), child.stdin),
-                ],
-                { concurrency: "unbounded" },
-              );
-              return exitCode === 0 ? ("submitted" as const) : ("failed" as const);
-            }),
-          ).pipe(
+          const runApproveAndVerify = Effect.gen(function* () {
+            const approveResult = yield* Effect.scoped(
+              Effect.gen(function* () {
+                const child = yield* spawner.spawn(
+                  ChildProcess.make(executable, approveArgs, {
+                    cwd: NodeOS.tmpdir(),
+                    env,
+                    forceKillAfter: "1 second",
+                    ...(runsGitWithoutConsole(hostPlatform, executable, approveArgs)
+                      ? { detached: true, windowsHide: true }
+                      : {}),
+                  }),
+                );
+                const [exitCode, stderr] = yield* Effect.all(
+                  [
+                    child.exitCode,
+                    Stream.decodeText(child.stderr).pipe(Stream.mkString),
+                    Stream.run(Stream.encodeText(Stream.make(approveStdinPayload)), child.stdin),
+                  ],
+                  { concurrency: "unbounded" },
+                );
+                return { exitCode, stderr };
+              }),
+            );
+            if (
+              approveResult.exitCode !== 0 ||
+              APPROVE_ERROR_STDERR_PATTERN.test(approveResult.stderr)
+            ) {
+              return "failed" as const;
+            }
+
+            // `git credential approve` exits 0 even when a helper fails or silently rejects a
+            // write; verify via non-interactive read-only `git credential fill`.
+            const fillResult = yield* Effect.scoped(
+              Effect.gen(function* () {
+                const child = yield* spawner.spawn(
+                  ChildProcess.make(executable, fillArgs, {
+                    cwd: NodeOS.tmpdir(),
+                    env,
+                    forceKillAfter: "1 second",
+                    ...(runsGitWithoutConsole(hostPlatform, executable, fillArgs)
+                      ? { detached: true, windowsHide: true }
+                      : {}),
+                  }),
+                );
+                const [exitCode, stdout] = yield* Effect.all(
+                  [
+                    child.exitCode,
+                    Stream.decodeText(child.stdout).pipe(Stream.mkString),
+                    Stream.run(Stream.encodeText(Stream.make(fillStdinPayload)), child.stdin),
+                  ],
+                  { concurrency: "unbounded" },
+                );
+                return { exitCode, stdout };
+              }),
+            );
+            if (fillResult.exitCode !== 0) {
+              return "failed" as const;
+            }
+            const filledAttrs = parseCredentialFillAttrs(fillResult.stdout);
+            if (filledAttrs.password !== rawSecret) {
+              return "failed" as const;
+            }
+            if (input.username.length > 0 && filledAttrs.username !== input.username) {
+              return "failed" as const;
+            }
+            return "submitted" as const;
+          }).pipe(
             Effect.timeoutOption(CREDENTIAL_APPROVE_TIMEOUT_MS),
             Effect.map((opt) => (Option.isNone(opt) ? ("timed_out" as const) : opt.value)),
             Effect.catchCause(() => Effect.succeed("failed" as const)),
           );
 
-          return yield* runApprove;
+          return yield* runApproveAndVerify;
         }),
       );
     });

@@ -405,6 +405,51 @@ describe("gitRemoteAuthClassification", () => {
       ).helperState,
       "cache_only",
     );
+
+    // Shell-wrapped store helpers, netrc, unknown helpers, and shell metacharacters must never
+    // be classified as trusted_available (even when paired with a known keychain helper).
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        ["credential.helper\n!git credential-store --file ~/.git-credentials", ""].join("\0"),
+        targetUrl,
+      ).helperState,
+      "plaintext_store",
+    );
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        ['credential.helper\n!sh -c "git credential-store --file ~/.creds"', ""].join("\0"),
+        targetUrl,
+      ).helperState,
+      "plaintext_store",
+    );
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        ["credential.helper\nosxkeychain; git credential-store", ""].join("\0"),
+        targetUrl,
+      ).helperState,
+      "plaintext_store",
+    );
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        ["credential.helper\n!f() { echo ok; }; f", ""].join("\0"),
+        targetUrl,
+      ).helperState,
+      "untrusted_custom",
+    );
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        ["credential.helper\ncustom-unknown-helper", ""].join("\0"),
+        targetUrl,
+      ).helperState,
+      "untrusted_custom",
+    );
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        ["credential.helper\nosxkeychain", "credential.helper\n!my-wrapper", ""].join("\0"),
+        targetUrl,
+      ).helperState,
+      "untrusted_custom",
+    );
   });
 
   it("strips query and fragment from displayRemoteUrl, keeps generic HTTPS on credentials, and blocks unrelated fatal+remote mixing", () => {

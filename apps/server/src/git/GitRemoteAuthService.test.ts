@@ -2407,5 +2407,315 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
           }).pipe(Effect.provide(makeTestLayers(env, { spawnerLayer: mergeInterceptSpawner })));
         }),
     );
+
+    it.effect(
+      "splits unborn first pull into cancellable fetch + protected checkout, defeats insteadOf/pushInsteadOf on account switch, and re-checks expiry inside execution lease",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const tmpHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-r3-e2e-" });
+          const gitConfigGlobal = path.join(tmpHome, "gitconfig");
+          yield* fs.writeFileString(gitConfigGlobal, "");
+          const env: NodeJS.ProcessEnv = {
+            ...process.env,
+            HOME: tmpHome,
+            GIT_CONFIG_GLOBAL: gitConfigGlobal,
+            GIT_CONFIG_NOSYSTEM: "1",
+          };
+
+          // (A) Unborn branch first pull: (1) cancel during network fetch aborts without touching tree;
+          //     (2) retry_without_credentials entering local `git merge --ff-only <sha>` is shielded from cancel.
+          const unbornFetchStarted = yield* Deferred.make<void>();
+          const releaseUnbornFetch = yield* Deferred.make<void>();
+          const unbornMergeStarted = yield* Deferred.make<void>();
+          const releaseUnbornMerge = yield* Deferred.make<void>();
+          let blockNextFetch = false;
+          const baseSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const unbornInterceptSpawner = Layer.succeed(
+            ChildProcessSpawner.ChildProcessSpawner,
+            ChildProcessSpawner.make((command) =>
+              Effect.gen(function* () {
+                const handle = yield* baseSpawner.spawn(command);
+                if (
+                  ChildProcess.isStandardCommand(command) &&
+                  blockNextFetch &&
+                  command.args.includes("fetch")
+                ) {
+                  blockNextFetch = false;
+                  yield* Deferred.succeed(unbornFetchStarted, undefined);
+                  return ChildProcessSpawner.makeHandle({
+                    ...handle,
+                    exitCode: Deferred.await(releaseUnbornFetch).pipe(
+                      Effect.andThen(handle.exitCode),
+                    ),
+                  });
+                }
+                if (
+                  ChildProcess.isStandardCommand(command) &&
+                  command.args.includes("merge") &&
+                  command.args.includes("--ff-only")
+                ) {
+                  yield* Deferred.succeed(unbornMergeStarted, undefined);
+                  return ChildProcessSpawner.makeHandle({
+                    ...handle,
+                    exitCode: Deferred.await(releaseUnbornMerge).pipe(
+                      Effect.andThen(handle.exitCode),
+                    ),
+                  });
+                }
+                return handle;
+              }),
+            ),
+          );
+
+          yield* Effect.gen(function* () {
+            const repo = yield* setupHttpRepoPair({});
+            const workflow = yield* GitWorkflowService.GitWorkflowService;
+            const authSvc = yield* GitRemoteAuthService.GitRemoteAuthService;
+            const expectedRemoteHead = (yield* repo.gitExec(
+              ["rev-parse", "refs/heads/main"],
+              repo.bareRepo,
+            )).trim();
+
+            const unbornRepo = path.join(repo.tmpDir, "unborn-local");
+            yield* fs.makeDirectory(unbornRepo);
+            yield* repo.gitExec(["init", "--initial-branch=main"], unbornRepo);
+            yield* repo.gitExec(
+              ["remote", "add", "origin", `${repo.server.baseUrl}/repo.git`],
+              unbornRepo,
+            );
+            yield* repo.gitExec(["config", "branch.main.remote", "origin"], unbornRepo);
+            yield* repo.gitExec(["config", "branch.main.merge", "refs/heads/main"], unbornRepo);
+
+            // Initial pull fails with 401 -> permit issued for unborn branch
+            const unbornErr1 = yield* workflow
+              .pullCurrentBranch(unbornRepo, { nonInteractive: true })
+              .pipe(Effect.flip);
+            const unbornPermit1 = (yield* authSvc.issuePermitForFailure({
+              kind: "pull",
+              cwd: unbornRepo,
+              authSessionId: SESSION_A,
+              error: unbornErr1,
+            })).remoteAuth!.permitId!;
+
+            // (A1) Cancel during network fetch phase aborts cleanly and keeps branch unborn
+            repo.server.setAllowPublicGet(true);
+            blockNextFetch = true;
+            const fetchCancelFiber = yield* authSvc
+              .resume(
+                { permitId: unbornPermit1, mode: "retry_without_credentials" },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+            yield* Deferred.await(unbornFetchStarted);
+            const cancelFetchRes = yield* authSvc.cancel(
+              { permitId: unbornPermit1 },
+              { sessionId: SESSION_A },
+            );
+            assert.isTrue(cancelFetchRes.cancelled);
+            yield* Deferred.succeed(releaseUnbornFetch, undefined);
+            const fetchCancelledErr = yield* Fiber.join(fetchCancelFiber);
+            assert.instanceOf(fetchCancelledErr, GitRemoteAuthPermitError);
+            assert.strictEqual(fetchCancelledErr.reason, "cancelled");
+            assert.isFalse(yield* fs.exists(path.join(unbornRepo, "file.txt")));
+
+            // (A2) Second unborn pull enters local `git merge --ff-only <sha>` -> cancel mid-checkout is shielded
+            repo.server.setAllowPublicGet(false);
+            const unbornErr2 = yield* workflow
+              .pullCurrentBranch(unbornRepo, { nonInteractive: true })
+              .pipe(Effect.flip);
+            const unbornPermit2 = (yield* authSvc.issuePermitForFailure({
+              kind: "pull",
+              cwd: unbornRepo,
+              authSessionId: SESSION_A,
+              error: unbornErr2,
+            })).remoteAuth!.permitId!;
+            repo.server.setAllowPublicGet(true);
+            const unbornPullFiber = yield* authSvc
+              .resume(
+                { permitId: unbornPermit2, mode: "retry_without_credentials" },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.forkChild({ startImmediately: true }));
+            yield* Deferred.await(unbornMergeStarted);
+            const cancelCheckoutRes = yield* authSvc.cancel(
+              { permitId: unbornPermit2 },
+              { sessionId: SESSION_A },
+            );
+            assert.isTrue(cancelCheckoutRes.cancelled);
+            yield* Deferred.succeed(releaseUnbornMerge, undefined);
+            const completedUnbornPull = yield* Fiber.join(unbornPullFiber);
+            assert.strictEqual(completedUnbornPull.result.outcome._tag, "pull");
+            assert.strictEqual(
+              (yield* repo.gitExec(["rev-parse", "HEAD"], unbornRepo)).trim(),
+              expectedRemoteHead,
+            );
+            assert.isTrue(yield* fs.exists(path.join(unbornRepo, "file.txt")));
+          }).pipe(Effect.provide(makeTestLayers(env, { spawnerLayer: unbornInterceptSpawner })));
+
+          // (B) Real `url.<olduser:oldpass@...>.insteadOf` and `pushInsteadOf` must NOT override
+          //     the new account credentials supplied on account switch / credential retry.
+          yield* Effect.gen(function* () {
+            const repo = yield* setupHttpRepoPair({
+              serverOpts: {
+                validUser: "newuser",
+                validPass: "NEW_INSTEADOF_PASS_77",
+              },
+            });
+            const panel = yield* GitCommitPanel.GitCommitPanel;
+            const authSvc = yield* GitRemoteAuthService.GitRemoteAuthService;
+            const parsedBase = new URL(`${repo.server.baseUrl}/repo.git`);
+            const oldUserUrlBase = `http://olduser:OLD_STALE_PASS@${parsedBase.host}/`;
+            const oldUserExactUrl = `http://olduser:OLD_STALE_PASS@${parsedBase.host}/repo.git`;
+
+            yield* repo.gitExec([
+              "config",
+              `url.${oldUserUrlBase}.insteadOf`,
+              `http://${parsedBase.host}/`,
+            ]);
+            yield* repo.gitExec([
+              "config",
+              `url.${oldUserExactUrl}.pushInsteadOf`,
+              `http://${parsedBase.host}/repo.git`,
+            ]);
+            yield* fs.writeFileString(path.join(repo.localRepo, "insteadof.txt"), "switch\n");
+            yield* repo.gitExec(["add", "insteadof.txt"]);
+            yield* repo.gitExec(["commit", "-m", "insteadof account switch"]);
+            const expectedHead = (yield* repo.gitExec(["rev-parse", "HEAD"])).trim();
+
+            const snap = yield* panel.inspect({ cwd: repo.localRepo });
+            const pushErr = yield* panel
+              .apply(
+                {
+                  cwd: repo.localRepo,
+                  indexVersion: snap.indexVersion,
+                  action: { kind: "push" },
+                },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(Effect.flip);
+            const permitId = (yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snap.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: pushErr,
+            })).remoteAuth!.permitId!;
+
+            const authCallsBeforeResume = repo.server.authCalls.length;
+            const resumed = yield* authSvc.resume(
+              {
+                permitId,
+                mode: "credentials",
+                username: "newuser",
+                secret: Redacted.make("NEW_INSTEADOF_PASS_77"),
+                remember: false,
+              },
+              {
+                sessionId: SESSION_A,
+                scopes: [AuthSourceControlWriteScope],
+                isTransportConfidential: true,
+              },
+            );
+            assert.strictEqual(resumed.result.outcome._tag, "panel");
+            const resumeAuthCalls = repo.server.authCalls.slice(authCallsBeforeResume);
+            assert.isTrue(resumeAuthCalls.includes("ok:newuser"));
+            assert.isFalse(resumeAuthCalls.some((call) => call.includes("olduser")));
+            assert.strictEqual(
+              (yield* repo.gitExec(["rev-parse", "refs/heads/main"], repo.bareRepo)).trim(),
+              expectedHead,
+            );
+          }).pipe(Effect.provide(makeTestLayers(env)));
+
+          // (C) Advisory #1: Permit claimed before TTL expires while waiting on workspace lease
+          //     must fail with `not_found_or_expired` inside `beforeRemoteExecution` before pushing.
+          yield* Effect.gen(function* () {
+            const repo = yield* setupHttpRepoPair({});
+            const panel = yield* GitCommitPanel.GitCommitPanel;
+            const authSvc = yield* GitRemoteAuthService.GitRemoteAuthService;
+            yield* fs.writeFileString(path.join(repo.localRepo, "lease-exp.txt"), "exp\n");
+            yield* repo.gitExec(["add", "lease-exp.txt"]);
+            yield* repo.gitExec(["commit", "-m", "lease expiry check"]);
+            const bareHeadBefore = (yield* repo.gitExec(
+              ["rev-parse", "refs/heads/main"],
+              repo.bareRepo,
+            )).trim();
+
+            const snap = yield* panel.inspect({ cwd: repo.localRepo });
+            const pushErr = yield* panel
+              .apply(
+                {
+                  cwd: repo.localRepo,
+                  indexVersion: snap.indexVersion,
+                  action: { kind: "push" },
+                },
+                { remoteExecOptions: { nonInteractive: true } },
+              )
+              .pipe(Effect.flip);
+            const permitId = (yield* authSvc.issuePermitForFailure({
+              kind: "panel",
+              applyInput: {
+                cwd: repo.localRepo,
+                indexVersion: snap.indexVersion,
+                action: { kind: "push" },
+              },
+              authSessionId: SESSION_A,
+              error: pushErr,
+            })).remoteAuth!.permitId!;
+
+            const leaseHeld = yield* Deferred.make<void>();
+            const releaseLease = yield* Deferred.make<void>();
+            const leaseHolder = yield* withWorkspaceLease(
+              repo.localRepo,
+              Deferred.succeed(leaseHeld, undefined).pipe(
+                Effect.andThen(Deferred.await(releaseLease)),
+              ),
+            ).pipe(Effect.forkChild({ startImmediately: true }));
+            yield* Deferred.await(leaseHeld);
+
+            const resumeFiber = yield* authSvc
+              .resume(
+                {
+                  permitId,
+                  mode: "credentials",
+                  username: "alice",
+                  secret: Redacted.make("secret-token"),
+                  remember: false,
+                },
+                {
+                  sessionId: SESSION_A,
+                  scopes: [AuthSourceControlWriteScope],
+                  isTransportConfidential: true,
+                },
+              )
+              .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }));
+
+            // Advance TestClock past 10-minute TTL while resume is queued behind workspace lease
+            yield* TestClock.adjust(Duration.minutes(11));
+            yield* Deferred.succeed(releaseLease, undefined);
+            yield* Fiber.join(leaseHolder);
+
+            const expiredErr = yield* Fiber.join(resumeFiber);
+            assert.instanceOf(expiredErr, GitRemoteAuthPermitError);
+            assert.strictEqual(expiredErr.reason, "not_found_or_expired");
+            assert.strictEqual(
+              (yield* repo.gitExec(["rev-parse", "refs/heads/main"], repo.bareRepo)).trim(),
+              bareHeadBefore,
+            );
+          }).pipe(Effect.provide(makeTestLayers(env)));
+        }),
+    );
   },
 );

@@ -13099,6 +13099,12 @@
     "."
   ],
   "beec880f56e5356c": "Host helper stores plaintext credentials on disk.",
+  "b21225959539f038": [
+    "Värden använder en anpassad eller overifierad inloggningshjälpare (kan lagra i klartext) och gäller för hela värden ",
+    ["host"],
+    "."
+  ],
+  "9340f5f482dea173": "Värden använder en anpassad eller overifierad inloggningshjälpare (kan lagra i klartext).",
   "e931e0322f9c7f4b": "Host helper caches credentials in memory temporarily for future runs.",
   "c479958c5dadffdd": [
     "Applies to the entire host ",
@@ -13173,6 +13179,7 @@
   "3274546b305e84ae": "Credentials were saved to the host credential helper.",
   "cdacc080dd6ce53c": "Used for this run only because no host credential helper is configured.",
   "04363c3dde8a0851": "Used for this run only because this connection lacks permission to update settings.",
+  "c5c13292f7f88cf2": "Åtgärden lyckades, men lagring av inloggningsuppgifter hoppades över eftersom värdens lagringsomfång ändrades.",
   "0a97349d3c7b1589": "Action succeeded, though saving credentials to the host helper failed.",
   "39d1c5f083c9ea4f": "Action succeeded, though saving credentials to the host helper timed out.",
   "2777e2885a97e1b7": "Nekade att skicka autentiseringsuppgifter över en okrypterad fjärranslutning. Använd HTTPS, WSS, T3 Connect eller lokal loopback.",

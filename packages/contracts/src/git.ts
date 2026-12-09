@@ -419,6 +419,7 @@ export type GitRemoteAuthProviderHint = typeof GitRemoteAuthProviderHint.Type;
 export const GitRemoteAuthHelperState = Schema.Literals([
   "trusted_available",
   "plaintext_store",
+  "untrusted_custom",
   "cache_only",
   "not_configured",
 ]);
@@ -444,6 +445,7 @@ export const GitRemoteAuthCredentialSaveStatus = Schema.Literals([
   "submitted",
   "not_configured",
   "skipped_no_permission",
+  "scope_changed",
   "failed",
   "timed_out",
 ]);

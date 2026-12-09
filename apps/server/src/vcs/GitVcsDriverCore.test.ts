@@ -9731,4 +9731,275 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
         }),
       ),
   );
+
+  it.effect(
+    "pullCurrentBranch rejects ref-lock retry drift, merges exact FETCH_HEAD SHA despite mutated upstream ref, and rejects post-fetch config drift",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pull-bind-" });
+          const bareDir = path.join(tmp, "bare.git");
+          const seedDir = path.join(tmp, "seed");
+          const cwd = path.join(tmp, "local");
+
+          const runRaw = (dir: string, args: ReadonlyArray<string>) =>
+            Effect.scoped(
+              delegate.spawn(ChildProcess.make("git", [...args], { cwd: dir })).pipe(
+                Effect.flatMap((h) =>
+                  Effect.all([Stream.decodeText(h.stdout).pipe(Stream.mkString), h.exitCode], {
+                    concurrency: "unbounded",
+                  }),
+                ),
+                Effect.map(([out]) => out.trim()),
+              ),
+            ).pipe(Effect.orDie);
+
+          yield* runRaw(tmp, ["init", "--bare", "--initial-branch=main", bareDir]);
+          yield* runRaw(tmp, ["clone", bareDir, seedDir]);
+          yield* runRaw(seedDir, ["config", "user.name", "Tester"]);
+          yield* runRaw(seedDir, ["config", "user.email", "tester@example.invalid"]);
+          yield* fs.writeFileString(path.join(seedDir, "a.txt"), "base\n");
+          yield* runRaw(seedDir, ["add", "a.txt"]);
+          yield* runRaw(seedDir, ["commit", "-m", "base"]);
+          yield* runRaw(seedDir, ["push", "-u", "origin", "main"]);
+          yield* runRaw(tmp, ["clone", bareDir, cwd]);
+          const baseSha = yield* runRaw(cwd, ["rev-parse", "HEAD"]);
+
+          // Advance remote main to expectedSha, and create a separate rogue branch commit rogueSha
+          yield* fs.writeFileString(path.join(seedDir, "a.txt"), "expected-main\n");
+          yield* runRaw(seedDir, ["commit", "-am", "expected main"]);
+          yield* runRaw(seedDir, ["push", "origin", "main"]);
+          const expectedSha = yield* runRaw(seedDir, ["rev-parse", "HEAD"]);
+
+          yield* runRaw(seedDir, ["checkout", "-b", "rogue", baseSha]);
+          yield* fs.writeFileString(path.join(seedDir, "a.txt"), "rogue-branch\n");
+          yield* runRaw(seedDir, ["commit", "-am", "rogue"]);
+          yield* runRaw(seedDir, ["push", "origin", "rogue"]);
+          const rogueSha = yield* runRaw(seedDir, ["rev-parse", "HEAD"]);
+
+          // (1) Ref-lock retry rejects when branch.main.merge drifts before retry
+          let firstFetchDrifted = false;
+          const driftOnRefLockSpawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              if (
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("fetch") &&
+                !firstFetchDrifted
+              ) {
+                firstFetchDrifted = true;
+                yield* runRaw(cwd, ["config", "branch.main.merge", "refs/heads/rogue"]);
+                return yield* delegate.spawn(
+                  ChildProcess.make(
+                    process.execPath,
+                    [
+                      "-e",
+                      "process.stderr.write('error: cannot lock ref \\'refs/remotes/origin/main\\': is at 0000\\n'); process.exit(1);",
+                    ],
+                    { cwd },
+                  ),
+                );
+              }
+              return yield* delegate.spawn(command);
+            }),
+          );
+          const driftDriver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, driftOnRefLockSpawner),
+            Effect.provide(layerServerConfig),
+          );
+          const driftErr = yield* driftDriver
+            .pullCurrentBranch(cwd, {
+              expectedBranch: "main",
+              expectedRemoteName: "origin",
+              expectedUpstreamMergeRef: "refs/heads/main",
+            })
+            .pipe(Effect.flip);
+          assert.include(driftErr.detail, "changed before retry");
+          assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "HEAD"]), baseSha);
+
+          // Restore branch.main.merge back to refs/heads/main
+          yield* runRaw(cwd, ["config", "branch.main.merge", "refs/heads/main"]);
+
+          // (2) Whole-remote fetch merges exact FETCH_HEAD SHA even when refs/remotes/origin/main
+          // (`@{upstream}`) is mutated to rogueSha right before merge
+          const driver = yield* makeGitVcsDriverCore().pipe(Effect.provide(layerServerConfig));
+          const pulled = yield* driver.pullCurrentBranch(cwd, {
+            expectedBranch: "main",
+            expectedRemoteName: "origin",
+            expectedUpstreamMergeRef: "refs/heads/main",
+            onBeforeLocalCheckout: runRaw(cwd, [
+              "update-ref",
+              "refs/remotes/origin/main",
+              rogueSha,
+            ]).pipe(Effect.asVoid),
+          });
+          assert.strictEqual(pulled.status, "pulled");
+          assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "HEAD"]), expectedSha);
+          assert.notStrictEqual(yield* runRaw(cwd, ["rev-parse", "HEAD"]), rogueSha);
+
+          // (3) Config drift during fetch rejects before merge
+          yield* runRaw(cwd, ["reset", "--hard", baseSha]);
+          let mutatedAfterFetch = false;
+          const postFetchConfigDriftSpawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              const handle = yield* delegate.spawn(command);
+              if (
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("fetch") &&
+                !mutatedAfterFetch
+              ) {
+                mutatedAfterFetch = true;
+                return ChildProcessSpawner.makeHandle({
+                  ...handle,
+                  exitCode: handle.exitCode.pipe(
+                    Effect.tap(() =>
+                      runRaw(cwd, ["config", "branch.main.merge", "refs/heads/rogue"]),
+                    ),
+                  ),
+                });
+              }
+              return handle;
+            }),
+          );
+          const postFetchDriftDriver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(
+              ChildProcessSpawner.ChildProcessSpawner,
+              postFetchConfigDriftSpawner,
+            ),
+            Effect.provide(layerServerConfig),
+          );
+          const postDriftErr = yield* postFetchDriftDriver.pullCurrentBranch(cwd).pipe(Effect.flip);
+          assert.include(postDriftErr.detail, "changed during fetch");
+          assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "HEAD"]), baseSha);
+        }),
+      ),
+  );
+
+  it.effect(
+    "pushCurrentBranch with overrideRemoteUrl pins source SHA before push and respects negative and custom fetch refspecs",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-push-refspec-" });
+          const bareDir = path.join(tmp, "bare.git");
+          const cwd = path.join(tmp, "local");
+
+          const runRaw = (dir: string, args: ReadonlyArray<string>) =>
+            Effect.scoped(
+              delegate.spawn(ChildProcess.make("git", [...args], { cwd: dir })).pipe(
+                Effect.flatMap((h) =>
+                  Effect.all([Stream.decodeText(h.stdout).pipe(Stream.mkString), h.exitCode], {
+                    concurrency: "unbounded",
+                  }),
+                ),
+                Effect.map(([out]) => out.trim()),
+              ),
+            ).pipe(Effect.orDie);
+
+          yield* runRaw(tmp, ["init", "--bare", "--initial-branch=main", bareDir]);
+          yield* runRaw(tmp, ["clone", bareDir, cwd]);
+          yield* runRaw(cwd, ["config", "user.name", "Tester"]);
+          yield* runRaw(cwd, ["config", "user.email", "tester@example.invalid"]);
+          yield* fs.writeFileString(path.join(cwd, "f.txt"), "v1\n");
+          yield* runRaw(cwd, ["add", "f.txt"]);
+          yield* runRaw(cwd, ["commit", "-m", "v1"]);
+          yield* runRaw(cwd, ["push", "-u", "origin", "main"]);
+
+          // (1) Negative exclusion refspec `^refs/heads/main` must prevent updating refs/remotes/origin/main
+          yield* runRaw(cwd, ["config", "--add", "remote.origin.fetch", "^refs/heads/main"]);
+          yield* runRaw(cwd, ["update-ref", "-d", "refs/remotes/origin/main"]);
+          yield* fs.writeFileString(path.join(cwd, "f.txt"), "v2\n");
+          yield* runRaw(cwd, ["commit", "-am", "v2"]);
+          const sha2 = yield* runRaw(cwd, ["rev-parse", "HEAD"]);
+
+          const driver = yield* makeGitVcsDriverCore().pipe(Effect.provide(layerServerConfig));
+          const negRes = yield* driver.pushCurrentBranch(cwd, null, {
+            overrideRemoteUrl: bareDir,
+          });
+          assert.strictEqual(negRes.status, "pushed");
+          assert.strictEqual(yield* runRaw(bareDir, ["rev-parse", "refs/heads/main"]), sha2);
+          assert.strictEqual(
+            yield* runRaw(cwd, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]),
+            "",
+          );
+
+          // (2) Custom fetch mapping `+refs/heads/main:refs/remotes/custom/trunk` updates only mapped ref
+          yield* runRaw(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+          yield* runRaw(cwd, [
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/custom/trunk",
+          ]);
+          yield* fs.writeFileString(path.join(cwd, "f.txt"), "v3\n");
+          yield* runRaw(cwd, ["commit", "-am", "v3"]);
+          const sha3 = yield* runRaw(cwd, ["rev-parse", "HEAD"]);
+          yield* driver.pushCurrentBranch(cwd, null, { overrideRemoteUrl: bareDir });
+          assert.strictEqual(
+            yield* runRaw(cwd, ["rev-parse", "--verify", "--quiet", "refs/remotes/custom/trunk"]),
+            sha3,
+          );
+          assert.strictEqual(
+            yield* runRaw(cwd, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]),
+            "",
+          );
+
+          // (3) Source branch advances during push -> remote & tracking ref both reflect pinned pre-push SHA
+          yield* runRaw(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+          yield* runRaw(cwd, [
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+          ]);
+          yield* fs.writeFileString(path.join(cwd, "f.txt"), "v4\n");
+          yield* runRaw(cwd, ["commit", "-am", "v4"]);
+          const sha4 = yield* runRaw(cwd, ["rev-parse", "HEAD"]);
+
+          let advancedDuringPush = false;
+          let sha5 = "";
+          const advanceDuringPushSpawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              const handle = yield* delegate.spawn(command);
+              if (
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("push") &&
+                !advancedDuringPush
+              ) {
+                advancedDuringPush = true;
+                return ChildProcessSpawner.makeHandle({
+                  ...handle,
+                  exitCode: handle.exitCode.pipe(
+                    Effect.tap(() =>
+                      Effect.gen(function* () {
+                        yield* fs.writeFileString(path.join(cwd, "f.txt"), "v5-unpushed\n");
+                        yield* runRaw(cwd, ["commit", "-am", "v5 unpushed"]);
+                        sha5 = yield* runRaw(cwd, ["rev-parse", "HEAD"]);
+                      }),
+                    ),
+                  ),
+                });
+              }
+              return handle;
+            }),
+          );
+          const raceDriver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(
+              ChildProcessSpawner.ChildProcessSpawner,
+              advanceDuringPushSpawner,
+            ),
+            Effect.provide(layerServerConfig),
+          );
+          yield* raceDriver.pushCurrentBranch(cwd, null, { overrideRemoteUrl: bareDir });
+          assert.isTrue(advancedDuringPush);
+          assert.notStrictEqual(sha5, sha4);
+          assert.strictEqual(yield* runRaw(bareDir, ["rev-parse", "refs/heads/main"]), sha4);
+          assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "refs/remotes/origin/main"]), sha4);
+          assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "refs/heads/main"]), sha5);
+        }),
+      ),
+  );
 });

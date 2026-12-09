@@ -596,6 +596,7 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
               strippedUrl: "https://gitlab.example.com/team/repo.git",
               rawConfiguredUrls: [
                 "https://olduser:OLD_EMBEDDED_PW_99@gitlab.example.com/team/repo.git",
+                "https://gitlab.example.com/team/repo.git?private_token=QUERY_TOKEN_SECRET_888",
                 "https://gitlab.example.com/team/repo.git",
               ],
             },
@@ -604,15 +605,175 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
                 assert.isUndefined(ctx.env.GIT_TRACE_CURL);
                 assert.isUndefined(ctx.env.GIT_CURL_VERBOSE);
                 assert.isUndefined(ctx.env.GIT_TRACE2_EVENT);
+                assert.isTrue(ctx.overrideRemoteUrl.startsWith("t3-auth-target-"));
                 const serializedEnvAndArgs = JSON.stringify({
                   env: ctx.env,
                   gitArgsPrefix: ctx.gitArgsPrefix,
                 });
                 assert.notInclude(serializedEnvAndArgs, "OLD_EMBEDDED_PW_99");
                 assert.notInclude(serializedEnvAndArgs, "olduser");
+                assert.notInclude(serializedEnvAndArgs, "QUERY_TOKEN_SECRET_888");
+                assert.notInclude(serializedEnvAndArgs, "private_token");
               }),
           );
         }).pipe(Effect.provide(traceEnvLayer));
+      }),
+  );
+
+  it.effect(
+    "detects exit-0 silent helper failures and rejects helperScope widening from path to host under host lock",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const tempHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cred-fail-scope-" });
+        const gitConfigGlobal = path.join(tempHome, "gitconfig");
+        const credStoreFile = path.join(tempHome, "git-credentials");
+
+        // (A) Failing helper exits 1 (git credential approve still exits 0!) -> must return "failed"
+        yield* fs.writeFileString(gitConfigGlobal, `[credential]\n\thelper = "!sh -c 'exit 1'"\n`);
+        const failEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          HOME: tempHome,
+          GIT_CONFIG_GLOBAL: gitConfigGlobal,
+          GIT_CONFIG_NOSYSTEM: "1",
+        };
+        const failingStatus = yield* Effect.gen(function* () {
+          const credSvc = yield* GitTransientCredentialService.GitTransientCredentialService;
+          return yield* credSvc.persistHostCredential({
+            protocol: "https",
+            host: "gitlab.example.com",
+            path: "team/repo.git",
+            normalizedPath: "team/repo",
+            helperScope: "host",
+            username: "alice",
+            secret: Redacted.make(SENTINEL_SECRET),
+            verifiedGen: 1,
+          });
+        }).pipe(
+          Effect.provide(
+            GitTransientCredentialService.layer.pipe(
+              Layer.provide(Layer.succeed(HostProcess.Environment, failEnv)),
+            ),
+          ),
+        );
+        assert.strictEqual(failingStatus, "failed");
+
+        // (B) Silent no-op helper exits 0 without storing -> fill verification returns "failed"
+        yield* fs.writeFileString(gitConfigGlobal, `[credential]\n\thelper = "!sh -c 'exit 0'"\n`);
+        const noopStatus = yield* Effect.gen(function* () {
+          const credSvc = yield* GitTransientCredentialService.GitTransientCredentialService;
+          return yield* credSvc.persistHostCredential({
+            protocol: "https",
+            host: "gitlab.example.com",
+            path: "team/repo.git",
+            normalizedPath: "team/repo",
+            helperScope: "host",
+            username: "alice",
+            secret: Redacted.make(SENTINEL_SECRET),
+            verifiedGen: 2,
+          });
+        }).pipe(
+          Effect.provide(
+            GitTransientCredentialService.layer.pipe(
+              Layer.provide(Layer.succeed(HostProcess.Environment, failEnv)),
+            ),
+          ),
+        );
+        assert.strictEqual(noopStatus, "failed");
+
+        // (C) Scope widening race: two path-scoped saves on the same host (repo-a, repo-b)
+        // while `credential.useHttpPath` flips from true -> false mid-flight.
+        // Host lock serializes them and live helperScope check returns "scope_changed" without writing host-wide creds.
+        const escapedStore = credStoreFile.replaceAll("\\", "/");
+        yield* fs.writeFileString(
+          gitConfigGlobal,
+          `[credential]\n\tuseHttpPath = true\n\thelper = store --file=${escapedStore}\n`,
+        );
+        const firstApproveStarted = yield* Deferred.make<void>();
+        const releaseFirstApprove = yield* Deferred.make<void>();
+        let approveStarts = 0;
+
+        const scopeRaceSpawner = ChildProcessSpawner.make((command) =>
+          Effect.gen(function* () {
+            if (
+              ChildProcess.isStandardCommand(command) &&
+              command.args.includes("credential") &&
+              command.args.includes("approve")
+            ) {
+              approveStarts += 1;
+              if (approveStarts === 1) {
+                yield* Deferred.succeed(firstApproveStarted, undefined);
+                yield* Deferred.await(releaseFirstApprove);
+              }
+            }
+            return yield* delegate.spawn(command);
+          }),
+        );
+
+        const scopeRaceLayer = GitTransientCredentialService.layer.pipe(
+          Layer.provide(Layer.succeed(HostProcess.Environment, failEnv)),
+          Layer.provide(Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, scopeRaceSpawner)),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const credSvc = yield* GitTransientCredentialService.GitTransientCredentialService;
+            const saveAFiber = yield* credSvc
+              .persistHostCredential({
+                protocol: "https",
+                host: "gitlab.example.com",
+                path: "team/repo-a.git",
+                normalizedPath: "team/repo-a",
+                helperScope: "path",
+                username: "alice-a",
+                secret: Redacted.make("secret-a"),
+                verifiedGen: 10,
+              })
+              .pipe(Effect.forkChild({ startImmediately: true }));
+
+            yield* Deferred.await(firstApproveStarted);
+
+            // While save A holds the host lock, flip global config from path scope to host scope
+            yield* fs.writeFileString(
+              gitConfigGlobal,
+              `[credential]\n\tuseHttpPath = false\n\thelper = store --file=${escapedStore}\n`,
+            );
+
+            // Save B was prompted with path scope ("team/repo-b"), must serialize behind save A
+            // and reject with "scope_changed" instead of silently writing a host-wide credential.
+            const saveBFiber = yield* credSvc
+              .persistHostCredential({
+                protocol: "https",
+                host: "gitlab.example.com",
+                path: "team/repo-b.git",
+                normalizedPath: "team/repo-b",
+                helperScope: "path",
+                username: "bob-b",
+                secret: Redacted.make("secret-b"),
+                verifiedGen: 11,
+              })
+              .pipe(Effect.forkChild({ startImmediately: true }));
+
+            yield* Deferred.succeed(releaseFirstApprove, undefined);
+            const [resA, resB] = yield* Effect.all([
+              Fiber.join(saveAFiber),
+              Fiber.join(saveBFiber),
+            ]);
+            assert.strictEqual(resA, "submitted");
+            assert.strictEqual(resB, "scope_changed");
+          }).pipe(Effect.provide(scopeRaceLayer)),
+        );
+
+        assert.strictEqual(approveStarts, 1);
+        const storedContent = yield* fs.readFileString(credStoreFile);
+        assert.include(
+          storedContent,
+          "https://alice-a:secret-a@gitlab.example.com/team/repo-a.git",
+        );
+        assert.notInclude(storedContent, "bob-b");
+        assert.notInclude(storedContent, "secret-b");
       }),
   );
 });

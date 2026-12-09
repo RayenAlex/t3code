@@ -422,6 +422,36 @@ function credentialSectionMatchesUrl(sectionUrl: string, targetUrl: ParsedRemote
   );
 }
 
+const TRUSTED_KEYCHAIN_HELPER_EXECUTABLES = new Set([
+  "osxkeychain",
+  "git-credential-osxkeychain",
+  "manager",
+  "git-credential-manager",
+  "manager-core",
+  "git-credential-manager-core",
+  "wincred",
+  "git-credential-wincred",
+  "libsecret",
+  "git-credential-libsecret",
+  "gnome-keyring",
+  "git-credential-gnome-keyring",
+  "kwallet",
+  "git-credential-kwallet",
+  "keepassxc",
+  "git-credential-keepassxc",
+]);
+
+const PLAINTEXT_STORE_HELPER_EXECUTABLES = new Set([
+  "store",
+  "git-credential-store",
+  "netrc",
+  "git-credential-netrc",
+]);
+
+const SHELL_METACHARACTER_PATTERN = /[;|&`$<>()\r\n]/;
+const WRAPPED_STORE_PATTERN =
+  /(?:^|[\s"'/\\])(?:git-)?credential-store(?:\.exe)?(?:$|[\s"'])|\bgit(?:\.exe)?\s+(?:-[^\s]+\s+)*credential-store\b/i;
+
 function extractHelperExecutableName(trimmed: string): string {
   const withoutBang = trimmed.startsWith("!") ? trimmed.slice(1).trimStart() : trimmed;
   let commandToken = "";
@@ -441,14 +471,24 @@ function extractHelperExecutableName(trimmed: string): string {
 function classifyHelperValue(helper: string): GitRemoteAuthHelperState {
   const trimmed = helper.trim();
   if (trimmed.length === 0) return "not_configured";
+  if (trimmed.startsWith("!") || SHELL_METACHARACTER_PATTERN.test(trimmed)) {
+    const executable = extractHelperExecutableName(trimmed);
+    if (PLAINTEXT_STORE_HELPER_EXECUTABLES.has(executable) || WRAPPED_STORE_PATTERN.test(trimmed)) {
+      return "plaintext_store";
+    }
+    return "untrusted_custom";
+  }
   const executable = extractHelperExecutableName(trimmed);
-  if (executable === "store" || executable === "git-credential-store") {
+  if (PLAINTEXT_STORE_HELPER_EXECUTABLES.has(executable)) {
     return "plaintext_store";
   }
   if (executable === "cache" || executable === "git-credential-cache") {
     return "cache_only";
   }
-  return "trusted_available";
+  if (TRUSTED_KEYCHAIN_HELPER_EXECUTABLES.has(executable)) {
+    return "trusted_available";
+  }
+  return "untrusted_custom";
 }
 
 /**
@@ -522,9 +562,11 @@ export function parseHostCredentialConfigFromNullList(
       ? "not_configured"
       : helperStates.includes("plaintext_store")
         ? "plaintext_store"
-        : helperStates.includes("trusted_available")
-          ? "trusted_available"
-          : "cache_only";
+        : helperStates.includes("untrusted_custom")
+          ? "untrusted_custom"
+          : helperStates.includes("trusted_available")
+            ? "trusted_available"
+            : "cache_only";
   return {
     helperState,
     helperScope: useHttpPath ? "path" : "host",

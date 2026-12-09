@@ -2128,9 +2128,9 @@ function isLoopbackHostOrHostname(value: string | undefined): boolean {
   return normalized === "localhost" || isLoopbackAddress(normalized);
 }
 
-function isLoopbackHostHeaderOrAbsent(request: HttpServerRequest.HttpServerRequest): boolean {
+function isLoopbackHostHeader(request: HttpServerRequest.HttpServerRequest): boolean {
   const rawHost = request.headers.host;
-  if (typeof rawHost !== "string" || rawHost.trim().length === 0) return true;
+  if (typeof rawHost !== "string" || rawHost.trim().length === 0) return false;
   return isLoopbackHostOrHostname(extractHostnameFromHostHeader(rawHost));
 }
 
@@ -2139,12 +2139,128 @@ function isSafeLoopbackOriginOrAbsent(request: HttpServerRequest.HttpServerReque
   if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) return true;
   try {
     const parsed = new URL(rawOrigin);
-    if (parsed.protocol === "https:") return true;
+    if (parsed.protocol === "https:" || parsed.protocol === "file:" || parsed.protocol === "app:") {
+      return true;
+    }
+    if (parsed.protocol !== "http:") return false;
     return isLoopbackHostOrHostname(parsed.hostname.replace(/^\[|\]$/g, ""));
   } catch {
     return false;
   }
 }
+
+function isHttpsOriginOrAbsent(request: HttpServerRequest.HttpServerRequest): boolean {
+  const rawOrigin = request.headers.origin;
+  if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) return true;
+  try {
+    return new URL(rawOrigin).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
+function readTrimmedHeader(
+  request: HttpServerRequest.HttpServerRequest,
+  name: string,
+): string | null {
+  const raw = request.headers[name];
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function isTailscaleCgnatIpv4(address: string): boolean {
+  const parts = address.split(".");
+  if (parts.length !== 4) return false;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const octet = Number(part);
+    if (octet < 0 || octet > 255) return false;
+    octets.push(octet);
+  }
+  return octets[0] === 100 && octets[1]! >= 64 && octets[1]! <= 127;
+}
+
+function isTailscaleIpAddress(raw: string): boolean {
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed.length === 0 || trimmed.includes(",")) return false;
+  const unwrapped =
+    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  const ipv4 = unwrapped.startsWith("::ffff:") ? unwrapped.slice("::ffff:".length) : unwrapped;
+  if (isTailscaleCgnatIpv4(ipv4)) return true;
+  return unwrapped.startsWith("fd7a:115c:a1e0:");
+}
+
+function normalizeHostAuthority(
+  rawHost: string,
+): { readonly hostname: string; readonly port: string } | null {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (trimmed.length === 0 || trimmed.includes(",") || /\s/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(`https://${trimmed}`);
+    return {
+      hostname: parsed.hostname.replace(/\.$/, ""),
+      port: parsed.port || "443",
+    };
+  } catch {
+    return null;
+  }
+}
+
+function isValidTailscaleServeHost(
+  requestHost: string | null,
+  expectedServeHost: string | undefined,
+): boolean {
+  if (!requestHost) return false;
+  const parsed = normalizeHostAuthority(requestHost);
+  if (
+    !parsed ||
+    !parsed.hostname.endsWith(".ts.net") ||
+    parsed.hostname.length <= ".ts.net".length
+  ) {
+    return false;
+  }
+  if (!expectedServeHost) {
+    return true;
+  }
+  const expected = normalizeHostAuthority(expectedServeHost);
+  if (!expected) return false;
+  return parsed.hostname === expected.hostname && parsed.port === expected.port;
+}
+
+function isCloudflareHttpsVisitor(rawCfVisitor: string | null): boolean {
+  if (!rawCfVisitor) return true;
+  try {
+    const parsed = JSON.parse(rawCfVisitor) as { readonly scheme?: unknown };
+    return typeof parsed === "object" && parsed !== null && parsed.scheme === "https";
+  } catch {
+    return false;
+  }
+}
+
+const PROXY_INDICATING_HEADER_NAMES = [
+  "x-forwarded-for",
+  "x-forwarded-proto",
+  "x-forwarded-host",
+  "x-forwarded-port",
+  "x-forwarded-scheme",
+  "x-forwarded-server",
+  "forwarded",
+  "via",
+  "x-real-ip",
+  "true-client-ip",
+  "x-client-ip",
+  "x-original-forwarded-for",
+  "cf-connecting-ip",
+  "cf-ray",
+  "cf-visitor",
+  "cdn-loop",
+  "tailscale-user-login",
+  "tailscale-user-name",
+  "tailscale-user-profile-pic",
+  "tailscale-caps",
+] as const;
 
 export function deriveConnectionSecurityContext(
   request: HttpServerRequest.HttpServerRequest,
@@ -2153,6 +2269,7 @@ export function deriveConnectionSecurityContext(
   hostEnv: NodeJS.ProcessEnv,
   options?: {
     readonly tailscaleServeEnabled?: boolean;
+    readonly tailscaleServeHost?: string | undefined;
   },
 ): WsConnectionSecurityContext {
   const source = request.source as
@@ -2163,44 +2280,67 @@ export function deriveConnectionSecurityContext(
     | undefined;
   const peer = source?.socket?.remoteAddress ?? source?.remoteAddress ?? undefined;
   const isLoopback = isLoopbackAddress(peer);
-  const forwardedFor = request.headers["x-forwarded-for"];
-  const hasForwardedFor = typeof forwardedFor === "string" && forwardedFor.trim().length > 0;
   const hasGuiDisplay =
     platform === "win32" ||
     platform === "darwin" ||
     Boolean(hostEnv.DISPLAY || hostEnv.WAYLAND_DISPLAY);
-  const rawForwardedProto = request.headers["x-forwarded-proto"];
-  const rawForwarded = request.headers.forwarded;
-  const rawRealIp = request.headers["x-real-ip"];
-  const hasForwardedProto =
-    typeof rawForwardedProto === "string" && rawForwardedProto.trim().length > 0;
-  const hasForwardedHeader = typeof rawForwarded === "string" && rawForwarded.trim().length > 0;
-  const hasRealIp = typeof rawRealIp === "string" && rawRealIp.trim().length > 0;
-  const hasProxyHeaders = hasForwardedFor || hasForwardedProto || hasForwardedHeader || hasRealIp;
+
+  const hasProxyHeaders = PROXY_INDICATING_HEADER_NAMES.some(
+    (name) => readTrimmedHeader(request, name) !== null,
+  );
   const hasLocalEndpointHeaders =
-    isLoopbackHostHeaderOrAbsent(request) && isSafeLoopbackOriginOrAbsent(request);
-  const isDesktopLocal =
-    (session.subject === "desktop-bootstrap" ||
-      (isLoopback &&
-        !hasProxyHeaders &&
-        hasLocalEndpointHeaders &&
-        session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT)) &&
-    hasGuiDisplay;
-  const lastForwardedProto = hasForwardedProto
-    ? rawForwardedProto.split(",").at(-1)?.trim().toLowerCase()
-    : undefined;
+    isLoopbackHostHeader(request) && isSafeLoopbackOriginOrAbsent(request);
   const isDirectTls = request.protocol === "https" || Boolean(source?.socket?.encrypted);
   const isDirectLoopback = isLoopback && !hasProxyHeaders && hasLocalEndpointHeaders;
-  // Loopback proxies (e.g. Tailscale Serve) are trusted to terminate TLS only when Tailscale
-  // Serve is explicitly enabled on this host and the final proxy hop reports `https`.
-  const isTrustedLocalTlsProxy =
-    options?.tailscaleServeEnabled === true && isLoopback && lastForwardedProto === "https";
+
+  const isDesktopLocal =
+    isDirectLoopback && session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT && hasGuiDisplay;
+
+  const rawForwardedProto = readTrimmedHeader(request, "x-forwarded-proto");
+  const isSingleHopHttpsForwardedProto = rawForwardedProto?.toLowerCase() === "https";
+  const rawForwardedFor = readTrimmedHeader(request, "x-forwarded-for");
+  const rawForwarded = readTrimmedHeader(request, "forwarded");
+  const rawVia = readTrimmedHeader(request, "via");
+  const rawCfRay = readTrimmedHeader(request, "cf-ray");
+  const rawCfConnectingIp = readTrimmedHeader(request, "cf-connecting-ip");
+  const rawCfVisitor = readTrimmedHeader(request, "cf-visitor");
+  const hasTailscaleIdentityHeader =
+    readTrimmedHeader(request, "tailscale-user-login") !== null ||
+    readTrimmedHeader(request, "tailscale-user-name") !== null;
+  const effectiveForwardedHost =
+    readTrimmedHeader(request, "x-forwarded-host") ?? readTrimmedHeader(request, "host");
+
+  // Tailscale Serve terminates TLS on loopback, injects single-hop Tailscale IP + identity
+  // headers, and serves on the tailnet `*.ts.net` host. Never trust arbitrary loopback
+  // `X-Forwarded-Proto: https` alone.
+  const isTrustedTailscaleServeProxy =
+    options?.tailscaleServeEnabled === true &&
+    isLoopback &&
+    isSingleHopHttpsForwardedProto &&
+    rawForwarded === null &&
+    rawVia === null &&
+    rawCfRay === null &&
+    rawCfConnectingIp === null &&
+    rawCfVisitor === null &&
+    rawForwardedFor !== null &&
+    isTailscaleIpAddress(rawForwardedFor) &&
+    hasTailscaleIdentityHeader &&
+    isValidTailscaleServeHost(effectiveForwardedHost, options.tailscaleServeHost) &&
+    isHttpsOriginOrAbsent(request);
+
+  // T3 Connect (Cloudflare Tunnel) arrives via local cloudflared on loopback with Cloudflare
+  // TLS edge headers; never bypass transport checks on session identity alone.
+  const isTrustedCloudTunnelProxy =
+    session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT &&
+    isLoopback &&
+    isSingleHopHttpsForwardedProto &&
+    rawCfRay !== null &&
+    rawCfConnectingIp !== null &&
+    isCloudflareHttpsVisitor(rawCfVisitor) &&
+    isHttpsOriginOrAbsent(request);
+
   const isTransportConfidential =
-    session.subject === "desktop-bootstrap" ||
-    session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT ||
-    isDirectTls ||
-    isDirectLoopback ||
-    isTrustedLocalTlsProxy;
+    isDirectTls || isDirectLoopback || isTrustedTailscaleServeProxy || isTrustedCloudTunnelProxy;
   return { isDesktopLocal, isTransportConfidential };
 }
 
@@ -5573,6 +5713,30 @@ export const layer = Layer.unwrap(
         );
         const hostPlatform = yield* HostProcess.Platform;
         const hostEnvironment = yield* HostProcess.Environment;
+        const tailscaleServeHost = serverConfig.tailscaleServeEnabled
+          ? yield* Effect.serviceOption(DirectEndpoints.DirectEndpoints).pipe(
+              Effect.flatMap(
+                Option.match({
+                  onNone: () => Effect.succeed<string | undefined>(undefined),
+                  onSome: (endpoints) =>
+                    typeof endpoints.resolveAvailable === "function"
+                      ? endpoints.resolveAvailable().pipe(
+                          Effect.map((list) => {
+                            const tailnet = list.find((entry) => entry.kind === "tailnet");
+                            if (!tailnet) return undefined;
+                            try {
+                              return new URL(tailnet.httpBaseUrl).host;
+                            } catch {
+                              return undefined;
+                            }
+                          }),
+                          Effect.catchCause(() => Effect.succeed<string | undefined>(undefined)),
+                        )
+                      : Effect.succeed<string | undefined>(undefined),
+                }),
+              ),
+            )
+          : undefined;
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
           yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5611,6 +5775,7 @@ export const layer = Layer.unwrap(
               magpieGlmQuota,
               deriveConnectionSecurityContext(request, session, hostPlatform, hostEnvironment, {
                 tailscaleServeEnabled: serverConfig.tailscaleServeEnabled,
+                tailscaleServeHost,
               }),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),

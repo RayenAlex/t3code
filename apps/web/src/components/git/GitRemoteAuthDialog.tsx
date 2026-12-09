@@ -161,6 +161,14 @@ function RememberHelpText(props: {
             : gt`Host helper stores plaintext credentials on disk.`}
         </span>
       );
+    case "untrusted_custom":
+      return (
+        <span>
+          {props.remoteAuth.helperScope === "host"
+            ? gt`Host uses a custom or unverified credential helper (may store plaintext) and applies to the entire host ${{ host }}.`
+            : gt`Host uses a custom or unverified credential helper (may store plaintext).`}
+        </span>
+      );
     case "cache_only":
       return (
         <span>{gt`Host helper caches credentials in memory temporarily for future runs.`}</span>

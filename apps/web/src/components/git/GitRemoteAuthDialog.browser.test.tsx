@@ -1013,3 +1013,59 @@ it("refuses plaintext remote BearerConnectionTarget even with local: connectionI
     } as never),
   ).toBe(true);
 });
+
+it("keeps remember unchecked by default and warns when host helper is untrusted_custom", async () => {
+  const untrustedError = new GitCommandError({
+    operation: "GitVcsDriver.pushCurrentBranch",
+    command: "git push",
+    cwd: WORKSPACE_CWD,
+    reason: "authentication_failed",
+    detail: "Authentication failed.",
+    remoteAuth: {
+      category: "http_credentials",
+      subReason: "http_credentials_required",
+      transport: "https",
+      host: "git.example.com",
+      displayRemoteUrl: "https://git.example.com/org/repo.git",
+      providerHint: "generic",
+      isPlaintextHttp: false,
+      helperState: "untrusted_custom",
+      helperScope: "host",
+      canRetryWithCredentials: true,
+      canSwitchAccount: false,
+      permitId: "permit-untrusted-helper",
+    },
+  });
+
+  await using screen = await render(
+    <GitRemoteAuthDialog
+      canWriteSettings
+      canWriteSourceControl
+      isSubmitting={false}
+      isTransportConfidential
+      onCancel={vi.fn()}
+      onRetryWithoutCredentials={async () => {}}
+      onSubmitCredentials={async () => {}}
+      onSwitchAccount={vi.fn()}
+      session={{
+        environmentId: ENVIRONMENT_ID,
+        cwd: WORKSPACE_CWD,
+        threadId: null,
+        operationLabel: "Push",
+        branchLabel: "main",
+        gitError: untrustedError,
+        switchingAccount: false,
+        permitInvalidated: false,
+        inlineError: null,
+        lastUsername: null,
+      }}
+      supportsResume
+    />,
+    { router: false }, // Pure dialog props test; no route hooks used.
+  );
+
+  const checkbox = page.getByRole("checkbox");
+  await expect.element(checkbox).not.toBeChecked();
+  await expect.element(page.getByText(/custom or unverified credential helper/i)).toBeVisible();
+  void screen;
+});

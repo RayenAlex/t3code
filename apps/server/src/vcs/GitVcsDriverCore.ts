@@ -5577,31 +5577,140 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
-  const syncRemoteTrackingAfterOverridePush = Effect.fnUntraced(function* (
-    cwd: string,
-    remoteName: string,
+  const matchRefspecPattern = (pattern: string, refName: string): string | null => {
+    const starIdx = pattern.indexOf("*");
+    if (starIdx < 0) {
+      return pattern === refName ? "" : null;
+    }
+    if (pattern.indexOf("*", starIdx + 1) >= 0) {
+      return null;
+    }
+    const prefix = pattern.slice(0, starIdx);
+    const suffix = pattern.slice(starIdx + 1);
+    if (
+      refName.length < prefix.length + suffix.length ||
+      !refName.startsWith(prefix) ||
+      !refName.endsWith(suffix)
+    ) {
+      return null;
+    }
+    return refName.slice(prefix.length, refName.length - suffix.length);
+  };
+
+  const resolveRemoteTrackingRefsForPush = (
     remoteBranch: string,
+    fetchRefspecs: ReadonlyArray<string>,
+  ): ReadonlyArray<string> => {
+    const remoteFullRef = remoteBranch.startsWith("refs/")
+      ? remoteBranch
+      : `refs/heads/${remoteBranch}`;
+    const negativePatterns: string[] = [];
+    const positiveSpecs: Array<{ readonly src: string; readonly dst: string }> = [];
+
+    for (const rawSpec of fetchRefspecs) {
+      const trimmed = rawSpec.trim();
+      if (trimmed.length === 0) continue;
+      if (trimmed.startsWith("^")) {
+        const negPattern = trimmed.slice(1).trim();
+        if (negPattern.length > 0) {
+          negativePatterns.push(
+            negPattern.startsWith("refs/") ? negPattern : `refs/heads/${negPattern}`,
+          );
+        }
+        continue;
+      }
+      const withoutForce = trimmed.startsWith("+") ? trimmed.slice(1) : trimmed;
+      const colonIdx = withoutForce.indexOf(":");
+      if (colonIdx <= 0) continue;
+      const rawSrc = withoutForce.slice(0, colonIdx);
+      const dst = withoutForce.slice(colonIdx + 1);
+      if (rawSrc.length === 0 || dst.length === 0) continue;
+      const src = rawSrc.startsWith("refs/") ? rawSrc : `refs/heads/${rawSrc}`;
+      positiveSpecs.push({ src, dst });
+    }
+
+    for (const negPattern of negativePatterns) {
+      if (matchRefspecPattern(negPattern, remoteFullRef) !== null) {
+        return [];
+      }
+    }
+
+    const mappedRefs = new Set<string>();
+    for (const { src, dst } of positiveSpecs) {
+      const srcHasStar = src.includes("*");
+      const dstHasStar = dst.includes("*");
+      if (srcHasStar !== dstHasStar) continue;
+      const matched = matchRefspecPattern(src, remoteFullRef);
+      if (matched === null) continue;
+      const resolvedDst = srcHasStar ? dst.replace("*", matched) : dst;
+      if (resolvedDst.startsWith("refs/")) {
+        mappedRefs.add(resolvedDst);
+      }
+    }
+    return [...mappedRefs];
+  };
+
+  const resolvePinnedPushSource = Effect.fnUntraced(function* (
+    cwd: string,
     source: string,
     options?: GitVcsDriver.GitRemoteExecutionOptions,
   ) {
-    if (!options?.overrideRemoteUrl) return;
-    if (!(yield* pushesOnlyToFetchUrl(cwd, remoteName).pipe(Effect.orElseSucceed(() => false)))) {
-      return;
+    if (!options?.overrideRemoteUrl) {
+      return { pushSource: source, pushedSha: null as string | null };
     }
-    const pushedSha = yield* runGitStdout(
-      "GitVcsDriver.pushCurrentBranch.pushedSha",
+    const pinnedSha = yield* runGitStdout(
+      "GitVcsDriver.pushCurrentBranch.resolvePushSha",
       cwd,
-      ["rev-parse", "--verify", "--quiet", source],
+      ["rev-parse", "--verify", "--quiet", `${source}^{commit}`],
       true,
     ).pipe(
       Effect.map((stdout) => stdout.trim()),
       Effect.orElseSucceed(() => ""),
     );
-    if (pushedSha.length > 0) {
+    if (!/^[0-9a-f]{40,64}$/i.test(pinnedSha)) {
+      return yield* new GitCommandError({
+        ...gitCommandContext({
+          operation: "GitVcsDriver.pushCurrentBranch",
+          cwd,
+          args: ["push"],
+        }),
+        detail: `Could not resolve commit SHA for ${source}. Nothing was pushed.`,
+      });
+    }
+    return { pushSource: pinnedSha, pushedSha: pinnedSha };
+  });
+
+  const syncRemoteTrackingAfterOverridePush = Effect.fnUntraced(function* (
+    cwd: string,
+    remoteName: string,
+    remoteBranch: string,
+    pushedSha: string | null,
+    options?: GitVcsDriver.GitRemoteExecutionOptions,
+  ) {
+    if (!options?.overrideRemoteUrl || !pushedSha) return;
+    if (!(yield* pushesOnlyToFetchUrl(cwd, remoteName).pipe(Effect.orElseSucceed(() => false)))) {
+      return;
+    }
+    const fetchRefspecs = yield* runGitStdout(
+      "GitVcsDriver.pushCurrentBranch.fetchRefspecs",
+      cwd,
+      ["config", "--get-all", `remote.${remoteName}.fetch`],
+      true,
+    ).pipe(
+      Effect.map((stdout) =>
+        stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean),
+      ),
+      Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+    );
+    const trackingRefs = resolveRemoteTrackingRefsForPush(remoteBranch, fetchRefspecs);
+    for (const trackingRef of trackingRefs) {
       yield* runGitStdout(
         "GitVcsDriver.pushCurrentBranch.syncTrackingRef",
         cwd,
-        ["update-ref", `refs/remotes/${remoteName}/${remoteBranch}`, pushedSha],
+        ["update-ref", "--", trackingRef, pushedSha],
         true,
       ).pipe(Effect.ignore);
     }
@@ -5669,10 +5778,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         });
       }
       const pushTarget = options?.overrideRemoteUrl ?? requestedRemoteName;
+      const { pushSource, pushedSha } = yield* resolvePinnedPushSource(cwd, source, options);
       yield* executeRemotePushCommand(
         "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
         cwd,
-        ["push", "--", pushTarget, `${source}:refs/heads/${publishBranch}`],
+        ["push", "--", pushTarget, `${pushSource}:refs/heads/${publishBranch}`],
         requestedRemoteName,
         options,
       );
@@ -5680,7 +5790,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         cwd,
         requestedRemoteName,
         publishBranch,
-        source,
+        pushedSha,
         options,
       );
       return {
@@ -5749,6 +5859,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
               : {}),
             ...(options?.gitArgsPrefix ? { gitArgsPrefix: options.gitArgsPrefix } : {}),
             ...(options?.env ? { env: options.env } : {}),
+            ...(options?.overrideRemoteUrl ? { overrideRemoteUrl: options.overrideRemoteUrl } : {}),
             ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
           }).pipe(
             Effect.andThen(remoteRefContainsHead(cwd, pushRemoteRef, source)),
@@ -5827,16 +5938,23 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         }
       }
       const pushTarget = options?.overrideRemoteUrl ?? remoteName;
+      const { pushSource, pushedSha } = yield* resolvePinnedPushSource(cwd, source, options);
       yield* executeRemotePushCommand(
         upstream
           ? "GitVcsDriver.pushCurrentBranch.pushOwnBranch"
           : "GitVcsDriver.pushCurrentBranch.pushWithUpstream",
         cwd,
-        ["push", "--", pushTarget, `${source}:refs/heads/${publishBranch}`],
+        ["push", "--", pushTarget, `${pushSource}:refs/heads/${publishBranch}`],
         remoteName,
         options,
       );
-      yield* syncRemoteTrackingAfterOverridePush(cwd, remoteName, publishBranch, source, options);
+      yield* syncRemoteTrackingAfterOverridePush(
+        cwd,
+        remoteName,
+        publishBranch,
+        pushedSha,
+        options,
+      );
       return {
         status: "pushed" as const,
         branch,
@@ -5847,10 +5965,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
     if (destination?.upstream) {
       const pushTarget = options?.overrideRemoteUrl ?? destination.remoteName;
+      const { pushSource, pushedSha } = yield* resolvePinnedPushSource(cwd, source, options);
       yield* executeRemotePushCommand(
         "GitVcsDriver.pushCurrentBranch.pushUpstream",
         cwd,
-        ["push", "--", pushTarget, `${source}:refs/heads/${destination.branchName}`],
+        ["push", "--", pushTarget, `${pushSource}:refs/heads/${destination.branchName}`],
         destination.remoteName,
         options,
       );
@@ -5858,7 +5977,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         cwd,
         destination.remoteName,
         destination.branchName,
-        source,
+        pushedSha,
         options,
       );
       return {
@@ -6033,9 +6152,9 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       env: remoteInteractiveEnv(execOptions),
     };
 
-    const fetchHeadIncludesMergeRef = (content: string, ref: string): boolean => {
+    const extractFetchedShaForMergeRef = (content: string, ref: string): string | null => {
       const normalized = ref.trim();
-      if (normalized.length === 0) return false;
+      if (normalized.length === 0) return null;
       const expectedPrefixes = normalized.startsWith("refs/heads/")
         ? [`branch '${normalized.slice("refs/heads/".length)}' of `, `'${normalized}' of `]
         : normalized.startsWith("refs/tags/")
@@ -6043,16 +6162,38 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           : normalized.startsWith("refs/")
             ? [`'${normalized}' of `]
             : [`branch '${normalized}' of `, `'${normalized}' of `];
-      return content
-        .split(/\r?\n/)
-        .filter((line) => line.length > 0)
-        .some((line) => {
-          const desc = line.split("\t")[2] ?? "";
-          return expectedPrefixes.some((prefix) => desc.startsWith(prefix));
-        });
+      const matchedShas = new Set<string>();
+      for (const line of content.split(/\r?\n/)) {
+        if (line.length === 0) continue;
+        const [oid = "", , desc = ""] = line.split("\t");
+        if (!/^[0-9a-f]{40,64}$/i.test(oid)) continue;
+        if (expectedPrefixes.some((prefix) => desc.startsWith(prefix))) {
+          matchedShas.add(oid.toLowerCase());
+        }
+      }
+      if (matchedShas.size !== 1) return null;
+      return [...matchedShas][0] ?? null;
     };
 
-    if (remote && remote !== "." && beforeSha.length > 0) {
+    const readFetchHeadShaForMergeRef = Effect.fnUntraced(function* (ref: string | null) {
+      if (!ref) return null;
+      const fetchHeadPath = yield* runGitStdout(
+        "GitVcsDriver.pullCurrentBranch.fetchHeadPath",
+        cwd,
+        ["rev-parse", "--git-path", "FETCH_HEAD"],
+        true,
+      ).pipe(
+        Effect.map((stdout) => path.resolve(cwd, stdout.trim())),
+        Effect.orElseSucceed(() => null),
+      );
+      if (!fetchHeadPath) return null;
+      const fetchHeadContent = yield* fileSystem
+        .readFileString(fetchHeadPath)
+        .pipe(Effect.orElseSucceed(() => ""));
+      return extractFetchedShaForMergeRef(fetchHeadContent, ref);
+    });
+
+    if (remote && remote !== ".") {
       const fetchTarget = execOptions?.overrideRemoteUrl ?? remote;
       const overrideFetchRefspecs = execOptions?.overrideRemoteUrl
         ? yield* runGitStdout(
@@ -6098,21 +6239,31 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             ["symbolic-ref", "--quiet", "HEAD"],
             true,
           ).pipe(Effect.map(branchNameFromHeadRef)),
-          runGitStdout("GitVcsDriver.pullCurrentBranch.currentSha", cwd, [
-            "rev-parse",
-            "HEAD",
-          ]).pipe(Effect.map((stdout) => stdout.trim())),
+          runGitStdout(
+            "GitVcsDriver.pullCurrentBranch.currentSha",
+            cwd,
+            ["rev-parse", "--verify", "--quiet", "HEAD"],
+            true,
+          ).pipe(Effect.map((stdout) => stdout.trim())),
         ]);
         const [retryMergeRef] = retryMergeRefs;
-        if (
-          retryRemote &&
-          retryMergeRef &&
-          retryMergeRefs.length === 1 &&
-          currentBranch === refName &&
-          currentSha === beforeSha
-        ) {
-          const retryTarget = retryRemote === remote ? fetchTarget : retryRemote;
-          fetchArgs = ["fetch", "--", retryTarget, retryMergeRef];
+        const targetDrifted =
+          retryRemote !== remote ||
+          retryMergeRef !== mergeRef ||
+          currentBranch !== refName ||
+          currentSha !== beforeSha;
+        if (targetDrifted) {
+          return yield* new GitCommandError({
+            ...gitCommandContext({
+              operation: "GitVcsDriver.pullCurrentBranch.pull",
+              cwd,
+              args: fetchArgs,
+            }),
+            detail: "The pull target changed before retry. Nothing was pulled.",
+          });
+        }
+        if (retryRemote === remote && retryMergeRef && retryMergeRefs.length === 1) {
+          fetchArgs = ["fetch", "--", fetchTarget, retryMergeRef];
           fetchedUpstreamOnly = true;
           fetchResult = yield* executeGitWithStableDiagnostics(
             "GitVcsDriver.pullCurrentBranch.fetch",
@@ -6138,55 +6289,93 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         yield* bumpStatusRefreshCooldownGeneration(cwd, remote).pipe(Effect.ignore);
       }
 
-      let mergeTarget = "FETCH_HEAD";
-      if (!fetchedUpstreamOnly) {
-        const resolvedUpstream = yield* readCurrentUpstreamRef(cwd).pipe(
-          Effect.orElseSucceed(() => null),
+      let fetchedCommitSha = yield* readFetchHeadShaForMergeRef(mergeRef);
+      if (fetchedCommitSha === null && !fetchedUpstreamOnly && mergeRef) {
+        fetchedUpstreamOnly = true;
+        const fallbackFetchArgs = ["fetch", "--", fetchTarget, mergeRef];
+        const fallbackResult = yield* executeGitWithStableDiagnostics(
+          "GitVcsDriver.pullCurrentBranch.fetch",
+          cwd,
+          fallbackFetchArgs,
+          fetchOptions,
         );
-        let upstreamConfirmedInFetchHead = false;
-        if (resolvedUpstream !== null) {
-          if (!mergeRef) {
-            upstreamConfirmedInFetchHead = true;
-          } else {
-            const fetchHeadPath = yield* runGitStdout(
-              "GitVcsDriver.pullCurrentBranch.fetchHeadPath",
-              cwd,
-              ["rev-parse", "--git-path", "FETCH_HEAD"],
-              true,
-            ).pipe(
-              Effect.map((stdout) => path.resolve(cwd, stdout.trim())),
-              Effect.orElseSucceed(() => null),
-            );
-            const fetchHeadContent = fetchHeadPath
-              ? yield* fileSystem.readFileString(fetchHeadPath).pipe(Effect.orElseSucceed(() => ""))
-              : "";
-            upstreamConfirmedInFetchHead = fetchHeadIncludesMergeRef(fetchHeadContent, mergeRef);
-          }
-        }
-        if (resolvedUpstream !== null && upstreamConfirmedInFetchHead) {
-          mergeTarget = "@{upstream}";
-        } else if (mergeRef) {
-          fetchedUpstreamOnly = true;
-          const fallbackFetchArgs = ["fetch", "--", fetchTarget, mergeRef];
-          const fallbackResult = yield* executeGitWithStableDiagnostics(
-            "GitVcsDriver.pullCurrentBranch.fetch",
+        if (fallbackResult.exitCode !== 0) {
+          return yield* yield* buildRemoteAuthGitError({
+            operation: "GitVcsDriver.pullCurrentBranch.pull",
             cwd,
-            fallbackFetchArgs,
-            fetchOptions,
-          );
-          if (fallbackResult.exitCode !== 0) {
-            return yield* yield* buildRemoteAuthGitError({
-              operation: "GitVcsDriver.pullCurrentBranch.pull",
-              cwd,
-              args: fallbackFetchArgs,
-              result: fallbackResult,
-              direction: "fetch",
-              remoteName: remote,
-              fallbackDetail: fetchFailureDetail(fallbackResult.stderr) ?? "git pull failed",
-              previousAttemptFailed: execOptions?.previousRemoteAuthAttemptFailed,
-            });
-          }
+            args: fallbackFetchArgs,
+            result: fallbackResult,
+            direction: "fetch",
+            remoteName: remote,
+            fallbackDetail: fetchFailureDetail(fallbackResult.stderr) ?? "git pull failed",
+            previousAttemptFailed: execOptions?.previousRemoteAuthAttemptFailed,
+          });
         }
+        fetchedCommitSha = yield* readFetchHeadShaForMergeRef(mergeRef);
+      }
+
+      if (!fetchedCommitSha) {
+        return yield* new GitCommandError({
+          ...gitCommandContext({
+            operation: "GitVcsDriver.pullCurrentBranch.pull",
+            cwd,
+            args: ["merge", "--ff-only"],
+          }),
+          detail:
+            "Could not verify the fetched commit for the pinned upstream target. Nothing was pulled.",
+        });
+      }
+
+      const [liveRemote, liveMergeRefs, liveBranch, liveHeadSha, verifiedFetchedCommit] =
+        yield* Effect.all([
+          readConfigValue(cwd, `branch.${refName}.remote`),
+          runGitStdout(
+            "GitVcsDriver.pullCurrentBranch.liveMergeRefs",
+            cwd,
+            ["config", "--get-all", `branch.${refName}.merge`],
+            true,
+          ).pipe(Effect.map((stdout) => trimAsciiWhitespace(stdout).split("\n").filter(Boolean))),
+          readCurrentBranch("GitVcsDriver.pullCurrentBranch.liveBranch", cwd),
+          runGitStdout(
+            "GitVcsDriver.pullCurrentBranch.liveHeadSha",
+            cwd,
+            ["rev-parse", "--verify", "--quiet", "HEAD"],
+            true,
+          ).pipe(Effect.map((stdout) => stdout.trim())),
+          runGitStdout(
+            "GitVcsDriver.pullCurrentBranch.verifyFetchedCommit",
+            cwd,
+            ["rev-parse", "--verify", "--quiet", `${fetchedCommitSha}^{commit}`],
+            true,
+          ).pipe(Effect.map((stdout) => stdout.trim())),
+        ]);
+      const [liveMergeRef = null] = liveMergeRefs;
+      if (
+        liveBranch !== refName ||
+        liveHeadSha !== beforeSha ||
+        liveRemote !== remote ||
+        liveMergeRef !== mergeRef ||
+        (mergeRefs.length === 1 && liveMergeRefs.length !== 1)
+      ) {
+        return yield* new GitCommandError({
+          ...gitCommandContext({
+            operation: "GitVcsDriver.pullCurrentBranch.pull",
+            cwd,
+            args: ["merge", "--ff-only", fetchedCommitSha],
+          }),
+          detail:
+            "The pull branch or upstream configuration changed during fetch. Nothing was pulled.",
+        });
+      }
+      if (!/^[0-9a-f]{40,64}$/i.test(verifiedFetchedCommit)) {
+        return yield* new GitCommandError({
+          ...gitCommandContext({
+            operation: "GitVcsDriver.pullCurrentBranch.pull",
+            cwd,
+            args: ["merge", "--ff-only", fetchedCommitSha],
+          }),
+          detail: "The fetched upstream commit could not be resolved locally. Nothing was pulled.",
+        });
       }
 
       if (execOptions?.onBeforeLocalCheckout) {
@@ -6194,7 +6383,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
       // Network transfer is complete; never apply a deadline to local checkout/merge so slow
       // smudge filters cannot leave a half-updated working tree.
-      const mergeArgs = ["merge", "--ff-only", mergeTarget];
+      const mergeArgs = ["merge", "--ff-only", verifiedFetchedCommit];
       const mergeResult = yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.pullCurrentBranch.pull",
         cwd,
@@ -6221,26 +6410,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         });
       }
     } else {
-      // Local upstream (`.`) or unborn HEAD without an existing commit uses `git pull --ff-only`
-      // without imposing a network timeout on the working-tree checkout.
+      // Local upstream (`.`) has no network transfer; protect the working-tree checkout and
+      // never impose a network deadline on it.
       const options: ExecuteGitOptions = {
-        timeoutMs:
-          beforeSha.length === 0 && remote && remote !== "." ? fetchOptions.timeoutMs : null,
+        timeoutMs: null,
         appendTruncationMarker: true,
         allowNonZeroExit: true,
         ...(execOptions?.gitArgsPrefix ? { gitArgsPrefix: execOptions.gitArgsPrefix } : {}),
         env: remoteInteractiveEnv(execOptions),
       };
-      if (
-        execOptions?.onBeforeLocalCheckout &&
-        !(beforeSha.length === 0 && remote && remote !== ".")
-      ) {
+      if (execOptions?.onBeforeLocalCheckout) {
         yield* execOptions.onBeforeLocalCheckout;
       }
-      const args =
-        execOptions?.overrideRemoteUrl && remote && remote !== "." && mergeRef
-          ? ["pull", "--ff-only", "--", execOptions.overrideRemoteUrl, mergeRef]
-          : ["pull", "--ff-only"];
+      const args = ["pull", "--ff-only"];
       const result = yield* executeGitWithStableDiagnostics(
         "GitVcsDriver.pullCurrentBranch.pull",
         cwd,
