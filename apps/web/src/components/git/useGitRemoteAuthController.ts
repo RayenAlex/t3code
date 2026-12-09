@@ -1,4 +1,4 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { invalidateVcsRefs } from "@t3tools/client-runtime/state/git";
 import {
   AuthSettingsWriteScope,
@@ -8,20 +8,20 @@ import {
   type GitRemoteAuthCredentialSaveStatus,
   type GitRemoteAuthResumeResult,
 } from "@t3tools/contracts";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
-import { useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { msg } from "gt-react";
 
 import { m } from "../../i18n/messages";
-import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { gitEnvironment } from "../../state/git";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import {
-  readEnvironmentScope,
+  environmentSession,
+  sessionHasScope,
   useEnvironmentScope,
   usePreparedConnection,
-  readPreparedConnection,
 } from "../../state/session";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
@@ -74,6 +74,7 @@ export function useGitRemoteAuthController(context: {
   readonly cwd: string | null;
   readonly threadId?: string | null;
 }) {
+  const registry = useContext(RegistryContext);
   const [session, setSession] = useState<GitRemoteAuthModalSession | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
@@ -183,7 +184,9 @@ export function useGitRemoteAuthController(context: {
 
     const snapshotSession = activeSession;
     if (payload.mode === "credentials") {
-      const preparedForSend = readPreparedConnection(snapshotSession.environmentId);
+      const preparedForSend = Option.getOrNull(
+        registry.get(environmentSession.preparedConnectionValueAtom(snapshotSession.environmentId)),
+      );
       if (!isConfidentialRemoteAuthTransport(preparedForSend)) {
         setSession({
           ...snapshotSession,
@@ -202,7 +205,10 @@ export function useGitRemoteAuthController(context: {
     const allowRemember =
       payload.mode === "credentials" &&
       payload.remember &&
-      readEnvironmentScope(snapshotSession.environmentId, AuthSettingsWriteScope);
+      sessionHasScope(
+        registry.get(environmentSession.sessionStateAtom(snapshotSession.environmentId)),
+        AuthSettingsWriteScope,
+      );
 
     const outcome = await resumeCommand({
       environmentId: snapshotSession.environmentId,
@@ -226,7 +232,7 @@ export function useGitRemoteAuthController(context: {
 
     if (cancelledPermitIdsRef.current.has(permitId)) {
       if (outcome.kind === "result" && outcome.result._tag === "Success") {
-        invalidateVcsRefs(appAtomRegistry, { environmentId: snapshotSession.environmentId });
+        invalidateVcsRefs(registry, { environmentId: snapshotSession.environmentId });
       }
       return;
     }
@@ -246,7 +252,7 @@ export function useGitRemoteAuthController(context: {
     }
 
     if (outcome.result._tag === "Success") {
-      invalidateVcsRefs(appAtomRegistry, { environmentId: snapshotSession.environmentId });
+      invalidateVcsRefs(registry, { environmentId: snapshotSession.environmentId });
       setSession(null);
       snapshotSession.onSucceeded?.(outcome.result.value);
       return;

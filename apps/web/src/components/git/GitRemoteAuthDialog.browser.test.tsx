@@ -2,17 +2,20 @@ import { createMemoryHistory } from "@tanstack/react-router";
 import {
   GitCommandError,
   WS_METHODS,
+  type GitActionProgressEvent,
   type GitPanelApplyInput,
   type GitPanelDiff,
   type GitPanelLog,
   type GitPanelSnapshot,
   type GitRemoteAuthCancelInput,
   type GitRemoteAuthResumeInput,
+  type VcsStatusStreamEvent,
 } from "@t3tools/contracts";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import * as Stream from "effect/Stream";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 import "~/index.css";
@@ -22,7 +25,9 @@ import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import { getRouter } from "~/router";
 
+import ThreadGitActionsControl from "../GitActionsControl";
 import { Dialog } from "../ui/dialog";
+import { GitRemoteAuthDialog } from "./GitRemoteAuthDialog";
 import { isConfidentialRemoteAuthTransport } from "./gitRemoteAuthHelpers";
 import {
   ENVIRONMENT_ID,
@@ -215,6 +220,7 @@ it("opens HTTP credentials modal on panel push failure, resets secret after fail
   const usernameInput = page.getByLabelText("Username");
   const secretInput = page.getByLabelText("Password or access token");
   await expect.element(usernameInput).toHaveValue("alice");
+  await expect.element(page.getByRole("checkbox")).toBeChecked();
   await secretInput.fill("wrong-secret-1");
 
   // Password reveal toggle
@@ -647,6 +653,342 @@ it("allows immediate cancel while resume is running and clears secret when switc
       .not.toBeInTheDocument();
     expect(document.body.textContent).not.toContain("thread-secret-pat");
   } finally {
+    await screen[Symbol.asyncDispose]();
+  }
+});
+
+it("triggers https_token PAT auth modal from top-bar GitActionsControl and completes stacked push resume", async () => {
+  await page.viewport(1280, 800);
+  const thread = threadWithHistory("git-remote-auth-topbar-pat", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+
+  using _vcsStatus = answerRpc(WS_METHODS.subscribeVcsStatus, () =>
+    Stream.concat(
+      Stream.succeed<VcsStatusStreamEvent>({
+        _tag: "snapshot",
+        local: {
+          isRepo: true,
+          hasPrimaryRemote: true,
+          isDefaultRef: false,
+          refName: "feature/auth",
+          hasWorkingTreeChanges: false,
+          workingTree: {
+            files: [],
+            insertions: 0,
+            deletions: 0,
+          },
+        },
+        remote: {
+          hasUpstream: true,
+          aheadCount: 1,
+          behindCount: 0,
+          pr: {
+            number: 42,
+            title: "Auth feature",
+            url: "https://github.com/org/repo/pull/42",
+            baseRef: "main",
+            headRef: "feature/auth",
+            state: "open",
+            updatedAt: "2026-01-01T00:00:00Z",
+          },
+        },
+      }),
+      Stream.never,
+    ),
+  );
+
+  const topbarGitError = new GitCommandError({
+    operation: "GitVcsDriver.pushCurrentBranch",
+    command: "git push",
+    cwd: WORKSPACE_CWD,
+    reason: "authentication_failed",
+    detail: "Git could not authenticate with the remote.",
+    remoteAuth: {
+      category: "https_token",
+      subReason: "token_invalid",
+      transport: "https",
+      host: "github.com",
+      displayRemoteUrl: "https://github.com/org/repo.git",
+      providerHint: "github",
+      suggestedUsername: "octocat",
+      isPlaintextHttp: false,
+      helperState: "trusted_available",
+      helperScope: "host",
+      canRetryWithCredentials: true,
+      canSwitchAccount: true,
+      permitId: "permit-topbar-pat",
+      operationKind: "stacked_push",
+      branchName: "feature/auth",
+      aheadCount: 1,
+    },
+  });
+
+  using _stacked = answerRpc(
+    WS_METHODS.gitRunStackedAction,
+    (input: { actionId: string; cwd: string; action: "push" }) =>
+      Stream.succeed<GitActionProgressEvent>({
+        actionId: input.actionId,
+        cwd: input.cwd,
+        action: input.action,
+        kind: "action_failed",
+        phase: "push",
+        message: "Git authentication failed",
+        gitError: topbarGitError,
+      }),
+  );
+
+  const resumedPayloads: Array<{ permitId: string; secret: string; remember: boolean }> = [];
+  using _resume = answerRpc(WS_METHODS.gitRemoteAuthResume, (input: GitRemoteAuthResumeInput) => {
+    resumedPayloads.push({
+      permitId: input.permitId,
+      secret: input.secret ? Redacted.value(input.secret) : "",
+      remember: input.remember ?? false,
+    });
+    return Effect.succeed({
+      outcome: {
+        _tag: "stacked" as const,
+        result: {
+          action: "push" as const,
+          branch: { status: "skipped_not_requested" as const },
+          commit: { status: "skipped_not_requested" as const },
+          push: {
+            status: "pushed" as const,
+            branch: "feature/auth",
+            upstreamBranch: "origin/feature/auth",
+          },
+          pr: { status: "skipped_not_requested" as const },
+          toast: {
+            title: "Pushed feature/auth",
+            cta: { kind: "none" as const },
+          },
+        },
+      },
+      credentialSaveStatus: "submitted" as const,
+    });
+  });
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  const screen = await render(
+    <>
+      <AppRoot router={router} />
+      <ThreadGitActionsControl
+        activeThreadRef={{ environmentId: ENVIRONMENT_ID, threadId: thread.id }}
+        gitCwd={WORKSPACE_CWD}
+        name="render"
+      />
+    </>,
+    { router: false },
+  );
+
+  try {
+    const pushBtn = page.getByRole("button", { name: "Push", exact: true }).first();
+    await expect.element(pushBtn).toBeEnabled();
+    await pushBtn.click();
+
+    await expect
+      .element(page.getByRole("heading", { name: "Re-enter Git access token" }))
+      .toBeVisible();
+    await expect.element(page.getByText("GitHub · Token auth")).toBeVisible();
+
+    const patInput = page.getByLabelText("Personal Access Token (PAT) or password");
+    await expect.element(patInput).toHaveAttribute("type", "password");
+    await expect.element(page.getByRole("checkbox")).toBeChecked();
+    await page.getByRole("button", { name: "Show password" }).click();
+    await expect.element(patInput).toHaveAttribute("type", "text");
+    await patInput.fill("ghp_topbar_pat_9999");
+
+    await page.getByRole("button", { name: "Authenticate & Continue" }).click();
+    await expect
+      .element(page.getByRole("heading", { name: "Re-enter Git access token" }))
+      .not.toBeInTheDocument();
+    await expect
+      .element(page.getByText("Credentials were saved to the host credential helper."))
+      .toBeVisible();
+
+    expect(resumedPayloads).toEqual([
+      { permitId: "permit-topbar-pat", secret: "ghp_topbar_pat_9999", remember: true },
+    ]);
+  } finally {
+    await screen[Symbol.asyncDispose]();
+  }
+});
+
+it("renders SSH host fingerprint & protected branch categories, light/dark contrast, legacy fallback, and zh translations", async () => {
+  await page.viewport(1280, 800);
+  const thread = threadWithHistory("git-remote-auth-matrix", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+
+  const hostUnknownError = new GitCommandError({
+    operation: "GitVcsDriver.pushCurrentBranch",
+    command: "git push",
+    cwd: WORKSPACE_CWD,
+    reason: "host_key_unverified",
+    detail: "Host key could not be verified.",
+    remoteAuth: {
+      category: "ssh",
+      subReason: "host_key_unknown",
+      transport: "ssh",
+      host: "git.example.com",
+      displayRemoteUrl: "git@git.example.com:org/repo.git",
+      providerHint: "generic",
+      isPlaintextHttp: false,
+      helperState: "not_configured",
+      helperScope: "host",
+      canRetryWithCredentials: false,
+      canSwitchAccount: false,
+      sshTestCommand: "ssh -T git@git.example.com",
+      permitId: "permit-host-unknown",
+    },
+  });
+
+  const hostChangedError = new GitCommandError({
+    operation: "GitVcsDriver.pushCurrentBranch",
+    command: "git push",
+    cwd: WORKSPACE_CWD,
+    reason: "host_key_unverified",
+    detail: "Host key changed.",
+    remoteAuth: {
+      category: "ssh",
+      subReason: "host_key_changed",
+      transport: "ssh",
+      host: "git.example.com",
+      displayRemoteUrl: "git@git.example.com:org/repo.git",
+      providerHint: "generic",
+      isPlaintextHttp: false,
+      helperState: "not_configured",
+      helperScope: "host",
+      canRetryWithCredentials: false,
+      canSwitchAccount: false,
+      sshTestCommand: "ssh -T git@git.example.com",
+      permitId: "permit-host-changed",
+    },
+  });
+
+  const protectedBranchError = new GitCommandError({
+    operation: "GitVcsDriver.pushCurrentBranch",
+    command: "git push",
+    cwd: WORKSPACE_CWD,
+    reason: "push_rejected_by_remote",
+    detail: "Protected branch.",
+    remoteAuth: {
+      category: "permission_denied",
+      subReason: "protected_branch",
+      transport: "https",
+      host: "github.com",
+      displayRemoteUrl: "https://github.com/org/repo.git",
+      providerHint: "github",
+      isPlaintextHttp: false,
+      helperState: "trusted_available",
+      helperScope: "host",
+      canRetryWithCredentials: false,
+      canSwitchAccount: true,
+      branchName: "main",
+      permitId: "permit-protected",
+    },
+  });
+
+  const renderModal = (gitError: GitCommandError, supportsResume = true) => (
+    <>
+      <AppRoot router={router} />
+      <GitRemoteAuthDialog
+        canWriteSettings
+        canWriteSourceControl
+        isSubmitting={false}
+        isTransportConfidential
+        onCancel={vi.fn()}
+        onRetryWithoutCredentials={async () => {}}
+        onSubmitCredentials={async () => {}}
+        onSwitchAccount={vi.fn()}
+        session={{
+          environmentId: ENVIRONMENT_ID,
+          cwd: WORKSPACE_CWD,
+          threadId: thread.id,
+          operationLabel: "Push",
+          branchLabel: "main",
+          gitError,
+          switchingAccount: false,
+          permitInvalidated: false,
+          inlineError: null,
+          lastUsername: null,
+        }}
+        supportsResume={supportsResume}
+      />
+    </>
+  );
+
+  const wasDark = document.documentElement.classList.contains("dark");
+  document.documentElement.classList.remove("dark");
+  const screen = await render(renderModal(hostUnknownError), { router: false });
+
+  try {
+    // 1. SSH host unknown + Light mode contrast check
+    await expect
+      .element(page.getByRole("heading", { name: "SSH host key not verified" }))
+      .toBeVisible();
+    expect(document.querySelectorAll('input[type="password"]').length).toBe(0);
+    const titleElLight = document.querySelector('[role="dialog"] h2') as HTMLElement | null;
+    const popupElLight = document.querySelector('[role="dialog"]') as HTMLElement | null;
+    expect(titleElLight).not.toBeNull();
+    expect(popupElLight).not.toBeNull();
+    const lightFg = getComputedStyle(titleElLight!).color;
+    const lightBg = getComputedStyle(popupElLight!).backgroundColor;
+    expect(lightBg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(lightFg).not.toBe(lightBg);
+
+    // 2. SSH host changed + Dark mode contrast check
+    document.documentElement.classList.add("dark");
+    await screen.rerender(renderModal(hostChangedError));
+    await expect.element(page.getByRole("heading", { name: "SSH host key changed" })).toBeVisible();
+    await expect.element(page.getByText("Do not blindly trust a changed host key")).toBeVisible();
+    const darkFg = getComputedStyle(
+      document.querySelector('[role="dialog"] h2') as HTMLElement,
+    ).color;
+    const darkBg = getComputedStyle(
+      document.querySelector('[role="dialog"]') as HTMLElement,
+    ).backgroundColor;
+    expect(darkBg).not.toBe("rgba(0, 0, 0, 0)");
+    expect(darkFg).not.toBe(darkBg);
+    expect(darkBg).not.toBe(lightBg);
+
+    // 3. Protected branch + legacy server fallback (supportsResume: false)
+    await screen.rerender(renderModal(protectedBranchError, false));
+    await expect
+      .element(page.getByRole("heading", { name: "Target branch is protected" }))
+      .toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+
+    // 4. Simplified Chinese i18n rendering check
+    await screen[Symbol.asyncDispose]();
+    await using zhScreen = await render(renderModal(protectedBranchError, true), {
+      router: false,
+      locale: "zh",
+    });
+    await expect.element(page.getByRole("heading", { name: "目标分支受保护" })).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "取消" })).toBeVisible();
+    void zhScreen;
+  } finally {
+    if (wasDark) {
+      document.documentElement.classList.add("dark");
+    } else {
+      document.documentElement.classList.remove("dark");
+    }
     await screen[Symbol.asyncDispose]();
   }
 });

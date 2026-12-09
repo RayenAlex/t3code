@@ -2354,6 +2354,12 @@ it.layer(layerTest)("GitVcsDriver core integration", (it) => {
         expectedReason: "host_key_unverified" as const,
         expectedText: "(host_key_unverified)",
       },
+      {
+        label: "an unreachable remote host",
+        sshMessage: "ssh: Could not resolve hostname example.invalid: Name or service not known",
+        expectedReason: "remote_unreachable" as const,
+        expectedText: "(remote_unreachable)",
+      },
     ])(
       "names $label rather than an unreachable remote",
       ({ sshMessage, expectedReason, expectedText }) =>
