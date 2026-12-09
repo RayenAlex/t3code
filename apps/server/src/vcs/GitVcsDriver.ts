@@ -302,7 +302,10 @@ export interface GitRemoteExecutionOptions {
   readonly expectedBranch?: string | undefined;
   readonly expectedRemoteName?: string | undefined;
   readonly expectedUpstreamMergeRef?: string | undefined;
+  readonly expectedPushBranch?: string | undefined;
+  readonly overrideRemoteUrl?: string | undefined;
   readonly beforeRemoteExecution?: Effect.Effect<void, GitCommandError>;
+  readonly onBeforeLocalCheckout?: Effect.Effect<void, GitCommandError>;
 }
 
 export interface GitResolvedRemoteAuthTarget {

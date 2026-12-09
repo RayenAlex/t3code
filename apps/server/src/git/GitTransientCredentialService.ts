@@ -110,6 +110,17 @@ export interface PersistHostCredentialInput {
   readonly verifiedGen: number;
   readonly requireTrustedHelper?: boolean;
   readonly canSaveNow?: () => Effect.Effect<"ok" | "cancelled" | "no_permission">;
+  readonly isCancelledNow?: () => boolean;
+}
+
+function urlHasEmbeddedUserinfo(rawUrl: string): boolean {
+  if (!/^https?:\/\//i.test(rawUrl.trim())) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.username.length > 0 || parsed.password.length > 0;
+  } catch {
+    return true;
+  }
 }
 
 function quoteShSingle(value: string): string {
@@ -388,7 +399,7 @@ const make = Effect.gen(function* () {
           const urlRewriteEnv: NodeJS.ProcessEnv = {};
           const mergedForRewrite = { ...hostEnv };
           for (const rawUrl of input.rawConfiguredUrls) {
-            if (rawUrl && rawUrl !== input.strippedUrl) {
+            if (rawUrl && rawUrl !== input.strippedUrl && !urlHasEmbeddedUserinfo(rawUrl)) {
               Object.assign(
                 urlRewriteEnv,
                 gitConfigEnv(
@@ -485,12 +496,6 @@ const make = Effect.gen(function* () {
             return "failed";
           }
 
-          if (input.canSaveNow) {
-            const gateBeforeSpawn = yield* input.canSaveNow();
-            if (gateBeforeSpawn === "cancelled") return "not_requested" as const;
-            if (gateBeforeSpawn === "no_permission") return "skipped_no_permission" as const;
-          }
-
           const env: NodeJS.ProcessEnv = {
             ...hostEnv,
             ...unsetInheritedRepositoryEnv(hostEnv, hostPlatform),
@@ -503,6 +508,15 @@ const make = Effect.gen(function* () {
             Effect.catchCause(() => Effect.succeed(null)),
           );
           if (!resolved) return "failed";
+
+          if (input.canSaveNow) {
+            const gateBeforeSpawn = yield* input.canSaveNow();
+            if (gateBeforeSpawn === "cancelled") return "not_requested" as const;
+            if (gateBeforeSpawn === "no_permission") return "skipped_no_permission" as const;
+          }
+          if (input.isCancelledNow?.()) {
+            return "not_requested" as const;
+          }
 
           const executable = resolved.shell ? "git" : resolved.command;
           const args = ["credential", "approve"];

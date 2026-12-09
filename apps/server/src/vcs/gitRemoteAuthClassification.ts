@@ -83,7 +83,7 @@ const PERMISSION_DENIED_SIGNAL_PATTERN =
 const HTTP_AUTH_DIAGNOSTIC_PATTERN =
   /^fatal: (?:Authentication failed|could not read Username|could not read Password|unable to access .+: The requested URL returned error: 401\b)/im;
 const HTTP_EXPLICIT_TOKEN_SIGNAL_PATTERN =
-  /(?:HTTP Basic: Access denied|Password authentication is not available|Support for password authentication was removed|Personal Access Token|\btoken\b)/i;
+  /(?:Password authentication is not available|Support for password authentication was removed|Personal Access Token|Invalid username or token|(?:invalid|expired|revoked) (?:personal )?access token)/i;
 const HTTP_HOSTED_AUTH_SIGNAL_PATTERN =
   /(?:HTTP Basic: Access denied|Invalid username or (?:password|token)|Password authentication is not available|Support for password authentication was removed|Personal Access Token|401 Unauthorized)/i;
 const REMOTE_ACCESS_DIAGNOSTIC_PATTERN =
@@ -131,15 +131,19 @@ export function isSafeSuggestedUsername(candidate: string | null | undefined): c
   if (containsControlCharacters(trimmed)) return false;
   if (KNOWN_TOKEN_PREFIX_PATTERN.test(trimmed)) return false;
   if (PLACEHOLDER_USERNAMES.has(trimmed.toLowerCase())) return false;
-  // Filter high-entropy token-like strings (long hex, base64, or mixed random strings).
+  // Filter high-entropy token-like strings (long hex, base64, or mixed/alphanumeric random strings).
   if (/^[0-9a-f]{32,}$/i.test(trimmed)) return false;
-  if (
-    trimmed.length >= 24 &&
-    /^[A-Za-z0-9_+/=-]+$/.test(trimmed) &&
-    /[a-z]/.test(trimmed) &&
-    /[A-Z]/.test(trimmed) &&
-    /[0-9]/.test(trimmed)
-  ) {
+  const charClasses =
+    (/[a-z]/.test(trimmed) ? 1 : 0) +
+    (/[A-Z]/.test(trimmed) ? 1 : 0) +
+    (/[0-9]/.test(trimmed) ? 1 : 0);
+  if (trimmed.length >= 20 && /^[A-Za-z0-9]+$/.test(trimmed) && charClasses >= 2) {
+    return false;
+  }
+  if (trimmed.length >= 32 && /^[A-Za-z0-9_-]+$/.test(trimmed) && /[0-9]/.test(trimmed)) {
+    return false;
+  }
+  if (trimmed.length >= 24 && /^[A-Za-z0-9_+/=-]+$/.test(trimmed) && charClasses >= 3) {
     return false;
   }
   return true;
@@ -418,14 +422,30 @@ function credentialSectionMatchesUrl(sectionUrl: string, targetUrl: ParsedRemote
   );
 }
 
+function extractHelperExecutableName(trimmed: string): string {
+  const withoutBang = trimmed.startsWith("!") ? trimmed.slice(1).trimStart() : trimmed;
+  let commandToken = "";
+  if (withoutBang.startsWith('"')) {
+    const closingQuote = withoutBang.indexOf('"', 1);
+    commandToken = closingQuote > 1 ? withoutBang.slice(1, closingQuote) : withoutBang.slice(1);
+  } else if (withoutBang.startsWith("'")) {
+    const closingQuote = withoutBang.indexOf("'", 1);
+    commandToken = closingQuote > 1 ? withoutBang.slice(1, closingQuote) : withoutBang.slice(1);
+  } else {
+    commandToken = withoutBang.split(/\s+/)[0] ?? "";
+  }
+  const basename = commandToken.split(/[/\\]/).at(-1)?.toLowerCase() ?? "";
+  return basename.endsWith(".exe") ? basename.slice(0, -4) : basename;
+}
+
 function classifyHelperValue(helper: string): GitRemoteAuthHelperState {
   const trimmed = helper.trim();
   if (trimmed.length === 0) return "not_configured";
-  const firstToken = trimmed.split(/\s+/)[0]?.toLowerCase() ?? "";
-  if (firstToken === "store" || firstToken === "git-credential-store") {
+  const executable = extractHelperExecutableName(trimmed);
+  if (executable === "store" || executable === "git-credential-store") {
     return "plaintext_store";
   }
-  if (firstToken === "cache" || firstToken === "git-credential-cache") {
+  if (executable === "cache" || executable === "git-credential-cache") {
     return "cache_only";
   }
   return "trusted_available";

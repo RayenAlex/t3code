@@ -117,12 +117,6 @@ export function isConfidentialRemoteAuthTransport(prepared: PreparedConnection |
     if (prepared.target._tag === "RelayConnectionTarget") {
       return true;
     }
-    if (
-      prepared.target._tag === "BearerConnectionTarget" &&
-      prepared.target.connectionId.startsWith("local:")
-    ) {
-      return true;
-    }
     try {
       const url = new URL(prepared.socketUrl);
       if (url.protocol === "wss:" || url.protocol === "https:") {

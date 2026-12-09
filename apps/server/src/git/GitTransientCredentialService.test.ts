@@ -544,6 +544,20 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
           });
           assert.strictEqual(cancelledInQueue, "not_requested");
 
+          const cancelledBeforeSpawn = yield* credSvc.persistHostCredential({
+            protocol: "https",
+            host: "gitlab.example.com",
+            path: "team/repo.git",
+            normalizedPath: "team/repo",
+            helperScope: "host",
+            username: "cancelled-sync-user",
+            secret: Redacted.make("cancelled-sync-secret"),
+            verifiedGen: 4,
+            canSaveNow: () => Effect.succeed("ok" as const),
+            isCancelledNow: () => true,
+          });
+          assert.strictEqual(cancelledBeforeSpawn, "not_requested");
+
           const noPermInQueue = yield* credSvc.persistHostCredential({
             protocol: "https",
             host: "gitlab.example.com",
@@ -559,7 +573,7 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
         }).pipe(Effect.provide(credLayer));
         assert.strictEqual(approveCount, 1);
 
-        // Strip inherited GIT_TRACE* / GIT_CURL_VERBOSE env variables from transient execution env
+        // Strip inherited GIT_TRACE* / GIT_CURL_VERBOSE env variables and never write raw userinfo URLs into env
         const traceEnvLayer = GitTransientCredentialService.layer.pipe(
           Layer.provide(
             Layer.succeed(HostProcess.Environment, {
@@ -580,13 +594,22 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
               username: "alice",
               secret: Redacted.make(SENTINEL_SECRET),
               strippedUrl: "https://gitlab.example.com/team/repo.git",
-              rawConfiguredUrls: ["https://gitlab.example.com/team/repo.git"],
+              rawConfiguredUrls: [
+                "https://olduser:OLD_EMBEDDED_PW_99@gitlab.example.com/team/repo.git",
+                "https://gitlab.example.com/team/repo.git",
+              ],
             },
             (ctx) =>
               Effect.sync(() => {
                 assert.isUndefined(ctx.env.GIT_TRACE_CURL);
                 assert.isUndefined(ctx.env.GIT_CURL_VERBOSE);
                 assert.isUndefined(ctx.env.GIT_TRACE2_EVENT);
+                const serializedEnvAndArgs = JSON.stringify({
+                  env: ctx.env,
+                  gitArgsPrefix: ctx.gitArgsPrefix,
+                });
+                assert.notInclude(serializedEnvAndArgs, "OLD_EMBEDDED_PW_99");
+                assert.notInclude(serializedEnvAndArgs, "olduser");
               }),
           );
         }).pipe(Effect.provide(traceEnvLayer));

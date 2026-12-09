@@ -702,6 +702,9 @@ const make = Effect.gen(function* () {
                 },
               );
               if (ancestry.exitCode === 0) return { path: cwd, outcome: "up_to_date" } as const;
+              if (applyOptions?.remoteExecOptions?.onBeforeLocalCheckout) {
+                yield* applyOptions.remoteExecOptions.onBeforeLocalCheckout;
+              }
               const result = yield* run(
                 cwd,
                 [

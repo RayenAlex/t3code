@@ -7678,8 +7678,8 @@ it("derives transport confidentiality without trusting spoofed forwarded headers
     ).isTransportConfidential,
   );
 
-  // Loopback proxy terminating TLS as final hop (e.g. Tailscale Serve) counts as confidential.
-  assert.isTrue(
+  // Loopback proxy terminating TLS as final hop counts as confidential ONLY when Tailscale Serve is enabled.
+  assert.isFalse(
     deriveConnectionSecurityContext(
       makeReq({
         remoteAddress: "127.0.0.1",
@@ -7690,11 +7690,46 @@ it("derives transport confidentiality without trusting spoofed forwarded headers
       {},
     ).isTransportConfidential,
   );
-
-  // Direct unproxied loopback counts as confidential.
   assert.isTrue(
     deriveConnectionSecurityContext(
-      makeReq({ remoteAddress: "127.0.0.1" }),
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { "x-forwarded-for": "100.64.0.2", "x-forwarded-proto": "https" },
+      }),
+      baseSession,
+      "linux",
+      {},
+      { tailscaleServeEnabled: true },
+    ).isTransportConfidential,
+  );
+
+  // Direct unproxied loopback counts as confidential, while loopback without forwarding headers
+  // carrying non-loopback Host or plaintext non-loopback Origin is rejected.
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      makeReq({ remoteAddress: "127.0.0.1", headers: { host: "localhost:3773" } }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { host: "devbox.internal:3773" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { host: "localhost:3773", origin: "http://192.168.1.20:5173" },
+      }),
       baseSession,
       "linux",
       {},

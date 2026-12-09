@@ -2109,11 +2109,51 @@ function isLoopbackAddress(address: string | undefined): boolean {
   return isLoopbackIpv4(normalized) || normalized === "::1";
 }
 
+function extractHostnameFromHostHeader(rawHost: string): string {
+  const trimmed = rawHost.trim().toLowerCase();
+  if (trimmed.startsWith("[")) {
+    const closing = trimmed.indexOf("]");
+    return closing > 1 ? trimmed.slice(1, closing) : trimmed;
+  }
+  const colonCount = (trimmed.match(/:/g) ?? []).length;
+  if (colonCount === 1) {
+    return trimmed.slice(0, trimmed.indexOf(":"));
+  }
+  return trimmed;
+}
+
+function isLoopbackHostOrHostname(value: string | undefined): boolean {
+  if (!value) return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === "localhost" || isLoopbackAddress(normalized);
+}
+
+function isLoopbackHostHeaderOrAbsent(request: HttpServerRequest.HttpServerRequest): boolean {
+  const rawHost = request.headers.host;
+  if (typeof rawHost !== "string" || rawHost.trim().length === 0) return true;
+  return isLoopbackHostOrHostname(extractHostnameFromHostHeader(rawHost));
+}
+
+function isSafeLoopbackOriginOrAbsent(request: HttpServerRequest.HttpServerRequest): boolean {
+  const rawOrigin = request.headers.origin;
+  if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) return true;
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol === "https:") return true;
+    return isLoopbackHostOrHostname(parsed.hostname.replace(/^\[|\]$/g, ""));
+  } catch {
+    return false;
+  }
+}
+
 export function deriveConnectionSecurityContext(
   request: HttpServerRequest.HttpServerRequest,
   session: EnvironmentAuth.AuthenticatedSession,
   platform: NodeJS.Platform,
   hostEnv: NodeJS.ProcessEnv,
+  options?: {
+    readonly tailscaleServeEnabled?: boolean;
+  },
 ): WsConnectionSecurityContext {
   const source = request.source as
     | {
@@ -2129,26 +2169,32 @@ export function deriveConnectionSecurityContext(
     platform === "win32" ||
     platform === "darwin" ||
     Boolean(hostEnv.DISPLAY || hostEnv.WAYLAND_DISPLAY);
-  const isDesktopLocal =
-    (session.subject === "desktop-bootstrap" ||
-      (isLoopback &&
-        !hasForwardedFor &&
-        session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT)) &&
-    hasGuiDisplay;
   const rawForwardedProto = request.headers["x-forwarded-proto"];
   const rawForwarded = request.headers.forwarded;
+  const rawRealIp = request.headers["x-real-ip"];
   const hasForwardedProto =
     typeof rawForwardedProto === "string" && rawForwardedProto.trim().length > 0;
   const hasForwardedHeader = typeof rawForwarded === "string" && rawForwarded.trim().length > 0;
-  const hasProxyHeaders = hasForwardedFor || hasForwardedProto || hasForwardedHeader;
+  const hasRealIp = typeof rawRealIp === "string" && rawRealIp.trim().length > 0;
+  const hasProxyHeaders = hasForwardedFor || hasForwardedProto || hasForwardedHeader || hasRealIp;
+  const hasLocalEndpointHeaders =
+    isLoopbackHostHeaderOrAbsent(request) && isSafeLoopbackOriginOrAbsent(request);
+  const isDesktopLocal =
+    (session.subject === "desktop-bootstrap" ||
+      (isLoopback &&
+        !hasProxyHeaders &&
+        hasLocalEndpointHeaders &&
+        session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT)) &&
+    hasGuiDisplay;
   const lastForwardedProto = hasForwardedProto
     ? rawForwardedProto.split(",").at(-1)?.trim().toLowerCase()
     : undefined;
   const isDirectTls = request.protocol === "https" || Boolean(source?.socket?.encrypted);
-  const isDirectLoopback = isLoopback && !hasProxyHeaders;
-  // Loopback peers carrying proxy headers are local reverse proxies (e.g. Tailscale Serve);
-  // trust TLS only when that final local hop explicitly reports `https`.
-  const isTrustedLocalTlsProxy = isLoopback && lastForwardedProto === "https";
+  const isDirectLoopback = isLoopback && !hasProxyHeaders && hasLocalEndpointHeaders;
+  // Loopback proxies (e.g. Tailscale Serve) are trusted to terminate TLS only when Tailscale
+  // Serve is explicitly enabled on this host and the final proxy hop reports `https`.
+  const isTrustedLocalTlsProxy =
+    options?.tailscaleServeEnabled === true && isLoopback && lastForwardedProto === "https";
   const isTransportConfidential =
     session.subject === "desktop-bootstrap" ||
     session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT ||
@@ -5481,6 +5527,7 @@ export const layer = Layer.unwrap(
     const threadHandoff = yield* ThreadHandoff.ThreadHandoff;
     const projectMemory = yield* ProjectMemoryService.ProjectMemoryService;
     const projectMemoryAccessPolicy = yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
+    const serverConfig = yield* ServerConfig.ServerConfig;
     const sql = yield* SqlClient.SqlClient;
     return HttpRouter.add(
       "GET",
@@ -5562,7 +5609,9 @@ export const layer = Layer.unwrap(
               reportProfiles,
               readSettingsClient(url.value),
               magpieGlmQuota,
-              deriveConnectionSecurityContext(request, session, hostPlatform, hostEnvironment),
+              deriveConnectionSecurityContext(request, session, hostPlatform, hostEnvironment, {
+                tailscaleServeEnabled: serverConfig.tailscaleServeEnabled,
+              }),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.

@@ -992,3 +992,24 @@ it("renders SSH host fingerprint & protected branch categories, light/dark contr
     await screen[Symbol.asyncDispose]();
   }
 });
+
+it("refuses plaintext remote BearerConnectionTarget even with local: connectionId prefix", async () => {
+  expect(
+    isConfidentialRemoteAuthTransport({
+      target: { _tag: "BearerConnectionTarget", connectionId: "local:fake-tunnel", url: "" },
+      socketUrl: "ws://192.168.1.50:3773/ws",
+    } as never),
+  ).toBe(false);
+  expect(
+    isConfidentialRemoteAuthTransport({
+      target: { _tag: "BearerConnectionTarget", connectionId: "local:real-loopback", url: "" },
+      socketUrl: "ws://127.0.0.1:3773/ws",
+    } as never),
+  ).toBe(true);
+  expect(
+    isConfidentialRemoteAuthTransport({
+      target: { _tag: "BearerConnectionTarget", connectionId: "local:tls-remote", url: "" },
+      socketUrl: "wss://devbox.example.com:3773/ws",
+    } as never),
+  ).toBe(true);
+});

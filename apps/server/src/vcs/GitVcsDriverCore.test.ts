@@ -1373,6 +1373,31 @@ describe("pullCurrentBranch", () => {
       ),
   );
 
+  it.effect(
+    "fails cleanly instead of merging a stale tracking ref when the remote upstream branch was deleted",
+    () =>
+      Effect.gen(function* () {
+        const driver = yield* makeGitVcsDriverCore();
+        const { cwd, remote, initialBranch } = yield* cloneBehindRemote;
+        // Pull once so local origin/<branch> is populated and HEAD is in sync with local tracking ref.
+        const initialPull = yield* driver.pullCurrentBranch(cwd);
+        assert.equal(initialPull.status, "pulled");
+
+        // Delete the upstream branch directly on the remote without pruning local origin/<branch>.
+        yield* git(remote, ["update-ref", "-d", `refs/heads/${initialBranch}`]);
+        // Confirm stale local remote-tracking ref still exists before pulling.
+        const staleTracking = yield* git(cwd, [
+          "rev-parse",
+          "--verify",
+          `refs/remotes/origin/${initialBranch}`,
+        ]);
+        assert.isAbove(staleTracking.trim().length, 0);
+
+        const err = yield* Effect.flip(driver.pullCurrentBranch(cwd));
+        assert.equal(err.operation, "GitVcsDriver.pullCurrentBranch.pull");
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   // A slow smudge filter (LFS) can hold the checkout past 5 minutes; killing it there leaves a
   // half-updated working tree. The automatic pulls and pull request refresh use these defaults.
   it.effect.each(["merge", "read-tree"] as const)(

@@ -125,17 +125,65 @@ describe("gitRemoteAuthClassification", () => {
       tokenRejected: false,
     });
 
-    const httpsTokenRejected = classifyRemoteAuthStage1(
+    const gitlabBasicDenied = classifyRemoteAuthStage1(
       [
         "remote: HTTP Basic: Access denied.",
         "fatal: Authentication failed for 'https://gitlab.example.com/team/app.git/'",
       ].join("\n"),
       "fetch",
     );
-    assert.deepEqual(httpsTokenRejected, {
+    assert.deepEqual(gitlabBasicDenied, {
       kind: "http_auth",
       reason: "authentication_failed",
-      tokenRejected: true,
+      tokenRejected: false,
+    });
+    const gitlabMeta = buildSanitizedRemoteAuthMetadata({
+      stage1: gitlabBasicDenied!,
+      parsedUrl: parseRemoteUrlForAuth("https://gitlab.example.com/team/app.git")!,
+      hostConfig: {
+        helperState: "trusted_available",
+        helperScope: "host",
+        configuredUsername: null,
+      },
+    });
+    assert.strictEqual(gitlabMeta?.category, "https_token");
+    assert.strictEqual(gitlabMeta?.subReason, "token_invalid");
+
+    const genericBasicDenied = classifyRemoteAuthStage1(
+      [
+        "remote: HTTP Basic: Access denied.",
+        "fatal: Authentication failed for 'https://git.corp.local/team/app.git/'",
+      ].join("\n"),
+      "fetch",
+    );
+    assert.deepEqual(genericBasicDenied, {
+      kind: "http_auth",
+      reason: "authentication_failed",
+      tokenRejected: false,
+    });
+    const genericBasicMeta = buildSanitizedRemoteAuthMetadata({
+      stage1: genericBasicDenied!,
+      parsedUrl: parseRemoteUrlForAuth("https://git.corp.local/team/app.git")!,
+      hostConfig: {
+        helperState: "trusted_available",
+        helperScope: "host",
+        configuredUsername: null,
+      },
+    });
+    assert.strictEqual(genericBasicMeta?.category, "http_credentials");
+    assert.strictEqual(genericBasicMeta?.subReason, "http_credentials_required");
+
+    const genericLooseTokenWord = classifyRemoteAuthStage1(
+      [
+        "remote: Invalid username or password (or expired session token).",
+        "fatal: Authentication failed for 'https://git.corp.local/team/app.git/'",
+      ].join("\n"),
+      "fetch",
+    );
+    assert.deepEqual(genericLooseTokenWord, {
+      kind: "http_auth",
+      reason: "authentication_failed",
+      tokenRejected: false,
     });
   });
 
@@ -191,6 +239,18 @@ describe("gitRemoteAuthClassification", () => {
     assert.isFalse(isSafeSuggestedUsername("x-access-token"));
     assert.isFalse(isSafeSuggestedUsername("oauth2"));
     assert.isFalse(isSafeSuggestedUsername("0123456789abcdef0123456789abcdef01234567"));
+    const lowercase52Token = "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6";
+    assert.isFalse(isSafeSuggestedUsername(lowercase52Token));
+    const parsedLowerTokenUrl = parseRemoteUrlForAuth(
+      `https://${lowercase52Token}@git.corp.local/team/app.git`,
+    );
+    assert.isNotNull(parsedLowerTokenUrl);
+    assert.strictEqual(
+      parsedLowerTokenUrl!.displayRemoteUrl,
+      "https://git.corp.local/team/app.git",
+    );
+    assert.notInclude(parsedLowerTokenUrl!.displayRemoteUrl, lowercase52Token);
+    assert.isNull(parsedLowerTokenUrl!.urlUsername);
     assert.isTrue(isSafeSuggestedUsername("suxiaoguang"));
 
     const metadata = buildSanitizedRemoteAuthMetadata({
@@ -317,6 +377,34 @@ describe("gitRemoteAuthClassification", () => {
       targetUrl,
     );
     assert.strictEqual(mixedStoreThenManager.helperState, "plaintext_store");
+
+    // Full path, quoted Windows .exe, and exclamation-prefixed store/cache helpers must be classified accurately.
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        ["credential.helper\n/usr/lib/git-core/git-credential-store", ""].join("\0"),
+        targetUrl,
+      ).helperState,
+      "plaintext_store",
+    );
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        [
+          'credential.helper\n"C:\\Program Files\\Git\\mingw64\\libexec\\git-core\\git-credential-store.exe" --file=C:\\creds',
+          "",
+        ].join("\0"),
+        targetUrl,
+      ).helperState,
+      "plaintext_store",
+    );
+    assert.strictEqual(
+      parseHostCredentialConfigFromNullList(
+        ["credential.helper\n/usr/libexec/git-core/git-credential-cache --timeout=300", ""].join(
+          "\0",
+        ),
+        targetUrl,
+      ).helperState,
+      "cache_only",
+    );
   });
 
   it("strips query and fragment from displayRemoteUrl, keeps generic HTTPS on credentials, and blocks unrelated fatal+remote mixing", () => {
