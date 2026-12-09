@@ -1,0 +1,314 @@
+import { assert, describe, it } from "@effect/vitest";
+
+import {
+  buildSanitizedRemoteAuthMetadata,
+  buildSshTestCommand,
+  classifyRemoteAuthStage1,
+  containsControlCharacters,
+  detectProviderHint,
+  isSafeSuggestedUsername,
+  normalizeCredentialHost,
+  normalizeCredentialPath,
+  parseHostCredentialConfigFromNullList,
+  parseRemoteUrlForAuth,
+} from "./gitRemoteAuthClassification.ts";
+
+describe("gitRemoteAuthClassification", () => {
+  it("classifies the 3 SSH sub-reasons accurately without treating them as password auth", () => {
+    const hostKeyChanged = classifyRemoteAuthStage1(
+      [
+        "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
+        "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @",
+        "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",
+        "Host key verification failed.",
+        "fatal: Could not read from remote repository.",
+      ].join("\n"),
+      "push",
+    );
+    assert.deepEqual(hostKeyChanged, {
+      kind: "ssh_host_key_changed",
+      reason: "host_key_unverified",
+      category: "ssh",
+      subReason: "host_key_changed",
+    });
+
+    const hostKeyUnknown = classifyRemoteAuthStage1(
+      [
+        "No ED25519 host key is known for github.com and you have requested strict checking.",
+        "Host key verification failed.",
+        "fatal: Could not read from remote repository.",
+      ].join("\n"),
+      "fetch",
+    );
+    assert.deepEqual(hostKeyUnknown, {
+      kind: "ssh_host_key_unknown",
+      reason: "host_key_unverified",
+      category: "ssh",
+      subReason: "host_key_unknown",
+    });
+
+    const publickeyDenied = classifyRemoteAuthStage1(
+      [
+        "git@github.com: Permission denied (publickey).",
+        "fatal: Could not read from remote repository.",
+      ].join("\n"),
+      "push",
+    );
+    assert.deepEqual(publickeyDenied, {
+      kind: "ssh_publickey_denied",
+      reason: "authentication_failed",
+      category: "ssh",
+      subReason: "ssh_publickey_denied",
+    });
+  });
+
+  it("prioritizes non-fast-forward rejection above auth/permission signals", () => {
+    const result = classifyRemoteAuthStage1(
+      [
+        "remote: You are not allowed to push to protected branch",
+        " ! [rejected]        main -> main (non-fast-forward)",
+        "error: failed to push some refs to 'https://github.com/org/repo.git'",
+      ].join("\n"),
+      "push",
+    );
+    assert.isNull(result);
+  });
+
+  it("distinguishes protected branch rejections vs HTTP 403 permission denied vs HTTP 401/credential errors", () => {
+    const protectedBranch = classifyRemoteAuthStage1(
+      [
+        "remote: error: GH006: Protected branch update failed for refs/heads/main.",
+        " ! [remote rejected] main -> main (protected branch hook declined)",
+        "error: failed to push some refs to 'https://github.com/org/repo.git'",
+      ].join("\n"),
+      "push",
+    );
+    assert.deepEqual(protectedBranch, {
+      kind: "protected_branch",
+      reason: "push_rejected_by_remote",
+      category: "permission_denied",
+      subReason: "protected_branch",
+    });
+
+    const forbidden = classifyRemoteAuthStage1(
+      [
+        "remote: Permission to org/repo.git denied to alice.",
+        "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 403",
+      ].join("\n"),
+      "push",
+    );
+    assert.deepEqual(forbidden, {
+      kind: "permission_denied",
+      reason: "push_rejected_by_remote",
+      category: "permission_denied",
+      subReason: "permission_denied",
+    });
+
+    const forbiddenFetch = classifyRemoteAuthStage1(
+      "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 403",
+      "fetch",
+    );
+    assert.deepEqual(forbiddenFetch, {
+      kind: "permission_denied",
+      reason: "authentication_failed",
+      category: "permission_denied",
+      subReason: "permission_denied",
+    });
+
+    const httpMissingCreds = classifyRemoteAuthStage1(
+      "fatal: could not read Username for 'http://192.168.82.190:8888': terminal prompts disabled",
+      "push",
+    );
+    assert.deepEqual(httpMissingCreds, {
+      kind: "http_auth",
+      reason: "authentication_failed",
+      tokenRejected: false,
+    });
+
+    const httpsTokenRejected = classifyRemoteAuthStage1(
+      [
+        "remote: HTTP Basic: Access denied.",
+        "fatal: Authentication failed for 'https://gitlab.example.com/team/app.git/'",
+      ].join("\n"),
+      "fetch",
+    );
+    assert.deepEqual(httpsTokenRejected, {
+      kind: "http_auth",
+      reason: "authentication_failed",
+      tokenRejected: true,
+    });
+  });
+
+  it("rejects spoofed remote: output without Git diagnostics, plus proxy/TLS/hook/multi-pushurl failures", () => {
+    // Only untrusted remote: lines, no fatal:/error:/[remote rejected] or SSH line
+    assert.isNull(
+      classifyRemoteAuthStage1(
+        "remote: fatal: Authentication failed for 'https://evil.invalid/'",
+        "push",
+      ),
+    );
+    assert.isNull(
+      classifyRemoteAuthStage1(
+        "fatal: unable to access 'https://proxy.corp/': Received HTTP code 407 from proxy after CONNECT",
+        "fetch",
+      ),
+    );
+    assert.isNull(
+      classifyRemoteAuthStage1(
+        "fatal: unable to access 'https://selfsigned.local/': SSL certificate problem: self-signed certificate",
+        "fetch",
+      ),
+    );
+    assert.isNull(
+      classifyRemoteAuthStage1(
+        " ! [remote rejected] main -> main (pre-receive hook declined)\nerror: failed to push some refs",
+        "push",
+      ),
+    );
+    assert.isNull(
+      classifyRemoteAuthStage1(
+        "fatal: Authentication failed for 'https://github.com/a/b.git/'",
+        "push",
+        { multiPushUrl: true },
+      ),
+    );
+  });
+
+  it("strips URL passwords and filters token-like suggested usernames", () => {
+    const parsedWithSecret = parseRemoteUrlForAuth(
+      "http://alice:SuperSecret99@192.168.82.190:8888/r/zjsf.git",
+    );
+    assert.isNotNull(parsedWithSecret);
+    assert.strictEqual(parsedWithSecret!.transport, "http");
+    assert.strictEqual(parsedWithSecret!.displayRemoteUrl, "http://192.168.82.190:8888/r/zjsf.git");
+    assert.strictEqual(parsedWithSecret!.strippedUrl, "http://192.168.82.190:8888/r/zjsf.git");
+    assert.isTrue(parsedWithSecret!.hasPasswordInUrl);
+    assert.notInclude(parsedWithSecret!.displayRemoteUrl, "SuperSecret99");
+
+    assert.isFalse(isSafeSuggestedUsername("ghp_1234567890abcdefghij"));
+    assert.isFalse(isSafeSuggestedUsername("github_pat_secret_value"));
+    assert.isFalse(isSafeSuggestedUsername("glpat-abcdefghij12345"));
+    assert.isFalse(isSafeSuggestedUsername("x-access-token"));
+    assert.isFalse(isSafeSuggestedUsername("oauth2"));
+    assert.isFalse(isSafeSuggestedUsername("0123456789abcdef0123456789abcdef01234567"));
+    assert.isTrue(isSafeSuggestedUsername("suxiaoguang"));
+
+    const metadata = buildSanitizedRemoteAuthMetadata({
+      stage1: {
+        kind: "http_auth",
+        reason: "authentication_failed",
+        tokenRejected: false,
+      },
+      parsedUrl: parsedWithSecret!,
+      hostConfig: {
+        helperState: "trusted_available",
+        helperScope: "path",
+        configuredUsername: "suxiaoguang",
+      },
+    });
+    // Because password was embedded in the URL, URL userinfo cannot be suggested;
+    // falls back safely or omits dirty passworded userinfo.
+    assert.isNotNull(metadata);
+    assert.isTrue(metadata!.isPlaintextHttp);
+    assert.strictEqual(metadata!.category, "http_credentials");
+    assert.strictEqual(metadata!.subReason, "http_credentials_required");
+    assert.strictEqual(metadata!.suggestedUsername, "suxiaoguang");
+    assert.strictEqual(metadata!.permitId, undefined);
+
+    const httpRetryMeta = buildSanitizedRemoteAuthMetadata({
+      stage1: {
+        kind: "http_auth",
+        reason: "authentication_failed",
+        tokenRejected: true,
+      },
+      parsedUrl: parsedWithSecret!,
+      hostConfig: {
+        helperState: "not_configured",
+        helperScope: "host",
+        configuredUsername: null,
+      },
+      previousAttemptFailed: true,
+    });
+    assert.strictEqual(httpRetryMeta?.category, "http_credentials");
+    assert.strictEqual(httpRetryMeta?.subReason, "http_credentials_required");
+    assert.isTrue(httpRetryMeta?.previousAttemptFailed);
+
+    const httpsRetryUrl = parseRemoteUrlForAuth("https://git.corp.local/org/app.git");
+    assert.isNotNull(httpsRetryUrl);
+    const httpsRetryMeta = buildSanitizedRemoteAuthMetadata({
+      stage1: {
+        kind: "http_auth",
+        reason: "authentication_failed",
+        tokenRejected: true,
+      },
+      parsedUrl: httpsRetryUrl!,
+      hostConfig: {
+        helperState: "trusted_available",
+        helperScope: "host",
+        configuredUsername: null,
+      },
+      previousAttemptFailed: true,
+    });
+    assert.strictEqual(httpsRetryMeta?.category, "https_token");
+    assert.strictEqual(httpsRetryMeta?.subReason, "token_invalid");
+  });
+
+  it("blocks SSH test command injection and normalizes credential paths/hosts", () => {
+    const normalSsh = parseRemoteUrlForAuth("ssh://git@gitlab.example.com:2222/team/repo.git");
+    assert.isNotNull(normalSsh);
+    assert.strictEqual(buildSshTestCommand(normalSsh!), "ssh -T -p 2222 git@gitlab.example.com");
+
+    const maliciousHost = buildSshTestCommand({
+      transport: "ssh",
+      host: "-oProxyCommand=id",
+      hostname: "-oProxyCommand=id",
+      port: "",
+      path: "repo.git",
+      normalizedPath: "repo",
+      urlUsername: "git",
+      hasPasswordInUrl: false,
+      strippedUrl: "ssh://invalid/repo.git",
+      displayRemoteUrl: "ssh://invalid/repo.git",
+    });
+    assert.isUndefined(maliciousHost);
+
+    assert.isTrue(containsControlCharacters("user\nprotocol=https"));
+    assert.isTrue(containsControlCharacters("secret\rhost=evil"));
+    assert.isTrue(containsControlCharacters("pass\0word"));
+    assert.isFalse(containsControlCharacters("normal-token_123!"));
+
+    assert.strictEqual(normalizeCredentialPath("/team/repo.git/"), "team/repo");
+    assert.strictEqual(normalizeCredentialHost("https", "GitHub.COM:443"), "github.com");
+    assert.strictEqual(normalizeCredentialHost("http", "192.168.1.10:80"), "192.168.1.10");
+    assert.strictEqual(detectProviderHint("ssh.github.com"), "github");
+  });
+
+  it("parses host-only credential helper state and scope accurately", () => {
+    const targetUrl = parseRemoteUrlForAuth("https://gitlab.example.com/group/app.git")!;
+
+    const storeConfig = parseHostCredentialConfigFromNullList(
+      [
+        "credential.helper\nstore --file ~/.git-credentials",
+        "credential.https://gitlab.example.com.username\nalice",
+        "",
+      ].join("\0"),
+      targetUrl,
+    );
+    assert.strictEqual(storeConfig.helperState, "plaintext_store");
+    assert.strictEqual(storeConfig.helperScope, "host");
+    assert.strictEqual(storeConfig.configuredUsername, "alice");
+
+    const pathScopedManager = parseHostCredentialConfigFromNullList(
+      ["credential.usehttppath\ntrue", "credential.helper\nmanager-core", ""].join("\0"),
+      targetUrl,
+    );
+    assert.strictEqual(pathScopedManager.helperState, "trusted_available");
+    assert.strictEqual(pathScopedManager.helperScope, "path");
+
+    const resetHelper = parseHostCredentialConfigFromNullList(
+      ["credential.helper\nstore", "credential.helper\n", ""].join("\0"),
+      targetUrl,
+    );
+    assert.strictEqual(resetHelper.helperState, "not_configured");
+  });
+});

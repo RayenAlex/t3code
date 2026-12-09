@@ -9542,4 +9542,70 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
       assert.deepStrictEqual(status.branchChanges, { baseRef: null, insertions: 2, deletions: 0 });
     }),
   );
+
+  it.effect(
+    "drops stale background status fetch failures when foreground cooldownGen advances",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const cwd = yield* makeTmpDir("git-cooldowngen-local-");
+          const bareRemote = yield* makeTmpDir("git-cooldowngen-bare-");
+          yield* initRepoWithCommit(cwd);
+          yield* git(bareRemote, ["init", "--bare", "--initial-branch=main", "--template="]);
+          yield* git(cwd, ["push", bareRemote, "main:main"]);
+          yield* git(cwd, ["remote", "add", "origin", bareRemote]);
+          yield* git(cwd, ["fetch", "origin"]);
+          yield* git(cwd, ["config", "branch.main.remote", "origin"]);
+          yield* git(cwd, ["config", "branch.main.merge", "refs/heads/main"]);
+
+          const delegate = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const firstFetchStarted = yield* Deferred.make<void>();
+          const releaseFirstFetch = yield* Deferred.make<void>();
+          let fetchCalls = 0;
+
+          const spawner = ChildProcessSpawner.make((command) =>
+            Effect.gen(function* () {
+              if (
+                ChildProcess.isStandardCommand(command) &&
+                command.args.includes("fetch") &&
+                command.args.includes("--dry-run")
+              ) {
+                fetchCalls += 1;
+                if (fetchCalls === 1) {
+                  yield* Deferred.succeed(firstFetchStarted, undefined);
+                  yield* Deferred.await(releaseFirstFetch);
+                  return ChildProcessSpawner.makeHandle({
+                    ...makeNonRepositoryHandle(),
+                    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(128)),
+                    stderr: Stream.encodeText(Stream.make("fatal: Authentication failed")),
+                  });
+                }
+              }
+              return yield* delegate.spawn(command);
+            }),
+          );
+          const driver = yield* makeGitVcsDriverCore().pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+            Effect.provide(layerServerConfig),
+          );
+
+          const bgFiber = yield* driver
+            .statusDetailsRemote(cwd)
+            .pipe(
+              Effect.provideService(GitVcsDriver.AwaitStatusFetch, true),
+              Effect.forkChild({ startImmediately: true }),
+            );
+          yield* Deferred.await(firstFetchStarted);
+          yield* driver.bumpStatusRefreshCooldownGeneration(cwd, "origin");
+          yield* Deferred.succeed(releaseFirstFetch, undefined);
+          yield* Fiber.join(bgFiber);
+
+          // Stale background failure (bgFetchGen < cooldownGen) must NOT poison statusRemoteRefreshFailures
+          yield* driver
+            .statusDetailsRemote(cwd)
+            .pipe(Effect.provideService(GitVcsDriver.AwaitStatusFetch, true));
+          assert.strictEqual(fetchCalls, 2);
+        }),
+      ),
+  );
 });

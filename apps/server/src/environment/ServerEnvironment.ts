@@ -317,6 +317,7 @@ export const make = Effect.gen(function* () {
       mcpApprovalCodes: true,
       peerLinkPairingCodes: true,
       mcpHostedApproval: true,
+      gitRemoteAuthResume: true,
       shellThreadFamilies: true,
       shellOlderSettled: true,
       htmlPreviewTheme: true,

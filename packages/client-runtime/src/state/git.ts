@@ -6,7 +6,9 @@ import { createEnvironmentRpcCommand, createEnvironmentRpcQueryAtomFamily } from
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import * as Persistence from "../platform/persistence.ts";
 import { vcsCommandConcurrency, vcsCommandScheduler } from "./vcsCommandScheduler.ts";
-import { invalidateCachedVcsRefs } from "./vcsRefInvalidation.ts";
+import { invalidateCachedVcsRefs, invalidateVcsRefs } from "./vcsRefInvalidation.ts";
+
+export { invalidateVcsRefs };
 
 const VCS_REF_MUTATING_ACTIONS: ReadonlySet<GitPanelApplyInput["action"]["kind"]> = new Set([
   "commit",
@@ -61,6 +63,24 @@ export function createGitEnvironmentAtoms<R, E>(
       concurrency: vcsCommandConcurrency,
       onSettled: ({ environmentId, input }, registry) =>
         invalidateCachedVcsRefs(registry, { environmentId, cwd: input.cwd }),
+    }),
+    remoteAuthResume: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:git:remote-auth-resume",
+      tag: WS_METHODS.gitRemoteAuthResume,
+      scheduler: vcsCommandScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.permitId]),
+      },
+    }),
+    remoteAuthCancel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:git:remote-auth-cancel",
+      tag: WS_METHODS.gitRemoteAuthCancel,
+      scheduler: vcsCommandScheduler,
+      concurrency: {
+        mode: "serial",
+        key: ({ environmentId, input }) => JSON.stringify([environmentId, input.permitId]),
+      },
     }),
   };
 }

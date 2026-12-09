@@ -1,6 +1,7 @@
 import {
   AgentToolsListError,
   GitCommandError,
+  GitRemoteAuthPermitError,
   OrchestrationDispatchCommandError,
 } from "@t3tools/contracts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- A synchronous digest inside the pure provider mapping.
@@ -286,6 +287,7 @@ import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as GitCommitPanel from "./git/GitCommitPanel.ts";
+import * as GitRemoteAuthService from "./git/GitRemoteAuthService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { assertCheckoutIdle } from "./git/sharedCheckoutGuard.ts";
 import { refreshPushedPullRequests } from "./git/refreshPushedPullRequests.ts";
@@ -2085,6 +2087,67 @@ function blockedProjectMemoryFrozenSnapshot(
   };
 }
 
+export interface WsConnectionSecurityContext {
+  readonly isDesktopLocal: boolean;
+  readonly isTransportConfidential: boolean;
+}
+
+function isLoopbackIpv4(address: string): boolean {
+  if (!address.startsWith("127.")) return false;
+  const parts = address.split(".");
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const octet = Number(part);
+    return octet >= 0 && octet <= 255;
+  });
+}
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const normalized = address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
+  return isLoopbackIpv4(normalized) || normalized === "::1";
+}
+
+function deriveConnectionSecurityContext(
+  request: HttpServerRequest.HttpServerRequest,
+  session: EnvironmentAuth.AuthenticatedSession,
+  platform: NodeJS.Platform,
+  hostEnv: NodeJS.ProcessEnv,
+): WsConnectionSecurityContext {
+  const source = request.source as
+    | {
+        readonly remoteAddress?: string | null;
+        readonly socket?: { readonly remoteAddress?: string | null; readonly encrypted?: boolean };
+      }
+    | undefined;
+  const peer = source?.socket?.remoteAddress ?? source?.remoteAddress ?? undefined;
+  const isLoopback = isLoopbackAddress(peer);
+  const forwardedFor = request.headers["x-forwarded-for"];
+  const hasForwardedFor = typeof forwardedFor === "string" && forwardedFor.trim().length > 0;
+  const hasGuiDisplay =
+    platform === "win32" ||
+    platform === "darwin" ||
+    Boolean(hostEnv.DISPLAY || hostEnv.WAYLAND_DISPLAY);
+  const isDesktopLocal =
+    (session.subject === "desktop-bootstrap" ||
+      (isLoopback &&
+        !hasForwardedFor &&
+        session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT)) &&
+    hasGuiDisplay;
+  const forwardedProto = request.headers["x-forwarded-proto"];
+  const isEncrypted =
+    (typeof forwardedProto === "string" && forwardedProto.toLowerCase().includes("https")) ||
+    request.protocol === "https" ||
+    Boolean(source?.socket?.encrypted);
+  const isTransportConfidential =
+    isLoopback ||
+    isEncrypted ||
+    session.subject === "desktop-bootstrap" ||
+    session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT;
+  return { isDesktopLocal, isTransportConfidential };
+}
+
 export const layerWsRpc = (
   currentSession: EnvironmentAuth.AuthenticatedSession,
   clientAnalyticsProps: Readonly<Record<string, unknown>>,
@@ -2092,6 +2155,10 @@ export const layerWsRpc = (
   reportProfiles: ServerBrowser.ProfileReporter,
   settingsClient: ServerSettings.SettingsClient,
   magpieGlmQuota?: MagpieGlmQuota.MagpieGlmQuota["Service"],
+  connectionSecurity: WsConnectionSecurityContext = {
+    isDesktopLocal: currentSession.subject === "desktop-bootstrap",
+    isTransportConfidential: true,
+  },
 ) =>
   Layer.effectContext(
     Effect.gen(function* () {
@@ -2494,6 +2561,7 @@ export const layerWsRpc = (
       const directEndpoints = yield* DirectEndpoints.DirectEndpoints;
       const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
       const gitCommitPanel = yield* GitCommitPanel.GitCommitPanel;
+      const gitRemoteAuth = yield* Effect.serviceOption(GitRemoteAuthService.GitRemoteAuthService);
       const review = yield* ReviewService.ReviewService;
       const vcsProvisioning = yield* VcsProvisioningService.VcsProvisioningService;
       const vcsStatusBroadcaster = yield* VcsStatusBroadcaster.VcsStatusBroadcaster;
@@ -4657,8 +4725,27 @@ export const layerWsRpc = (
         [WS_METHODS.gitPanelDiff]: gitCommitPanel.diff,
         [WS_METHODS.gitPanelApply]: (input) =>
           gitCommitPanel
-            .apply(input)
+            .apply(input, {
+              remoteExecOptions: {
+                allowInteractiveCredentialHelper: connectionSecurity.isDesktopLocal,
+              },
+            })
             .pipe(
+              Effect.catchIf(
+                (error): error is GitCommandError =>
+                  error._tag === "GitCommandError" &&
+                  error.remoteAuth !== undefined &&
+                  Option.isSome(gitRemoteAuth),
+                (error) =>
+                  Option.getOrThrow(gitRemoteAuth)
+                    .issuePermitForFailure({
+                      kind: "panel",
+                      applyInput: input,
+                      authSessionId: currentSessionId,
+                      error,
+                    })
+                    .pipe(Effect.flatMap((enriched) => Effect.fail(enriched))),
+              ),
               Effect.tap(({ path, detachedWorktreePath }) =>
                 Effect.forEach(
                   detachedWorktreePath === undefined ? [path] : [path, detachedWorktreePath],
@@ -4671,13 +4758,32 @@ export const layerWsRpc = (
               ),
             ),
         [WS_METHODS.vcsPull]: (input) =>
-          gitWorkflow.pullCurrentBranch(input.cwd).pipe(
-            Effect.matchCauseEffect({
-              onFailure: (cause) => Effect.failCause(cause),
-              onSuccess: (result) =>
-                refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true }), Effect.as(result)),
-            }),
-          ),
+          gitWorkflow
+            .pullCurrentBranch(input.cwd, {
+              allowInteractiveCredentialHelper: connectionSecurity.isDesktopLocal,
+            })
+            .pipe(
+              Effect.catchIf(
+                (error): error is GitCommandError =>
+                  error._tag === "GitCommandError" &&
+                  error.remoteAuth !== undefined &&
+                  Option.isSome(gitRemoteAuth),
+                (error) =>
+                  Option.getOrThrow(gitRemoteAuth)
+                    .issuePermitForFailure({
+                      kind: "pull",
+                      cwd: input.cwd,
+                      authSessionId: currentSessionId,
+                      error,
+                    })
+                    .pipe(Effect.flatMap((enriched) => Effect.fail(enriched))),
+              ),
+              Effect.matchCauseEffect({
+                onFailure: (cause) => Effect.failCause(cause),
+                onSuccess: (result) =>
+                  refreshGitStatus(input.cwd).pipe(Effect.ignore({ log: true }), Effect.as(result)),
+              }),
+            ),
         [WS_METHODS.gitRunStackedAction]: (input) =>
           Stream.callback<
             GitActionProgressEvent,
@@ -4696,6 +4802,21 @@ export const layerWsRpc = (
                     "GitWorkflowService.runStackedAction",
                     input.cwd,
                   ).pipe(Effect.provide(services)),
+                  remoteExecOptions: {
+                    allowInteractiveCredentialHelper: connectionSecurity.isDesktopLocal,
+                  },
+                  ...(Option.isSome(gitRemoteAuth)
+                    ? {
+                        onPushAuthFailure: ({ error, branchStep, commitStep, currentBranch }) =>
+                          Option.getOrThrow(gitRemoteAuth).issuePermitForFailure({
+                            kind: "stacked",
+                            stackedInput: input,
+                            resumeContext: { branchStep, commitStep, currentBranch },
+                            authSessionId: currentSessionId,
+                            error,
+                          }),
+                      }
+                    : {}),
                 }),
               ),
               Effect.matchCauseEffect({
@@ -4732,6 +4853,64 @@ export const layerWsRpc = (
               }),
             ),
           ),
+        [WS_METHODS.gitRemoteAuthResume]: Effect.fn("ws.gitRemoteAuth.resume")(function* (input) {
+          if (Option.isNone(gitRemoteAuth)) {
+            return yield* new GitRemoteAuthPermitError({
+              reason: "not_found_or_expired",
+              detail: "Interactive Git authentication resume is unavailable on this server.",
+            });
+          }
+          const execution = yield* gitRemoteAuth.value.resume(input, {
+            sessionId: currentSessionId,
+            scopes: currentSession.scopes,
+            isTransportConfidential: connectionSecurity.isTransportConfidential,
+          });
+          if (execution.postSuccessContext.kind === "panel") {
+            const { outcome, actionKind } = execution.postSuccessContext;
+            yield* Effect.forEach(
+              outcome.detachedWorktreePath === undefined
+                ? [outcome.path]
+                : [outcome.path, outcome.detachedWorktreePath],
+              (cwd) =>
+                vcsStatusBroadcaster
+                  .refreshStatus(cwd, { localOnly: actionKind !== "push" })
+                  .pipe(Effect.ignoreCause({ log: true })),
+              { concurrency: 2, discard: true },
+            ).pipe(Effect.forkDetach);
+          } else if (execution.postSuccessContext.kind === "pull") {
+            yield* refreshGitStatus(execution.postSuccessContext.cwd).pipe(
+              Effect.ignore({ log: true }),
+            );
+          } else {
+            const { input: stackedInput, result: stackedResult } = execution.postSuccessContext;
+            if (stackedInput.threadId !== undefined) {
+              yield* linkCreatedPullRequest({
+                threadId: stackedInput.threadId,
+                cwd: stackedInput.cwd,
+                result: stackedResult,
+                commandId: serverCommandId("pr-created-link"),
+              }).pipe(
+                Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
+                Effect.provideService(ProjectService.ProjectService, projectService),
+                Effect.provideService(
+                  RepositoryIdentityResolver.RepositoryIdentityResolver,
+                  repositoryIdentityResolver,
+                ),
+              );
+            }
+            yield* refreshPushedPullRequests(stackedInput, stackedResult).pipe(
+              Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
+              Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
+              Effect.provideService(PullRequestService.PullRequestService, pullRequests),
+            );
+            yield* refreshGitStatus(stackedInput.cwd);
+          }
+          return execution.result;
+        }),
+        [WS_METHODS.gitRemoteAuthCancel]: (input) =>
+          Option.isNone(gitRemoteAuth)
+            ? Effect.succeed({ cancelled: false })
+            : gitRemoteAuth.value.cancel(input, { sessionId: currentSessionId }),
         [WS_METHODS.gitResolvePullRequest]: (input) => gitWorkflow.resolvePullRequest(input),
         [WS_METHODS.gitPreparePullRequestThread]: (input) =>
           (input.mode === "local"
@@ -5325,6 +5504,8 @@ export const layer = Layer.unwrap(
         const ackWindow = parseSocketAckWindow(
           url.value.searchParams.get(SOCKET_ACK_WINDOW_QUERY_PARAM),
         );
+        const hostPlatform = yield* HostProcess.Platform;
+        const hostEnvironment = yield* HostProcess.Environment;
         const rpcWebSocketHttpEffect = yield* Effect.gen(function* () {
           const { protocol, httpEffect } = yield* RpcServer.makeProtocolWithHttpEffectWebsocket;
           yield* RpcServer.make(ServerWsRpcGroup, WS_RPC_SERVER_OPTIONS).pipe(
@@ -5361,6 +5542,7 @@ export const layer = Layer.unwrap(
               reportProfiles,
               readSettingsClient(url.value),
               magpieGlmQuota,
+              deriveConnectionSecurityContext(request, session, hostPlatform, hostEnvironment),
             ).pipe(
               Layer.provideMerge(RpcSerialization.layerJson),
               // Handler-context reporters see only request defects, not server-wide defects.

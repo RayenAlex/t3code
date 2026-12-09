@@ -29,8 +29,10 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import {
+  GIT_FAILURE_REASON_DETAILS,
   GitCommandError,
   type GitCommandFailureReason,
+  type GitRemoteAuthMetadata,
   T3_PROJECT_FILE_NAME,
   type ReviewBranchCommitsInput,
   type ReviewDiffChangeType,
@@ -72,6 +74,12 @@ import {
   parseRemoteRefWithRemoteNames,
 } from "../git/remoteRefs.ts";
 import { makeIsServerInternalPath } from "../auth/serverInternalPaths.ts";
+import {
+  buildSanitizedRemoteAuthMetadata,
+  classifyRemoteAuthStage1,
+  parseRemoteUrlForAuth,
+} from "./gitRemoteAuthClassification.ts";
+import { readHostCredentialConfig } from "../git/hostCredentialConfig.ts";
 import * as ServerConfig from "../config.ts";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
 
@@ -281,6 +289,7 @@ interface ExecuteGitOptions {
   allowNonZeroExit?: boolean | undefined;
   fallbackErrorDetail?: string | undefined;
   env?: NodeJS.ProcessEnv | undefined;
+  gitArgsPrefix?: ReadonlyArray<string> | undefined;
   maxOutputBytes?: number | undefined;
   appendTruncationMarker?: boolean | undefined;
   keepLineCallbacksAfterTruncation?: boolean | undefined;
@@ -679,15 +688,22 @@ const GIT_FAILURE_REASON_PATTERNS: ReadonlyArray<readonly [RegExp, GitCommandFai
   ],
 ];
 
-// Reasons the user can act on get a sentence in place of the generic detail.
-const GIT_FAILURE_REASON_DETAILS: Partial<Record<GitCommandFailureReason, string>> = {
-  push_rejected_by_remote:
-    "The remote rejected the push. Push this branch from a terminal to see the server's message.",
-  push_rejected_non_fast_forward:
-    "The remote has commits this branch doesn't have. Pull or rebase, then push again.",
-  config_locked:
-    "Another Git process kept the repository's config locked. Wait for it to finish, then retry.",
-};
+function remoteInteractiveEnv(
+  options?: Pick<
+    GitVcsDriver.GitRemoteExecutionOptions,
+    "nonInteractive" | "allowInteractiveCredentialHelper" | "env"
+  >,
+): NodeJS.ProcessEnv {
+  const forceAllNonInteractive =
+    options?.nonInteractive !== false && options?.allowInteractiveCredentialHelper !== true;
+  return {
+    GIT_TERMINAL_PROMPT: "0",
+    SSH_ASKPASS: "",
+    SSH_ASKPASS_REQUIRE: "never",
+    ...(forceAllNonInteractive ? { GCM_INTERACTIVE: "never" } : {}),
+    ...options?.env,
+  };
+}
 
 function gitFailureDetail(reason: GitCommandFailureReason | null): string {
   return (
@@ -1555,10 +1571,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           Object.assign(env, gitConfigEnv(env, `hook.${name}.enabled`, "false", hostPlatform));
         }
         // On the command line, which every Git reads and which wins over all other configuration.
-        const spawnArgs =
-          limits === undefined
-            ? commandInput.args
-            : ["-c", `core.hooksPath=${limits.hooksPath}`, ...commandInput.args];
+        const spawnArgs = [
+          ...(limits === undefined ? [] : ["-c", `core.hooksPath=${limits.hooksPath}`]),
+          ...(commandInput.gitArgsPrefix ?? []),
+          ...commandInput.args,
+        ];
         const spawnEnv = { ...env, ...windowsLongPathConfigEnv(hostPlatform, env) };
         const resolved = yield* resolveSpawnCommand("git", [], { env: spawnEnv });
         const spawnError = (cause: unknown) =>
@@ -1742,6 +1759,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       args,
       ...(options.stdin !== undefined ? { stdin: options.stdin } : {}),
       ...(options.env !== undefined ? { env: options.env } : {}),
+      ...(options.gitArgsPrefix !== undefined ? { gitArgsPrefix: options.gitArgsPrefix } : {}),
       allowNonZeroExit: true,
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.maxOutputBytes !== undefined ? { maxOutputBytes: options.maxOutputBytes } : {}),
@@ -2308,6 +2326,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const key = `${gitCommonDir}\0${remoteName}`;
     const failure = statusRemoteRefreshFailures.get(key);
     if (failure && (yield* Clock.currentTimeMillis) < failure.retryAt) return;
+    const bgFetchGen = currentCooldownGen(key);
     const fiber = yield* Effect.uninterruptible(
       Effect.gen(function* () {
         const pending = statusFetches.get(key);
@@ -2321,12 +2340,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         const fetch = isolatedFetch.pipe(
           Effect.tap(() =>
             Effect.sync(() => {
-              statusRemoteRefreshFailures.delete(key);
+              if (bgFetchGen >= currentCooldownGen(key)) {
+                statusRemoteRefreshFailures.delete(key);
+              }
             }),
           ),
           Effect.tap((sshEnv) => refreshRemoteHead(gitCommonDir, remoteName, sshEnv)),
           Effect.asVoid,
-          Effect.tapError(() => recordStatusRemoteRefreshFailure(key)),
+          Effect.tapError(() => recordStatusRemoteRefreshFailure(key, bgFetchGen)),
           Effect.tapCause((cause) => Effect.logWarning("Background Git fetch failed", cause)),
         );
         const started = yield* Effect.raceFirst(
@@ -2611,7 +2632,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     });
   });
 
-  const statusRemoteRefreshFailures = new Map<string, { count: number; retryAt: number }>();
+  const statusRemoteRefreshFailures = new Map<
+    string,
+    { count: number; retryAt: number; gen: number }
+  >();
+  const statusRemoteRefreshCooldownGens = new Map<string, number>();
+  const currentCooldownGen = (key: string): number => statusRemoteRefreshCooldownGens.get(key) ?? 0;
   const untrackedTotalsFailures = new Map<
     string,
     {
@@ -2635,13 +2661,17 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     `${cacheKey.gitCommonDir}\0${cacheKey.remoteName}`;
   const recordStatusRemoteRefreshFailure = Effect.fn(
     "GitVcsDriver.recordStatusRemoteRefreshFailure",
-  )(function* (key: string) {
+  )(function* (key: string, bgFetchGen: number) {
+    if (bgFetchGen < currentCooldownGen(key)) {
+      return;
+    }
     const nextCount = (statusRemoteRefreshFailures.get(key)?.count ?? 0) + 1;
     const now = yield* Clock.currentTimeMillis;
     statusRemoteRefreshFailures.delete(key);
     statusRemoteRefreshFailures.set(key, {
       count: nextCount,
       retryAt: now + Duration.toMillis(statusUpstreamRefreshFailureCooldown(nextCount)),
+      gen: bgFetchGen,
     });
     if (statusRemoteRefreshFailures.size > STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY) {
       const oldestKey = statusRemoteRefreshFailures.keys().next().value;
@@ -2661,12 +2691,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
   const statusRemoteRefreshCache = yield* Cache.makeWith(refreshStatusRemoteCacheEntry, {
     capacity: STATUS_UPSTREAM_REFRESH_CACHE_CAPACITY,
     // Cache/back off failed fetches while status uses old refs; repeated mounts must not cause subprocess storms.
-    timeToLive: (exit, cacheKey) =>
-      Exit.isSuccess(exit)
-        ? STATUS_UPSTREAM_REFRESH_INTERVAL
-        : statusUpstreamRefreshFailureCooldown(
-            statusRemoteRefreshFailures.get(statusRemoteRefreshFailureKey(cacheKey))?.count ?? 1,
-          ),
+    timeToLive: (exit, cacheKey) => {
+      if (Exit.isSuccess(exit)) {
+        return STATUS_UPSTREAM_REFRESH_INTERVAL;
+      }
+      const failure = statusRemoteRefreshFailures.get(statusRemoteRefreshFailureKey(cacheKey));
+      return failure === undefined
+        ? Duration.zero
+        : statusUpstreamRefreshFailureCooldown(failure.count);
+    },
   });
 
   const readBranchPickerRefs = Effect.fn("GitVcsDriver.readBranchPickerRefs")(
@@ -5266,6 +5299,262 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       : null;
   });
 
+  const readDefaultSshPublicKeyHint = Effect.fnUntraced(function* () {
+    const hostEnv = yield* HostProcess.Environment;
+    const homeDir = hostEnv.HOME ?? hostEnv.USERPROFILE;
+    if (!homeDir) return undefined;
+    for (const fileName of ["id_ed25519.pub", "id_ecdsa.pub", "id_rsa.pub"] as const) {
+      const fullPath = path.join(homeDir, ".ssh", fileName);
+      const stat = yield* fileSystem.stat(fullPath).pipe(Effect.orElseSucceed(() => null));
+      if (!stat || stat.type !== "File" || stat.size > 4096n) continue;
+      const content = yield* fileSystem
+        .readFileString(fullPath)
+        .pipe(Effect.orElseSucceed(() => ""));
+      const firstLine = content.split(/\r?\n/)[0]?.trim() ?? "";
+      if (firstLine.length > 0) {
+        return {
+          sshPublicKeyPath: `~/.ssh/${fileName}`,
+          sshPublicKey: firstLine,
+        } as const;
+      }
+    }
+    return undefined;
+  });
+
+  const resolveRemoteAuthTarget: GitVcsDriver.GitVcsDriver["Service"]["resolveRemoteAuthTarget"] =
+    Effect.fn("GitVcsDriver.resolveRemoteAuthTarget")(function* (input) {
+      let remoteName = input.remoteName;
+      if (!remoteName) {
+        const branch = yield* readCurrentBranch(
+          "GitVcsDriver.resolveRemoteAuthTarget.branch",
+          input.cwd,
+        ).pipe(Effect.orElseSucceed(() => null));
+        if (branch) {
+          if (input.direction === "push") {
+            const configuredPushRemote = yield* resolveConfiguredPushRemoteName(
+              input.cwd,
+              branch,
+            ).pipe(Effect.orElseSucceed(() => null));
+            if (configuredPushRemote && configuredPushRemote !== ".") {
+              remoteName = configuredPushRemote;
+            }
+          }
+          if (!remoteName) {
+            const branchRemote = yield* readConfigValue(input.cwd, `branch.${branch}.remote`).pipe(
+              Effect.orElseSucceed(() => null),
+            );
+            if (branchRemote && branchRemote !== ".") {
+              remoteName = branchRemote;
+            }
+          }
+        }
+        if (!remoteName) {
+          remoteName = yield* resolvePrimaryRemoteName(input.cwd).pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+        }
+      }
+      if (!remoteName) return null;
+
+      const getUrls = (args: ReadonlyArray<string>) =>
+        executeGit("GitVcsDriver.resolveRemoteAuthTarget.getUrl", input.cwd, args, {
+          allowNonZeroExit: true,
+          timeoutMs: 5_000,
+        }).pipe(
+          Effect.map((result) =>
+            result.exitCode === 0
+              ? result.stdout
+                  .split(/\r?\n/)
+                  .map((line) => line.trim())
+                  .filter((line) => line.length > 0)
+              : [],
+          ),
+          Effect.orElseSucceed(() => [] as string[]),
+        );
+
+      const effectiveUrls =
+        input.direction === "push"
+          ? yield* getUrls(["remote", "get-url", "--push", "--all", remoteName]).pipe(
+              Effect.filterOrElse(
+                (urls) => urls.length > 0,
+                () => getUrls(["remote", "get-url", "--all", remoteName]),
+              ),
+            )
+          : yield* getUrls(["remote", "get-url", "--all", remoteName]);
+
+      const effectiveUrl = effectiveUrls[0];
+      if (!effectiveUrl) return null;
+      const multiPushUrl = input.direction === "push" && effectiveUrls.length > 1;
+      const parsedUrl = parseRemoteUrlForAuth(effectiveUrl);
+      if (!parsedUrl) return null;
+
+      const getRawConfigUrls = (key: string) =>
+        executeGit(
+          "GitVcsDriver.resolveRemoteAuthTarget.rawConfig",
+          input.cwd,
+          ["config", "--get-all", key],
+          { allowNonZeroExit: true, timeoutMs: 5_000 },
+        ).pipe(
+          Effect.map((result) =>
+            result.exitCode === 0
+              ? result.stdout
+                  .split(/\r?\n/)
+                  .map((line) => line.trim())
+                  .filter((line) => line.length > 0)
+              : [],
+          ),
+          Effect.orElseSucceed(() => [] as string[]),
+        );
+
+      const [rawUrls, rawPushUrls, hostConfig] = yield* Effect.all(
+        [
+          getRawConfigUrls(`remote.${remoteName}.url`),
+          input.direction === "push"
+            ? getRawConfigUrls(`remote.${remoteName}.pushurl`)
+            : Effect.succeed([] as string[]),
+          readHostCredentialConfig(parsedUrl).pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
+          ),
+        ],
+        { concurrency: 3 },
+      );
+
+      const rawConfiguredUrls = [...new Set([...rawUrls, ...rawPushUrls, effectiveUrl])];
+      return {
+        remoteName,
+        effectiveUrl,
+        strippedUrl: parsedUrl.strippedUrl,
+        rawConfiguredUrls,
+        multiPushUrl,
+        transport: parsedUrl.transport,
+        host: parsedUrl.host,
+        path: parsedUrl.path,
+        normalizedPath: parsedUrl.normalizedPath,
+        helperState: hostConfig.helperState,
+        helperScope: hostConfig.helperScope,
+      };
+    });
+
+  const bumpStatusRefreshCooldownGeneration: GitVcsDriver.GitVcsDriver["Service"]["bumpStatusRefreshCooldownGeneration"] =
+    Effect.fn("GitVcsDriver.bumpStatusRefreshCooldownGeneration")(function* (cwd, remoteName) {
+      const gitCommonDir = yield* resolveGitCommonDir(cwd).pipe(Effect.orElseSucceed(() => null));
+      if (!gitCommonDir) return;
+      let resolvedRemote = remoteName;
+      if (!resolvedRemote) {
+        const branch = yield* readCurrentBranch("GitVcsDriver.bumpCooldown.branch", cwd).pipe(
+          Effect.orElseSucceed(() => null),
+        );
+        if (branch) {
+          const branchRemote = yield* readConfigValue(cwd, `branch.${branch}.remote`).pipe(
+            Effect.orElseSucceed(() => null),
+          );
+          if (branchRemote && branchRemote !== ".") {
+            resolvedRemote = branchRemote;
+          }
+        }
+        if (!resolvedRemote) {
+          resolvedRemote = yield* resolvePrimaryRemoteName(cwd).pipe(
+            Effect.orElseSucceed(() => undefined),
+          );
+        }
+      }
+      if (!resolvedRemote) return;
+      const key = `${gitCommonDir}\0${resolvedRemote}`;
+      statusRemoteRefreshCooldownGens.set(key, currentCooldownGen(key) + 1);
+      statusRemoteRefreshFailures.delete(key);
+      yield* Cache.invalidate(
+        statusRemoteRefreshCache,
+        new StatusRemoteRefreshCacheKey({ gitCommonDir, remoteName: resolvedRemote }),
+      );
+    });
+
+  const buildRemoteAuthGitError = Effect.fnUntraced(function* (input: {
+    readonly operation: string;
+    readonly cwd: string;
+    readonly args: ReadonlyArray<string>;
+    readonly result: GitVcsDriver.ExecuteGitResult;
+    readonly direction: "push" | "fetch";
+    readonly remoteName?: string | undefined;
+    readonly fallbackDetail?: string | undefined;
+    readonly previousAttemptFailed?: boolean | undefined;
+  }) {
+    const resolvedTarget = yield* resolveRemoteAuthTarget({
+      cwd: input.cwd,
+      direction: input.direction,
+      ...(input.remoteName ? { remoteName: input.remoteName } : {}),
+    });
+    const stage1 = classifyRemoteAuthStage1(input.result.stderr, input.direction, {
+      multiPushUrl: resolvedTarget?.multiPushUrl ?? false,
+    });
+    const reason = stage1?.reason ?? classifyGitFailure(input.result.stderr);
+    let remoteAuth: GitRemoteAuthMetadata | undefined;
+    if (stage1 && resolvedTarget) {
+      const parsedUrl = parseRemoteUrlForAuth(resolvedTarget.effectiveUrl);
+      if (parsedUrl) {
+        const hostConfig = yield* readHostCredentialConfig(parsedUrl).pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, commandSpawner),
+        );
+        const sshKeyHint =
+          stage1.kind === "ssh_publickey_denied" ? yield* readDefaultSshPublicKeyHint() : undefined;
+        remoteAuth =
+          buildSanitizedRemoteAuthMetadata({
+            stage1,
+            parsedUrl,
+            hostConfig,
+            remoteName: resolvedTarget.remoteName,
+            ...(input.previousAttemptFailed ? { previousAttemptFailed: true } : {}),
+            ...sshKeyHint,
+          }) ?? undefined;
+      }
+    }
+    const detail =
+      stage1?.kind === "protected_branch"
+        ? "The remote rejected the push because the target branch is protected."
+        : stage1?.kind === "permission_denied"
+          ? "The remote rejected the request because your account lacks write or repository permissions."
+          : (input.fallbackDetail ?? gitFailureDetail(reason));
+    return new GitCommandError({
+      ...gitCommandContext({ operation: input.operation, cwd: input.cwd, args: input.args }),
+      ...(reason === null ? {} : { reason }),
+      detail,
+      ...(remoteAuth ? { remoteAuth } : {}),
+      ...(input.result.exitCode === null ? {} : { exitCode: input.result.exitCode }),
+      stdoutLength: input.result.stdout.length,
+      stderrLength: input.result.stderr.length,
+    });
+  });
+
+  const executeRemotePushCommand = Effect.fnUntraced(function* (
+    operation: string,
+    cwd: string,
+    args: ReadonlyArray<string>,
+    remoteName: string | undefined,
+    execOptions?: GitVcsDriver.GitRemoteExecutionOptions,
+  ) {
+    const result = yield* executeGitWithStableDiagnostics(operation, cwd, args, {
+      timeoutMs: execOptions?.timeoutMs ?? FETCH_REMOTE_TIMEOUT_MS,
+      pushes: true,
+      allowNonZeroExit: true,
+      ...(execOptions?.gitArgsPrefix ? { gitArgsPrefix: execOptions.gitArgsPrefix } : {}),
+      env: remoteInteractiveEnv(execOptions),
+    });
+    if (result.exitCode === 0) {
+      if (!(yield* GitVcsDriver.BackgroundGitWork)) {
+        yield* bumpStatusRefreshCooldownGeneration(cwd, remoteName).pipe(Effect.ignore);
+      }
+      return;
+    }
+    return yield* yield* buildRemoteAuthGitError({
+      operation,
+      cwd,
+      args,
+      result,
+      direction: "push",
+      remoteName,
+      previousAttemptFailed: execOptions?.previousRemoteAuthAttemptFailed,
+    });
+  });
+
   const pushCurrentBranch: GitVcsDriver.GitVcsDriver["Service"]["pushCurrentBranch"] = Effect.fn(
     "pushCurrentBranch",
   )(function* (cwd, fallbackBranch, options) {
@@ -5301,11 +5590,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     const requestedRemoteName = options?.remoteName || null;
     if (requestedRemoteName) {
       const publishBranch = resolvePublishBranchName(branch, requestedRemoteName);
-      yield* executeGitWithStableDiagnostics(
+      yield* executeRemotePushCommand(
         "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
         cwd,
         ["push", "--", requestedRemoteName, `${source}:refs/heads/${publishBranch}`],
-        { timeoutMs: null, pushes: true },
+        requestedRemoteName,
+        options,
       );
       return {
         status: "pushed" as const,
@@ -5341,6 +5631,15 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
             cwd,
             remoteName: pushRemote,
             remoteBranch: branchName,
+            ...(options?.nonInteractive !== undefined
+              ? { nonInteractive: options.nonInteractive }
+              : {}),
+            ...(options?.allowInteractiveCredentialHelper !== undefined
+              ? { allowInteractiveCredentialHelper: options.allowInteractiveCredentialHelper }
+              : {}),
+            ...(options?.gitArgsPrefix ? { gitArgsPrefix: options.gitArgsPrefix } : {}),
+            ...(options?.env ? { env: options.env } : {}),
+            ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
           }).pipe(
             Effect.andThen(remoteRefContainsHead(cwd, pushRemoteRef, source)),
             Effect.orElseSucceed(() => false),
@@ -5417,13 +5716,14 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           });
         }
       }
-      yield* executeGitWithStableDiagnostics(
+      yield* executeRemotePushCommand(
         upstream
           ? "GitVcsDriver.pushCurrentBranch.pushOwnBranch"
           : "GitVcsDriver.pushCurrentBranch.pushWithUpstream",
         cwd,
         ["push", "--", remoteName, `${source}:refs/heads/${publishBranch}`],
-        { timeoutMs: null, pushes: true },
+        remoteName,
+        options,
       );
       return {
         status: "pushed" as const,
@@ -5434,11 +5734,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     }
 
     if (destination?.upstream) {
-      yield* executeGitWithStableDiagnostics(
+      yield* executeRemotePushCommand(
         "GitVcsDriver.pushCurrentBranch.pushUpstream",
         cwd,
         ["push", "--", destination.remoteName, `${source}:refs/heads/${destination.branchName}`],
-        { timeoutMs: null, pushes: true },
+        destination.remoteName,
+        options,
       );
       return {
         status: "pushed" as const,
@@ -5464,10 +5765,13 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         detail: `Could not resolve where to push ${options.expectedBranch}. Nothing was pushed.`,
       });
     }
-    yield* executeGitWithStableDiagnostics("GitVcsDriver.pushCurrentBranch.push", cwd, ["push"], {
-      timeoutMs: null,
-      pushes: true,
-    });
+    yield* executeRemotePushCommand(
+      "GitVcsDriver.pushCurrentBranch.push",
+      cwd,
+      ["push"],
+      undefined,
+      options,
+    );
     return {
       status: "pushed" as const,
       branch,
@@ -5478,7 +5782,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
 
   const pullCurrentBranch: GitVcsDriver.GitVcsDriver["Service"]["pullCurrentBranch"] = Effect.fn(
     "pullCurrentBranch",
-  )(function* (cwd) {
+  )(function* (cwd, execOptions) {
     const [refName, currentUpstreamRef] = yield* Effect.all(
       [
         readCurrentBranch("GitVcsDriver.pullCurrentBranch.branch", cwd),
@@ -5556,10 +5860,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     // needed. A large fast-forward's diffstat can exceed the output cap, which must not fail a
     // pull Git applied.
     // A deadline would kill git mid-checkout (e.g. a slow LFS smudge) and strand a half-updated tree.
-    const options = {
-      timeoutMs: null,
+    const options: ExecuteGitOptions = {
+      timeoutMs: execOptions?.timeoutMs ?? FETCH_REMOTE_TIMEOUT_MS,
       appendTruncationMarker: true,
       allowNonZeroExit: true,
+      ...(execOptions?.gitArgsPrefix ? { gitArgsPrefix: execOptions.gitArgsPrefix } : {}),
+      env: remoteInteractiveEnv(execOptions),
     };
     let args = ["pull", "--ff-only"];
     let result = yield* executeGitWithStableDiagnostics(
@@ -5608,15 +5914,19 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
     }
     if (result.exitCode !== 0) {
-      const reason = classifyGitFailure(result.stderr);
-      return yield* new GitCommandError({
-        ...gitCommandContext({ operation: "GitVcsDriver.pullCurrentBranch.pull", cwd, args }),
-        ...(reason === null ? {} : { reason }),
-        detail: fetchFailureDetail(result.stderr) ?? "git pull failed",
-        exitCode: result.exitCode,
-        stdoutLength: result.stdout.length,
-        stderrLength: result.stderr.length,
+      return yield* yield* buildRemoteAuthGitError({
+        operation: "GitVcsDriver.pullCurrentBranch.pull",
+        cwd,
+        args,
+        result,
+        direction: "fetch",
+        remoteName: remote ?? undefined,
+        fallbackDetail: fetchFailureDetail(result.stderr) ?? "git pull failed",
+        previousAttemptFailed: execOptions?.previousRemoteAuthAttemptFailed,
       });
+    }
+    if (!(yield* GitVcsDriver.BackgroundGitWork)) {
+      yield* bumpStatusRefreshCooldownGeneration(cwd, remote ?? undefined).pipe(Effect.ignore);
     }
     const afterSha = yield* runGitStdout(
       "GitVcsDriver.pullCurrentBranch.afterSha",
@@ -9372,21 +9682,29 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
         "GitVcsDriver.fetchRemoteTrackingBranch",
         input.cwd,
         args,
-        { timeoutMs: FETCH_REMOTE_TIMEOUT_MS },
+        {
+          timeoutMs: input.timeoutMs ?? FETCH_REMOTE_TIMEOUT_MS,
+          ...(input.gitArgsPrefix ? { gitArgsPrefix: input.gitArgsPrefix } : {}),
+          env: remoteInteractiveEnv(input),
+        },
       );
-      if (result.exitCode === 0) return;
-      const reason = classifyGitFailure(result.stderr);
-      return yield* new GitCommandError({
-        ...gitCommandContext({
-          operation: "GitVcsDriver.fetchRemoteTrackingBranch",
-          cwd: input.cwd,
-          args,
-        }),
-        ...(reason === null ? {} : { reason }),
-        detail: fetchFailureDetail(result.stderr) ?? gitFailureDetail(reason),
-        ...(result.exitCode === null ? {} : { exitCode: result.exitCode }),
-        stdoutLength: result.stdout.length,
-        stderrLength: result.stderr.length,
+      if (result.exitCode === 0) {
+        if (!(yield* GitVcsDriver.BackgroundGitWork)) {
+          yield* bumpStatusRefreshCooldownGeneration(input.cwd, input.remoteName).pipe(
+            Effect.ignore,
+          );
+        }
+        return;
+      }
+      return yield* yield* buildRemoteAuthGitError({
+        operation: "GitVcsDriver.fetchRemoteTrackingBranch",
+        cwd: input.cwd,
+        args,
+        result,
+        direction: "fetch",
+        remoteName: input.remoteName,
+        fallbackDetail: fetchFailureDetail(result.stderr),
+        previousAttemptFailed: input.previousRemoteAuthAttemptFailed,
       });
     });
 
@@ -9988,8 +10306,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     pushCurrentBranch: Effect.fnUntraced(function* (cwd, fallbackBranch, options) {
       return yield* withListRefsInvalidation(cwd, pushCurrentBranch(cwd, fallbackBranch, options));
     }),
-    pullCurrentBranch: Effect.fnUntraced(function* (cwd) {
-      return yield* withListRefsInvalidation(cwd, pullCurrentBranch(cwd));
+    pullCurrentBranch: Effect.fnUntraced(function* (cwd, options) {
+      return yield* withListRefsInvalidation(cwd, pullCurrentBranch(cwd, options));
     }),
     readRangeContext,
     getReviewBranchCommits,
@@ -10083,6 +10401,8 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       yield* Cache.invalidate(repositoryPathsCache, cacheKey);
       return yield* withListRefsInvalidation(cwd, Effect.void);
     }),
+    resolveRemoteAuthTarget,
+    bumpStatusRefreshCooldownGeneration,
     listLocalBranchNames,
     listWorktreePaths,
   });

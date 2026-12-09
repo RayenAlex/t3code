@@ -184,6 +184,8 @@ import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as ProjectCloneTracker from "./project/ProjectCloneTracker.ts";
 import * as GitCommitPanel from "./git/GitCommitPanel.ts";
+import * as GitRemoteAuthService from "./git/GitRemoteAuthService.ts";
+import * as GitTransientCredentialService from "./git/GitTransientCredentialService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as SourceControlProviderRegistry from "./sourceControl/SourceControlProviderRegistry.ts";
@@ -543,18 +545,26 @@ const layerReview = ReviewService.layer.pipe(
   Layer.provideMerge(layerVcsDriverRegistry),
 );
 
+const layerGitPanel = GitCommitPanel.layer.pipe(
+  Layer.provide(layerKnownWorkspaces),
+  Layer.provide(GitVcsDriver.layer),
+);
+
+const layerGitRemoteAuth = GitRemoteAuthService.layer.pipe(
+  Layer.provide(GitTransientCredentialService.layer),
+  Layer.provide(layerGitPanel),
+  Layer.provide(layerGitWorkflow),
+  Layer.provide(GitVcsDriver.layer),
+);
+
 const layerVcs = Layer.empty.pipe(
   Layer.provideMerge(VcsProjectConfig.layer),
   Layer.provideMerge(layerVcsDriverRegistry),
   Layer.provideMerge(VcsProvisioningService.layer.pipe(Layer.provide(layerVcsDriverRegistry))),
   Layer.provideMerge(layerGitWorkflow),
   Layer.provideMerge(layerReview),
-  Layer.provideMerge(
-    GitCommitPanel.layer.pipe(
-      Layer.provide(layerKnownWorkspaces),
-      Layer.provide(GitVcsDriver.layer),
-    ),
-  ),
+  Layer.provideMerge(layerGitPanel),
+  Layer.provideMerge(layerGitRemoteAuth),
   Layer.provideMerge(layerSourceControlRepositoryService),
   Layer.provideMerge(
     SourceControlSignIn.layer.pipe(Layer.provide(layerSourceControlProviderRegistry)),

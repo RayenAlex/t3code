@@ -15,6 +15,9 @@ import { ChildProcessSpawner } from "effect/process";
 
 import {
   GitCommandError,
+  type GitRemoteAuthHelperScope,
+  type GitRemoteAuthHelperState,
+  type GitRemoteAuthTransport,
   VcsCheckpointStorageError,
   VcsProcessExitError,
   VcsRepositoryDetectionError,
@@ -60,6 +63,7 @@ export interface ExecuteGitInput {
   readonly args: ReadonlyArray<string>;
   readonly stdin?: string | Uint8Array;
   readonly env?: NodeJS.ProcessEnv;
+  readonly gitArgsPrefix?: ReadonlyArray<string>;
   readonly allowNonZeroExit?: boolean;
   readonly timeoutMs?: number | null;
   readonly maxOutputBytes?: number;
@@ -288,7 +292,30 @@ export interface GitFetchRemoteBranchInput {
   localBranch: string;
 }
 
-export interface GitFetchRemoteTrackingBranchInput {
+export interface GitRemoteExecutionOptions {
+  readonly nonInteractive?: boolean;
+  readonly allowInteractiveCredentialHelper?: boolean;
+  readonly gitArgsPrefix?: ReadonlyArray<string>;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly timeoutMs?: number;
+  readonly previousRemoteAuthAttemptFailed?: boolean;
+}
+
+export interface GitResolvedRemoteAuthTarget {
+  readonly remoteName: string;
+  readonly effectiveUrl: string;
+  readonly strippedUrl: string;
+  readonly rawConfiguredUrls: ReadonlyArray<string>;
+  readonly multiPushUrl: boolean;
+  readonly transport: GitRemoteAuthTransport;
+  readonly host: string;
+  readonly path: string;
+  readonly normalizedPath: string;
+  readonly helperState: GitRemoteAuthHelperState;
+  readonly helperScope: GitRemoteAuthHelperScope;
+}
+
+export interface GitFetchRemoteTrackingBranchInput extends GitRemoteExecutionOptions {
   cwd: string;
   remoteName: string;
   remoteBranch: string;
@@ -468,7 +495,7 @@ export class GitVcsDriver extends Context.Service<
     readonly pushCurrentBranch: (
       cwd: string,
       fallbackBranch: string | null,
-      options?: {
+      options?: GitRemoteExecutionOptions & {
         readonly remoteName?: string | null;
         /** Fails, pushing nothing, when the checkout is on another branch. */
         readonly expectedBranch?: string | undefined;
@@ -513,7 +540,10 @@ export class GitVcsDriver extends Context.Service<
     readonly listRefs: (
       input: VcsListRefsInput,
     ) => Effect.Effect<VcsListRefsResult, GitCommandError>;
-    readonly pullCurrentBranch: (cwd: string) => Effect.Effect<VcsPullResult, GitCommandError>;
+    readonly pullCurrentBranch: (
+      cwd: string,
+      options?: GitRemoteExecutionOptions,
+    ) => Effect.Effect<VcsPullResult, GitCommandError>;
     readonly createWorktree: (
       input: VcsCreateWorktreeInput,
       options?: CreateWorktreeOptions,
@@ -605,6 +635,15 @@ export class GitVcsDriver extends Context.Service<
     readonly initRepo: (input: VcsInitInput) => Effect.Effect<void, GitCommandError>;
     /** Drops cached refs after something outside this driver changed them, such as a clone into `cwd`. */
     readonly invalidateRefs: (cwd: string) => Effect.Effect<void>;
+    readonly resolveRemoteAuthTarget: (input: {
+      readonly cwd: string;
+      readonly direction: "push" | "fetch";
+      readonly remoteName?: string;
+    }) => Effect.Effect<GitResolvedRemoteAuthTarget | null, never>;
+    readonly bumpStatusRefreshCooldownGeneration: (
+      cwd: string,
+      remoteName?: string,
+    ) => Effect.Effect<void, never>;
     readonly listLocalBranchNames: (cwd: string) => Effect.Effect<string[], GitCommandError>;
   }
 >()("t3/vcs/GitVcsDriver") {}

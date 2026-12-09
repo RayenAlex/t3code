@@ -21,6 +21,12 @@ import { useContext, useRef, useState } from "react";
 
 import { Button } from "../../components/ui/button";
 import { DialogDescription, DialogPopup, DialogTitle } from "../../components/ui/dialog";
+import { GitRemoteAuthDialog } from "../../components/git/GitRemoteAuthDialog";
+import { extractGitCommandErrorFromCause } from "../../components/git/gitRemoteAuthHelpers";
+import {
+  formatCredentialSaveNotice,
+  useGitRemoteAuthController,
+} from "../../components/git/useGitRemoteAuthController";
 import { Textarea } from "../../components/ui/textarea";
 import { gitEnvironment } from "../../state/git";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
@@ -205,6 +211,10 @@ function GitPanelWorkspace({
   const selectionVersionRef = useRef(0);
   const pickedSelectionRef = useRef<DiffSelection | null>(null);
   const cancelPendingRefreshRef = useRef<(() => void) | null>(null);
+  const remoteAuth = useGitRemoteAuthController({
+    environmentId,
+    cwd: target.worktreePath ?? target.cwd,
+  });
   const applyCommand = useAtomCommand(gitEnvironment.panelApply, { reportFailure: false });
   const snapshotAtom = gitEnvironment.panelSnapshot({ environmentId, input: target });
   const snapshotQuery = useEnvironmentQuery(snapshotAtom);
@@ -310,6 +320,45 @@ function GitPanelWorkspace({
       .then((result) => {
         let selectionOverride: { readonly selection: DiffSelection | null } | undefined;
         if (AsyncResult.isFailure(result)) {
+          const gitError = extractGitCommandErrorFromCause(result.cause);
+          if (gitError?.remoteAuth) {
+            const actionLabel =
+              action.kind === "fetchBranch"
+                ? copy.fetchBranch
+                : action.kind === "merge"
+                  ? copy.merge
+                  : copy.push;
+            const branchLabel =
+              action.kind === "fetchBranch" || action.kind === "merge"
+                ? action.ref
+                : snapshot.branch;
+            const opened = remoteAuth.openFromError({
+              environmentId,
+              cwd: target.worktreePath ?? target.cwd,
+              operationLabel: actionLabel,
+              branchLabel: branchLabel ?? null,
+              gitError,
+              onSucceeded: ({ outcome, credentialSaveStatus }) => {
+                if (outcome._tag !== "panel") return;
+                const panelOutcome = outcome.result.outcome;
+                if (panelOutcome === "merged") {
+                  setPreviewedBranch(undefined);
+                }
+                const baseText = copy[panelOutcome];
+                const saveNotice = formatCredentialSaveNotice(credentialSaveStatus);
+                setNotified({
+                  kind: action.kind,
+                  text: saveNotice ? `${baseText} (${saveNotice})` : baseText,
+                  error: false,
+                });
+                refresh();
+              },
+            });
+            if (opened) {
+              refresh();
+              return;
+            }
+          }
           const text = formatEnvironmentQueryError(result.cause);
           setNotified({
             kind: action.kind,
@@ -603,6 +652,19 @@ function GitPanelWorkspace({
           </div>
         </>
       )}
+      <GitRemoteAuthDialog
+        canWriteSettings={remoteAuth.canWriteSettings}
+        canWriteSourceControl={remoteAuth.canWriteSourceControl}
+        isSubmitting={remoteAuth.isSubmitting}
+        onCancel={remoteAuth.cancelAndClose}
+        onRetryWithoutCredentials={() =>
+          remoteAuth.submitResume({ mode: "retry_without_credentials" })
+        }
+        onSubmitCredentials={(input) => remoteAuth.submitResume({ mode: "credentials", ...input })}
+        onSwitchAccount={remoteAuth.switchAccount}
+        session={remoteAuth.activeSession}
+        supportsResume={remoteAuth.supportsResume}
+      />
     </div>
   );
 }

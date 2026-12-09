@@ -107,11 +107,33 @@ export interface GitActionProgressReporter {
   readonly publish: (event: GitActionProgressEvent) => Effect.Effect<void, never>;
 }
 
+export interface GitStackedActionResumeContext {
+  readonly branchStep: {
+    readonly status: "created" | "skipped_not_requested";
+    readonly name?: string;
+  };
+  readonly commitStep: {
+    readonly status: "created" | "skipped_no_changes" | "skipped_not_requested";
+    readonly commitSha?: string;
+    readonly subject?: string;
+    readonly indexSyncFailed?: boolean;
+  };
+  readonly currentBranch: string | null;
+}
+
 export interface GitRunStackedActionOptions {
   readonly actionId?: string;
   readonly progressReporter?: GitActionProgressReporter;
   /** Runs right before a feature branch is checked out, after its name is prepared. */
   readonly beforeCheckout?: Effect.Effect<void, GitManagerServiceError>;
+  readonly remoteExecOptions?: GitVcsDriver.GitRemoteExecutionOptions;
+  readonly resumeFromPush?: GitStackedActionResumeContext;
+  readonly onPushAuthFailure?: (context: {
+    readonly error: GitCommandError;
+    readonly branchStep: GitStackedActionResumeContext["branchStep"];
+    readonly commitStep: GitStackedActionResumeContext["commitStep"];
+    readonly currentBranch: string | null;
+  }) => Effect.Effect<GitCommandError, never>;
 }
 
 export interface GitLocalStatusOptions {
@@ -1037,8 +1059,12 @@ export const make = Effect.gen(function* () {
     cwd: string,
     branch: string | null,
     expectedBranch?: string,
+    remoteExecOptions?: GitVcsDriver.GitRemoteExecutionOptions,
   ) {
-    const result = yield* gitCore.pushCurrentBranch(cwd, branch, { expectedBranch });
+    const result = yield* gitCore.pushCurrentBranch(cwd, branch, {
+      expectedBranch,
+      ...remoteExecOptions,
+    });
     if (result.status === "pushed" && result.branch) {
       yield* shareBranchBase(cwd, result.branch);
     }
@@ -4704,7 +4730,7 @@ export const make = Effect.gen(function* () {
         // A feature branch moves the checkout on purpose; otherwise later steps keep the same branch.
         const stepBranch = input.featureBranch ? undefined : input.expectedBranch;
 
-        let branchStep: { status: "created" | "skipped_not_requested"; name?: string };
+        let branchStep: GitStackedActionResumeContext["branchStep"];
         let commitMessageForStep = input.commitMessage;
         let preResolvedCommitSuggestion: CommitAndBranchSuggestion | undefined = undefined;
 
@@ -4739,60 +4765,73 @@ export const make = Effect.gen(function* () {
           ),
         );
 
-        if (input.featureBranch) {
-          yield* Ref.set(currentPhase, Option.some("branch"));
-          yield* progress.emit({
-            kind: "phase_started",
-            phase: "branch",
-            label: "Preparing feature branch...",
-          });
-          const result = yield* runFeatureBranchStep(
-            textGenerationSettings,
-            input.cwd,
-            initialStatus.branch,
-            (branch) => Ref.set(createdBranch, branch),
-            options?.beforeCheckout ?? Effect.void,
-            input.commitMessage,
-            input.filePaths,
-          );
-          branchStep = result.branchStep;
-          commitMessageForStep = result.resolvedCommitMessage;
-          preResolvedCommitSuggestion = result.resolvedCommitSuggestion;
-        } else {
-          branchStep = { status: "skipped_not_requested" as const };
-        }
-
-        const currentBranch = branchStep.name ?? initialStatus.branch;
-        const commitAction = isCommitAction(input.action) ? input.action : null;
+        const resumeContext = options?.resumeFromPush;
         const changeRequestTerms = wantsPr ? yield* changeRequestTermsFor(input.cwd) : null;
-        // A stale or missing origin/HEAD hides the default branch from status, so check here
-        // before anything is committed or pushed to it.
-        if (changeRequestTerms && !input.featureBranch && initialStatus.branch) {
-          yield* ensurePrHeadIsNotBase(
-            input.cwd,
-            { ...initialStatus, branch: initialStatus.branch },
-            changeRequestTerms.shortLabelWithArticle,
-          );
-        }
+        let currentBranch: string | null;
+        let commitStep: GitStackedActionResumeContext["commitStep"];
 
-        const commitStep = commitAction
-          ? yield* Ref.set(currentPhase, Option.some("commit")).pipe(
-              Effect.flatMap(() =>
-                runCommitStep(
-                  textGenerationSettings,
-                  input.cwd,
-                  commitAction,
-                  currentBranch,
-                  commitMessageForStep,
-                  preResolvedCommitSuggestion,
-                  input.filePaths,
-                  options?.progressReporter,
-                  progress.actionId,
-                  stepBranch,
+        if (resumeContext) {
+          branchStep = resumeContext.branchStep;
+          commitStep = resumeContext.commitStep;
+          currentBranch = resumeContext.currentBranch;
+          if (branchStep.status === "created" && branchStep.name) {
+            yield* Ref.set(createdBranch, branchStep.name);
+          }
+        } else {
+          if (input.featureBranch) {
+            yield* Ref.set(currentPhase, Option.some("branch"));
+            yield* progress.emit({
+              kind: "phase_started",
+              phase: "branch",
+              label: "Preparing feature branch...",
+            });
+            const result = yield* runFeatureBranchStep(
+              textGenerationSettings,
+              input.cwd,
+              initialStatus.branch,
+              (branch) => Ref.set(createdBranch, branch),
+              options?.beforeCheckout ?? Effect.void,
+              input.commitMessage,
+              input.filePaths,
+            );
+            branchStep = result.branchStep;
+            commitMessageForStep = result.resolvedCommitMessage;
+            preResolvedCommitSuggestion = result.resolvedCommitSuggestion;
+          } else {
+            branchStep = { status: "skipped_not_requested" as const };
+          }
+
+          currentBranch = branchStep.name ?? initialStatus.branch;
+          const commitAction = isCommitAction(input.action) ? input.action : null;
+          // A stale or missing origin/HEAD hides the default branch from status, so check here
+          // before anything is committed or pushed to it.
+          if (changeRequestTerms && !input.featureBranch && initialStatus.branch) {
+            yield* ensurePrHeadIsNotBase(
+              input.cwd,
+              { ...initialStatus, branch: initialStatus.branch },
+              changeRequestTerms.shortLabelWithArticle,
+            );
+          }
+
+          commitStep = commitAction
+            ? yield* Ref.set(currentPhase, Option.some("commit")).pipe(
+                Effect.flatMap(() =>
+                  runCommitStep(
+                    textGenerationSettings,
+                    input.cwd,
+                    commitAction,
+                    currentBranch,
+                    commitMessageForStep,
+                    preResolvedCommitSuggestion,
+                    input.filePaths,
+                    options?.progressReporter,
+                    progress.actionId,
+                    stepBranch,
+                  ),
                 ),
-              ),
-            )
-          : { status: "skipped_not_requested" as const };
+              )
+            : { status: "skipped_not_requested" as const };
+        }
         const { indexSyncFailed, ...commit } = { indexSyncFailed: false, ...commitStep };
 
         const push = wantsPush
@@ -4810,6 +4849,21 @@ export const make = Effect.gen(function* () {
                     currentBranch,
                     // The request is opened for the pushed branch, so push it by name.
                     stepBranch ?? (wantsPr ? (currentBranch ?? undefined) : undefined),
+                    options?.remoteExecOptions,
+                  ).pipe(
+                    Effect.catchIf(
+                      (error): error is GitCommandError =>
+                        error._tag === "GitCommandError" &&
+                        error.remoteAuth !== undefined &&
+                        options?.onPushAuthFailure !== undefined,
+                      (error) =>
+                        options!.onPushAuthFailure!({
+                          error,
+                          branchStep,
+                          commitStep,
+                          currentBranch,
+                        }).pipe(Effect.flatMap((enriched) => Effect.fail(enriched))),
+                    ),
                   ),
                 ),
               )
@@ -4878,6 +4932,7 @@ export const make = Effect.gen(function* () {
               phase: Option.getOrNull(phase),
               message: error.message,
               ...(branch !== undefined ? { createdBranch: branch } : {}),
+              ...(error._tag === "GitCommandError" ? { gitError: error } : {}),
             });
           }),
         ),

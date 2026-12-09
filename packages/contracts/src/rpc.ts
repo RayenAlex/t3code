@@ -179,6 +179,11 @@ import {
   VcsSwitchRefInput,
   VcsSwitchRefResult,
   GitCommandError,
+  GitRemoteAuthCancelInput,
+  GitRemoteAuthCancelResult,
+  GitRemoteAuthPermitError,
+  GitRemoteAuthResumeInput,
+  GitRemoteAuthResumeResult,
   VcsCreateRefInput,
   VcsCreateRefResult,
   VcsCreateWorktreeInput,
@@ -659,6 +664,8 @@ export const WS_METHODS = {
   gitRunStackedAction: "git.runStackedAction",
   gitResolvePullRequest: "git.resolvePullRequest",
   gitPreparePullRequestThread: "git.preparePullRequestThread",
+  gitRemoteAuthResume: "git.remoteAuth.resume",
+  gitRemoteAuthCancel: "git.remoteAuth.cancel",
 
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
@@ -2200,6 +2207,22 @@ const WsGitPreparePullRequestThreadRpc = Rpc.make(WS_METHODS.gitPreparePullReque
   error: Schema.Union([GitManagerServiceError, EnvironmentAuthorizationError]),
 });
 
+const WsGitRemoteAuthResumeRpc = Rpc.make(WS_METHODS.gitRemoteAuthResume, {
+  payload: GitRemoteAuthResumeInput,
+  success: GitRemoteAuthResumeResult,
+  error: Schema.Union([
+    GitManagerServiceError,
+    GitRemoteAuthPermitError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
+const WsGitRemoteAuthCancelRpc = Rpc.make(WS_METHODS.gitRemoteAuthCancel, {
+  payload: GitRemoteAuthCancelInput,
+  success: GitRemoteAuthCancelResult,
+  error: Schema.Union([GitRemoteAuthPermitError, EnvironmentAuthorizationError]),
+});
+
 const WsVcsListRefsRpc = Rpc.make(WS_METHODS.vcsListRefs, {
   payload: VcsListRefsInput,
   success: VcsListRefsResult,
@@ -3157,6 +3180,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsGitRunStackedActionRpc,
   WsGitResolvePullRequestRpc,
   WsGitPreparePullRequestThreadRpc,
+  WsGitRemoteAuthResumeRpc,
+  WsGitRemoteAuthCancelRpc,
   WsVcsListRefsRpc,
   WsVcsCreateWorktreeRpc,
   WsVcsRemoveWorktreeRpc,
