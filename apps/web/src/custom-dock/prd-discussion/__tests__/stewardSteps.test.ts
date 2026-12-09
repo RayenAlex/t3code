@@ -1782,6 +1782,266 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         branch: capturedImplOpts[0]?.workspace?.branch,
       });
       expect(capturedImplOpts[1]?.brief).toContain("【接力上下文】");
+
+      const reworkAgentSteps: Array<string> = [];
+      let capturedReworkAskData: Record<string, unknown> | null = null;
+      currentAgentHandler = (name, opts) => {
+        reworkAgentSteps.push(name);
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-align-rw" },
+            value: {
+              summary: "medium rework test",
+              goalPoints: ["finish feature"],
+              outOfScope: [],
+              questionsForUser: [],
+              acceptanceCriteria: ["passes"],
+              scopeSignals: {
+                estimatedFiles: 3,
+                touchesAuthOrPermissions: false,
+                touchesPublicContract: false,
+                touchesPersistenceOrMigration: false,
+                touchesConcurrentOrMultiParty: false,
+                hasUnclearRequirements: false,
+                summary: "medium",
+              },
+            },
+          };
+        }
+        if (name === "design/proposal/1/arch-a") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-des-rw" },
+            value: {
+              summary: "design ok",
+              implementationBrief: "implement cleanly",
+              risksFound: [],
+              needsBusinessDecision: false,
+            },
+          };
+        }
+        if (name.startsWith("build/implement/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-rw" },
+            value: {
+              worktreePath: "/wt-rw",
+              branch:
+                (opts.workspace as { readonly branch?: string } | undefined)?.branch ?? "b-rw",
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              summary: "implemented",
+              filesChanged: ["src/a.ts"],
+              subStepsSummary: [],
+            },
+          };
+        }
+        if (name.startsWith("build/runtime-verify/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-rw" },
+            value: {
+              passed: true,
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              ceTestsIncludedPassed: false,
+              summary: "ok",
+              scenarioChecks: [],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1" || name === "build/spec-audit/2") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-rw-1" },
+            value: {
+              verdict: "insufficient_evidence",
+              reviewedCommitSha: HEAD_SHA,
+              summary: "still blocked",
+              blockingFindings: [`blocking issue on ${name}`],
+              advisoryNotes: [],
+              auditHighlights: [],
+              requirementCoverage: [],
+            },
+          };
+        }
+        if (name === "build/spec-audit/3") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-rw-2" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: HEAD_SHA,
+              summary: "approved by fresh independent auditor",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: ["clean diff"],
+              requirementCoverage: [],
+            },
+          };
+        }
+        throw new Error(`Unexpected rework-limit agent step: ${name}`);
+      };
+      currentAskHandler = (name, opts) => {
+        if (name === "align/confirm/1") return { choice: "confirm" };
+        if (name === "recover/build/rework-limit/2/1") {
+          capturedReworkAskData = (opts.data as Record<string, unknown> | undefined) ?? null;
+          return {
+            choice: "switch_auditor",
+            reason: JSON.stringify({ instanceId: "inst-d", model: "claude-opus-4-6" }),
+          };
+        }
+        if (name === "signoff/3") return { choice: "accept_local" };
+        throw new Error(`Unexpected rework-limit ask: ${name}`);
+      };
+      const resSwitchAuditor = runSim(
+        v2.body(
+          {
+            requirement: "rework limit switch auditor",
+            project: "/repo",
+            requestedTier: "medium",
+            baseRef: "main",
+            team: {
+              coder: { instanceId: "inst-a", model: "gemini-4-hydrogen" },
+              auditor: { instanceId: "inst-b", model: "gpt-6.2-sol" },
+            },
+          },
+          { id: "run-v2-rework-switch-auditor" },
+        ),
+      );
+      expect(resSwitchAuditor).toMatchObject({
+        version: 2,
+        deliveredSha: HEAD_SHA,
+        cycle: 3,
+        auditorModelKey: "inst-d\0claude-opus-4-6",
+      });
+      expect(capturedReworkAskData).toMatchObject({
+        recoverMode: "rework_exhausted",
+        canAddCycle: true,
+        canSwitchAuditor: true,
+        canApproveWithRisks: true,
+        blockingFindings: ["blocking issue on build/spec-audit/2"],
+      });
+      expect(reworkAgentSteps).not.toContain("build/implement/3");
+      expect(reworkAgentSteps).toContain("build/spec-audit/3");
+
+      let capturedHumanOverrideSignoffTitle = "";
+      currentAgentHandler = (name, opts) => {
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-align-ho" },
+            value: {
+              summary: "medium human override test",
+              goalPoints: ["finish feature"],
+              outOfScope: [],
+              questionsForUser: [],
+              acceptanceCriteria: ["passes"],
+              scopeSignals: {
+                estimatedFiles: 3,
+                touchesAuthOrPermissions: false,
+                touchesPublicContract: false,
+                touchesPersistenceOrMigration: false,
+                touchesConcurrentOrMultiParty: false,
+                hasUnclearRequirements: false,
+                summary: "medium",
+              },
+            },
+          };
+        }
+        if (name === "design/proposal/1/arch-a") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-des-ho" },
+            value: {
+              summary: "design ok",
+              implementationBrief: "implement cleanly",
+              risksFound: [],
+              needsBusinessDecision: false,
+            },
+          };
+        }
+        if (name.startsWith("build/implement/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-ho" },
+            value: {
+              worktreePath: "/wt-ho",
+              branch:
+                (opts.workspace as { readonly branch?: string } | undefined)?.branch ?? "b-ho",
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              summary: "implemented",
+              filesChanged: ["src/a.ts"],
+              subStepsSummary: [],
+            },
+          };
+        }
+        if (name.startsWith("build/runtime-verify/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-ho" },
+            value: {
+              passed: true,
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              ceTestsIncludedPassed: false,
+              summary: "ok",
+              scenarioChecks: [],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1" || name === "build/spec-audit/2") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-ho" },
+            value: {
+              verdict: "blocked",
+              reviewedCommitSha: HEAD_SHA,
+              summary: "residual risk noted",
+              blockingFindings: ["theoretical edge case"],
+              advisoryNotes: [],
+              auditHighlights: [],
+              requirementCoverage: [],
+            },
+          };
+        }
+        throw new Error(`Unexpected human-override agent step: ${name}`);
+      };
+      currentAskHandler = (name, opts) => {
+        if (name === "align/confirm/1") return { choice: "confirm" };
+        if (name === "recover/build/rework-limit/2/1") {
+          return { choice: "human_takeover" };
+        }
+        if (name === "signoff/2") {
+          capturedHumanOverrideSignoffTitle = String(opts.title ?? "");
+          return { choice: "accept_local" };
+        }
+        throw new Error(`Unexpected human-override ask: ${name}`);
+      };
+      const resHumanOverride = runSim(
+        v2.body(
+          {
+            requirement: "rework limit human override",
+            project: "/repo",
+            requestedTier: "medium",
+            baseRef: "main",
+            team: {
+              coder: { instanceId: "inst-a", model: "gemini-4-hydrogen" },
+              auditor: { instanceId: "inst-b", model: "gpt-6.2-sol" },
+            },
+          },
+          { id: "run-v2-rework-human-override" },
+        ),
+      );
+      expect(resHumanOverride).toMatchObject({
+        version: 2,
+        deliveredSha: HEAD_SHA,
+        cycle: 2,
+        signoffChoice: "accept_local",
+      });
+      expect(capturedHumanOverrideSignoffTitle).toContain("人工放行");
     } finally {
       g.T3 = prevGlobals.T3;
       g.Effect = prevGlobals.Effect;

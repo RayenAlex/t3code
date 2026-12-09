@@ -749,5 +749,19 @@
   "stewardReportDiffEmpty": "No line diff available for this file.",
   "stewardReportDiffDriftedNotice": "Worktree has drifted or was removed since delivery ({sha}); showing immutable delivered file list only.",
   "stewardReportDiffUnavailableNotice": "Live diff preview unavailable; showing immutable delivered file list from the sealed commit.",
-  "stewardTalkLockedSubmitting": "Finalizing sign-off; follow-up notes are locked."
+  "stewardTalkLockedSubmitting": "Finalizing sign-off; follow-up notes are locked.",
+  "stewardRecoverReworkAddCycleBtn": "Add 1 rework cycle (same coder)",
+  "stewardRecoverReworkSwitchCoderBtn": "Switch coder & add 1 cycle",
+  "stewardRecoverReworkSwitchAuditorBtn": "Switch auditor to re-review commit",
+  "stewardRecoverReworkApproveWithRisksBtn": "Accept risks & proceed to sign-off",
+  "stewardRecoverReworkAbortBtn": "Stop task (keep branch)",
+  "stewardRecoverReworkFindingsLabel": "Open audit blocking findings ({count})",
+  "stewardRecoverReworkMoreFindings": "+{count} more finding(s) in the audit thread…",
+  "stewardRecoverReworkBranchMeta": "Isolated branch: {branch}",
+  "stewardStoppedBannerTitle": "This task has stopped",
+  "stewardStoppedBannerDefaultReason": "The workflow stopped; any committed changes remain safely preserved on the isolated branch.",
+  "stewardStoppedBannerPreservedHint": "Your isolated branch and committed work remain intact on disk. Open the latest thread or copy the path to continue manually.",
+  "stewardStoppedBannerOpenThreadBtn": "Open latest thread",
+  "stewardStoppedBannerCopyWorktreeBtn": "Copy worktree path",
+  "stewardStoppedBannerCopyBranchBtn": "Copy branch name"
 }

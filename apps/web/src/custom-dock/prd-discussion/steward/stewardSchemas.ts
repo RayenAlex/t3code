@@ -347,6 +347,16 @@ export const StewardRecoverQuestionData = Schema.Struct({
   canSkip: Schema.Boolean,
   canRollback: Schema.Boolean,
   previousError: Schema.optional(Schema.String),
+  recoverMode: Schema.optional(Schema.Literals(["step_failure", "rework_exhausted"])),
+  blockingFindings: Schema.optional(Schema.Array(Schema.String)),
+  canAddCycle: Schema.optional(Schema.Boolean),
+  canSwitchAuditor: Schema.optional(Schema.Boolean),
+  canApproveWithRisks: Schema.optional(Schema.Boolean),
+  auditorModel: Schema.optional(Schema.NullOr(ModelSpec)),
+  forbidAuditorModelKeys: Schema.optional(Schema.Array(Schema.String)),
+  branch: Schema.optional(Schema.NullOr(Schema.String)),
+  worktreePath: Schema.optional(Schema.NullOr(Schema.String)),
+  commitSha: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type StewardRecoverQuestionData = typeof StewardRecoverQuestionData.Type;
 

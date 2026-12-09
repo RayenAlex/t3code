@@ -81,13 +81,24 @@ export function StewardRecoverCard({
     setError(null);
   }
 
+  const isReworkExhausted = data?.recoverMode === "rework_exhausted";
   const forbidSet = new Set(data?.forbidModelKeys ?? []);
+  const forbidAuditorSet = new Set(data?.forbidAuditorModelKeys ?? []);
   const currentModelCollides =
     data !== null && forbidSet.has(toModelKey(data.currentModel ?? undefined));
   const selectedCollision = selectedModel !== undefined && forbidSet.has(toModelKey(selectedModel));
+  const selectedAuditorCollision =
+    selectedModel !== undefined && forbidAuditorSet.has(toModelKey(selectedModel));
+
+  const canAddCycle = !isReworkExhausted || data?.canAddCycle !== false;
+  const canSwitchAuditor = isReworkExhausted && data?.canSwitchAuditor === true;
+  const canApproveWithRisks = !isReworkExhausted || data?.canApproveWithRisks === true;
+  const blockingFindings = Array.from(new Set(data?.blockingFindings ?? []));
+  const visibleFindings = blockingFindings.slice(0, 5);
+  const hiddenFindingsCount = Math.max(0, blockingFindings.length - visibleFindings.length);
 
   const submitChoice = async (
-    choice: "retry_same" | "switch_model" | "human_takeover" | "abort",
+    choice: "retry_same" | "switch_model" | "switch_auditor" | "human_takeover" | "abort",
   ) => {
     if (submittingRef.current || submitting || !canAnswer) return;
     if (choice === "switch_model") {
@@ -97,18 +108,26 @@ export function StewardRecoverCard({
         return;
       }
     }
+    if (choice === "switch_auditor") {
+      if (selectedModel === undefined) return;
+      if (forbidAuditorSet.has(toModelKey(selectedModel))) {
+        setError(copy.stewardRecoverCollisionError);
+        return;
+      }
+    }
 
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
 
+    const needsModelReason = choice === "switch_model" || choice === "switch_auditor";
     const result = await answerQuestion({
       environmentId,
       input: {
         runId: question.runId,
         name: question.name,
         choice,
-        ...(choice === "switch_model" && selectedModel !== undefined
+        ...(needsModelReason && selectedModel !== undefined
           ? { reason: JSON.stringify(selectedModel) }
           : {}),
       },
@@ -130,6 +149,7 @@ export function StewardRecoverCard({
   return (
     <section
       data-steward-recover-card={questionKey}
+      data-steward-recover-mode={isReworkExhausted ? "rework_exhausted" : "step_failure"}
       className="flex flex-col gap-3.5 rounded-xl border border-warning/45 bg-warning/8 p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -148,6 +168,42 @@ export function StewardRecoverCard({
 
       <p className="text-sm leading-relaxed text-foreground">{formattedReason}</p>
 
+      {isReworkExhausted && data?.branch && (
+        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <Badge variant="outline">
+            {copy.stewardRecoverReworkBranchMeta.replace("{branch}", data.branch)}
+          </Badge>
+          {data.commitSha && <Badge variant="secondary">{data.commitSha.slice(0, 8)}</Badge>}
+        </div>
+      )}
+
+      {visibleFindings.length > 0 && (
+        <div
+          data-steward-recover-findings=""
+          className="flex flex-col gap-1.5 rounded-lg border border-border bg-card/80 px-3.5 py-2.5"
+        >
+          <span className="text-xs font-semibold text-muted-foreground">
+            {copy.stewardRecoverReworkFindingsLabel.replace(
+              "{count}",
+              String(blockingFindings.length),
+            )}
+          </span>
+          <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground">
+            {visibleFindings.map((finding) => (
+              <li key={finding}>{finding}</li>
+            ))}
+          </ul>
+          {hiddenFindingsCount > 0 && (
+            <p className="text-xs text-muted-foreground">
+              {copy.stewardRecoverReworkMoreFindings.replace(
+                "{count}",
+                String(hiddenFindingsCount),
+              )}
+            </p>
+          )}
+        </div>
+      )}
+
       {data?.previousError && <p className="text-sm text-destructive">{data.previousError}</p>}
 
       {!canAnswer && (
@@ -164,45 +220,77 @@ export function StewardRecoverCard({
       )}
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
-          <SeatModelPicker
-            environmentId={environmentId}
-            value={selectedModel}
-            onChange={(next) => {
-              setSelectedModel(next);
-              setError(null);
-            }}
-            disabled={!canAnswer || submitting}
-            size="sm"
-            placeholder={copy.stewardRecoverPickerLabel}
-            ariaLabel={copy.stewardRecoverPickerLabel}
-          />
-          {selectedCollision && (
-            <p className="text-xs text-destructive">{copy.stewardRecoverCollisionError}</p>
-          )}
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            disabled={!canAnswer || submitting || selectedModel === undefined || selectedCollision}
-            onClick={() => void submitChoice("switch_model")}
-          >
-            <RefreshCw className="size-3.5" />
-            {copy.stewardRecoverSwitchBtn}
-          </Button>
-        </div>
+        {(canAddCycle || canSwitchAuditor) && (
+          <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
+            <SeatModelPicker
+              environmentId={environmentId}
+              value={selectedModel}
+              onChange={(next) => {
+                setSelectedModel(next);
+                setError(null);
+              }}
+              disabled={!canAnswer || submitting}
+              size="sm"
+              placeholder={copy.stewardRecoverPickerLabel}
+              ariaLabel={copy.stewardRecoverPickerLabel}
+            />
+            {(selectedCollision || (canSwitchAuditor && selectedAuditorCollision)) && (
+              <p className="text-xs text-destructive">{copy.stewardRecoverCollisionError}</p>
+            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {canAddCycle && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-steward-recover-choice="switch_model"
+                  disabled={
+                    !canAnswer || submitting || selectedModel === undefined || selectedCollision
+                  }
+                  onClick={() => void submitChoice("switch_model")}
+                >
+                  <RefreshCw className="size-3.5" />
+                  {isReworkExhausted
+                    ? copy.stewardRecoverReworkSwitchCoderBtn
+                    : copy.stewardRecoverSwitchBtn}
+                </Button>
+              )}
+              {canSwitchAuditor && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-steward-recover-choice="switch_auditor"
+                  disabled={
+                    !canAnswer ||
+                    submitting ||
+                    selectedModel === undefined ||
+                    selectedAuditorCollision
+                  }
+                  onClick={() => void submitChoice("switch_auditor")}
+                >
+                  <RefreshCw className="size-3.5" />
+                  {copy.stewardRecoverReworkSwitchAuditorBtn}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3.5">
-          {!currentModelCollides && (
+          {!currentModelCollides && canAddCycle && (
             <Button
               type="button"
               size="sm"
               variant="outline"
+              data-steward-recover-choice="retry_same"
               disabled={!canAnswer || submitting}
               onClick={() => void submitChoice("retry_same")}
             >
               <RotateCcw className="size-3.5" />
-              {copy.stewardRecoverRetryBtn}
+              {isReworkExhausted
+                ? copy.stewardRecoverReworkAddCycleBtn
+                : copy.stewardRecoverRetryBtn}
             </Button>
           )}
 
@@ -228,16 +316,19 @@ export function StewardRecoverCard({
               </Button>
             )}
 
-          {!currentModelCollides && (
+          {!currentModelCollides && canApproveWithRisks && (
             <Button
               type="button"
               size="sm"
               variant="default"
+              data-steward-recover-choice="human_takeover"
               disabled={!canAnswer || submitting}
               onClick={() => void submitChoice("human_takeover")}
             >
               <CheckCircle2 className="size-3.5" />
-              {copy.stewardRecoverTakeoverBtn}
+              {isReworkExhausted
+                ? copy.stewardRecoverReworkApproveWithRisksBtn
+                : copy.stewardRecoverTakeoverBtn}
             </Button>
           )}
 
@@ -245,11 +336,12 @@ export function StewardRecoverCard({
             type="button"
             size="sm"
             variant="destructive-outline"
+            data-steward-recover-choice="abort"
             disabled={!canAnswer || submitting}
             onClick={() => void submitChoice("abort")}
           >
             <XCircle className="size-3.5" />
-            {copy.stewardRecoverAbortBtn}
+            {isReworkExhausted ? copy.stewardRecoverReworkAbortBtn : copy.stewardRecoverAbortBtn}
           </Button>
         </div>
       </div>

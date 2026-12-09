@@ -749,5 +749,19 @@
   "stewardReportDiffEmpty": "该文件暂无可展示的行级 Diff。",
   "stewardReportDiffDriftedNotice": "隔离工作树相对交付提交（{sha}）已变动或被清理，仅展示封板时的不可变文件清单。",
   "stewardReportDiffUnavailableNotice": "实时 Diff 预览暂不可用，已降级展示封板提交的不可变文件清单。",
-  "stewardTalkLockedSubmitting": "正在封板签收，已锁定补充插话。"
+  "stewardTalkLockedSubmitting": "正在封板签收，已锁定补充插话。",
+  "stewardRecoverReworkAddCycleBtn": "原编码官追加 1 轮返工",
+  "stewardRecoverReworkSwitchCoderBtn": "换编码官并追加 1 轮",
+  "stewardRecoverReworkSwitchAuditorBtn": "换终审官复核当前提交",
+  "stewardRecoverReworkApproveWithRisksBtn": "已阅风险，人工放行签收",
+  "stewardRecoverReworkAbortBtn": "中止任务（保留分支）",
+  "stewardRecoverReworkFindingsLabel": "未闭环终审阻断意见（共 {count} 项）",
+  "stewardRecoverReworkMoreFindings": "其余 {count} 项详见终审线程…",
+  "stewardRecoverReworkBranchMeta": "隔离分支：{branch}",
+  "stewardStoppedBannerTitle": "本次任务已停止",
+  "stewardStoppedBannerDefaultReason": "工作流已终止；如有已提交改动，均已安全保留在隔离分支中。",
+  "stewardStoppedBannerPreservedHint": "隔离分支与已提交改动均完整保留在本地工作树中，可随时打开最后线程或复制路径继续收尾。",
+  "stewardStoppedBannerOpenThreadBtn": "打开最后执行线程",
+  "stewardStoppedBannerCopyWorktreeBtn": "复制工作树路径",
+  "stewardStoppedBannerCopyBranchBtn": "复制隔离分支名"
 }

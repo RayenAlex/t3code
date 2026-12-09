@@ -5722,20 +5722,71 @@ const chiefStewardV2 = T3.workflow(
         );
       };
 
-      for (let cycle = 1; cycle <= executionPlan.maxAuditCycles; cycle++) {
+      const MAX_EXTRA_CYCLES = 4;
+      let cycleLimit = executionPlan.maxAuditCycles;
+      let reuseCurrentCommitForAudit = false;
+      let lastUsedMergedSmallStep = false;
+      let humanAuditOverrideSha: string | null = null;
+      let humanOverrideFindings: Array<string> = [];
+
+      for (let cycle = 1; cycle <= cycleLimit; cycle++) {
         settledCycle = cycle;
         yield* drainInterjections(`build/${cycle}/pre`);
 
-        ceTestsPassedSha = null;
-        runtimePassedSha = null;
-        auditPassedSha = null;
-        treeClean = false;
+        const isAuditOnlyRecheck = reuseCurrentCommitForAudit;
+        reuseCurrentCommitForAudit = false;
 
-        let usedMergedSmallStep = false;
+        if (!isAuditOnlyRecheck) {
+          ceTestsPassedSha = null;
+          runtimePassedSha = null;
+          treeClean = false;
+        }
+        auditPassedSha = null;
+
+        let usedMergedSmallStep = isAuditOnlyRecheck ? lastUsedMergedSmallStep : false;
         let lastFixRound = 0;
 
-        if (executionPlan.effectiveTier === "small" && !executionPlan.escalated) {
+        if (isAuditOnlyRecheck) {
+          yield* publishBuildViewV2({
+            cycle,
+            fixRound: 0,
+            implementState: {
+              status: "completed",
+              ...(usedMergedSmallStep ? { label: "编码与精准自测" } : {}),
+              summary: latestBuildSummary || "复用当前已验证提交，等待新终审官复核。",
+              threadId: coderThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(coderModel),
+            },
+            ...(hasCE
+              ? {
+                  ceState: {
+                    status: "completed" as const,
+                    summary: `当前提交 ${currentCommitSha?.slice(0, 8) ?? ""} 已通过 ${ceChecklist.length} 个并发反例校验。`,
+                    threadId: coderThread?.threadId ?? null,
+                    modelLabel: formatModelDisplay(coderModel),
+                  },
+                }
+              : {}),
+            ...(!usedMergedSmallStep
+              ? {
+                  verifyState: {
+                    status: "completed" as const,
+                    summary: `当前提交 ${currentCommitSha?.slice(0, 8) ?? ""} 已通过自动化检验，直接进入独立复审。`,
+                    threadId: coderThread?.threadId ?? null,
+                    modelLabel: formatModelDisplay(coderModel),
+                  },
+                }
+              : {}),
+            auditState: {
+              status: "running",
+              summary: "已更换独立异构终审官，正在针对当前已验证提交重新验收。",
+              threadId: auditorThread?.threadId ?? null,
+              modelLabel: formatModelDisplay(auditorModel),
+            },
+          });
+        } else if (executionPlan.effectiveTier === "small" && !executionPlan.escalated) {
           usedMergedSmallStep = true;
+          lastUsedMergedSmallStep = true;
 
           yield* publishBuildViewV2({
             cycle,
@@ -6009,8 +6060,12 @@ const chiefStewardV2 = T3.workflow(
                 reworkFindings = [
                   "实际改动命中敏感边界或超出轻量直通范围，请收敛改动面、回退非必要扩散后重新提交干净 commit。",
                 ];
-                if (cycle >= executionPlan.maxAuditCycles) {
-                  return yield* T3.stop("已达返工轮次上限，改动仍未收敛至轻量安全范围。");
+                if (cycle >= cycleLimit) {
+                  if (cycle < executionPlan.maxAuditCycles + MAX_EXTRA_CYCLES) {
+                    cycleLimit = cycle + 1;
+                  } else {
+                    return yield* T3.stop("已达返工轮次上限，改动仍未收敛至轻量安全范围。");
+                  }
                 }
                 yield* publishBuildViewV2({
                   cycle,
@@ -6086,6 +6141,7 @@ const chiefStewardV2 = T3.workflow(
           }
         } else {
           // medium or large coding phase
+          lastUsedMergedSmallStep = false;
           yield* publishBuildViewV2({
             cycle,
             fixRound: 0,
@@ -6542,14 +6598,17 @@ const chiefStewardV2 = T3.workflow(
           if (!runtimePassed) {
             let exhaustedErrHint: string | undefined;
             let shouldContinueNextCycle = false;
+            const canExtendAfterVerify = cycle < executionPlan.maxAuditCycles + MAX_EXTRA_CYCLES;
             while (true) {
               const exhaustedDecision = (yield* askRecovery({
                 failedStepPath: `build/runtime-verify/${cycle}/${lastFixRound}`,
                 stage: "自动修复复测已达 3 轮上限",
                 failureReason:
-                  cycle < executionPlan.maxAuditCycles
+                  cycle < cycleLimit
                     ? "自动修复 3 轮后实测或体检仍未全部通过，可换模型重试、原模型进入下一返工轮、手动处理或中止。"
-                    : "自动修复与返工轮次均已达上限，仅可中止后人工检查分支。",
+                    : canExtendAfterVerify
+                      ? "自动修复 3 轮后实测仍未通过且已到当前返工轮上限；选择重试、换模型或手动处理将自动追加 1 轮返工，也可中止后人工检查分支。"
+                      : "自动修复与追加返工轮次均已达上限，请中止后在隔离分支人工收尾。",
                 failedThread: coderThread,
                 currentModel: coderModel,
                 seatRole: "coder",
@@ -6565,8 +6624,12 @@ const chiefStewardV2 = T3.workflow(
                   exhaustedErrHint = parsed.err;
                   continue;
                 }
-                if (cycle >= executionPlan.maxAuditCycles) {
-                  return yield* T3.stop("已达返工轮次上限，请检查隔离分支后重新发起任务。");
+                if (cycle >= cycleLimit) {
+                  if (canExtendAfterVerify) {
+                    cycleLimit = cycle + 1;
+                  } else {
+                    return yield* T3.stop("已达返工轮次上限，请检查隔离分支后重新发起任务。");
+                  }
                 }
                 coderModel = parsed.model;
                 coderThread = undefined;
@@ -6578,8 +6641,12 @@ const chiefStewardV2 = T3.workflow(
                 exhaustedDecision.choice === "retry_same" ||
                 exhaustedDecision.choice === "human_takeover"
               ) {
-                if (cycle >= executionPlan.maxAuditCycles) {
-                  return yield* T3.stop("已达返工轮次上限，请检查隔离分支后重新发起任务。");
+                if (cycle >= cycleLimit) {
+                  if (canExtendAfterVerify) {
+                    cycleLimit = cycle + 1;
+                  } else {
+                    return yield* T3.stop("已达返工轮次上限，请检查隔离分支后重新发起任务。");
+                  }
                 }
                 reworkFindings =
                   exhaustedDecision.choice === "human_takeover"
@@ -6753,8 +6820,8 @@ const chiefStewardV2 = T3.workflow(
             auditorDiscipline,
             "三态裁决契约：",
             "1. verdict 仅可取 \"approved\" | \"blocked\" | \"insufficient_evidence\"。",
-            "2. blockingFindings 仅放必须返工修复的阻断性问题；非阻断建议与风格优化一律放入 advisoryNotes。",
-            "3. 若关键逻辑或边界缺少可核验实证，必须设 verdict=\"insufficient_evidence\"，禁止放行。",
+            "2. blockingFindings 仅放当前分支内可通过代码或自动化测试直接修复的真实缺陷；非阻断建议、风格优化、仅需人工实机 UI 点验的事项以及超出威胁模型的极端假设一律放入 advisoryNotes，不得借此反复打回。",
+            "3. 若关键逻辑或边界缺少可核验实证，必须设 verdict=\"insufficient_evidence\"，禁止放行；但不得因只读沙箱本身无法启动真实桌面/浏览器 UI 而将其当作代码阻断项。",
             `4. reviewedCommitSha 必须精确等于 ${currentCommitSha}；summary 与 auditHighlights 请用纯人话表达。`,
           ]
             .filter(Boolean)
@@ -6840,7 +6907,7 @@ const chiefStewardV2 = T3.workflow(
 
                 if (
                   candidateDecision.action === "recover_insufficient_evidence" &&
-                  (candidateDecision.crossCheckFailed || cycle >= executionPlan.maxAuditCycles)
+                  (candidateDecision.crossCheckFailed || cycle >= cycleLimit)
                 ) {
                   auditFailure = candidateDecision.failureReason ?? "终审判定证据不足，禁止放行。";
                 }
@@ -6958,13 +7025,223 @@ const chiefStewardV2 = T3.workflow(
           break;
         }
 
-        // Rework (blocked, blockingFindings > 0, or insufficient_evidence on cycle < maxAuditCycles)
+        // Rework (blocked, blockingFindings > 0, or insufficient_evidence on cycle < cycleLimit)
         reworkFindings = [...auditDecision.reworkFindings];
 
-        if (cycle >= executionPlan.maxAuditCycles) {
-          return yield* T3.stop(
-            `已达返工轮次上限（${executionPlan.maxAuditCycles} 轮），终审仍未放行（verdict=${auditDecision.effectiveVerdict}）：${reworkFindings.join("；")}`,
-          );
+        if (cycle >= cycleLimit) {
+          const maxExtendableCycles = executionPlan.maxAuditCycles + MAX_EXTRA_CYCLES;
+          const canAddCycle = cycle < maxExtendableCycles;
+          const canApproveWithRisks =
+            treeClean &&
+            isValidGitSha(currentCommitSha) &&
+            runtimePassedSha === currentCommitSha &&
+            (!hasCE || ceTestsPassedSha === currentCommitSha);
+          const forbidAuditorModelKeys = allowSelfDegraded ? [] : [...actualWriters];
+
+          let limitErrHint: string | undefined;
+          let limitAttempt = 0;
+          let approvedWithHumanOverride = false;
+
+          while (true) {
+            limitAttempt += 1;
+            if (limitAttempt > MAX_RECOVER_PER_STEP) {
+              return yield* T3.stop(
+                `返工上限人工决策超出恢复次数限制（分支 ${currentBranch}，提交 ${currentCommitSha ?? "unknown"} 已安全保留）：${reworkFindings.join("；")}`,
+              );
+            }
+            const limitStepName = guardStepName(
+              `recover/build/rework-limit/${cycle}/${limitAttempt}`,
+            );
+            const limitChoices = [
+              ...(canAddCycle
+                ? [
+                    { value: "retry_same", description: "原编码官追加 1 轮返工修复" },
+                    {
+                      value: "switch_model",
+                      description: "更换编码官并追加 1 轮返工修复",
+                      requireReason: true,
+                    },
+                    {
+                      value: "switch_auditor",
+                      description: "更换独立异构终审官复核当前提交",
+                      requireReason: true,
+                    },
+                  ]
+                : []),
+              ...(canApproveWithRisks
+                ? [
+                    {
+                      value: "human_takeover",
+                      description: "已阅阻断清单，带已知风险人工放行进入签收",
+                    },
+                  ]
+                : []),
+              { value: "abort", description: "先中止任务（保留隔离分支与当前提交）" },
+            ];
+            const limitAnswer = yield* T3.ask(limitStepName, {
+              title: `返工轮次已达上限（第 ${cycle}/${cycleLimit} 轮），请选择补救方式`,
+              kind: "recover",
+              choices: limitChoices,
+              timeout: DEFAULT_GATE_TIMEOUT,
+              data: {
+                recoverStep: limitStepName,
+                failedStepPath: `build/rework-limit/${cycle}`,
+                attemptCount: limitAttempt,
+                maxRecover: MAX_RECOVER_PER_STEP,
+                stage: `返工轮次已达上限（第 ${cycle}/${cycleLimit} 轮）`,
+                seatRole: "coder",
+                failureReason: truncateTextSafely(
+                  `已连续 ${cycle} 轮返工，异构终审仍未放行（verdict=${auditDecision.effectiveVerdict}），共 ${reworkFindings.length} 项待处理意见：${reworkFindings.slice(0, 3).join("；")}`,
+                  800,
+                ),
+                failedThreadId: auditorThread?.threadId ?? coderThread?.threadId ?? null,
+                failedEnvironment: auditorThread?.environment ?? coderThread?.environment ?? null,
+                currentModel: coderModel ?? null,
+                forbidModelKeys: [],
+                canSkip: false,
+                canRollback: false,
+                recoverMode: "rework_exhausted",
+                blockingFindings: reworkFindings
+                  .slice(0, 12)
+                  .map((item) => truncateTextSafely(item, 400)),
+                canAddCycle,
+                canSwitchAuditor: canAddCycle,
+                canApproveWithRisks,
+                auditorModel: auditorModel ?? null,
+                forbidAuditorModelKeys,
+                branch: currentBranch,
+                worktreePath,
+                commitSha: currentCommitSha,
+                ...(limitErrHint === undefined ? {} : { previousError: limitErrHint }),
+              },
+            });
+
+            if (Option.isNone(limitAnswer)) {
+              return yield* T3.stop(
+                `返工上限补救确认超时（分支 ${currentBranch}，提交 ${currentCommitSha ?? "unknown"} 已安全保留）：${reworkFindings.join("；")}`,
+              );
+            }
+
+            const decision = limitAnswer.value as {
+              readonly choice: string;
+              readonly reason?: string;
+            };
+
+            if (decision.choice === "abort") {
+              return yield* T3.stop(
+                `已达返工轮次上限（${cycle} 轮），用户确认中止（分支 ${currentBranch}，提交 ${currentCommitSha ?? "unknown"} 已安全保留）：${reworkFindings.join("；")}`,
+              );
+            }
+
+            if (decision.choice === "retry_same") {
+              if (!canAddCycle) {
+                limitErrHint = `已达最大可追加返工上限（${maxExtendableCycles} 轮），请选择带风险人工放行或中止后人工收尾。`;
+                continue;
+              }
+              cycleLimit = cycle + 1;
+              break;
+            }
+
+            if (decision.choice === "switch_model") {
+              if (!canAddCycle) {
+                limitErrHint = `已达最大可追加返工上限（${maxExtendableCycles} 轮），请选择带风险人工放行或中止后人工收尾。`;
+                continue;
+              }
+              const parsed = parseSwitchModelReason(decision.reason);
+              if (!parsed.ok) {
+                limitErrHint = parsed.err;
+                continue;
+              }
+              coderModel = parsed.model;
+              coderThread = undefined;
+              cycleLimit = cycle + 1;
+              break;
+            }
+
+            if (decision.choice === "switch_auditor") {
+              if (!canAddCycle) {
+                limitErrHint = `已达最大可追加返工上限（${maxExtendableCycles} 轮），请选择带风险人工放行或中止后人工收尾。`;
+                continue;
+              }
+              const parsed = parseSwitchModelReason(decision.reason);
+              if (!parsed.ok) {
+                limitErrHint = parsed.err;
+                continue;
+              }
+              const heteroCheck = isAuditorHeterogeneous(
+                parsed.model,
+                actualWriters,
+                actualWriterNormalizedModels,
+              );
+              if (!allowSelfDegraded && !heteroCheck.heterogeneous) {
+                limitErrHint =
+                  "所选终审模型曾参与写代码或与写入模型规范化名称相同，必须更换为独立异构模型。";
+                continue;
+              }
+              auditorModel = parsed.model;
+              auditorThread = undefined;
+              currentAuditMode = heteroCheck.heterogeneous ? "heterogeneous" : "self_degraded";
+              executionPlan = { ...executionPlan, auditMode: currentAuditMode };
+              reuseCurrentCommitForAudit = true;
+              cycleLimit = cycle + 1;
+              break;
+            }
+
+            if (decision.choice === "human_takeover") {
+              if (!canApproveWithRisks) {
+                limitErrHint =
+                  "当前分支尚未满足“工作树干净 + 实测通过”的最低交付底线，请先追加 1 轮返工或中止后手动处理。";
+                continue;
+              }
+              humanAuditOverrideSha = currentCommitSha;
+              humanOverrideFindings = [...reworkFindings];
+              approvedWithHumanOverride = true;
+              break;
+            }
+
+            limitErrHint = `收到未知补救选项：${decision.choice}`;
+          }
+
+          if (approvedWithHumanOverride) {
+            yield* publishBuildViewV2({
+              cycle,
+              fixRound: lastFixRound,
+              implementState: {
+                status: "completed",
+                ...(usedMergedSmallStep ? { label: "编码与精准自测" } : {}),
+                summary: latestBuildSummary,
+                threadId: coderThread?.threadId ?? null,
+                modelLabel: formatModelDisplay(coderModel),
+              },
+              ...(hasCE
+                ? {
+                    ceState: {
+                      status: "completed" as const,
+                      summary: `已将 ${ceChecklist.length} 个并发反例固化为永久自动防线并通过。`,
+                      threadId: coderThread?.threadId ?? null,
+                      modelLabel: formatModelDisplay(coderModel),
+                    },
+                  }
+                : {}),
+              ...(!usedMergedSmallStep
+                ? {
+                    verifyState: {
+                      status: "completed" as const,
+                      summary: "全部自动化检验与质量体检已通过。",
+                      threadId: coderThread?.threadId ?? null,
+                      modelLabel: formatModelDisplay(coderModel),
+                    },
+                  }
+                : {}),
+              auditState: {
+                status: "completed",
+                summary: `已达返工上限，用户已阅 ${humanOverrideFindings.length} 项终审意见并人工放行进入交付签收。`,
+                threadId: auditorThread?.threadId ?? null,
+                modelLabel: formatModelDisplay(auditorModel),
+              },
+            });
+            break;
+          }
         }
 
         yield* publishBuildViewV2({
@@ -7013,13 +7290,17 @@ const chiefStewardV2 = T3.workflow(
         executionPlan.effectiveTier === "small" &&
         !executionPlan.escalated &&
         currentAuditMode === "self_degraded";
+      const isHumanAuditOverride =
+        humanAuditOverrideSha !== null && humanAuditOverrideSha === currentCommitSha;
+      const auditSatisfiedForDelivery =
+        (auditPassedSha === currentCommitSha && latestAuditVerdict === "approved") ||
+        isHumanAuditOverride;
 
       if (
         !treeClean ||
         !isValidGitSha(currentCommitSha) ||
         runtimePassedSha !== currentCommitSha ||
-        auditPassedSha !== currentCommitSha ||
-        latestAuditVerdict !== "approved" ||
+        !auditSatisfiedForDelivery ||
         (hasCE && ceTestsPassedSha !== currentCommitSha) ||
         (!finalHeteroAllowed &&
           !isAuditorHeterogeneous(auditorModel, actualWriters, actualWriterNormalizedModels)
@@ -7111,16 +7392,32 @@ const chiefStewardV2 = T3.workflow(
         },
         {
           key: "audit",
-          label: isSelfDegraded ? "轻量同源终审（降级）" : "异构模型终审",
-          statusLabel: isSelfDegraded ? "同源快审提醒" : "一致通过",
-          detail: isSelfDegraded
-            ? "未配置异构模型，由同源模型完成只读 Diff 快审（建议人工快速抽检关键改动）"
-            : latestAuditHighlights[0] ?? "独立异构模型确认与定稿方案完全对齐",
-          passed: !isSelfDegraded,
+          label: isHumanAuditOverride
+            ? "异构终审（人工带风险放行）"
+            : isSelfDegraded
+              ? "轻量同源终审（降级）"
+              : "异构模型终审",
+          statusLabel: isHumanAuditOverride
+            ? `人工放行（含 ${humanOverrideFindings.length} 项保留意见）`
+            : isSelfDegraded
+              ? "同源快审提醒"
+              : "一致通过",
+          detail: isHumanAuditOverride
+            ? `已达返工上限，用户已阅 ${humanOverrideFindings.length} 项终审意见并手动确认放行进入签收（详见风险提示清单）`
+            : isSelfDegraded
+              ? "未配置异构模型，由同源模型完成只读 Diff 快审（建议人工快速抽检关键改动）"
+              : latestAuditHighlights[0] ?? "独立异构模型确认与定稿方案完全对齐",
+          passed: !isSelfDegraded && !isHumanAuditOverride,
         },
       ];
 
       const residualRisks: Array<string> = [];
+      if (isHumanAuditOverride) {
+        residualRisks.push(
+          `返工轮次已达上限，以下 ${humanOverrideFindings.length} 项终审意见由用户人工确认保留后进入签收：`,
+          ...humanOverrideFindings,
+        );
+      }
       if (isSelfDegraded) {
         residualRisks.push(
           "轻量任务未配置异构终审模型，本次终审以降级同源只读 Diff 快审方式放行，建议签收前快速复核关键逻辑。",
@@ -7162,9 +7459,11 @@ const chiefStewardV2 = T3.workflow(
       yield* writeViewChunks("report", reportBaseView, reportThreadIds);
 
       const signoffAsk = yield* T3.ask(guardStepName(`signoff/${settledCycle}`), {
-        title: isSelfDegraded
-          ? "验收集成完成（含同源降级快审提醒），请确认签收交付"
-          : "全部验收已绿灯，请确认签收交付",
+        title: isHumanAuditOverride
+          ? `已达返工上限并经人工放行（含 ${humanOverrideFindings.length} 项保留意见），请确认签收交付`
+          : isSelfDegraded
+            ? "验收集成完成（含同源降级快审提醒），请确认签收交付"
+            : "全部验收已绿灯，请确认签收交付",
         kind: "signoff",
         choices: [
           { value: "accept_pr", description: "满意，签收并保留分支准备提交评审" },
@@ -7260,11 +7559,10 @@ const chiefStewardV2 = T3.workflow(
               `Inv_EvidenceFreshnessAndGatedDelivery violated: disk git check failed (${finalDiskCheck.error ?? `clean=${String(finalDiskCheck.clean)} head=${String(finalDiskCheck.headSha)} expected=${currentCommitSha}`}).`,
             );
           }
-          if (
-            runtimePassedSha !== currentCommitSha ||
-            auditPassedSha !== currentCommitSha ||
-            latestAuditVerdict !== "approved"
-          ) {
+          const deliverAuditSatisfied =
+            (auditPassedSha === currentCommitSha && latestAuditVerdict === "approved") ||
+            (humanAuditOverrideSha !== null && humanAuditOverrideSha === currentCommitSha);
+          if (runtimePassedSha !== currentCommitSha || !deliverAuditSatisfied) {
             throw new Error(
               "Inv_EvidenceFreshnessAndGatedDelivery violated: stale verification SHA or unapproved verdict.",
             );

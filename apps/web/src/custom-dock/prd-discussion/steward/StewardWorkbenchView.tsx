@@ -1,5 +1,15 @@
 import type { EnvironmentId, ProjectId, WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
-import { ChevronDown, GitBranch, Plus, Users, X } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  Copy,
+  GitBranch,
+  Plus,
+  Users,
+  X,
+} from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../../components/ui/badge";
@@ -133,6 +143,7 @@ export function StewardWorkbenchView({
   const [configOpen, setConfigOpen] = useState(false);
   const [selectedTier, setSelectedTier] = useState<StewardRequestedTier>("auto");
   const [signoffSubmitting, setSignoffSubmitting] = useState(false);
+  const [copiedField, setCopiedField] = useState<"worktree" | "branch" | null>(null);
   const [selectedView, setSelectedView] = useState<StewardJourneyStage>(
     parsed?.currentJourneyStage ?? "align",
   );
@@ -145,6 +156,7 @@ export function StewardWorkbenchView({
   if (trackedRunId !== currentRunId) {
     setTrackedRunId(currentRunId);
     setSignoffSubmitting(false);
+    setCopiedField(null);
   }
 
   const phaseKey = `${currentRunId}::${parsed?.phase ?? "none"}`;
@@ -191,6 +203,21 @@ export function StewardWorkbenchView({
       parsed?.build?.baseRef ??
       parsed?.align?.baseRef ??
       null);
+
+  const effectiveWorktreePath = isComposing ? null : (parsed?.worktreePath ?? null);
+  const effectiveCommitSha = isComposing ? null : (parsed?.commitSha ?? null);
+  const stoppedReason = isComposing ? null : (parsed?.stopReason ?? null);
+  const lastThreadTarget = isComposing ? null : (parsed?.lastThreadTarget ?? null);
+  const isStoppedRun = !isComposing && activeRun !== null && currentPhase === "cancelled";
+
+  const copyToClipboard = async (field: "worktree" | "branch", text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+    } catch {
+      return;
+    }
+  };
 
   const activeDesignMember =
     parsed?.roster.find((m) => m.status === "running" && m.threadId !== null) ??
@@ -347,6 +374,91 @@ export function StewardWorkbenchView({
 
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both p-5">
         <div className="mx-auto flex max-w-5xl flex-col gap-4">
+          {isStoppedRun && (
+            <section
+              role="status"
+              data-steward-stopped-banner=""
+              className="flex flex-col gap-3 rounded-xl border border-destructive/35 bg-destructive/8 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <AlertTriangle className="size-4 shrink-0 text-destructive" />
+                  <span>{copy.stewardStoppedBannerTitle}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {effectiveBranch && <Badge variant="outline">{effectiveBranch}</Badge>}
+                  {effectiveCommitSha && (
+                    <Badge variant="secondary">{effectiveCommitSha.slice(0, 8)}</Badge>
+                  )}
+                </div>
+              </div>
+
+              <p data-steward-stopped-reason="" className="text-sm leading-relaxed text-foreground">
+                {stoppedReason ?? copy.stewardStoppedBannerDefaultReason}
+              </p>
+
+              {(effectiveBranch !== null || effectiveWorktreePath !== null) && (
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {copy.stewardStoppedBannerPreservedHint}
+                  {effectiveWorktreePath ? ` (${effectiveWorktreePath})` : ""}
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2">
+                {lastThreadTarget !== null && onOpenThread !== undefined && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-steward-stopped-open-thread=""
+                    onClick={() => onOpenThread(lastThreadTarget)}
+                  >
+                    <ArrowUpRight className="size-3.5" />
+                    {copy.stewardStoppedBannerOpenThreadBtn}
+                  </Button>
+                )}
+
+                {effectiveWorktreePath !== null && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-steward-stopped-copy-worktree=""
+                    onClick={() => void copyToClipboard("worktree", effectiveWorktreePath)}
+                  >
+                    {copiedField === "worktree" ? (
+                      <Check className="size-3.5" />
+                    ) : (
+                      <Copy className="size-3.5" />
+                    )}
+                    {copiedField === "worktree"
+                      ? copy.stewardReportCopiedBtn
+                      : copy.stewardStoppedBannerCopyWorktreeBtn}
+                  </Button>
+                )}
+
+                {effectiveBranch !== null && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    data-steward-stopped-copy-branch=""
+                    onClick={() => void copyToClipboard("branch", effectiveBranch)}
+                  >
+                    {copiedField === "branch" ? (
+                      <Check className="size-3.5" />
+                    ) : (
+                      <Copy className="size-3.5" />
+                    )}
+                    {copiedField === "branch"
+                      ? copy.stewardReportCopiedBtn
+                      : copy.stewardStoppedBannerCopyBranchBtn}
+                  </Button>
+                )}
+              </div>
+            </section>
+          )}
+
           {activeStage === "align" && (
             <StewardAlignPane
               environmentId={environmentId}

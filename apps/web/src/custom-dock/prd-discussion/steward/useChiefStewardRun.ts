@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { useDockCopy } from "../../host/panelContext";
+import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import {
   decodeStewardAlignQuestionOption,
   decodeStewardAlignViewOption,
@@ -110,6 +111,10 @@ export interface ParsedChiefStewardRun {
   readonly baseCommitSha: string | null;
   readonly activeSeatCount: number;
   readonly activeGate: StewardActiveGate | null;
+  readonly stopReason: string | null;
+  readonly worktreePath: string | null;
+  readonly commitSha: string | null;
+  readonly lastThreadTarget: StewardThreadOpenTarget | null;
   readonly activeThreadsByStep: ReadonlyMap<
     string,
     {
@@ -187,7 +192,9 @@ function derivePhase(params: {
   readonly designSkipped: boolean;
 }): StewardRunPhase {
   if (params.run.status === "completed") return "done";
-  if (params.run.status === "cancelled" || params.run.status === "stopped") return "cancelled";
+  if (params.run.status === "cancelled" || params.run.status === "stopped") {
+    return "cancelled";
+  }
 
   if (params.activeGate?.kind === "signoff" || params.report !== null) {
     return "report";
@@ -496,6 +503,42 @@ function parseChiefStewardRunDetail(input: {
     },
   ];
 
+  const stopReason =
+    typeof input.run.detail === "string" && input.run.detail.trim() !== ""
+      ? input.run.detail.trim()
+      : null;
+  const worktreePath = report?.worktreePath ?? build?.worktreePath ?? null;
+  const commitSha = report?.commitSha ?? build?.commitSha ?? null;
+
+  let lastThreadTarget: StewardThreadOpenTarget | null = null;
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i];
+    if (step?.threadId) {
+      lastThreadTarget = {
+        environmentId: step.environmentId
+          ? EnvironmentId.make(step.environmentId)
+          : input.environmentId,
+        threadId: ThreadId.make(step.threadId),
+        runId: input.run.runId,
+      };
+      break;
+    }
+  }
+  if (lastThreadTarget === null) {
+    const fallbackMember =
+      roster.find((m) => m.roleKind === "auditor" && m.threadId !== null) ??
+      roster.find((m) => m.roleKind === "coder" && m.threadId !== null) ??
+      roster.find((m) => m.threadId !== null) ??
+      null;
+    if (fallbackMember?.threadId) {
+      lastThreadTarget = {
+        environmentId: fallbackMember.environmentId,
+        threadId: fallbackMember.threadId,
+        runId: input.run.runId,
+      };
+    }
+  }
+
   return {
     run: input.run,
     detail: input.detail,
@@ -516,6 +559,10 @@ function parseChiefStewardRunDetail(input: {
     baseCommitSha,
     activeSeatCount: roster.length,
     activeGate,
+    stopReason,
+    worktreePath,
+    commitSha,
+    lastThreadTarget,
     activeThreadsByStep,
     roster,
   };

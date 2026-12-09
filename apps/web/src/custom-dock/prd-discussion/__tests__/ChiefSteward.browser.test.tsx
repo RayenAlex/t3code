@@ -2017,4 +2017,158 @@ describe("Chief Steward Workbench", () => {
     }
     expect(signals()).toHaveLength(4);
   });
+
+  it("renders rework-limit recovery actions (add cycle, switch auditor, accept risks) and stopped run banner with thread jump", async () => {
+    const buildPayload = {
+      cycle: 3,
+      fixRound: 0,
+      worktreePath: "/tmp/wt-d3f082a0c",
+      branch: "chief-steward/d3f082a0cdda",
+      commitSha: "a0771ffe705695ef7b898a79401af7b104c7de46",
+      workingTreeClean: true,
+      hasCounterexamples: false,
+      actualWriters: ["inst-1\0gemini-4-hydrogen"],
+      ceTestsPassedSha: null,
+      runtimePassedSha: "a0771ffe705695ef7b898a79401af7b104c7de46",
+      auditPassedSha: null,
+      steps: [
+        {
+          key: "implement",
+          status: "completed",
+          summary: "done",
+          threadId: CODER_THREAD,
+        },
+        {
+          key: "spec_audit",
+          status: "rework",
+          summary: "7 open findings",
+          threadId: AUDITOR_THREAD,
+        },
+      ],
+    };
+
+    const reworkStep = "recover/build/rework-limit/3/1";
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    setScene({
+      run: makeRun("waiting"),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a"] }),
+        agentStep("build/implement/3", "completed", CODER_THREAD),
+        agentStep("build/spec-audit/3", "completed", AUDITOR_THREAD),
+        ...viewSteps("build", 1, buildPayload, [CODER_THREAD, AUDITOR_THREAD]),
+      ],
+      questions: [
+        question(
+          reworkStep,
+          "recover",
+          "返工轮次已达上限（第 3/3 轮），请选择补救方式",
+          ["retry_same", "switch_model", "switch_auditor", "human_takeover", "abort"],
+          {
+            recoverStep: reworkStep,
+            failedStepPath: "build/rework-limit/3",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "返工轮次已达上限（第 3/3 轮）",
+            seatRole: "coder",
+            failureReason: "已连续 3 轮返工，异构终审仍未放行",
+            failedThreadId: AUDITOR_THREAD,
+            failedEnvironment: ENVIRONMENT_ID,
+            currentModel: { instanceId: "inst-1", model: "gemini-4-hydrogen" },
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+            recoverMode: "rework_exhausted",
+            blockingFindings: ["Finding A", "Finding B"],
+            canAddCycle: true,
+            canSwitchAuditor: true,
+            canApproveWithRisks: true,
+            auditorModel: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+            forbidAuditorModelKeys: ["inst-1\0gemini-4-hydrogen"],
+            branch: "chief-steward/d3f082a0cdda",
+            worktreePath: "/tmp/wt-d3f082a0c",
+            commitSha: "a0771ffe705695ef7b898a79401af7b104c7de46",
+          },
+        ),
+      ],
+    });
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const recoverCard = () => must(screen.container.querySelector("[data-steward-recover-card]"));
+    await expect
+      .element(recoverCard())
+      .toHaveAttribute("data-steward-recover-mode", "rework_exhausted");
+    expect(textOf(recoverCard())).toContain("Finding A");
+    expect(textOf(recoverCard())).toContain("chief-steward/d3f082a0cdda");
+
+    const switchAuditorBtn = () =>
+      must(
+        recoverCard().querySelector<HTMLButtonElement>(
+          '[data-steward-recover-choice="switch_auditor"]',
+        ),
+      );
+    expect(switchAuditorBtn().disabled).toBe(true);
+
+    const picker = must(recoverCard().querySelector<HTMLElement>("[data-prd-seat-model-trigger]"));
+    await userEvent.click(picker);
+    await page.getByRole("button", { name: "All", exact: true }).click();
+    await page.getByRole("option", { name: /GPT-6\.2-Sol/ }).click();
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+    expect(switchAuditorBtn().disabled).toBe(false);
+
+    await userEvent.click(switchAuditorBtn());
+    await userEvent.click(
+      must(
+        recoverCard().querySelector<HTMLButtonElement>(
+          '[data-steward-recover-choice="human_takeover"]',
+        ),
+      ),
+    );
+    expect(inputsOf("answer")).toEqual([
+      {
+        runId: STEWARD_RUN_ID,
+        name: reworkStep,
+        choice: "switch_auditor",
+        reason: '{"instanceId":"inst-1","model":"gpt-6.2-sol"}',
+      },
+      {
+        runId: STEWARD_RUN_ID,
+        name: reworkStep,
+        choice: "human_takeover",
+      },
+    ]);
+
+    setScene({
+      run: makeRun("stopped", {
+        endedAt: T1,
+        detail: "已达返工轮次上限（3 轮），用户确认中止",
+      }),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a"] }),
+        agentStep("build/implement/3", "completed", CODER_THREAD),
+        agentStep("build/spec-audit/3", "completed", AUDITOR_THREAD),
+        ...viewSteps("build", 1, buildPayload, [CODER_THREAD, AUDITOR_THREAD]),
+      ],
+      questions: [],
+    });
+    await refresh();
+
+    const stoppedBanner = must(screen.container.querySelector("[data-steward-stopped-banner]"));
+    expect(textOf(stoppedBanner)).toContain("已达返工轮次上限（3 轮），用户确认中止");
+    expect(textOf(stoppedBanner)).toContain("chief-steward/d3f082a0cdda");
+    expect(textOf(stoppedBanner)).toContain("a0771ffe");
+
+    const openThreadBtn = must(
+      stoppedBanner.querySelector<HTMLButtonElement>("[data-steward-stopped-open-thread]"),
+    );
+    await userEvent.click(openThreadBtn);
+    expect((router.navigate as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(0);
+  });
 });
