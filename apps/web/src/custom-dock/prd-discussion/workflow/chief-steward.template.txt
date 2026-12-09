@@ -439,10 +439,9 @@ function normalizePayload(payload: any) {
       ? payload.baseRef.trim()
       : DEFAULT_BASE_REF;
   const startFromOrigin = Boolean(payload?.startFromOrigin);
-  const agentTimeout =
-    typeof payload?.agentTimeout === "string" && payload.agentTimeout.trim() !== ""
-      ? payload.agentTimeout.trim()
-      : DEFAULT_AGENT_TIMEOUT;
+  const hasExplicitAgentTimeout =
+    typeof payload?.agentTimeout === "string" && payload.agentTimeout.trim() !== "";
+  const agentTimeout = hasExplicitAgentTimeout ? payload.agentTimeout.trim() : DEFAULT_AGENT_TIMEOUT;
   if (typeof Duration !== "undefined" && typeof Duration.fromInput === "function") {
     const parsed = Duration.fromInput(agentTimeout);
     if (typeof Option !== "undefined" && Option.isNone(parsed)) {
@@ -489,6 +488,7 @@ function normalizePayload(payload: any) {
     baseRef,
     startFromOrigin,
     agentTimeout,
+    hasExplicitAgentTimeout,
     drainSeconds,
     team: normalizeTeam(payload?.team),
     attachedThreads,
@@ -3673,6 +3673,98 @@ function resolveBaseGitContextOnDisk(
   };
 }
 
+function resolveV2AgentTimeout(
+  config: {
+    readonly agentTimeout: string;
+    readonly hasExplicitAgentTimeout?: boolean;
+  },
+  tier: StewardTierValue,
+  phase: "align" | "design" | "build" | "audit",
+): string {
+  if (config.hasExplicitAgentTimeout) {
+    return config.agentTimeout;
+  }
+  if (phase === "build") {
+    if (tier === "large") return "60 minutes";
+    if (tier === "medium") return "45 minutes";
+    return "30 minutes";
+  }
+  if (phase === "design" && tier === "large") {
+    return "40 minutes";
+  }
+  return config.agentTimeout;
+}
+
+function parseGitWorktreePorcelain(
+  raw: string,
+): ReadonlyArray<{
+  readonly worktreePath: string;
+  readonly branch: string | null;
+  readonly prunable: boolean;
+}> {
+  const entries: Array<{
+    readonly worktreePath: string;
+    readonly branch: string | null;
+    readonly prunable: boolean;
+  }> = [];
+  const blocks = raw.replace(/\r\n/g, "\n").split(/\n\n+/);
+  for (const block of blocks) {
+    let wtPath: string | null = null;
+    let branch: string | null = null;
+    let prunable = false;
+    for (const rawLine of block.split("\n")) {
+      const line = rawLine.trim();
+      if (line.startsWith("worktree ")) {
+        wtPath = line.slice("worktree ".length).trim();
+      } else if (line.startsWith("branch refs/heads/")) {
+        branch = line.slice("branch refs/heads/".length).trim();
+      } else if (line === "prunable" || line.startsWith("prunable ")) {
+        prunable = true;
+      }
+    }
+    if (wtPath && wtPath !== "") {
+      entries.push({ worktreePath: wtPath, branch, prunable });
+    }
+  }
+  return entries;
+}
+
+function findExistingWorktreeForBranchesOnDisk(
+  projectPath: string,
+  candidateBranches: ReadonlyArray<string>,
+): { readonly worktreePath: string; readonly branch: string } | null {
+  const cleanedCandidates = candidateBranches
+    .map((b) => b.trim())
+    .filter((b) => b !== "");
+  if (cleanedCandidates.length === 0) return null;
+
+  const injected = (globalThis as unknown as {
+    readonly __chiefStewardV2GitMock?: {
+      readonly findWorktreeForBranch?: (
+        cwd: string,
+        candidates: ReadonlyArray<string>,
+      ) => { readonly worktreePath: string; readonly branch: string } | null;
+    };
+  }).__chiefStewardV2GitMock;
+  if (injected && typeof injected.findWorktreeForBranch === "function") {
+    return injected.findWorktreeForBranch(projectPath, cleanedCandidates);
+  }
+
+  const raw = runGitInDir(projectPath, ["worktree", "list", "--porcelain"]);
+  if (!raw) return null;
+  const entries = parseGitWorktreePorcelain(raw);
+  const fsMod = getNodeBuiltin("node:fs");
+  for (const candidate of cleanedCandidates) {
+    const match = entries.find((entry) => !entry.prunable && entry.branch === candidate);
+    if (!match) continue;
+    if (fsMod && typeof fsMod.existsSync === "function" && !fsMod.existsSync(match.worktreePath)) {
+      continue;
+    }
+    return { worktreePath: match.worktreePath, branch: candidate };
+  }
+  return null;
+}
+
 function captureWorktreeBaseCommitOnDisk(
   targetWorktreePath: string,
   resolvedBaseRef: string,
@@ -4922,7 +5014,7 @@ const chiefStewardV2 = T3.workflow(
                 ? {
                     thread: activeThread,
                     brief,
-                    timeout: config.agentTimeout,
+                    timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                     returns: MediumDesignOutputSchema,
                   }
                 : {
@@ -4931,7 +5023,7 @@ const chiefStewardV2 = T3.workflow(
                     brief,
                     ...(activeModel !== undefined ? { model: activeModel } : {}),
                     workspace: { type: "root" },
-                    timeout: config.agentTimeout,
+                    timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                     returns: MediumDesignOutputSchema,
                   };
             },
@@ -5129,7 +5221,7 @@ const chiefStewardV2 = T3.workflow(
                     ? {
                         thread: activeThread,
                         brief,
-                        timeout: config.agentTimeout,
+                        timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                         returns: ProposalOutputSchema,
                       }
                     : {
@@ -5138,7 +5230,7 @@ const chiefStewardV2 = T3.workflow(
                         brief,
                         ...(activeModel !== undefined ? { model: activeModel } : {}),
                         workspace: { type: "root" },
-                        timeout: config.agentTimeout,
+                        timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                         returns: ProposalOutputSchema,
                       };
                 },
@@ -5196,7 +5288,7 @@ const chiefStewardV2 = T3.workflow(
                       ? {
                           thread: activeThread,
                           brief,
-                          timeout: config.agentTimeout,
+                          timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                           returns: CrossReviewOutputSchema,
                         }
                       : {
@@ -5205,7 +5297,7 @@ const chiefStewardV2 = T3.workflow(
                           brief,
                           ...(activeModel !== undefined ? { model: activeModel } : {}),
                           workspace: { type: "root" },
-                          timeout: config.agentTimeout,
+                          timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                           returns: CrossReviewOutputSchema,
                         };
                   },
@@ -5254,7 +5346,7 @@ const chiefStewardV2 = T3.workflow(
                     ? {
                         thread: activeThread,
                         brief,
-                        timeout: config.agentTimeout,
+                        timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                         returns: TlaAttemptOutputSchema,
                       }
                     : {
@@ -5263,7 +5355,7 @@ const chiefStewardV2 = T3.workflow(
                         brief,
                         ...(activeModel !== undefined ? { model: activeModel } : {}),
                         workspace: { type: "root" },
-                        timeout: config.agentTimeout,
+                        timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                         returns: TlaAttemptOutputSchema,
                       };
                 },
@@ -5317,7 +5409,7 @@ const chiefStewardV2 = T3.workflow(
                 ? {
                     thread: activeThread,
                     brief,
-                    timeout: config.agentTimeout,
+                    timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                     returns: DesignSynthesisOutputSchema,
                   }
                 : {
@@ -5326,7 +5418,7 @@ const chiefStewardV2 = T3.workflow(
                     brief,
                     ...(activeModel !== undefined ? { model: activeModel } : {}),
                     workspace: { type: "root" },
-                    timeout: config.agentTimeout,
+                    timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
                     returns: DesignSynthesisOutputSchema,
                   };
             },
@@ -5690,6 +5782,7 @@ const chiefStewardV2 = T3.workflow(
               .filter(Boolean)
               .join("\n\n");
 
+          const smallAttemptedBranches: Array<string> = [];
           const smallOutcome = (yield* runAgentWithRecover({
             baseStepName: `build/implement-verify/${cycle}`,
             stage: "轻量编码与精准自测",
@@ -5726,24 +5819,45 @@ const chiefStewardV2 = T3.workflow(
               }),
             buildOptions: ({ activeModel, activeThread, attempt }) => {
               const implVerifyBrief = buildSmallImplementVerifyBrief(activeModel);
+              const buildTimeout = resolveV2AgentTimeout(
+                config,
+                executionPlan.effectiveTier,
+                "build",
+              );
               if (activeThread !== undefined) {
                 return {
                   thread: activeThread,
                   brief: implVerifyBrief,
-                  timeout: config.agentTimeout,
+                  timeout: buildTimeout,
                   returns: BuildImplementVerifyOutputSchema,
                 };
               }
+              const reusableWorktree =
+                worktreePath === null && attempt > 0
+                  ? findExistingWorktreeForBranchesOnDisk(
+                      config.project,
+                      [...smallAttemptedBranches].reverse(),
+                    )
+                  : null;
               const attemptBranch =
                 attempt === 0 ? worktreeBranch : `${worktreeBranch}-r${attempt}`;
+              if (worktreePath === null && reusableWorktree === null) {
+                if (!smallAttemptedBranches.includes(attemptBranch)) {
+                  smallAttemptedBranches.push(attemptBranch);
+                }
+              }
               const worktreeBaseRef =
                 !config.startFromOrigin && isValidGitSha(initRecord.initialBaseCommitSha)
                   ? initRecord.initialBaseCommitSha!
                   : resolvedBaseRef;
+              const briefWithHandoff =
+                reusableWorktree !== null
+                  ? `【接力上下文】你正在接管前任编码官因超时或异常中断留下的现有隔离工作区（分支 ${reusableWorktree.branch}，路径 ${reusableWorktree.worktreePath}）。请先运行 git status 与 git diff 查看已有进度，在此基础上继续完成剩余改动、跑通验证并提交，切勿丢弃已有进度从零重写。\n\n${implVerifyBrief}`
+                  : implVerifyBrief;
               return {
                 project: config.project,
                 title: `编码官 · 编码与精准自测 C${cycle}`,
-                brief: implVerifyBrief,
+                brief: briefWithHandoff,
                 ...(activeModel !== undefined ? { model: activeModel } : {}),
                 workspace:
                   worktreePath !== null
@@ -5752,13 +5866,19 @@ const chiefStewardV2 = T3.workflow(
                         worktreePath,
                         branch: currentBranch,
                       }
-                    : {
-                        type: "worktree" as const,
-                        baseRef: worktreeBaseRef,
-                        branch: attemptBranch,
-                        ...(config.startFromOrigin ? { startFromOrigin: true } : {}),
-                      },
-                timeout: config.agentTimeout,
+                    : reusableWorktree !== null
+                      ? {
+                          type: "existing_worktree" as const,
+                          worktreePath: reusableWorktree.worktreePath,
+                          branch: reusableWorktree.branch,
+                        }
+                      : {
+                          type: "worktree" as const,
+                          baseRef: worktreeBaseRef,
+                          branch: attemptBranch,
+                          ...(config.startFromOrigin ? { startFromOrigin: true } : {}),
+                        },
+                timeout: buildTimeout,
                 returns: BuildImplementVerifyOutputSchema,
               };
             },
@@ -6026,6 +6146,7 @@ const chiefStewardV2 = T3.workflow(
               .filter(Boolean)
               .join("\n\n");
 
+          const implAttemptedBranches: Array<string> = [];
           const implOutcome = (yield* runAgentWithRecover({
             baseStepName: `build/implement/${cycle}`,
             stage: "隔离分支编码",
@@ -6059,24 +6180,45 @@ const chiefStewardV2 = T3.workflow(
               }),
             buildOptions: ({ activeModel, activeThread, attempt }) => {
               const implBrief = buildMediumLargeImplBrief(activeModel);
+              const buildTimeout = resolveV2AgentTimeout(
+                config,
+                executionPlan.effectiveTier,
+                "build",
+              );
               if (activeThread !== undefined) {
                 return {
                   thread: activeThread,
                   brief: implBrief,
-                  timeout: config.agentTimeout,
+                  timeout: buildTimeout,
                   returns: BuildImplementOutputSchema,
                 };
               }
+              const reusableWorktree =
+                worktreePath === null && attempt > 0
+                  ? findExistingWorktreeForBranchesOnDisk(
+                      config.project,
+                      [...implAttemptedBranches].reverse(),
+                    )
+                  : null;
               const attemptBranch =
                 attempt === 0 ? worktreeBranch : `${worktreeBranch}-r${attempt}`;
+              if (worktreePath === null && reusableWorktree === null) {
+                if (!implAttemptedBranches.includes(attemptBranch)) {
+                  implAttemptedBranches.push(attemptBranch);
+                }
+              }
               const worktreeBaseRef =
                 !config.startFromOrigin && isValidGitSha(initRecord.initialBaseCommitSha)
                   ? initRecord.initialBaseCommitSha!
                   : resolvedBaseRef;
+              const briefWithHandoff =
+                reusableWorktree !== null
+                  ? `【接力上下文】你正在接管前任编码官因超时或异常中断留下的现有隔离工作区（分支 ${reusableWorktree.branch}，路径 ${reusableWorktree.worktreePath}）。请先运行 git status 与 git diff 查看已有进度，在此基础上继续完成剩余改动、跑通验证并提交，切勿丢弃已有进度从零重写。\n\n${implBrief}`
+                  : implBrief;
               return {
                 project: config.project,
                 title: `编码官 · 隔离分支开发 C${cycle}`,
-                brief: implBrief,
+                brief: briefWithHandoff,
                 ...(activeModel !== undefined ? { model: activeModel } : {}),
                 workspace:
                   worktreePath !== null
@@ -6085,13 +6227,19 @@ const chiefStewardV2 = T3.workflow(
                         worktreePath,
                         branch: currentBranch,
                       }
-                    : {
-                        type: "worktree" as const,
-                        baseRef: worktreeBaseRef,
-                        branch: attemptBranch,
-                        ...(config.startFromOrigin ? { startFromOrigin: true } : {}),
-                      },
-                timeout: config.agentTimeout,
+                    : reusableWorktree !== null
+                      ? {
+                          type: "existing_worktree" as const,
+                          worktreePath: reusableWorktree.worktreePath,
+                          branch: reusableWorktree.branch,
+                        }
+                      : {
+                          type: "worktree" as const,
+                          baseRef: worktreeBaseRef,
+                          branch: attemptBranch,
+                          ...(config.startFromOrigin ? { startFromOrigin: true } : {}),
+                        },
+                timeout: buildTimeout,
                 returns: BuildImplementOutputSchema,
               };
             },
@@ -6185,12 +6333,17 @@ const chiefStewardV2 = T3.workflow(
                   );
                   return check.ok ? null : check.error;
                 }),
-              buildOptions: ({ activeModel, activeThread }) =>
-                activeThread !== undefined
+              buildOptions: ({ activeModel, activeThread }) => {
+                const buildTimeout = resolveV2AgentTimeout(
+                  config,
+                  executionPlan.effectiveTier,
+                  "build",
+                );
+                return activeThread !== undefined
                   ? {
                       thread: activeThread,
                       brief: ceBrief,
-                      timeout: config.agentTimeout,
+                      timeout: buildTimeout,
                       returns: BuildCeTestsOutputSchema,
                     }
                   : {
@@ -6203,9 +6356,10 @@ const chiefStewardV2 = T3.workflow(
                         worktreePath: worktreePath!,
                         branch: currentBranch,
                       },
-                      timeout: config.agentTimeout,
+                      timeout: buildTimeout,
                       returns: BuildCeTestsOutputSchema,
-                    },
+                    };
+              },
             })) as any;
 
             coderThread = ceOutcome.thread;
@@ -6272,29 +6426,30 @@ const chiefStewardV2 = T3.workflow(
               },
             });
 
-            const verifyBrief = [
-              `现在进行第 ${cycle} 轮运行时验证与项目质量体检（第 ${fixRound}/${MAX_RUNTIME_FIX} 次）。`,
-              `工作区：${worktreePath}（分支 ${currentBranch}，当前提交 ${currentCommitSha}）。`,
-              `必跑验证计划：${dynamicPlan.verifyPlan.join("、")}`,
-              hasCE
-                ? "注意：必须同时确保前面固化的 CE 反例单测全数通过（ceTestsIncludedPassed: true）。"
-                : "",
-              buildRoleDisciplinePromptBlock({
-                tier: executionPlan.effectiveTier,
-                phase: "build",
-                roleKind: "coder",
-                seatId: "coder",
-                model: coderModel,
-                seatPromptProfiles: config.seatPromptProfiles,
-                promptInjectScope: config.promptInjectScope,
-              }),
-              fixRound < MAX_RUNTIME_FIX
-                ? "如遇测试、类型、i18n 或 lint 失败，直接在隔离 worktree 内修复并 git commit 干净提交；若全部通过请设 passed: true 且 workingTreeClean: true。"
-                : "这是最后 1 轮自动修复机会，务必核实全部验证通过并保证工作树干净。",
-              formatInterjectionBriefBlock(),
-            ]
-              .filter(Boolean)
-              .join("\n\n");
+            const buildVerifyBrief = (activeModel: ModelSpecValue | undefined) =>
+              [
+                `现在进行第 ${cycle} 轮运行时验证与项目质量体检（第 ${fixRound}/${MAX_RUNTIME_FIX} 次）。`,
+                `工作区：${worktreePath}（分支 ${currentBranch}，当前提交 ${currentCommitSha}）。`,
+                `必跑验证计划：${dynamicPlan.verifyPlan.join("、")}`,
+                hasCE
+                  ? "注意：必须同时确保前面固化的 CE 反例单测全数通过（ceTestsIncludedPassed: true）。"
+                  : "",
+                buildRoleDisciplinePromptBlock({
+                  tier: executionPlan.effectiveTier,
+                  phase: "build",
+                  roleKind: "coder",
+                  seatId: "coder",
+                  model: activeModel,
+                  seatPromptProfiles: config.seatPromptProfiles,
+                  promptInjectScope: config.promptInjectScope,
+                }),
+                fixRound < MAX_RUNTIME_FIX
+                  ? "如遇测试、类型、i18n 或 lint 失败，直接在隔离 worktree 内修复并 git commit 干净提交；若全部通过请设 passed: true 且 workingTreeClean: true。"
+                  : "这是最后 1 轮自动修复机会，务必核实全部验证通过并保证工作树干净。",
+                formatInterjectionBriefBlock(),
+              ]
+                .filter(Boolean)
+                .join("\n\n");
 
             const verifyOutcome = (yield* runAgentWithRecover({
               baseStepName: `build/runtime-verify/${cycle}/${fixRound}`,
@@ -6320,12 +6475,18 @@ const chiefStewardV2 = T3.workflow(
                   );
                   return check.ok ? null : check.error;
                 }),
-              buildOptions: ({ activeModel, activeThread }) =>
-                activeThread !== undefined
+              buildOptions: ({ activeModel, activeThread }) => {
+                const verifyBrief = buildVerifyBrief(activeModel);
+                const buildTimeout = resolveV2AgentTimeout(
+                  config,
+                  executionPlan.effectiveTier,
+                  "build",
+                );
+                return activeThread !== undefined
                   ? {
                       thread: activeThread,
                       brief: verifyBrief,
-                      timeout: config.agentTimeout,
+                      timeout: buildTimeout,
                       returns: BuildRuntimeVerifyOutputSchema,
                     }
                   : {
@@ -6338,9 +6499,10 @@ const chiefStewardV2 = T3.workflow(
                         worktreePath: worktreePath!,
                         branch: currentBranch,
                       },
-                      timeout: config.agentTimeout,
+                      timeout: buildTimeout,
                       returns: BuildRuntimeVerifyOutputSchema,
-                    },
+                    };
+              },
             })) as any;
 
             coderThread = verifyOutcome.thread;
@@ -7223,6 +7385,9 @@ export const __chiefStewardInternal = {
   validateLargeAuditCoverage,
   evaluateAuditVerdictDecision,
   resolveBaseGitContextOnDisk,
+  resolveV2AgentTimeout,
+  parseGitWorktreePorcelain,
+  findExistingWorktreeForBranchesOnDisk,
   captureWorktreeBaseCommitOnDisk,
   inspectWorktreeDiffOnDisk,
   inspectWorktreeDiffNameOnlyOnDisk,

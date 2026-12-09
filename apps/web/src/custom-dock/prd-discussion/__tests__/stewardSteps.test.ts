@@ -1552,6 +1552,236 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         deliveredSha: HEAD_SHA,
         signoffChoice: "accept_local",
       });
+
+      const internal = evaluated.__chiefStewardInternal as unknown as {
+        readonly resolveV2AgentTimeout: (
+          config: { readonly agentTimeout: string; readonly hasExplicitAgentTimeout?: boolean },
+          tier: "small" | "medium" | "large",
+          phase: "align" | "design" | "build" | "audit",
+        ) => string;
+        readonly parseGitWorktreePorcelain: (raw: string) => ReadonlyArray<{
+          readonly worktreePath: string;
+          readonly branch: string | null;
+          readonly prunable: boolean;
+        }>;
+      };
+      expect(
+        internal.resolveV2AgentTimeout(
+          { agentTimeout: "30 minutes", hasExplicitAgentTimeout: false },
+          "small",
+          "build",
+        ),
+      ).toBe("30 minutes");
+      expect(
+        internal.resolveV2AgentTimeout(
+          { agentTimeout: "30 minutes", hasExplicitAgentTimeout: false },
+          "medium",
+          "build",
+        ),
+      ).toBe("45 minutes");
+      expect(
+        internal.resolveV2AgentTimeout(
+          { agentTimeout: "30 minutes", hasExplicitAgentTimeout: false },
+          "large",
+          "build",
+        ),
+      ).toBe("60 minutes");
+      expect(
+        internal.resolveV2AgentTimeout(
+          { agentTimeout: "30 minutes", hasExplicitAgentTimeout: false },
+          "large",
+          "design",
+        ),
+      ).toBe("40 minutes");
+      expect(
+        internal.resolveV2AgentTimeout(
+          { agentTimeout: "90 minutes", hasExplicitAgentTimeout: true },
+          "large",
+          "build",
+        ),
+      ).toBe("90 minutes");
+
+      expect(
+        internal.parseGitWorktreePorcelain(
+          [
+            "worktree /repo",
+            "HEAD 1111111111111111111111111111111111111111",
+            "branch refs/heads/main",
+            "",
+            "worktree /wt-dead",
+            "HEAD 1111111111111111111111111111111111111111",
+            "branch refs/heads/chief-steward/old",
+            "prunable gitdir file points to non-existent location",
+            "",
+            "worktree /wt-live",
+            "HEAD 2222222222222222222222222222222222222222",
+            "branch refs/heads/chief-steward/live",
+          ].join("\n"),
+        ),
+      ).toEqual([
+        { worktreePath: "/repo", branch: "main", prunable: false },
+        { worktreePath: "/wt-dead", branch: "chief-steward/old", prunable: true },
+        { worktreePath: "/wt-live", branch: "chief-steward/live", prunable: false },
+      ]);
+
+      const capturedImplOpts: Array<{
+        readonly step: string;
+        readonly timeout: string | undefined;
+        readonly workspace: Record<string, unknown> | undefined;
+        readonly brief: string | undefined;
+      }> = [];
+      g.__chiefStewardV2GitMock = {
+        ...(g.__chiefStewardV2GitMock as Record<string, unknown>),
+        findWorktreeForBranch: (_cwd: string, candidates: ReadonlyArray<string>) =>
+          candidates[0] ? { worktreePath: "/wt-preserved", branch: candidates[0] } : null,
+      };
+      currentAgentHandler = (name, opts) => {
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-al" },
+            value: {
+              summary: "medium recover reuse test",
+              goalPoints: ["goal 1"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              tlaScope: "",
+              verifyPlan: ["unit tests"],
+              planRationale: "medium",
+              scopeSignals: {
+                estimatedFiles: 4,
+                crossModule: false,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: false,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: false,
+                summary: "medium",
+              },
+            },
+          };
+        }
+        if (name === "design/proposal/1/arch-a") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-des" },
+            value: {
+              summary: "design ok",
+              implementationBrief: "implement cleanly",
+              risksFound: [],
+              needsBusinessDecision: false,
+            },
+          };
+        }
+        if (name === "build/implement/1") {
+          capturedImplOpts.push({
+            step: name,
+            timeout: opts.timeout as string | undefined,
+            workspace: opts.workspace as Record<string, unknown> | undefined,
+            brief: opts.brief as string | undefined,
+          });
+          return {
+            outcome: "failed",
+            reason: "timed out after 45m",
+            thread: { threadId: "th-coder-1" },
+          };
+        }
+        if (name === "build/implement/1/retry/1") {
+          capturedImplOpts.push({
+            step: name,
+            timeout: opts.timeout as string | undefined,
+            workspace: opts.workspace as Record<string, unknown> | undefined,
+            brief: opts.brief as string | undefined,
+          });
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-2" },
+            value: {
+              worktreePath: "/wt-preserved",
+              branch: (opts.workspace as { readonly branch: string }).branch,
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              summary: "resumed on existing worktree",
+              filesChanged: ["src/a.ts"],
+              subStepsSummary: [],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-2" },
+            value: {
+              passed: true,
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              ceTestsIncludedPassed: false,
+              summary: "ok",
+              scenarioChecks: [],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: HEAD_SHA,
+              summary: "ok",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: [],
+              requirementCoverage: [
+                { goalIndex: 0, status: "verified", evidenceFiles: ["src/a.ts"], note: "ok" },
+              ],
+            },
+          };
+        }
+        throw new Error(`Unexpected v2 recover agent step: ${name}`);
+      };
+      currentAskHandler = (name) => {
+        if (name === "align/confirm/1") return { choice: "confirm" };
+        if (name === "recover/build/implement/1/1") {
+          return {
+            choice: "switch_model",
+            reason: JSON.stringify({ instanceId: "inst-c", model: "glm-5.4" }),
+          };
+        }
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected v2 recover ask: ${name}`);
+      };
+      const resV2Recover = runSim(
+        v2.body(
+          {
+            requirement: "reuse worktree on model switch",
+            project: "/repo",
+            requestedTier: "medium",
+            baseRef: "main",
+            team: {
+              coder: { instanceId: "inst-a", model: "gemini-4-hydrogen" },
+              auditor: { instanceId: "inst-b", model: "gpt-6.2-sol" },
+            },
+          },
+          { id: "run-v2-recover-wt" },
+        ),
+      );
+      expect(resV2Recover).toMatchObject({
+        version: 2,
+        deliveredSha: HEAD_SHA,
+        signoffChoice: "accept_local",
+      });
+      expect(capturedImplOpts).toHaveLength(2);
+      expect(capturedImplOpts[0]?.timeout).toBe("45 minutes");
+      expect(capturedImplOpts[0]?.workspace?.type).toBe("worktree");
+      expect(capturedImplOpts[1]?.timeout).toBe("45 minutes");
+      expect(capturedImplOpts[1]?.workspace).toEqual({
+        type: "existing_worktree",
+        worktreePath: "/wt-preserved",
+        branch: capturedImplOpts[0]?.workspace?.branch,
+      });
+      expect(capturedImplOpts[1]?.brief).toContain("【接力上下文】");
     } finally {
       g.T3 = prevGlobals.T3;
       g.Effect = prevGlobals.Effect;
