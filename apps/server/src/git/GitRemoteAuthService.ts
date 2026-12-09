@@ -96,16 +96,6 @@ interface StoredRemoteAuthPermit {
 
 const isGitRemoteAuthPermitError = Schema.is(GitRemoteAuthPermitError);
 
-function urlHasEmbeddedUserinfo(rawUrl: string): boolean {
-  if (!/^https?:\/\//i.test(rawUrl.trim())) return false;
-  try {
-    const parsed = new URL(rawUrl.trim());
-    return parsed.username.length > 0 || parsed.password.length > 0;
-  } catch {
-    return true;
-  }
-}
-
 function extractWrappedPermitError(error: unknown): GitRemoteAuthPermitError | null {
   let current: unknown = error;
   const visited = new Set<unknown>();
@@ -823,10 +813,6 @@ const make = Effect.gen(function* () {
         enteredLocalCheckout = true;
       });
 
-      const needsStrippedUrlOverride = permit.canonicalTarget.rawConfiguredUrls.some((rawUrl) =>
-        urlHasEmbeddedUserinfo(rawUrl),
-      );
-
       const executeWithOptions = Effect.fn("executeWithOptions")(function* (
         remoteExecOptions: GitVcsDriver.GitRemoteExecutionOptions,
       ) {
@@ -844,9 +830,7 @@ const make = Effect.gen(function* () {
             : {}),
           ...(remoteExecOptions.overrideRemoteUrl
             ? { overrideRemoteUrl: remoteExecOptions.overrideRemoteUrl }
-            : needsStrippedUrlOverride
-              ? { overrideRemoteUrl: permit.canonicalTarget.strippedUrl }
-              : {}),
+            : {}),
           beforeRemoteExecution,
           onBeforeLocalCheckout,
         };
@@ -965,9 +949,22 @@ const make = Effect.gen(function* () {
                   }),
                 );
               }
+              const retryAliasOverride =
+                permit.canonicalTarget.transport === "http" ||
+                permit.canonicalTarget.transport === "https"
+                  ? transientCredentials.createStrippedRemoteOverride(
+                      permit.canonicalTarget.strippedUrl,
+                    )
+                  : null;
               return Effect.raceFirst(
                 executeWithOptions({
                   nonInteractive: true,
+                  ...(retryAliasOverride
+                    ? {
+                        overrideRemoteUrl: retryAliasOverride.overrideRemoteUrl,
+                        env: retryAliasOverride.env,
+                      }
+                    : {}),
                   previousRemoteAuthAttemptFailed: true,
                 }).pipe(
                   Effect.ensuring(

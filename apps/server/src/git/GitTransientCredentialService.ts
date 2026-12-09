@@ -82,6 +82,11 @@ const MAX_CREDENTIAL_DELIVERIES = 2;
 const CREDENTIAL_APPROVE_TIMEOUT_MS = 10_000;
 const MAX_IPC_BODY_BYTES = 16_384;
 
+export interface StrippedRemoteOverrideContext {
+  readonly overrideRemoteUrl: string;
+  readonly env: NodeJS.ProcessEnv;
+}
+
 export interface TransientCredentialExecutionContext {
   readonly gitArgsPrefix: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
@@ -142,13 +147,7 @@ function isHelperTrustDowngraded(
   if (expected === "trusted_available" && actual !== "trusted_available") {
     return true;
   }
-  if (
-    expected === "cache_only" &&
-    (actual === "plaintext_store" || actual === "untrusted_custom")
-  ) {
-    return true;
-  }
-  if (expected === "untrusted_custom" && actual === "plaintext_store") {
+  if (expected === "cache_only" && actual === "plaintext_store") {
     return true;
   }
   return false;
@@ -204,6 +203,7 @@ function encodeHttpJsonResponse(statusCode: number, payload: Record<string, unkn
 export class GitTransientCredentialService extends Context.Service<
   GitTransientCredentialService,
   {
+    readonly createStrippedRemoteOverride: (strippedUrl: string) => StrippedRemoteOverrideContext;
     readonly withTransientCredential: <A, E, R>(
       input: WithTransientCredentialInput,
       use: (ctx: TransientCredentialExecutionContext) => Effect.Effect<A, E, R>,
@@ -234,6 +234,52 @@ const make = Effect.gen(function* () {
     }
     return lock;
   };
+
+  const buildStrippedRemoteAliasOverride = (
+    strippedUrl: string,
+  ): {
+    readonly overrideRemoteUrl: string;
+    readonly urlRewriteEnv: NodeJS.ProcessEnv;
+  } => {
+    // Git applies `insteadOf`/`pushInsteadOf` only once per URL. Routing through a
+    // per-run alias mapped to `strippedUrl` prevents user-configured `insteadOf` rules
+    // from re-injecting old userinfo and keeps raw configured URLs (including query tokens)
+    // out of child process environment variables.
+    const overrideRemoteUrl = `t3-auth-target-${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString("hex")}:`;
+    const urlRewriteEnv: NodeJS.ProcessEnv = {};
+    const mergedForRewrite = { ...hostEnv };
+    Object.assign(
+      urlRewriteEnv,
+      gitConfigEnv(
+        mergedForRewrite,
+        `url.${strippedUrl}.insteadOf`,
+        overrideRemoteUrl,
+        hostPlatform,
+      ),
+    );
+    Object.assign(
+      urlRewriteEnv,
+      gitConfigEnv(
+        { ...mergedForRewrite, ...urlRewriteEnv },
+        `url.${strippedUrl}.pushInsteadOf`,
+        overrideRemoteUrl,
+        hostPlatform,
+      ),
+    );
+    return { overrideRemoteUrl, urlRewriteEnv };
+  };
+
+  const createStrippedRemoteOverride: GitTransientCredentialService["Service"]["createStrippedRemoteOverride"] =
+    (strippedUrl) => {
+      const { overrideRemoteUrl, urlRewriteEnv } = buildStrippedRemoteAliasOverride(strippedUrl);
+      return {
+        overrideRemoteUrl,
+        env: {
+          ...unsetInheritedTraceEnv(hostEnv, hostPlatform),
+          ...urlRewriteEnv,
+        },
+      };
+    };
 
   const withTransientCredential: GitTransientCredentialService["Service"]["withTransientCredential"] =
     <A, E, R>(
@@ -427,30 +473,8 @@ const make = Effect.gen(function* () {
             helperCommand = `!${quoteShSingle(nodeExec)} ${quoteShSingle(normalizedScript)}`;
           }
 
-          // Git applies `insteadOf`/`pushInsteadOf` only once per URL. Routing through a
-          // per-run alias mapped to `strippedUrl` prevents user-configured `insteadOf` rules
-          // from re-injecting old userinfo and keeps raw configured URLs (including query tokens)
-          // out of child process environment variables.
-          const overrideRemoteUrl = `t3-auth-target-${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString("hex")}:`;
-          const urlRewriteEnv: NodeJS.ProcessEnv = {};
-          const mergedForRewrite = { ...hostEnv };
-          Object.assign(
-            urlRewriteEnv,
-            gitConfigEnv(
-              mergedForRewrite,
-              `url.${input.strippedUrl}.insteadOf`,
-              overrideRemoteUrl,
-              hostPlatform,
-            ),
-          );
-          Object.assign(
-            urlRewriteEnv,
-            gitConfigEnv(
-              { ...mergedForRewrite, ...urlRewriteEnv },
-              `url.${input.strippedUrl}.pushInsteadOf`,
-              overrideRemoteUrl,
-              hostPlatform,
-            ),
+          const { overrideRemoteUrl, urlRewriteEnv } = buildStrippedRemoteAliasOverride(
+            input.strippedUrl,
           );
 
           const env: NodeJS.ProcessEnv = {
@@ -537,7 +561,13 @@ const make = Effect.gen(function* () {
             return "failed";
           }
           if (hostConfig.helperScope !== input.helperScope) {
-            return "scope_changed";
+            // Refuse to silently save when helperScope changed mid-flight; reuse `failed`
+            // on the wire to stay compatible with older clients decoding the closed enum.
+            yield* Effect.logWarning(
+              "Skipping Git credential persistence because host credential helper scope changed.",
+              { expectedScope: input.helperScope, actualScope: hostConfig.helperScope },
+            );
+            return "failed";
           }
 
           const verifiedScope = hostConfig.helperScope;
@@ -677,6 +707,7 @@ const make = Effect.gen(function* () {
     });
 
   return GitTransientCredentialService.of({
+    createStrippedRemoteOverride,
     withTransientCredential,
     persistHostCredential,
   });

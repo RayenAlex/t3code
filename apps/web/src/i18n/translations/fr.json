@@ -13225,12 +13225,6 @@
     "."
   ],
   "beec880f56e5356c": "Host helper stores plaintext credentials on disk.",
-  "b21225959539f038": [
-    "L'hôte utilise un assistant d'identifiants personnalisé ou non vérifié (peut stocker en clair) et s'applique à tout l'hôte ",
-    ["host"],
-    "."
-  ],
-  "9340f5f482dea173": "L'hôte utilise un assistant d'identifiants personnalisé ou non vérifié (peut stocker en clair).",
   "e931e0322f9c7f4b": "Host helper caches credentials in memory temporarily for future runs.",
   "c479958c5dadffdd": [
     "Applies to the entire host ",
@@ -13305,7 +13299,6 @@
   "3274546b305e84ae": "Credentials were saved to the host credential helper.",
   "cdacc080dd6ce53c": "Used for this run only because no host credential helper is configured.",
   "04363c3dde8a0851": "Used for this run only because this connection lacks permission to update settings.",
-  "c5c13292f7f88cf2": "L'action a réussi, mais l'enregistrement des identifiants a été ignoré car la portée de l'assistant de l'hôte a changé.",
   "0a97349d3c7b1589": "Action succeeded, though saving credentials to the host helper failed.",
   "39d1c5f083c9ea4f": "Action succeeded, though saving credentials to the host helper timed out.",
   "2777e2885a97e1b7": "Refus d’envoyer les identifiants sur une connexion distante non chiffrée. Utilisez HTTPS, WSS, T3 Connect ou le bouclage local.",

@@ -242,6 +242,7 @@ import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import {
   deriveConnectionSecurityContext,
+  extractTailscaleServeHostFromDirectEndpoints,
   layerWsRpc,
   sameProvidersIgnoringCheckedAt,
   subscribeOrchestrationV2Shell,
@@ -7693,7 +7694,7 @@ it("derives transport confidentiality without trusting spoofed forwarded headers
   );
 
   // Even when Tailscale Serve is enabled, arbitrary loopback `x-forwarded-proto: https` without
-  // authentic Tailscale Serve entry headers (Tailscale IP, identity header, and *.ts.net host)
+  // authentic Tailscale Serve entry headers (Tailscale IP and *.ts.net host)
   // must remain non-confidential.
   assert.isFalse(
     deriveConnectionSecurityContext(
@@ -7758,7 +7759,8 @@ it("derives transport confidentiality without trusting spoofed forwarded headers
       { tailscaleServeEnabled: true, tailscaleServeHost: "box.tailnet.ts.net" },
     ).isTransportConfidential,
   );
-  // Authentic Tailscale Serve request is confidential only when Tailscale Serve is enabled.
+  // Authentic Tailscale Serve request (including tagged devices without Tailscale-User-* headers)
+  // is confidential only when Tailscale Serve is enabled.
   const authenticTailscaleReq = makeReq({
     remoteAddress: "127.0.0.1",
     headers: {
@@ -7781,6 +7783,76 @@ it("derives transport confidentiality without trusting spoofed forwarded headers
       {
         tailscaleServeEnabled: true,
         tailscaleServeHost: "box.tailnet.ts.net",
+      },
+    ).isTransportConfidential,
+  );
+
+  // Tailscale tagged device requests omit Tailscale-User-Login / Tailscale-User-Name.
+  const taggedTailscaleReq = makeReq({
+    remoteAddress: "127.0.0.1",
+    headers: {
+      host: "box.tailnet.ts.net",
+      "x-forwarded-for": "fd7a:115c:a1e0::42",
+      "x-forwarded-proto": "https",
+    },
+  });
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      taggedTailscaleReq,
+      baseSession,
+      "linux",
+      {},
+      {
+        tailscaleServeEnabled: true,
+        tailscaleServeHost: "box.tailnet.ts.net",
+      },
+    ).isTransportConfidential,
+  );
+  // Conflicting proxy headers still reject Tailscale Serve requests.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: {
+          host: "box.tailnet.ts.net",
+          "x-forwarded-for": "100.64.0.2",
+          "x-forwarded-proto": "https",
+          via: "1.1 proxy",
+        },
+      }),
+      baseSession,
+      "linux",
+      {},
+      {
+        tailscaleServeEnabled: true,
+        tailscaleServeHost: "box.tailnet.ts.net",
+      },
+    ).isTransportConfidential,
+  );
+
+  // DirectEndpoints often lists a bound HTTP tailnet IP before the HTTPS *.ts.net Serve entry;
+  // only the HTTPS *.ts.net Serve host may be selected for host matching.
+  const resolvedServeHost = extractTailscaleServeHostFromDirectEndpoints([
+    { kind: "lan", httpBaseUrl: "http://192.168.1.20:3773/" },
+    { kind: "tailnet", httpBaseUrl: "http://100.64.0.5:3773/" },
+    { kind: "tailnet", httpBaseUrl: "https://box.tailnet.ts.net/" },
+  ]);
+  assert.strictEqual(resolvedServeHost, "box.tailnet.ts.net");
+  assert.isUndefined(
+    extractTailscaleServeHostFromDirectEndpoints([
+      { kind: "tailnet", httpBaseUrl: "http://100.64.0.5:3773/" },
+      { kind: "tailnet", httpBaseUrl: "https://not-tailscale.example.com/" },
+    ]),
+  );
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      taggedTailscaleReq,
+      baseSession,
+      "linux",
+      {},
+      {
+        tailscaleServeEnabled: true,
+        tailscaleServeHost: resolvedServeHost,
       },
     ).isTransportConfidential,
   );
@@ -7831,6 +7903,48 @@ it("derives transport confidentiality without trusting spoofed forwarded headers
       makeReq({
         remoteAddress: "127.0.0.1",
         headers: { host: "localhost:3773", origin: "http://192.168.1.20:5173" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+
+  // WSL NAT Desktop connects directly from the host to the WSL virtual NIC over non-loopback HTTP
+  // with a desktop-bootstrap session and no reverse-proxy forwarding headers.
+  const desktopWslNat = deriveConnectionSecurityContext(
+    makeReq({
+      remoteAddress: "172.24.16.1",
+      headers: { host: "172.24.16.2:3773", origin: "http://172.24.16.2:3773" },
+    }),
+    desktopSession,
+    "linux",
+    {},
+  );
+  assert.isTrue(desktopWslNat.isTransportConfidential);
+  assert.isFalse(desktopWslNat.isDesktopLocal);
+
+  // Proxied desktop-bootstrap requests and non-desktop private-network plaintext clients remain rejected.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "172.24.16.1",
+        headers: {
+          host: "172.24.16.2:3773",
+          "x-forwarded-for": "203.0.113.10",
+          "x-forwarded-proto": "https",
+        },
+      }),
+      desktopSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "172.24.16.1",
+        headers: { host: "172.24.16.2:3773" },
       }),
       baseSession,
       "linux",

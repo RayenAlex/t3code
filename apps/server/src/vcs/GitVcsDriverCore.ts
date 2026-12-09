@@ -5597,13 +5597,24 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
     return refName.slice(prefix.length, refName.length - suffix.length);
   };
 
+  const normalizeRefspecRef = (rawRef: string): string => {
+    if (rawRef.startsWith("refs/")) return rawRef;
+    if (
+      rawRef.startsWith("heads/") ||
+      rawRef.startsWith("tags/") ||
+      rawRef.startsWith("remotes/") ||
+      rawRef.startsWith("notes/")
+    ) {
+      return `refs/${rawRef}`;
+    }
+    return `refs/heads/${rawRef}`;
+  };
+
   const resolveRemoteTrackingRefsForPush = (
     remoteBranch: string,
     fetchRefspecs: ReadonlyArray<string>,
   ): ReadonlyArray<string> => {
-    const remoteFullRef = remoteBranch.startsWith("refs/")
-      ? remoteBranch
-      : `refs/heads/${remoteBranch}`;
+    const remoteFullRef = normalizeRefspecRef(remoteBranch);
     const negativePatterns: string[] = [];
     const positiveSpecs: Array<{ readonly src: string; readonly dst: string }> = [];
 
@@ -5613,9 +5624,7 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (trimmed.startsWith("^")) {
         const negPattern = trimmed.slice(1).trim();
         if (negPattern.length > 0) {
-          negativePatterns.push(
-            negPattern.startsWith("refs/") ? negPattern : `refs/heads/${negPattern}`,
-          );
+          negativePatterns.push(normalizeRefspecRef(negPattern));
         }
         continue;
       }
@@ -5623,10 +5632,12 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       const colonIdx = withoutForce.indexOf(":");
       if (colonIdx <= 0) continue;
       const rawSrc = withoutForce.slice(0, colonIdx);
-      const dst = withoutForce.slice(colonIdx + 1);
-      if (rawSrc.length === 0 || dst.length === 0) continue;
-      const src = rawSrc.startsWith("refs/") ? rawSrc : `refs/heads/${rawSrc}`;
-      positiveSpecs.push({ src, dst });
+      const rawDst = withoutForce.slice(colonIdx + 1);
+      if (rawSrc.length === 0 || rawDst.length === 0) continue;
+      positiveSpecs.push({
+        src: normalizeRefspecRef(rawSrc),
+        dst: normalizeRefspecRef(rawDst),
+      });
     }
 
     for (const negPattern of negativePatterns) {
@@ -5635,7 +5646,6 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       }
     }
 
-    const mappedRefs = new Set<string>();
     for (const { src, dst } of positiveSpecs) {
       const srcHasStar = src.includes("*");
       const dstHasStar = dst.includes("*");
@@ -5644,10 +5654,11 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
       if (matched === null) continue;
       const resolvedDst = srcHasStar ? dst.replace("*", matched) : dst;
       if (resolvedDst.startsWith("refs/")) {
-        mappedRefs.add(resolvedDst);
+        // Native `git push <remote>` updates only the first matching positive fetch refspec.
+        return [resolvedDst];
       }
     }
-    return [...mappedRefs];
+    return [];
   };
 
   const resolvePinnedPushSource = Effect.fnUntraced(function* (
@@ -6408,6 +6419,46 @@ export const makeGitVcsDriverCore = Effect.fn("makeGitVcsDriverCore")(function* 
           stdoutLength: mergeResult.stdout.length,
           stderrLength: mergeResult.stderr.length,
         });
+      }
+      // Native `git pull --ff-only` updates initialized submodules when `submodule.recurse=true`,
+      // whereas plain `git merge --ff-only` does not touch submodule working trees.
+      const submoduleRecurse = yield* runGitStdout(
+        "GitVcsDriver.pullCurrentBranch.submoduleRecurse",
+        cwd,
+        ["config", "--type=bool", "submodule.recurse"],
+        true,
+      ).pipe(
+        Effect.map((stdout) => stdout.trim().toLowerCase() === "true"),
+        Effect.orElseSucceed(() => false),
+      );
+      if (submoduleRecurse) {
+        const submoduleUpdateArgs = ["submodule", "update", "--recursive"];
+        const submoduleUpdateResult = yield* executeGitWithStableDiagnostics(
+          "GitVcsDriver.pullCurrentBranch.pull",
+          cwd,
+          submoduleUpdateArgs,
+          {
+            timeoutMs: null,
+            appendTruncationMarker: true,
+            allowNonZeroExit: true,
+            env: remoteInteractiveEnv(execOptions),
+          },
+        );
+        if (submoduleUpdateResult.exitCode !== 0) {
+          const reason = classifyGitFailure(submoduleUpdateResult.stderr);
+          return yield* new GitCommandError({
+            ...gitCommandContext({
+              operation: "GitVcsDriver.pullCurrentBranch.pull",
+              cwd,
+              args: submoduleUpdateArgs,
+            }),
+            ...(reason === null ? {} : { reason }),
+            detail: fetchFailureDetail(submoduleUpdateResult.stderr) ?? "git pull failed",
+            exitCode: submoduleUpdateResult.exitCode,
+            stdoutLength: submoduleUpdateResult.stdout.length,
+            stderrLength: submoduleUpdateResult.stderr.length,
+          });
+        }
       }
     } else {
       // Local upstream (`.`) has no network transfer; protect the working-tree checkout and

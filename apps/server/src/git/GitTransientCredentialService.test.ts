@@ -685,7 +685,7 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
 
         // (C) Scope widening race: two path-scoped saves on the same host (repo-a, repo-b)
         // while `credential.useHttpPath` flips from true -> false mid-flight.
-        // Host lock serializes them and live helperScope check returns "scope_changed" without writing host-wide creds.
+        // Host lock serializes them and live helperScope check returns "failed" without writing host-wide creds.
         const escapedStore = credStoreFile.replaceAll("\\", "/");
         yield* fs.writeFileString(
           gitConfigGlobal,
@@ -742,7 +742,7 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
             );
 
             // Save B was prompted with path scope ("team/repo-b"), must serialize behind save A
-            // and reject with "scope_changed" instead of silently writing a host-wide credential.
+            // and reject with "failed" instead of silently writing a host-wide credential.
             const saveBFiber = yield* credSvc
               .persistHostCredential({
                 protocol: "https",
@@ -762,7 +762,7 @@ it.layer(basePlatform)("GitTransientCredentialService", (it) => {
               Fiber.join(saveBFiber),
             ]);
             assert.strictEqual(resA, "submitted");
-            assert.strictEqual(resB, "scope_changed");
+            assert.strictEqual(resB, "failed");
           }).pipe(Effect.provide(scopeRaceLayer)),
         );
 

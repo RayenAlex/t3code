@@ -2092,21 +2092,61 @@ export interface WsConnectionSecurityContext {
   readonly isTransportConfidential: boolean;
 }
 
-function isLoopbackIpv4(address: string): boolean {
-  if (!address.startsWith("127.")) return false;
+function parseIpv4Octets(address: string): readonly [number, number, number, number] | null {
   const parts = address.split(".");
-  if (parts.length !== 4) return false;
-  return parts.every((part) => {
-    if (!/^\d{1,3}$/.test(part)) return false;
+  if (parts.length !== 4) return null;
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d{1,3}$/.test(part)) return null;
     const octet = Number(part);
-    return octet >= 0 && octet <= 255;
-  });
+    if (octet < 0 || octet > 255) return null;
+    octets.push(octet);
+  }
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
+}
+
+function isLoopbackIpv4(address: string): boolean {
+  const octets = parseIpv4Octets(address);
+  return octets !== null && octets[0] === 127;
 }
 
 function isLoopbackAddress(address: string | undefined): boolean {
   if (!address) return false;
   const normalized = address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
   return isLoopbackIpv4(normalized) || normalized === "::1";
+}
+
+function isLocalOrPrivateIpv4(address: string): boolean {
+  const octets = parseIpv4Octets(address);
+  if (octets === null) return false;
+  return (
+    octets[0] === 127 ||
+    octets[0] === 10 ||
+    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
+    (octets[0] === 192 && octets[1] === 168) ||
+    (octets[0] === 169 && octets[1] === 254)
+  );
+}
+
+function isLocalOrPrivateIpAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  const trimmed = address.trim().toLowerCase();
+  if (trimmed.length === 0) return false;
+  const unwrapped =
+    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+  const withoutZone = unwrapped.includes("%")
+    ? unwrapped.slice(0, unwrapped.indexOf("%"))
+    : unwrapped;
+  const ipv4Candidate = withoutZone.startsWith("::ffff:")
+    ? withoutZone.slice("::ffff:".length)
+    : withoutZone;
+  if (isLocalOrPrivateIpv4(ipv4Candidate)) return true;
+  if (withoutZone === "::1") return true;
+  if (!withoutZone.includes(":")) return false;
+  const firstHextetToken = withoutZone.split(":", 1)[0] ?? "";
+  if (!/^[\da-f]{1,4}$/.test(firstHextetToken)) return false;
+  const firstHextet = Number.parseInt(firstHextetToken, 16);
+  return (firstHextet & 0xfe00) === 0xfc00 || (firstHextet & 0xffc0) === 0xfe80;
 }
 
 function extractHostnameFromHostHeader(rawHost: string): string {
@@ -2134,6 +2174,13 @@ function isLoopbackHostHeader(request: HttpServerRequest.HttpServerRequest): boo
   return isLoopbackHostOrHostname(extractHostnameFromHostHeader(rawHost));
 }
 
+function isPrivateOrLoopbackHostHeader(request: HttpServerRequest.HttpServerRequest): boolean {
+  const rawHost = request.headers.host;
+  if (typeof rawHost !== "string" || rawHost.trim().length === 0) return false;
+  const hostname = extractHostnameFromHostHeader(rawHost);
+  return isLoopbackHostOrHostname(hostname) || isLocalOrPrivateIpAddress(hostname);
+}
+
 function isSafeLoopbackOriginOrAbsent(request: HttpServerRequest.HttpServerRequest): boolean {
   const rawOrigin = request.headers.origin;
   if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) return true;
@@ -2144,6 +2191,24 @@ function isSafeLoopbackOriginOrAbsent(request: HttpServerRequest.HttpServerReque
     }
     if (parsed.protocol !== "http:") return false;
     return isLoopbackHostOrHostname(parsed.hostname.replace(/^\[|\]$/g, ""));
+  } catch {
+    return false;
+  }
+}
+
+function isSafePrivateOrLoopbackOriginOrAbsent(
+  request: HttpServerRequest.HttpServerRequest,
+): boolean {
+  const rawOrigin = request.headers.origin;
+  if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) return true;
+  try {
+    const parsed = new URL(rawOrigin);
+    if (parsed.protocol === "https:" || parsed.protocol === "file:" || parsed.protocol === "app:") {
+      return true;
+    }
+    if (parsed.protocol !== "http:") return false;
+    const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
+    return isLoopbackHostOrHostname(hostname) || isLocalOrPrivateIpAddress(hostname);
   } catch {
     return false;
   }
@@ -2170,16 +2235,8 @@ function readTrimmedHeader(
 }
 
 function isTailscaleCgnatIpv4(address: string): boolean {
-  const parts = address.split(".");
-  if (parts.length !== 4) return false;
-  const octets: number[] = [];
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return false;
-    const octet = Number(part);
-    if (octet < 0 || octet > 255) return false;
-    octets.push(octet);
-  }
-  return octets[0] === 100 && octets[1]! >= 64 && octets[1]! <= 127;
+  const octets = parseIpv4Octets(address);
+  return octets !== null && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
 }
 
 function isTailscaleIpAddress(raw: string): boolean {
@@ -2227,6 +2284,28 @@ function isValidTailscaleServeHost(
   const expected = normalizeHostAuthority(expectedServeHost);
   if (!expected) return false;
   return parsed.hostname === expected.hostname && parsed.port === expected.port;
+}
+
+export function extractTailscaleServeHostFromDirectEndpoints(
+  endpoints: ReadonlyArray<ServerDirectEndpoint>,
+): string | undefined {
+  for (const entry of endpoints) {
+    if (entry.kind !== "tailnet") continue;
+    try {
+      const parsed = new URL(entry.httpBaseUrl);
+      const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
+      if (
+        parsed.protocol === "https:" &&
+        hostname.endsWith(".ts.net") &&
+        hostname.length > ".ts.net".length
+      ) {
+        return parsed.host.toLowerCase();
+      }
+    } catch {
+      continue;
+    }
+  }
+  return undefined;
 }
 
 function isCloudflareHttpsVisitor(rawCfVisitor: string | null): boolean {
@@ -2292,9 +2371,19 @@ export function deriveConnectionSecurityContext(
     isLoopbackHostHeader(request) && isSafeLoopbackOriginOrAbsent(request);
   const isDirectTls = request.protocol === "https" || Boolean(source?.socket?.encrypted);
   const isDirectLoopback = isLoopback && !hasProxyHeaders && hasLocalEndpointHeaders;
+  // WSL NAT desktop backends listen on a private virtual NIC rather than loopback while still
+  // connecting directly from the local host with a desktop-bootstrap session and no proxy headers.
+  const isDirectDesktopBootstrap =
+    session.subject === "desktop-bootstrap" &&
+    !hasProxyHeaders &&
+    isLocalOrPrivateIpAddress(peer) &&
+    isPrivateOrLoopbackHostHeader(request) &&
+    isSafePrivateOrLoopbackOriginOrAbsent(request);
 
   const isDesktopLocal =
-    isDirectLoopback && session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT && hasGuiDisplay;
+    (isDirectLoopback || isDirectDesktopBootstrap) &&
+    session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT &&
+    hasGuiDisplay;
 
   const rawForwardedProto = readTrimmedHeader(request, "x-forwarded-proto");
   const isSingleHopHttpsForwardedProto = rawForwardedProto?.toLowerCase() === "https";
@@ -2304,15 +2393,11 @@ export function deriveConnectionSecurityContext(
   const rawCfRay = readTrimmedHeader(request, "cf-ray");
   const rawCfConnectingIp = readTrimmedHeader(request, "cf-connecting-ip");
   const rawCfVisitor = readTrimmedHeader(request, "cf-visitor");
-  const hasTailscaleIdentityHeader =
-    readTrimmedHeader(request, "tailscale-user-login") !== null ||
-    readTrimmedHeader(request, "tailscale-user-name") !== null;
   const effectiveForwardedHost =
     readTrimmedHeader(request, "x-forwarded-host") ?? readTrimmedHeader(request, "host");
 
-  // Tailscale Serve terminates TLS on loopback, injects single-hop Tailscale IP + identity
-  // headers, and serves on the tailnet `*.ts.net` host. Never trust arbitrary loopback
-  // `X-Forwarded-Proto: https` alone.
+  // Tailscale Serve terminates TLS on loopback, injects a single-hop Tailscale IP, and serves on
+  // the tailnet `*.ts.net` host (tagged devices omit Tailscale-User-* identity headers).
   const isTrustedTailscaleServeProxy =
     options?.tailscaleServeEnabled === true &&
     isLoopback &&
@@ -2324,7 +2409,6 @@ export function deriveConnectionSecurityContext(
     rawCfVisitor === null &&
     rawForwardedFor !== null &&
     isTailscaleIpAddress(rawForwardedFor) &&
-    hasTailscaleIdentityHeader &&
     isValidTailscaleServeHost(effectiveForwardedHost, options.tailscaleServeHost) &&
     isHttpsOriginOrAbsent(request);
 
@@ -2340,7 +2424,11 @@ export function deriveConnectionSecurityContext(
     isHttpsOriginOrAbsent(request);
 
   const isTransportConfidential =
-    isDirectTls || isDirectLoopback || isTrustedTailscaleServeProxy || isTrustedCloudTunnelProxy;
+    isDirectTls ||
+    isDirectLoopback ||
+    isDirectDesktopBootstrap ||
+    isTrustedTailscaleServeProxy ||
+    isTrustedCloudTunnelProxy;
   return { isDesktopLocal, isTransportConfidential };
 }
 
@@ -5721,15 +5809,7 @@ export const layer = Layer.unwrap(
                   onSome: (endpoints) =>
                     typeof endpoints.resolveAvailable === "function"
                       ? endpoints.resolveAvailable().pipe(
-                          Effect.map((list) => {
-                            const tailnet = list.find((entry) => entry.kind === "tailnet");
-                            if (!tailnet) return undefined;
-                            try {
-                              return new URL(tailnet.httpBaseUrl).host;
-                            } catch {
-                              return undefined;
-                            }
-                          }),
+                          Effect.map(extractTailscaleServeHostFromDirectEndpoints),
                           Effect.catchCause(() => Effect.succeed<string | undefined>(undefined)),
                         )
                       : Effect.succeed<string | undefined>(undefined),

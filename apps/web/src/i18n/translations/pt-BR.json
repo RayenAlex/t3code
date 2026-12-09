@@ -13187,12 +13187,6 @@
     "."
   ],
   "beec880f56e5356c": "Host helper stores plaintext credentials on disk.",
-  "b21225959539f038": [
-    "O host usa um auxiliar de credenciais personalizado ou não verificado (pode armazenar texto simples) e se aplica a todo o host ",
-    ["host"],
-    "."
-  ],
-  "9340f5f482dea173": "O host usa um auxiliar de credenciais personalizado ou não verificado (pode armazenar texto simples).",
   "e931e0322f9c7f4b": "Host helper caches credentials in memory temporarily for future runs.",
   "c479958c5dadffdd": [
     "Applies to the entire host ",
@@ -13267,7 +13261,6 @@
   "3274546b305e84ae": "Credentials were saved to the host credential helper.",
   "cdacc080dd6ce53c": "Used for this run only because no host credential helper is configured.",
   "04363c3dde8a0851": "Used for this run only because this connection lacks permission to update settings.",
-  "c5c13292f7f88cf2": "A ação foi concluída, mas o salvamento das credenciais foi ignorado porque o escopo do auxiliar do host mudou.",
   "0a97349d3c7b1589": "Action succeeded, though saving credentials to the host helper failed.",
   "39d1c5f083c9ea4f": "Action succeeded, though saving credentials to the host helper timed out.",
   "2777e2885a97e1b7": "Envio de credenciais recusado em uma conexão remota não criptografada. Use HTTPS, WSS, T3 Connect ou loopback local.",

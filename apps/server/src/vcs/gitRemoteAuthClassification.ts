@@ -449,8 +449,6 @@ const PLAINTEXT_STORE_HELPER_EXECUTABLES = new Set([
 ]);
 
 const SHELL_METACHARACTER_PATTERN = /[;|&`$<>()\r\n]/;
-const WRAPPED_STORE_PATTERN =
-  /(?:^|[\s"'/\\])(?:git-)?credential-store(?:\.exe)?(?:$|[\s"'])|\bgit(?:\.exe)?\s+(?:-[^\s]+\s+)*credential-store\b/i;
 
 function extractHelperExecutableName(trimmed: string): string {
   const withoutBang = trimmed.startsWith("!") ? trimmed.slice(1).trimStart() : trimmed;
@@ -471,12 +469,10 @@ function extractHelperExecutableName(trimmed: string): string {
 function classifyHelperValue(helper: string): GitRemoteAuthHelperState {
   const trimmed = helper.trim();
   if (trimmed.length === 0) return "not_configured";
+  // Shell-wrapped helpers or shell metacharacters cannot be proven safe against plaintext storage;
+  // reuse `plaintext_store` for wire compatibility while keeping remember unchecked by default.
   if (trimmed.startsWith("!") || SHELL_METACHARACTER_PATTERN.test(trimmed)) {
-    const executable = extractHelperExecutableName(trimmed);
-    if (PLAINTEXT_STORE_HELPER_EXECUTABLES.has(executable) || WRAPPED_STORE_PATTERN.test(trimmed)) {
-      return "plaintext_store";
-    }
-    return "untrusted_custom";
+    return "plaintext_store";
   }
   const executable = extractHelperExecutableName(trimmed);
   if (PLAINTEXT_STORE_HELPER_EXECUTABLES.has(executable)) {
@@ -488,7 +484,7 @@ function classifyHelperValue(helper: string): GitRemoteAuthHelperState {
   if (TRUSTED_KEYCHAIN_HELPER_EXECUTABLES.has(executable)) {
     return "trusted_available";
   }
-  return "untrusted_custom";
+  return "plaintext_store";
 }
 
 /**
@@ -562,11 +558,9 @@ export function parseHostCredentialConfigFromNullList(
       ? "not_configured"
       : helperStates.includes("plaintext_store")
         ? "plaintext_store"
-        : helperStates.includes("untrusted_custom")
-          ? "untrusted_custom"
-          : helperStates.includes("trusted_available")
-            ? "trusted_available"
-            : "cache_only";
+        : helperStates.includes("trusted_available")
+          ? "trusted_available"
+          : "cache_only";
   return {
     helperState,
     helperScope: useHttpPath ? "path" : "host",

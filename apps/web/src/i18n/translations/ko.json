@@ -12447,12 +12447,6 @@
     "."
   ],
   "beec880f56e5356c": "Host helper stores plaintext credentials on disk.",
-  "b21225959539f038": [
-    "호스트가 사용자 지정 또는 검증되지 않은 자격 증명 도우미(평문 저장 가능)를 사용하며 전체 호스트 ",
-    ["host"],
-    "에 적용됩니다."
-  ],
-  "9340f5f482dea173": "호스트가 사용자 지정 또는 검증되지 않은 자격 증명 도우미(평문 저장 가능)를 사용합니다.",
   "e931e0322f9c7f4b": "Host helper caches credentials in memory temporarily for future runs.",
   "c479958c5dadffdd": [
     "Applies to the entire host ",
@@ -12527,7 +12521,6 @@
   "3274546b305e84ae": "Credentials were saved to the host credential helper.",
   "cdacc080dd6ce53c": "Used for this run only because no host credential helper is configured.",
   "04363c3dde8a0851": "Used for this run only because this connection lacks permission to update settings.",
-  "c5c13292f7f88cf2": "작업은 성공했지만 호스트 자격 증명 범위가 변경되어 자격 증명 저장을 건너뛰었습니다.",
   "0a97349d3c7b1589": "Action succeeded, though saving credentials to the host helper failed.",
   "39d1c5f083c9ea4f": "Action succeeded, though saving credentials to the host helper timed out.",
   "2777e2885a97e1b7": "암호화되지 않은 원격 연결을 통한 자격 증명 전송이 거부되었습니다. HTTPS, WSS, T3 Connect 또는 로컬 루프백을 사용하세요.",

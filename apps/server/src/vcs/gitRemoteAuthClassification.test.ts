@@ -434,21 +434,21 @@ describe("gitRemoteAuthClassification", () => {
         ["credential.helper\n!f() { echo ok; }; f", ""].join("\0"),
         targetUrl,
       ).helperState,
-      "untrusted_custom",
+      "plaintext_store",
     );
     assert.strictEqual(
       parseHostCredentialConfigFromNullList(
         ["credential.helper\ncustom-unknown-helper", ""].join("\0"),
         targetUrl,
       ).helperState,
-      "untrusted_custom",
+      "plaintext_store",
     );
     assert.strictEqual(
       parseHostCredentialConfigFromNullList(
         ["credential.helper\nosxkeychain", "credential.helper\n!my-wrapper", ""].join("\0"),
         targetUrl,
       ).helperState,
-      "untrusted_custom",
+      "plaintext_store",
     );
   });
 

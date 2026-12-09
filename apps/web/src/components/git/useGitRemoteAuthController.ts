@@ -60,12 +60,6 @@ export function formatCredentialSaveNotice(
       return m(
         msg("Used for this run only because this connection lacks permission to update settings."),
       );
-    case "scope_changed":
-      return m(
-        msg(
-          "Action succeeded, though saving credentials was skipped because the host credential scope changed.",
-        ),
-      );
     case "failed":
       return m(msg("Action succeeded, though saving credentials to the host helper failed."));
     case "timed_out":

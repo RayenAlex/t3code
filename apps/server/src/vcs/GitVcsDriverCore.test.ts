@@ -9999,6 +9999,137 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
           assert.strictEqual(yield* runRaw(bareDir, ["rev-parse", "refs/heads/main"]), sha4);
           assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "refs/remotes/origin/main"]), sha4);
           assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "refs/heads/main"]), sha5);
+
+          // (4) Short destination refspec (`remotes/origin/*`) normalizes to `refs/remotes/origin/*`,
+          // and multiple matching positive fetch refspecs update only the first match.
+          yield* runRaw(cwd, ["config", "--unset-all", "remote.origin.fetch"]);
+          yield* runRaw(cwd, [
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/*:remotes/origin/*",
+          ]);
+          yield* runRaw(cwd, [
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/main:refs/remotes/custom/second-match",
+          ]);
+          yield* runRaw(cwd, ["update-ref", "-d", "refs/remotes/origin/main"]);
+          yield* fs.writeFileString(path.join(cwd, "f.txt"), "v6\n");
+          yield* runRaw(cwd, ["commit", "-am", "v6"]);
+          const sha6 = yield* runRaw(cwd, ["rev-parse", "HEAD"]);
+          yield* driver.pushCurrentBranch(cwd, null, { overrideRemoteUrl: bareDir });
+          assert.strictEqual(
+            yield* runRaw(cwd, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]),
+            sha6,
+          );
+          const secondMatchRef = yield* runRaw(cwd, [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/remotes/custom/second-match",
+          ]);
+          assert.notStrictEqual(secondMatchRef, sha6);
+        }),
+      ),
+  );
+
+  it.effect(
+    "pullCurrentBranch updates initialized submodules without initializing uninitialized ones when submodule.recurse=true",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+          const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pull-submodule-" });
+          const subBare = path.join(tmp, "sub.git");
+          const uninitSubBare = path.join(tmp, "sub-uninit.git");
+          const parentBare = path.join(tmp, "parent.git");
+          const subWork = path.join(tmp, "sub-work");
+          const uninitSubWork = path.join(tmp, "sub-uninit-work");
+          const parentWork = path.join(tmp, "parent-work");
+          const client = path.join(tmp, "client");
+
+          const runRaw = (dir: string, args: ReadonlyArray<string>) =>
+            Effect.scoped(
+              Effect.gen(function* () {
+                const handle = yield* spawner.spawn(
+                  ChildProcess.make("git", ["-c", "protocol.file.allow=always", ...args], {
+                    cwd: dir,
+                  }),
+                );
+                const stdout = yield* Stream.decodeText(handle.stdout).pipe(Stream.mkString);
+                const exitCode = yield* handle.exitCode;
+                assert.strictEqual(exitCode, 0, `git ${args.join(" ")} failed`);
+                return stdout.trim();
+              }),
+            );
+
+          yield* runRaw(tmp, ["init", "--bare", "-b", "main", subBare]);
+          yield* runRaw(tmp, ["init", "--bare", "-b", "main", uninitSubBare]);
+          yield* runRaw(tmp, ["init", "--bare", "-b", "main", parentBare]);
+
+          yield* runRaw(tmp, ["clone", subBare, subWork]);
+          yield* runRaw(subWork, ["config", "user.name", "Tester"]);
+          yield* runRaw(subWork, ["config", "user.email", "tester@example.invalid"]);
+          yield* fs.writeFileString(path.join(subWork, "sub.txt"), "v1\n");
+          yield* runRaw(subWork, ["add", "sub.txt"]);
+          yield* runRaw(subWork, ["commit", "-m", "sub v1"]);
+          yield* runRaw(subWork, ["push", "origin", "HEAD:main"]);
+
+          yield* runRaw(tmp, ["clone", uninitSubBare, uninitSubWork]);
+          yield* runRaw(uninitSubWork, ["config", "user.name", "Tester"]);
+          yield* runRaw(uninitSubWork, ["config", "user.email", "tester@example.invalid"]);
+          yield* fs.writeFileString(path.join(uninitSubWork, "uninit.txt"), "u1\n");
+          yield* runRaw(uninitSubWork, ["add", "uninit.txt"]);
+          yield* runRaw(uninitSubWork, ["commit", "-m", "uninit v1"]);
+          yield* runRaw(uninitSubWork, ["push", "origin", "HEAD:main"]);
+
+          yield* runRaw(tmp, ["clone", parentBare, parentWork]);
+          yield* runRaw(parentWork, ["config", "user.name", "Tester"]);
+          yield* runRaw(parentWork, ["config", "user.email", "tester@example.invalid"]);
+          yield* runRaw(parentWork, ["submodule", "add", subBare, "libs/sub"]);
+          yield* runRaw(parentWork, ["submodule", "add", uninitSubBare, "libs/uninit"]);
+          yield* runRaw(parentWork, ["commit", "-m", "add submodules"]);
+          yield* runRaw(parentWork, ["push", "origin", "HEAD:main"]);
+
+          // Clone parent and initialize only `libs/sub`, leaving `libs/uninit` uninitialized.
+          yield* runRaw(tmp, ["clone", parentBare, client]);
+          yield* runRaw(client, ["submodule", "update", "--init", "libs/sub"]);
+          yield* runRaw(client, ["config", "submodule.recurse", "true"]);
+          assert.strictEqual(
+            yield* fs.readFileString(path.join(client, "libs/sub/sub.txt")),
+            "v1\n",
+          );
+          assert.isFalse(yield* fs.exists(path.join(client, "libs/uninit/uninit.txt")));
+
+          // Advance initialized submodule and parent on remote.
+          yield* fs.writeFileString(path.join(subWork, "sub.txt"), "v2\n");
+          yield* runRaw(subWork, ["commit", "-am", "sub v2"]);
+          yield* runRaw(subWork, ["push", "origin", "HEAD:main"]);
+          const subV2Sha = yield* runRaw(subWork, ["rev-parse", "HEAD"]);
+
+          yield* runRaw(path.join(parentWork, "libs/sub"), ["pull", "--ff-only"]);
+          yield* runRaw(parentWork, ["add", "libs/sub"]);
+          yield* runRaw(parentWork, ["commit", "-m", "bump sub to v2"]);
+          yield* runRaw(parentWork, ["push", "origin", "HEAD:main"]);
+          const parentV2Sha = yield* runRaw(parentWork, ["rev-parse", "HEAD"]);
+
+          const driver = yield* makeGitVcsDriverCore().pipe(Effect.provide(layerServerConfig));
+          const pulled = yield* driver.pullCurrentBranch(client);
+          assert.strictEqual(pulled.status, "pulled");
+          assert.strictEqual(yield* runRaw(client, ["rev-parse", "HEAD"]), parentV2Sha);
+          assert.strictEqual(
+            yield* runRaw(path.join(client, "libs/sub"), ["rev-parse", "HEAD"]),
+            subV2Sha,
+          );
+          assert.strictEqual(
+            yield* fs.readFileString(path.join(client, "libs/sub/sub.txt")),
+            "v2\n",
+          );
+          assert.isFalse(yield* fs.exists(path.join(client, "libs/uninit/uninit.txt")));
         }),
       ),
   );

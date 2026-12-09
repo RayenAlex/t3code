@@ -2637,6 +2637,36 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
               (yield* repo.gitExec(["rev-parse", "refs/heads/main"], repo.bareRepo)).trim(),
               expectedHead,
             );
+
+            // (B2) retry_without_credentials must also route through the single-run alias so
+            //      `insteadOf` rules cannot re-inject `olduser` when retrying without credentials.
+            const workflow = yield* GitWorkflowService.GitWorkflowService;
+            const pullErr = yield* workflow
+              .pullCurrentBranch(repo.localRepo, { nonInteractive: true })
+              .pipe(Effect.flip);
+            const pullPermitId = (yield* authSvc.issuePermitForFailure({
+              kind: "pull",
+              cwd: repo.localRepo,
+              authSessionId: SESSION_A,
+              error: pullErr,
+            })).remoteAuth!.permitId!;
+
+            repo.server.setAllowPublicGet(true);
+            const authCallsBeforeNoCredRetry = repo.server.authCalls.length;
+            const noCredResumed = yield* authSvc.resume(
+              {
+                permitId: pullPermitId,
+                mode: "retry_without_credentials",
+              },
+              {
+                sessionId: SESSION_A,
+                scopes: [AuthSourceControlWriteScope],
+                isTransportConfidential: true,
+              },
+            );
+            assert.strictEqual(noCredResumed.result.outcome._tag, "pull");
+            const noCredAuthCalls = repo.server.authCalls.slice(authCallsBeforeNoCredRetry);
+            assert.isFalse(noCredAuthCalls.some((call) => call.includes("olduser")));
           }).pipe(Effect.provide(makeTestLayers(env)));
 
           // (C) Advisory #1: Permit claimed before TTL expires while waiting on workspace lease

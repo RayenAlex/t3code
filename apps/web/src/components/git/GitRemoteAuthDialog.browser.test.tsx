@@ -1014,7 +1014,7 @@ it("refuses plaintext remote BearerConnectionTarget even with local: connectionI
   ).toBe(true);
 });
 
-it("keeps remember unchecked by default and warns when host helper is untrusted_custom", async () => {
+it("keeps remember unchecked by default and warns when host helper is plaintext_store", async () => {
   const untrustedError = new GitCommandError({
     operation: "GitVcsDriver.pushCurrentBranch",
     command: "git push",
@@ -1029,7 +1029,7 @@ it("keeps remember unchecked by default and warns when host helper is untrusted_
       displayRemoteUrl: "https://git.example.com/org/repo.git",
       providerHint: "generic",
       isPlaintextHttp: false,
-      helperState: "untrusted_custom",
+      helperState: "plaintext_store",
       helperScope: "host",
       canRetryWithCredentials: true,
       canSwitchAccount: false,
@@ -1066,6 +1066,6 @@ it("keeps remember unchecked by default and warns when host helper is untrusted_
 
   const checkbox = page.getByRole("checkbox");
   await expect.element(checkbox).not.toBeChecked();
-  await expect.element(page.getByText(/custom or unverified credential helper/i)).toBeVisible();
+  await expect.element(page.getByText(/stores plaintext on disk/i)).toBeVisible();
   void screen;
 });
