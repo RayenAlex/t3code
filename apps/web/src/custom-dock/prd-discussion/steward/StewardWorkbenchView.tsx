@@ -6,6 +6,7 @@ import {
   ChevronDown,
   Copy,
   GitBranch,
+  MessageSquarePlus,
   Plus,
   Users,
   X,
@@ -28,6 +29,7 @@ import { StewardAlignPane, type StewardProjectOption } from "./StewardAlignPane"
 import { StewardBuildPane } from "./StewardBuildPane";
 import { StewardDesignPane } from "./StewardDesignPane";
 import { StewardJourneyNav } from "./StewardJourneyNav";
+import type { StewardChatHandoffRequest } from "./stewardHandoff";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardReportPane } from "./StewardReportPane";
 import { StewardRosterSection } from "./StewardRosterSection";
@@ -56,6 +58,9 @@ export interface StewardWorkbenchViewProps {
   readonly storeClient?: PrdWorkflowStoreClient | undefined;
   readonly active: boolean;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
+  readonly onHandOffToChat?:
+    | ((request: StewardChatHandoffRequest) => void | Promise<void>)
+    | undefined;
 }
 
 function tierShortLabel(tier: StewardTier, copy: ReturnType<typeof useDockCopy>): string {
@@ -121,6 +126,7 @@ export function StewardWorkbenchView({
   storeClient,
   active,
   onOpenThread,
+  onHandOffToChat,
 }: StewardWorkbenchViewProps) {
   const copy = useDockCopy();
   const teamStore = useStewardTeamConfig(environmentId, storeClient);
@@ -144,6 +150,7 @@ export function StewardWorkbenchView({
   const [selectedTier, setSelectedTier] = useState<StewardRequestedTier>("auto");
   const [signoffSubmitting, setSignoffSubmitting] = useState(false);
   const [copiedField, setCopiedField] = useState<"worktree" | "branch" | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
   const [selectedView, setSelectedView] = useState<StewardJourneyStage>(
     parsed?.currentJourneyStage ?? "align",
   );
@@ -157,6 +164,7 @@ export function StewardWorkbenchView({
     setTrackedRunId(currentRunId);
     setSignoffSubmitting(false);
     setCopiedField(null);
+    setHandoffBusy(false);
   }
 
   const phaseKey = `${currentRunId}::${parsed?.phase ?? "none"}`;
@@ -216,6 +224,47 @@ export function StewardWorkbenchView({
       setCopiedField(field);
     } catch {
       return;
+    }
+  };
+
+  const handleStoppedHandOff = async () => {
+    if (
+      handoffBusy ||
+      onHandOffToChat === undefined ||
+      environmentId === null ||
+      activeRun === null
+    ) {
+      return;
+    }
+    setHandoffBusy(true);
+    try {
+      const relatedThreadIds = Array.from(
+        new Set(
+          (parsed?.roster ?? [])
+            .map((m) => m.threadId)
+            .filter((id): id is NonNullable<typeof id> => id !== null),
+        ),
+      );
+      await onHandOffToChat({
+        environmentId,
+        runId: activeRun.runId,
+        title: activeRun.title,
+        status: activeRun.status,
+        projectWorkspaceRoot: parsed?.result?.project ?? effectiveProject?.workspaceRoot ?? null,
+        branch: effectiveBranch,
+        baseRef: effectiveBaseRef,
+        worktreePath: effectiveWorktreePath,
+        commitSha: effectiveCommitSha,
+        stopReason: stoppedReason,
+        uiVisualCheckStatus: parsed?.report?.uiVisualCheckStatus ?? null,
+        uiPageFiles: parsed?.report?.uiPageFiles,
+        uiScreenshots: parsed?.report?.uiScreenshots,
+        residualRisks: parsed?.report?.residualRisks,
+        advisoryNotes: parsed?.report?.advisoryNotes ?? parsed?.build?.advisoryNotes,
+        relatedThreadIds,
+      });
+    } finally {
+      setHandoffBusy(false);
     }
   };
 
@@ -405,6 +454,20 @@ export function StewardWorkbenchView({
               )}
 
               <div className="flex flex-wrap items-center gap-2">
+                {onHandOffToChat !== undefined && environmentId !== null && activeRun !== null && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    data-steward-stopped-handoff-chat=""
+                    disabled={handoffBusy}
+                    onClick={() => void handleStoppedHandOff()}
+                  >
+                    <MessageSquarePlus className="size-3.5" />
+                    {handoffBusy ? copy.stewardHandoffToChatBusy : copy.stewardHandoffToChatBtn}
+                  </Button>
+                )}
+
                 {lastThreadTarget !== null && onOpenThread !== undefined && (
                   <Button
                     type="button"
@@ -518,9 +581,17 @@ export function StewardWorkbenchView({
           {activeStage === "report" && (
             <StewardReportPane
               environmentId={environmentId}
+              runId={activeRun?.runId ?? null}
+              runTitle={activeRun?.title}
+              runStatus={activeRun?.status}
+              projectWorkspaceRoot={
+                parsed?.result?.project ?? effectiveProject?.workspaceRoot ?? null
+              }
+              fallbackThreadId={lastThreadTarget?.threadId ?? null}
               reportView={parsed?.report ?? null}
               activeGate={parsed?.activeGate ?? null}
               onOpenThread={onOpenThread}
+              onHandOffToChat={onHandOffToChat}
               onSignoffSubmittingChange={setSignoffSubmitting}
             />
           )}

@@ -239,6 +239,24 @@ export const StewardReportTrustCard = Schema.Struct({
 });
 export type StewardReportTrustCard = typeof StewardReportTrustCard.Type;
 
+export const StewardUiScreenshot = Schema.Struct({
+  path: Schema.String,
+  label: Schema.String,
+  caption: Schema.optional(Schema.String),
+  url: Schema.optional(Schema.String),
+  viewport: Schema.optional(Schema.String),
+  source: Schema.optional(Schema.Literals(["builtin_browser", "fallback"])),
+  threadId: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type StewardUiScreenshot = typeof StewardUiScreenshot.Type;
+
+export const StewardUiVisualCheckStatus = Schema.Literals([
+  "not_applicable",
+  "verified_browser",
+  "missing_screenshots",
+]);
+export type StewardUiVisualCheckStatus = typeof StewardUiVisualCheckStatus.Type;
+
 export const StewardReportViewPayload = Schema.Struct({
   cycle: Schema.Number,
   allPassed: Schema.Boolean,
@@ -262,6 +280,12 @@ export const StewardReportViewPayload = Schema.Struct({
   auditMode: Schema.optional(StewardAuditMode),
   auditVerdict: Schema.optional(Schema.NullOr(StewardAuditVerdict)),
   executionPlan: Schema.optional(StewardExecutionPlan),
+  uiPageFiles: Schema.optional(Schema.Array(Schema.String)),
+  uiScreenshots: Schema.optional(Schema.Array(StewardUiScreenshot)),
+  uiVisualCheckStatus: Schema.optional(StewardUiVisualCheckStatus),
+  uiScreenshotUnavailableReason: Schema.optional(Schema.NullOr(Schema.String)),
+  coderThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+  auditorThreadId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type StewardReportViewPayload = typeof StewardReportViewPayload.Type;
 
@@ -329,6 +353,12 @@ export const StewardSignoffQuestionData = Schema.Struct({
   baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
   advisoryNotes: Schema.optional(Schema.Array(Schema.String)),
   auditMode: Schema.optional(StewardAuditMode),
+  uiPageFiles: Schema.optional(Schema.Array(Schema.String)),
+  uiScreenshots: Schema.optional(Schema.Array(StewardUiScreenshot)),
+  uiVisualCheckStatus: Schema.optional(StewardUiVisualCheckStatus),
+  uiScreenshotUnavailableReason: Schema.optional(Schema.NullOr(Schema.String)),
+  coderThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+  auditorThreadId: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type StewardSignoffQuestionData = typeof StewardSignoffQuestionData.Type;
 

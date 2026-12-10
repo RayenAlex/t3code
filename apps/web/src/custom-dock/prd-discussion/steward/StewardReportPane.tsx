@@ -3,23 +3,32 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId } from "@t3tools/contracts";
+import { type AssetResource, type EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useLocale } from "gt-react";
 import {
   AlertTriangle,
+  ArrowUpRight,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Copy,
   FileCode2,
   GitBranch,
   Info,
+  MessageSquarePlus,
+  RotateCcw,
+  X,
+  ZoomIn,
 } from "lucide-react";
 import { useState } from "react";
 
+import { useAssetUrlState } from "../../../assets/assetUrls";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
+import { Textarea } from "../../../components/ui/textarea";
 import { cn } from "../../../lib/utils";
 import { gitEnvironment } from "../../../state/git";
 import { useEnvironmentQuery } from "../../../state/query";
@@ -28,16 +37,30 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { vcsEnvironment } from "../../../state/vcs";
 import { useDockCopy } from "../../host/panelContext";
+import type { StewardChatHandoffRequest } from "./stewardHandoff";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
-import type { StewardDeliveredFile, StewardReportViewPayload } from "./stewardSchemas";
+import type {
+  StewardDeliveredFile,
+  StewardReportViewPayload,
+  StewardUiScreenshot,
+  StewardUiVisualCheckStatus,
+} from "./stewardSchemas";
 import type { StewardActiveGate } from "./useChiefStewardRun";
 
 export interface StewardReportPaneProps {
   readonly environmentId: EnvironmentId | null;
+  readonly runId?: string | null | undefined;
+  readonly runTitle?: string | undefined;
+  readonly runStatus?: string | undefined;
+  readonly projectWorkspaceRoot?: string | null | undefined;
+  readonly fallbackThreadId?: ThreadId | null | undefined;
   readonly reportView: StewardReportViewPayload | null;
   readonly activeGate: StewardActiveGate | null;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
+  readonly onHandOffToChat?:
+    | ((request: StewardChatHandoffRequest) => void | Promise<void>)
+    | undefined;
   readonly onSignoffSubmittingChange?: ((submitting: boolean) => void) | undefined;
 }
 
@@ -164,11 +187,70 @@ function keyDeduplicatedList(items: ReadonlyArray<string>): ReadonlyArray<{
   });
 }
 
+function buildScreenshotAssetResource(
+  shot: StewardUiScreenshot,
+  fallbackThreadId: ThreadId | null,
+): AssetResource | null {
+  if (shot.path.startsWith("data:image/")) return null;
+  const threadId =
+    shot.threadId && shot.threadId.trim() !== ""
+      ? ThreadId.make(shot.threadId.trim())
+      : fallbackThreadId;
+  if (threadId === null) return null;
+  return {
+    _tag: "media-file",
+    threadId,
+    path: shot.path,
+  };
+}
+
+function StewardScreenshotImage({
+  environmentId,
+  shot,
+  fallbackThreadId,
+  className,
+}: {
+  readonly environmentId: EnvironmentId | null;
+  readonly shot: StewardUiScreenshot;
+  readonly fallbackThreadId: ThreadId | null;
+  readonly className: string;
+}) {
+  const copy = useDockCopy();
+  const isDataUrl = shot.path.startsWith("data:image/");
+  const resource = buildScreenshotAssetResource(shot, fallbackThreadId);
+  const assetState = useAssetUrlState(isDataUrl ? null : environmentId, resource);
+  const resolvedUrl = isDataUrl ? shot.path : assetState._tag === "Success" ? assetState.url : null;
+
+  if (resolvedUrl !== null) {
+    return <img src={resolvedUrl} alt={shot.label} className={className} />;
+  }
+  if (!isDataUrl && resource !== null && assetState._tag === "Loading") {
+    return (
+      <div className="flex size-full items-center justify-center px-3 text-center text-xs text-muted-foreground">
+        {copy.stewardReportVisualLoading}
+      </div>
+    );
+  }
+  return (
+    <div className="flex size-full flex-col items-center justify-center gap-1.5 px-4 text-center text-xs text-muted-foreground">
+      <Camera className="size-5 opacity-60" />
+      <span>{copy.stewardReportVisualLoadFailed}</span>
+      <span className="max-w-full truncate font-mono text-2xs">{shot.path}</span>
+    </div>
+  );
+}
+
 export function StewardReportPane({
   environmentId,
+  runId,
+  runTitle,
+  runStatus,
+  projectWorkspaceRoot,
+  fallbackThreadId,
   reportView,
   activeGate,
   onOpenThread,
+  onHandOffToChat,
   onSignoffSubmittingChange,
 }: StewardReportPaneProps) {
   const copy = useDockCopy();
@@ -183,12 +265,16 @@ export function StewardReportPane({
     reportFailure: false,
   });
 
-  const scopeKey = `${activeGate?.question.runId ?? "none"}:${reportView?.branch ?? "none"}`;
+  const scopeKey = `${activeGate?.question.runId ?? runId ?? "none"}:${reportView?.branch ?? "none"}`;
   const [trackedScopeKey, setTrackedScopeKey] = useState(scopeKey);
   const [showFiles, setShowFiles] = useState(false);
   const [fileFilter, setFileFilter] = useState<FileFilterKind>("all");
   const [expandedFilePath, setExpandedFilePath] = useState<string | null>(null);
   const [copiedKind, setCopiedKind] = useState<"diff" | "merge" | null>(null);
+  const [reworkComposerOpen, setReworkComposerOpen] = useState(false);
+  const [reworkReason, setReworkReason] = useState("");
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [handoffBusy, setHandoffBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -198,6 +284,10 @@ export function StewardReportPane({
     setFileFilter("all");
     setExpandedFilePath(null);
     setCopiedKind(null);
+    setReworkComposerOpen(false);
+    setReworkReason("");
+    setLightboxIndex(null);
+    setHandoffBusy(false);
     setBusy(false);
     setError(null);
   }
@@ -386,18 +476,27 @@ export function StewardReportPane({
       : [];
 
   const handleSignoff = async (
-    choice: "accept_pr" | "accept_local" | "cancel" | "confirm_deliver" | "abort",
+    choice:
+      | "accept_pr"
+      | "accept_local"
+      | "cancel"
+      | "confirm_deliver"
+      | "abort"
+      | "request_rework",
+    reason?: string,
   ) => {
     if (busy || environmentId === null || activeGate?.kind !== "signoff" || !canAnswer) return;
     setBusy(true);
     setError(null);
     onSignoffSubmittingChange?.(true);
+    const trimmedReason = reason?.trim();
     const result = await answerQuestion({
       environmentId,
       input: {
         runId: activeGate.question.runId,
         name: activeGate.question.name,
         choice,
+        ...(trimmedReason ? { reason: trimmedReason } : {}),
       },
     });
     setBusy(false);
@@ -406,6 +505,10 @@ export function StewardReportPane({
       if (!isAtomCommandInterrupted(result)) {
         setError(extractFailure(result));
       }
+    } else if (choice === "request_rework") {
+      setReworkComposerOpen(false);
+      setReworkReason("");
+      onSignoffSubmittingChange?.(false);
     }
   };
 
@@ -420,6 +523,93 @@ export function StewardReportPane({
         ? (activeGate.data?.advisoryNotes ?? [])
         : [];
   const keyedAdvisoryNotes = keyDeduplicatedList(advisoryNotes);
+  const keyedResidualRisks = keyDeduplicatedList(reportView?.residualRisks ?? []);
+
+  const uiPageFiles =
+    reportView?.uiPageFiles && reportView.uiPageFiles.length > 0
+      ? reportView.uiPageFiles
+      : activeGate?.kind === "signoff"
+        ? (activeGate.data?.uiPageFiles ?? [])
+        : [];
+  const uiScreenshots =
+    reportView?.uiScreenshots && reportView.uiScreenshots.length > 0
+      ? reportView.uiScreenshots
+      : activeGate?.kind === "signoff"
+        ? (activeGate.data?.uiScreenshots ?? [])
+        : [];
+  const uiVisualCheckStatus: StewardUiVisualCheckStatus =
+    reportView?.uiVisualCheckStatus ??
+    (activeGate?.kind === "signoff" ? activeGate.data?.uiVisualCheckStatus : undefined) ??
+    (uiScreenshots.length > 0
+      ? "verified_browser"
+      : uiPageFiles.length > 0
+        ? "missing_screenshots"
+        : "not_applicable");
+  const uiScreenshotUnavailableReason =
+    reportView?.uiScreenshotUnavailableReason ??
+    (activeGate?.kind === "signoff" ? activeGate.data?.uiScreenshotUnavailableReason : undefined) ??
+    null;
+
+  const rawInspectThreadId =
+    reportView?.auditorThreadId ??
+    reportView?.coderThreadId ??
+    (activeGate?.kind === "signoff"
+      ? (activeGate.data?.auditorThreadId ?? activeGate.data?.coderThreadId)
+      : undefined) ??
+    null;
+  const screenshotThreadId =
+    rawInspectThreadId && rawInspectThreadId.trim() !== ""
+      ? ThreadId.make(rawInspectThreadId.trim())
+      : (fallbackThreadId ?? null);
+  const relatedThreadIds = Array.from(
+    new Set(
+      [
+        reportView?.coderThreadId,
+        reportView?.auditorThreadId,
+        activeGate?.kind === "signoff" ? activeGate.data?.coderThreadId : null,
+        activeGate?.kind === "signoff" ? activeGate.data?.auditorThreadId : null,
+        fallbackThreadId,
+      ].filter((id): id is string => typeof id === "string" && id.trim() !== ""),
+    ),
+  );
+  const effectiveRunId = runId ?? activeGate?.question.runId ?? null;
+  const activeLightboxShot =
+    lightboxIndex !== null && lightboxIndex >= 0 && lightboxIndex < uiScreenshots.length
+      ? uiScreenshots[lightboxIndex]!
+      : null;
+
+  const handleHandOffToChat = async () => {
+    if (
+      handoffBusy ||
+      onHandOffToChat === undefined ||
+      environmentId === null ||
+      effectiveRunId === null
+    ) {
+      return;
+    }
+    setHandoffBusy(true);
+    try {
+      await onHandOffToChat({
+        environmentId,
+        runId: effectiveRunId,
+        title: runTitle ?? "",
+        status: runStatus ?? (reportView?.delivered ? "completed" : "waiting"),
+        projectWorkspaceRoot,
+        branch: reportView?.branch ?? null,
+        baseRef: effectiveBaseRef,
+        worktreePath,
+        commitSha: effectiveSealedSha,
+        uiVisualCheckStatus,
+        uiPageFiles,
+        uiScreenshots,
+        residualRisks: reportView?.residualRisks ?? [],
+        advisoryNotes,
+        relatedThreadIds,
+      });
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
 
   const prodCount = allFiles.filter((f) => f.category === "production").length;
   const testCount = allFiles.filter((f) => f.category === "test").length;
@@ -466,15 +656,35 @@ export function StewardReportPane({
               {reportView.delivered ? copy.stewardReportDeliveredKicker : copy.stewardReportKicker}
             </span>
             <div className="flex flex-wrap items-center gap-2">
+              {uiVisualCheckStatus === "verified_browser" && (
+                <Badge variant="info" data-steward-ui-visual-badge="verified">
+                  {copy.stewardReportUiVerifiedBadge}
+                </Badge>
+              )}
+              {uiVisualCheckStatus === "missing_screenshots" && (
+                <Badge variant="warning" data-steward-ui-visual-badge="missing">
+                  {copy.stewardReportUiMissingBadge}
+                </Badge>
+              )}
               {effectiveAuditMode === "self_degraded" && (
                 <Badge variant="warning" data-steward-self-degraded-badge="">
                   {copy.stewardReportSelfDegradedBadge}
                 </Badge>
               )}
-              <Badge variant="success">
+              <Badge
+                variant={
+                  reportView.delivered
+                    ? "success"
+                    : uiVisualCheckStatus === "missing_screenshots"
+                      ? "warning"
+                      : "success"
+                }
+              >
                 {reportView.delivered
                   ? copy.stewardReportDeliveredPill
-                  : copy.stewardReportGreenPill}
+                  : uiVisualCheckStatus === "missing_screenshots"
+                    ? copy.stewardReportMissingPill
+                    : copy.stewardReportGreenPill}
               </Badge>
             </div>
           </div>
@@ -484,16 +694,200 @@ export function StewardReportPane({
               <div
                 key={card.key}
                 data-steward-trust-card={card.key}
-                className="flex flex-col gap-1.5 rounded-xl border border-border bg-background p-3.5"
+                data-passed={card.passed ? "true" : "false"}
+                className={cn(
+                  "flex flex-col gap-1.5 rounded-xl border p-3.5",
+                  card.passed ? "border-border bg-background" : "border-warning/45 bg-warning/8",
+                )}
               >
                 <span className="text-xs text-muted-foreground">{card.label}</span>
-                <span className="text-sm font-bold text-success-foreground">
+                <span
+                  className={cn(
+                    "text-sm font-bold",
+                    card.passed ? "text-success-foreground" : "text-warning-foreground",
+                  )}
+                >
                   {card.statusLabel}
                 </span>
                 <span className="text-xs leading-relaxed text-muted-foreground">{card.detail}</span>
               </div>
             ))}
           </div>
+
+          {uiVisualCheckStatus === "verified_browser" && uiScreenshots.length > 0 && (
+            <div
+              data-steward-visual-gallery=""
+              className="flex flex-col gap-3 rounded-xl border border-info/40 bg-info/5 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Camera className="size-4 shrink-0 text-info-foreground" />
+                  <span className="text-sm font-semibold text-foreground">
+                    {copy.stewardReportVisualTitle}
+                  </span>
+                  <Badge size="sm" variant="info">
+                    {copy.stewardReportVisualCountBadge.replace(
+                      "{count}",
+                      String(uiScreenshots.length),
+                    )}
+                  </Badge>
+                </div>
+                {screenshotThreadId !== null &&
+                  environmentId !== null &&
+                  onOpenThread !== undefined && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      onClick={() =>
+                        onOpenThread({
+                          environmentId,
+                          threadId: screenshotThreadId,
+                          ...(effectiveRunId ? { runId: effectiveRunId } : {}),
+                        })
+                      }
+                    >
+                      <ArrowUpRight className="size-3.5" />
+                      {copy.stewardReportVisualOpenThreadBtn}
+                    </Button>
+                  )}
+              </div>
+
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {copy.stewardReportVisualSub}
+              </p>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {uiScreenshots.map((shot, idx) => (
+                  <button
+                    key={shot.path}
+                    type="button"
+                    data-steward-visual-shot={shot.path}
+                    onClick={() => setLightboxIndex(idx)}
+                    className="group flex flex-col overflow-hidden rounded-lg border border-border bg-card text-left transition-colors hover:border-primary"
+                  >
+                    <div className="relative h-40 w-full overflow-hidden border-b border-border bg-muted/40">
+                      <StewardScreenshotImage
+                        environmentId={environmentId}
+                        shot={shot}
+                        fallbackThreadId={screenshotThreadId}
+                        className="size-full object-cover object-top"
+                      />
+                      <span className="absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md bg-foreground/75 px-2 py-0.5 text-2xs font-medium text-background">
+                        <ZoomIn className="size-3" />
+                        {copy.stewardReportVisualZoomHint}
+                      </span>
+                    </div>
+                    <div className="flex flex-col gap-1 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate text-xs font-semibold text-foreground">
+                          {shot.label}
+                        </span>
+                        {shot.viewport && (
+                          <Badge size="sm" variant="secondary">
+                            {shot.viewport}
+                          </Badge>
+                        )}
+                      </div>
+                      {shot.caption && (
+                        <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                          {shot.caption}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between gap-2 text-2xs text-muted-foreground">
+                        <span className="truncate font-mono">{shot.url ?? shot.path}</span>
+                        <span className="shrink-0">
+                          {shot.source === "fallback"
+                            ? copy.stewardReportVisualSourceFallback
+                            : copy.stewardReportVisualSourceBrowser}
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {uiVisualCheckStatus === "missing_screenshots" && (
+            <div
+              role="status"
+              data-steward-visual-missing=""
+              className="flex flex-col gap-2.5 rounded-xl border border-warning/45 bg-warning/10 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-warning-foreground">
+                  <AlertTriangle className="size-4 shrink-0" />
+                  <span>{copy.stewardReportVisualMissingTitle}</span>
+                  <Badge size="sm" variant="warning">
+                    {copy.stewardReportVisualMissingBadge}
+                  </Badge>
+                </div>
+                {activeGate?.kind === "signoff" && lateInterjections.length === 0 && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-steward-visual-recapture=""
+                    disabled={!canAnswer || busy}
+                    onClick={() => void handleSignoff("request_rework")}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    {copy.stewardReportVisualRecaptureBtn}
+                  </Button>
+                )}
+              </div>
+
+              <p className="text-xs leading-relaxed text-foreground">
+                {copy.stewardReportVisualMissingSub}
+              </p>
+
+              {uiPageFiles.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {uiPageFiles.slice(0, 8).map((filePath) => (
+                    <Badge key={filePath} size="sm" variant="outline">
+                      <span className="font-mono">{filePath}</span>
+                    </Badge>
+                  ))}
+                </div>
+              )}
+
+              {uiScreenshotUnavailableReason && (
+                <p className="text-xs text-muted-foreground">
+                  {copy.stewardReportVisualMissingReason.replace(
+                    "{reason}",
+                    uiScreenshotUnavailableReason,
+                  )}
+                </p>
+              )}
+
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {copy.stewardReportVisualMissingAdvice}
+              </p>
+            </div>
+          )}
+
+          {keyedResidualRisks.length > 0 && (
+            <div
+              data-steward-residual-risks=""
+              className="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning/8 p-3.5 text-sm"
+            >
+              <div className="flex items-center gap-1.5 font-semibold text-warning-foreground">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>
+                  {copy.stewardReportResidualRisksTitle.replace(
+                    "{count}",
+                    String(keyedResidualRisks.length),
+                  )}
+                </span>
+              </div>
+              <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground">
+                {keyedResidualRisks.map((item) => (
+                  <li key={item.key}>{item.text}</li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {reportView.highlights.length > 0 && (
             <div className="flex flex-col gap-2">
@@ -809,74 +1203,248 @@ export function StewardReportPane({
 
           {error !== null && <div className="text-sm text-destructive">{error}</div>}
 
-          {activeGate?.kind === "signoff" && (
-            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3.5">
-              {!canAnswer && (
-                <span className="mr-auto text-sm text-warning-foreground">
-                  {copy.stewardPermissionDenied}
-                </span>
-              )}
+          {reworkComposerOpen && activeGate?.kind === "signoff" && (
+            <div
+              data-steward-rework-composer=""
+              className="flex flex-col gap-2.5 rounded-xl border border-warning/40 bg-warning/8 p-3.5"
+            >
+              <Textarea
+                value={reworkReason}
+                onChange={(event) => setReworkReason(event.target.value)}
+                rows={3}
+                disabled={!canAnswer || busy}
+                placeholder={copy.stewardReportReworkPlaceholder}
+                data-steward-rework-input=""
+              />
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={() => setReworkComposerOpen(false)}
+                >
+                  {copy.cancel}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  data-steward-rework-submit=""
+                  disabled={!canAnswer || busy}
+                  onClick={() => void handleSignoff("request_rework", reworkReason)}
+                >
+                  <RotateCcw className="size-3.5" />
+                  {copy.stewardReportReworkSubmitBtn}
+                </Button>
+              </div>
+            </div>
+          )}
 
-              {lateInterjections.length > 0 ? (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={!canAnswer || busy}
-                    onClick={() => void handleSignoff("abort")}
-                  >
-                    {copy.stewardReportCancelBtn}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="default"
-                    variant="default"
-                    disabled={!canAnswer || busy}
-                    onClick={() => void handleSignoff("confirm_deliver")}
-                  >
-                    {busy ? copy.stewardSubmittingGate : copy.stewardReportConfirmLateBtn}
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={!canAnswer || busy}
-                    onClick={() => void handleSignoff("cancel")}
-                  >
-                    {copy.stewardReportCancelBtn}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    data-steward-signoff-local=""
-                    disabled={!canAnswer || busy}
-                    onClick={() => void handleSignoff("accept_local")}
-                  >
-                    {copy.stewardReportKeepBranchLocalBtn}
-                  </Button>
-                  <Button
-                    type="button"
-                    size="default"
-                    variant="default"
-                    data-steward-signoff-accept=""
-                    disabled={!canAnswer || busy}
-                    onClick={() => void handleSignoff("accept_pr")}
-                  >
-                    {busy
-                      ? copy.stewardSubmittingGate
-                      : copy.stewardReportKeepBranchPrimaryBtn
-                          .replace("{branch}", reportView.branch)
-                          .replace("{base}", effectiveBaseRef ?? micro.baseFallback)}
-                  </Button>
-                </>
+          {(activeGate?.kind === "signoff" ||
+            (onHandOffToChat !== undefined && effectiveRunId !== null)) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3.5">
+              <div className="flex flex-wrap items-center gap-2">
+                {onHandOffToChat !== undefined &&
+                  environmentId !== null &&
+                  effectiveRunId !== null && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-steward-handoff-chat=""
+                      disabled={handoffBusy}
+                      onClick={() => void handleHandOffToChat()}
+                    >
+                      <MessageSquarePlus className="size-3.5" />
+                      {handoffBusy ? copy.stewardHandoffToChatBusy : copy.stewardHandoffToChatBtn}
+                    </Button>
+                  )}
+
+                {activeGate?.kind === "signoff" && !canAnswer && (
+                  <span className="text-sm text-warning-foreground">
+                    {copy.stewardPermissionDenied}
+                  </span>
+                )}
+              </div>
+
+              {activeGate?.kind === "signoff" && (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  {lateInterjections.length > 0 ? (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={!canAnswer || busy}
+                        onClick={() => void handleSignoff("abort")}
+                      >
+                        {copy.stewardReportCancelBtn}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-steward-signoff-rework-late=""
+                        disabled={!canAnswer || busy}
+                        onClick={() => void handleSignoff("request_rework")}
+                      >
+                        <RotateCcw className="size-3.5" />
+                        {copy.stewardReportRequestReworkLateBtn}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="default"
+                        variant="default"
+                        disabled={!canAnswer || busy}
+                        onClick={() => void handleSignoff("confirm_deliver")}
+                      >
+                        {busy ? copy.stewardSubmittingGate : copy.stewardReportConfirmLateBtn}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={!canAnswer || busy}
+                        onClick={() => void handleSignoff("cancel")}
+                      >
+                        {copy.stewardReportCancelBtn}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-steward-signoff-rework=""
+                        disabled={!canAnswer || busy}
+                        onClick={() => setReworkComposerOpen((prev) => !prev)}
+                      >
+                        <RotateCcw className="size-3.5" />
+                        {copy.stewardReportRequestReworkBtn}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        data-steward-signoff-local=""
+                        disabled={!canAnswer || busy}
+                        onClick={() => void handleSignoff("accept_local")}
+                      >
+                        {copy.stewardReportKeepBranchLocalBtn}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="default"
+                        variant="default"
+                        data-steward-signoff-accept=""
+                        disabled={!canAnswer || busy}
+                        onClick={() => void handleSignoff("accept_pr")}
+                      >
+                        {busy
+                          ? copy.stewardSubmittingGate
+                          : uiVisualCheckStatus === "missing_screenshots"
+                            ? copy.stewardReportAcceptWithMissingBtn.replace(
+                                "{branch}",
+                                reportView.branch,
+                              )
+                            : copy.stewardReportKeepBranchPrimaryBtn
+                                .replace("{branch}", reportView.branch)
+                                .replace("{base}", effectiveBaseRef ?? micro.baseFallback)}
+                      </Button>
+                    </>
+                  )}
+                </div>
               )}
             </div>
           )}
+        </div>
+      )}
+
+      {activeLightboxShot !== null && lightboxIndex !== null && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={activeLightboxShot.label}
+          data-steward-visual-lightbox=""
+          className="fixed inset-0 z-120 flex items-center justify-center bg-foreground/70 p-4 backdrop-blur-xs"
+          onClick={() => setLightboxIndex(null)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-4xl flex-col gap-3 rounded-xl border border-border bg-card p-4 shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate text-sm font-semibold text-foreground">
+                  {activeLightboxShot.label}
+                </span>
+                {activeLightboxShot.viewport && (
+                  <Badge size="sm" variant="secondary">
+                    {activeLightboxShot.viewport}
+                  </Badge>
+                )}
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                data-steward-lightbox-close=""
+                onClick={() => setLightboxIndex(null)}
+              >
+                <X className="size-3.5" />
+                {copy.stewardReportVisualLightboxClose}
+              </Button>
+            </div>
+
+            <div className="flex min-h-64 max-h-[65vh] items-center justify-center overflow-auto scrollbar-gutter-both rounded-lg border border-border bg-muted/30 p-2">
+              <StewardScreenshotImage
+                environmentId={environmentId}
+                shot={activeLightboxShot}
+                fallbackThreadId={screenshotThreadId}
+                className="max-h-[60vh] max-w-full rounded object-contain"
+              />
+            </div>
+
+            {activeLightboxShot.caption && (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {activeLightboxShot.caption}
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1 truncate font-mono">{activeLightboxShot.path}</span>
+              {uiScreenshots.length > 1 && (
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-steward-lightbox-prev=""
+                    onClick={() =>
+                      setLightboxIndex(
+                        (lightboxIndex - 1 + uiScreenshots.length) % uiScreenshots.length,
+                      )
+                    }
+                  >
+                    <ChevronLeft className="size-3.5" />
+                    {copy.stewardReportVisualLightboxPrev}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    data-steward-lightbox-next=""
+                    onClick={() => setLightboxIndex((lightboxIndex + 1) % uiScreenshots.length)}
+                  >
+                    {copy.stewardReportVisualLightboxNext}
+                    <ChevronRight className="size-3.5" />
+                  </Button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </section>

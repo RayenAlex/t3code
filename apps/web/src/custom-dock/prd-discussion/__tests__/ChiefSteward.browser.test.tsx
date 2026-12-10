@@ -32,6 +32,7 @@ import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import enCopy from "../../copy/en.json";
+import { useComposerDraftStore } from "../../../composerDraftStore";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { render } from "../../../../test/render";
 import { chunkJsonForView, PRD_DISCUSSION_WORKFLOW_NAME } from "../schemas";
@@ -293,6 +294,7 @@ vi.mock(import("../../../components/workflows/useWorkflowThreadOpen"), async (or
 vi.mock(import("../../../state/entities"), async (original) => ({
   ...(await original<typeof import("../../../state/entities")>()),
   useProjects: (() => hoisted.projects) as never,
+  readProjects: (() => hoisted.projects) as never,
   useVisibleThreadShells: (() => []) as never,
 }));
 
@@ -2208,5 +2210,182 @@ describe("Chief Steward Workbench", () => {
     );
     await userEvent.click(openThreadBtn);
     expect((router.navigate as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThan(0);
+  });
+
+  it("renders built-in browser screenshot gallery, missing-screenshot rework flow, and hands off workflow ID to a new chat", async () => {
+    using _env = resetTestEnv();
+    hoisted.projects = [
+      {
+        id: PROJECT_ID,
+        environmentId: ENVIRONMENT_ID,
+        title: "t3code",
+        workspaceRoot: PROJECT_ROOT,
+      },
+    ] as unknown as ReadonlyArray<EnvironmentProject>;
+    const tinyPngDataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+8e8AAAAASUVORK5CYII=";
+    const baseReport = {
+      cycle: 1,
+      allPassed: false,
+      delivered: false,
+      deliveredSha: null,
+      commitSha: "3fba48f100000000000000000000000000000000",
+      worktreePath: "/home/rayen/.t3/worktrees/zjsf/chief-steward-9a27e00a2",
+      branch: "chief-steward/9a27e00a25b4",
+      filesChangedCount: 2,
+      interceptedCount: 0,
+      trustCards: [
+        { key: "logic", label: "Logic", statusLabel: "Passed", detail: "ok", passed: true },
+        {
+          key: "behavior",
+          label: "Visual verify",
+          statusLabel: "Missing screenshots",
+          detail: "No built-in browser screenshot captured",
+          passed: false,
+        },
+        { key: "hygiene", label: "Hygiene", statusLabel: "Clean", detail: "ok", passed: true },
+        { key: "audit", label: "Audit", statusLabel: "Passed", detail: "ok", passed: true },
+      ],
+      highlights: ["Added watermark component"],
+      changedFiles: ["src/components/LicenseWatermark.vue"],
+      residualRisks: ["Missing built-in browser screenshot for LicenseWatermark.vue"],
+      signoffChoice: null,
+      baseRef: "zchsp",
+      uiPageFiles: ["src/components/LicenseWatermark.vue"],
+      uiScreenshots: [],
+      uiVisualCheckStatus: "missing_screenshots" as const,
+      uiScreenshotUnavailableReason: "preview server was offline",
+      coderThreadId: CODER_THREAD,
+      auditorThreadId: AUDITOR_THREAD,
+    };
+
+    const router = {
+      navigate: vi.fn().mockResolvedValue(undefined),
+      state: { matches: [] },
+    } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    setScene({
+      run: makeRun("waiting"),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a"] }),
+        agentStep("build/implement/1", "completed", CODER_THREAD),
+        agentStep("build/spec-audit/1", "completed", AUDITOR_THREAD),
+        ...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD]),
+      ],
+      questions: [
+        question(
+          "signoff/1",
+          "signoff",
+          "改动涉及前端页面但缺少内置浏览器截图",
+          ["accept_pr", "accept_local", "request_rework", "cancel"],
+          {
+            cycle: 1,
+            branch: baseReport.branch,
+            worktreePath: baseReport.worktreePath,
+            commitSha: baseReport.commitSha,
+            baseRef: "zchsp",
+            uiPageFiles: baseReport.uiPageFiles,
+            uiVisualCheckStatus: "missing_screenshots",
+            uiScreenshotUnavailableReason: "preview server was offline",
+            coderThreadId: CODER_THREAD,
+            auditorThreadId: AUDITOR_THREAD,
+          },
+        ),
+      ],
+    });
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const missingBox = must(screen.container.querySelector("[data-steward-visual-missing]"));
+    expect(textOf(missingBox)).toContain("src/components/LicenseWatermark.vue");
+    expect(textOf(missingBox)).toContain("preview server was offline");
+    const behaviorCard = must(
+      screen.container.querySelector<HTMLElement>('[data-steward-trust-card="behavior"]'),
+    );
+    expect(behaviorCard.getAttribute("data-passed")).toBe("false");
+
+    await userEvent.click(
+      must(screen.container.querySelector<HTMLButtonElement>("[data-steward-signoff-rework]")),
+    );
+    const reworkInput = must(
+      screen.container.querySelector<HTMLTextAreaElement>("[data-steward-rework-input]"),
+    );
+    await userEvent.fill(reworkInput, "Please capture the license preview modal in browser");
+    await userEvent.click(
+      must(screen.container.querySelector<HTMLButtonElement>("[data-steward-rework-submit]")),
+    );
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "signoff/1",
+      choice: "request_rework",
+      reason: "Please capture the license preview modal in browser",
+    });
+
+    setScene({
+      run: makeRun("waiting"),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a"] }),
+        agentStep("build/implement/2", "completed", CODER_THREAD),
+        agentStep("build/spec-audit/2", "completed", AUDITOR_THREAD),
+        ...viewSteps(
+          "report",
+          2,
+          {
+            ...baseReport,
+            cycle: 2,
+            allPassed: true,
+            residualRisks: [],
+            uiVisualCheckStatus: "verified_browser" as const,
+            uiScreenshots: [
+              {
+                path: tinyPngDataUrl,
+                label: "Business License Modal",
+                caption: "Diagonal watermark covers full license area",
+                url: "/enterprise/detail?id=1",
+                viewport: "1440x900",
+                source: "builtin_browser" as const,
+                threadId: CODER_THREAD,
+              },
+            ],
+          },
+          [CODER_THREAD, AUDITOR_THREAD],
+        ),
+      ],
+      questions: [],
+    });
+    await refresh();
+
+    const gallery = must(screen.container.querySelector("[data-steward-visual-gallery]"));
+    expect(textOf(gallery)).toContain("Business License Modal");
+    const shotBtn = must(gallery.querySelector<HTMLButtonElement>("[data-steward-visual-shot]"));
+    await userEvent.click(shotBtn);
+    const lightbox = must(screen.container.querySelector("[data-steward-visual-lightbox]"));
+    expect(textOf(lightbox)).toContain("Business License Modal");
+    await userEvent.click(
+      must(lightbox.querySelector<HTMLButtonElement>("[data-steward-lightbox-close]")),
+    );
+    expect(screen.container.querySelector("[data-steward-visual-lightbox]")).toBeNull();
+
+    const handoffBtn = must(
+      screen.container.querySelector<HTMLButtonElement>("[data-steward-handoff-chat]"),
+    );
+    await userEvent.click(handoffBtn);
+    await vi.waitFor(() => {
+      const navCalls = (router.navigate as ReturnType<typeof vi.fn>).mock.calls;
+      expect(navCalls.some((call) => call[0]?.to === "/draft/$draftId")).toBe(true);
+    });
+    const navCall = (router.navigate as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => call[0]?.to === "/draft/$draftId",
+    );
+    const createdDraftId = navCall?.[0]?.params?.draftId as string;
+    const draftState = useComposerDraftStore.getState().getComposerDraft(createdDraftId as never);
+    expect(draftState?.prompt).toContain(`Workflow ID: ${STEWARD_RUN_ID}`);
+    expect(draftState?.prompt).toContain("chief-steward/9a27e00a25b4");
   });
 });

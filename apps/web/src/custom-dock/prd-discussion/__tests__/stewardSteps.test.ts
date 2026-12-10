@@ -2042,6 +2042,190 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         signoffChoice: "accept_local",
       });
       expect(capturedHumanOverrideSignoffTitle).toContain("人工放行");
+
+      const uiInternal = evaluated.__chiefStewardInternal as unknown as {
+        readonly detectUiPageFiles: (files: ReadonlyArray<string>) => ReadonlyArray<string>;
+        readonly verifyUiScreenshotsOnDisk: (
+          items: unknown,
+          fallbackThreadId?: string | null,
+        ) => {
+          readonly valid: ReadonlyArray<{ readonly path: string; readonly label: string }>;
+          readonly invalidReasons: ReadonlyArray<string>;
+        };
+      };
+      expect(
+        uiInternal.detectUiPageFiles([
+          "apps/web/src/components/Watermark.tsx",
+          "apps/web/src/components/Watermark.browser.test.tsx",
+          "apps/web/src/styles/theme.css",
+          "apps/server/src/ws.ts",
+        ]),
+      ).toEqual(["apps/web/src/components/Watermark.tsx", "apps/web/src/styles/theme.css"]);
+
+      g.__chiefStewardV2GitMock = {
+        ...(g.__chiefStewardV2GitMock as Record<string, unknown>),
+        inspectDiff: () => ({
+          ok: true,
+          files: [
+            {
+              path: "apps/web/src/components/LicenseModal.tsx",
+              status: "M",
+              additions: 24,
+              deletions: 2,
+              category: "production",
+            },
+          ],
+        }),
+        verifyScreenshot: (p: string) => p === "/tmp/browser-artifacts/license-watermark.png",
+      };
+
+      const badShots = uiInternal.verifyUiScreenshotsOnDisk([
+        { path: "relative/shot.png", label: "rel" },
+        { path: "/tmp/missing.png", label: "missing" },
+        { path: "/tmp/browser-artifacts/license-watermark.png", label: "ok" },
+      ]);
+      expect(badShots.valid).toHaveLength(1);
+      expect(badShots.invalidReasons).toHaveLength(2);
+
+      let capturedAuditBriefC2 = "";
+      const capturedSignoffStatuses: Array<string> = [];
+      currentAgentHandler = (name, opts) => {
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-align-ui" },
+            value: {
+              summary: "add watermark on license modal page",
+              goalPoints: ["render watermark"],
+              outOfScope: [],
+              questionsForUser: [],
+              acceptanceCriteria: ["browser screenshot verified"],
+              scopeSignals: {
+                estimatedFiles: 1,
+                touchesAuthOrPermissions: false,
+                touchesPublicContract: false,
+                touchesPersistenceOrMigration: false,
+                touchesConcurrentOrMultiParty: false,
+                hasUnclearRequirements: false,
+                summary: "small",
+              },
+            },
+          };
+        }
+        if (name === "build/implement-verify/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-ui" },
+            value: {
+              worktreePath: "/wt-ui",
+              branch:
+                (opts.workspace as { readonly branch?: string } | undefined)?.branch ?? "b-ui",
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              passed: true,
+              summary: "implemented watermark without screenshot yet",
+              filesChanged: ["apps/web/src/components/LicenseModal.tsx"],
+              subStepsSummary: [],
+              scenarioChecks: [{ label: "unit test", passed: true }],
+              uiScreenshotUnavailableReason: "dev server was not started",
+            },
+          };
+        }
+        if (name === "build/implement-verify/2") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-ui" },
+            value: {
+              worktreePath: "/wt-ui",
+              branch: "b-ui",
+              commitSha: HEAD_SHA,
+              workingTreeClean: true,
+              passed: true,
+              summary: "captured built-in browser screenshot",
+              filesChanged: ["apps/web/src/components/LicenseModal.tsx"],
+              subStepsSummary: [],
+              scenarioChecks: [{ label: "browser preview", passed: true }],
+              uiScreenshots: [
+                {
+                  path: "/tmp/browser-artifacts/license-watermark.png",
+                  label: "License Modal Watermark",
+                  viewport: "1440x900",
+                  source: "builtin_browser",
+                },
+              ],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-ui" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: HEAD_SHA,
+              summary: "code ok",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: [],
+              requirementCoverage: [],
+            },
+          };
+        }
+        if (name === "build/spec-audit/2") {
+          capturedAuditBriefC2 = String(opts.brief ?? "");
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-ui" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: HEAD_SHA,
+              summary: "verified against browser screenshot",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: ["watermark verified"],
+              requirementCoverage: [],
+            },
+          };
+        }
+        throw new Error(`Unexpected ui-shot agent step: ${name}`);
+      };
+      currentAskHandler = (name, opts) => {
+        if (name === "align/confirm/1") return { choice: "confirm" };
+        if (name === "signoff/1") {
+          const data = (opts.data as { readonly uiVisualCheckStatus?: string } | undefined) ?? {};
+          capturedSignoffStatuses.push(String(data.uiVisualCheckStatus ?? ""));
+          return { choice: "request_rework", reason: "请补充内置浏览器截图" };
+        }
+        if (name === "signoff/2") {
+          const data = (opts.data as { readonly uiVisualCheckStatus?: string } | undefined) ?? {};
+          capturedSignoffStatuses.push(String(data.uiVisualCheckStatus ?? ""));
+          return { choice: "accept_local" };
+        }
+        throw new Error(`Unexpected ui-shot ask: ${name}`);
+      };
+      const resUiShots = runSim(
+        v2.body(
+          {
+            requirement: "add watermark to license modal page",
+            project: "/repo",
+            requestedTier: "small",
+            baseRef: "main",
+            team: {
+              coder: { instanceId: "inst-a", model: "gemini-4-hydrogen" },
+              auditor: { instanceId: "inst-b", model: "gpt-6.2-sol" },
+            },
+          },
+          { id: "run-v2-ui-shots" },
+        ),
+      );
+      expect(resUiShots).toMatchObject({
+        version: 2,
+        deliveredSha: HEAD_SHA,
+        cycle: 2,
+        signoffChoice: "accept_local",
+      });
+      expect(capturedSignoffStatuses).toEqual(["missing_screenshots", "verified_browser"]);
+      expect(capturedAuditBriefC2).toContain("/tmp/browser-artifacts/license-watermark.png");
     } finally {
       g.T3 = prevGlobals.T3;
       g.Effect = prevGlobals.Effect;

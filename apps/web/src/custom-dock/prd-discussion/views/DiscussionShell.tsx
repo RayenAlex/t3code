@@ -1,8 +1,10 @@
 import { Tabs } from "@base-ui/react/tabs";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
+import type { AnyRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
-import { T, useGT } from "gt-react";
+import { T, useGT, useLocale } from "gt-react";
 import { ArrowUpRight, History, Layers, Plus, Scale, Shield, Users, XIcon } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "zustand";
@@ -11,6 +13,7 @@ import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { openWorkflowPaneTab } from "../../../components/workflows/workflowPane.logic";
 import { isElectron } from "../../../env";
+import { createNewThreadHandler } from "../../../hooks/useHandleNewThread";
 import { cn } from "../../../lib/utils";
 import type { AppRouter } from "../../../router";
 import { useProjects } from "../../../state/entities";
@@ -30,6 +33,10 @@ import { usePrdWorkflowStoreClient } from "../hooks/usePrdWorkflowStoreClient";
 import { NewDiscussionModal, type NewDiscussionStartInput } from "../modals/NewDiscussionModal";
 import { RoleLibraryView } from "../roles/RoleLibraryView";
 import { decodeGateQuestionData, type SeatConfig } from "../schemas";
+import {
+  buildStewardChatHandoffPrompt,
+  type StewardChatHandoffRequest,
+} from "../steward/stewardHandoff";
 import { StewardWorkbenchView } from "../steward/StewardWorkbenchView";
 import {
   closeDiscussionShell,
@@ -91,6 +98,8 @@ function parsePullRequestUrl(
 export function DiscussionShell({ router }: { readonly router: AppRouter }) {
   const copy = useDockCopy();
   const gt = useGT();
+  const locale = useLocale();
+  const isZh = locale.split("-")[0] === "zh";
   const open = useStore(discussionShellStore, (state) => state.open);
   const mode = useStore(discussionShellStore, (state) => state.mode);
   const activeTab = useStore(discussionShellStore, (state) => state.activeTab);
@@ -273,6 +282,31 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
         run: resolvedRunId,
         ...openWorkflowPaneTab({}, tab),
       },
+    });
+  };
+
+  const handleHandOffStewardToChat = async (request: StewardChatHandoffRequest) => {
+    const matchedProject =
+      envProjects.find(
+        (project) =>
+          request.projectWorkspaceRoot && project.workspaceRoot === request.projectWorkspaceRoot,
+      ) ??
+      envProjects[0] ??
+      null;
+    if (matchedProject === null) return;
+    const prompt = buildStewardChatHandoffPrompt(request, isZh);
+    const safeRouter = ((router as { readonly state?: { readonly matches?: unknown } }).state
+      ?.matches
+      ? router
+      : { ...router, state: { matches: [] } }) as unknown as AnyRouter;
+    const openNewThread = createNewThreadHandler(safeRouter);
+    closeDiscussionShell();
+    await openNewThread(scopeProjectRef(request.environmentId, matchedProject.id), {
+      ...(request.branch ? { branch: request.branch } : {}),
+      ...(request.worktreePath
+        ? { worktreePath: request.worktreePath, envMode: "worktree" as const }
+        : { envMode: "local" as const }),
+      prompt,
     });
   };
 
@@ -505,6 +539,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
               storeClient={storeClient}
               active={open && mode === "steward"}
               onOpenThread={handleOpenWorkflowThread}
+              onHandOffToChat={handleHandOffStewardToChat}
             />
           )
         ) : (

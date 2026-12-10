@@ -669,6 +669,147 @@ const BuildCeTestsOutputSchema = Schema.Struct({
   coveredCaseIds: Schema.Array(Schema.String),
 });
 
+const UiScreenshotItemSchema = Schema.Struct({
+  path: Schema.String,
+  label: Schema.String,
+  caption: Schema.optional(Schema.String),
+  url: Schema.optional(Schema.String),
+  viewport: Schema.optional(Schema.String),
+  source: Schema.optional(Schema.Literals(["builtin_browser", "fallback"])),
+  threadId: Schema.optional(Schema.NullOr(Schema.String)),
+});
+
+const UiVisualCheckStatusSchema = Schema.Literals([
+  "not_applicable",
+  "verified_browser",
+  "missing_screenshots",
+]);
+
+interface UiScreenshotItemValue {
+  readonly path: string;
+  readonly label: string;
+  readonly caption?: string | undefined;
+  readonly url?: string | undefined;
+  readonly viewport?: string | undefined;
+  readonly source?: "builtin_browser" | "fallback" | undefined;
+  readonly threadId?: string | null | undefined;
+}
+
+type UiVisualCheckStatusValue = "not_applicable" | "verified_browser" | "missing_screenshots";
+
+const UI_PAGE_FILE_EXT_RE = /\.(?:tsx|jsx|vue|svelte|astro|html|htm|css|scss|sass|less|styl)$/i;
+const UI_TEST_OR_STORY_RE =
+  /(?:^|\/)(?:__tests__|tests?|spec|__mocks__|stories)\/|\.(?:test|spec|browser\.test|e2e|stories)\.[^/]+$/i;
+const UI_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp)$/i;
+const UI_REQUIREMENT_HINT_RE =
+  /(?:页面|弹窗|模态框|界面|样式|布局|按钮|表单|列表|看板|水印|验收页|前端|UI|UX|page|modal|dialog|layout|component|screen|view|css|preview)/i;
+
+function detectUiPageFiles(files: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const matched: Array<string> = [];
+  for (const raw of files) {
+    const normalized = normalizeGitPath(String(raw ?? ""));
+    if (normalized === "" || seen.has(normalized)) continue;
+    if (!UI_PAGE_FILE_EXT_RE.test(normalized)) continue;
+    if (UI_TEST_OR_STORY_RE.test(normalized)) continue;
+    seen.add(normalized);
+    matched.push(normalized);
+  }
+  return matched;
+}
+
+function requirementMentionsUiPage(text: string): boolean {
+  return UI_REQUIREMENT_HINT_RE.test(String(text ?? ""));
+}
+
+function verifyUiScreenshotsOnDisk(
+  rawItems: unknown,
+  fallbackThreadId?: string | null,
+): {
+  readonly valid: ReadonlyArray<UiScreenshotItemValue>;
+  readonly invalidReasons: ReadonlyArray<string>;
+} {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    return { valid: [], invalidReasons: [] };
+  }
+  const mockApi = (globalThis as Record<string, any>).__chiefStewardV2GitMock;
+  const fsMod = getNodeBuiltin("node:fs");
+  const valid: Array<UiScreenshotItemValue> = [];
+  const invalidReasons: Array<string> = [];
+  const seenPaths = new Set<string>();
+
+  for (const raw of rawItems.slice(0, 12)) {
+    if (!raw || typeof raw !== "object") continue;
+    const rec = raw as Record<string, unknown>;
+    const rawPath = typeof rec.path === "string" ? rec.path.trim() : "";
+    const label =
+      typeof rec.label === "string" && rec.label.trim() !== ""
+        ? truncateTextSafely(rec.label.trim(), 120)
+        : "页面实测截图";
+    if (rawPath === "") {
+      invalidReasons.push(`截图「${label}」缺少路径（path）。`);
+      continue;
+    }
+    if (seenPaths.has(rawPath)) continue;
+    const isAbs = rawPath.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(rawPath);
+    if (!isAbs) {
+      invalidReasons.push(`截图「${label}」必须使用绝对路径（收到：${rawPath}）。`);
+      continue;
+    }
+    if (!UI_IMAGE_EXT_RE.test(rawPath)) {
+      invalidReasons.push(`截图「${label}」不是有效图片格式（仅支持 png/jpg/webp：${rawPath}）。`);
+      continue;
+    }
+
+    let existsAndNonEmpty = false;
+    if (mockApi && typeof mockApi.verifyScreenshot === "function") {
+      existsAndNonEmpty = Boolean(mockApi.verifyScreenshot(rawPath));
+    } else if (fsMod && typeof fsMod.statSync === "function") {
+      try {
+        const stat = fsMod.statSync(rawPath);
+        existsAndNonEmpty = Boolean(stat && typeof stat.isFile === "function" && stat.isFile() && stat.size > 0);
+      } catch {
+        existsAndNonEmpty = false;
+      }
+    }
+    if (!existsAndNonEmpty) {
+      invalidReasons.push(`截图「${label}」在磁盘不存在或为空文件：${rawPath}`);
+      continue;
+    }
+
+    seenPaths.add(rawPath);
+    const caption =
+      typeof rec.caption === "string" && rec.caption.trim() !== ""
+        ? truncateTextSafely(rec.caption.trim(), 300)
+        : undefined;
+    const url =
+      typeof rec.url === "string" && rec.url.trim() !== ""
+        ? truncateTextSafely(rec.url.trim(), 300)
+        : undefined;
+    const viewport =
+      typeof rec.viewport === "string" && rec.viewport.trim() !== ""
+        ? truncateTextSafely(rec.viewport.trim(), 60)
+        : undefined;
+    const source = rec.source === "fallback" ? "fallback" : "builtin_browser";
+    const threadId =
+      typeof rec.threadId === "string" && rec.threadId.trim() !== ""
+        ? rec.threadId.trim()
+        : (fallbackThreadId ?? null);
+
+    valid.push({
+      path: rawPath,
+      label,
+      ...(caption !== undefined ? { caption } : {}),
+      ...(url !== undefined ? { url } : {}),
+      ...(viewport !== undefined ? { viewport } : {}),
+      source,
+      threadId,
+    });
+  }
+
+  return { valid, invalidReasons };
+}
+
 const BuildRuntimeVerifyOutputSchema = Schema.Struct({
   passed: Schema.Boolean,
   commitSha: Schema.String,
@@ -682,6 +823,8 @@ const BuildRuntimeVerifyOutputSchema = Schema.Struct({
     }),
   ),
   fixSummary: Schema.optional(Schema.String),
+  uiScreenshots: Schema.optional(Schema.Array(UiScreenshotItemSchema)),
+  uiScreenshotUnavailableReason: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const BuildSpecAuditOutputSchema = Schema.Struct({
@@ -4133,6 +4276,8 @@ const BuildImplementVerifyOutputSchema = Schema.Struct({
       passed: Schema.Boolean,
     }),
   ),
+  uiScreenshots: Schema.optional(Schema.Array(UiScreenshotItemSchema)),
+  uiScreenshotUnavailableReason: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const AuditRequirementCoverageItemSchema = Schema.Struct({
@@ -4199,6 +4344,10 @@ const ReportAssembleV2Schema = Schema.Struct({
   auditVerdict: StewardAuditVerdictSchema,
   baseRef: Schema.String,
   baseCommitSha: Schema.NullOr(Schema.String),
+  uiPageFiles: Schema.optional(Schema.Array(Schema.String)),
+  uiScreenshots: Schema.optional(Schema.Array(UiScreenshotItemSchema)),
+  uiVisualCheckStatus: Schema.optional(UiVisualCheckStatusSchema),
+  uiScreenshotUnavailableReason: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
 const DeliverGateV2Schema = Schema.Struct({
@@ -5724,12 +5873,37 @@ const chiefStewardV2 = T3.workflow(
 
       const MAX_EXTRA_CYCLES = 4;
       let cycleLimit = executionPlan.maxAuditCycles;
+      let nextCycleStart = 1;
       let reuseCurrentCommitForAudit = false;
       let lastUsedMergedSmallStep = false;
       let humanAuditOverrideSha: string | null = null;
       let humanOverrideFindings: Array<string> = [];
+      let latestUiScreenshots: Array<UiScreenshotItemValue> = [];
+      let latestUiScreenshotUnavailableReason: string | null = null;
 
-      for (let cycle = 1; cycle <= cycleLimit; cycle++) {
+      let assembled: {
+        readonly cycle: number;
+        readonly allPassed: boolean;
+        readonly filesChangedCount: number;
+        readonly interceptedCount: number;
+        readonly changedFiles: ReadonlyArray<string>;
+        readonly deliveredFiles: ReadonlyArray<DeliveredFileValue>;
+        readonly advisoryNotes: ReadonlyArray<string>;
+        readonly auditMode: StewardAuditModeValue;
+        readonly auditVerdict: StewardAuditVerdictValue;
+        readonly baseRef: string;
+        readonly baseCommitSha: string | null;
+        readonly uiPageFiles?: ReadonlyArray<string> | undefined;
+        readonly uiScreenshots?: ReadonlyArray<UiScreenshotItemValue> | undefined;
+        readonly uiVisualCheckStatus?: UiVisualCheckStatusValue | undefined;
+        readonly uiScreenshotUnavailableReason?: string | null | undefined;
+      } | null = null;
+      let reportBaseView: Record<string, any> | null = null;
+      let reportThreadIds: Array<string> = [];
+      let signoffChoice = "";
+
+      while (true) {
+      for (let cycle = nextCycleStart; cycle <= cycleLimit; cycle++) {
         settledCycle = cycle;
         yield* drainInterjections(`build/${cycle}/pre`);
 
@@ -5828,7 +6002,8 @@ const chiefStewardV2 = T3.workflow(
               "硬性收尾要求：",
               "1. 只在精准测试与类型检查全绿后提交：git add + git commit 到当前 worktree 分支，确保工作树完全干净（workingTreeClean: true 且 passed: true）。",
               "2. 返回真实的 worktreePath、branch 与最新 commitSha，并在 scenarioChecks 中列出真实跑过的检查项。",
-              "3. summary 与 subStepsSummary 用纯人话说明改动与自测结论（禁止堆原始命令）。",
+              "3. 若本次改动涉及前端页面/弹窗/组件/样式文件，必须使用 T3 Code 内置浏览器（preview_status → preview_open → 交互至改动页面关键状态 → preview_snapshot({ includeImage: true, save: true })）截取真实页面 PNG，并把返回的绝对路径 screenshotPath 与清晰说明写入 uiScreenshots（source: \"builtin_browser\"）；截图默认保存在浏览器产物目录，严禁提交进 git 仓库，截完关闭自己打开的 tab。若项目确无可用前端预览服务，须在 uiScreenshotUnavailableReason 中如实说明原因，禁止编造路径。",
+              "4. summary 与 subStepsSummary 用纯人话说明改动与自测结论（禁止堆原始命令）。",
             ]
               .filter(Boolean)
               .join("\n\n");
@@ -5866,7 +6041,12 @@ const chiefStewardV2 = T3.workflow(
                   String(value.worktreePath).trim(),
                   String(value.commitSha).trim(),
                 );
-                return check.ok ? null : check.error;
+                if (!check.ok) return check.error;
+                const shotCheck = verifyUiScreenshotsOnDisk(value.uiScreenshots);
+                if (shotCheck.invalidReasons.length > 0) {
+                  return `内置浏览器截图核验失败（请提供磁盘真实存在的 PNG 绝对路径）：${shotCheck.invalidReasons.join("；")}`;
+                }
+                return null;
               }),
             buildOptions: ({ activeModel, activeThread, attempt }) => {
               const implVerifyBrief = buildSmallImplementVerifyBrief(activeModel);
@@ -5953,6 +6133,22 @@ const chiefStewardV2 = T3.workflow(
                 (c: any) => `${c.passed ? "✓" : "✗"} ${String(c.label ?? "")}`,
               )
             : [];
+          {
+            const verifiedShots = verifyUiScreenshotsOnDisk(
+              smallOutcome.value.uiScreenshots,
+              coderThread?.threadId ?? null,
+            );
+            if (verifiedShots.valid.length > 0) {
+              latestUiScreenshots = [...verifiedShots.valid];
+              latestUiScreenshotUnavailableReason = null;
+            } else if (
+              typeof smallOutcome.value.uiScreenshotUnavailableReason === "string" &&
+              smallOutcome.value.uiScreenshotUnavailableReason.trim() !== ""
+            ) {
+              latestUiScreenshotUnavailableReason =
+                smallOutcome.value.uiScreenshotUnavailableReason.trim();
+            }
+          }
 
           const baseCaptured = yield* captureBaseCommitOnce(worktreePath, cycle, currentBranch);
           if (!baseCaptured) {
@@ -6232,7 +6428,12 @@ const chiefStewardV2 = T3.workflow(
                   String(value.worktreePath).trim(),
                   String(value.commitSha).trim(),
                 );
-                return check.ok ? null : check.error;
+                if (!check.ok) return check.error;
+                const shotCheck = verifyUiScreenshotsOnDisk(value.uiScreenshots);
+                if (shotCheck.invalidReasons.length > 0) {
+                  return `内置浏览器截图核验失败（请提供磁盘真实存在的 PNG 绝对路径）：${shotCheck.invalidReasons.join("；")}`;
+                }
+                return null;
               }),
             buildOptions: ({ activeModel, activeThread, attempt }) => {
               const implBrief = buildMediumLargeImplBrief(activeModel);
@@ -6387,7 +6588,12 @@ const chiefStewardV2 = T3.workflow(
                     worktreePath!,
                     String(value.commitSha).trim(),
                   );
-                  return check.ok ? null : check.error;
+                  if (!check.ok) return check.error;
+                  const shotCheck = verifyUiScreenshotsOnDisk(value.uiScreenshots);
+                  if (shotCheck.invalidReasons.length > 0) {
+                    return `内置浏览器截图核验失败（请提供磁盘真实存在的 PNG 绝对路径）：${shotCheck.invalidReasons.join("；")}`;
+                  }
+                  return null;
                 }),
               buildOptions: ({ activeModel, activeThread }) => {
                 const buildTimeout = resolveV2AgentTimeout(
@@ -6482,13 +6688,27 @@ const chiefStewardV2 = T3.workflow(
               },
             });
 
-            const buildVerifyBrief = (activeModel: ModelSpecValue | undefined) =>
-              [
+            const buildVerifyBrief = (activeModel: ModelSpecValue | undefined) => {
+              const currentUiFiles = detectUiPageFiles(latestBuildFilesChanged);
+              const needsUiScreenshot =
+                currentUiFiles.length > 0 ||
+                requirementMentionsUiPage(`${alignBrief.summary}\n${config.requirement}`);
+              return [
                 `现在进行第 ${cycle} 轮运行时验证与项目质量体检（第 ${fixRound}/${MAX_RUNTIME_FIX} 次）。`,
                 `工作区：${worktreePath}（分支 ${currentBranch}，当前提交 ${currentCommitSha}）。`,
                 `必跑验证计划：${dynamicPlan.verifyPlan.join("、")}`,
                 hasCE
                   ? "注意：必须同时确保前面固化的 CE 反例单测全数通过（ceTestsIncludedPassed: true）。"
+                  : "",
+                needsUiScreenshot
+                  ? [
+                      "【前端页面视觉实测硬性要求（以内置浏览器截图为准）】",
+                      currentUiFiles.length > 0
+                        ? `检测到本次改动涉及前端页面/样式文件：${currentUiFiles.slice(0, 8).join("、")}。`
+                        : "需求涉及页面/界面呈现。",
+                      "必须启动或连接本地前端服务，使用 T3 Code 内置浏览器工具（preview_status → preview_open → 交互至改动页面/弹窗关键状态 → preview_snapshot({ includeImage: true, save: true })）截取真实页面 PNG，并将返回的绝对路径 screenshotPath、清晰标题 label、状态说明 caption、url 与 viewport 写入 uiScreenshots（source: \"builtin_browser\"）；截完关闭自己打开的 tab，严禁将截图提交进 git worktree。",
+                      "若项目确无可用前端预览环境或无法在当前环境打开内置浏览器，必须在 uiScreenshotUnavailableReason 中如实说明客观原因，禁止编造截图路径。",
+                    ].join("\n")
                   : "",
                 buildRoleDisciplinePromptBlock({
                   tier: executionPlan.effectiveTier,
@@ -6506,6 +6726,7 @@ const chiefStewardV2 = T3.workflow(
               ]
                 .filter(Boolean)
                 .join("\n\n");
+            };
 
             const verifyOutcome = (yield* runAgentWithRecover({
               baseStepName: `build/runtime-verify/${cycle}/${fixRound}`,
@@ -6529,7 +6750,12 @@ const chiefStewardV2 = T3.workflow(
                     worktreePath!,
                     String(value.commitSha).trim(),
                   );
-                  return check.ok ? null : check.error;
+                  if (!check.ok) return check.error;
+                  const shotCheck = verifyUiScreenshotsOnDisk(value.uiScreenshots);
+                  if (shotCheck.invalidReasons.length > 0) {
+                    return `内置浏览器截图核验失败（请提供磁盘真实存在的 PNG 绝对路径）：${shotCheck.invalidReasons.join("；")}`;
+                  }
+                  return null;
                 }),
               buildOptions: ({ activeModel, activeThread }) => {
                 const verifyBrief = buildVerifyBrief(activeModel);
@@ -6581,6 +6807,22 @@ const chiefStewardV2 = T3.workflow(
                   (c: any) => `${c.passed ? "✓" : "✗"} ${String(c.label ?? "")}`,
                 )
               : [];
+            {
+              const verifiedShots = verifyUiScreenshotsOnDisk(
+                verifyOutcome.value.uiScreenshots,
+                coderThread?.threadId ?? null,
+              );
+              if (verifiedShots.valid.length > 0) {
+                latestUiScreenshots = [...verifiedShots.valid];
+                latestUiScreenshotUnavailableReason = null;
+              } else if (
+                typeof verifyOutcome.value.uiScreenshotUnavailableReason === "string" &&
+                verifyOutcome.value.uiScreenshotUnavailableReason.trim() !== ""
+              ) {
+                latestUiScreenshotUnavailableReason =
+                  verifyOutcome.value.uiScreenshotUnavailableReason.trim();
+              }
+            }
 
             if (
               verifyOutcome.value.passed === true &&
@@ -6808,6 +7050,24 @@ const chiefStewardV2 = T3.workflow(
               ? "大型任务强制要求：必须在 requirementCoverage 中覆盖全部 goalIndex（0..N-1），每条须给出 status（verified/partial/missing）及本次真实改动或核验的 evidenceFiles（必须与磁盘 git diff --name-only 一致）。"
               : "";
 
+          const auditUiFiles = detectUiPageFiles(latestBuildFilesChanged);
+          const uiVisualAuditNote =
+            auditUiFiles.length > 0 || latestUiScreenshots.length > 0
+              ? latestUiScreenshots.length > 0
+                ? [
+                    `【内置浏览器实测截图核验（共 ${latestUiScreenshots.length} 张，磁盘已确认存在）】`,
+                    "本次改动涉及前端页面，请直接读取并查看以下实测截图，以内置浏览器实际渲染效果为准核对视觉布局、层级、文案与交互状态：",
+                    ...latestUiScreenshots.map(
+                      (shot, idx) =>
+                        `${idx + 1}. ${shot.label}${shot.viewport ? ` (${shot.viewport})` : ""}${shot.url ? ` [${shot.url}]` : ""} -> ${shot.path}${shot.caption ? `（${shot.caption}）` : ""}`,
+                    ),
+                  ].join("\n")
+                : [
+                    `【前端页面视觉证据提示】检测到改动涉及前端页面文件（${auditUiFiles.slice(0, 8).join("、")}），但实测阶段未提供内置浏览器截图${latestUiScreenshotUnavailableReason ? `（说明：${latestUiScreenshotUnavailableReason}）` : ""}。`,
+                    "若项目具备前端预览条件且缺少视觉实证，请在 blockingFindings 中要求编码官通过内置浏览器 preview_snapshot 补齐真实截图；若确因环境限制无法启动预览服务，则将该项写入 advisoryNotes 提醒人工验收，避免无解死循环。",
+                  ].join("\n")
+              : "";
+
           const auditBrief = [
             currentAuditMode === "self_degraded"
               ? `你是「轻量复核审阅官」（只读 Diff 快审模式，严禁修改任何文件），现在对第 ${cycle} 轮开发成果进行终审。`
@@ -6817,6 +7077,7 @@ const chiefStewardV2 = T3.workflow(
             goalIndexList,
             `详细契约与任务书：\n${implementationBrief}`,
             largeCoverageNote,
+            uiVisualAuditNote,
             auditorDiscipline,
             "三态裁决契约：",
             "1. verdict 仅可取 \"approved\" | \"blocked\" | \"insufficient_evidence\"。",
@@ -7312,7 +7573,7 @@ const chiefStewardV2 = T3.workflow(
       // ======================================================================
       // Phase 4: Honest Report from Disk Diff, Signoff & Plan-Gated Delivery
       // ======================================================================
-      const assembled = (yield* T3.step(
+      assembled = (yield* T3.step(
         guardStepName(`report/assemble/${settledCycle}`),
         { returns: ReportAssembleV2Schema },
         Effect.sync(() => {
@@ -7331,6 +7592,17 @@ const chiefStewardV2 = T3.workflow(
                 category: classifyDeliveredFileCategory(p),
               }));
           const changedFiles = deliveredFiles.map((f) => f.path);
+          const uiPageFiles = detectUiPageFiles(changedFiles);
+          const verifiedShots = verifyUiScreenshotsOnDisk(
+            latestUiScreenshots,
+            coderThread?.threadId ?? auditorThread?.threadId ?? null,
+          ).valid;
+          const uiVisualCheckStatus: UiVisualCheckStatusValue =
+            uiPageFiles.length === 0 && verifiedShots.length === 0
+              ? "not_applicable"
+              : verifiedShots.length > 0
+                ? "verified_browser"
+                : "missing_screenshots";
           return {
             cycle: settledCycle,
             allPassed: true,
@@ -7343,23 +7615,27 @@ const chiefStewardV2 = T3.workflow(
             auditVerdict: latestAuditVerdict ?? "approved",
             baseRef: resolvedBaseRef,
             baseCommitSha,
+            uiPageFiles: [...uiPageFiles],
+            uiScreenshots: [...verifiedShots],
+            uiVisualCheckStatus,
+            uiScreenshotUnavailableReason: latestUiScreenshotUnavailableReason,
           };
         }),
-      )) as {
-        readonly cycle: number;
-        readonly allPassed: boolean;
-        readonly filesChangedCount: number;
-        readonly interceptedCount: number;
-        readonly changedFiles: ReadonlyArray<string>;
-        readonly deliveredFiles: ReadonlyArray<DeliveredFileValue>;
-        readonly advisoryNotes: ReadonlyArray<string>;
-        readonly auditMode: StewardAuditModeValue;
-        readonly auditVerdict: StewardAuditVerdictValue;
-        readonly baseRef: string;
-        readonly baseCommitSha: string | null;
-      };
+      )) as NonNullable<typeof assembled>;
 
       const isSelfDegraded = assembled.auditMode === "self_degraded";
+      const uiPageFiles = assembled.uiPageFiles ?? [];
+      const uiScreenshots = assembled.uiScreenshots ?? [];
+      const uiVisualCheckStatus: UiVisualCheckStatusValue =
+        assembled.uiVisualCheckStatus ??
+        (uiPageFiles.length === 0 && uiScreenshots.length === 0
+          ? "not_applicable"
+          : uiScreenshots.length > 0
+            ? "verified_browser"
+            : "missing_screenshots");
+      const missingUiScreenshots = uiVisualCheckStatus === "missing_screenshots";
+      const hasVerifiedBrowserScreenshots = uiVisualCheckStatus === "verified_browser";
+
       const trustCards = [
         {
           key: "logic",
@@ -7378,10 +7654,18 @@ const chiefStewardV2 = T3.workflow(
         },
         {
           key: "behavior",
-          label: "实测与验证",
-          statusLabel: "全部达标",
-          detail: latestVerifyHighlights[0] ?? "自动化验证与核心场景检查通过",
-          passed: true,
+          label: uiVisualCheckStatus === "not_applicable" ? "实测与验证" : "实测与视觉验收",
+          statusLabel: hasVerifiedBrowserScreenshots
+            ? `内置浏览器已截图（${uiScreenshots.length} 张）`
+            : missingUiScreenshots
+              ? "缺少内置浏览器截图"
+              : "全部达标",
+          detail: hasVerifiedBrowserScreenshots
+            ? `已通过内置浏览器实拍 ${uiScreenshots.length} 张页面截图核验，${latestVerifyHighlights[0] ?? "自动化检验与核心场景检查通过"}`
+            : missingUiScreenshots
+              ? `本次修改了 ${uiPageFiles.length} 个前端页面/样式文件，但未采集到经磁盘核验的内置浏览器截图，建议先退回补图或手工在浏览器核对后再签收`
+              : (latestVerifyHighlights[0] ?? "自动化验证与核心场景检查通过"),
+          passed: !missingUiScreenshots,
         },
         {
           key: "hygiene",
@@ -7401,17 +7685,27 @@ const chiefStewardV2 = T3.workflow(
             ? `人工放行（含 ${humanOverrideFindings.length} 项保留意见）`
             : isSelfDegraded
               ? "同源快审提醒"
-              : "一致通过",
+              : hasVerifiedBrowserScreenshots
+                ? "已对照截图通过"
+                : "一致通过",
           detail: isHumanAuditOverride
             ? `已达返工上限，用户已阅 ${humanOverrideFindings.length} 项终审意见并手动确认放行进入签收（详见风险提示清单）`
             : isSelfDegraded
               ? "未配置异构模型，由同源模型完成只读 Diff 快审（建议人工快速抽检关键改动）"
-              : latestAuditHighlights[0] ?? "独立异构模型确认与定稿方案完全对齐",
+              : hasVerifiedBrowserScreenshots
+                ? (latestAuditHighlights[0] ??
+                  `独立异构终审官已结合 ${uiScreenshots.length} 张内置浏览器截图确认与目标一致`)
+                : (latestAuditHighlights[0] ?? "独立异构模型确认与定稿方案完全对齐"),
           passed: !isSelfDegraded && !isHumanAuditOverride,
         },
       ];
 
       const residualRisks: Array<string> = [];
+      if (missingUiScreenshots) {
+        residualRisks.push(
+          `改动涉及 ${uiPageFiles.length} 个前端页面/样式文件（${uiPageFiles.slice(0, 6).join("、")}），但未采集到内置浏览器实测截图${assembled.uiScreenshotUnavailableReason ? `（原因：${assembled.uiScreenshotUnavailableReason}）` : ""}，请退回补图或在浏览器人工核验后再签收。`,
+        );
+      }
       if (isHumanAuditOverride) {
         residualRisks.push(
           `返工轮次已达上限，以下 ${humanOverrideFindings.length} 项终审意见由用户人工确认保留后进入签收：`,
@@ -7424,9 +7718,9 @@ const chiefStewardV2 = T3.workflow(
         );
       }
 
-      const reportBaseView = {
+      reportBaseView = {
         cycle: assembled.cycle,
-        allPassed: true,
+        allPassed: !missingUiScreenshots && !isHumanAuditOverride,
         delivered: false,
         deliveredSha: null as string | null,
         commitSha: currentCommitSha,
@@ -7449,9 +7743,15 @@ const chiefStewardV2 = T3.workflow(
         auditMode: assembled.auditMode,
         auditVerdict: assembled.auditVerdict,
         executionPlan,
+        uiPageFiles,
+        uiScreenshots,
+        uiVisualCheckStatus,
+        uiScreenshotUnavailableReason: assembled.uiScreenshotUnavailableReason ?? null,
+        coderThreadId: coderThread?.threadId ?? null,
+        auditorThreadId: auditorThread?.threadId ?? null,
       };
 
-      const reportThreadIds = [
+      reportThreadIds = [
         ...(coderThread ? [coderThread.threadId] : []),
         ...(auditorThread ? [auditorThread.threadId] : []),
       ];
@@ -7461,13 +7761,16 @@ const chiefStewardV2 = T3.workflow(
       const signoffAsk = yield* T3.ask(guardStepName(`signoff/${settledCycle}`), {
         title: isHumanAuditOverride
           ? `已达返工上限并经人工放行（含 ${humanOverrideFindings.length} 项保留意见），请确认签收交付`
-          : isSelfDegraded
-            ? "验收集成完成（含同源降级快审提醒），请确认签收交付"
-            : "全部验收已绿灯，请确认签收交付",
+          : missingUiScreenshots
+            ? "改动涉及前端页面但缺少内置浏览器截图，建议退回补图或确认后签收"
+            : isSelfDegraded
+              ? "验收集成完成（含同源降级快审提醒），请确认签收交付"
+              : "全部验收已绿灯，请确认签收交付",
         kind: "signoff",
         choices: [
           { value: "accept_pr", description: "满意，签收并保留分支准备提交评审" },
           { value: "accept_local", description: "满意，签收并保留在本地隔离分支" },
+          { value: "request_rework", description: "退回编码官补内置浏览器截图或按意见返工" },
           { value: "cancel", description: "暂不签收，中止交付" },
         ],
         timeout: DEFAULT_GATE_TIMEOUT,
@@ -7482,6 +7785,12 @@ const chiefStewardV2 = T3.workflow(
           baseCommitSha: assembled.baseCommitSha,
           advisoryNotes: assembled.advisoryNotes,
           auditMode: assembled.auditMode,
+          uiPageFiles,
+          uiScreenshots,
+          uiVisualCheckStatus,
+          uiScreenshotUnavailableReason: assembled.uiScreenshotUnavailableReason ?? null,
+          coderThreadId: coderThread?.threadId ?? null,
+          auditorThreadId: auditorThread?.threadId ?? null,
         },
       });
 
@@ -7489,7 +7798,21 @@ const chiefStewardV2 = T3.workflow(
         return yield* T3.stop("签收确认超时，未执行最终交付。");
       }
 
-      const signoffChoice = String(signoffAsk.value.choice ?? "");
+      signoffChoice = String(signoffAsk.value.choice ?? "");
+      if (signoffChoice === "request_rework") {
+        const userReworkReason =
+          typeof signoffAsk.value.reason === "string" && signoffAsk.value.reason.trim() !== ""
+            ? signoffAsk.value.reason.trim()
+            : missingUiScreenshots
+              ? "验收页未检测到内置浏览器实测截图：请启动本地前端服务，使用内置浏览器 preview_open 与 preview_snapshot({ includeImage: true, save: true }) 对改动页面及关键状态实拍截图并回传 uiScreenshots。"
+              : "用户在验收签收阶段要求按反馈返工修正，并补充最新实测与内置浏览器截图。";
+        reworkFindings = [userReworkReason];
+        humanAuditOverrideSha = null;
+        humanOverrideFindings = [];
+        nextCycleStart = settledCycle + 1;
+        cycleLimit = Math.max(cycleLimit, nextCycleStart);
+        continue;
+      }
       if (signoffChoice !== "accept_pr" && signoffChoice !== "accept_local") {
         return yield* T3.stop("用户未签收交付，分支结果已安全保留在隔离工作区。");
       }
@@ -7503,6 +7826,7 @@ const chiefStewardV2 = T3.workflow(
           kind: "signoff",
           choices: [
             { value: "confirm_deliver", description: "已阅，仍按当前绿灯版本签收交付" },
+            { value: "request_rework", description: "按最新插话退回编码官返工处理" },
             { value: "abort", description: "暂停交付，我要先处理补充意见" },
           ],
           timeout: DEFAULT_GATE_TIMEOUT,
@@ -7513,6 +7837,7 @@ const chiefStewardV2 = T3.workflow(
             baseCommitSha: assembled.baseCommitSha,
             advisoryNotes: assembled.advisoryNotes,
             auditMode: assembled.auditMode,
+            uiVisualCheckStatus,
           },
         });
         const extraLate = yield* drainInterjections(`signoff/${settledCycle}/late-final`, {
@@ -7523,11 +7848,23 @@ const chiefStewardV2 = T3.workflow(
             `签收确认期间又收到 ${extraLate.length} 条新插话，为避免静默丢失已暂停交付。`,
           );
         }
+        if (Option.isSome(lateConfirm) && lateConfirm.value.choice === "request_rework") {
+          reworkFindings = [
+            `签收阶段收到用户补充插话，请按以下意见返工并重新验证：\n${lateInterjections.map((x, idx) => `${idx + 1}. ${x.text}`).join("\n")}`,
+          ];
+          humanAuditOverrideSha = null;
+          humanOverrideFindings = [];
+          nextCycleStart = settledCycle + 1;
+          cycleLimit = Math.max(cycleLimit, nextCycleStart);
+          continue;
+        }
         if (Option.isNone(lateConfirm) || lateConfirm.value.choice !== "confirm_deliver") {
           return yield* T3.stop("收到用户最新插话，已暂停最终交付。");
         }
       }
       interjectClosed = true;
+      break;
+      }
 
       const delivery = (yield* T3.step(
         guardStepName(`report/deliver/${settledCycle}`),
@@ -7603,7 +7940,7 @@ const chiefStewardV2 = T3.workflow(
       yield* writeViewChunks(
         "report",
         {
-          ...reportBaseView,
+          ...reportBaseView!,
           delivered: true,
           deliveredSha: delivery.deliveredSha,
           signoffChoice: delivery.signoffChoice,
@@ -7624,8 +7961,8 @@ const chiefStewardV2 = T3.workflow(
         actualWriters: [...actualWriters],
         auditorModelKey: toModelKey(auditorModel),
         cycle: settledCycle,
-        baseRef: assembled.baseRef,
-        baseCommitSha: assembled.baseCommitSha,
+        baseRef: assembled!.baseRef,
+        baseCommitSha: assembled!.baseCommitSha,
         effectiveTier: executionPlan.effectiveTier,
         auditMode: assembled.auditMode,
       };
@@ -7689,6 +8026,8 @@ export const __chiefStewardInternal = {
   captureWorktreeBaseCommitOnDisk,
   inspectWorktreeDiffOnDisk,
   inspectWorktreeDiffNameOnlyOnDisk,
+  detectUiPageFiles,
+  verifyUiScreenshotsOnDisk,
 };
 
 export default [chiefStewardV1, chiefStewardV2];
