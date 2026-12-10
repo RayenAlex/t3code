@@ -732,6 +732,7 @@ export function buildAntigravityAcpSpawnInput(input: {
         readonly extraNoProxyHosts?: ReadonlyArray<string>;
       }
     | undefined;
+  readonly logFile?: string | undefined;
 }): AcpSessionRuntime.AcpSpawnInput {
   const env = antigravityEnvironment(
     input.profile,
@@ -776,6 +777,7 @@ export function buildAntigravityAcpSpawnInput(input: {
       ...(input.relay
         ? ["--cloud_code_endpoint", input.relay.cloudEndpoint, "--disable-telemetry"]
         : []),
+      ...(input.logFile === undefined ? [] : ["--log-file", input.logFile]),
     ],
     cwd: input.cwd,
     env,

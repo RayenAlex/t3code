@@ -142,6 +142,7 @@ import {
   ThreadAgentsScreen,
   ThreadInlineWorkflowCards,
   ThreadStatusPills,
+  useThreadHasSubagents,
 } from "./ThreadAgentsScreen.tsx";
 import {
   ThreadInspectorPreviewContext,
@@ -319,6 +320,7 @@ type ThreadInspectorMode =
 
 export type ThreadInspectorPreviewProps = DetailRoutes["Thread"] & {
   readonly onMaximize: () => void;
+  readonly onBackToAgents?: () => void;
 };
 
 /**
@@ -573,11 +575,16 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   );
 
   const threadInspectorShortcuts = useMemo(
-    () => (canUseInspectorColumn ? (["files", "terminal", "review"] as const) : ([] as const)),
+    () =>
+      canUseInspectorColumn ? (["agents", "files", "terminal", "review"] as const) : ([] as const),
     [canUseInspectorColumn],
   );
   useHardwareKeyboardCommand(threadInspectorShortcuts, (command) => {
     if (!canUseInspectorColumn) return false;
+    if (command === "agents") {
+      toggleInspectorMode("agents");
+      return true;
+    }
     if (command === "files") {
       if (cwd === null) return false;
       toggleInspectorMode("files");
@@ -626,6 +633,11 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
     canReadProjectMemory && threadProject !== null && threadProject.isScratch !== true;
   const { totalCount: linkedPullRequests, hasOverflow: hasLinkedPullRequestOverflow } =
     gitMenu.linkedPullRequests;
+  const hasSubagents = useThreadHasSubagents(inspectorPreview === undefined ? threadRef : null);
+  const openAgents = () => {
+    if (canUseInspectorColumn) toggleInspectorMode("agents");
+    else navigation.push("ThreadAgents", threadRef);
+  };
   const m = useMessages();
   const hasDevin = useAtomValue(
     serverEnvironment.configValueAtom(environmentId),
@@ -679,6 +691,16 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             ...(environmentLabel === undefined ? {} : { subtitle: environmentLabel }),
             disabled: !canOperate,
             onPress: () => void openInDevin(),
+          },
+        ]
+      : []),
+    ...(hasSubagents
+      ? [
+          {
+            id: "thread-agents",
+            title: m(msg("Agents")),
+            icon: "person.2",
+            onPress: openAgents,
           },
         ]
       : []),
@@ -771,8 +793,8 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       : previewTarget.type === "localPreview"
         ? `local:${previewTarget.environmentId}:${previewTarget.url}`
         : previewTarget.type === "linkedThread"
-          ? `linked:${previewTarget.viaEnvironmentId}:${previewTarget.environmentId}:${previewTarget.threadId}`
-          : `thread:${previewTarget.environmentId}:${previewTarget.threadId}`;
+          ? `linked:${previewTarget.viaEnvironmentId}:${previewTarget.environmentId}:${previewTarget.threadId}:${previewTarget.fromAgents ? "agents" : ""}`
+          : `thread:${previewTarget.environmentId}:${previewTarget.threadId}:${previewTarget.fromAgents ? "agents" : ""}`;
   const inspectorConfig: SplitInspectorConfig | null = !canUseInspector
     ? null
     : {
@@ -856,7 +878,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             key: "agents",
             title: m(msg("Agents")),
             render: () => (
-              <ThreadInspectorPreviewContext.Provider value={openInspectorPreview}>
+              <ThreadInspectorPreviewContext.Provider
+                value={canUseInspectorColumn ? openInspectorPreview : null}
+              >
                 <ThreadAgentsScreen inspector={{ environmentId, threadId }} />
               </ThreadInspectorPreviewContext.Provider>
             ),
@@ -944,6 +968,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                             ...(previewTarget.title === undefined
                               ? {}
                               : { title: previewTarget.title }),
+                            ...(previewTarget.fromAgents
+                              ? { onBackToAgents: () => openInspectorMode("agents") }
+                              : {}),
                             onMaximize: () => {
                               navigation.push("LinkedThread", {
                                 viaEnvironmentId: previewTarget.viaEnvironmentId,
@@ -967,6 +994,9 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                           threadId: previewTarget.threadId,
                           title: previewTarget.title,
                           subtitle: "",
+                          ...(previewTarget.fromAgents
+                            ? { onBackToAgents: () => openInspectorMode("agents") }
+                            : {}),
                           onMaximize: () => {
                             navigation.push("Thread", {
                               environmentId: previewTarget.environmentId,
@@ -986,6 +1016,15 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
 
   // apps/mobile shows these beside its floating working control; here they are header buttons.
   const headerActions = [
+    ...(inspectorPreview?.onBackToAgents === undefined
+      ? []
+      : [
+          {
+            id: "back-to-agents",
+            title: m(msg("Agents")),
+            systemImage: "chevron.left",
+          },
+        ]),
     ...(inspectorPreview === undefined
       ? []
       : [
@@ -995,6 +1034,15 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
             systemImage: "arrow.up.left.and.arrow.down.right",
           },
         ]),
+    ...(hasSubagents && inspectorPreview === undefined
+      ? [
+          {
+            id: "agents",
+            title: m(msg("Agents")),
+            systemImage: "person.2",
+          },
+        ]
+      : []),
     ...(hostPressure === null
       ? []
       : [
@@ -1426,7 +1474,6 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
           <NavigationBar
             minimization="automatic"
-            railCompose={inspectorPreview === undefined}
             title={{
               text: shell?.title ?? params.title,
               // A running git action shows here, like apps/mobile's progress toast.
@@ -1466,8 +1513,12 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   actions: {
                     items: headerActions,
                     onSelect: (id) => {
-                      if (id === "maximize") {
+                      if (id === "back-to-agents") {
+                        inspectorPreview?.onBackToAgents?.();
+                      } else if (id === "maximize") {
                         inspectorPreview?.onMaximize();
+                      } else if (id === "agents") {
+                        openAgents();
                       } else if (id === "host-pressure" && hostPressure !== null) {
                         showThreadHostPressureNote(hostPressure);
                       } else if (id === "devices") {
