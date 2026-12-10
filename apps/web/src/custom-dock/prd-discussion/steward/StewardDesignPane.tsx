@@ -17,13 +17,15 @@ import { useAtomCommand } from "../../../state/use-atom-command";
 import { useDockCopy } from "../../host/panelContext";
 import { StewardLivePanel, type StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
-import type { StewardDesignViewPayload } from "./stewardSchemas";
+import type { StewardDesignViewPayload, StewardRunPhase } from "./stewardSchemas";
 import type { StewardActiveGate, StewardRosterMemberState } from "./useChiefStewardRun";
 
 export interface StewardDesignPaneProps {
   readonly environmentId: EnvironmentId | null;
   readonly runId: string | null;
   readonly designView: StewardDesignViewPayload | null;
+  readonly runPhase?: StewardRunPhase | undefined;
+  readonly runEndedAtMs?: number | null | undefined;
   readonly activeGate: StewardActiveGate | null;
   readonly activeDesignMember: StewardRosterMemberState | null;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
@@ -53,11 +55,15 @@ export function StewardDesignPane({
   environmentId,
   runId,
   designView,
+  runPhase,
+  runEndedAtMs,
   activeGate,
   activeDesignMember,
   onOpenThread,
 }: StewardDesignPaneProps) {
   const copy = useDockCopy();
+  const isRunStopped = runPhase === "cancelled";
+  const isRunEnded = isRunStopped || runPhase === "done";
   const locale = useLocale();
   const isZh = locale.split("-")[0] === "zh";
   const canAnswer = useAtomValue(
@@ -171,7 +177,12 @@ export function StewardDesignPane({
       ) : (
         <>
           {designView === null ? (
-            <div className="overflow-hidden rounded-xl border border-info/45 bg-card">
+            <div
+              className={cn(
+                "overflow-hidden rounded-xl border bg-card",
+                isRunStopped ? "border-destructive/35" : "border-info/45",
+              )}
+            >
               <button
                 type="button"
                 onClick={() => setLiveExpanded((prev) => !prev)}
@@ -179,16 +190,22 @@ export function StewardDesignPane({
               >
                 <div>
                   <div className="text-base font-semibold text-foreground">
-                    {copy.stewardDesignInProgressKicker}
+                    {isRunStopped
+                      ? copy.stewardDesignStoppedKicker
+                      : copy.stewardDesignInProgressKicker}
                   </div>
                   <p className="mt-1 text-sm text-muted-foreground">
-                    {copy.stewardDesignInProgressDesc}
+                    {isRunStopped
+                      ? copy.stewardStoppedBannerDefaultReason
+                      : copy.stewardDesignInProgressDesc}
                   </p>
                 </div>
-                <Badge variant="info">
-                  {liveExpanded
-                    ? copy.stewardBuildStateRunningCollapse
-                    : copy.stewardBuildStateRunningExpand}
+                <Badge variant={isRunStopped ? "error" : "info"}>
+                  {isRunStopped
+                    ? copy.stewardBuildStateStopped
+                    : liveExpanded
+                      ? copy.stewardBuildStateRunningCollapse
+                      : copy.stewardBuildStateRunningExpand}
                 </Badge>
               </button>
 
@@ -198,6 +215,8 @@ export function StewardDesignPane({
                   threadId={activeDesignMember.threadId}
                   runId={runId ?? undefined}
                   startedAtMs={activeDesignMember.startedAtMs}
+                  endedAtMs={activeDesignMember.endedAtMs ?? runEndedAtMs ?? null}
+                  isLive={!isRunEnded}
                   modelLabel={activeDesignMember.modelLabel}
                   fallbackDescription={activeDesignMember.doing}
                   onOpenThread={onOpenThread}

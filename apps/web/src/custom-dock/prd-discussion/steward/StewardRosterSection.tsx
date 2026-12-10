@@ -269,6 +269,8 @@ export function StewardRosterSection({
                   threadId={member.threadId}
                   runId={runId ?? undefined}
                   startedAtMs={member.startedAtMs}
+                  endedAtMs={member.endedAtMs ?? null}
+                  isLive={member.status === "running"}
                   modelLabel={displayModel}
                   fallbackDescription={member.doing}
                   onOpenThread={onOpenThread}

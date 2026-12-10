@@ -50,6 +50,7 @@ import {
   type StewardAttachedFile,
   type StewardAttachedThread,
   type StewardRequestedTier,
+  type StewardRunPhase,
   type StewardScopeSignals,
   type StewardTeamConfig,
   type StewardTier,
@@ -78,6 +79,7 @@ export interface StewardAlignPaneProps {
   readonly onOpenTeamConfig: () => void;
   readonly composingNew: boolean;
   readonly alignView: StewardAlignViewPayload | null;
+  readonly runPhase?: StewardRunPhase | undefined;
   readonly activeGate: StewardActiveGate | null;
   readonly onStartedRun: (runId: string) => void;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
@@ -223,6 +225,7 @@ export function StewardAlignPane({
   onOpenTeamConfig,
   composingNew,
   alignView,
+  runPhase,
   activeGate,
   onStartedRun,
   onOpenThread,
@@ -923,7 +926,9 @@ export function StewardAlignPane({
 
       {displaySummary === null ? (
         <div className="rounded-xl border border-border bg-card p-5 text-sm text-muted-foreground">
-          {copy.stewardAlignInProgress}
+          {runPhase === "cancelled"
+            ? copy.stewardStoppedBannerDefaultReason
+            : copy.stewardAlignInProgress}
         </div>
       ) : (
         <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">

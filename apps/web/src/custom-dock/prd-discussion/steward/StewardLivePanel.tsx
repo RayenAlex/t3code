@@ -1,7 +1,8 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { Activity, ArrowUpRight, CheckCircle2, Circle, Play } from "lucide-react";
+import { Activity, ArrowUpRight, CheckCircle2, Circle, Play, Square } from "lucide-react";
 
 import { Button } from "../../../components/ui/button";
+import { cn } from "../../../lib/utils";
 import { useDockCopy } from "../../host/panelContext";
 import { ClockLabel } from "../../panels/session-glance/planTimingLabels";
 import type { StewardBuildSubStep } from "./stewardSchemas";
@@ -18,6 +19,8 @@ export interface StewardLivePanelProps {
   readonly threadId: ThreadId | null;
   readonly runId?: string | undefined;
   readonly startedAtMs: number;
+  readonly endedAtMs?: number | null | undefined;
+  readonly isLive?: boolean | undefined;
   readonly modelLabel: string;
   readonly fallbackDescription: string;
   readonly fallbackSubSteps?: ReadonlyArray<StewardBuildSubStep> | undefined;
@@ -29,6 +32,8 @@ export function StewardLivePanel({
   threadId,
   runId,
   startedAtMs,
+  endedAtMs,
+  isLive = true,
   modelLabel,
   fallbackDescription,
   fallbackSubSteps,
@@ -51,24 +56,41 @@ export function StewardLivePanel({
           stage:
             step.status === "done"
               ? ("Done" as const)
-              : step.status === "running"
+              : step.status === "running" && isLive
                 ? ("Now" as const)
                 : ("Next" as const),
         }));
 
+  const frozenElapsedMs =
+    !isLive && startedAtMs > 0 && endedAtMs != null && endedAtMs >= startedAtMs
+      ? endedAtMs - startedAtMs
+      : null;
+
   return (
     <div
       data-steward-live-panel={threadId ?? "pending"}
-      className="flex flex-col gap-3 border-t border-border bg-info/5 px-4 py-3.5 pl-14"
+      data-steward-live-active={isLive ? "true" : "false"}
+      className={cn(
+        "flex flex-col gap-3 border-t border-border px-4 py-3.5 pl-14",
+        isLive ? "bg-info/5" : "bg-muted/25",
+      )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <div className="flex min-w-0 items-center gap-2 font-semibold text-foreground">
-          <Activity className="size-4 shrink-0 text-info-foreground" />
-          <span className="shrink-0">{copy.stewardLiveNowPrefix}</span>
-          <span className="min-w-0 truncate">{progress.currentActionText}</span>
+          {isLive ? (
+            <Activity className="size-4 shrink-0 text-info-foreground" />
+          ) : (
+            <Square className="size-3.5 shrink-0 text-muted-foreground" />
+          )}
+          <span className="shrink-0">
+            {isLive ? copy.stewardLiveNowPrefix : copy.stewardLiveEndedPrefix}
+          </span>
+          <span className="min-w-0 truncate">
+            {isLive ? progress.currentActionText : fallbackDescription}
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-2.5 text-xs text-muted-foreground">
-          {startedAtMs > 0 && (
+          {isLive && startedAtMs > 0 ? (
             <span className="tabular-nums">
               <ClockLabel
                 elapsedMs={0}
@@ -77,7 +99,11 @@ export function StewardLivePanel({
                 stopwatch
               />
             </span>
-          )}
+          ) : frozenElapsedMs !== null ? (
+            <span className="tabular-nums">
+              <ClockLabel elapsedMs={frozenElapsedMs} startedAtMs={null} stopwatch />
+            </span>
+          ) : null}
           {progress.toolCount > 0 && (
             <span>{copy.stewardLiveToolCount.replace("{count}", String(progress.toolCount))}</span>
           )}
@@ -92,14 +118,14 @@ export function StewardLivePanel({
               className={
                 step.stage === "Done"
                   ? "flex items-center gap-2 text-sm text-success-foreground"
-                  : step.stage === "Now"
+                  : step.stage === "Now" && isLive
                     ? "flex items-center gap-2 text-sm font-medium text-foreground"
                     : "flex items-center gap-2 text-sm text-muted-foreground"
               }
             >
               {step.stage === "Done" ? (
                 <CheckCircle2 className="size-3.5 shrink-0" />
-              ) : step.stage === "Now" ? (
+              ) : step.stage === "Now" && isLive ? (
                 <Play className="size-3.5 shrink-0" />
               ) : (
                 <Circle className="size-3.5 shrink-0" />
@@ -111,7 +137,12 @@ export function StewardLivePanel({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-        <span className="rounded-md bg-info/10 px-2.5 py-1 font-mono text-xs text-info-foreground">
+        <span
+          className={cn(
+            "rounded-md px-2.5 py-1 font-mono text-xs",
+            isLive ? "bg-info/10 text-info-foreground" : "bg-muted text-muted-foreground",
+          )}
+        >
           {copy.stewardLiveModelPrefix.replace("{model}", modelLabel)}
         </span>
 

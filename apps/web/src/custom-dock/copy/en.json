@@ -763,5 +763,8 @@
   "stewardStoppedBannerPreservedHint": "Your isolated branch and committed work remain intact on disk. Open the latest thread or copy the path to continue manually.",
   "stewardStoppedBannerOpenThreadBtn": "Open latest thread",
   "stewardStoppedBannerCopyWorktreeBtn": "Copy worktree path",
-  "stewardStoppedBannerCopyBranchBtn": "Copy branch name"
+  "stewardStoppedBannerCopyBranchBtn": "Copy branch name",
+  "stewardLiveEndedPrefix": "Last stage:",
+  "stewardBuildStateStopped": "Stopped",
+  "stewardDesignStoppedKicker": "Design stage stopped"
 }

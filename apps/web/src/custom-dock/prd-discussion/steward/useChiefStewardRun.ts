@@ -89,6 +89,7 @@ export interface StewardRosterMemberState {
   readonly threadId: ThreadId | null;
   readonly environmentId: EnvironmentId;
   readonly startedAtMs: number;
+  readonly endedAtMs?: number | null | undefined;
 }
 
 export interface ParsedChiefStewardRun {
@@ -112,6 +113,8 @@ export interface ParsedChiefStewardRun {
   readonly activeSeatCount: number;
   readonly activeGate: StewardActiveGate | null;
   readonly stopReason: string | null;
+  readonly runEnded: boolean;
+  readonly runEndedAtMs: number | null;
   readonly worktreePath: string | null;
   readonly commitSha: string | null;
   readonly lastThreadTarget: StewardThreadOpenTarget | null;
@@ -122,6 +125,7 @@ export interface ParsedChiefStewardRun {
       readonly threadId: ThreadId | null;
       readonly environmentId: EnvironmentId;
       readonly startedAtMs: number;
+      readonly endedAtMs: number | null;
     }
   >;
   readonly roster: ReadonlyArray<StewardRosterMemberState>;
@@ -179,6 +183,15 @@ function parseStepStartMs(step: WorkflowStep | undefined, fallbackRunStartIso: s
   if (Number.isFinite(stepMs)) return stepMs;
   const runMs = Date.parse(fallbackRunStartIso);
   return Number.isFinite(runMs) ? runMs : 0;
+}
+
+function parseStepEndMs(
+  step: WorkflowStep | undefined,
+  fallbackRunEndMs: number | null,
+): number | null {
+  const stepEndMs = step?.endedAt ? Date.parse(step.endedAt) : Number.NaN;
+  if (Number.isFinite(stepEndMs)) return stepEndMs;
+  return fallbackRunEndMs;
 }
 
 function derivePhase(params: {
@@ -329,6 +342,18 @@ function parseChiefStewardRunDetail(input: {
     designSkipped,
   });
 
+  const runEnded =
+    input.run.endedAt !== null ||
+    input.run.status === "completed" ||
+    input.run.status === "cancelled" ||
+    input.run.status === "stopped";
+  const parsedRunEndMs = input.run.endedAt
+    ? Date.parse(input.run.endedAt)
+    : runEnded
+      ? Date.parse(input.run.updatedAt)
+      : Number.NaN;
+  const runEndedAtMs = Number.isFinite(parsedRunEndMs) ? parsedRunEndMs : null;
+
   const activeThreadsByStep = new Map<
     string,
     {
@@ -336,6 +361,7 @@ function parseChiefStewardRunDetail(input: {
       readonly threadId: ThreadId | null;
       readonly environmentId: EnvironmentId;
       readonly startedAtMs: number;
+      readonly endedAtMs: number | null;
     }
   >();
 
@@ -351,6 +377,7 @@ function parseChiefStewardRunDetail(input: {
       threadId: rawThreadId ? ThreadId.make(rawThreadId) : null,
       environmentId: envId,
       startedAtMs: parseStepStartMs(matched ?? undefined, input.run.startedAt),
+      endedAtMs: parseStepEndMs(matched ?? undefined, runEnded ? runEndedAtMs : null),
     });
   }
 
@@ -369,7 +396,7 @@ function parseChiefStewardRunDetail(input: {
       name.startsWith("design/tla/") ||
       name.startsWith("design/synthesis/"),
   );
-  const stewardRunning = stewardStep?.status === "running" && input.run.endedAt === null;
+  const stewardRunning = stewardStep?.status === "running" && !runEnded;
 
   const coderStep = findLatestStepForKinds(steps, (name) => {
     const parsedStep = parseStewardStepName(name);
@@ -379,10 +406,10 @@ function parseChiefStewardRunDetail(input: {
       parsedStep?.kind === "build_runtime_verify"
     );
   });
-  const coderRunning = coderStep?.status === "running" && input.run.endedAt === null;
+  const coderRunning = coderStep?.status === "running" && !runEnded;
 
   const auditorStep = findLatestStepForKinds(steps, (name) => name.startsWith("build/spec-audit/"));
-  const auditorRunning = auditorStep?.status === "running" && input.run.endedAt === null;
+  const auditorRunning = auditorStep?.status === "running" && !runEnded;
 
   const roster: Array<StewardRosterMemberState> = [
     {
@@ -414,6 +441,7 @@ function parseChiefStewardRunDetail(input: {
         ? EnvironmentId.make(stewardStep.environmentId)
         : input.environmentId,
       startedAtMs: parseStepStartMs(stewardStep ?? undefined, input.run.startedAt),
+      endedAtMs: parseStepEndMs(stewardStep ?? undefined, runEnded ? runEndedAtMs : null),
     },
     ...reviewers.map((seat, idx): StewardRosterMemberState => {
       const letter = String.fromCharCode(65 + idx);
@@ -423,7 +451,7 @@ function parseChiefStewardRunDetail(input: {
           (name.startsWith(`design/proposal/`) && name.includes(`/${seat.id}`)) ||
           (name.startsWith(`design/cross-review/`) && name.includes(`/${seat.id}`)),
       );
-      const revRunning = revStep?.status === "running" && input.run.endedAt === null;
+      const revRunning = revStep?.status === "running" && !runEnded;
       const revDone =
         revStep?.status === "completed" ||
         (!designSkipped &&
@@ -445,6 +473,7 @@ function parseChiefStewardRunDetail(input: {
           ? EnvironmentId.make(revStep.threadId ? revStep.environmentId : input.environmentId)
           : input.environmentId,
         startedAtMs: parseStepStartMs(revStep ?? undefined, input.run.startedAt),
+        endedAtMs: parseStepEndMs(revStep ?? undefined, runEnded ? runEndedAtMs : null),
       };
     }),
     {
@@ -474,6 +503,7 @@ function parseChiefStewardRunDetail(input: {
         ? EnvironmentId.make(coderStep.environmentId)
         : input.environmentId,
       startedAtMs: parseStepStartMs(coderStep ?? undefined, input.run.startedAt),
+      endedAtMs: parseStepEndMs(coderStep ?? undefined, runEnded ? runEndedAtMs : null),
     },
     {
       key: "auditor",
@@ -500,6 +530,7 @@ function parseChiefStewardRunDetail(input: {
         ? EnvironmentId.make(auditorStep.environmentId)
         : input.environmentId,
       startedAtMs: parseStepStartMs(auditorStep ?? undefined, input.run.startedAt),
+      endedAtMs: parseStepEndMs(auditorStep ?? undefined, runEnded ? runEndedAtMs : null),
     },
   ];
 
@@ -560,6 +591,8 @@ function parseChiefStewardRunDetail(input: {
     activeSeatCount: roster.length,
     activeGate,
     stopReason,
+    runEnded,
+    runEndedAtMs,
     worktreePath,
     commitSha,
     lastThreadTarget,

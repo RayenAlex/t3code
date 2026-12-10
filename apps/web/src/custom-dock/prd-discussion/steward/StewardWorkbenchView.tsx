@@ -478,6 +478,7 @@ export function StewardWorkbenchView({
               }}
               composingNew={isComposing}
               alignView={parsed?.align ?? null}
+              runPhase={currentPhase}
               activeGate={parsed?.activeGate ?? null}
               onStartedRun={(runId) => {
                 setComposingNew(false);
@@ -493,6 +494,8 @@ export function StewardWorkbenchView({
               environmentId={environmentId}
               runId={activeRun?.runId ?? null}
               designView={parsed?.design ?? null}
+              runPhase={currentPhase}
+              runEndedAtMs={parsed?.runEndedAtMs ?? null}
               activeGate={parsed?.activeGate ?? null}
               activeDesignMember={activeDesignMember}
               onOpenThread={onOpenThread}
@@ -504,6 +507,8 @@ export function StewardWorkbenchView({
               environmentId={environmentId}
               runId={activeRun?.runId ?? null}
               buildView={parsed?.build ?? null}
+              runPhase={currentPhase}
+              runEndedAtMs={parsed?.runEndedAtMs ?? null}
               activeGate={parsed?.activeGate ?? null}
               activeThreadsByStep={parsed?.activeThreadsByStep ?? new Map()}
               onOpenThread={onOpenThread}

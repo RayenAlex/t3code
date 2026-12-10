@@ -1,5 +1,5 @@
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
-import { AlertTriangle, Check, Play } from "lucide-react";
+import { AlertTriangle, Check, Play, XCircle } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../../components/ui/badge";
@@ -8,7 +8,12 @@ import { useDockCopy } from "../../host/panelContext";
 import { StewardEscalationCard } from "./StewardEscalationCard";
 import { StewardLivePanel, type StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
-import type { StewardBuildStepEntry, StewardBuildViewPayload, StewardTier } from "./stewardSchemas";
+import type {
+  StewardBuildStepEntry,
+  StewardBuildViewPayload,
+  StewardRunPhase,
+  StewardTier,
+} from "./stewardSchemas";
 import { formatModelDisplayName } from "./stewardSteps";
 import type { StewardActiveGate } from "./useChiefStewardRun";
 
@@ -16,6 +21,8 @@ export interface StewardBuildPaneProps {
   readonly environmentId: EnvironmentId | null;
   readonly runId: string | null;
   readonly buildView: StewardBuildViewPayload | null;
+  readonly runPhase?: StewardRunPhase | undefined;
+  readonly runEndedAtMs?: number | null | undefined;
   readonly activeGate: StewardActiveGate | null;
   readonly activeThreadsByStep: ReadonlyMap<
     string,
@@ -24,6 +31,7 @@ export interface StewardBuildPaneProps {
       readonly threadId: ThreadId | null;
       readonly environmentId: EnvironmentId;
       readonly startedAtMs: number;
+      readonly endedAtMs?: number | null | undefined;
     }
   >;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
@@ -81,16 +89,22 @@ export function StewardBuildPane({
   environmentId,
   runId,
   buildView,
+  runPhase,
+  runEndedAtMs,
   activeGate,
   activeThreadsByStep,
   onOpenThread,
 }: StewardBuildPaneProps) {
   const copy = useDockCopy();
+  const isRunStopped = runPhase === "cancelled";
+  const isRunEnded = isRunStopped || runPhase === "done";
 
   const steps: ReadonlyArray<StewardBuildStepEntry> =
     buildView !== null && buildView.steps.length > 0 ? buildView.steps : [];
 
-  const autoRunningStepKey = steps.find((s) => s.status === "running")?.key ?? null;
+  const autoRunningStepKey = isRunEnded
+    ? null
+    : (steps.find((s) => s.status === "running")?.key ?? null);
   const [expandedOverride, setExpandedOverride] = useState<{
     readonly autoKey: string | null;
     readonly key: string | null;
@@ -182,20 +196,34 @@ export function StewardBuildPane({
         {steps.length === 0 ? (
           <div
             data-steward-build-waiting=""
-            className="flex items-start gap-3.5 rounded-xl border border-info/45 bg-background px-4 py-3.5"
+            className={cn(
+              "flex items-start gap-3.5 rounded-xl border bg-background px-4 py-3.5",
+              isRunStopped ? "border-border" : "border-info/45",
+            )}
           >
-            <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border border-info/45 bg-info/12 text-xs font-bold text-info-foreground">
-              <Play className="size-3.5" />
+            <span
+              className={cn(
+                "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border text-xs font-bold",
+                isRunStopped
+                  ? "border-destructive/35 bg-destructive/10 text-destructive"
+                  : "border-info/45 bg-info/12 text-info-foreground",
+              )}
+            >
+              {isRunStopped ? <XCircle className="size-4" /> : <Play className="size-3.5" />}
             </span>
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-semibold text-foreground">
                 {copy.stewardBuildStepImplementTitle}
               </div>
               <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
-                {copy.stewardBuildWaitingSummary}
+                {isRunStopped
+                  ? copy.stewardStoppedBannerDefaultReason
+                  : copy.stewardBuildWaitingSummary}
               </p>
             </div>
-            <Badge variant="info">{copy.stewardBuildStatePending}</Badge>
+            <Badge variant={isRunStopped ? "error" : "info"}>
+              {isRunStopped ? copy.stewardBuildStateStopped : copy.stewardBuildStatePending}
+            </Badge>
           </div>
         ) : (
           <div className="flex flex-col gap-2.5">
@@ -206,31 +234,40 @@ export function StewardBuildPane({
               const liveTarget = activeThreadsByStep.get(step.key);
               const threadId =
                 liveTarget?.threadId ?? (step.threadId ? (step.threadId as ThreadId) : null);
-              const isRunning = step.status === "running" || step.status === "rework";
+              const effectiveStatus =
+                isRunStopped && (step.status === "running" || step.status === "rework")
+                  ? "stopped"
+                  : runPhase === "done" && (step.status === "running" || step.status === "rework")
+                    ? "completed"
+                    : step.status;
+              const isRunning =
+                !isRunEnded && (effectiveStatus === "running" || effectiveStatus === "rework");
               const canExpand = isRunning || threadId !== null;
               const isExpanded = canExpand && expandedStepKey === step.key;
 
               const badgeLabel =
-                step.status === "completed"
+                effectiveStatus === "completed"
                   ? copy.stewardBuildStateDone
-                  : step.status === "skipped"
+                  : effectiveStatus === "skipped"
                     ? copy.stewardBuildStateSkipped
-                    : step.status === "failed"
-                      ? copy.stewardBuildStateFailed
-                      : step.status === "rework"
-                        ? copy.stewardBuildStateRework
-                        : isRunning
-                          ? isExpanded
-                            ? copy.stewardBuildStateRunningCollapse
-                            : copy.stewardBuildStateRunningExpand
-                          : copy.stewardBuildStatePending;
+                    : effectiveStatus === "stopped"
+                      ? copy.stewardBuildStateStopped
+                      : effectiveStatus === "failed"
+                        ? copy.stewardBuildStateFailed
+                        : effectiveStatus === "rework"
+                          ? copy.stewardBuildStateRework
+                          : isRunning
+                            ? isExpanded
+                              ? copy.stewardBuildStateRunningCollapse
+                              : copy.stewardBuildStateRunningExpand
+                            : copy.stewardBuildStatePending;
 
               const badgeVariant =
-                step.status === "completed"
+                effectiveStatus === "completed"
                   ? "success"
-                  : step.status === "failed"
+                  : effectiveStatus === "stopped" || effectiveStatus === "failed"
                     ? "error"
-                    : step.status === "rework"
+                    : effectiveStatus === "rework"
                       ? "warning"
                       : isRunning
                         ? "info"
@@ -244,10 +281,14 @@ export function StewardBuildPane({
                 <div
                   key={step.key}
                   data-steward-build-card={step.key}
-                  data-status={step.status}
+                  data-status={effectiveStatus}
                   className={cn(
                     "overflow-hidden rounded-xl border bg-background transition-colors",
-                    isRunning ? "border-info/55" : "border-border",
+                    isRunning
+                      ? "border-info/55"
+                      : effectiveStatus === "stopped"
+                        ? "border-destructive/35"
+                        : "border-border",
                   )}
                 >
                   <button
@@ -268,15 +309,19 @@ export function StewardBuildPane({
                     <span
                       className={cn(
                         "mt-0.5 grid size-7 place-items-center rounded-lg border text-xs font-bold",
-                        step.status === "completed"
+                        effectiveStatus === "completed"
                           ? "border-success/45 bg-success/12 text-success-foreground"
-                          : isRunning
-                            ? "border-info/45 bg-info/12 text-info-foreground"
-                            : "border-border bg-card text-muted-foreground",
+                          : effectiveStatus === "stopped"
+                            ? "border-destructive/35 bg-destructive/10 text-destructive"
+                            : isRunning
+                              ? "border-info/45 bg-info/12 text-info-foreground"
+                              : "border-border bg-card text-muted-foreground",
                       )}
                     >
-                      {step.status === "completed" ? (
+                      {effectiveStatus === "completed" ? (
                         <Check className="size-4" />
+                      ) : effectiveStatus === "stopped" ? (
+                        <XCircle className="size-4" />
                       ) : isRunning ? (
                         <Play className="size-3.5" />
                       ) : (
@@ -302,6 +347,8 @@ export function StewardBuildPane({
                       threadId={threadId}
                       runId={runId ?? undefined}
                       startedAtMs={liveTarget?.startedAtMs ?? 0}
+                      endedAtMs={liveTarget?.endedAtMs ?? runEndedAtMs ?? null}
+                      isLive={isRunning}
                       modelLabel={displayModelLabel}
                       fallbackDescription={step.summary || meta.defaultDesc}
                       fallbackSubSteps={step.subSteps}

@@ -2154,7 +2154,28 @@ describe("Chief Steward Workbench", () => {
         resultStep("run/init", { reviewerIds: ["arch-a"] }),
         agentStep("build/implement/3", "completed", CODER_THREAD),
         agentStep("build/spec-audit/3", "completed", AUDITOR_THREAD),
-        ...viewSteps("build", 1, buildPayload, [CODER_THREAD, AUDITOR_THREAD]),
+        ...viewSteps(
+          "build",
+          2,
+          {
+            ...buildPayload,
+            steps: [
+              {
+                key: "implement",
+                status: "completed",
+                summary: "done",
+                threadId: CODER_THREAD,
+              },
+              {
+                key: "spec_audit",
+                status: "running",
+                summary: "正在由未参与写代码的异构模型在只读模式下逐条独立验收。",
+                threadId: AUDITOR_THREAD,
+              },
+            ],
+          },
+          [CODER_THREAD, AUDITOR_THREAD],
+        ),
       ],
       questions: [],
     });
@@ -2164,6 +2185,23 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(stoppedBanner)).toContain("已达返工轮次上限（3 轮），用户确认中止");
     expect(textOf(stoppedBanner)).toContain("chief-steward/d3f082a0cdda");
     expect(textOf(stoppedBanner)).toContain("a0771ffe");
+
+    const auditCard = must(
+      screen.container.querySelector<HTMLElement>('[data-steward-build-card="spec_audit"]'),
+    );
+    expect(auditCard.getAttribute("data-status")).toBe("stopped");
+    expect(textOf(auditCard)).toContain(enCopy.stewardBuildStateStopped);
+    expect(textOf(auditCard)).not.toContain(enCopy.stewardBuildStateRunningCollapse);
+    expect(textOf(auditCard)).not.toContain(enCopy.stewardBuildStateRunningExpand);
+    expect(auditCard.querySelector("[data-steward-live-panel]")).toBeNull();
+
+    await userEvent.click(must(auditCard.querySelector<HTMLButtonElement>("button")));
+    const stoppedLivePanel = must(
+      auditCard.querySelector<HTMLElement>("[data-steward-live-panel]"),
+    );
+    expect(stoppedLivePanel.getAttribute("data-steward-live-active")).toBe("false");
+    expect(textOf(stoppedLivePanel)).toContain(enCopy.stewardLiveEndedPrefix);
+    expect(textOf(stoppedLivePanel)).not.toContain(enCopy.stewardLiveNowPrefix);
 
     const openThreadBtn = must(
       stoppedBanner.querySelector<HTMLButtonElement>("[data-steward-stopped-open-thread]"),

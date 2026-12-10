@@ -763,5 +763,8 @@
   "stewardStoppedBannerPreservedHint": "隔离分支与已提交改动均完整保留在本地工作树中，可随时打开最后线程或复制路径继续收尾。",
   "stewardStoppedBannerOpenThreadBtn": "打开最后执行线程",
   "stewardStoppedBannerCopyWorktreeBtn": "复制工作树路径",
-  "stewardStoppedBannerCopyBranchBtn": "复制隔离分支名"
+  "stewardStoppedBannerCopyBranchBtn": "复制隔离分支名",
+  "stewardLiveEndedPrefix": "最后阶段：",
+  "stewardBuildStateStopped": "已中止",
+  "stewardDesignStoppedKicker": "设计阶段已中止"
 }
