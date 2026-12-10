@@ -41,6 +41,11 @@ import {
   resolveRemoteTrackingBranch,
 } from "./gitPanelParsing.ts";
 
+export interface GitPanelApplyOptions {
+  readonly remoteExecOptions?: GitVcsDriver.GitRemoteExecutionOptions;
+  readonly skipIndexVersionCheck?: boolean;
+}
+
 export class GitCommitPanel extends Context.Service<
   GitCommitPanel,
   {
@@ -49,6 +54,7 @@ export class GitCommitPanel extends Context.Service<
     readonly diff: (input: GitPanelDiffInput) => Effect.Effect<GitPanelDiff, GitCommandError>;
     readonly apply: (
       input: GitPanelApplyInput,
+      options?: GitPanelApplyOptions,
     ) => Effect.Effect<GitPanelApplyResult, GitCommandError>;
   }
 >()("t3/git/GitCommitPanel") {}
@@ -201,12 +207,13 @@ const make = Effect.gen(function* () {
   const fetchTrackingBranch = Effect.fn("GitCommitPanel.fetchTrackingBranch")(function* (
     cwd: string,
     ref: string,
+    remoteExecOptions?: GitVcsDriver.GitRemoteExecutionOptions,
   ) {
     const tracking = resolveRemoteTrackingBranch(ref, yield* readRemotes(cwd));
     if (tracking === null) {
       return yield* panelError(cwd, "The selected branch has no configured remote.");
     }
-    yield* git.fetchRemoteTrackingBranch({ cwd, ...tracking });
+    yield* git.fetchRemoteTrackingBranch({ cwd, ...tracking, ...remoteExecOptions });
   });
 
   const readUntrackedStats = Effect.fn("GitCommitPanel.readUntrackedStats")(function* (
@@ -482,7 +489,7 @@ const make = Effect.gen(function* () {
   };
 
   const apply: GitCommitPanel["Service"]["apply"] = Effect.fn("GitCommitPanel.apply")(
-    function* (input) {
+    function* (input, applyOptions) {
       const { cwd, common, paths } = yield* resolve(input);
       const detachPath =
         input.action.kind === "deleteBranch" ? input.action.detachWorktreePath : undefined;
@@ -506,7 +513,10 @@ const make = Effect.gen(function* () {
             return yield* panelError(cwd, "The selected worktree is no longer available.");
           }
           const current = yield* readCheckout(cwd);
-          if (current.indexVersion !== input.indexVersion)
+          if (
+            applyOptions?.skipIndexVersionCheck !== true &&
+            current.indexVersion !== input.indexVersion
+          )
             return yield* panelError(cwd, STALE_CHECKOUT);
           if (current.otherOperation)
             return yield* panelError(
@@ -611,7 +621,14 @@ const make = Effect.gen(function* () {
                   "Finish the merge or switch to a branch with a commit before pushing.",
                 );
               }
-              const result = yield* git.pushCurrentBranch(cwd, current.branch);
+              if (applyOptions?.remoteExecOptions?.beforeRemoteExecution) {
+                yield* applyOptions.remoteExecOptions.beforeRemoteExecution;
+              }
+              const result = yield* git.pushCurrentBranch(
+                cwd,
+                current.branch,
+                applyOptions?.remoteExecOptions,
+              );
               return {
                 path: cwd,
                 outcome: result.status === "pushed" ? "pushed" : "up_to_date",
@@ -633,7 +650,10 @@ const make = Effect.gen(function* () {
                   "Select an existing remote tracking branch to refresh.",
                 );
               }
-              yield* fetchTrackingBranch(cwd, action.ref);
+              if (applyOptions?.remoteExecOptions?.beforeRemoteExecution) {
+                yield* applyOptions.remoteExecOptions.beforeRemoteExecution;
+              }
+              yield* fetchTrackingBranch(cwd, action.ref, applyOptions?.remoteExecOptions);
               return { path: cwd, outcome: "branch_fetched" } as const;
             }
             case "merge": {
@@ -659,7 +679,14 @@ const make = Effect.gen(function* () {
               if (action.ref.startsWith(REMOTE_REFS)) {
                 const tracking = resolveRemoteTrackingBranch(action.ref, yield* readRemotes(cwd));
                 if (tracking !== null) {
-                  yield* git.fetchRemoteTrackingBranch({ cwd, ...tracking });
+                  if (applyOptions?.remoteExecOptions?.beforeRemoteExecution) {
+                    yield* applyOptions.remoteExecOptions.beforeRemoteExecution;
+                  }
+                  yield* git.fetchRemoteTrackingBranch({
+                    cwd,
+                    ...tracking,
+                    ...applyOptions?.remoteExecOptions,
+                  });
                   if (!(yield* unchanged())) return { path: cwd, outcome: "review_again" } as const;
                   const afterFetch = yield* readCheckout(cwd);
                   if (afterFetch.indexVersion !== current.indexVersion) {
@@ -675,6 +702,9 @@ const make = Effect.gen(function* () {
                 },
               );
               if (ancestry.exitCode === 0) return { path: cwd, outcome: "up_to_date" } as const;
+              if (applyOptions?.remoteExecOptions?.onBeforeLocalCheckout) {
+                yield* applyOptions.remoteExecOptions.onBeforeLocalCheckout;
+              }
               const result = yield* run(
                 cwd,
                 [

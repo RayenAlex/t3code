@@ -11,6 +11,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { SourceControlProviderError, SourceControlProviderInfo } from "./sourceControl.ts";
+import { GitPanelApplyResult } from "./gitCommitPanel.ts";
 import { VcsDriverKind } from "./vcs.ts";
 
 const TrimmedNonEmptyStringSchema = TrimmedNonEmptyString;
@@ -383,6 +384,99 @@ export const VcsPullResult = Schema.Struct({
 });
 export type VcsPullResult = typeof VcsPullResult.Type;
 
+export const GitRemoteAuthCategory = Schema.Literals([
+  "http_credentials",
+  "https_token",
+  "ssh",
+  "permission_denied",
+]);
+export type GitRemoteAuthCategory = typeof GitRemoteAuthCategory.Type;
+
+export const GitRemoteAuthSubReason = Schema.Literals([
+  "http_credentials_required",
+  "token_invalid",
+  "ssh_publickey_denied",
+  "host_key_unknown",
+  "host_key_changed",
+  "permission_denied",
+  "protected_branch",
+]);
+export type GitRemoteAuthSubReason = typeof GitRemoteAuthSubReason.Type;
+
+export const GitRemoteAuthTransport = Schema.Literals(["http", "https", "ssh"]);
+export type GitRemoteAuthTransport = typeof GitRemoteAuthTransport.Type;
+
+export const GitRemoteAuthProviderHint = Schema.Literals([
+  "github",
+  "gitlab",
+  "gitee",
+  "bitbucket",
+  "azure",
+  "generic",
+]);
+export type GitRemoteAuthProviderHint = typeof GitRemoteAuthProviderHint.Type;
+
+export const GitRemoteAuthHelperState = Schema.Literals([
+  "trusted_available",
+  "plaintext_store",
+  "cache_only",
+  "not_configured",
+]);
+export type GitRemoteAuthHelperState = typeof GitRemoteAuthHelperState.Type;
+
+export const GitRemoteAuthHelperScope = Schema.Literals(["host", "path"]);
+export type GitRemoteAuthHelperScope = typeof GitRemoteAuthHelperScope.Type;
+
+export const GitRemoteAuthOperationKind = Schema.Literals([
+  "panel_push",
+  "panel_fetch_branch",
+  "panel_merge",
+  "pull",
+  "stacked_push",
+  "stacked_commit_push",
+  "stacked_commit_push_pr",
+  "stacked_create_pr",
+]);
+export type GitRemoteAuthOperationKind = typeof GitRemoteAuthOperationKind.Type;
+
+export const GitRemoteAuthCredentialSaveStatus = Schema.Literals([
+  "not_requested",
+  "submitted",
+  "not_configured",
+  "skipped_no_permission",
+  "failed",
+  "timed_out",
+]);
+export type GitRemoteAuthCredentialSaveStatus = typeof GitRemoteAuthCredentialSaveStatus.Type;
+
+export const GitRemoteAuthMetadata = Schema.Struct({
+  category: GitRemoteAuthCategory,
+  subReason: GitRemoteAuthSubReason,
+  transport: GitRemoteAuthTransport,
+  host: TrimmedNonEmptyStringSchema,
+  displayRemoteUrl: TrimmedNonEmptyStringSchema,
+  providerHint: GitRemoteAuthProviderHint,
+  suggestedUsername: Schema.optional(TrimmedNonEmptyStringSchema),
+  isPlaintextHttp: Schema.Boolean,
+  helperState: GitRemoteAuthHelperState,
+  helperScope: GitRemoteAuthHelperScope,
+  canRetryWithCredentials: Schema.Boolean,
+  canSwitchAccount: Schema.Boolean,
+  permitId: Schema.optional(TrimmedNonEmptyStringSchema),
+  operationKind: Schema.optional(GitRemoteAuthOperationKind),
+  branchName: Schema.optional(TrimmedNonEmptyStringSchema),
+  upstreamRef: Schema.optional(TrimmedNonEmptyStringSchema),
+  remoteName: Schema.optional(TrimmedNonEmptyStringSchema),
+  aheadCount: Schema.optional(NonNegativeInt),
+  behindCount: Schema.optional(NonNegativeInt),
+  committedSha: Schema.optional(TrimmedNonEmptyStringSchema),
+  previousAttemptFailed: Schema.optional(Schema.Boolean),
+  sshPublicKeyPath: Schema.optional(TrimmedNonEmptyStringSchema),
+  sshPublicKey: Schema.optional(TrimmedNonEmptyStringSchema),
+  sshTestCommand: Schema.optional(TrimmedNonEmptyStringSchema),
+});
+export type GitRemoteAuthMetadata = typeof GitRemoteAuthMetadata.Type;
+
 // Git stderr can echo credentials from argv and remote URLs. Only a fixed
 // reason reaches the error and its diagnostic suffix; newer, unknown reasons
 // decode as absent through GitCommandError.
@@ -403,6 +497,21 @@ export const GitCommandFailureReason = Schema.Literals([
 ]);
 export type GitCommandFailureReason = typeof GitCommandFailureReason.Type;
 
+export const GIT_FAILURE_REASON_DETAILS: Partial<Record<GitCommandFailureReason, string>> = {
+  authentication_failed:
+    "Git could not authenticate with the remote. Check your credentials, token, or SSH key configuration, then retry.",
+  host_key_unverified:
+    "The remote SSH host key could not be verified. Verify the host fingerprint, then retry.",
+  push_rejected_by_remote:
+    "The remote rejected the push. You may lack write permission or the target branch may be protected.",
+  push_rejected_non_fast_forward:
+    "The remote has commits this branch doesn't have. Pull or rebase, then push again.",
+  remote_unreachable:
+    "Git could not reach the remote repository. Check the remote URL, network connection, and permissions.",
+  config_locked:
+    "Another Git process kept the repository's config locked. Wait for it to finish, then retry.",
+};
+
 export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitCommandError", {
   operation: Schema.String,
   command: Schema.String,
@@ -414,6 +523,7 @@ export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitC
   outputLength: Schema.optional(Schema.Number),
   reason: ForwardCompatibleOptional(GitCommandFailureReason),
   detail: Schema.String,
+  remoteAuth: ForwardCompatibleOptional(GitRemoteAuthMetadata),
   cause: Schema.optional(Schema.Defect()),
 }) {
   override get message(): string {
@@ -421,6 +531,71 @@ export class GitCommandError extends Schema.TaggedError<GitCommandError>()("GitC
     return `Git command failed in ${this.operation} (${this.cwd}): ${this.detail}${reason}`;
   }
 }
+
+export const GitRemoteAuthPermitErrorReason = Schema.Literals([
+  "not_found_or_expired",
+  "already_claimed",
+  "cancelled",
+  "session_mismatch",
+  "state_drifted",
+  "insecure_transport",
+  "unsupported_transport",
+  "invalid_credential_input",
+  "permission_denied",
+]);
+export type GitRemoteAuthPermitErrorReason = typeof GitRemoteAuthPermitErrorReason.Type;
+
+export class GitRemoteAuthPermitError extends Schema.TaggedError<GitRemoteAuthPermitError>()(
+  "GitRemoteAuthPermitError",
+  {
+    reason: GitRemoteAuthPermitErrorReason,
+    detail: Schema.String,
+    committedSha: Schema.optional(TrimmedNonEmptyStringSchema),
+  },
+) {
+  override get message(): string {
+    return this.detail;
+  }
+}
+
+export const GitRemoteAuthResumeMode = Schema.Literals([
+  "credentials",
+  "retry_without_credentials",
+]);
+export type GitRemoteAuthResumeMode = typeof GitRemoteAuthResumeMode.Type;
+
+export const GitRemoteAuthResumeInput = Schema.Struct({
+  permitId: TrimmedNonEmptyStringSchema,
+  mode: GitRemoteAuthResumeMode,
+  username: Schema.optional(Schema.String),
+  secret: Schema.optional(Schema.RedactedFromValue(Schema.String)),
+  remember: Schema.optional(Schema.Boolean),
+});
+export type GitRemoteAuthResumeInput = typeof GitRemoteAuthResumeInput.Type;
+
+export const GitRemoteAuthResumeOutcome = Schema.Union([
+  Schema.TaggedStruct("panel", { result: GitPanelApplyResult }),
+  Schema.TaggedStruct("pull", { result: VcsPullResult }),
+  Schema.TaggedStruct("stacked", { result: GitRunStackedActionResult }),
+]);
+export type GitRemoteAuthResumeOutcome = typeof GitRemoteAuthResumeOutcome.Type;
+
+export const GitRemoteAuthResumeResult = Schema.Struct({
+  outcome: GitRemoteAuthResumeOutcome,
+  credentialSaveStatus: GitRemoteAuthCredentialSaveStatus,
+});
+export type GitRemoteAuthResumeResult = typeof GitRemoteAuthResumeResult.Type;
+
+export const GitRemoteAuthCancelInput = Schema.Struct({
+  permitId: TrimmedNonEmptyStringSchema,
+});
+export type GitRemoteAuthCancelInput = typeof GitRemoteAuthCancelInput.Type;
+
+export const GitRemoteAuthCancelResult = Schema.Struct({
+  cancelled: Schema.Boolean,
+  committedSha: Schema.optional(TrimmedNonEmptyStringSchema),
+});
+export type GitRemoteAuthCancelResult = typeof GitRemoteAuthCancelResult.Type;
 
 export class TextGenerationError extends Schema.TaggedError<TextGenerationError>()(
   "TextGenerationError",
@@ -518,6 +693,7 @@ const GitActionFailedEvent = Schema.Struct({
   phase: Schema.NullOr(GitActionProgressPhase),
   message: TrimmedNonEmptyStringSchema,
   createdBranch: Schema.optional(GitRefName),
+  gitError: ForwardCompatibleOptional(GitCommandError),
 });
 
 export const GitActionProgressEvent = Schema.Union([

@@ -33,6 +33,7 @@ export function GitPanelSlot({ scope }: { readonly scope: ScopedThreadRef }) {
       key={JSON.stringify([scope.environmentId, project.workspaceRoot, shell?.worktreePath])}
       environmentId={scope.environmentId}
       cwd={project.workspaceRoot}
+      threadId={scope.threadId}
       initialWorktree={shell?.worktreePath ?? undefined}
     />
   );
@@ -41,10 +42,12 @@ export function GitPanelSlot({ scope }: { readonly scope: ScopedThreadRef }) {
 function GitPanelLauncher({
   environmentId,
   cwd,
+  threadId,
   initialWorktree,
 }: {
   readonly environmentId: EnvironmentId;
   readonly cwd: string;
+  readonly threadId: string;
   readonly initialWorktree: string | undefined;
 }) {
   const copy = useGitPanelCopy();
@@ -93,6 +96,7 @@ function GitPanelLauncher({
         <GitPanelDialog
           environmentId={environmentId}
           cwd={cwd}
+          threadId={threadId}
           worktreePath={worktreePath}
           onSelectWorktree={setWorktreePath}
         />

@@ -189,6 +189,39 @@ export const unsetInheritedRepositoryEnv = (
       .map((name) => [name, undefined]),
   );
 
+const GIT_TRACE_ENV_KEYS = new Set([
+  "GIT_TRACE",
+  "GIT_TRACE_PACKET",
+  "GIT_TRACE_PERFORMANCE",
+  "GIT_TRACE_SETUP",
+  "GIT_TRACE_PACK_ACCESS",
+  "GIT_TRACE_CURL",
+  "GIT_TRACE_CURL_NO_DATA",
+  "GIT_CURL_VERBOSE",
+  "GIT_TRACE2",
+  "GIT_TRACE2_EVENT",
+  "GIT_TRACE2_PERF",
+  "GIT_TRACE_REDACT",
+]);
+
+/** Clears Git/curl trace env variables so transient credential material cannot leak into traces. */
+export const unsetInheritedTraceEnv = (
+  inherited: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): NodeJS.ProcessEnv => {
+  const unset: NodeJS.ProcessEnv = {};
+  for (const key of GIT_TRACE_ENV_KEYS) {
+    unset[key] = undefined;
+  }
+  for (const name of Object.keys(inherited)) {
+    const normalized = platform === "win32" ? name.toUpperCase() : name;
+    if (GIT_TRACE_ENV_KEYS.has(normalized) || normalized.startsWith("GIT_TRACE")) {
+      unset[name] = undefined;
+    }
+  }
+  return unset;
+};
+
 const classifyNonZeroExit = (
   stderr: string,
   classifyFailure: VcsProcessInput["classifyFailure"],

@@ -2,8 +2,11 @@ import { describe, expect, it } from "vite-plus/test";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
+import { AuthSourceControlWriteScope } from "./auth.ts";
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
 import { ProjectId, RunId, ThreadId } from "./baseSchemas.ts";
+import { CLIENT_GUARDED_RPC_SCOPES } from "./clientRpcPermissions.ts";
+import { GIT_FAILURE_REASON_DETAILS, GitCommandError } from "./git.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import {
   PROJECT_MEMORY_MAX_PAGE_LIMIT,
@@ -191,5 +194,52 @@ describe("WebSocket RPC contracts", () => {
       { id: "pm_v2_2", category: "DECISIONS", title: "File path with label" },
       { id: "pm_v2_3", category: "DECISIONS", title: "Review steps [collapsed]" },
     ]);
+  });
+
+  it("keeps GitCommandError and remoteAuth RPC contracts forward-compatible and scope-guarded", () => {
+    const decodeGitError = Schema.decodeUnknownSync(GitCommandError);
+    const legacyDecoded = decodeGitError({
+      _tag: "GitCommandError",
+      operation: "git.push",
+      command: "git push",
+      cwd: "/repo",
+      reason: "authentication_failed",
+      detail: GIT_FAILURE_REASON_DETAILS.authentication_failed!,
+    });
+    expect(legacyDecoded.remoteAuth).toBeUndefined();
+    expect(legacyDecoded.detail).not.toContain("stderr");
+
+    const futureUnknownDecoded = decodeGitError({
+      _tag: "GitCommandError",
+      operation: "git.push",
+      command: "git push",
+      cwd: "/repo",
+      reason: "authentication_failed",
+      detail: GIT_FAILURE_REASON_DETAILS.authentication_failed!,
+      remoteAuth: {
+        category: "future_mfa_category",
+        subReason: "future_device_flow",
+        transport: "https",
+        host: "github.com",
+        displayRemoteUrl: "https://github.com/org/repo.git",
+        providerHint: "github",
+        isPlaintextHttp: false,
+        helperState: "trusted_available",
+        helperScope: "host",
+        canRetryWithCredentials: true,
+        canSwitchAccount: true,
+      },
+    });
+    expect(futureUnknownDecoded.remoteAuth).toBeUndefined();
+    expect(GIT_FAILURE_REASON_DETAILS.remote_unreachable).toBeTruthy();
+
+    expect(WsRpcGroup.requests.has(WS_METHODS.gitRemoteAuthResume)).toBe(true);
+    expect(WsRpcGroup.requests.has(WS_METHODS.gitRemoteAuthCancel)).toBe(true);
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.gitRemoteAuthResume]).toBe(
+      AuthSourceControlWriteScope,
+    );
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.gitRemoteAuthCancel]).toBe(
+      AuthSourceControlWriteScope,
+    );
   });
 });

@@ -241,6 +241,8 @@ import * as ExternalLauncher from "./process/externalLauncher.ts";
 import * as ProjectEnrichment from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
 import {
+  deriveConnectionSecurityContext,
+  extractTailscaleServeHostFromDirectEndpoints,
   layerWsRpc,
   sameProvidersIgnoringCheckedAt,
   subscribeOrchestrationV2Shell,
@@ -7625,3 +7627,407 @@ it.effect("vcs.refreshStatus omits the full status payload when omitResult is tr
     ]);
   }).pipe(Effect.provide(layerWorkflowRpcTest), Effect.scoped),
 );
+
+it("derives transport confidentiality without trusting spoofed forwarded headers or proxied plaintext HTTP", () => {
+  const makeReq = (input: {
+    readonly remoteAddress?: string;
+    readonly encrypted?: boolean;
+    readonly protocol?: string;
+    readonly headers?: Readonly<Record<string, string>>;
+  }) =>
+    ({
+      protocol: input.protocol ?? "http",
+      headers: input.headers ?? {},
+      source: {
+        socket: {
+          remoteAddress: input.remoteAddress ?? "203.0.113.10",
+          ...(input.encrypted === undefined ? {} : { encrypted: input.encrypted }),
+        },
+      },
+    }) as never;
+
+  const baseSession = {
+    sessionId: AuthSessionId.make("sess-1"),
+    subject: "one-time-token",
+    method: "bearer-access-token" as const,
+    scopes: [],
+  };
+
+  const desktopSession = {
+    sessionId: AuthSessionId.make("sess-desktop"),
+    subject: "desktop-bootstrap",
+    method: "bearer-access-token" as const,
+    scopes: [],
+  };
+
+  const cloudSession = {
+    sessionId: AuthSessionId.make("sess-cloud"),
+    subject: EnvironmentAuth.CLOUD_CONNECT_SUBJECT,
+    method: "bearer-access-token" as const,
+    scopes: [],
+  };
+
+  // Spoofed x-forwarded-proto on remote non-TLS socket must remain non-confidential.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "203.0.113.10",
+        headers: { "x-forwarded-proto": "https" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+
+  // Proxied plaintext HTTP arriving from loopback reverse proxy must remain non-confidential.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { "x-forwarded-for": "203.0.113.10", "x-forwarded-proto": "http" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+
+  // Even when Tailscale Serve is enabled, arbitrary loopback `x-forwarded-proto: https` without
+  // authentic Tailscale Serve entry headers (Tailscale IP and *.ts.net host)
+  // must remain non-confidential.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { "x-forwarded-for": "100.64.0.2", "x-forwarded-proto": "https" },
+      }),
+      baseSession,
+      "linux",
+      {},
+      { tailscaleServeEnabled: true, tailscaleServeHost: "box.tailnet.ts.net" },
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: {
+          host: "box.tailnet.ts.net",
+          "x-forwarded-for": "100.64.0.2",
+          "x-forwarded-proto": "http, https",
+          "tailscale-user-login": "alice@example.com",
+        },
+      }),
+      baseSession,
+      "linux",
+      {},
+      { tailscaleServeEnabled: true, tailscaleServeHost: "box.tailnet.ts.net" },
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: {
+          host: "other.tailnet.ts.net",
+          "x-forwarded-for": "100.64.0.2",
+          "x-forwarded-proto": "https",
+          "tailscale-user-login": "alice@example.com",
+        },
+      }),
+      baseSession,
+      "linux",
+      {},
+      { tailscaleServeEnabled: true, tailscaleServeHost: "box.tailnet.ts.net" },
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: {
+          host: "box.tailnet.ts.net",
+          "x-forwarded-for": "203.0.113.10",
+          "x-forwarded-proto": "https",
+          "tailscale-user-login": "alice@example.com",
+        },
+      }),
+      baseSession,
+      "linux",
+      {},
+      { tailscaleServeEnabled: true, tailscaleServeHost: "box.tailnet.ts.net" },
+    ).isTransportConfidential,
+  );
+  // Authentic Tailscale Serve request (including tagged devices without Tailscale-User-* headers)
+  // is confidential only when Tailscale Serve is enabled.
+  const authenticTailscaleReq = makeReq({
+    remoteAddress: "127.0.0.1",
+    headers: {
+      host: "box.tailnet.ts.net",
+      "x-forwarded-for": "100.64.0.2",
+      "x-forwarded-proto": "https",
+      "tailscale-user-login": "alice@example.com",
+    },
+  });
+  assert.isFalse(
+    deriveConnectionSecurityContext(authenticTailscaleReq, baseSession, "linux", {})
+      .isTransportConfidential,
+  );
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      authenticTailscaleReq,
+      baseSession,
+      "linux",
+      {},
+      {
+        tailscaleServeEnabled: true,
+        tailscaleServeHost: "box.tailnet.ts.net",
+      },
+    ).isTransportConfidential,
+  );
+
+  // Tailscale tagged device requests omit Tailscale-User-Login / Tailscale-User-Name.
+  const taggedTailscaleReq = makeReq({
+    remoteAddress: "127.0.0.1",
+    headers: {
+      host: "box.tailnet.ts.net",
+      "x-forwarded-for": "fd7a:115c:a1e0::42",
+      "x-forwarded-proto": "https",
+    },
+  });
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      taggedTailscaleReq,
+      baseSession,
+      "linux",
+      {},
+      {
+        tailscaleServeEnabled: true,
+        tailscaleServeHost: "box.tailnet.ts.net",
+      },
+    ).isTransportConfidential,
+  );
+  // Conflicting proxy headers still reject Tailscale Serve requests.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: {
+          host: "box.tailnet.ts.net",
+          "x-forwarded-for": "100.64.0.2",
+          "x-forwarded-proto": "https",
+          via: "1.1 proxy",
+        },
+      }),
+      baseSession,
+      "linux",
+      {},
+      {
+        tailscaleServeEnabled: true,
+        tailscaleServeHost: "box.tailnet.ts.net",
+      },
+    ).isTransportConfidential,
+  );
+
+  // DirectEndpoints often lists a bound HTTP tailnet IP before the HTTPS *.ts.net Serve entry;
+  // only the HTTPS *.ts.net Serve host may be selected for host matching.
+  const resolvedServeHost = extractTailscaleServeHostFromDirectEndpoints([
+    { kind: "lan", httpBaseUrl: "http://192.168.1.20:3773/" },
+    { kind: "tailnet", httpBaseUrl: "http://100.64.0.5:3773/" },
+    { kind: "tailnet", httpBaseUrl: "https://box.tailnet.ts.net/" },
+  ]);
+  assert.strictEqual(resolvedServeHost, "box.tailnet.ts.net");
+  assert.isUndefined(
+    extractTailscaleServeHostFromDirectEndpoints([
+      { kind: "tailnet", httpBaseUrl: "http://100.64.0.5:3773/" },
+      { kind: "tailnet", httpBaseUrl: "https://not-tailscale.example.com/" },
+    ]),
+  );
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      taggedTailscaleReq,
+      baseSession,
+      "linux",
+      {},
+      {
+        tailscaleServeEnabled: true,
+        tailscaleServeHost: resolvedServeHost,
+      },
+    ).isTransportConfidential,
+  );
+
+  // Direct unproxied loopback counts as confidential, while local proxies without standard
+  // X-Forwarded-* headers (missing Host, non-loopback Host, Via header, or plaintext remote Origin)
+  // are rejected.
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      makeReq({ remoteAddress: "127.0.0.1", headers: { host: "localhost:3773" } }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({ remoteAddress: "127.0.0.1", headers: {} }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { host: "localhost:3773", via: "1.1 nginx" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { host: "devbox.internal:3773" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: { host: "localhost:3773", origin: "http://192.168.1.20:5173" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+
+  // WSL NAT Desktop connects directly from the host to the WSL virtual NIC over non-loopback HTTP
+  // with a desktop-bootstrap session and no reverse-proxy forwarding headers.
+  const desktopWslNat = deriveConnectionSecurityContext(
+    makeReq({
+      remoteAddress: "172.24.16.1",
+      headers: { host: "172.24.16.2:3773", origin: "http://172.24.16.2:3773" },
+    }),
+    desktopSession,
+    "linux",
+    {},
+  );
+  assert.isTrue(desktopWslNat.isTransportConfidential);
+  assert.isFalse(desktopWslNat.isDesktopLocal);
+
+  // Proxied desktop-bootstrap requests and non-desktop private-network plaintext clients remain rejected.
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "172.24.16.1",
+        headers: {
+          host: "172.24.16.2:3773",
+          "x-forwarded-for": "203.0.113.10",
+          "x-forwarded-proto": "https",
+        },
+      }),
+      desktopSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "172.24.16.1",
+        headers: { host: "172.24.16.2:3773" },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+
+  // Desktop and Cloud Connect session subjects must NOT blindly bypass transport checks.
+  const desktopRemoteHttp = deriveConnectionSecurityContext(
+    makeReq({ remoteAddress: "203.0.113.10", headers: { host: "devbox.internal:3773" } }),
+    desktopSession,
+    "darwin",
+    {},
+  );
+  assert.isFalse(desktopRemoteHttp.isTransportConfidential);
+  assert.isFalse(desktopRemoteHttp.isDesktopLocal);
+
+  const desktopLoopback = deriveConnectionSecurityContext(
+    makeReq({ remoteAddress: "127.0.0.1", headers: { host: "127.0.0.1:3773" } }),
+    desktopSession,
+    "darwin",
+    {},
+  );
+  assert.isTrue(desktopLoopback.isTransportConfidential);
+  assert.isTrue(desktopLoopback.isDesktopLocal);
+
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({ remoteAddress: "203.0.113.10", headers: { host: "devbox.internal:3773" } }),
+      cloudSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: {
+          host: "tunnel.example.com",
+          "x-forwarded-proto": "https",
+          "cf-ray": "ray-123",
+          "cf-connecting-ip": "203.0.113.5",
+          "cf-visitor": '{"scheme":"http"}',
+        },
+      }),
+      cloudSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isTrue(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: {
+          host: "tunnel.example.com",
+          "x-forwarded-proto": "https",
+          "cf-ray": "ray-123",
+          "cf-connecting-ip": "203.0.113.5",
+          "cf-visitor": '{"scheme":"https"}',
+        },
+      }),
+      cloudSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+  assert.isFalse(
+    deriveConnectionSecurityContext(
+      makeReq({
+        remoteAddress: "127.0.0.1",
+        headers: {
+          host: "tunnel.example.com",
+          "x-forwarded-proto": "https",
+          "cf-ray": "ray-123",
+          "cf-connecting-ip": "203.0.113.5",
+          "cf-visitor": '{"scheme":"https"}',
+        },
+      }),
+      baseSession,
+      "linux",
+      {},
+    ).isTransportConfidential,
+  );
+});

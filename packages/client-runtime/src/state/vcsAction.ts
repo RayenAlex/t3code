@@ -6,6 +6,7 @@ import {
   type EnvironmentId as EnvironmentIdType,
   GitActionProgressPhase,
   type GitActionProgressEvent,
+  GitCommandError,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
   GitStackedAction,
@@ -117,6 +118,7 @@ export class VcsActionRemoteFailureError extends Schema.TaggedError<VcsActionRem
     cwd: Schema.String,
     phase: Schema.NullOr(GitActionProgressPhase),
     remoteMessageLength: Schema.Number,
+    gitError: Schema.optionalKey(GitCommandError),
   },
 ) {
   override get message(): string {
@@ -359,6 +361,7 @@ export function consumeVcsActionProgress<E, R>(
               cwd: input.target.cwd,
               phase: terminalEvent.phase,
               remoteMessageLength: terminalEvent.message.length,
+              ...(terminalEvent.gitError !== undefined ? { gitError: terminalEvent.gitError } : {}),
             }),
           );
         }

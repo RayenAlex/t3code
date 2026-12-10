@@ -4,6 +4,12 @@ import { msg, T, useGT, useMessages, Var, select } from "gt-react";
 import { m, type MessageResolver } from "../i18n/messages";
 import { changeRequestTermKind } from "./pullRequest/changeRequestTerm";
 import { ThreadDetailsControl } from "./chat/ThreadDetailsControl";
+import { GitRemoteAuthDialog } from "./git/GitRemoteAuthDialog";
+import { extractGitCommandErrorFromCause } from "./git/gitRemoteAuthHelpers";
+import {
+  formatCredentialSaveNotice,
+  useGitRemoteAuthController,
+} from "./git/useGitRemoteAuthController";
 import { useAtomMount, useAtomValue } from "@effect/atom-react";
 import {
   AuthOrchestrationOperateScope,
@@ -1042,6 +1048,11 @@ function CheckoutGitActionsControl({
   const [inlineSuccess, setInlineSuccess] = useState<InlineGitActionSuccess | null>(null);
   const [pendingDefaultBranchAction, setPendingDefaultBranchAction] =
     useState<PendingDefaultBranchAction | null>(null);
+  const remoteAuth = useGitRemoteAuthController({
+    environmentId: activeEnvironmentId,
+    cwd: gitCwd,
+    threadId: activeThreadRef?.threadId ?? owner?.threadId ?? null,
+  });
   const sourceControlScope = { environmentId: activeEnvironmentId, cwd: gitCwd };
   const vcsActionState = useAtomValue(vcsActionManager.stateAtom(sourceControlScope));
   const inlineSuccessExpired = useDeadlinePassed(inlineSuccess?.expiresAtMs ?? null);
@@ -1316,6 +1327,68 @@ function CheckoutGitActionsControl({
         return false;
       }
 
+      const gitError = extractGitCommandErrorFromCause(result.cause);
+      if (gitError?.remoteAuth && activeEnvironmentId !== null && gitCwd !== null) {
+        const operationLabel =
+          action === "commit_push"
+            ? gt`Commit & push`
+            : action === "commit_push_pr"
+              ? gt`Commit, push & create PR`
+              : action === "create_pr"
+                ? gt`Create PR`
+                : gt`Push`;
+        const opened = remoteAuth.openFromError({
+          environmentId: activeEnvironmentId,
+          cwd: gitCwd,
+          operationLabel,
+          branchLabel: gitStatus?.refName ?? null,
+          gitError,
+          onSucceeded: ({ outcome, credentialSaveStatus }) => {
+            if (outcome._tag !== "stacked") return;
+            const actionResult = outcome.result;
+            if (actionResult.commit.status === "created") {
+              setExcludedFiles((current) => (current === excludedFiles ? new Set() : current));
+            }
+            const branchUpdate = resolveThreadBranchUpdate(actionResult);
+            if (branchUpdate) branchFollower?.follow(branchUpdate.branch);
+            const createdPullRequest = actionResult.pr.status === "created";
+            const saveNotice = formatCredentialSaveNotice(credentialSaveStatus);
+            setInlineSuccess({
+              title: createdPullRequest
+                ? gt`Created ${select(
+                    { term: changeRequestTermKind(changeRequestTerminology) },
+                    {
+                      mr: "MR",
+                      cr: "change request",
+                      other: "PR",
+                    },
+                  )}`
+                : actionResult.toast.title,
+              description:
+                saveNotice ??
+                (createdPullRequest ? null : (actionResult.toast.description ?? null)),
+              expiresAtMs: inlineSuccessExpiresAt(),
+            });
+          },
+          onCancelled: (committedSha) => {
+            if (!committedSha) return;
+            const infoToastTiming = resolveGitActionResultToastTiming("error");
+            toastManager.add(
+              stackedThreadToast({
+                type: "info",
+                title: gt`Remote push cancelled`,
+                description: gt`Local commit ${{ sha: committedSha.slice(0, 7) }} was preserved in the repository.`,
+                timeout: infoToastTiming.timeout,
+                ...(scopedToastData !== undefined ? { data: scopedToastData } : {}),
+              }),
+            );
+          },
+        });
+        if (opened) {
+          return false;
+        }
+      }
+
       const error = squashAtomCommandFailure(result);
       const errorToastTiming = resolveGitActionResultToastTiming("error");
       toastManager.add(
@@ -1407,6 +1480,36 @@ function CheckoutGitActionsControl({
         if (result._tag === "Failure") {
           if (isAtomCommandInterrupted(result)) {
             return;
+          }
+          const gitError = extractGitCommandErrorFromCause(result.cause);
+          if (gitError?.remoteAuth && activeEnvironmentId !== null && gitCwd !== null) {
+            const opened = remoteAuth.openFromError({
+              environmentId: activeEnvironmentId,
+              cwd: gitCwd,
+              operationLabel: gt`Pull`,
+              branchLabel: gitStatus?.refName ?? null,
+              gitError,
+              onSucceeded: ({ outcome, credentialSaveStatus }) => {
+                if (outcome._tag !== "pull") return;
+                const pullResult = outcome.result;
+                const title = pullResult.status === "pulled" ? gt`Pulled` : gt`Already up to date`;
+                const baseDescription =
+                  pullResult.status === "pulled"
+                    ? pullResult.upstreamRef
+                      ? gt`Updated ${{ ref: pullResult.refName }} from ${{ upstream: pullResult.upstreamRef }}`
+                      : gt`Updated ${{ ref: pullResult.refName }} from upstream`
+                    : gt`${{ ref: pullResult.refName }} is already synchronized.`;
+                const saveNotice = formatCredentialSaveNotice(credentialSaveStatus);
+                setInlineSuccess({
+                  title,
+                  description: saveNotice ?? baseDescription,
+                  expiresAtMs: inlineSuccessExpiresAt(),
+                });
+              },
+            });
+            if (opened) {
+              return;
+            }
           }
           const error = squashAtomCommandFailure(result);
           const errorToastTiming = resolveGitActionResultToastTiming("error");
@@ -2119,6 +2222,21 @@ function CheckoutGitActionsControl({
           </DialogFooter>
         </DialogPopup>
       </Dialog>
+
+      <GitRemoteAuthDialog
+        canWriteSettings={remoteAuth.canWriteSettings}
+        canWriteSourceControl={remoteAuth.canWriteSourceControl}
+        isSubmitting={remoteAuth.isSubmitting}
+        isTransportConfidential={remoteAuth.isTransportConfidential}
+        onCancel={remoteAuth.cancelAndClose}
+        onRetryWithoutCredentials={() =>
+          remoteAuth.submitResume({ mode: "retry_without_credentials" })
+        }
+        onSubmitCredentials={(input) => remoteAuth.submitResume({ mode: "credentials", ...input })}
+        onSwitchAccount={remoteAuth.switchAccount}
+        session={remoteAuth.activeSession}
+        supportsResume={remoteAuth.supportsResume}
+      />
     </>
   );
 }

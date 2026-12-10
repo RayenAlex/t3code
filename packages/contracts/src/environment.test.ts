@@ -48,4 +48,14 @@ describe("ExecutionEnvironmentDescriptor", () => {
       ).toBeUndefined();
     }
   });
+
+  it("decodes optional gitRemoteAuthResume capability with safe legacy fallback", () => {
+    expect(decodeDescriptor(descriptor).capabilities.gitRemoteAuthResume).toBeUndefined();
+    expect(
+      decodeDescriptor({
+        ...descriptor,
+        capabilities: { ...descriptor.capabilities, gitRemoteAuthResume: true },
+      }).capabilities.gitRemoteAuthResume,
+    ).toBe(true);
+  });
 });

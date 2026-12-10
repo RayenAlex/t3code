@@ -79,6 +79,10 @@ if (
     // Single executables host the launcher here; other builds run it with `node -e`.
     const { run } = await import("@effect/platform-node-shared/NodeChildProcessProxy");
     run();
+  } else if (process.argv[2] === "__git-credential-helper") {
+    const { runGitCredentialHelper } = await import("./git/gitCredentialHelperCli.ts");
+    const code = await runGitCredentialHelper(process.argv[3]);
+    process.exitCode = code;
   } else {
     const { runCliCommand } = await loadCliMain();
     await runCliCommand();

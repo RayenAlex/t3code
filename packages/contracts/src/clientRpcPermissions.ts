@@ -1,5 +1,9 @@
 import * as Schema from "effect/Schema";
-import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
+import {
+  GitPreparePullRequestThreadInput,
+  GitRemoteAuthResumeInput,
+  GitRunStackedActionInput,
+} from "./git.ts";
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
@@ -79,6 +83,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.gitRunStackedAction]: AuthSourceControlWriteScope,
   [WS_METHODS.gitPanelApply]: AuthSourceControlWriteScope,
   [WS_METHODS.gitPreparePullRequestThread]: AuthSourceControlWriteScope,
+  [WS_METHODS.gitRemoteAuthResume]: AuthSourceControlWriteScope,
+  [WS_METHODS.gitRemoteAuthCancel]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsCreateWorktree]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsRemoveWorktree]: AuthSourceControlWriteScope,
   [WS_METHODS.workspaceAddTaskFolderRepository]: AuthSourceControlWriteScope,
@@ -141,6 +147,7 @@ export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
+const decodeRemoteAuthResume = Schema.decodeUnknownSync(Schema.toType(GitRemoteAuthResumeInput));
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
 const decodeProjectMemoryExport = Schema.decodeUnknownSync(ProjectMemoryExportMarkdownInput);
 
@@ -152,6 +159,12 @@ export function clientRpcRequiredScopes(
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)
       return [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
+  }
+  if (method === WS_METHODS.gitRemoteAuthResume && input !== undefined) {
+    const payload = decodeRemoteAuthResume(input);
+    if (payload.remember === true) {
+      return [AuthSourceControlWriteScope, AuthSettingsWriteScope];
+    }
   }
   if (method === WS_METHODS.gitRunStackedAction && input !== undefined) {
     const payload = decodeStackedAction(input);
