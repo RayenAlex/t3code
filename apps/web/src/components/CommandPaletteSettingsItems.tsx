@@ -51,7 +51,6 @@ const NO_PROJECT_MEMORY_ITEMS: ReadonlyArray<CommandPaletteActionItem | CommandP
 export function useCommandPaletteSettingsItems(
   searching: boolean,
 ): ReadonlyArray<CommandPaletteActionItem> {
-  const gt = useGT();
   const messages = useMessages();
   const navigate = useNavigate();
   const pathname = useLocation({ select: (location) => location.pathname });
@@ -68,7 +67,8 @@ export function useCommandPaletteSettingsItems(
       ...(item.searchTerms ?? []),
     ].flatMap((term) => [messages(term), mFallback(term)]),
     title: messages(item.title),
-    description: gt`Settings · ${{ section: messages(SETTINGS_SECTION_LABELS[item.to]) }}`,
+    // The group is already headed "Settings"; the row names only its section.
+    description: messages(SETTINGS_SECTION_LABELS[item.to]),
     ...(item.secondary ? { secondary: true } : {}),
     icon: <SettingsIcon className={ITEM_ICON_CLASS} />,
     run: async () => {

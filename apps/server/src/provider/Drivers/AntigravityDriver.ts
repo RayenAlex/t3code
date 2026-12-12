@@ -943,8 +943,8 @@ export const AntigravityDriver: ProviderDriver<
             );
       const extraNoProxyHosts =
         relay === undefined ? undefined : yield* collectRelayNoProxyHosts(mcpServers);
-      const oauth = yield* Effect.gen(function* () {
-        if (shadowDirectory === undefined || textOAuth === undefined) return undefined;
+      let oauth: { readonly accessToken: string; readonly expiresAt: number } | undefined;
+      if (shadowDirectory !== undefined && textOAuth !== undefined) {
         const resolve = textCredentials
           .resolve(textOAuth)
           .pipe(
@@ -954,7 +954,7 @@ export const AntigravityDriver: ProviderDriver<
           );
         const proxy =
           relay === undefined ? resolveEnvHttpProxy(baseEnv) : { httpsProxy: relay.egressProxy };
-        return yield* (
+        oauth = yield* (
           proxy === undefined
             ? resolve
             : Effect.acquireUseRelease(
@@ -969,7 +969,7 @@ export const AntigravityDriver: ProviderDriver<
               new ProviderSetupError({ instanceId, operation: "start", detail: error.detail }),
           ),
         );
-      });
+      }
       const profile = yield* prepareAntigravityProfile({
         profileDirectory: shadowDirectory ?? profileDirectory,
         baseEnv: processEnvironment,
@@ -1159,11 +1159,12 @@ export const AntigravityDriver: ProviderDriver<
         .makeTempDirectoryScoped({ prefix: "t3-antigravity-setup-" })
         .pipe(
           Effect.mapError(
-            () =>
+            (cause) =>
               new ProviderSetupError({
                 instanceId,
                 operation: "start",
                 detail: "Could not create an Antigravity setup workspace.",
+                cause,
               }),
           ),
         );
@@ -1206,11 +1207,12 @@ export const AntigravityDriver: ProviderDriver<
         .makeTempDirectoryScoped({ prefix: "t3-antigravity-login-" })
         .pipe(
           Effect.mapError(
-            () =>
+            (cause) =>
               new ProviderSetupError({
                 instanceId,
                 operation: "start",
                 detail: "Could not create an Antigravity setup workspace.",
+                cause,
               }),
           ),
         );
@@ -1502,6 +1504,7 @@ export const AntigravityDriver: ProviderDriver<
       probeUsage: usage.probe,
       usageAccess,
       clearUsage: usage.clear.pipe(Effect.andThen(textCredentials.clear)),
+      readAccountEmail: usage.accountEmail,
       canWarmUpCatalog:
         authConfigIssue !== null
           ? Effect.succeed(false)

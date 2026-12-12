@@ -329,7 +329,7 @@ export function ModelCatalog(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Register picker visibility and keyboard shortcuts while open.
   useEffect(() => {
     if (!open) return;
-    const unregisterVisibility = registerModelPickerContent();
+    const unregisterVisibility = registerModelPickerContent(document);
     window.addEventListener("keydown", onWindowKey, true);
     return () => {
       unregisterVisibility();

@@ -1230,6 +1230,10 @@ it.effect(
         Layer.mock(GitWorkflowService.GitWorkflowService)({}),
         Layer.mock(GitCommitPanel.GitCommitPanel)({}),
         Layer.mock(HostResources.HostResources)({}),
+        Layer.succeed(
+          HttpClient.HttpClient,
+          HttpClient.make(() => Effect.die("unused")),
+        ),
         Layer.mock(McpAppRequests.McpAppRequests)({}),
         Layer.mock(McpSignIn.McpSignIn)({}),
         Layer.mock(AgentMcpServers.AgentMcpServers)({}),

@@ -1895,7 +1895,7 @@ describe("ProjectMemoryDelivery", () => {
         Effect.scoped,
         Effect.provide(
           Layer.mergeAll(
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
             McpProviderSessions.layer,
             ServerConfig.layerTest(process.cwd(), { prefix: "t3-pm-codex-" }).pipe(
               Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -2135,7 +2135,7 @@ describe("ProjectMemoryDelivery", () => {
         Effect.scoped,
         Effect.provide(
           Layer.mergeAll(
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
             McpProviderSessions.layer,
             NodeServices.layer,
             NodeCrypto.layer,
@@ -2156,6 +2156,7 @@ describe("ProjectMemoryDelivery", () => {
 
         const makeFakeAcpRuntime: AcpSessionRuntime.AcpSessionRuntime["Service"] = {
           handleRequestPermission: () => Effect.void,
+          newSession: () => Effect.die("unused"),
           handleElicitation: () => Effect.void,
           handleMcpConnect: () => Effect.void,
           handleMcpMessage: () => Effect.void,
@@ -2363,7 +2364,7 @@ describe("ProjectMemoryDelivery", () => {
             ),
             NodeServices.layer,
             NodeCrypto.layer,
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
             McpProviderSessions.layer,
             TestProviderHost.layer().pipe(
               Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

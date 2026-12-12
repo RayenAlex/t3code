@@ -34,6 +34,9 @@ const ENDPOINTS = {
   "oauth-personal": [DAILY_ENDPOINT, PROD_ENDPOINT],
   "oauth-business": [PROD_ENDPOINT, DAILY_ENDPOINT],
 };
+const decodeTokenEmail = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ id_token_email: Schema.optional(Schema.String) })),
+);
 const SUMMARY_WINDOW_MINS = new Map([
   ["5h", 5 * 60],
   ["weekly", 7 * 24 * 60],
@@ -458,5 +461,20 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         }),
       ),
     ),
+    accountEmail:
+      input.authMethod === "oauth-personal" || input.authMethod === "oauth-business"
+        ? fs
+            .readFileString(
+              path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
+            )
+            .pipe(
+              Effect.map(
+                (text) =>
+                  Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() ||
+                  undefined,
+              ),
+              Effect.orElseSucceed(() => undefined),
+            )
+        : Effect.undefined,
   };
 });

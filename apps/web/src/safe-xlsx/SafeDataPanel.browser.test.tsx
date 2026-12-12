@@ -539,6 +539,7 @@ it("routes .xlsx to SafeData vault, keeps .xlsx.txt ordinary, and enforces fail-
       projectSelectionRequired: false,
       questionAttachmentTarget: null,
       attachmentTargetKey: targetKey,
+      attachmentDraftTarget: targetKey,
       fileStagingLimit: 1024 * 1024,
       promptRef: { current: "" },
       composerImagesRef: { current: [] },

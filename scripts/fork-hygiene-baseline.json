@@ -54,7 +54,7 @@
       "path": "apps/web/src/custom-dock/model-picker/ModelCatalog.tsx",
       "directive": "oxlint-disable-next-line",
       "rule": "t3code/no-unreasoned-state-sync",
-      "statementFingerprint": "40ec9e3819b9",
+      "statementFingerprint": "4ba4aa7c6ab8",
       "count": 1
     },
     {

@@ -521,7 +521,7 @@ it.effect(
           const mockEnv = Layer.mergeAll(
             NodeServices.layer,
             NodeCrypto.layer,
-            IdAllocator.layer,
+            IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
             McpProviderSessions.layer,
             Layer.succeed(HostProcess.Environment, {}),
             Layer.succeed(HostProcess.HomeDirectory, tempStateDir),
@@ -1281,7 +1281,7 @@ it.effect(
       const oversizedCandidates = Array.from({ length: 8 }, (_, index) => ({
         category: (index % 2 === 0 ? "LESSONS" : "DECISIONS") as "LESSONS" | "DECISIONS",
         title: index === 0 ? longTitle : `Candidate ${index}: ${"B".repeat(120)}`,
-        body: index === 0 ? longMultibyteBody : `${"C".repeat(1_850)}`,
+        body: index === 0 ? longMultibyteBody : "C".repeat(1_850),
         tags: Array.from({ length: 12 }, (__, tagIdx) => `tag-${tagIdx}-${"t".repeat(50)}`),
         files: [
           { relativePath: "/abs/evil.ts", line: 1 },
