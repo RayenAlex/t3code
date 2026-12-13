@@ -68,6 +68,7 @@ export class RunContext extends Context.Service<
   {
     readonly runId: string;
     readonly workflow: string;
+    readonly version: number;
     readonly store: WorkflowStore.WorkflowStore["Service"];
     /** Names used so far in this pass over the body: two steps with one name would share a result. */
     readonly names: Set<string>;
@@ -1187,6 +1188,7 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
           RunContext.of({
             runId,
             workflow: definition.name,
+            version: definition.version,
             store,
             names: new Set(),
             forStep: (name) => forStep(store, keyValues, link, forge, runId, name),

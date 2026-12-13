@@ -24,6 +24,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import { makeStewardStore } from "./StewardStore.ts";
 
 export { WorkflowRun, WorkflowRunStatus, WorkflowStep };
 
@@ -295,6 +296,7 @@ export class WorkflowStore extends Context.Service<
   WorkflowStore,
   {
     readonly changes: PubSub.PubSub<string>;
+    readonly steward: ReturnType<typeof makeStewardStore>;
     readonly runStarted: (run: {
       readonly runId: string;
       readonly workflow: string;
@@ -981,6 +983,7 @@ export const make = Effect.gen(function* () {
       FROM workflow_pool_places WHERE state = 'back'
     `.pipe(Effect.orDie),
     changes,
+    steward: makeStewardStore(sql, changes),
     runStarted: Effect.fn("WorkflowStore.runStarted")(function* (run) {
       const at = yield* now;
       // A start under a key that already has its run changes nothing, and tells nobody.

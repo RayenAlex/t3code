@@ -12,6 +12,7 @@ import {
   isWindowsDrivePath,
   normalizeProjectPathForComparison,
 } from "@t3tools/shared/path";
+import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -37,6 +38,14 @@ const LIMITS = { runtimeMode: "full-access", interactionMode: "default" } as con
 
 // T3 Connect's edge drops a request that is idle for about 100 s, and t3_thread_wait caps at 45 s.
 const WAIT_PIECE = Duration.seconds(45);
+const INTERRUPT_CONFIRM_TIMEOUT = Duration.seconds(20);
+const TERMINAL_RUN_STATUSES = new Set([
+  "completed",
+  "failed",
+  "interrupted",
+  "cancelled",
+  "rolled_back",
+]);
 
 /** The link is gone or the thread is: asking again cannot help. */
 const isFinal = (error: OrchestratorMcpFailure) =>
@@ -329,25 +338,24 @@ export const make = Effect.gen(function* () {
     }
   });
 
-  const interrupt = (
+  const interrupt = Effect.fn("WorkflowAgentLinks.interrupt")(function* (
     threadId: string,
     environment: string,
     runId?: string,
     options?: Parameters<Service["interrupt"]>[1],
-  ) => {
+    timeoutMs?: number,
+  ): Effect.fn.Return<"stopped" | "ended", WorkflowAgentError> {
     const tool = "t3_thread_interrupt";
     const request = callPeer(environment, tool, OrchestratorMcpThreadInterruptResult, {
       threadId,
-      ...(runId === undefined ? {} : { runId }),
+      ...(runId === undefined ? { stop: true } : { runId }),
       reason: "Its workflow run was cancelled",
     });
-    return (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
-      Effect.map((stopped): "stopped" | "ended" =>
-        stopped.status === "interrupt_requested" ? "stopped" : "ended",
-      ),
+    const stopped = yield* (options?.once ? request : request.pipe(Effect.retry(retried))).pipe(
+      Effect.map((result) => ({ found: true as const, result })),
       Effect.catch((error) =>
         error.code === "thread_not_found" || error.code === "run_not_found"
-          ? Effect.succeed("ended" as const)
+          ? Effect.succeed({ found: false as const })
           : Effect.fail(
               new WorkflowAgentError({
                 reason: refused(environment, tool, error),
@@ -356,7 +364,82 @@ export const make = Effect.gen(function* () {
             ),
       ),
     );
-  };
+    if (!stopped.found) return "ended" as const;
+
+    const requested = stopped.result.status === "interrupt_requested";
+    const effectiveRunId = stopped.result.runId ?? runId;
+    const budgetMs = Math.max(1, timeoutMs ?? Duration.toMillis(INTERRUPT_CONFIRM_TIMEOUT));
+    const deadline = (yield* Clock.currentTimeMillis) + budgetMs;
+    let left = budgetMs;
+    const timedOutError = () =>
+      new WorkflowAgentError({
+        reason: `Timed out confirming termination of thread ${threadId} in ${environment}; cannot guarantee writes have stopped.`,
+      });
+
+    while (true) {
+      left = Math.min(left, deadline - (yield* Clock.currentTimeMillis));
+      if (left <= 0) return yield* timedOutError();
+      const sliceMs = Math.min(left, Duration.toMillis(WAIT_PIECE));
+      const waitRequest = callPeer(environment, "t3_thread_wait", OrchestratorMcpThreadWaitResult, {
+        threadId,
+        ...(effectiveRunId === undefined ? {} : { runId: effectiveRunId }),
+        untilDelegatedWorkSettled: true,
+        timeoutMs: sliceMs,
+      });
+      const waitedOption = yield* (
+        options?.once ? waitRequest : waitRequest.pipe(Effect.retry(retried))
+      ).pipe(
+        Effect.map((result) => ({ found: true as const, result })),
+        Effect.catch((error) =>
+          error.code === "thread_not_found" || error.code === "run_not_found"
+            ? Effect.succeed({ found: false as const })
+            : Effect.fail(
+                new WorkflowAgentError({
+                  reason: refused(environment, "t3_thread_wait", error),
+                  final: isFinal(error),
+                }),
+              ),
+        ),
+        Effect.timeoutOption(Duration.millis(left)),
+      );
+      if (Option.isNone(waitedOption)) return yield* timedOutError();
+      if (!waitedOption.value.found) {
+        if (!requested) return "ended" as const;
+        return yield* new WorkflowAgentError({
+          reason: `Environment ${environment} lost the turn before confirming termination.`,
+        });
+      }
+      const waited = waitedOption.value.result;
+      if (waited.threadId !== threadId || (effectiveRunId && waited.runId !== effectiveRunId)) {
+        return yield* new WorkflowAgentError({
+          reason: `Environment ${environment} returned a different turn during termination.`,
+        });
+      }
+      if (waited.timedOut) {
+        left -= sliceMs;
+        continue;
+      }
+      if (waited.runId === null && waited.status === "idle" && effectiveRunId === undefined) {
+        return requested ? ("stopped" as const) : ("ended" as const);
+      }
+      if (waited.resultRun !== undefined) {
+        if (
+          TERMINAL_RUN_STATUSES.has(waited.resultRun.status) &&
+          TERMINAL_RUN_STATUSES.has(waited.status)
+        ) {
+          return requested ? ("stopped" as const) : ("ended" as const);
+        }
+      } else if (TERMINAL_RUN_STATUSES.has(waited.status)) {
+        // Older peers drop untilDelegatedWorkSettled and omit resultRun, so descendants are unverified.
+        return yield* new WorkflowAgentError({
+          reason: `Environment ${environment} did not confirm descendant termination for thread ${threadId}.`,
+        });
+      }
+      const pauseMs = Math.min(1_000, left);
+      yield* Effect.sleep(Duration.millis(pauseMs));
+      left -= pauseMs;
+    }
+  });
 
   return { start, result, interrupt };
 });

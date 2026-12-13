@@ -1,4 +1,7 @@
 import {
+  type StewardStatus,
+  type WorkflowInterjectSignalInput,
+  type WorkflowInterjectSignalResult,
   type WorkflowCounts,
   type WorkflowHook,
   WorkflowQuestion,
@@ -112,6 +115,10 @@ export class Workflows extends Context.Service<
         readonly answeredBySession?: string | undefined;
       },
     ) => Effect.Effect<"delivered" | "buffered" | "already_delivered", WorkflowInputError>;
+    readonly stewardSignal: (
+      input: WorkflowInterjectSignalInput,
+      session: string,
+    ) => Effect.Effect<WorkflowInterjectSignalResult, WorkflowError>;
     /** Atomically verify run ownership and non-terminal state before delivering or buffering a channel signal. */
     readonly signalActiveRun: (
       runId: string,
@@ -154,6 +161,7 @@ export class Workflows extends Context.Service<
     readonly get: (runId: string) => Effect.Effect<
       {
         readonly run: WorkflowStore.WorkflowRun;
+        readonly steward?: StewardStatus;
         readonly steps: ReadonlyArray<WorkflowStore.WorkflowStep>;
         readonly references: ReadonlyArray<WorkflowRunReference>;
         /** Its open questions. */
@@ -250,6 +258,7 @@ const refuse = Effect.fn("Workflows.disabled")(function* () {
 export const disabled = Workflows.of({
   start: refuse,
   signal: refuse,
+  stewardSignal: refuse,
   signalActiveRun: refuse,
   answer: refuse,
   resume: refuse,
@@ -313,6 +322,7 @@ export const off = Workflows.of({
   ...disabled,
   start: refuseOff,
   signal: refuseOff,
+  stewardSignal: refuseOff,
   signalActiveRun: refuseOff,
   answer: refuseOff,
   resume: refuseOff,

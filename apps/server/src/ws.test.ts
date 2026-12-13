@@ -5107,11 +5107,12 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
             questions: [],
           });
         }
-        if (runId === "steward-run-1") {
+        if (runId === "steward-run-1" || runId === "steward-run-3") {
           return Effect.succeed({
             run: {
               ...workflowRun,
-              runId: "steward-run-1",
+              runId,
+              version: runId === "steward-run-3" ? 3 : 1,
               workflow: "chief-steward",
               status: "running",
             },
@@ -5126,6 +5127,22 @@ const makeWorkflowClient = Effect.fn("test.makeWorkflowClient")(function* (
         Effect.sync(() => {
           calls.push({ start: { workflow, input, options } });
           return { runId: "prd-run-1" };
+        }),
+      stewardSignal: (input, session) =>
+        Effect.sync(() => {
+          calls.push({ stewardSignal: input, session });
+          return {
+            delivery: "delivered" as const,
+            steward: {
+              phase: "paused" as const,
+              epoch: 2,
+              spent: 0,
+              limit: 10,
+              lastConsumedSeq: 0,
+              maxReceivedSeq: 0,
+              degraded: false,
+            },
+          };
         }),
       signalActiveRun: (runId, workflow, channel, value, options) =>
         Effect.sync(() => {
@@ -5639,6 +5656,29 @@ it.effect(
         [AuthOrchestrationReadScope, AuthOrchestrationOperateScope, AuthSourceControlWriteScope],
         stewardCalls,
       );
+      const pause = {
+        runId: "steward-run-3",
+        messageId: "pause-1",
+        value: null,
+        control: { action: "pause" as const, epoch: 1 },
+      };
+      assert.equal(
+        (yield* operator[WS_METHODS.workflowsSignal](pause).pipe(Effect.flip))._tag,
+        "EnvironmentAuthorizationError",
+      );
+      assert.equal(
+        (yield* stewardClient[WS_METHODS.workflowsSignal]({
+          ...pause,
+          runId: "steward-run-1",
+        }).pipe(Effect.flip))._tag,
+        "WorkflowRequestError",
+      );
+      const paused = yield* stewardClient[WS_METHODS.workflowsSignal](pause);
+      assert.equal(paused.steward?.phase, "paused");
+      assert.equal(paused.steward?.epoch, 2);
+      assert.lengthOf(stewardCalls, 1);
+      assert.deepInclude(stewardCalls[0], { stewardSignal: pause });
+      stewardCalls.length = 0;
       for (const badInput of [
         { requirement: "x", project: "/workspace/unknown" },
         { requirement: "x", project: "/workspace/prd", autoMerge: true },

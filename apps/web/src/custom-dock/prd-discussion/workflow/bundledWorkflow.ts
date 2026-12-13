@@ -73,7 +73,11 @@ function buildChiefStewardWorkflowSource(template: string): string {
 }
 
 const CHIEF_STEWARD_WORKFLOW_FILENAME = "chief-steward.ts";
-const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = ["chief-steward@1", "chief-steward@2"];
+const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = [
+  "chief-steward@1",
+  "chief-steward@2",
+  "chief-steward@3",
+];
 export const CHIEF_STEWARD_WORKFLOW_SOURCE = buildChiefStewardWorkflowSource(
   chiefStewardWorkflowTemplate,
 );

@@ -111,6 +111,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       fixRound: 3,
       retryAttempt: 1,
     });
+    expect(parseStewardStepName("signoff/1/late-check/2")).toEqual({ kind: "signoff", cycle: 1 });
     expect(parseStewardStepName("signoff/1/final/drain/2")).toEqual({
       kind: "drain",
       checkpointId: "signoff/1/final",
@@ -280,7 +281,11 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
   });
 
   it("keeps bundled chief-steward template self-contained and sanitizes raw shell commands", async () => {
-    expect(CHIEF_STEWARD_BUNDLE.targetVersions).toEqual(["chief-steward@1", "chief-steward@2"]);
+    expect(CHIEF_STEWARD_BUNDLE.targetVersions).toEqual([
+      "chief-steward@1",
+      "chief-steward@2",
+      "chief-steward@3",
+    ]);
     expect(PRD_DISCUSSION_BUNDLE.targetVersions).toEqual(["prd-discussion@1", "prd-discussion@2"]);
     expect(CHIEF_STEWARD_WORKFLOW_SOURCE).toContain("chief-steward");
     expect(CHIEF_STEWARD_WORKFLOW_SOURCE).toContain("resumeAfter: []");
@@ -327,6 +332,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       agent: Object.assign(() => Effect.void, { try: () => Effect.void }),
       ask: () => Effect.void,
       wait: () => Effect.void,
+      steward: () => Effect.succeed({ messages: [], mode: "continue", degraded: false }),
       stop: (reason: string) => Effect.fail(reason),
       title: () => Effect.void,
       tags: () => Effect.void,
@@ -342,10 +348,12 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       expect(registeredWorkflows).toEqual([
         { name: "chief-steward", version: 1 },
         { name: "chief-steward", version: 2 },
+        { name: "chief-steward", version: 3 },
       ]);
       expect(evaluated.default.map((d) => `${d.name}@${d.version}`)).toEqual([
         "chief-steward@1",
         "chief-steward@2",
+        "chief-steward@3",
       ]);
 
       const internal = evaluated.__chiefStewardInternal;
@@ -2226,6 +2234,845 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       });
       expect(capturedSignoffStatuses).toEqual(["missing_screenshots", "verified_browser"]);
       expect(capturedAuditBriefC2).toContain("/tmp/browser-artifacts/license-watermark.png");
+    } finally {
+      g.T3 = prevGlobals.T3;
+      g.Effect = prevGlobals.Effect;
+      g.Schema = prevGlobals.Schema;
+      g.Option = prevGlobals.Option;
+      g.Duration = prevGlobals.Duration;
+      g.__chiefStewardGitInspector = prevGlobals.__chiefStewardGitInspector;
+      g.__chiefStewardV2GitMock = prevGlobals.__chiefStewardV2GitMock;
+    }
+  });
+
+  it("executes chief-steward@3 with T3.steward drain/checkpoint/seal, verify mode, dir-change thread isolation, round-1 fixes, and /retry/N naming", async () => {
+    type SimEffect =
+      | { readonly _tag: "sync"; readonly fn: () => unknown }
+      | { readonly _tag: "succeed"; readonly val: unknown }
+      | { readonly _tag: "fail"; readonly err: unknown }
+      | { readonly _tag: "gen"; readonly body: () => Generator<any, any, any> }
+      | { readonly _tag: "all"; readonly items: ReadonlyArray<SimEffect> }
+      | { readonly _tag: "step"; readonly name: string; readonly eff: SimEffect }
+      | { readonly _tag: "agent"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "ask"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "wait"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "steward"; readonly name: string; readonly request: Record<string, any> }
+      | { readonly _tag: "stop"; readonly reason: string }
+      | { readonly _tag: "noop" };
+
+    const makeSim = (node: Record<string, unknown>) => ({
+      ...node,
+      *[Symbol.iterator](): Generator<any, any, any> {
+        return yield node;
+      },
+    });
+
+    let currentAgentHandler: (name: string, opts: Record<string, any>) => any = () => ({});
+    let currentAskHandler: (name: string, opts: Record<string, any>) => any = () => ({});
+    let currentStewardHandler: (name: string, request: Record<string, any>) => any = () => ({
+      messages: [],
+      mode: "continue",
+      degraded: false,
+    });
+    let waitCalls: Array<string> = [];
+    let stepOrder: Array<string> = [];
+
+    const runSim = (eff: SimEffect): any => {
+      switch (eff._tag) {
+        case "sync":
+          return eff.fn();
+        case "succeed":
+          return eff.val;
+        case "fail":
+          throw eff.err instanceof Error ? eff.err : new Error(String(eff.err));
+        case "noop":
+          return undefined;
+        case "stop":
+          throw new Error(`WORKFLOW_STOP:${eff.reason}`);
+        case "all":
+          return eff.items.map((item) => runSim(item));
+        case "step":
+          stepOrder.push(`step:${eff.name}`);
+          return runSim(eff.eff);
+        case "gen": {
+          const iter = eff.body();
+          let step = iter.next();
+          while (!step.done) {
+            const val = runSim(step.value as SimEffect);
+            step = iter.next(val);
+          }
+          return step.value;
+        }
+        case "agent":
+          stepOrder.push(`agent:${eff.name}`);
+          return currentAgentHandler(eff.name, eff.opts);
+        case "ask":
+          stepOrder.push(`ask:${eff.name}`);
+          return Option.some(currentAskHandler(eff.name, eff.opts));
+        case "wait":
+          waitCalls.push(eff.name);
+          return Option.none();
+        case "steward":
+          stepOrder.push(`steward:${eff.name}:${String(eff.request.op)}`);
+          return currentStewardHandler(eff.name, eff.request);
+      }
+    };
+
+    const strippedJs = NodeModule.stripTypeScriptTypes(CHIEF_STEWARD_WORKFLOW_SOURCE, {
+      mode: "strip",
+    });
+    const g = globalThis as Record<string, unknown>;
+    const prevGlobals = {
+      T3: g.T3,
+      Effect: g.Effect,
+      Schema: g.Schema,
+      Option: g.Option,
+      Duration: g.Duration,
+      __chiefStewardGitInspector: g.__chiefStewardGitInspector,
+      __chiefStewardV2GitMock: g.__chiefStewardV2GitMock,
+    };
+
+    g.Effect = {
+      gen: (body: () => Generator<any, any, any>) => makeSim({ _tag: "gen", body }),
+      all: (items: ReadonlyArray<SimEffect>) => makeSim({ _tag: "all", items }),
+      sync: (fn: () => unknown) => makeSim({ _tag: "sync", fn }),
+      succeed: (val: unknown) => makeSim({ _tag: "succeed", val }),
+      fail: (err: unknown) => makeSim({ _tag: "fail", err }),
+    };
+    g.Schema = Schema;
+    g.Option = Option;
+    g.Duration = Duration;
+    g.T3 = {
+      workflow: (name: string, options: Record<string, unknown>, body: unknown) => ({
+        name,
+        ...options,
+        body,
+      }),
+      step: Object.assign(
+        (name: string, _opts: unknown, eff: SimEffect) => makeSim({ _tag: "step", name, eff }),
+        {
+          try: (name: string, _opts: unknown, eff: SimEffect) =>
+            makeSim({ _tag: "step", name, eff }),
+        },
+      ),
+      agent: Object.assign(
+        (name: string, opts: Record<string, any>) => makeSim({ _tag: "agent", name, opts }),
+        {
+          try: (name: string, opts: Record<string, any>) => makeSim({ _tag: "agent", name, opts }),
+        },
+      ),
+      ask: (name: string, opts: Record<string, any>) => makeSim({ _tag: "ask", name, opts }),
+      wait: (name: string, opts: Record<string, any>) => makeSim({ _tag: "wait", name, opts }),
+      steward: (name: string, request: Record<string, any>) =>
+        makeSim({ _tag: "steward", name, request }),
+      stop: (reason: string) => makeSim({ _tag: "stop", reason }),
+      title: () => makeSim({ _tag: "noop" }),
+      tags: () => makeSim({ _tag: "noop" }),
+    };
+
+    const BASE_SHA = "1111111111111111111111111111111111111111";
+    const HEAD_SHA = "2222222222222222222222222222222222222222";
+    const SECOND_SHA = "3333333333333333333333333333333333333333";
+    const THIRD_SHA = "4444444444444444444444444444444444444444";
+
+    let diskHead = HEAD_SHA;
+    let mockDiffFiles: Array<Record<string, unknown>> = [
+      { path: "src/foo.ts", status: "M", additions: 8, deletions: 2, category: "production" },
+    ];
+    g.__chiefStewardGitInspector = () => ({
+      ok: true,
+      headSha: diskHead,
+      clean: true,
+      error: null,
+    });
+    g.__chiefStewardV2GitMock = {
+      resolveBaseRef: () => ({ baseRef: "main", initialBaseCommitSha: BASE_SHA }),
+      captureBaseCommit: () => BASE_SHA,
+      inspectDiff: () => ({ ok: true, files: mockDiffFiles }),
+      inspectDiffNameOnly: () => mockDiffFiles.map((f) => String(f.path)),
+    };
+
+    try {
+      const modUrl = `data:text/javascript;base64,${NodeBuffer.Buffer.from(strippedJs, "utf8").toString("base64")}`;
+      const evaluated = (await import(/* @vite-ignore */ modUrl)) as {
+        readonly __chiefStewardInternal: {
+          readonly definitionV3: {
+            readonly body: (p: any, r: { readonly id: string }) => SimEffect;
+          };
+          readonly normalizePayloadV3: (payload: any) => Record<string, any>;
+        };
+      };
+      const v3 = evaluated.__chiefStewardInternal.definitionV3;
+      const normalizePayloadV3 = evaluated.__chiefStewardInternal.normalizePayloadV3;
+
+      const normalized = normalizePayloadV3({
+        requirement: "Fix race",
+        project: "/repo",
+        fastMode: true,
+        candidates: [
+          { instanceId: "inst-a", model: "gpt-6.2-sol" },
+          { instanceId: "inst-b", model: "claude-opus-4-6" },
+        ],
+      });
+      expect(normalized.fastMode).toBe(true);
+      expect(normalized.candidates).toEqual([
+        { instanceId: "inst-a", model: "gpt-6.2-sol" },
+        { instanceId: "inst-b", model: "claude-opus-4-6" },
+      ]);
+      expect(() =>
+        normalizePayloadV3({
+          requirement: "Fix race",
+          project: "/repo",
+          candidates: [{ instanceId: "", model: "bad" }],
+        }),
+      ).toThrow();
+
+      const makeSmallAgent =
+        (wtPath = "/wt-small") =>
+        (name: string, opts: Record<string, any>): Record<string, any> => {
+          if (name === "align/brief/1") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-steward" },
+              value: {
+                summary: "Fix typo",
+                goalPoints: ["Fix typo"],
+                assumptions: [],
+                outOfScope: [],
+                crossReview: false,
+                formalVerify: false,
+                verifyPlan: ["unit test"],
+                planRationale: "small change",
+                scopeSignals: {
+                  estimatedFiles: 1,
+                  crossModule: false,
+                  touchesAuthOrSecurity: false,
+                  touchesConcurrencyOrStateMachine: false,
+                  touchesBillingOrMigration: false,
+                  touchesPublicContract: false,
+                },
+              },
+            };
+          }
+          if (name.startsWith("build/implement-verify/")) {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-coder" },
+              value: {
+                worktreePath: wtPath,
+                branch: opts.workspace?.branch ?? "chief-steward/run-v3",
+                commitSha: diskHead,
+                workingTreeClean: true,
+                passed: true,
+                summary: "Done",
+                filesChanged: ["src/foo.ts"],
+                subStepsSummary: ["Fixed typo"],
+                scenarioChecks: [{ label: "Unit test", passed: true }],
+              },
+            };
+          }
+          if (name.startsWith("build/runtime-verify/")) {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-verify" },
+              value: {
+                commitSha: diskHead,
+                workingTreeClean: true,
+                passed: true,
+                ceTestsIncludedPassed: true,
+                summary: "Verified",
+                scenarioChecks: [{ label: "Contract test", passed: true }],
+              },
+            };
+          }
+          if (name.startsWith("build/spec-audit/")) {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-auditor" },
+              value: {
+                verdict: "approved",
+                reviewedCommitSha: diskHead,
+                summary: "Audit approved",
+                blockingFindings: [],
+                advisoryNotes: [],
+                auditHighlights: ["Clean diff"],
+              },
+            };
+          }
+          throw new Error(`Unexpected v3 agent step: ${name}`);
+        };
+
+      const stewardCalls: Array<{ readonly name: string; readonly request: Record<string, any> }> =
+        [];
+      let auditBriefCaptured = "";
+      waitCalls = [];
+      stepOrder = [];
+      const baseSmallAgent = makeSmallAgent("/wt-small");
+      currentAgentHandler = (name, opts) => {
+        if (name === "build/spec-audit/1") {
+          auditBriefCaptured = String(opts.brief ?? "");
+        }
+        return baseSmallAgent(name, opts);
+      };
+      currentAskHandler = (name) => {
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected v3 ask: ${name}`);
+      };
+      currentStewardHandler = (name, request) => {
+        stewardCalls.push({ name, request });
+        if (request.op === "drain" && name === "build/1/pre/drain/1") {
+          return {
+            messages: [{ text: "Keep change minimal", author: "user" }],
+            mode: "continue",
+            degraded: false,
+          };
+        }
+        if (request.op === "checkpoint" && name.includes("build/spec-audit/1/post")) {
+          return { messages: [], mode: "continue", degraded: true };
+        }
+        return { messages: [], mode: "continue", degraded: false };
+      };
+      const v3DegradedRes = runSim(
+        v3.body(
+          {
+            requirement: "Fix typo",
+            project: "/repo",
+            skipAlignConfirm: true,
+            fastMode: false,
+            candidates: [{ instanceId: "inst-1", model: "glm-5.4" }],
+            team: {
+              coder: { instanceId: "inst-1", model: "glm-5.4" },
+              auditor: { instanceId: "inst-1", model: "glm-5.4" },
+            },
+          },
+          { id: "run-v3-basic" },
+        ),
+      );
+      expect(waitCalls).toEqual([]);
+      expect(v3DegradedRes).toMatchObject({
+        version: 3,
+        deliveredSha: HEAD_SHA,
+        auditMode: "self_degraded",
+      });
+      expect(auditBriefCaptured).toContain("异构终审官");
+      expect(auditBriefCaptured).not.toContain("轻量复核审阅官");
+      const deliverIdx = stepOrder.indexOf("step:report/deliver/1");
+      const sealIdx = stepOrder.indexOf("steward:report/seal/1:seal");
+      expect(deliverIdx).toBeGreaterThan(-1);
+      expect(sealIdx).toBeGreaterThan(deliverIdx);
+      expect(stewardCalls.find((c) => c.request.op === "seal")).toEqual({
+        name: "report/seal/1",
+        request: {
+          op: "seal",
+          sha: HEAD_SHA,
+          worktreePath: "/wt-small",
+          runtimeSha: HEAD_SHA,
+          auditSha: HEAD_SHA,
+        },
+      });
+      expect(new Set(stewardCalls.map((c) => c.name)).size).toBe(stewardCalls.length);
+
+      const timeout = "the agent's turn was stopped: it was not done after 30m";
+      const runSmallV3 = (agentTimeout?: string) =>
+        runSim(
+          v3.body(
+            { requirement: "Fix typo", project: "/repo", skipAlignConfirm: true, agentTimeout },
+            { id: "run-v3-recover" },
+          ),
+        );
+      const batches = [["one", "two", "three"], ["four"]];
+      const confirmed: string[][] = [];
+      currentStewardHandler = (_name, request) => ({
+        messages:
+          request.op === "seal" ? (batches[confirmed.length] ?? []).map((text) => ({ text })) : [],
+        mode: "continue",
+        degraded: false,
+      });
+      currentAskHandler = (name, options) => {
+        if (name === "signoff/1") return { choice: "accept_local" };
+        expect(name).toBe(`signoff/1/late-check/${confirmed.length + 1}`);
+        confirmed.push(options.data.lateInterjections);
+        return { choice: "confirm_deliver" };
+      };
+      expect(runSmallV3()).toMatchObject({ version: 3, deliveredSha: HEAD_SHA });
+      expect(confirmed).toEqual(batches);
+      const retrySteps: Array<string> = [];
+      currentStewardHandler = () => ({ messages: [], mode: "continue", degraded: false });
+      currentAskHandler = (name) => {
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected ask: ${name}`);
+      };
+      currentAgentHandler = (name, opts) => {
+        if (!name.startsWith("build/implement-verify/1")) return baseSmallAgent(name, opts);
+        retrySteps.push(name);
+        if (name === "build/implement-verify/1") {
+          return { outcome: "failed", reason: timeout, thread: { threadId: "th-coder" } };
+        }
+        expect(opts.thread).toEqual({ threadId: "th-coder" });
+        expect(opts.workspace).toBeUndefined();
+        return baseSmallAgent("build/implement-verify/1", opts);
+      };
+      expect(runSmallV3()).toMatchObject({
+        version: 3,
+        deliveredSha: HEAD_SHA,
+        auditMode: "heterogeneous",
+      });
+      expect(retrySteps).toEqual(["build/implement-verify/1", "build/implement-verify/1/retry/1"]);
+
+      currentAskHandler = () => ({ choice: "abort" });
+      expect(() => runSmallV3("30 minutes")).toThrow("WORKFLOW_STOP:");
+      expect(retrySteps.slice(2)).toEqual(["build/implement-verify/1"]);
+
+      const recoveryQuestions: Array<string> = [];
+      currentAskHandler = (name, opts) => {
+        if (name === "signoff/1") return { choice: "accept_local" };
+        recoveryQuestions.push(name);
+        expect(opts.data.failureReason).toContain("Unit test");
+        return { choice: "human_takeover" };
+      };
+      currentAgentHandler = (name, opts) => {
+        if (!name.startsWith("build/implement-verify/1")) return baseSmallAgent(name, opts);
+        const result = baseSmallAgent("build/implement-verify/1", opts);
+        if (name === "build/implement-verify/1/retry/2") {
+          expect(opts.thread).toEqual({ threadId: "th-coder" });
+          expect(opts.brief).toContain("禁止编辑、提交、回滚任何文件");
+          return result;
+        }
+        if (name === "build/implement-verify/1/retry/1") {
+          expect(opts.brief).toContain("Unit test");
+        }
+        result.value.scenarioChecks[0].passed = false;
+        return result;
+      };
+      expect(runSmallV3()).toMatchObject({ version: 3, deliveredSha: HEAD_SHA });
+      expect(recoveryQuestions).toEqual(["recover/build/implement-verify/1/1"]);
+
+      const missingThreadAsks: Array<string> = [];
+      currentAgentHandler = (name, opts) => {
+        if (name !== "build/implement-verify/1") return baseSmallAgent(name, opts);
+        return { outcome: "failed", reason: "project unavailable" };
+      };
+      currentAskHandler = (name, opts) => {
+        missingThreadAsks.push(name);
+        if (name === "recover/build/implement-verify/1/1") return { choice: "human_takeover" };
+        expect(opts.data.previousError).toContain("没有可复核的会话");
+        return { choice: "abort" };
+      };
+      expect(() => runSmallV3()).toThrow("WORKFLOW_STOP:");
+      expect(missingThreadAsks).toEqual([
+        "recover/build/implement-verify/1/1",
+        "recover/build/implement-verify/1/2",
+      ]);
+
+      const capturedTakeover: { opts: Record<string, any> | null } = { opts: null };
+      currentAgentHandler = (name, opts) => {
+        if (!name.startsWith("build/implement-verify/1")) return baseSmallAgent(name, opts);
+        if (name === "build/implement-verify/1") {
+          const bad = baseSmallAgent("build/implement-verify/1", opts);
+          bad.value.scenarioChecks[0].passed = false;
+          return bad;
+        }
+        if (name === "build/implement-verify/1/retry/1") {
+          return { outcome: "failed", reason: "network reset" };
+        }
+        if (name === "build/implement-verify/1/retry/2") {
+          capturedTakeover.opts = opts;
+          return baseSmallAgent("build/implement-verify/1", opts);
+        }
+        throw new Error(`Unexpected step: ${name}`);
+      };
+      currentAskHandler = (name) => {
+        if (name === "signoff/1") return { choice: "accept_local" };
+        if (name === "recover/build/implement-verify/1/1") return { choice: "human_takeover" };
+        throw new Error(`Unexpected ask (failedThread regression!): ${name}`);
+      };
+      expect(runSmallV3()).toMatchObject({ version: 3, deliveredSha: HEAD_SHA });
+      expect(capturedTakeover.opts?.thread).toEqual({ threadId: "th-coder" });
+      expect(capturedTakeover.opts?.brief).toContain("禁止编辑、提交、回滚任何文件");
+
+      const verifyPreSteps: Array<string> = [];
+      let verifyWorkspaceSeen: Record<string, any> | null = null;
+      let sealedVerifyReq: Record<string, any> | null = null;
+      currentStewardHandler = (_name, request) => {
+        if (request.op === "checkpoint") {
+          return {
+            messages: [],
+            mode: "verify",
+            worktreePath: "/wt-human-existing",
+            branch: "human-branch",
+            degraded: false,
+          };
+        }
+        if (request.op === "seal") {
+          sealedVerifyReq = request;
+        }
+        return { messages: [], mode: "continue", degraded: false };
+      };
+      currentAgentHandler = (name, opts) => {
+        verifyPreSteps.push(name);
+        if (name === "build/runtime-verify/1/0") {
+          verifyWorkspaceSeen = opts.workspace;
+          expect(opts.thread).toBeUndefined();
+          expect(opts.brief).toContain("verify");
+        }
+        return baseSmallAgent(name, opts);
+      };
+      currentAskHandler = (name) => {
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected ask in verify pre-dispatch: ${name}`);
+      };
+      const verifyPreRes = runSmallV3();
+      expect(verifyPreRes).toMatchObject({
+        version: 3,
+        worktreePath: "/wt-human-existing",
+        branch: "human-branch",
+        deliveredSha: HEAD_SHA,
+      });
+      expect(verifyPreSteps).toEqual([
+        "align/brief/1",
+        "build/runtime-verify/1/0",
+        "build/spec-audit/1",
+      ]);
+      expect(verifyWorkspaceSeen).toEqual({
+        type: "existing_worktree",
+        worktreePath: "/wt-human-existing",
+        branch: "human-branch",
+      });
+      expect(sealedVerifyReq).toEqual({
+        op: "seal",
+        sha: HEAD_SHA,
+        worktreePath: "/wt-human-existing",
+        runtimeSha: HEAD_SHA,
+        auditSha: HEAD_SHA,
+      });
+
+      const verifyPostFailSteps: Array<string> = [];
+      let postFailCheckpointTriggered = false;
+      currentStewardHandler = (name, request) => {
+        if (request.op === "checkpoint" && name.includes("post-fail")) {
+          postFailCheckpointTriggered = true;
+          return {
+            messages: [],
+            mode: "verify",
+            worktreePath: "/wt-after-takeover",
+            branch: "takeover-branch",
+            degraded: false,
+          };
+        }
+        return { messages: [], mode: "continue", degraded: false };
+      };
+      currentAgentHandler = (name, opts) => {
+        verifyPostFailSteps.push(name);
+        if (name === "build/implement-verify/1") {
+          return {
+            outcome: "failed",
+            reason: "stopped for takeover",
+            thread: { threadId: "th-old-coder" },
+          };
+        }
+        if (name === "build/runtime-verify/1/0") {
+          expect(opts.thread).toBeUndefined();
+          expect(opts.workspace).toEqual({
+            type: "existing_worktree",
+            worktreePath: "/wt-after-takeover",
+            branch: "takeover-branch",
+          });
+        }
+        return baseSmallAgent(name, opts);
+      };
+      currentAskHandler = (name) => {
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected ask after takeover verify: ${name}`);
+      };
+      expect(runSmallV3()).toMatchObject({
+        version: 3,
+        worktreePath: "/wt-after-takeover",
+        branch: "takeover-branch",
+        deliveredSha: HEAD_SHA,
+      });
+      expect(postFailCheckpointTriggered).toBe(true);
+      expect(verifyPostFailSteps).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "build/runtime-verify/1/0",
+        "build/spec-audit/1",
+      ]);
+
+      const capturedDirChange: { retryOpts: Record<string, any> | null } = { retryOpts: null };
+      currentStewardHandler = (name, request) => {
+        if (request.op === "checkpoint" && name.includes("post-fail")) {
+          return {
+            messages: [],
+            mode: "continue",
+            worktreePath: "/wt-switched",
+            branch: "switched-branch",
+            degraded: false,
+          };
+        }
+        return { messages: [], mode: "continue", degraded: false };
+      };
+      currentAgentHandler = (name, opts) => {
+        if (name === "build/implement-verify/1") {
+          return { outcome: "failed", reason: timeout, thread: { threadId: "th-stale-dir" } };
+        }
+        if (name === "build/implement-verify/1/retry/1") {
+          capturedDirChange.retryOpts = opts;
+          return makeSmallAgent("/wt-switched")("build/implement-verify/1", opts);
+        }
+        return makeSmallAgent("/wt-switched")(name, opts);
+      };
+      currentAskHandler = (name) => {
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected ask on dir change: ${name}`);
+      };
+      expect(runSmallV3()).toMatchObject({
+        version: 3,
+        worktreePath: "/wt-switched",
+        branch: "switched-branch",
+        deliveredSha: HEAD_SHA,
+      });
+      expect(capturedDirChange.retryOpts?.thread).toBeUndefined();
+      expect(capturedDirChange.retryOpts?.workspace).toEqual({
+        type: "existing_worktree",
+        worktreePath: "/wt-switched",
+        branch: "switched-branch",
+      });
+
+      const mediumSteps: Array<string> = [];
+      const capturedReworkLimit: { data: Record<string, any> | null } = { data: null };
+      let reworkLimitChoices: Array<string> = [];
+      let reworkLimitAskCount = 0;
+      diskHead = HEAD_SHA;
+      currentStewardHandler = () => ({ messages: [], mode: "continue", degraded: false });
+      currentAgentHandler = (name, opts) => {
+        mediumSteps.push(name);
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-steward-m" },
+            value: {
+              summary: "Medium task",
+              goalPoints: ["Goal A"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              verifyPlan: ["Contract test"],
+              planRationale: "medium",
+              scopeSignals: {
+                estimatedFiles: 4,
+                crossModule: true,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: false,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: false,
+              },
+            },
+          };
+        }
+        if (name.startsWith("design/proposal/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-rev-1" },
+            value: {
+              summary: "Design ready",
+              architectureHighlights: ["Modular"],
+              risksFound: [],
+              recommendations: [],
+              needsBusinessDecision: false,
+              implementationBrief: "Implement Goal A",
+            },
+          };
+        }
+        if (name.startsWith("build/implement/")) {
+          if (name === "build/implement/2") diskHead = SECOND_SHA;
+          if (name === "build/implement/3/retry/1") {
+            expect(opts.brief).toContain("blocking on build/spec-audit/2");
+            diskHead = THIRD_SHA;
+          }
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-m" },
+            value: {
+              worktreePath: "/wt-medium",
+              branch: "chief-steward/run-v3-med",
+              commitSha: diskHead,
+              workingTreeClean: true,
+              summary: "Implemented",
+              filesChanged: ["src/foo.ts"],
+              subStepsSummary: ["Done"],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-m" },
+            value: {
+              commitSha: diskHead,
+              workingTreeClean: true,
+              passed: true,
+              summary: "False pass",
+              scenarioChecks: [{ label: "Contract test", passed: false }],
+            },
+          };
+        }
+        if (name.startsWith("build/runtime-verify/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-m" },
+            value: {
+              commitSha: diskHead,
+              workingTreeClean: true,
+              passed: true,
+              summary: "All green",
+              scenarioChecks: [{ label: "Contract test", passed: true }],
+            },
+          };
+        }
+        if (name.startsWith("build/spec-audit/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-auditor-m" },
+            value: {
+              verdict: "blocked",
+              reviewedCommitSha: diskHead,
+              summary: "Still blocked",
+              blockingFindings: [`blocking on ${name}`],
+              advisoryNotes: [],
+              auditHighlights: [],
+            },
+          };
+        }
+        throw new Error(`Unexpected medium v3 step: ${name}`);
+      };
+      currentAskHandler = (name, opts) => {
+        if (name === "align/confirm/1") return { choice: "confirm" };
+        if (name.startsWith("recover/build/rework-limit/")) {
+          reworkLimitAskCount += 1;
+          if (reworkLimitAskCount === 1) {
+            capturedReworkLimit.data = opts.data;
+            reworkLimitChoices = (opts.choices as Array<{ readonly value: string }>).map(
+              (c) => c.value,
+            );
+            return { choice: "human_takeover" };
+          }
+          expect(opts.data.previousError).toContain("禁止人工跳过终审");
+          return { choice: "abort" };
+        }
+        throw new Error(`Unexpected medium v3 ask: ${name}`);
+      };
+      expect(() =>
+        runSim(
+          v3.body(
+            {
+              requirement: "Medium task",
+              project: "/repo",
+              requestedTier: "medium",
+              team: {
+                coder: { instanceId: "inst-a", model: "gemini-4-hydrogen" },
+                auditor: { instanceId: "inst-b", model: "gpt-6.2-sol" },
+              },
+            },
+            { id: "run-v3-med" },
+          ),
+        ),
+      ).toThrow("WORKFLOW_STOP:");
+      expect(mediumSteps).toContain("build/runtime-verify/1/1/retry/1");
+      expect(mediumSteps).toContain("build/implement/3/retry/1");
+      expect(mediumSteps).toContain("build/runtime-verify/3/0/retry/1");
+      expect(mediumSteps).toContain("build/spec-audit/3/retry/1");
+      expect(capturedReworkLimit.data?.canApproveWithRisks).toBe(false);
+      expect(reworkLimitChoices).not.toContain("human_takeover");
+
+      diskHead = HEAD_SHA;
+      const capturedCrossCycle: {
+        coderOpts: Record<string, any> | null;
+        auditorOpts: Record<string, any> | null;
+      } = { coderOpts: null, auditorOpts: null };
+      const crossCycleSteps: Array<string> = [];
+      currentStewardHandler = (name, request) => {
+        if (request.op === "checkpoint" && name.includes("build/implement-verify/2/pre")) {
+          return {
+            messages: [],
+            mode: "continue",
+            worktreePath: "/wt-cycle2-new",
+            branch: "branch-cycle2-new",
+            degraded: false,
+          };
+        }
+        return { messages: [], mode: "continue", degraded: false };
+      };
+      currentAgentHandler = (name, opts) => {
+        crossCycleSteps.push(name);
+        if (name === "align/brief/1") return baseSmallAgent(name, opts);
+        if (name === "build/implement-verify/1") {
+          return makeSmallAgent("/wt-cycle1")(name, opts);
+        }
+        if (name === "build/spec-audit/1") {
+          return { outcome: "failed", reason: timeout, thread: { threadId: "th-aud-c1" } };
+        }
+        if (name === "build/spec-audit/1/retry/1") {
+          expect(opts.thread).toEqual({ threadId: "th-aud-c1" });
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-c1" },
+            value: {
+              verdict: "blocked",
+              reviewedCommitSha: diskHead,
+              summary: "Needs rework",
+              blockingFindings: ["Fix edge case"],
+              advisoryNotes: [],
+              auditHighlights: [],
+            },
+          };
+        }
+        if (name === "build/implement-verify/2") {
+          capturedCrossCycle.coderOpts = opts;
+          return makeSmallAgent("/wt-cycle2-new")(name, opts);
+        }
+        if (name === "build/spec-audit/2") {
+          capturedCrossCycle.auditorOpts = opts;
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-c2" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: diskHead,
+              summary: "Approved on new dir",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: [],
+            },
+          };
+        }
+        throw new Error(`Unexpected cross-cycle step: ${name}`);
+      };
+      currentAskHandler = (name) => {
+        if (name === "signoff/2") return { choice: "accept_local" };
+        throw new Error(`Unexpected cross-cycle ask: ${name}`);
+      };
+      const crossCycleRes = runSmallV3();
+      expect(crossCycleRes).toMatchObject({
+        version: 3,
+        cycle: 2,
+        worktreePath: "/wt-cycle2-new",
+        branch: "branch-cycle2-new",
+        deliveredSha: HEAD_SHA,
+      });
+      expect(crossCycleSteps).toContain("build/spec-audit/1/retry/1");
+      expect(capturedCrossCycle.coderOpts?.thread).toBeUndefined();
+      expect(capturedCrossCycle.coderOpts?.workspace).toEqual({
+        type: "existing_worktree",
+        worktreePath: "/wt-cycle2-new",
+        branch: "branch-cycle2-new",
+      });
+      expect(capturedCrossCycle.auditorOpts?.thread).toBeUndefined();
+      expect(capturedCrossCycle.auditorOpts?.workspace).toEqual({
+        type: "existing_worktree",
+        worktreePath: "/wt-cycle2-new",
+        branch: "branch-cycle2-new",
+      });
     } finally {
       g.T3 = prevGlobals.T3;
       g.Effect = prevGlobals.Effect;

@@ -3,6 +3,7 @@ import type {
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProviderInteractionMode,
   RuntimeMode,
+  ServerProvider,
 } from "@t3tools/contracts";
 import { isWindowsDrivePath } from "@t3tools/shared/path";
 import * as Context from "effect/Context";
@@ -39,6 +40,7 @@ export interface AgentLaunch {
 export const AgentTurn = Schema.Struct({
   threadId: Schema.String,
   turnId: Schema.String,
+  worktreePath: Schema.optional(Schema.String),
   /** The linked environment the thread is in. Absent for this one. */
   environment: Schema.optional(Schema.String),
   /** When the step's first turn started, which its time limit counts from. */
@@ -75,9 +77,23 @@ export const isProjectPath = (project: string) =>
 export class WorkflowAgents extends Context.Service<
   WorkflowAgents,
   {
+    readonly stewardContext?: (
+      project: string,
+      thread?: string,
+    ) => Effect.Effect<
+      {
+        providers: ReadonlyArray<ServerProvider>;
+        fallback: AgentModel | undefined;
+        projectRoot: string;
+        threadModel?: AgentModel;
+        threadPath?: string | null;
+      },
+      WorkflowAgentError
+    >;
     /** Start a turn. The same `key` is the same turn, however often it is asked for. */
     readonly start: (input: {
       readonly key: string;
+      readonly steward?: boolean;
       /** The run and step this turn is for, which a new thread is marked with. */
       readonly origin: { readonly runId: string; readonly workflow: string; readonly step: string };
       readonly title: string;

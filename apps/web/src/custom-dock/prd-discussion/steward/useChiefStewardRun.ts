@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ThreadId,
+  type StewardStatus,
   type WorkflowQuestion,
   type WorkflowRun,
   type WorkflowRunDetail,
@@ -95,6 +96,8 @@ export interface StewardRosterMemberState {
 export interface ParsedChiefStewardRun {
   readonly run: WorkflowRun;
   readonly detail: WorkflowRunDetail | null;
+  readonly stewardStatus: StewardStatus | null;
+  readonly refreshDetail: () => void;
   readonly isPending: boolean;
   readonly error: string | null;
   readonly phase: StewardRunPhase;
@@ -271,6 +274,7 @@ function parseChiefStewardRunDetail(input: {
   readonly environmentId: EnvironmentId;
   readonly run: WorkflowRun;
   readonly detail: WorkflowRunDetail | null;
+  readonly refreshDetail: () => void;
   readonly openQuestions?: ReadonlyArray<WorkflowQuestion>;
   readonly teamConfig: StewardTeamConfig;
   readonly copy: ReturnType<typeof useDockCopy>;
@@ -538,7 +542,9 @@ function parseChiefStewardRunDetail(input: {
     typeof input.run.detail === "string" && input.run.detail.trim() !== ""
       ? input.run.detail.trim()
       : null;
-  const worktreePath = report?.worktreePath ?? build?.worktreePath ?? null;
+  const worktreePath = input.detail?.steward
+    ? (input.detail.steward.worktreePath ?? null)
+    : (report?.worktreePath ?? build?.worktreePath ?? null);
   const commitSha = report?.commitSha ?? build?.commitSha ?? null;
 
   let lastThreadTarget: StewardThreadOpenTarget | null = null;
@@ -573,6 +579,8 @@ function parseChiefStewardRunDetail(input: {
   return {
     run: input.run,
     detail: input.detail,
+    stewardStatus: input.detail?.steward ?? null,
+    refreshDetail: input.refreshDetail,
     isPending: input.isPending,
     error: input.error,
     phase,
@@ -626,6 +634,7 @@ export function useChiefStewardRun(options: {
     environmentId: options.environmentId,
     run: options.run,
     detail: detailQuery.data,
+    refreshDetail: detailQuery.refresh,
     ...(options.openQuestions === undefined ? {} : { openQuestions: options.openQuestions }),
     teamConfig: options.teamConfig,
     copy,

@@ -25,6 +25,8 @@ import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowR
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/133_WorkflowRunResultPreviews.ts";
+import StewardMigration from "../persistence/Migrations/141_StewardControl.ts";
+import { chargeRecovery } from "./StewardDispatch.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -73,6 +75,7 @@ const setup = Effect.fn("setup")(function* (
       Effect.andThen(WorkflowOpenedRunReceiptsMigration),
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
+      Effect.andThen(StewardMigration),
     ),
     database,
   );
@@ -94,8 +97,130 @@ const setup = Effect.fn("setup")(function* (
     directory,
     Effect.succeed(true),
   ).pipe(Effect.provideService(FileSystem.FileSystem, wrap(fileSystem, folder)));
-  return { fileSystem, at, directory, made, runtime: Layer.effectContext(made) };
+  return { fileSystem, at, directory, made, runtime: Layer.effectContext(made), database };
 });
+
+it.effect("steward recovery reopens SQLite with a full ledger and revokes unused consent", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime, database } = yield* setup();
+    yield* fileSystem.writeFileString(
+      at("chief.ts"),
+      [1, 2, 3]
+        .map((version) =>
+          hold.replace('"hold"', '"chief-steward"').replace("version: 1", `version: ${version}`),
+        )
+        .join("\n"),
+    );
+    const cases = ["stopping", "signing", "consent", "authorized", "reserved", "legacy"] as const;
+    const runs = yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      return yield* Effect.forEach(cases, (idempotencyKey) =>
+        Effect.gen(function* () {
+          const { runId } = yield* workflows.start(
+            "chief-steward",
+            {},
+            {
+              idempotencyKey,
+              version: idempotencyKey === "legacy" ? 2 : 3,
+            },
+          );
+          yield* workflows.waitFor(runId, (row) => row.status === "waiting");
+          return { runId, phase: idempotencyKey };
+        }),
+      );
+    }).pipe(Effect.provide(runtime), Effect.scoped);
+    yield* Effect.gen(function* () {
+      const store = yield* WorkflowStore.WorkflowStore;
+      for (const { runId, phase } of runs) {
+        if (phase === "legacy") continue;
+        yield* store.steward.change(runId, (state) =>
+          Effect.sync(() => {
+            if (phase === "stopping") {
+              const probe = { ...state, retries: {} };
+              for (const attempt of [1, 2, 3]) {
+                assert.strictEqual(
+                  chargeRecovery(probe, `build/implement/1/retry/${attempt}`),
+                  attempt <= 2,
+                );
+              }
+              assert.strictEqual(probe.spent, 2);
+              assert.strictEqual(probe.phase, "awaiting_human");
+              const stalled = { ...state, stalled: 3 };
+              assert.isFalse(chargeRecovery(stalled, "build/implement/2/retry/1"));
+              assert.strictEqual(stalled.spent, 0);
+              assert.strictEqual(stalled.phase, "awaiting_human");
+            }
+            for (let cycle = 1; cycle <= 5; cycle++) {
+              for (const attempt of [1, 2]) {
+                assert.isTrue(
+                  chargeRecovery(
+                    state,
+                    `build/runtime-verify/${cycle}/${attempt}/retry/${attempt}`,
+                  ),
+                );
+              }
+            }
+            assert.strictEqual(state.spent, 10);
+            assert.isFalse(chargeRecovery(state, "build/implement/6/retry/1"));
+            assert.strictEqual(state.phase, "awaiting_human");
+            state.phase = phase === "authorized" || phase === "reserved" ? "running" : phase;
+            if (phase === "reserved") {
+              state.degraded = true;
+              state.dispatches.audit = {
+                epoch: state.epoch,
+                identity: "claude-opus-5-5",
+                model: { instanceId: "claude", model: "claude-opus-5-5" },
+                writer: false,
+                audit: true,
+              };
+            }
+            if (phase === "consent" || phase === "authorized") state.consentFor = "audit";
+            if (phase === "authorized") state.consent = "audit";
+          }),
+        );
+      }
+    }).pipe(Effect.provide(WorkflowStore.layer.pipe(Layer.provide(database))), Effect.scoped);
+    yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      for (const { runId, phase } of runs) {
+        const detail = yield* workflows.get(runId);
+        if (phase === "legacy") {
+          assert.strictEqual(detail.run.version, 2);
+          assert.isUndefined(detail.steward);
+          assert.strictEqual(
+            (yield* workflows
+              .stewardSignal(
+                {
+                  runId,
+                  messageId: "pause",
+                  value: null,
+                  control: { action: "pause", epoch: 1 },
+                },
+                "device",
+              )
+              .pipe(Effect.flip))._tag,
+            "WorkflowInputError",
+          );
+          yield* workflows.signal({ runId, wait: "go" }, "legacy", { id: "release" });
+          assert.strictEqual(
+            (yield* workflows.waitFor(runId, (row) => row.status === "completed")).result,
+            "legacy",
+          );
+          continue;
+        }
+        assert.strictEqual(detail.steward?.spent, 10);
+        assert.strictEqual(
+          detail.steward?.phase,
+          phase === "consent" || phase === "authorized" ? "consent" : "awaiting_human",
+        );
+      }
+    }).pipe(Effect.provide(runtime), Effect.scoped);
+  }).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.scoped,
+    Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+  ),
+);
 
 it.effect(
   "every file in the folder defines workflows, and a saved file is verified before it runs",
@@ -475,7 +600,7 @@ it.live("a load that cannot find a helper counts it among the files it imports",
       import * as NodeServices from "@effect/platform-node/NodeServices";
       import * as Effect from "effect/Effect";
       import { loadDefinitions } from ${JSON.stringify(new URL("./WorkflowRuntime.ts", import.meta.url).href)};
-      const file = process.argv.at(-1);
+      const file = NodeFS.realpathSync(process.argv.at(-1));
       const helpers = NodePath.join(NodePath.dirname(file), "helpers");
       const program = Effect.gen(function* () {
         const missing = new Set();

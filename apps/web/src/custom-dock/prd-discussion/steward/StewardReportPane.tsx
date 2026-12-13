@@ -587,8 +587,7 @@ export function StewardReportPane({
     ) {
       return;
     }
-    setHandoffBusy(true);
-    try {
+    const handoff = async () => {
       await onHandOffToChat({
         environmentId,
         runId: effectiveRunId,
@@ -606,9 +605,9 @@ export function StewardReportPane({
         advisoryNotes,
         relatedThreadIds,
       });
-    } finally {
-      setHandoffBusy(false);
-    }
+    };
+    setHandoffBusy(true);
+    await handoff().finally(() => setHandoffBusy(false));
   };
 
   const prodCount = allFiles.filter((f) => f.category === "production").length;

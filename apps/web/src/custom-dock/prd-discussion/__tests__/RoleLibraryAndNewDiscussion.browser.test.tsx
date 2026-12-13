@@ -170,6 +170,7 @@ function SeatModelPickerHarness({
 
 describe("P2B-2 SeatModelPicker, NewDiscussionModal & RoleLibraryView", () => {
   it("preserves string and boolean model options verbatim in SeatModelPicker", async () => {
+    await page.viewport(1280, 900);
     const observed: Array<ModelSpec | undefined> = [];
     await using screen = await render(
       <SeatModelPickerHarness
@@ -216,6 +217,7 @@ describe("P2B-2 SeatModelPicker, NewDiscussionModal & RoleLibraryView", () => {
   });
 
   it("applies presets, surfaces mid-run model switch new-thread notice, and submits payload", async () => {
+    await page.viewport(1280, 900);
     const started: Array<NewDiscussionStartInput> = [];
     const entries = makeProviderEntries();
     const storeClient = createLocalFallbackWorkflowStoreClient();
@@ -300,6 +302,7 @@ describe("P2B-2 SeatModelPicker, NewDiscussionModal & RoleLibraryView", () => {
   });
 
   it("handles expectedEtag CAS conflicts with Refresh Remote Latest and Force Overwrite", async () => {
+    await page.viewport(1280, 900);
     const remoteReviewerInitial: StoredRole = {
       id: "reviewer",
       label: "Reviewer",
@@ -440,6 +443,7 @@ describe("P2B-2 SeatModelPicker, NewDiscussionModal & RoleLibraryView", () => {
   });
 
   it("supports JSON export/import validation and restoring built-in defaults", async () => {
+    await page.viewport(1280, 900);
     const storeClient = createLocalFallbackWorkflowStoreClient();
     await using screen = await render(
       <div className="p-6">

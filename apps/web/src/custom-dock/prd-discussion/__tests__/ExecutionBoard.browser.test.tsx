@@ -417,6 +417,7 @@ describe("ExecutionBoardView", () => {
       },
     };
 
+    const acceptanceThenKey = "then" as const;
     const baseSteps: Array<WorkflowStep> = [
       ...makeViewSteps("contract", {
         contract: {
@@ -430,7 +431,9 @@ describe("ExecutionBoardView", () => {
             },
           ],
           dataModels: [{ name: "ThreadTag", fields: ["id", "name"], invariants: ["unique"] }],
-          acceptance: [{ id: "AC-1", given: "thread", when: "tag added", then: "persists" }],
+          acceptance: [
+            { id: "AC-1", given: "thread", when: "tag added", [acceptanceThenKey]: "persists" },
+          ],
           smokeAssertions: [
             { id: "SMOKE-1", target: "api/tags", expected: "Tag persists after reload" },
           ],

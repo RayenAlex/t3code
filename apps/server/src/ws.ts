@@ -2592,6 +2592,9 @@ export const layerWsRpc = (
           });
         }
         if (input.workflow === CHIEF_STEWARD_WORKFLOW_NAME) {
+          if (input.version !== undefined && ![1, 2, 3].includes(input.version)) {
+            return yield* new WorkflowRequestError({ message: "Unsupported steward version." });
+          }
           if (!currentSession.scopes.includes(AuthSourceControlWriteScope)) {
             return yield* rpcAuthorizationError(AuthSourceControlWriteScope);
           }
@@ -3919,6 +3922,12 @@ export const layerWsRpc = (
             ),
           ),
         [WS_METHODS.workflowsSignal]: (input) => {
+          if (
+            input.control !== undefined &&
+            !currentSession.scopes.includes(AuthSourceControlWriteScope)
+          ) {
+            return Effect.fail(rpcAuthorizationError(AuthSourceControlWriteScope));
+          }
           const runId = input.runId.trim();
           const messageId = input.messageId.trim();
           if (runId === "" || messageId === "") {
@@ -3932,6 +3941,18 @@ export const layerWsRpc = (
             Effect.mapError(toWorkflowRequestError),
             Effect.flatMap((detail) => {
               const workflowName = detail.run.workflow;
+              if (workflowName === CHIEF_STEWARD_WORKFLOW_NAME && detail.run.version === 3) {
+                return workflows
+                  .stewardSignal({ ...input, runId, messageId }, currentSessionId)
+                  .pipe(Effect.mapError(toWorkflowRequestError));
+              }
+              if (input.control !== undefined) {
+                return Effect.fail(
+                  new WorkflowRequestError({
+                    message: "Steward controls require chief-steward@3.",
+                  }),
+                );
+              }
               const channelPrefix = WS_SIGNAL_CHANNEL_PREFIXES[workflowName];
               if (channelPrefix === undefined) {
                 return Effect.fail(

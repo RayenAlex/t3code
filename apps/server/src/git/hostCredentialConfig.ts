@@ -68,8 +68,17 @@ export const readHostCredentialConfig = Effect.fn("readHostCredentialConfig")(fu
     LANGUAGE: "C",
   };
 
+  const skipSystemConfig =
+    env.GIT_CONFIG_NOSYSTEM !== undefined &&
+    env.GIT_CONFIG_NOSYSTEM !== "" &&
+    env.GIT_CONFIG_NOSYSTEM !== "0" &&
+    env.GIT_CONFIG_NOSYSTEM.toLowerCase() !== "false";
+
   const [systemStdout, globalStdout] = yield* Effect.all(
-    [readConfigList("--system", env, platform), readConfigList("--global", env, platform)],
+    [
+      skipSystemConfig ? Effect.succeed("") : readConfigList("--system", env, platform),
+      readConfigList("--global", env, platform),
+    ],
     { concurrency: 2 },
   );
 

@@ -139,9 +139,9 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const requestLog = path.join(root, "requests.jsonl");
   const directories = yield* resolveAntigravityInstanceDirectories(config.stateDir, instanceId);
   const profileDirectory = directories.profile;
-  // Ends with the vendor CLI folder, so the driver appends nothing whatever the host PATH holds.
-  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${baseEnv.HOME?.trim() || (yield* HostProcess.HomeDirectory)}/.local/bin`;
   const userHome = path.join(root, "home");
+  // Ends with the vendor CLI folder, so the driver appends nothing whatever the host PATH holds.
+  const instancePath = `${path.join(root, "instance-bin")}:${baseEnv.PATH ?? ""}:${userHome}/.local/bin`;
   yield* fs.makeDirectory(userHome);
   const hooks = '{"hooks":{"SessionStart":[{"command":"fixture-hook"}]}}';
   const mcp = '{"mcpServers":{"example":{"command":"fixture-mcp"}}}';
@@ -168,7 +168,6 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     yield* fs.writeFileString(tokenPath, original);
     return { tokenPath, original };
   });
-
 
   const agentExecutables = new Set<string>();
   const makeExecutable = Effect.fn("AntigravityDriverTest.makeExecutable")(function* (
@@ -699,6 +698,8 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
             h.profileDirectory,
             "--app-data-dir",
             "antigravity-acp",
+            "--log-file",
+            expect.stringMatching(/\/antigravity-acp\/log\/acp-server-t3-[0-9a-f-]+\.log$/),
           ]);
           expect(
             (yield* h.readRequests)

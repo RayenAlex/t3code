@@ -399,7 +399,14 @@ function setupHttpRepoPair(input: {
 
     const gitExec = (args: ReadonlyArray<string>, cwd = localRepo) =>
       driver
-        .execute({ operation: "test.setup", cwd, args: [...args] })
+        .execute({
+          operation: "test.setup",
+          cwd,
+          args:
+            cwd === bareRepo && args[0] !== "init" && args[0] !== "--git-dir"
+              ? ["--git-dir", bareRepo, ...args]
+              : [...args],
+        })
         .pipe(Effect.map((r) => r.stdout.trim()));
 
     yield* gitExec(["init", "--bare", "--initial-branch=main", "--template="], bareRepo);

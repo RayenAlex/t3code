@@ -3,43 +3,43 @@
   "suppressions": [
     {
       "path": "apps/server/src/git/GitCommitPanel.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "nodeBuiltinImport:off",
+      "directive": "oxlint-disable",
+      "rule": "effecttsgo/node-builtin-import",
       "statementFingerprint": "4f7a87f31c0e",
       "count": 1
     },
     {
       "path": "apps/server/src/outboundHttp.test.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "nodeBuiltinImport:off",
+      "directive": "oxlint-disable",
+      "rule": "effecttsgo/node-builtin-import",
       "statementFingerprint": "0570113d062c",
       "count": 1
     },
     {
       "path": "apps/server/src/outboundHttp.ts",
-      "directive": "@effect-diagnostics-next-line",
-      "rule": "nodeBuiltinImport:off",
+      "directive": "oxlint-disable-next-line",
+      "rule": "effecttsgo/node-builtin-import",
       "statementFingerprint": "9e3283affbbf",
       "count": 1
     },
     {
       "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "globalFetch:off",
+      "directive": "oxlint-disable",
+      "rule": "effecttsgo/global-fetch",
       "statementFingerprint": "a1a18a669cd6",
       "count": 1
     },
     {
       "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.test.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "nodeBuiltinImport:off",
+      "directive": "oxlint-disable",
+      "rule": "effecttsgo/node-builtin-import",
       "statementFingerprint": "a1a18a669cd6",
       "count": 1
     },
     {
       "path": "apps/server/src/provider/antigravityExternal/AntigravityRelay.ts",
-      "directive": "@effect-diagnostics",
-      "rule": "nodeBuiltinImport:off",
+      "directive": "oxlint-disable",
+      "rule": "effecttsgo/node-builtin-import",
       "statementFingerprint": "a1a18a669cd6",
       "count": 1
     },
@@ -87,8 +87,8 @@
     },
     {
       "path": "scripts/fork-hygiene-core.ts",
-      "directive": "@effect-diagnostics-next-line",
-      "rule": "nodeBuiltinImport:off",
+      "directive": "oxlint-disable-next-line",
+      "rule": "effecttsgo/node-builtin-import",
       "statementFingerprint": "2d36634e11f8",
       "count": 1
     }

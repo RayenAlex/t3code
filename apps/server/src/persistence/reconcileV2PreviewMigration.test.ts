@@ -119,6 +119,7 @@ describe("V2 preview upgrade", () => {
         [138, "MemoryRollbackAndIsolationHardening"],
         [139, "RefreshLinkLabelSearchText"],
         [140, "ScheduledTaskGateScript"],
+        [141, "StewardControl"],
       ]);
       assert.deepStrictEqual(yield* runMigrations(), []);
       assert.deepStrictEqual(yield* sql`SELECT * FROM orchestration_v2_legacy_imports`, imports);

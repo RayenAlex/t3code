@@ -181,9 +181,10 @@ it.effect("runs background Git in its own lane so user commands never queue behi
       concurrency: "unbounded",
     }).pipe(Effect.forkChild);
 
+    const started = yield* Effect.forEach(Array.from({ length: 6 }), () => Queue.take(starts));
     yield* TestClock.adjust("2 seconds");
-    const started = yield* Queue.takeAll(starts);
-    assert.deepStrictEqual([...started].toSorted(), [
+    const extra = yield* Queue.clear(starts);
+    assert.deepStrictEqual([...started, ...extra].toSorted(), [
       "background",
       "background",
       "foreground",
@@ -1492,7 +1493,13 @@ describe("pullCurrentBranch", () => {
         assert.equal(initialPull.status, "pulled");
 
         // Delete the upstream branch directly on the remote without pruning local origin/<branch>.
-        yield* git(remote, ["update-ref", "-d", `refs/heads/${initialBranch}`]);
+        yield* git(remote, [
+          "--git-dir",
+          remote,
+          "update-ref",
+          "-d",
+          `refs/heads/${initialBranch}`,
+        ]);
         // Confirm stale local remote-tracking ref still exists before pulling.
         const staleTracking = yield* git(cwd, [
           "rev-parse",
@@ -10446,7 +10453,10 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
             overrideRemoteUrl: bareDir,
           });
           assert.strictEqual(negRes.status, "pushed");
-          assert.strictEqual(yield* runRaw(bareDir, ["rev-parse", "refs/heads/main"]), sha2);
+          assert.strictEqual(
+            yield* runRaw(bareDir, ["--git-dir", bareDir, "rev-parse", "refs/heads/main"]),
+            sha2,
+          );
           assert.strictEqual(
             yield* runRaw(cwd, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]),
             "",
@@ -10520,7 +10530,10 @@ it.layer(layerTest)("branch change totals after a failed read", (it) => {
           yield* raceDriver.pushCurrentBranch(cwd, null, { overrideRemoteUrl: bareDir });
           assert.isTrue(advancedDuringPush);
           assert.notStrictEqual(sha5, sha4);
-          assert.strictEqual(yield* runRaw(bareDir, ["rev-parse", "refs/heads/main"]), sha4);
+          assert.strictEqual(
+            yield* runRaw(bareDir, ["--git-dir", bareDir, "rev-parse", "refs/heads/main"]),
+            sha4,
+          );
           assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "refs/remotes/origin/main"]), sha4);
           assert.strictEqual(yield* runRaw(cwd, ["rev-parse", "refs/heads/main"]), sha5);
 

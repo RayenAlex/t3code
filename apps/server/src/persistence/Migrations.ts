@@ -151,6 +151,7 @@ import Migration0137 from "./Migrations/137_UserMemory.ts";
 import Migration0138 from "./Migrations/138_MemoryRollbackAndIsolationHardening.ts";
 import Migration0139 from "./Migrations/139_RefreshLinkLabelSearchText.ts";
 import Migration0140 from "./Migrations/140_ScheduledTaskGateScript.ts";
+import Migration0141 from "./Migrations/141_StewardControl.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -294,6 +295,7 @@ const migrationEntries = [
   [138, "MemoryRollbackAndIsolationHardening", Migration0138],
   [139, "RefreshLinkLabelSearchText", Migration0139],
   [140, "ScheduledTaskGateScript", Migration0140],
+  [141, "StewardControl", Migration0141],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

@@ -1,5 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import { ProviderDriverKind, ProviderInstanceId, type StewardControl } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -21,7 +22,12 @@ import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowR
 import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_WorkflowOpenedRunReceipts.ts";
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/133_WorkflowRunResultPreviews.ts";
+import StewardMigration from "../persistence/Migrations/141_StewardControl.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
+import * as ProcessRunner from "../processRunner.ts";
+import { finishSteward, startSteward } from "./StewardDispatch.ts";
+import { sealSteward } from "./steward.ts";
+import { WorkflowAgentError, type WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
 const sender = { answeredBy: "t3 CLI", answeredAt: "2026-01-01T00:00:00.000Z" };
@@ -48,6 +54,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowOpenedRunReceiptsMigration),
         Effect.andThen(WorkflowRunTagIndexMigration),
         Effect.andThen(WorkflowRunResultPreviewsMigration),
+        Effect.andThen(StewardMigration),
       ),
     );
     return yield* Effect.provide(
@@ -58,6 +65,225 @@ const withStore = <A, E>(
       ),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+it.live(
+  "steward fences late writers, rechecks consent and seals only a fully drained Git snapshot",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "steward-" }));
+      const project = path.join(home, "repo");
+      const old = path.join(home, "old");
+      yield* fs.makeDirectory(project);
+      const git = Effect.fnUntraced(function* (cwd: string, ...args: string[]) {
+        const result = yield* runner.run({ cwd, command: "git", args });
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.trim();
+      });
+      yield* git(project, "init", "-b", "main");
+      yield* git(
+        project,
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+      );
+      const sha = yield* git(project, "rev-parse", "HEAD");
+      yield* git(project, "worktree", "add", "-b", "original", old, sha);
+      yield* withStore(
+        Effect.gen(function* () {
+          const store = yield* WorkflowStore.WorkflowStore;
+          const { steward } = store;
+          const runId = "control";
+          const workflow = "chief-steward";
+          yield* store.runStarted({
+            runId,
+            workflow,
+            version: 3,
+            engineTag: "chief-steward@3",
+            idempotencyKey: runId,
+            input: { project },
+          });
+          const model = { instanceId: "codex", model: "gpt-6.3-astra" };
+          const launches: string[] = [];
+          const agents: WorkflowAgents["Service"] = {
+            stewardContext: () =>
+              Effect.succeed({
+                projectRoot: project,
+                fallback: model,
+                providers: [
+                  {
+                    instanceId: ProviderInstanceId.make(model.instanceId),
+                    driver: ProviderDriverKind.make("codex"),
+                    enabled: true,
+                    installed: true,
+                    version: "1",
+                    status: "ready",
+                    auth: { status: "authenticated" },
+                    checkedAt: "2026-12-12T00:00:00.000Z",
+                    models: [
+                      {
+                        slug: model.model,
+                        name: model.model,
+                        isCustom: false,
+                        capabilities: null,
+                      },
+                    ],
+                    slashCommands: [],
+                    skills: [],
+                  },
+                ],
+              }),
+            start: (input) =>
+              Effect.sync(() => {
+                const strategy = input.launch?.workspace;
+                const worktreePath =
+                  strategy?.type === "existing_worktree" ? strategy.worktreePath : old;
+                launches.push(worktreePath);
+                return { threadId: input.key, turnId: input.key, worktreePath };
+              }),
+            result: () => Effect.never,
+            interrupt: () => Effect.fail(new WorkflowAgentError({ reason: "exit unconfirmed" })),
+          };
+          const start = (step: string) =>
+            startSteward(store, agents, {
+              key: step,
+              origin: { runId, workflow, step },
+              project,
+              title: step,
+              prompt: step,
+              outputSchema: undefined,
+              model,
+              environment: undefined,
+              thread: undefined,
+              launch: { workspace: { type: "worktree", baseRef: sha } },
+            });
+          const control = (action: StewardControl["action"], epoch: number) =>
+            steward.receive(
+              { runId, messageId: `${action}-${epoch}`, control: { action, epoch }, value: null },
+              "device",
+            );
+          const first = yield* start("build/implement/1");
+          assert.isTrue(yield* Effect.isFailure(start("build/implement/2")));
+          yield* fs.writeFileString(path.join(old, "pending"), "uncommitted").pipe(Effect.orDie);
+          yield* finishSteward(store, agents, runId, first.turnId, first, {
+            ending: "stopped",
+            detail: "timeout",
+            reply: "",
+          });
+          const forked = yield* steward.read(runId);
+          const worktreePath = forked.workspace!.worktreePath;
+          assert.notStrictEqual(worktreePath, old);
+          assert.deepStrictEqual(forked.abandoned, [old]);
+          yield* fs.writeFileString(path.join(old, "late"), "late write").pipe(Effect.orDie);
+          const success = {
+            ending: "completed" as const,
+            detail: "",
+            reply: "",
+            output: {
+              commitSha: sha,
+              workingTreeClean: true,
+              passed: true,
+              scenarioChecks: [{ label: "unit", passed: true }],
+            },
+          };
+          assert.isFalse(yield* finishSteward(store, agents, runId, first.turnId, first, success));
+          assert.isUndefined((yield* steward.read(runId)).tested);
+          assert.strictEqual((yield* control("pause", 2)).state.phase, "paused");
+          assert.strictEqual((yield* control("pause", 2)).delivery, "already_delivered");
+          assert.isTrue(yield* Effect.isFailure(start("build/implement/2")));
+          assert.strictEqual((yield* control("return_continue", 3)).state.mode, "continue");
+          assert.strictEqual((yield* control("takeover", 4)).state.phase, "takeover");
+          assert.strictEqual((yield* control("return_verify", 5)).state.mode, "verify");
+          assert.isTrue(yield* Effect.isFailure(control("pause", 4)));
+          assert.isTrue(yield* Effect.isFailure(start("build/implement/2")));
+          const verify = yield* start("build/runtime-verify/1/0");
+          yield* finishSteward(store, agents, runId, verify.turnId, verify, {
+            ...success,
+            output: {
+              ...success.output,
+              scenarioChecks: [{ label: "unit", passed: false }],
+            },
+          });
+          assert.isUndefined((yield* steward.read(runId)).tested);
+          const retry = yield* start("build/runtime-verify/1/1/retry/1");
+          assert.deepStrictEqual(yield* start(retry.turnId), retry);
+          assert.strictEqual((yield* steward.read(runId)).spent, 1);
+          yield* finishSteward(store, agents, runId, retry.turnId, retry, success);
+          assert.strictEqual((yield* steward.read(runId)).tested, sha);
+          const auditStep = "build/spec-audit/1";
+          assert.isTrue(yield* Effect.isFailure(start(auditStep)));
+          assert.strictEqual((yield* steward.read(runId)).phase, "consent");
+          yield* control("pause", 7);
+          assert.strictEqual((yield* control("return_continue", 8)).state.phase, "consent");
+          assert.isTrue(yield* Effect.isFailure(start(auditStep)));
+          yield* control("consent", 9);
+          const audit = yield* start(auditStep);
+          yield* finishSteward(store, agents, runId, audit.turnId, audit, {
+            ...success,
+            output: { reviewedCommitSha: sha, verdict: "approved", blockingFindings: [] },
+          });
+          assert.deepStrictEqual(launches, [old, worktreePath, worktreePath, worktreePath]);
+          assert.isTrue((yield* steward.read(runId)).degraded);
+          const message = (messageId: string, text = messageId) =>
+            steward.receive({ runId, messageId, value: { text } }, "mobile");
+          const request = {
+            op: "seal" as const,
+            sha,
+            runtimeSha: sha,
+            auditSha: sha,
+            worktreePath,
+          };
+          const racing: typeof store = {
+            ...store,
+            steward: {
+              ...steward,
+              change: (id, update) =>
+                steward.change(id, update).pipe(
+                  Effect.tap(() =>
+                    Effect.gen(function* () {
+                      if ((yield* steward.read(id)).phase !== "signing") return;
+                      for (const key of ["one", "two", "three"]) yield* message(key);
+                    }),
+                  ),
+                ),
+            },
+          };
+          assert.isFalse(yield* sealSteward(racing, runId, request));
+          assert.strictEqual((yield* message("two")).delivery, "already_delivered");
+          assert.isTrue(yield* Effect.isFailure(message("two", "conflict")));
+          const batch = yield* steward.drain(runId, "late");
+          assert.deepStrictEqual(
+            batch.map((item) => item.messageId),
+            ["one", "two", "three"],
+          );
+          yield* message("four");
+          assert.deepStrictEqual(yield* steward.drain(runId, "late"), batch);
+          assert.isFalse(yield* sealSteward(store, runId, request));
+          assert.deepStrictEqual(
+            (yield* steward.drain(runId, "last")).map((item) => item.messageId),
+            ["four"],
+          );
+          assert.isTrue(yield* sealSteward(store, runId, request));
+          assert.isTrue(yield* Effect.isFailure(message("after")));
+          const final = yield* steward.read(runId);
+          assert.deepStrictEqual(
+            [final.phase, final.lastConsumedSeq, final.maxReceivedSeq],
+            ["delivered", 4, 4],
+          );
+        }),
+      );
+    }).pipe(
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+      Effect.scoped,
+    ),
+);
 
 it.effect("a run still waits while one of the things it started side by side is out", () =>
   withStore(

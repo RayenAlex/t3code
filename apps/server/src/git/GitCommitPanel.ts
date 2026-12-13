@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off - FileSystem does not expose O_NOFOLLOW/O_NONBLOCK open flags needed for symlink-safe untracked stats.
+// oxlint-disable effecttsgo/node-builtin-import -- FileSystem does not expose O_NOFOLLOW/O_NONBLOCK open flags needed for symlink-safe untracked stats.
 import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 

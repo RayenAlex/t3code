@@ -369,7 +369,9 @@ function isLockTimeout(error: unknown): boolean {
 
 const lockRetrySchedule = Schedule.spaced(Duration.millis(100));
 const retryWhileLocked = <A, E>(effect: Effect.Effect<A, E>) =>
-  Effect.interruptible(Effect.retry(effect, { schedule: lockRetrySchedule, while: isLockTimeout }));
+  Effect.interruptible(
+    Effect.retry(effect, { schedule: lockRetrySchedule, times: 300, while: isLockTimeout }),
+  );
 
 export class ProjectMemoryCaptureWorker extends Context.Service<
   ProjectMemoryCaptureWorker,

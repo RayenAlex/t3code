@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Windows system proxy lookup runs reg.exe without requiring Effect services.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Windows system proxy lookup runs reg.exe without requiring Effect services.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeModule from "node:module";
 import * as NodeNet from "node:net";

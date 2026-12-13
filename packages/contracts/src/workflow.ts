@@ -353,9 +353,38 @@ export const WorkflowReferenceKind = {
 export const WorkflowIssueAddress = IssueRef;
 export const WorkflowPullRequestAddress = PullRequestRef;
 
+export const StewardControl = Schema.Struct({
+  action: Schema.Literals(["pause", "takeover", "return_verify", "return_continue", "consent"]),
+  epoch: Schema.Int,
+});
+export type StewardControl = typeof StewardControl.Type;
+
+export const StewardStatus = Schema.Struct({
+  phase: Schema.Literals([
+    "running",
+    "stopping",
+    "paused",
+    "takeover",
+    "consent",
+    "awaiting_human",
+    "signing",
+    "delivered",
+  ]),
+  epoch: Schema.Int,
+  spent: Schema.Int,
+  limit: Schema.Int,
+  lastConsumedSeq: Schema.Int,
+  maxReceivedSeq: Schema.Int,
+  degraded: Schema.Boolean,
+  worktreePath: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+});
+export type StewardStatus = typeof StewardStatus.Type;
+
 /** One run with its steps, in the order they started, and what it touched. */
 export const WorkflowRunDetail = Schema.Struct({
   run: WorkflowRun,
+  steward: Schema.optional(StewardStatus),
   steps: Schema.Array(WorkflowStep),
   references: Schema.Array(WorkflowRunReference),
   /** The questions it has open, for a run the list leaves out. Absent from an older server. */
@@ -398,6 +427,7 @@ export const WorkflowInterjectSignalInput = Schema.Struct({
   runId: Schema.String,
   messageId: Schema.String,
   value: Schema.Json,
+  control: Schema.optional(StewardControl),
 });
 export type WorkflowInterjectSignalInput = typeof WorkflowInterjectSignalInput.Type;
 
@@ -410,6 +440,7 @@ export type WorkflowSignalDelivery = typeof WorkflowSignalDelivery.Type;
 
 export const WorkflowInterjectSignalResult = Schema.Struct({
   delivery: WorkflowSignalDelivery,
+  steward: Schema.optional(StewardStatus),
 });
 export type WorkflowInterjectSignalResult = typeof WorkflowInterjectSignalResult.Type;
 

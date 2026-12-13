@@ -11353,7 +11353,7 @@ describe("ClaudeAdapterV2 background wake turns", () => {
         yield* fs.makeDirectory(tasksDir, { recursive: true });
         yield* fs.writeFileString(`${tasksDir}/.highwatermark`, "1");
 
-        yield* harness.startTurn();
+        yield* harness.startTurn(true);
         yield* harness.call(updateTask({ taskId: "1", status: "deleted" }));
         assert.equal((yield* harness.finishTurn()).status, "completed");
         assert.deepEqual(

@@ -708,6 +708,9 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     signal: Effect.fn("Workflows.signal")(function* (...input) {
       return yield* (yield* current).signal(...input);
     }),
+    stewardSignal: Effect.fn("Workflows.stewardSignal")(function* (...input) {
+      return yield* (yield* current).stewardSignal(...input);
+    }),
     signalActiveRun: Effect.fn("Workflows.signalActiveRun")(function* (...input) {
       return yield* (yield* current).signalActiveRun(...input);
     }),
@@ -989,6 +992,9 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
     }),
     signal: Effect.fn("Workflows.signal")(function* (...input) {
       return yield* (yield* current).signal(...input);
+    }),
+    stewardSignal: Effect.fn("Workflows.stewardSignal")(function* (...input) {
+      return yield* (yield* current).stewardSignal(...input);
     }),
     signalActiveRun: Effect.fn("Workflows.signalActiveRun")(function* (...input) {
       return yield* (yield* current).signalActiveRun(...input);

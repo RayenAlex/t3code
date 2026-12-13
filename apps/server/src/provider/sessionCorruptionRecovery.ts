@@ -7,7 +7,7 @@ const EXPLICIT_CORRUPTED_SESSION_CODES = new Set<string>([
   "INVALID_THINKING_SIGNATURE",
 ]);
 
-export function classifyLegacyCorruptedSessionCode(
+function classifyLegacyCorruptedSessionCode(
   driver: ProviderDriverKind,
   failure: OrchestrationV2ProviderFailure,
 ): string | null {

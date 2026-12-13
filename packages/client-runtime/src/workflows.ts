@@ -3,15 +3,19 @@ import type { M } from "gt-i18n";
 import {
   type IssueRef,
   type PullRequestRef,
+  type StewardControl,
+  type StewardStatus,
   WorkflowIssueAddress,
   WorkflowPullRequestAddress,
   WorkflowReferenceKind,
+  type WorkflowInterjectSignalInput,
   type WorkflowQuestion,
   type WorkflowRun,
   type WorkflowRunDetail,
   type WorkflowRunReference,
   type WorkflowRunsSnapshot,
   type WorkflowRunSubject,
+  type WorkflowSignalDelivery,
   type WorkflowStep,
   type WorkflowSummary,
 } from "@t3tools/contracts";
@@ -1153,4 +1157,251 @@ export function workflowOneLine(text: string): string {
   const end = /(?<!(?:^|\s)["'“‘])[.!?]["'”’]?(?=\s|$)|[。！？]["'”’）」』]?/.exec(plain);
   const sentence = end === null ? plain : plain.slice(0, end.index + end[0].length);
   return sentence.replace(/\0(\d+)\0/g, (match, index: string) => code[Number(index)] ?? match);
+}
+
+export const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
+
+export function isStewardControlSupported(
+  run: Pick<WorkflowRun, "workflow" | "version"> | null | undefined,
+): boolean {
+  return (
+    run !== null &&
+    run !== undefined &&
+    run.workflow === CHIEF_STEWARD_WORKFLOW_NAME &&
+    run.version === 3
+  );
+}
+
+export function stewardStatusFingerprint(status: StewardStatus | null | undefined): string | null {
+  if (status === null || status === undefined) return null;
+  return JSON.stringify([
+    status.phase,
+    status.epoch,
+    status.spent,
+    status.limit,
+    status.lastConsumedSeq,
+    status.maxReceivedSeq,
+    status.degraded,
+    status.worktreePath ?? null,
+    status.reason ?? null,
+  ]);
+}
+
+export interface StewardStatusOverride {
+  readonly baseFingerprint: string | null;
+  readonly steward: StewardStatus;
+}
+
+const STEWARD_PHASE_RANK: Readonly<Record<StewardStatus["phase"], number>> = {
+  running: 0,
+  stopping: 1,
+  paused: 2,
+  consent: 2,
+  awaiting_human: 2,
+  takeover: 3,
+  signing: 4,
+  delivered: 5,
+};
+
+/**
+ * Merges `detail.steward` with a newer `steward` returned from `signalWorkflowRun`.
+ * Keeps the signal response until `detail.steward` moves past the snapshot captured when
+ * the signal returned, or advances to a higher epoch/sequence/phase.
+ */
+export function resolveStewardStatus(
+  fromDetail: StewardStatus | null | undefined,
+  override: StewardStatusOverride | null | undefined,
+): StewardStatus | null {
+  const detail = fromDetail ?? null;
+  const signal = override?.steward ?? null;
+  if (detail === null) return signal;
+  if (signal === null) return detail;
+  if (detail.epoch > signal.epoch) return detail;
+  if (signal.epoch > detail.epoch) return signal;
+  const detailFingerprint = stewardStatusFingerprint(detail);
+  if (
+    override !== null &&
+    override !== undefined &&
+    detailFingerprint === override.baseFingerprint
+  ) {
+    return signal;
+  }
+  if (
+    detail.lastConsumedSeq > signal.lastConsumedSeq ||
+    detail.maxReceivedSeq > signal.maxReceivedSeq ||
+    detail.spent > signal.spent
+  ) {
+    return detail;
+  }
+  if (
+    signal.lastConsumedSeq > detail.lastConsumedSeq ||
+    signal.maxReceivedSeq > detail.maxReceivedSeq ||
+    signal.spent > detail.spent
+  ) {
+    return signal;
+  }
+  if (STEWARD_PHASE_RANK[detail.phase] > STEWARD_PHASE_RANK[signal.phase]) {
+    return detail;
+  }
+  if (STEWARD_PHASE_RANK[signal.phase] > STEWARD_PHASE_RANK[detail.phase]) {
+    return signal;
+  }
+  return detail;
+}
+
+export function stewardAvailableActions(
+  status: StewardStatus | null | undefined,
+): ReadonlyArray<StewardControl["action"]> {
+  if (status === null || status === undefined) return [];
+  const hasWorkspace = typeof status.worktreePath === "string" && status.worktreePath.trim() !== "";
+  switch (status.phase) {
+    case "running":
+      return ["pause", "takeover"];
+    case "paused":
+      return hasWorkspace
+        ? ["takeover", "return_continue", "return_verify"]
+        : ["takeover", "return_continue"];
+    case "takeover":
+      return hasWorkspace ? ["return_verify", "return_continue"] : ["return_continue"];
+    case "awaiting_human":
+      return hasWorkspace
+        ? ["return_verify", "return_continue", "takeover"]
+        : ["return_continue", "takeover"];
+    case "consent":
+      return ["consent", "takeover"];
+    case "stopping":
+    case "signing":
+    case "delivered":
+      return [];
+  }
+}
+
+export function buildStewardControlSignalInput(params: {
+  readonly run: Pick<WorkflowRun, "runId" | "workflow" | "version">;
+  readonly status: StewardStatus;
+  readonly action: StewardControl["action"];
+  readonly messageId: string;
+}): WorkflowInterjectSignalInput | null {
+  if (!isStewardControlSupported(params.run)) return null;
+  if (!stewardAvailableActions(params.status).includes(params.action)) return null;
+  return {
+    runId: params.run.runId,
+    messageId: params.messageId,
+    value: null,
+    control: {
+      action: params.action,
+      epoch: params.status.epoch,
+    },
+  };
+}
+
+export function buildStewardTalkSignalInput(params: {
+  readonly runId: string;
+  readonly messageId: string;
+  readonly text: string;
+}): WorkflowInterjectSignalInput {
+  return {
+    runId: params.runId,
+    messageId: params.messageId,
+    value: {
+      text: params.text,
+      messageId: params.messageId,
+    },
+  };
+}
+
+export function stewardPhaseState(
+  phase: StewardStatus["phase"],
+  resolve: M = mFallback,
+): { readonly label: string; readonly tone: WorkflowRunTone } {
+  switch (phase) {
+    case "running":
+      return {
+        label: resolve(msg({ context: "chief steward status phase" })`Running`),
+        tone: "working",
+      };
+    case "stopping":
+      return {
+        label: resolve(msg({ context: "chief steward status phase" })`Stopping`),
+        tone: "quiet",
+      };
+    case "paused":
+      return {
+        label: resolve(msg({ context: "chief steward status phase" })`Paused`),
+        tone: "input",
+      };
+    case "takeover":
+      return {
+        label: resolve(msg({ context: "chief steward status phase" })`Human takeover`),
+        tone: "input",
+      };
+    case "consent":
+      return {
+        label: resolve(msg({ context: "chief steward status phase" })`Degradation consent`),
+        tone: "input",
+      };
+    case "awaiting_human":
+      return {
+        label: resolve(msg({ context: "chief steward status phase" })`Waiting for decision`),
+        tone: "input",
+      };
+    case "signing":
+      return {
+        label: resolve(msg({ context: "chief steward status phase" })`Signing off`),
+        tone: "working",
+      };
+    case "delivered":
+      return {
+        label: resolve(msg({ context: "chief steward status phase" })`Delivered`),
+        tone: "done",
+      };
+  }
+}
+
+export function stewardControlActionLabel(
+  action: StewardControl["action"],
+  resolve: M = mFallback,
+): string {
+  switch (action) {
+    case "pause":
+      return resolve(msg({ context: "chief steward control button" })`Pause`);
+    case "takeover":
+      return resolve(msg({ context: "chief steward control button" })`Take over`);
+    case "return_verify":
+      return resolve(msg({ context: "chief steward control button" })`I'm done, verify now`);
+    case "return_continue":
+      return resolve(msg({ context: "chief steward control button" })`Continue original step`);
+    case "consent":
+      return resolve(msg({ context: "chief steward control button" })`Confirm degraded run`);
+  }
+}
+
+export function stewardDeliveryLabel(
+  delivery: WorkflowSignalDelivery,
+  resolve: M = mFallback,
+): string {
+  switch (delivery) {
+    case "delivered":
+      return resolve(msg("Delivered to Chief Steward"));
+    case "buffered":
+      return resolve(msg("Queued for next checkpoint"));
+    case "already_delivered":
+      return resolve(msg("Already confirmed"));
+  }
+}
+
+export function stewardReceiptLabel(
+  status: Pick<StewardStatus, "lastConsumedSeq" | "maxReceivedSeq">,
+  resolve: M = mFallback,
+): string | null {
+  if (status.maxReceivedSeq <= 0) return null;
+  const pending = Math.max(0, status.maxReceivedSeq - status.lastConsumedSeq);
+  if (pending === 0) {
+    return resolve(
+      msg`Receipt: ${{ consumed: status.lastConsumedSeq }}/${{ received: status.maxReceivedSeq }} processed`,
+    );
+  }
+  return resolve(
+    msg`Receipt: ${{ consumed: status.lastConsumedSeq }}/${{ received: status.maxReceivedSeq }} processed (${{ pending }} pending)`,
+  );
 }

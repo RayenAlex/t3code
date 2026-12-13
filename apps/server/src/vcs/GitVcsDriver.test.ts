@@ -203,6 +203,7 @@ it.effect.each(["interrupt", "timeout", "success"] as const)(
       const originalCheckpoint = (yield* git(["rev-parse", checkpointRef])).stdout;
       const originalIndex = yield* fs.readFile(path.join(cwd, ".git/index"));
       const originalHead = (yield* git(["rev-parse", "HEAD"])).stdout;
+      yield* git(["config", "core.autocrlf", "false"]);
       yield* git(["config", "core.bigFileThreshold", "1m"]);
       const crypto = yield* SecureRandom.SecureRandom;
       const payload = yield* crypto.randomBytes(2 * 1024 * 1024);
@@ -273,14 +274,25 @@ it.effect.each(["interrupt", "timeout", "success"] as const)(
           ),
         ),
       );
-      const packs = (yield* fs.readDirectory(path.join(objectDirectory, "pack"))).filter(
-        (name) => name.startsWith("tmp_pack_") && name !== "tmp_pack_other_operation",
-      );
+      const objectEntries = yield* fs.readDirectory(objectDirectory);
+      const packDirs = [
+        path.join(objectDirectory, "pack"),
+        ...objectEntries
+          .filter((entry) => entry.startsWith("tmp_objdir-"))
+          .map((entry) => path.join(objectDirectory, entry, "pack")),
+      ];
+      const packs = (yield* Effect.forEach(packDirs, (dir) =>
+        fs.readDirectory(dir).pipe(
+          Effect.map((entries) =>
+            entries
+              .filter((name) => name.startsWith("tmp_pack_") && name !== "tmp_pack_other_operation")
+              .map((name) => path.join(dir, name)),
+          ),
+          Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+        ),
+      )).flat();
       assert.strictEqual(packs.length, 1);
-      assert.isAbove(
-        Number((yield* fs.stat(path.join(objectDirectory, "pack", packs[0]!))).size),
-        1024 * 1024,
-      );
+      assert.isAbove(Number((yield* fs.stat(packs[0]!)).size), 1024 * 1024);
       // An overlapping capture publishes the same large blob while the first
       // still owns an unfinished pack. Its objects/ref must survive either exit.
       const concurrentRef = CheckpointRef.make("refs/t3/checkpoints/concurrent");

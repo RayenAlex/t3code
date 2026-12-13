@@ -10,6 +10,8 @@ import { Activity, DurableDeferred } from "effect/workflow";
 
 import { checkOptions } from "./options.ts";
 import { stepReferences } from "./runReferences.ts";
+import { finishSteward, startSteward } from "./StewardDispatch.ts";
+import { isSteward } from "./StewardStore.ts";
 import {
   claim,
   type InRun,
@@ -26,8 +28,10 @@ import {
   type AgentModel,
   AgentResult,
   AgentTurn,
+  type WorkflowAgentError,
   WorkflowAgents,
 } from "./WorkflowAgents.ts";
+import type { WorkflowInputError } from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
 /** A thread an agent step ran in, to hand to a later step that should continue it. */
@@ -66,7 +70,12 @@ export interface AgentOptions<A, I> extends AgentLaunch {
 
 type Attempt<A> =
   | { readonly outcome: "done"; readonly value: A; readonly thread: AgentThread }
-  | { readonly outcome: "failed"; readonly reason: string; readonly thread?: AgentThread };
+  | {
+      readonly outcome: "failed";
+      readonly reason: string;
+      readonly thread?: AgentThread;
+      readonly superseded?: boolean;
+    };
 
 const AGENT_OPTIONS = [
   "brief",
@@ -211,6 +220,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   }
   const run = yield* claim(name);
   const agents = yield* WorkflowAgents;
+  const managed = isSteward(run);
   const outputSchema =
     options.returns === undefined ? undefined : jsonSchemaOf(options.returns, true);
   // Only a turn asked for a result can owe one from a later turn.
@@ -241,44 +251,41 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
-  const start = (key: string, prompt: string, thread: AgentThread | undefined) =>
-    agents
-      .start({
-        key: `${run.runId}/${name}/${key}`,
-        origin: { runId: run.runId, workflow: run.workflow, step: name },
-        title: options.title ?? `${run.workflow}: ${name}`,
-        // Only the step's own `thread` is refused them; a correction on the thread it made is not.
-        launch: thread === undefined || thread === options.thread ? launch : undefined,
-        prompt,
-        outputSchema,
-        model: options.model,
-        project: options.project,
-        environment: thread === undefined ? options.environment : thread.environment,
-        thread: thread?.threadId,
-        issue: options.issue,
-      })
-      .pipe(
-        Effect.provideContext(touches),
-        Effect.tap((turn) =>
-          run.store.stepThread(
-            run.runId,
-            name,
-            turn.threadId,
-            turn.environment ?? null,
-            turn.turnId,
+  const start = (key: string, prompt: string, thread: AgentThread | undefined) => {
+    const input = {
+      key: `${run.runId}/${name}/${key}`,
+      origin: { runId: run.runId, workflow: run.workflow, step: name },
+      title: options.title ?? `${run.workflow}: ${name}`,
+      // Only the step's own `thread` is refused them; a correction on the thread it made is not.
+      launch: thread === undefined || thread === options.thread ? launch : undefined,
+      prompt,
+      outputSchema,
+      model: options.model,
+      project: options.project,
+      environment: thread === undefined ? options.environment : thread.environment,
+      thread: thread?.threadId,
+      issue: options.issue,
+    };
+    const started: Effect.Effect<AgentTurn, WorkflowInputError | WorkflowAgentError> = managed
+      ? startSteward(run.store, agents, input)
+      : agents.start(input);
+    return started.pipe(
+      Effect.provideContext(touches),
+      Effect.tap((turn) =>
+        run.store.stepThread(run.runId, name, turn.threadId, turn.environment ?? null, turn.turnId),
+      ),
+      Effect.zipWith(Clock.currentTimeMillis, (turn, startedAt): AgentTurn => ({
+        ...turn,
+        startedAt,
+      })),
+      // No machine, no project, no link: for a step that takes failure as an answer, that is one.
+      onFailure === "pause" || managed
+        ? identity
+        : Effect.catch((error) =>
+            Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
           ),
-        ),
-        Effect.zipWith(Clock.currentTimeMillis, (turn, startedAt): AgentTurn => ({
-          ...turn,
-          startedAt,
-        })),
-        // No machine, no project, no link: for a step that takes failure as an answer, that is one.
-        onFailure === "pause"
-          ? identity
-          : Effect.catch((error) =>
-              Effect.succeed<AgentTurn>({ threadId: "", turnId: "", failed: text(error) }),
-            ),
-      );
+    );
+  };
   /**
    * The turn's result. The engine watches the turn outside the run and wakes the run once it
    * ends, so an engine that stops while an agent works is not held up by it.
@@ -379,8 +386,30 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     let problem = turn.failed === undefined ? "" : `the agent could not be started: ${turn.failed}`;
     let stopped = false;
     let died = false;
+    let superseded = false;
     for (let correction = 0; turn.failed === undefined; correction++) {
-      const result = yield* ended(turn, startedAt, round, correction);
+      let result = yield* ended(turn, startedAt, round, correction);
+      if (managed) {
+        const accepted = yield* journaled(
+          run,
+          name,
+          `agent/${name}/${round}/settled`,
+          Schema.Boolean,
+          finishSteward(
+            run.store,
+            agents,
+            run.runId,
+            `${run.runId}/${name}/${round}`,
+            turn,
+            result,
+          ),
+          true,
+        );
+        if (!accepted) {
+          superseded = true;
+          result = { ending: "stopped", detail: "Steward control superseded turn", reply: "" };
+        }
+      }
       if (result.ending !== "completed") {
         stopped = result.ending === "stopped";
         died = result.ending === "failed";
@@ -405,7 +434,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         misfit === undefined
           ? "the agent did not return a result: its turn ended with none accepted"
           : `the agent's result did not fit: ${misfit}`;
-      if (correction >= CORRECTIONS) break;
+      if (managed || correction >= CORRECTIONS) break;
       // Back to the same thread: it has the context and only owes the result.
       const corrected = yield* journaled(
         run,
@@ -429,7 +458,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     // The turn may only be out of sight, not dead: it is stopped before another does its work again.
     // A stop that does not get through pauses the run unrecorded, or gives up a step that returns.
     let lingers = false;
-    if (died && turn.failed === undefined) {
+    if (!managed && died && turn.failed === undefined) {
       const lost = turn;
       lingers = !(yield* journaled(
         run,
@@ -450,7 +479,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     // or on the same thread for a step that continues one, since only that thread has its project.
     // Anything else is not tried again behind a person's back: one they stopped, one that never
     // started, or one that did its work and would not give its result, which may have acted.
-    if (round % 2 === 0 && died && !lingers) continue;
+    if (!managed && round % 2 === 0 && died && !lingers) continue;
     if (onFailure === "return") {
       yield* journaled(
         run,
@@ -465,6 +494,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       return {
         outcome: "failed",
         reason: problem,
+        ...(superseded ? { superseded } : {}),
         ...(turn.failed === undefined ? { thread: threadOf(turn) } : {}),
       };
     }

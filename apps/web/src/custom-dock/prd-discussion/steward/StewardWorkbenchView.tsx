@@ -236,8 +236,7 @@ export function StewardWorkbenchView({
     ) {
       return;
     }
-    setHandoffBusy(true);
-    try {
+    const handoff = async () => {
       const relatedThreadIds = Array.from(
         new Set(
           (parsed?.roster ?? [])
@@ -263,9 +262,9 @@ export function StewardWorkbenchView({
         advisoryNotes: parsed?.report?.advisoryNotes ?? parsed?.build?.advisoryNotes,
         relatedThreadIds,
       });
-    } finally {
-      setHandoffBusy(false);
-    }
+    };
+    setHandoffBusy(true);
+    await handoff().finally(() => setHandoffBusy(false));
   };
 
   const activeDesignMember =
@@ -601,8 +600,12 @@ export function StewardWorkbenchView({
       <StewardTalkBar
         environmentId={environmentId}
         runId={composingNew ? null : (activeRun?.runId ?? null)}
+        runWorkflow={composingNew ? null : (activeRun?.workflow ?? null)}
+        runVersion={composingNew ? null : (activeRun?.version ?? null)}
         runStatus={composingNew ? null : (activeRun?.status ?? null)}
         runEndedAt={composingNew ? null : (activeRun?.endedAt ?? null)}
+        stewardStatus={composingNew ? null : (parsed?.stewardStatus ?? null)}
+        onRefreshDetail={parsed?.refreshDetail}
         lockedForSignoff={!isComposing && signoffSubmitting}
       />
     </div>

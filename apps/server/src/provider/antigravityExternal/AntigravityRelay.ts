@@ -1,4 +1,4 @@
-// @effect-diagnostics nodeBuiltinImport:off -- The scoped listener owns both HTTP and CONNECT sockets.
+// oxlint-disable effecttsgo/node-builtin-import -- The scoped listener owns both HTTP and CONNECT sockets.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";

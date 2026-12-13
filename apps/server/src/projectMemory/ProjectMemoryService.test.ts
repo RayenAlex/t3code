@@ -1479,10 +1479,9 @@ it.effect(
         { query: "token", pathPrefix: "apps/server/src/auth" },
       ] as const;
 
-      const ftsResults = [];
-      for (const q of queries) {
-        ftsResults.push(yield* memory.searchEntries({ projectId: searchProject, ...q }));
-      }
+      const ftsResults = yield* Effect.forEach(queries, (q) =>
+        memory.searchEntries({ projectId: searchProject, ...q }),
+      );
       // Verify directory-boundary pathPrefix matched auth/token.ts but NOT auth-v2/token.ts.
       assert.deepEqual(
         ftsResults[3]!.results.map((r) => r.entryId),

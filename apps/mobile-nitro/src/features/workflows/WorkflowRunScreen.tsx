@@ -2,18 +2,36 @@ import { useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   allWorkflowRunNodes,
+  buildStewardControlSignalInput,
+  buildStewardTalkSignalInput,
+  CHIEF_STEWARD_WORKFLOW_NAME,
   groupWorkflowRuns,
+  isStewardControlSupported,
   readWorkflowQuestion,
+  resolveStewardStatus,
+  stewardAvailableActions,
+  stewardControlActionLabel,
+  stewardDeliveryLabel,
+  stewardPhaseState,
+  stewardReceiptLabel,
+  stewardStatusFingerprint,
   workflowAnswer,
   workflowPausedBeat,
   workflowResultLines,
   workflowRunState,
+  type StewardStatusOverride,
   type WorkflowBeat,
   type WorkflowQuestionChoice,
   type WorkflowRunNode,
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
-import type { EnvironmentId, WorkflowQuestion } from "@t3tools/contracts";
+import {
+  AuthSourceControlWriteScope,
+  type EnvironmentId,
+  type StewardControl,
+  type StewardStatus,
+  type WorkflowQuestion,
+} from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
@@ -21,10 +39,10 @@ import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navi
 import { Text, TextInput, type TextInputRef, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
-import { openUrl } from "../../platform/native.ts";
+import { openUrl, randomUUID } from "../../platform/native.ts";
 import type { DetailRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScope } from "../../state/server.ts";
 import { Button } from "../../ui/Button.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
@@ -59,6 +77,276 @@ function focusOnMount(input: TextInputRef | null) {
 
 // Opened by a choice the server refuses without a reason; it goes with the answer sent next.
 type QuestionReason = { readonly for: string; readonly text: string };
+
+interface PendingStewardControl {
+  readonly action: StewardControl["action"];
+  readonly epoch: number;
+  readonly messageId: string;
+}
+
+function StewardControlCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly run: WorkflowRunNode["run"];
+  readonly stewardStatus: StewardStatus | null;
+  readonly onRefreshDetail: () => void;
+}) {
+  const { environmentId, run, stewardStatus, onRefreshDetail } = props;
+  const theme = useTheme();
+  const m = useMessages();
+  const canSignal = useAtomValue(serverEnvironment.signalWorkflowRun.permissionAtom(environmentId));
+  const canWriteSourceControl = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
+  const noteInputRef = useRef<TextInputRef>(null);
+
+  const [stewardOverride, setStewardOverride] = useState<StewardStatusOverride | null>(null);
+  const [pendingControl, setPendingControl] = useState<PendingStewardControl | null>(null);
+  const [controlBusy, setControlBusy] = useState<StewardControl["action"] | null>(null);
+  const [controlReceipt, setControlReceipt] = useState<string | null>(null);
+  const [noteText, setNoteText] = useState("");
+  const [pendingNoteId, setPendingNoteId] = useState<string | null>(null);
+  const [noteBusy, setNoteBusy] = useState(false);
+  const [noteReceipt, setNoteReceipt] = useState<string | null>(null);
+
+  const controlsSupported = isStewardControlSupported(run);
+  const effectiveSteward = controlsSupported
+    ? resolveStewardStatus(stewardStatus, stewardOverride)
+    : null;
+  const ended = run.endedAt !== null || effectiveSteward?.phase === "delivered";
+  const signingLocked = effectiveSteward?.phase === "signing";
+  const canControl = canSignal && canWriteSourceControl;
+  const availableActions =
+    controlsSupported && effectiveSteward !== null && !ended && !signingLocked
+      ? stewardAvailableActions(effectiveSteward)
+      : [];
+
+  if (effectiveSteward === null && ended) {
+    return null;
+  }
+
+  const sendControl = async (action: StewardControl["action"]) => {
+    if (
+      !controlsSupported ||
+      effectiveSteward === null ||
+      !canControl ||
+      ended ||
+      signingLocked ||
+      controlBusy !== null
+    ) {
+      return;
+    }
+    const messageId =
+      pendingControl !== null &&
+      pendingControl.action === action &&
+      pendingControl.epoch === effectiveSteward.epoch
+        ? pendingControl.messageId
+        : randomUUID();
+    const payload = buildStewardControlSignalInput({
+      run,
+      status: effectiveSteward,
+      action,
+      messageId,
+    });
+    if (payload === null) return;
+
+    const baseFingerprint = stewardStatusFingerprint(stewardStatus);
+    setPendingControl({ action, epoch: effectiveSteward.epoch, messageId });
+    setControlBusy(action);
+    setControlReceipt(null);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.signalWorkflowRun,
+      { environmentId, input: payload },
+      { reportFailure: false },
+    );
+    setControlBusy(null);
+    if (result._tag === "Failure") {
+      reportFailure(mNow(msg("Control action failed")), result);
+      return;
+    }
+    setPendingControl(null);
+    if (result.value.steward !== undefined) {
+      setStewardOverride({ baseFingerprint, steward: result.value.steward });
+    }
+    onRefreshDetail();
+    setControlReceipt(stewardDeliveryLabel(result.value.delivery, mNow));
+  };
+
+  const sendNote = async () => {
+    const trimmed = noteText.trim();
+    if (!canSignal || ended || signingLocked || noteBusy || trimmed === "") return;
+    const messageId = pendingNoteId ?? randomUUID();
+    if (pendingNoteId === null) {
+      setPendingNoteId(messageId);
+    }
+    const baseFingerprint = stewardStatusFingerprint(stewardStatus);
+    setNoteBusy(true);
+    setNoteReceipt(null);
+    const result = await runAtomCommand(
+      appAtomRegistry,
+      serverEnvironment.signalWorkflowRun,
+      {
+        environmentId,
+        input: buildStewardTalkSignalInput({
+          runId: run.runId,
+          messageId,
+          text: trimmed,
+        }),
+      },
+      { reportFailure: false },
+    );
+    setNoteBusy(false);
+    if (result._tag === "Failure") {
+      reportFailure(mNow(msg("Could not deliver message")), result);
+      return;
+    }
+    setPendingNoteId(null);
+    setNoteText("");
+    noteInputRef.current?.setText("");
+    if (controlsSupported && result.value.steward !== undefined) {
+      setStewardOverride({ baseFingerprint, steward: result.value.steward });
+      onRefreshDetail();
+    }
+    setNoteReceipt(stewardDeliveryLabel(result.value.delivery, mNow));
+  };
+
+  const phaseInfo = effectiveSteward !== null ? stewardPhaseState(effectiveSteward.phase, m) : null;
+  const receiptText = effectiveSteward !== null ? stewardReceiptLabel(effectiveSteward, m) : null;
+  const cardTone = phaseInfo?.tone === "input" ? "input" : undefined;
+  const worktreePath =
+    effectiveSteward !== null &&
+    (effectiveSteward.phase === "takeover" ||
+      effectiveSteward.phase === "paused" ||
+      effectiveSteward.phase === "awaiting_human")
+      ? (effectiveSteward.worktreePath?.trim() ?? "")
+      : "";
+  const reasonText = effectiveSteward?.reason?.trim() ?? "";
+
+  return (
+    <Card key="steward-controls" tone={cardTone}>
+      <View
+        layout={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 8,
+        }}
+      >
+        <Text fontSize={14} fontWeight="semibold" color={theme.foreground}>
+          {m(msg("Chief Steward"))}
+        </Text>
+        {phaseInfo === null ? null : (
+          <Text fontSize={12} fontWeight="medium" color={workflowToneColor(theme, phaseInfo.tone)}>
+            {phaseInfo.label}
+          </Text>
+        )}
+      </View>
+
+      {effectiveSteward !== null ? (
+        <View layout={{ gap: 4 }}>
+          {effectiveSteward.degraded ? (
+            <Text fontSize={12} fontWeight="medium" color={theme.warningForeground}>
+              {m(msg("Running in degraded mode"))}
+            </Text>
+          ) : null}
+          {receiptText === null ? null : (
+            <Text fontSize={12} color={theme.secondary}>
+              {receiptText}
+            </Text>
+          )}
+          {effectiveSteward.limit > 0 ? (
+            <Text fontSize={12} color={theme.muted}>
+              {m(
+                msg`Budget ${{ spent: effectiveSteward.spent }}/${{ limit: effectiveSteward.limit }}`,
+              )}
+            </Text>
+          ) : null}
+          {worktreePath === "" ? null : (
+            <Text fontSize={12} color={theme.muted} numberOfLines={2}>
+              {worktreePath}
+            </Text>
+          )}
+          {reasonText === "" ? null : (
+            <Text fontSize={12} color={theme.warningForeground}>
+              {reasonText}
+            </Text>
+          )}
+        </View>
+      ) : null}
+
+      {availableActions.length > 0 ? (
+        <View layout={{ gap: 8, paddingTop: 4 }}>
+          {availableActions.map((action, index) => (
+            <Button
+              key={action}
+              compact
+              fullWidth
+              tone={
+                action === "return_verify" || action === "consent" || index === 0
+                  ? "primary"
+                  : "secondary"
+              }
+              label={stewardControlActionLabel(action, m)}
+              disabled={!canControl || controlBusy !== null}
+              onPress={() => void sendControl(action)}
+            />
+          ))}
+          {canControl ? null : (
+            <Text fontSize={12} color={theme.muted}>
+              {m(msg("Source-control write permission is required for Steward controls."))}
+            </Text>
+          )}
+        </View>
+      ) : null}
+
+      {controlReceipt === null ? null : (
+        <Text fontSize={12} color={theme.secondary}>
+          {controlReceipt}
+        </Text>
+      )}
+
+      {!ended ? (
+        <View layout={{ gap: 8, paddingTop: 4 }}>
+          <View
+            layout={{ paddingLeft: 12, paddingRight: 12, borderWidth: 1 }}
+            style={{
+              background: theme.inputBackground,
+              borderColor: theme.inputBorder,
+              cornerRadius: 12,
+            }}
+          >
+            <TextInput
+              ref={noteInputRef}
+              defaultValue={noteText}
+              placeholder={
+                !canSignal
+                  ? m(msg("Operate permission is required to send notes."))
+                  : signingLocked
+                    ? m(msg("Finalizing sign-off; follow-up notes are locked."))
+                    : m(msg("Add a note or ask the Chief Steward to adjust…"))
+              }
+              onTextChanged={(change) => {
+                setNoteText(change.text);
+                if (noteReceipt !== null) setNoteReceipt(null);
+              }}
+              layout={{ height: 44 }}
+            />
+          </View>
+          <Button
+            compact
+            tone="secondary"
+            label={m(msg("Tell Steward"))}
+            disabled={!canSignal || signingLocked || noteBusy || noteText.trim() === ""}
+            onPress={() => void sendNote()}
+          />
+          {noteReceipt === null ? null : (
+            <Text fontSize={12} color={theme.secondary}>
+              {noteReceipt}
+            </Text>
+          )}
+        </View>
+      ) : null}
+    </Card>
+  );
+}
 
 function QuestionCard(props: {
   readonly environmentId: EnvironmentId;
@@ -377,6 +665,18 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
             }
           />
         </Card>
+      ) : null}
+      {run.workflow === CHIEF_STEWARD_WORKFLOW_NAME ? (
+        <StewardControlCard
+          environmentId={environmentId}
+          run={run}
+          stewardStatus={detail?.steward ?? null}
+          onRefreshDetail={() =>
+            appAtomRegistry.refresh(
+              serverEnvironment.workflowRun({ environmentId, input: { runId: run.runId } }),
+            )
+          }
+        />
       ) : null}
       {feed === null ? (
         <>

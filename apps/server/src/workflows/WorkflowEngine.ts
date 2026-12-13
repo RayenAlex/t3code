@@ -61,6 +61,8 @@ import {
 import { issueReference, noteFor, stepReferences, subjectSet } from "./runReferences.ts";
 import { forStep, KeyValues, layerKeyValues, EngineLink, layerEngineLink } from "./stepServices.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
+import { settleStewardStop } from "./StewardDispatch.ts";
+import { activeTurns, hold, invalid, isSteward, statusOf } from "./StewardStore.ts";
 import { answerProblem, settleTurn, TurnEnd, TurnWatch } from "./workflowAgent.ts";
 import {
   type Issue,
@@ -845,7 +847,35 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       yield* send(wait, WorkflowStore.jsonValue(wait.woke_json ?? "null") as typeof Woke.Type);
     }
   });
-  const resume: Workflows["Service"]["resume"] = (runId) => resumeRun(runId);
+  const resume: Workflows["Service"]["resume"] = Effect.fn("Workflows.resume")(function* (runId) {
+    const row = yield* requireRun(runId);
+    if (isSteward(row) && (yield* store.steward.read(runId)).phase !== "running") {
+      return yield* invalid("Use the steward control channel to resume");
+    }
+    yield* resumeRun(runId);
+  });
+
+  const stewardSignal: Workflows["Service"]["stewardSignal"] = Effect.fn("Workflows.stewardSignal")(
+    function* (input, session) {
+      const { runId } = input;
+      const receipt = yield* store.steward.exclusive(runId, store.steward.receive(input, session));
+      const state =
+        receipt.state.phase === "stopping"
+          ? yield* store.steward.exclusive(
+              runId,
+              settleStewardStop(store, agents, runId, receipt.state.epoch),
+            )
+          : receipt.state;
+      if (
+        input.control &&
+        state.phase === "running" &&
+        (yield* requireRun(runId)).status === "paused"
+      ) {
+        yield* resumeRun(runId);
+      }
+      return { delivery: receipt.delivery, steward: statusOf(state) };
+    },
+  );
 
   /** A run the engine holds as failed while its row says it goes on: paused, after all. */
   const reconcile = Effect.fn("WorkflowEngine.reconcile")(function* (row: WorkflowStore.RunRow) {
@@ -1312,6 +1342,20 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   const signal: Workflows["Service"]["signal"] = Effect.fn("Workflows.signal")(
     function* (address, value, options) {
+      if (
+        "channel" in address &&
+        address.workflow === "chief-steward" &&
+        address.channel.startsWith("chief-steward:interject:")
+      ) {
+        const runId = address.channel.slice("chief-steward:interject:".length);
+        const row = yield* store.run(runId);
+        if (row && isSteward(row)) {
+          return (yield* store.steward.receive(
+            { runId, value, messageId: options.id },
+            options.answeredBySession ?? "workflow",
+          )).delivery;
+        }
+      }
       // A step queued for a place goes in when the pool gives it one, never on a signal. Refused
       // here too, so a signal to a queue step that is done is not kept for nothing.
       if ("wait" in address && (yield* store.queuesForPlace(address.runId, address.wait))) {
@@ -1347,6 +1391,14 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   const signalActiveRun: Workflows["Service"]["signalActiveRun"] = Effect.fn(
     "Workflows.signalActiveRun",
   )(function* (runId, workflow, channel, value, options) {
+    if (workflow === "chief-steward" && isSteward(yield* requireRun(runId))) {
+      if (channel !== `chief-steward:interject:${runId}`)
+        return yield* invalid("Unknown steward channel");
+      return (yield* store.steward.receive(
+        { runId, value, messageId: options.id },
+        options.answeredBySession ?? "workflow",
+      )).delivery;
+    }
     const address = { workflow, channel } as const;
     const valueJson = WorkflowStore.jsonText(value);
     const woke = { expired: false, value };
@@ -1599,6 +1651,48 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.forkScoped,
     );
   // Definition-dependent work needs loaded workflows. Pending stops only need the store.
+  if (byTag.has("chief-steward@3")) {
+    for (const status of ["running", "waiting", "paused"] as const) {
+      for (const row of yield* store.everyRun(status)) {
+        if (!isSteward(row)) continue;
+        const state = yield* store.steward.read(row.run_id);
+        const pendingAudit =
+          state.phase === "running" &&
+          state.degraded &&
+          activeTurns(state).some((entry) => entry.audit && !entry.turn);
+        if (
+          state.phase === "stopping" ||
+          state.phase === "signing" ||
+          state.consent ||
+          pendingAudit
+        ) {
+          yield* store.steward
+            .change(row.run_id, (current) =>
+              Effect.sync(() => {
+                if (current.phase !== state.phase || current.epoch !== state.epoch) return;
+                if (pendingAudit) {
+                  if (activeTurns(current).some((entry) => entry.audit && !entry.turn)) {
+                    hold(current, "Audit launch was not confirmed before restart.");
+                  }
+                  return;
+                }
+                if (current.consent && current.phase === "running") {
+                  delete current.consent;
+                  current.phase = "consent";
+                  current.epoch++;
+                  return;
+                }
+                if (current.phase === "stopping" && current.workspace) {
+                  current.abandoned.push(current.workspace.worktreePath);
+                }
+                hold(current, "Interrupted during handover or sign-off. Review required.");
+              }),
+            )
+            .pipe(Effect.ignore);
+        }
+      }
+    }
+  }
   if (registered.length > 0) yield* repeatSweep(sweep, SWEEP_EVERY);
   yield* repeatSweep(recoverCancels, STOP_RETRY_EVERY);
 
@@ -1660,6 +1754,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     ),
     deliver,
     signal,
+    stewardSignal,
     signalActiveRun,
     answer,
     resume,
@@ -1671,6 +1766,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       const children = yield* store.children(runId, "all", "preview");
       return {
         run: toRun(row),
+        ...(isSteward(row) ? { steward: statusOf(yield* store.steward.read(runId)) } : {}),
         references: yield* store.references(runId),
         questions: yield* questionsOf(yield* store.requestsOf([runId])),
         ...(children.length === 0 ? {} : { children: children.map(toRun) }),

@@ -1,8 +1,10 @@
 // Agent steps as threads: a step's turn is an ordinary thread turn that was asked for a result.
 import {
   CommandId,
+  isOrchestrationV2WorkActive,
   MessageId,
   type ModelSelection,
+  type OrchestrationV2Run,
   ProjectId,
   ProviderInstanceId,
   type RunId,
@@ -23,6 +25,7 @@ import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 
 import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
@@ -46,6 +49,8 @@ import { withoutRoutineSpans } from "@t3tools/shared/observability";
 // A turn can run for hours. Each look is bounded so a wait that lost its event is asked again.
 const WAIT_SLICE = Duration.minutes(10);
 const ISSUE_LINK_TIMEOUT = Duration.seconds(30);
+const INTERRUPT_CONFIRM_TIMEOUT = Duration.seconds(20);
+const INTERRUPT_REASON = "Its workflow run was cancelled";
 
 // A message refused before it was stored says why (such as its length), so the script can fix it.
 const isRejected = Schema.is(OrchestratorCommandRejectedError);
@@ -189,6 +194,14 @@ const make = Effect.gen(function* () {
             reason: `Thread ${input.thread} no longer exists, so it cannot be continued.`,
           });
         }
+        if (
+          input.steward &&
+          (shell.workflowRun?.runId !== input.origin.runId ||
+            shell.modelSelection.instanceId !== input.model?.instanceId ||
+            shell.modelSelection.model !== input.model.model)
+        ) {
+          return yield* new WorkflowAgentError({ reason: "Steward thread or model changed." });
+        }
         const sent = yield* threads
           .sendToThread({
             projectId: shell.projectId,
@@ -204,7 +217,11 @@ const make = Effect.gen(function* () {
           })
           .pipe(Effect.mapError(failed("Could not send to the thread")));
         yield* showIssue(input.issue, threadId);
-        return { threadId, turnId: sent.run.id };
+        return {
+          threadId,
+          turnId: sent.run.id,
+          ...(input.steward && shell.worktreePath ? { worktreePath: shell.worktreePath } : {}),
+        };
       }
 
       if (input.project === undefined) {
@@ -260,7 +277,13 @@ const make = Effect.gen(function* () {
         });
       }
       yield* showIssue(input.issue, launched.threadId);
-      return { threadId: launched.threadId, turnId: run.id };
+      return {
+        threadId: launched.threadId,
+        turnId: run.id,
+        ...(input.steward && launched.projection.thread.worktreePath
+          ? { worktreePath: launched.projection.thread.worktreePath }
+          : {}),
+      };
     }),
     result: Effect.fn("WorkflowAgentThreads.result")(function* (turn, options) {
       const environment = elsewhere(turn.environment);
@@ -346,30 +369,364 @@ const make = Effect.gen(function* () {
       const environment = elsewhere(target.environment);
       if (environment !== undefined)
         return yield* linked.interrupt(target.threadId, environment, target.turnId, options);
-      const thread = target.threadId;
-      const threadId = ThreadId.make(thread);
-      const shell = yield* threads
-        .getThreadShell(threadId)
-        .pipe(Effect.mapError(failed("Could not read the thread")));
-      if (shell === null) return "ended" as const;
-      const stopped = yield* threads
-        .interruptThread({
-          projectId: shell.projectId,
-          threadId,
-          commandId: CommandId.make(
-            `workflow:interrupt:${thread}:${target.turnId ?? ""}:${yield* Clock.currentTimeMillis}`,
-          ),
-          reason: "Its workflow run was cancelled",
-          ...(target.turnId === undefined
-            ? {}
-            : { runId: target.turnId as RunId, followRestart: true }),
-        })
-        .pipe(Effect.mapError(failed("Could not stop the thread")));
-      return stopped.type === "interrupt_requested" ? ("stopped" as const) : ("ended" as const);
+      const deadline =
+        (yield* Clock.currentTimeMillis) + Duration.toMillis(INTERRUPT_CONFIRM_TIMEOUT);
+      const remainingMs = (label: string) =>
+        Effect.flatMap(Clock.currentTimeMillis, (now) => {
+          const left = deadline - now;
+          return left > 0
+            ? Effect.succeed(left)
+            : Effect.fail(
+                new WorkflowAgentError({
+                  reason: `Timed out confirming termination of ${label}; cannot guarantee writes have stopped.`,
+                }),
+              );
+        });
+      const scopedRunIds = (
+        runs: ReadonlyArray<OrchestrationV2Run>,
+        anchorIds: ReadonlyArray<RunId>,
+      ) => {
+        const lineage = new Set<RunId>(anchorIds);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          for (const run of runs) {
+            const parent = run.restartContinuationOfRunId;
+            if (parent === undefined) continue;
+            if (lineage.has(run.id) && !lineage.has(parent)) {
+              lineage.add(parent);
+              changed = true;
+            } else if (lineage.has(parent) && !lineage.has(run.id)) {
+              lineage.add(run.id);
+              changed = true;
+            }
+          }
+        }
+        return lineage;
+      };
+      const stopAndConfirmThread = Effect.fn("WorkflowAgentThreads.stopAndConfirmThread")(
+        function* (
+          targetThreadId: ThreadId,
+          requestedTurnId: RunId | undefined,
+          isDescendant: boolean,
+          ancestors: ReadonlySet<ThreadId>,
+        ): Effect.fn.Return<"stopped" | "ended", WorkflowAgentError> {
+          if (ancestors.has(targetThreadId)) return "ended" as const;
+          const nextAncestors = new Set(ancestors);
+          nextAncestors.add(targetThreadId);
+          const shell = yield* threads
+            .getThreadShell(targetThreadId)
+            .pipe(Effect.mapError(failed("Could not read the thread")));
+          if (shell === null || shell.deletedAt !== null) return "ended" as const;
+          const commandId = CommandId.make(
+            `workflow:interrupt:${targetThreadId}:${requestedTurnId ?? ""}:${yield* Clock.currentTimeMillis}`,
+          );
+          let didStop = false;
+          const anchorIds: Array<RunId> = [];
+          if (requestedTurnId !== undefined) anchorIds.push(requestedTurnId);
+
+          if (isDescendant) {
+            const initial = yield* threads
+              .getThreadRecords(targetThreadId, ["runs", "subagents", "providerThreads"])
+              .pipe(Effect.mapError(failed("Could not read descendant thread")));
+            const needsStop =
+              initial.runs.some(
+                (run) =>
+                  !ThreadManagement.isTerminalRunStatus(run.status) &&
+                  !(run.status === "queued" && run.queueHeld === true),
+              ) ||
+              initial.subagents.some((task) => isOrchestrationV2WorkActive(task.status)) ||
+              initial.providerThreads.some(
+                (providerThread) => (providerThread.pendingBackgroundTasks?.length ?? 0) > 0,
+              );
+            if (needsStop) {
+              yield* threads
+                .dispatch({
+                  type: "thread.stop",
+                  commandId,
+                  threadId: targetThreadId,
+                  stopDelegatedTasks: false,
+                  reason: INTERRUPT_REASON,
+                })
+                .pipe(Effect.mapError(failed("Could not stop descendant thread")));
+              didStop = true;
+            }
+          } else {
+            const stopped = yield* threads
+              .interruptThread({
+                projectId: shell.projectId,
+                threadId: targetThreadId,
+                commandId,
+                reason: INTERRUPT_REASON,
+                ...(requestedTurnId === undefined
+                  ? {}
+                  : { runId: requestedTurnId, followRestart: true }),
+              })
+              .pipe(
+                Effect.catchTags({
+                  ThreadManagementThreadNotFoundError: () =>
+                    Effect.succeed({ type: "not_found" as const }),
+                  ThreadManagementRunNotFoundError: () =>
+                    Effect.succeed({ type: "not_found" as const }),
+                }),
+                Effect.mapError(failed("Could not stop the thread")),
+              );
+            if (stopped.type === "not_found") return "ended" as const;
+            if (stopped.type === "interrupt_requested") {
+              didStop = true;
+              if (!anchorIds.includes(stopped.run.id)) anchorIds.push(stopped.run.id);
+              const left = yield* remainingMs(`thread ${targetThreadId} run ${stopped.run.id}`);
+              const waited = yield* threads
+                .waitForThread({
+                  projectId: shell.projectId,
+                  threadId: targetThreadId,
+                  runId: stopped.run.id,
+                  timeoutMs: left,
+                })
+                .pipe(
+                  Effect.catchTags({
+                    ThreadManagementThreadNotFoundError: () =>
+                      Effect.succeed({
+                        threadId: targetThreadId,
+                        run: null,
+                        timedOut: false,
+                      }),
+                    ThreadManagementRunNotFoundError: () =>
+                      Effect.succeed({
+                        threadId: targetThreadId,
+                        run: null,
+                        timedOut: false,
+                      }),
+                  }),
+                  Effect.mapError(failed("Could not confirm thread termination")),
+                );
+              if (waited.timedOut) {
+                return yield* new WorkflowAgentError({
+                  reason: `Timed out confirming termination of thread ${targetThreadId} run ${stopped.run.id}; cannot guarantee writes have stopped.`,
+                });
+              }
+              if (waited.run === null) {
+                return yield* new WorkflowAgentError({
+                  reason: `Thread ${targetThreadId} disappeared before confirming termination.`,
+                });
+              }
+              if (!ThreadManagement.isTerminalRunStatus(waited.run.status)) {
+                return yield* new WorkflowAgentError({
+                  reason: `Thread ${targetThreadId} run ${waited.run.id} remained ${waited.run.status} after interrupt.`,
+                });
+              }
+              if (!anchorIds.includes(waited.run.id)) {
+                anchorIds.push(waited.run.id);
+              }
+            } else if (stopped.type === "already_terminal") {
+              if (!anchorIds.includes(stopped.run.id)) anchorIds.push(stopped.run.id);
+            }
+          }
+
+          const confirmedChildren = new Set<ThreadId>();
+          const confirmedRemoteTasks = new Set<string>();
+          while (true) {
+            const afterSequence = yield* threads
+              .getThreadEventSequence(targetThreadId)
+              .pipe(Effect.mapError(failed("Could not read thread event sequence")));
+            const records = yield* threads
+              .getThreadRecords(targetThreadId, ["runs", "subagents", "providerThreads"])
+              .pipe(Effect.mapError(failed("Could not read the thread")));
+            if (records.thread.deletedAt !== null) {
+              return didStop ? ("stopped" as const) : ("ended" as const);
+            }
+            const lineage =
+              anchorIds.length > 0 ? scopedRunIds(records.runs, anchorIds) : undefined;
+            const activeRuns =
+              lineage !== undefined
+                ? records.runs.filter(
+                    (run) =>
+                      lineage.has(run.id) && !ThreadManagement.isTerminalRunStatus(run.status),
+                  )
+                : isDescendant
+                  ? records.runs.filter(
+                      (run) =>
+                        !ThreadManagement.isTerminalRunStatus(run.status) &&
+                        !(run.status === "queued" && run.queueHeld === true),
+                    )
+                  : records.runs.filter((run) => ThreadManagement.isActiveRun(run));
+
+            const firstActiveRun = activeRuns[0];
+            if (firstActiveRun !== undefined) {
+              const left = yield* remainingMs(`thread ${targetThreadId} run ${firstActiveRun.id}`);
+              const waited = yield* threads
+                .waitForThread({
+                  projectId: shell.projectId,
+                  threadId: targetThreadId,
+                  runId: firstActiveRun.id,
+                  timeoutMs: left,
+                })
+                .pipe(
+                  Effect.catchTags({
+                    ThreadManagementThreadNotFoundError: () =>
+                      Effect.succeed({
+                        threadId: targetThreadId,
+                        run: null,
+                        timedOut: false,
+                      }),
+                    ThreadManagementRunNotFoundError: () =>
+                      Effect.succeed({
+                        threadId: targetThreadId,
+                        run: null,
+                        timedOut: false,
+                      }),
+                  }),
+                  Effect.mapError(failed("Could not confirm thread termination")),
+                );
+              if (waited.timedOut) {
+                return yield* new WorkflowAgentError({
+                  reason: `Timed out confirming termination of thread ${targetThreadId} run ${firstActiveRun.id}; cannot guarantee writes have stopped.`,
+                });
+              }
+              if (waited.run !== null && !ThreadManagement.isTerminalRunStatus(waited.run.status)) {
+                return yield* new WorkflowAgentError({
+                  reason: `Thread ${targetThreadId} run ${waited.run.id} remained ${waited.run.status} after interrupt.`,
+                });
+              }
+              if (
+                waited.run !== null &&
+                lineage !== undefined &&
+                !anchorIds.includes(waited.run.id)
+              ) {
+                anchorIds.push(waited.run.id);
+              }
+              continue;
+            }
+
+            const inScope = (runId: RunId | null | undefined) =>
+              lineage === undefined || runId == null || lineage.has(runId);
+            const scopedSubagents = records.subagents.filter((task) => inScope(task.runId));
+
+            for (const task of scopedSubagents) {
+              if (task.origin !== "app_owned") continue;
+              if (task.childThreadId !== null) {
+                if (confirmedChildren.has(task.childThreadId)) continue;
+                const childOutcome = yield* stopAndConfirmThread(
+                  task.childThreadId,
+                  undefined,
+                  true,
+                  nextAncestors,
+                );
+                if (childOutcome === "stopped") didStop = true;
+                confirmedChildren.add(task.childThreadId);
+                continue;
+              }
+              if (task.remoteChild !== undefined) {
+                if (confirmedRemoteTasks.has(task.id)) continue;
+                if (
+                  isOrchestrationV2WorkActive(task.status) ||
+                  task.remoteChild.stoppedThere !== true
+                ) {
+                  const remoteEnvironment = elsewhere(task.remoteChild.environmentId);
+                  const childOutcome =
+                    remoteEnvironment === undefined
+                      ? yield* stopAndConfirmThread(
+                          task.remoteChild.threadId,
+                          task.remoteChild.runId,
+                          true,
+                          nextAncestors,
+                        )
+                      : yield* linked.interrupt(
+                          task.remoteChild.threadId,
+                          remoteEnvironment,
+                          task.remoteChild.runId,
+                          options,
+                          yield* remainingMs(`remote descendant ${task.remoteChild.threadId}`),
+                        );
+                  if (childOutcome === "stopped") didStop = true;
+                }
+                confirmedRemoteTasks.add(task.id);
+              }
+            }
+
+            const hasActiveInlineDescendant = scopedSubagents.some(
+              (task) =>
+                isOrchestrationV2WorkActive(task.status) &&
+                (task.origin === "provider_native" ||
+                  (task.childThreadId === null && task.remoteChild === undefined)),
+            );
+            const hasPendingBackground = records.providerThreads.some((providerThread) =>
+              (providerThread.pendingBackgroundTasks ?? []).some((task) => inScope(task.runId)),
+            );
+            if (hasActiveInlineDescendant || hasPendingBackground) {
+              const left = yield* remainingMs(`descendant work on thread ${targetThreadId}`);
+              const nextEvent = yield* Stream.mergeAll(
+                (["subagent.updated", "provider-thread.updated", "thread.deleted"] as const).map(
+                  (eventType) =>
+                    threads.streamStoredEventsFrom({
+                      threadId: targetThreadId,
+                      afterSequence,
+                      eventType,
+                    }),
+                ),
+                { concurrency: "unbounded" },
+              ).pipe(
+                Stream.mapError(failed("Could not wait for descendant work to terminate")),
+                Stream.runHead,
+                Effect.timeoutOption(Duration.millis(left)),
+              );
+              if (Option.isNone(nextEvent) || Option.isNone(nextEvent.value)) {
+                return yield* new WorkflowAgentError({
+                  reason: `Timed out confirming descendant termination on thread ${targetThreadId}; cannot guarantee writes have stopped.`,
+                });
+              }
+              continue;
+            }
+
+            return didStop ? ("stopped" as const) : ("ended" as const);
+          }
+        },
+      );
+
+      return yield* stopAndConfirmThread(
+        ThreadId.make(target.threadId),
+        target.turnId === undefined ? undefined : (target.turnId as RunId),
+        false,
+        new Set(),
+      );
     }),
   });
   // Thread launches and sends are user work, not engine bookkeeping, so they are never sampled.
   return WorkflowAgents.of({
+    stewardContext: Effect.fn("WorkflowAgentThreads.stewardContext")(function* (project, thread) {
+      const projectId = yield* projectIdOf(project);
+      const found = yield* projects
+        .getById(projectId)
+        .pipe(Effect.mapError(failed("Could not read project")));
+      if (Option.isNone(found)) return yield* new WorkflowAgentError({ reason: "Unknown project" });
+      const defaults = yield* projectDefaults(projectId);
+      const available = yield* providers.getProviders;
+      const shell =
+        thread === undefined
+          ? null
+          : yield* threads
+              .getThreadShell(ThreadId.make(thread))
+              .pipe(Effect.mapError(failed("Could not resolve steward thread")));
+      if (thread !== undefined && shell?.projectId !== projectId) {
+        return yield* new WorkflowAgentError({
+          reason: "Steward thread belongs to another project",
+        });
+      }
+      return {
+        projectRoot: found.value.workspaceRoot,
+        providers: available,
+        fallback:
+          resolveNewThreadModelSelection({
+            defaultSelection: defaults.defaultModelSelection,
+            fallbackSelection: defaults.fallbackModelSelection,
+            providers: available,
+            settings: defaults,
+            projectId,
+            now: DateTime.toEpochMillis(yield* DateTime.now),
+          }).selection ?? undefined,
+        ...(shell ? { threadModel: shell.modelSelection, threadPath: shell.worktreePath } : {}),
+      };
+    }),
     start: Effect.fnUntraced(function* (input) {
       return yield* withoutRoutineSpans(agents.start(input));
     }),

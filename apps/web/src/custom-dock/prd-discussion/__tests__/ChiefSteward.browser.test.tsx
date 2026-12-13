@@ -5,6 +5,7 @@ import {
   type EnvironmentThreadState,
 } from "@t3tools/client-runtime/state/threads";
 import {
+  AuthSourceControlWriteScope,
   DEFAULT_SERVER_SETTINGS,
   EnvironmentId,
   PlanId,
@@ -16,6 +17,7 @@ import {
   TurnItemId,
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
+  type StewardStatus,
   type WorkflowDefinitionFiles,
   type WorkflowQuestion,
   type WorkflowRun,
@@ -103,7 +105,9 @@ const hoisted = vi.hoisted(() => ({
   etagSequence: 0,
   commands: [] as Array<{ readonly kind: CommandKind; readonly input: Record<string, unknown> }>,
   failures: {} as Partial<Record<CommandKind, string>>,
-  signalDelivery: "delivered" as "delivered" | "buffered",
+  signalDelivery: "delivered" as "delivered" | "buffered" | "already_delivered",
+  signalSteward: undefined as StewardStatus | undefined,
+  allowSourceControlWrite: true,
   threadStates: {} as Record<string, EnvironmentThreadState>,
   threadReaders: new Map<string, number>(),
 }));
@@ -231,7 +235,10 @@ async function runCommand(
       return AsyncResult.success({ status: "updated", key, value, etag: entry.etag });
     }
     case "signal":
-      return AsyncResult.success({ delivery: hoisted.signalDelivery });
+      return AsyncResult.success({
+        delivery: hoisted.signalDelivery,
+        ...(hoisted.signalSteward !== undefined ? { steward: hoisted.signalSteward } : {}),
+      });
     case "answer":
       return AsyncResult.success(undefined);
     case "start":
@@ -311,7 +318,8 @@ vi.mock(import("../../../state/environments"), async (original) => ({
 
 vi.mock(import("../../../state/session"), async (original) => ({
   ...(await original()),
-  useEnvironmentScope: (() => true) as never,
+  useEnvironmentScope: ((_environmentId: unknown, scope: unknown) =>
+    scope === AuthSourceControlWriteScope ? hoisted.allowSourceControlWrite : true) as never,
 }));
 
 vi.mock(import("../../../state/threads"), async (original) => ({
@@ -532,6 +540,7 @@ function setScene(scene: {
   readonly run?: WorkflowRun | undefined;
   readonly steps: ReadonlyArray<WorkflowStep>;
   readonly questions?: ReadonlyArray<WorkflowQuestion> | undefined;
+  readonly steward?: StewardStatus | undefined;
 }): void {
   const run = scene.run ?? makeRun("waiting");
   hoisted.snapshot = {
@@ -539,7 +548,14 @@ function setScene(scene: {
     runs: [run],
     questions: scene.questions ?? [],
   };
-  hoisted.runDetails = { [run.runId]: { run, steps: scene.steps, references: [] } };
+  hoisted.runDetails = {
+    [run.runId]: {
+      run,
+      ...(scene.steward !== undefined ? { steward: scene.steward } : {}),
+      steps: scene.steps,
+      references: [],
+    },
+  };
 }
 
 function threadState(projection: OrchestrationV2ThreadProjection): EnvironmentThreadState {
@@ -639,6 +655,7 @@ function resetTestEnv(): Disposable {
       { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
+      { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
     ],
     runs: [],
     questions: [],
@@ -651,6 +668,8 @@ function resetTestEnv(): Disposable {
   hoisted.commands = [];
   hoisted.failures = {};
   hoisted.signalDelivery = "delivered";
+  hoisted.signalSteward = undefined;
+  hoisted.allowSourceControlWrite = true;
   hoisted.threadStates = {};
   hoisted.threadReaders.clear();
   threadReaders.clear();
@@ -772,7 +791,7 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(screen.container.querySelector('[data-prd-install-status="installed"]'))).toBe(
       enCopy.prdInstallSuccess
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
-        .replace("{versions}", "chief-steward@1, chief-steward@2"),
+        .replace("{versions}", "chief-steward@1, chief-steward@2, chief-steward@3"),
     );
 
     hoisted.snapshot = {
@@ -780,6 +799,7 @@ describe("Chief Steward Workbench", () => {
       workflows: [
         ...hoisted.snapshot.workflows,
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
       ],
     };
     await refresh();
@@ -793,7 +813,7 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         ...hoisted.snapshot.workflows,
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
       ],
     };
     await refresh();
@@ -965,12 +985,14 @@ describe("Chief Steward Workbench", () => {
     expect(inputsOf("start")).toEqual([
       {
         workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-        version: 2,
+        version: 3,
         idempotencyKey: expect.any(String),
         input: {
           requirement: REQUIREMENT,
           project: PROJECT_ROOT,
           requestedTier: "large",
+          fastMode: false,
+          candidates: [gemini],
           team: {
             coder: { instanceId: "inst-1", model: "gpt-6.2-sol" },
             reviewers: elsewhere.reviewers,
@@ -2387,5 +2409,378 @@ describe("Chief Steward Workbench", () => {
     const draftState = useComposerDraftStore.getState().getComposerDraft(createdDraftId as never);
     expect(draftState?.prompt).toContain(`Workflow ID: ${STEWARD_RUN_ID}`);
     expect(draftState?.prompt).toContain("chief-steward/9a27e00a25b4");
+  });
+
+  it("launches chief-steward@3 with explicit fastMode and optional heterogeneous backup candidates", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+    hoisted.projects = [
+      {
+        id: PROJECT_ID,
+        environmentId: ENVIRONMENT_ID,
+        title: "t3code",
+        workspaceRoot: PROJECT_ROOT,
+      },
+    ] as unknown as ReadonlyArray<EnvironmentProject>;
+    hoisted.storeEntries = [
+      {
+        key: CHIEF_STEWARD_TEAM_CONFIG_KEY,
+        value: {
+          version: 1,
+          coder: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+          reviewers: [{ id: "arch-a" }, { id: "arch-b" }],
+        },
+        etag: "etag-init",
+      },
+    ];
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    await shellShows(enCopy.stewardTitle);
+
+    const composer = () => must(screen.container.querySelector("[data-steward-align-composer]"));
+    await vi.waitFor(() =>
+      expect(
+        composer().querySelector('[data-steward-candidate-chip="inst-2::gemini-4-neon"]'),
+      ).not.toBeNull(),
+    );
+    expect(
+      composer().querySelector('[data-steward-candidate-chip="inst-1::gpt-6.2-sol"]'),
+    ).toBeNull();
+    expect(
+      composer()
+        .querySelector("[data-steward-candidates-mode]")
+        ?.getAttribute("data-steward-candidates-mode"),
+    ).toBe("auto_heterogeneous");
+
+    const fastSwitch = () =>
+      must(composer().querySelector<HTMLElement>("[data-steward-fast-mode-switch]"));
+    await userEvent.click(fastSwitch());
+
+    const goalInput = () =>
+      must(composer().querySelector<HTMLTextAreaElement>("[data-steward-align-input]"));
+    const submit = () =>
+      must(composer().querySelector<HTMLButtonElement>("[data-steward-align-submit]"));
+
+    await userEvent.fill(goalInput(), "Fast mode with heterogeneous backup");
+    await userEvent.click(submit());
+    await expect.element(goalInput()).toHaveValue("");
+    expect(inputsOf("start")[0]).toEqual({
+      workflow: CHIEF_STEWARD_WORKFLOW_NAME,
+      version: 3,
+      idempotencyKey: expect.any(String),
+      input: {
+        requirement: "Fast mode with heterogeneous backup",
+        project: PROJECT_ROOT,
+        requestedTier: "auto",
+        fastMode: true,
+        candidates: [{ instanceId: "inst-2", model: "gemini-4-neon" }],
+        team: {
+          coder: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+          reviewers: [{ id: "arch-a" }, { id: "arch-b" }],
+        },
+      },
+    });
+
+    await userEvent.click(must(composer().querySelector("[data-steward-candidates-clear]")));
+    expect(composer().querySelector("[data-steward-candidates-empty]")).not.toBeNull();
+    await userEvent.click(fastSwitch());
+    await userEvent.fill(goalInput(), "Standard mode without backup pool");
+    await userEvent.click(submit());
+    await expect.element(goalInput()).toHaveValue("");
+    expect(inputsOf("start")[1]).toEqual({
+      workflow: CHIEF_STEWARD_WORKFLOW_NAME,
+      version: 3,
+      idempotencyKey: expect.any(String),
+      input: {
+        requirement: "Standard mode without backup pool",
+        project: PROJECT_ROOT,
+        requestedTier: "auto",
+        fastMode: false,
+        team: {
+          coder: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+          reviewers: [{ id: "arch-a" }, { id: "arch-b" }],
+        },
+      },
+    });
+    expect("candidates" in (inputsOf("start")[1]!.input as Record<string, unknown>)).toBe(false);
+
+    await userEvent.click(must(composer().querySelector("[data-steward-candidates-reset]")));
+    expect(
+      composer().querySelector('[data-steward-candidate-chip="inst-2::gemini-4-neon"]'),
+    ).not.toBeNull();
+  });
+
+  it("handles v3 pause, takeover, cyclic return_verify/return_continue, consent, receipts, and hides controls on v1/v2 runs", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const buildSteps: ReadonlyArray<WorkflowStep> = [
+      resultStep("run/init", { reviewerIds: ["arch-a", "arch-b"] }),
+      ...viewSteps(
+        "build",
+        1,
+        {
+          cycle: 1,
+          fixRound: 0,
+          worktreePath: "/tmp/wt-v3",
+          branch: "chief-steward/v3",
+          commitSha: null,
+          workingTreeClean: true,
+          hasCounterexamples: false,
+          actualWriters: [],
+          ceTestsPassedSha: null,
+          runtimePassedSha: null,
+          auditPassedSha: null,
+          steps: [],
+        },
+        [],
+      ),
+    ];
+
+    const statusOf = (
+      phase: StewardStatus["phase"],
+      epoch: number,
+      overrides: Partial<StewardStatus> = {},
+    ): StewardStatus => ({
+      phase,
+      epoch,
+      spent: 2,
+      limit: 10,
+      lastConsumedSeq: 1,
+      maxReceivedSeq: 2,
+      degraded: false,
+      worktreePath: "/tmp/wt-v3",
+      ...overrides,
+    });
+
+    type SignalPayload = {
+      readonly runId: string;
+      readonly messageId: string;
+      readonly value: unknown;
+      readonly control?: { readonly action: string; readonly epoch: number };
+    };
+    const signals = () => inputsOf("signal") as ReadonlyArray<SignalPayload>;
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    await shellShows(enCopy.stewardTitle);
+
+    for (const legacyVersion of [1, 2] as const) {
+      setScene({
+        run: makeRun("running", { version: legacyVersion }),
+        steps: buildSteps,
+        steward: statusOf("running", 1),
+      });
+      await refresh();
+      expect(screen.container.querySelector("[data-steward-control-bar]")).toBeNull();
+      expect(screen.container.querySelector("[data-steward-control-action]")).toBeNull();
+    }
+
+    const talkInput = () =>
+      must(screen.container.querySelector<HTMLInputElement>("[data-steward-talk-input]"));
+    const talkSend = () =>
+      must(screen.container.querySelector<HTMLButtonElement>("[data-steward-talk-send]"));
+    await userEvent.fill(talkInput(), "Legacy v2 note");
+    await userEvent.click(talkSend());
+    await expect
+      .element(must(screen.container.querySelector('[data-steward-talk-feedback="delivered"]')))
+      .toBeVisible();
+    expect(signals()[0]!.control).toBeUndefined();
+
+    setScene({
+      run: makeRun("running", { version: 3 }),
+      steps: buildSteps,
+      steward: statusOf("running", 1, { lastConsumedSeq: 1, maxReceivedSeq: 2 }),
+    });
+    await refresh();
+
+    const controlBar = () => must(screen.container.querySelector("[data-steward-control-bar]"));
+    expect(textOf(controlBar().querySelector('[data-steward-control-phase="running"]'))).toBe(
+      enCopy.stewardControlPhaseRunning,
+    );
+    expect(textOf(controlBar().querySelector("[data-steward-receipt-status]"))).toBe(
+      enCopy.stewardControlReceiptPending
+        .replace("{consumed}", "1")
+        .replace("{received}", "2")
+        .replace("{pending}", "1"),
+    );
+    expect(textOf(controlBar().querySelector("[data-steward-budget]"))).toBe(
+      enCopy.stewardControlBudget.replace("{spent}", "2").replace("{limit}", "10"),
+    );
+
+    hoisted.failures.signal = "Temporary timeout";
+    await userEvent.click(
+      must(controlBar().querySelector<HTMLButtonElement>('[data-steward-control-action="pause"]')),
+    );
+    await expect
+      .element(must(controlBar().querySelector('[data-steward-control-feedback="error"]')))
+      .toHaveTextContent(`${enCopy.stewardControlToastError}: Temporary timeout`);
+    const failedPauseId = signals().at(-1)!.messageId;
+
+    hoisted.signalSteward = statusOf("stopping", 1, { lastConsumedSeq: 2, maxReceivedSeq: 2 });
+    await userEvent.click(
+      must(controlBar().querySelector<HTMLButtonElement>('[data-steward-control-action="pause"]')),
+    );
+    await expect
+      .element(must(controlBar().querySelector('[data-steward-control-phase="stopping"]')))
+      .toBeVisible();
+    const retryPause = signals().at(-1)!;
+    expect(retryPause.messageId).toBe(failedPauseId);
+    expect(retryPause.value).toBeNull();
+    expect(retryPause.control).toEqual({ action: "pause", epoch: 1 });
+    expect(controlBar().querySelector("[data-steward-control-action]")).toBeNull();
+    expect(textOf(controlBar().querySelector("[data-steward-receipt-status]"))).toBe(
+      enCopy.stewardControlReceiptDone.replace("{consumed}", "2").replace("{received}", "2"),
+    );
+
+    setScene({
+      run: makeRun("waiting", { version: 3 }),
+      steps: buildSteps,
+      steward: statusOf("paused", 2, {
+        lastConsumedSeq: 2,
+        maxReceivedSeq: 2,
+        worktreePath: undefined,
+      }),
+    });
+    await refresh();
+    expect(controlBar().querySelector('[data-steward-control-phase="paused"]')).not.toBeNull();
+    expect(controlBar().querySelector('[data-steward-control-action="return_verify"]')).toBeNull();
+    expect(
+      controlBar().querySelector('[data-steward-control-action="return_continue"]'),
+    ).not.toBeNull();
+
+    setScene({
+      run: makeRun("waiting", { version: 3 }),
+      steps: buildSteps,
+      steward: statusOf("paused", 2, { lastConsumedSeq: 2, maxReceivedSeq: 2 }),
+    });
+    await refresh();
+    expect(
+      controlBar().querySelector('[data-steward-control-action="return_verify"]'),
+    ).not.toBeNull();
+
+    hoisted.signalSteward = statusOf("takeover", 3, {
+      lastConsumedSeq: 3,
+      maxReceivedSeq: 3,
+      worktreePath: "/tmp/wt-v3",
+    });
+    await userEvent.click(
+      must(
+        controlBar().querySelector<HTMLButtonElement>('[data-steward-control-action="takeover"]'),
+      ),
+    );
+    await expect
+      .element(must(controlBar().querySelector('[data-steward-control-phase="takeover"]')))
+      .toBeVisible();
+    expect(signals().at(-1)!.control).toEqual({ action: "takeover", epoch: 2 });
+    expect(textOf(controlBar().querySelector("[data-steward-control-worktree]"))).toBe(
+      "/tmp/wt-v3",
+    );
+
+    hoisted.signalSteward = statusOf("running", 4, { lastConsumedSeq: 4, maxReceivedSeq: 4 });
+    await userEvent.click(
+      must(
+        controlBar().querySelector<HTMLButtonElement>(
+          '[data-steward-control-action="return_verify"]',
+        ),
+      ),
+    );
+    await expect
+      .element(must(controlBar().querySelector('[data-steward-control-phase="running"]')))
+      .toBeVisible();
+    expect(signals().at(-1)!.value).toBeNull();
+    expect(signals().at(-1)!.control).toEqual({ action: "return_verify", epoch: 3 });
+
+    hoisted.signalSteward = statusOf("takeover", 5, { lastConsumedSeq: 5, maxReceivedSeq: 5 });
+    await userEvent.click(
+      must(
+        controlBar().querySelector<HTMLButtonElement>('[data-steward-control-action="takeover"]'),
+      ),
+    );
+    await expect
+      .element(must(controlBar().querySelector('[data-steward-control-phase="takeover"]')))
+      .toBeVisible();
+    expect(signals().at(-1)!.control).toEqual({ action: "takeover", epoch: 4 });
+
+    hoisted.signalDelivery = "already_delivered";
+    hoisted.signalSteward = statusOf("running", 6, { lastConsumedSeq: 6, maxReceivedSeq: 6 });
+    await userEvent.click(
+      must(
+        controlBar().querySelector<HTMLButtonElement>(
+          '[data-steward-control-action="return_continue"]',
+        ),
+      ),
+    );
+    await expect
+      .element(must(controlBar().querySelector('[data-steward-control-phase="running"]')))
+      .toBeVisible();
+    expect(signals().at(-1)!.value).toBeNull();
+    expect(signals().at(-1)!.control).toEqual({ action: "return_continue", epoch: 5 });
+    expect(
+      textOf(controlBar().querySelector('[data-steward-control-feedback="already_delivered"]')),
+    ).toBe(enCopy.stewardControlToastAlreadyDelivered);
+
+    hoisted.signalDelivery = "delivered";
+    setScene({
+      run: makeRun("waiting", { version: 3 }),
+      steps: buildSteps,
+      steward: statusOf("consent", 6, {
+        degraded: true,
+        reason: "Primary coder hit rate limit; continue with degraded fallback?",
+        lastConsumedSeq: 6,
+        maxReceivedSeq: 6,
+      }),
+    });
+    await refresh();
+    expect(controlBar().querySelector("[data-steward-degraded-badge]")).not.toBeNull();
+    expect(textOf(controlBar().querySelector("[data-steward-control-reason]"))).toContain(
+      "Primary coder hit rate limit",
+    );
+
+    hoisted.signalSteward = statusOf("running", 7, {
+      degraded: true,
+      lastConsumedSeq: 7,
+      maxReceivedSeq: 7,
+    });
+    await userEvent.click(
+      must(
+        controlBar().querySelector<HTMLButtonElement>('[data-steward-control-action="consent"]'),
+      ),
+    );
+    await expect
+      .element(must(controlBar().querySelector('[data-steward-control-phase="running"]')))
+      .toBeVisible();
+    expect(signals().at(-1)!.value).toBeNull();
+    expect(signals().at(-1)!.control).toEqual({ action: "consent", epoch: 6 });
+
+    hoisted.allowSourceControlWrite = false;
+    await refresh();
+    expect(
+      must(controlBar().querySelector<HTMLButtonElement>('[data-steward-control-action="pause"]'))
+        .disabled,
+    ).toBe(true);
+    expect(textOf(controlBar().querySelector("[data-steward-control-no-perm]"))).toBe(
+      enCopy.stewardControlNoPerm,
+    );
+    hoisted.signalSteward = statusOf("running", 7, {
+      degraded: true,
+      lastConsumedSeq: 7,
+      maxReceivedSeq: 8,
+    });
+    await userEvent.fill(talkInput(), "v3 regular talk still works");
+    await userEvent.click(talkSend());
+    await expect
+      .element(must(controlBar().querySelector("[data-steward-receipt-status]")))
+      .toHaveTextContent(
+        enCopy.stewardControlReceiptPending
+          .replace("{consumed}", "7")
+          .replace("{received}", "8")
+          .replace("{pending}", "1"),
+      );
+    expect(signals().at(-1)!.control).toBeUndefined();
   });
 });

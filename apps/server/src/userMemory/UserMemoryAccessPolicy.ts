@@ -485,6 +485,11 @@ const make = Effect.gen(function* () {
     }
 
     const localEnvironmentId = yield* resolveLocalEnvironmentId().pipe(
+      Effect.tapError((cause) =>
+        Effect.logDebug("Failed to resolve local environment identity for user memory MCP.", {
+          cause,
+        }),
+      ),
       Effect.mapError(
         () =>
           new OrchestratorMcpFailure({
@@ -530,6 +535,11 @@ const make = Effect.gen(function* () {
 
     const threadRow = yield* readThreadRow(scope.thread.threadId).pipe(
       NodeSqliteClient.readOnly,
+      Effect.tapError((cause) =>
+        Effect.logDebug("Failed to resolve calling thread attribution for user memory MCP.", {
+          cause,
+        }),
+      ),
       Effect.mapError(
         () =>
           new OrchestratorMcpFailure({

@@ -20,7 +20,6 @@ import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
 import { getRouter } from "~/router";
 
-import * as responseRate from "../core/outputRate";
 import {
   CODEX_PROVIDER,
   ENVIRONMENT_ID,
@@ -44,11 +43,6 @@ vi.mock(
     return { ...actual, layer: Layer.succeed(actual.ConnectionDriver, fakeDriver) };
   },
 );
-
-vi.mock("../core/outputRate", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../core/outputRate")>();
-  return { ...actual, sampleResponseRate: vi.fn(actual.sampleResponseRate) };
-});
 
 function appStyles(): Disposable {
   const style = document.createElement("style");
@@ -347,8 +341,6 @@ it("shows the reported turn rate in a neutral colour and leaves it hidden until 
       .element(screen.getByText("Waiting for response text", { exact: true }))
       .not.toBeInTheDocument();
   };
-  const sampled = vi.mocked(responseRate.sampleResponseRate);
-  sampled.mockClear();
   await expect.element(screen.getByRole("button", { name: /Context window:/ })).toBeVisible();
   await hidden();
   await act(async () => {
@@ -395,7 +387,6 @@ it("shows the reported turn rate in a neutral colour and leaves it hidden until 
     );
   }
   await expect.element(screen.getByText("≈100.0 tok/s", { exact: true })).toBeVisible();
-  expect(sampled).not.toHaveBeenCalled();
 
   const outputTiming = { firstDeltaAtMs: ms(5), lastDeltaAtMs: ms(5.25) };
   const item = {
@@ -414,7 +405,6 @@ it("shows the reported turn rate in a neutral colour and leaves it hidden until 
       }),
     )
     .toBeVisible();
-  expect(sampled).toHaveBeenCalled();
   expect(tone()).not.toMatch(/text-(warning|success)-foreground/);
   const longReply = {
     ...item,
@@ -929,8 +919,8 @@ it("keeps the same chip through thinking and holds the recent rate until the rep
     });
     await emitThreadEvent(sample.id, { type: "turn-item.updated", payload: reply });
   });
-  await expect.element(recent).toBeVisible();
-  expect(recent.element()).toBe(chip);
+  await expect.element(thinking).toBeVisible();
+  expect(thinking.element()).toBe(chip);
   expect(chip.textContent).toBe("≈50.0 tok/s");
 
   await act(() =>

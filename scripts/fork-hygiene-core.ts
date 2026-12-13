@@ -1,4 +1,4 @@
-// @effect-diagnostics-next-line nodeBuiltinImport:off -- Policy fingerprints use synchronous Node SHA-256.
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- Policy fingerprints use synchronous Node SHA-256.
 import * as NodeCrypto from "node:crypto";
 
 import * as Effect from "effect/Effect";
@@ -570,13 +570,33 @@ export function extractForkCommentsInAddedLines(
   return [];
 }
 
+function canonicalSuppressionDirectiveAndRule(
+  directive: string,
+  rule: string,
+): readonly [directive: string, rule: string] {
+  if (directive === "@effect-diagnostics" || directive === "@effect-diagnostics-next-line") {
+    const normalizedRule = rule.replace(/:(?:off|warning|error|message|skip-file)$/u, "");
+    if (/^[a-z][A-Za-z0-9]*$/u.test(normalizedRule)) {
+      const kebab = normalizedRule.replace(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`);
+      return [
+        directive === "@effect-diagnostics-next-line"
+          ? "oxlint-disable-next-line"
+          : "oxlint-disable",
+        `effecttsgo/${kebab}`,
+      ];
+    }
+  }
+  return [directive, rule];
+}
+
 export function suppressionKey(entry: {
   readonly path: string;
   readonly directive: string;
   readonly rule: string;
   readonly statementFingerprint: string;
 }): string {
-  return `${entry.path}\0${entry.directive}\0${entry.rule}\0${entry.statementFingerprint}`;
+  const [directive, rule] = canonicalSuppressionDirectiveAndRule(entry.directive, entry.rule);
+  return `${entry.path}\0${directive}\0${rule}\0${entry.statementFingerprint}`;
 }
 
 export function forkCommentKey(entry: {

@@ -87,6 +87,8 @@ const PlannedTaskSchema = Schema.Struct({
   acceptanceIds: Schema.Array(Schema.String),
 });
 
+const ACCEPTANCE_THEN_KEY = "then" as const;
+
 const ContractAndAcceptanceSchema = Schema.Struct({
   apis: Schema.Array(
     Schema.Struct({
@@ -109,7 +111,7 @@ const ContractAndAcceptanceSchema = Schema.Struct({
       id: Schema.String,
       given: Schema.String,
       when: Schema.String,
-      then: Schema.String,
+      [ACCEPTANCE_THEN_KEY]: Schema.String,
     }),
   ),
   smokeAssertions: Schema.Array(SmokeAssertionSchema),

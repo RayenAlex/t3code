@@ -397,8 +397,14 @@ function projectionOf(thread: FakeThread): OrchestrationV2ThreadProjection {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
+const realSetTimeout = globalThis.setTimeout;
+const realClearTimeout = globalThis.clearTimeout;
 // Keyed by thread id: a live thread subscription's queue, for pushing events to it.
 const threadSubscribers = new Map<string, Queue.Queue<OrchestrationV2ThreadStreamItem>>();
+const threadSubscriberWaiters = new Map<
+  string,
+  Set<(queue: Queue.Queue<OrchestrationV2ThreadStreamItem> | null) => void>
+>();
 let terminalMetadataSubscriber: Queue.Queue<TerminalMetadataStreamEvent> | null = null;
 let shellSubscriber: Queue.Queue<OrchestrationV2ShellStreamItem> | null = null;
 let threads: ReadonlyArray<FakeThread> = [];
@@ -524,6 +530,11 @@ const handlers: Record<string, (input: never) => unknown> = {
       ],
       (queue) => {
         threadSubscribers.set(thread.id, queue);
+        const waiters = threadSubscriberWaiters.get(thread.id);
+        if (waiters) {
+          threadSubscriberWaiters.delete(thread.id);
+          for (const resolve of waiters) resolve(queue);
+        }
 
         // A replaced subscription closes after its successor registers.
         return () => {
@@ -680,6 +691,10 @@ export function installFakeEnvironment(
       projects = [project];
       holdCommand = () => false;
       pendingDispatches = [];
+      for (const waiters of threadSubscriberWaiters.values()) {
+        for (const resolve of waiters) resolve(null);
+      }
+      threadSubscriberWaiters.clear();
       publishSnapshots();
     },
   };
@@ -725,7 +740,27 @@ export async function emitThreadEvent(
   threadId: ThreadId,
   event: Pick<ThreadEvent, "type" | "payload">,
 ): Promise<void> {
-  const queue = threadSubscribers.get(threadId);
+  let queue = threadSubscribers.get(threadId);
+  if (!queue) {
+    queue =
+      (await new Promise<Queue.Queue<OrchestrationV2ThreadStreamItem> | null>((resolve) => {
+        let waiters = threadSubscriberWaiters.get(threadId);
+        if (!waiters) {
+          waiters = new Set();
+          threadSubscriberWaiters.set(threadId, waiters);
+        }
+        const onReady = (next: Queue.Queue<OrchestrationV2ThreadStreamItem> | null) => {
+          realClearTimeout(timer);
+          waiters?.delete(onReady);
+          resolve(next);
+        };
+        const timer = realSetTimeout(() => {
+          waiters?.delete(onReady);
+          resolve(threadSubscribers.get(threadId) ?? null);
+        }, 5_000);
+        waiters.add(onReady);
+      })) ?? undefined;
+  }
   if (!queue) throw new Error(`No live subscription for ${threadId}`);
   sequence += 1;
   await Effect.runPromise(

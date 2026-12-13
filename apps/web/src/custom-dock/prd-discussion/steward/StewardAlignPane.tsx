@@ -3,7 +3,13 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, ProjectId, VcsRef } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type EnvironmentId,
+  type ProjectId,
+  type ProviderDriverKind,
+  type VcsRef,
+} from "@t3tools/contracts";
 import { useLocale } from "gt-react";
 import {
   AlertTriangle,
@@ -31,13 +37,21 @@ import {
 import { Switch } from "../../../components/ui/switch";
 import { Textarea } from "../../../components/ui/textarea";
 import { randomUUID } from "../../../lib/utils";
+import { providerInstanceEntriesFor, type ProviderInstanceEntry } from "../../../providerInstances";
 import { useVisibleThreadShells } from "../../../state/entities";
+import { useEnvironmentProviders } from "../../../state/environments";
 import { gitEnvironment } from "../../../state/git";
 import { useEnvironmentQuery } from "../../../state/query";
-import { serverEnvironment } from "../../../state/server";
+import {
+  EMPTY_SERVER_PROVIDERS,
+  primaryServerSettingsAtom,
+  serverEnvironment,
+} from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { vcsEnvironment } from "../../../state/vcs";
 import { useDockCopy } from "../../host/panelContext";
+import { SeatModelPicker } from "../modals/SeatModelPicker";
+import type { ModelSpec } from "../schemas";
 import { WorkflowInstallerCard } from "../views/WorkflowInstallerCard";
 import { CHIEF_STEWARD_BUNDLE } from "../workflow/bundledWorkflow";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
@@ -55,7 +69,12 @@ import {
   type StewardTeamConfig,
   type StewardTier,
 } from "./stewardSchemas";
-import { getActiveSeatCountForTier } from "./stewardSteps";
+import {
+  formatModelShortLabel,
+  getActiveSeatCountForTier,
+  normalizeModelIdentity,
+  toModelKey,
+} from "./stewardSteps";
 import type { StewardActiveGate } from "./useChiefStewardRun";
 
 export interface StewardProjectOption {
@@ -93,6 +112,90 @@ const TIER_RANK: Readonly<Record<StewardTier, number>> = {
 
 const REQUESTED_TIERS: ReadonlyArray<StewardRequestedTier> = ["auto", "small", "medium", "large"];
 const CONCRETE_TIERS: ReadonlyArray<StewardTier> = ["small", "medium", "large"];
+const MAX_DEFAULT_CANDIDATES = 4;
+
+function normalizeCandidateSpec(spec: ModelSpec): ModelSpec {
+  const instanceId = spec.instanceId.trim();
+  const model = spec.model.trim();
+  const options = spec.options?.filter(
+    (entry) =>
+      entry.id.trim() !== "" && (typeof entry.value === "boolean" || entry.value.trim() !== ""),
+  );
+  return {
+    instanceId,
+    model,
+    ...(options !== undefined && options.length > 0 ? { options } : {}),
+  };
+}
+
+function deriveDefaultHeterogeneousCandidates(
+  teamConfig: StewardTeamConfig,
+  providerEntries: ReadonlyArray<ProviderInstanceEntry>,
+): ReadonlyArray<ModelSpec> {
+  const driverByInstance = new Map<string, ProviderDriverKind>(
+    providerEntries.map((entry) => [entry.instanceId, entry.driverKind]),
+  );
+  const coderSpec = teamConfig.coder;
+  const coderKey = coderSpec !== undefined ? toModelKey(coderSpec) : null;
+  const coderIdentity = coderSpec !== undefined ? normalizeModelIdentity(coderSpec) : null;
+  const coderDriver =
+    coderSpec !== undefined ? (driverByInstance.get(coderSpec.instanceId) ?? null) : null;
+
+  const gathered: Array<ModelSpec> = [];
+  for (const seatModel of [
+    teamConfig.auditor,
+    ...teamConfig.reviewers.map((seat) => seat.model),
+    teamConfig.steward,
+  ]) {
+    if (
+      seatModel !== undefined &&
+      seatModel.instanceId.trim() !== "" &&
+      seatModel.model.trim() !== ""
+    ) {
+      gathered.push(normalizeCandidateSpec(seatModel));
+    }
+  }
+  for (const entry of providerEntries) {
+    if (!entry.enabled || entry.models.length === 0) continue;
+    const preferred = entry.models.find((m) => m.isDefault) ?? entry.models[0];
+    if (preferred !== undefined && preferred.slug.trim() !== "") {
+      gathered.push({ instanceId: entry.instanceId, model: preferred.slug });
+    }
+  }
+
+  const pickHeterogeneous = (requireDistinctDriver: boolean): Array<ModelSpec> => {
+    const picked: Array<ModelSpec> = [];
+    const seenKeys = new Set<string>();
+    const seenIdentities = new Set<string>();
+    const seenDrivers = new Set<ProviderDriverKind>();
+    for (const spec of gathered) {
+      if (picked.length >= MAX_DEFAULT_CANDIDATES) break;
+      const key = toModelKey(spec);
+      const identity = normalizeModelIdentity(spec);
+      const driver = driverByInstance.get(spec.instanceId) ?? null;
+      if (coderKey !== null && (key === coderKey || identity === coderIdentity)) continue;
+      if (
+        requireDistinctDriver &&
+        coderDriver !== null &&
+        driver !== null &&
+        driver === coderDriver
+      ) {
+        continue;
+      }
+      if (seenKeys.has(key) || seenIdentities.has(identity)) continue;
+      if (requireDistinctDriver && driver !== null && seenDrivers.has(driver)) continue;
+      picked.push(spec);
+      seenKeys.add(key);
+      seenIdentities.add(identity);
+      if (driver !== null) seenDrivers.add(driver);
+    }
+    return picked;
+  };
+
+  const crossDriver = pickHeterogeneous(true);
+  if (crossDriver.length > 0) return crossDriver;
+  return pickHeterogeneous(false);
+}
 
 const SCOPE_SIGNAL_LABELS = {
   zh: {
@@ -234,6 +337,10 @@ export function StewardAlignPane({
   const locale = useLocale();
   const isZh = locale.split("-")[0] === "zh";
   const visibleThreads = useVisibleThreadShells(composingNew && environmentId !== null);
+  const providersByEnv = useEnvironmentProviders();
+  const envSettings = useAtomValue(
+    environmentId ? serverEnvironment.settingsValueAtom(environmentId) : primaryServerSettingsAtom,
+  );
   const canStart = useAtomValue(serverEnvironment.startWorkflowRun.permissionAtom(environmentId));
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
@@ -249,6 +356,12 @@ export function StewardAlignPane({
 
   const [requirement, setRequirement] = useState("");
   const [internalTier, setInternalTier] = useState<StewardRequestedTier>("auto");
+  const [fastMode, setFastMode] = useState(false);
+  const [customCandidates, setCustomCandidates] = useState<ReadonlyArray<ModelSpec> | null>(null);
+  const [draftCandidate, setDraftCandidate] = useState<ModelSpec | undefined>(undefined);
+  const [trackedCandidateEnvId, setTrackedCandidateEnvId] = useState<EnvironmentId | null>(
+    environmentId,
+  );
   const [skipAlignConfirm, setSkipAlignConfirm] = useState(false);
   const [baseBranchOverride, setBaseBranchOverride] = useState<{
     readonly projectRoot: string;
@@ -274,6 +387,12 @@ export function StewardAlignPane({
   const [gateError, setGateError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  if (trackedCandidateEnvId !== environmentId) {
+    setTrackedCandidateEnvId(environmentId);
+    setCustomCandidates(null);
+    setDraftCandidate(undefined);
+  }
+
   if (trackedAlignGateKey !== alignGateKey) {
     setTrackedAlignGateKey(alignGateKey);
     setOverrideTier(null);
@@ -296,6 +415,16 @@ export function StewardAlignPane({
   const selectedProject =
     projects.find((p) => p.workspaceRoot === selectedProjectRoot) ?? projects[0] ?? null;
   const activeCwd = selectedProject?.workspaceRoot ?? "";
+  const providerEntries =
+    environmentId !== null
+      ? providerInstanceEntriesFor(
+          providersByEnv.get(environmentId) ?? EMPTY_SERVER_PROVIDERS,
+          envSettings ?? DEFAULT_SERVER_SETTINGS,
+          selectedProject?.id ?? null,
+        )
+      : [];
+  const defaultCandidates = deriveDefaultHeterogeneousCandidates(teamConfig, providerEntries);
+  const effectiveCandidates = customCandidates ?? defaultCandidates;
 
   const vcsStatusQuery = useEnvironmentQuery(
     composingNew && environmentId !== null && activeCwd !== ""
@@ -389,6 +518,7 @@ export function StewardAlignPane({
     setStartError(null);
 
     const safeBaseRef = sanitizeBranchName(rawBaseBranchInput);
+    const serializedCandidates = effectiveCandidates.map(normalizeCandidateSpec);
     const result = await startRun({
       environmentId,
       input: {
@@ -399,6 +529,8 @@ export function StewardAlignPane({
           requirement: requirement.trim(),
           project: selectedProject.workspaceRoot,
           requestedTier,
+          fastMode,
+          ...(serializedCandidates.length > 0 ? { candidates: serializedCandidates } : {}),
           ...(safeBaseRef !== null ? { baseRef: safeBaseRef } : {}),
           ...(startFromOrigin ? { startFromOrigin: true } : {}),
           ...(requestedTier === "small" && skipAlignConfirm ? { skipAlignConfirm: true } : {}),
@@ -434,6 +566,7 @@ export function StewardAlignPane({
     setRequirement("");
     setAttachedThreads([]);
     setAttachedFiles([]);
+    setDraftCandidate(undefined);
     onStartedRun(result.value.runId);
   };
 
@@ -571,6 +704,149 @@ export function StewardAlignPane({
               <p className="pl-6 text-xs text-muted-foreground">{copy.stewardSkipAlignFloorHint}</p>
             </div>
           )}
+
+          <div
+            data-steward-fast-mode-section=""
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5"
+          >
+            <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium text-foreground">
+              <Switch
+                size="sm"
+                data-steward-fast-mode-switch=""
+                checked={fastMode}
+                disabled={starting}
+                onCheckedChange={(checked) => setFastMode(Boolean(checked))}
+              />
+              <span>{copy.stewardFastModeLabel}</span>
+            </label>
+            <span className="text-xs text-muted-foreground">{copy.stewardFastModeHint}</span>
+          </div>
+
+          <div
+            data-steward-candidates-section=""
+            className="flex flex-col gap-2 rounded-lg border border-border bg-background p-3.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-muted-foreground">
+                  {copy.stewardCandidatesLabel}
+                </span>
+                <Badge
+                  size="sm"
+                  variant="outline"
+                  data-steward-candidates-mode={
+                    customCandidates === null ? "auto_heterogeneous" : "custom"
+                  }
+                >
+                  {customCandidates === null
+                    ? copy.stewardCandidatesDefaultBadge
+                    : copy.stewardCandidatesCustomBadge}
+                </Badge>
+              </div>
+              <div className="flex items-center gap-1.5">
+                {customCandidates !== null && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-steward-candidates-reset=""
+                    disabled={starting}
+                    onClick={() => {
+                      setCustomCandidates(null);
+                      setDraftCandidate(undefined);
+                    }}
+                  >
+                    {copy.stewardCandidatesResetBtn}
+                  </Button>
+                )}
+                {effectiveCandidates.length > 0 && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    data-steward-candidates-clear=""
+                    disabled={starting}
+                    onClick={() => {
+                      setCustomCandidates([]);
+                      setDraftCandidate(undefined);
+                    }}
+                  >
+                    {copy.stewardCandidatesClearBtn}
+                  </Button>
+                )}
+              </div>
+            </div>
+
+            <p className="text-xs text-muted-foreground">{copy.stewardCandidatesHint}</p>
+
+            {effectiveCandidates.length > 0 ? (
+              <div data-steward-candidates-list="" className="flex flex-wrap items-center gap-1.5">
+                {effectiveCandidates.map((spec) => {
+                  const key = toModelKey(spec);
+                  const chipAttr = `${spec.instanceId}::${spec.model}`;
+                  return (
+                    <Badge
+                      key={key}
+                      size="sm"
+                      variant="secondary"
+                      data-steward-candidate-chip={chipAttr}
+                    >
+                      <span>{formatModelShortLabel(spec, spec.model)}</span>
+                      <button
+                        type="button"
+                        aria-label={copy.stewardCandidatesRemoveAria}
+                        data-steward-candidate-remove={chipAttr}
+                        disabled={starting}
+                        onClick={() => {
+                          setCustomCandidates(
+                            effectiveCandidates.filter((item) => toModelKey(item) !== key),
+                          );
+                          if (draftCandidate !== undefined && toModelKey(draftCandidate) === key) {
+                            setDraftCandidate(undefined);
+                          }
+                        }}
+                        className="ml-1 inline-flex items-center text-muted-foreground hover:text-foreground"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    </Badge>
+                  );
+                })}
+              </div>
+            ) : (
+              <span data-steward-candidates-empty="" className="text-xs text-muted-foreground">
+                {copy.stewardCandidatesEmpty}
+              </span>
+            )}
+
+            <div className="max-w-xs" data-steward-candidates-picker="">
+              <SeatModelPicker
+                environmentId={environmentId}
+                projectId={selectedProject?.id ?? null}
+                workspaceCwd={selectedProject?.workspaceRoot ?? null}
+                value={draftCandidate}
+                allowClear
+                size="xs"
+                disabled={starting}
+                placeholder={copy.stewardCandidatesAddPlaceholder}
+                ariaLabel={copy.stewardCandidatesLabel}
+                onChange={(picked) => {
+                  setDraftCandidate(picked);
+                  if (picked === undefined) return;
+                  const normalized = normalizeCandidateSpec(picked);
+                  const pickedKey = toModelKey(normalized);
+                  const nextList = effectiveCandidates.some(
+                    (item) => toModelKey(item) === pickedKey,
+                  )
+                    ? effectiveCandidates.map((item) =>
+                        toModelKey(item) === pickedKey ? normalized : item,
+                      )
+                    : [...effectiveCandidates, normalized];
+                  setCustomCandidates(nextList);
+                }}
+              />
+            </div>
+          </div>
 
           {selectedProject !== null && (
             <div

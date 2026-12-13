@@ -260,7 +260,16 @@ it.effect("a restarted turn there gives the result of the turn that continued it
 it.effect("a turn someone stopped there is stopped, and a refused link fails at once", () =>
   Effect.gen(function* () {
     const stopped = peer({
-      t3_thread_wait: [{ ...waited, timedOut: false }],
+      t3_thread_wait: [
+        { ...waited, timedOut: false },
+        {
+          threadId: "thread-1",
+          runId: "turn-1",
+          status: "interrupted",
+          timedOut: false,
+          resultRun: { runId: "turn-1", status: "interrupted" },
+        },
+      ],
       t3_thread_read: [run("interrupted")],
       t3_thread_interrupt: [{ threadId: "thread-1", runId: "turn-1", status: "interrupted" }],
     });
@@ -272,13 +281,21 @@ it.effect("a turn someone stopped there is stopped, and a refused link fails at 
     );
     assert.deepStrictEqual(result, { ending: "stopped", detail: "interrupted", reply: "" });
     // Stopping names the step's turn, so a person's turn on that thread keeps going.
-    yield* Effect.provide(
+    const outcome = yield* Effect.provide(
       Effect.flatMap(WorkflowAgentLinks.make, (links) =>
         links.interrupt("thread-1", "env-b", "turn-1"),
       ),
       stopped.layer,
     );
-    assert.deepInclude(stopped.calls.at(-1)?.arguments, { threadId: "thread-1", runId: "turn-1" });
+    assert.strictEqual(outcome, "ended");
+    const interruptCall = stopped.calls.find((call) => call.tool === "t3_thread_interrupt");
+    assert.deepInclude(interruptCall?.arguments, { threadId: "thread-1", runId: "turn-1" });
+    assert.notProperty(interruptCall?.arguments, "stop");
+    assert.deepInclude(stopped.calls.at(-1)?.arguments, {
+      threadId: "thread-1",
+      runId: "turn-1",
+      untilDelegatedWorkSettled: true,
+    });
 
     const revoked = peer({
       t3_thread_wait: [
@@ -378,4 +395,110 @@ it.effect("a cancellation stop asks once and distinguishes missing turns from li
       assert.lengthOf(there.calls, 1);
     }
   }),
+);
+
+it.effect(
+  "interrupt_requested only returns stopped after descendant-settled terminal receipt",
+  () =>
+    Effect.gen(function* () {
+      const there = peer({
+        t3_thread_interrupt: [
+          { threadId: "thread-1", runId: "turn-2", status: "interrupt_requested" },
+        ],
+        t3_thread_wait: [
+          {
+            threadId: "thread-1",
+            runId: "turn-2",
+            status: "interrupted",
+            timedOut: false,
+            resultRun: { runId: "turn-2", status: "interrupted" },
+          },
+        ],
+      });
+      const outcome = yield* Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+        links.interrupt("thread-1", "env-b", "turn-1"),
+      ).pipe(Effect.provide(there.layer));
+      assert.strictEqual(outcome, "stopped");
+      assert.deepStrictEqual(
+        there.calls.map((call) => call.tool),
+        ["t3_thread_interrupt", "t3_thread_wait"],
+      );
+      assert.deepInclude(there.calls[1]?.arguments, {
+        threadId: "thread-1",
+        runId: "turn-2",
+        untilDelegatedWorkSettled: true,
+      });
+    }),
+);
+
+it.effect("interrupt_requested fails closed when termination confirmation times out", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      t3_thread_interrupt: [
+        { threadId: "thread-1", runId: "turn-1", status: "interrupt_requested" },
+      ],
+      t3_thread_wait: [
+        { threadId: "thread-1", runId: "turn-1", status: "running", timedOut: true },
+      ],
+    });
+    const error = yield* Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+      links.interrupt("thread-1", "env-b", "turn-1"),
+    ).pipe(Effect.provide(there.layer), Effect.flip);
+    assert.match(error.reason, /Timed out confirming termination/);
+    assert.notStrictEqual(error.final, true);
+  }),
+);
+
+it.effect("interrupt fails closed when peer omits descendant-settled resultRun", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      t3_thread_interrupt: [
+        { threadId: "thread-1", runId: "turn-1", status: "interrupt_requested" },
+      ],
+      t3_thread_wait: [
+        { threadId: "thread-1", runId: "turn-1", status: "interrupted", timedOut: false },
+      ],
+    });
+    const error = yield* Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+      links.interrupt("thread-1", "env-b", "turn-1"),
+    ).pipe(Effect.provide(there.layer), Effect.flip);
+    assert.match(error.reason, /did not confirm descendant termination/);
+    assert.notStrictEqual(error.final, true);
+  }),
+);
+
+it.effect("interrupt fails closed when already-terminal parent still has running descendants", () =>
+  Effect.gen(function* () {
+    const there = peer({
+      t3_thread_interrupt: [{ threadId: "thread-1", runId: "turn-1", status: "completed" }],
+      t3_thread_wait: [
+        { threadId: "thread-1", runId: "turn-1", status: "completed", timedOut: true },
+      ],
+    });
+    const error = yield* Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+      links.interrupt("thread-1", "env-b", "turn-1"),
+    ).pipe(Effect.provide(there.layer), Effect.flip);
+    assert.match(error.reason, /Timed out confirming termination/);
+  }),
+);
+
+it.effect(
+  "whole-thread interrupt requests stop with descendants and accepts idle empty thread",
+  () =>
+    Effect.gen(function* () {
+      const there = peer({
+        t3_thread_interrupt: [{ threadId: "thread-1", runId: null, status: "no_active_run" }],
+        t3_thread_wait: [{ threadId: "thread-1", runId: null, status: "idle", timedOut: false }],
+      });
+      const outcome = yield* Effect.flatMap(WorkflowAgentLinks.make, (links) =>
+        links.interrupt("thread-1", "env-b"),
+      ).pipe(Effect.provide(there.layer));
+      assert.strictEqual(outcome, "ended");
+      assert.deepInclude(there.calls[0]?.arguments, { threadId: "thread-1", stop: true });
+      assert.deepInclude(there.calls[1]?.arguments, {
+        threadId: "thread-1",
+        untilDelegatedWorkSettled: true,
+      });
+      assert.notProperty(there.calls[1]?.arguments, "runId");
+    }),
 );

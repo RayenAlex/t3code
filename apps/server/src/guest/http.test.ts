@@ -90,7 +90,9 @@ it.effect(
         }),
       );
       const result = yield* Effect.exit(
-        GuestHttp.readSubmission.pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, request)),
+        GuestHttp.readSubmission.pipe(
+          Effect.provideService(HttpServerRequest.HttpServerRequest, request),
+        ),
       );
       assert.isTrue(Exit.isFailure(result));
       if (Exit.isFailure(result)) {

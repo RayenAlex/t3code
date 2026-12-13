@@ -383,6 +383,12 @@ export const readManagedProjectMemoryFile = Effect.fn(
       );
 
       const stat = yield* handle.stat.pipe(
+        Effect.tapError((cause) =>
+          Effect.logDebug("Failed to stat managed project memory file.", {
+            projectId: input.projectId,
+            cause,
+          }),
+        ),
         Effect.mapError(
           () =>
             new ProjectMemoryError({
@@ -412,6 +418,12 @@ export const readManagedProjectMemoryFile = Effect.fn(
       const readChunkSize = Math.min(65_536, PROJECT_MEMORY_MAX_IMPORT_BYTES + 1);
       while (true) {
         const nextChunk = yield* handle.readAlloc(readChunkSize).pipe(
+          Effect.tapError((cause) =>
+            Effect.logDebug("Failed to read chunk from managed project memory file.", {
+              projectId: input.projectId,
+              cause,
+            }),
+          ),
           Effect.mapError(
             () =>
               new ProjectMemoryError({
@@ -483,6 +495,12 @@ export const deleteManagedProjectMemoryFile = Effect.fn(
 
   const stat = yield* input.fileSystem.lstat(resolved.targetPath).pipe(
     Effect.catchIf(isNotFoundError, () => Effect.succeed(null)),
+    Effect.tapError((cause) =>
+      Effect.logDebug("Failed to lstat managed project memory file for removal.", {
+        projectId: input.projectId,
+        cause,
+      }),
+    ),
     Effect.mapError(
       () =>
         new ProjectMemoryError({

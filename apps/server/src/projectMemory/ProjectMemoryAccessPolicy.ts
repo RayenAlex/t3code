@@ -717,6 +717,11 @@ const make = Effect.gen(function* () {
       }
 
       const localEnvironmentId = yield* resolveLocalEnvironmentId().pipe(
+        Effect.tapError((cause) =>
+          Effect.logDebug("Failed to resolve local environment identity for project memory MCP.", {
+            cause,
+          }),
+        ),
         Effect.mapError(
           () =>
             new OrchestratorMcpFailure({
@@ -762,6 +767,12 @@ const make = Effect.gen(function* () {
       }
 
       const attribution = yield* resolveThreadEffectiveProject(scope.thread.threadId).pipe(
+        Effect.tapError((cause) =>
+          Effect.logDebug(
+            "Failed to resolve calling thread project attribution for project memory MCP.",
+            { cause },
+          ),
+        ),
         Effect.mapError(
           () =>
             new OrchestratorMcpFailure({

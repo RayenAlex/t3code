@@ -529,7 +529,7 @@ const makeWithOptions = Effect.fn("SafeDataService.make")(function* (
         Stream.ensuring(closeRequest),
       );
       return { status, headers, body } satisfies SafeDataForwardResponse;
-    }).pipe(Effect.onExit((exit) => (Exit.isFailure(exit) ? closeRequest : Effect.void)));
+    }).pipe(Effect.onError(() => closeRequest));
   });
 
   const initial = yield* readSettings;
