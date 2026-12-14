@@ -72,6 +72,7 @@ const descriptor = {
     sideChats: true,
     freshContext: true,
     gitRemoteAuthResume: true,
+    worktreeLaunchWithoutBaseRef: true,
     fileAttachments: { maxUploadBytes: 10_000_000 },
   },
 };

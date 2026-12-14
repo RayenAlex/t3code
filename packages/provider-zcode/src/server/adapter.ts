@@ -6,7 +6,7 @@ import {
   type SelfInvocation,
 } from "@t3tools/shared/nodeRuntime";
 import { type ModelSelection, type OrchestrationV2ProviderCapabilities } from "@t3tools/contracts";
-import { ZcodeSettings } from "../settings.ts";
+import type { ZcodeSettings } from "../settings.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
@@ -49,8 +49,6 @@ import {
   zcodePermissionDisposition,
   type ZcodeResolvedPaths,
 } from "./acpSupport.ts";
-
-const DEFAULT_ZCODE_SETTINGS = Schema.decodeSync(ZcodeSettings)({});
 
 const ZCODE_TASK_PROGRESS_INSTRUCTIONS = `<task_progress_reporting>
 T3 Code's Task Coordination panel shows your live progress from \`TodoWrite\`. Whenever a request involves more than a trivial 1-2 step reply (including multi-file or multi-repo research, analysis, planning, or implementation with 3+ steps), call \`TodoWrite\` before your main work with 3-8 concise steps (first step \`in_progress\`), update step statuses as you advance, and mark all steps \`completed\` before your final reply. Skip only for simple 1-2 step questions or trivial single edits.
@@ -186,9 +184,6 @@ export const makeZcodeAdapterV2Driver = (): ProviderAdapterDriver<
   ZcodeSettings,
   ZcodeAdapterV2DriverEnv
 > => ({
-  driverKind: ZCODE_DRIVER_KIND,
-  configSchema: ZcodeSettings,
-  defaultConfig: (): ZcodeSettings => DEFAULT_ZCODE_SETTINGS,
   create: Effect.fn("ZcodeAdapterV2Driver.create")(
     function* (input: ProviderAdapterDriverCreateInput<ZcodeSettings>) {
       const hostEnvironment = yield* HostProcess.Environment;

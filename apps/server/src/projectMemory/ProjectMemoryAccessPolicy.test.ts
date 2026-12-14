@@ -28,6 +28,7 @@ import {
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
+import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
@@ -1199,6 +1200,7 @@ it.effect(
         ),
         ProjectMemoryService.layer.pipe(Layer.provide(layerSettings)),
         FeatureFlags.layerTest(),
+        McpProviderSessions.layer,
         ThreadViewers.layer,
         Layer.mock(BuiltInDrivers.SourceControlDrivers)({ kinds: [], loaded: () => [] }),
         Layer.mock(DocumentText.DocumentText)({}),

@@ -276,8 +276,17 @@ describe("P2B-2 SeatModelPicker, NewDiscussionModal & RoleLibraryView", () => {
     await userEvent.click(reviewerTrigger);
     await page.getByRole("button", { name: "All", exact: true }).click();
     await page.getByRole("option", { name: /Claude Opus 5\.5/ }).click();
-    await page.getByRole("button", { name: "Ultracode" }).click();
-    await page.getByRole("button", { name: "Done", exact: true }).click();
+    await expect.element(page.getByRole("slider", { name: "Reasoning effort" })).toHaveFocus();
+    await userEvent.tab();
+    const ultracode = page.getByRole("button", { name: "Ultracode" });
+    await expect.element(ultracode).toHaveFocus();
+    await userEvent.keyboard("{Space}");
+    await expect.element(ultracode).toHaveAttribute("aria-pressed", "true");
+    await userEvent.tab();
+    await expect.element(page.getByRole("button", { name: "Clear model" })).toHaveFocus();
+    await userEvent.tab();
+    await expect.element(page.getByRole("button", { name: "Done", exact: true })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
 
     await waitForSelector("[data-prd-model-switch-banner='changed']");
     const changedBadge = await waitForSelector("[data-prd-model-switch-changed='reviewer']");

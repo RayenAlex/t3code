@@ -11,7 +11,11 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
+import type { ChatAttachment } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { extractedTextPath } from "../attachmentPaths.ts";
+import { attachmentFileExtension, resolveAttachmentPath } from "../attachmentStore.ts";
+import * as ServerConfig from "../config.ts";
 
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -40,8 +44,9 @@ export const resolveExtractedTextPath = Effect.fn("DocumentText.resolveExtracted
     const extension = path.split(".").at(-1)?.toLowerCase();
     if (!extension || !extensions.has(extension)) return;
     const fs = yield* FileSystem.FileSystem;
-    return yield* fs.exists(path + ".txt").pipe(
-      Effect.map((exists) => (exists ? path + ".txt" : undefined)),
+    const sidecar = extractedTextPath(path);
+    return yield* fs.exists(sidecar).pipe(
+      Effect.map((exists) => (exists ? sidecar : undefined)),
       Effect.orElseSucceed(() => undefined),
     );
   },
@@ -53,6 +58,30 @@ export class DocumentText extends Context.Service<
     readonly ensure: (path: string) => Effect.Effect<string | undefined>;
   }
 >()("t3/provider/DocumentText") {}
+
+export const makeRtfAttachmentPreparer = Effect.fn("DocumentText.makeRtfAttachmentPreparer")(
+  function* () {
+    const storage = yield* Effect.all({
+      config: Effect.serviceOption(ServerConfig.ServerConfig),
+      documents: Effect.serviceOption(DocumentText),
+    }).pipe(Effect.map(Option.all));
+    return (attachments: readonly ChatAttachment[]) => {
+      if (Option.isNone(storage)) return Effect.void;
+      const { config, documents } = storage.value;
+      return Effect.forEach(
+        attachments,
+        (attachment) => {
+          if (attachment.type !== "file" || attachmentFileExtension(attachment.name) !== ".rtf") {
+            return Effect.void;
+          }
+          const path = resolveAttachmentPath({ attachmentsDir: config.attachmentsDir, attachment });
+          return path ? documents.ensure(path) : Effect.void;
+        },
+        { discard: true },
+      );
+    };
+  },
+);
 
 const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -72,7 +101,7 @@ const make = Effect.gen(function* () {
   );
   const extract = Effect.fn("DocumentText.extract")(function* (path: string) {
     const extension = path.split(".").at(-1)!.toLowerCase();
-    const sidecar = `${path}.txt`;
+    const sidecar = extractedTextPath(path);
     if (yield* fs.exists(sidecar)) return sidecar;
     if ((failed.get(path) ?? 0) > clock.currentTimeMillisUnsafe()) return;
     const info = yield* fs.stat(path);
@@ -133,7 +162,7 @@ const make = Effect.gen(function* () {
       if (isSpreadsheetProtectedBySettings(safeData, path)) return;
       const extension = path.split(".").at(-1)?.toLowerCase();
       if (!extension || !extensions.has(extension)) return;
-      const sidecar = `${path}.txt`;
+      const sidecar = extractedTextPath(path);
       if (yield* fs.exists(sidecar)) return sidecar;
       return yield* Cache.get(extracting, path);
     },
