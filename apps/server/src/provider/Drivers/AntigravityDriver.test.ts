@@ -31,7 +31,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { HttpClient } from "effect/http";
+import { HttpClient, HttpClientResponse } from "effect/http";
 
 import * as BackgroundPolicy from "../../background/BackgroundPolicy.ts";
 import * as ServerConfig from "../../config.ts";
@@ -190,8 +190,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
       [
         "#!/bin/sh",
         usageStdout === undefined
-          ? `if [ "$1" = "usage" ]; then echo 'Error: unexpected argument "usage".' >&2; exit 1; fi`
-          : `if [ "$1" = "usage" ]; then printf '%s\\n' ${shellQuote(usageStdout)}; exit 0; fi`,
+          ? `if [ "$3" = "usage" ]; then echo 'Error: unexpected argument "usage".' >&2; exit 1; fi`
+          : `if [ "$3" = "usage" ]; then printf '%s\\n' ${shellQuote(usageStdout)}; exit 0; fi`,
         ...(options.loginRequired
           ? [`printf '%s\\n' ${shellQuote(ANTIGRAVITY_AUTH_STDOUT_PREFIX + authorizationUrl)}`]
           : []),
@@ -394,7 +394,11 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     yield* fs.writeFileString(
       tokenPath,
       JSON.stringify({
-        token: { access_token: "fixture-token", refresh_token: "fixture-refresh" },
+        token: {
+          access_token: "fixture-token",
+          refresh_token: "fixture-refresh",
+          expiry: "2099-01-01T00:00:00Z",
+        },
         auth_method: "oauth-personal",
         id_token_email: "person@example.com",
       }),
@@ -447,9 +451,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     for (const launch of launches) {
       yield* launch.handle.exitCode.pipe(Effect.ignore);
       expect(yield* launch.handle.isRunning).toBe(false);
-      // `agy usage` keeps its home so later reads reuse the copied token.
-      if (launch.cwd && launch.args[0] !== "usage")
-        expect(yield* fs.exists(launch.cwd)).toBe(false);
+      if (launch.cwd) expect(yield* fs.exists(launch.cwd)).toBe(false);
       if (launch.shadow && launch.profileDirectory) {
         expect(yield* fs.exists(launch.profileDirectory)).toBe(false);
       }
@@ -1950,7 +1952,7 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       const snapshot = yield* usageLimitsMatching(h);
       expect(snapshot.usageLimits?.needsUsageAccess).toBe(true);
       expect(snapshot.auth.email).toBeUndefined();
-      expect(h.launches.filter((launch) => launch.args[0] === "usage")).toEqual([]);
+      expect(h.launches.filter((launch) => launch.args.includes("usage"))).toEqual([]);
       yield* h.assertClosed;
     }),
   );
@@ -1967,7 +1969,63 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
       expect(snapshot.usageLimits?.unavailable?.reason).toBe("unsupported");
       expect(snapshot.usageLimits?.needsUsageAccess).toBeUndefined();
       expect(snapshot.auth.email).toBeUndefined();
-      expect(h.launches.filter((launch) => launch.args[0] === "usage")).toEqual([]);
+      expect(h.launches.filter((launch) => launch.args.includes("usage"))).toEqual([]);
+      yield* h.assertClosed;
+    }),
+  );
+  it.effect.skipIf(windowsHost)("stops reading usage as soon as usage access is denied", () =>
+    Effect.gen(function* () {
+      let allowed = true;
+      let quotaReads = 0;
+      const usageHttpClient = HttpClient.make((request) =>
+        Effect.sync(() => {
+          if (request.url.endsWith("/userinfo")) {
+            return HttpClientResponse.fromWeb(request, Response.json({ id: "google-user-1" }));
+          }
+          if (request.url.endsWith(":retrieveUserQuotaSummary")) {
+            quotaReads += 1;
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json({
+                groups: [
+                  {
+                    displayName: "Gemini Models",
+                    buckets: [
+                      {
+                        bucketId: "gemini-weekly",
+                        window: "weekly",
+                        remainingFraction: 0.5,
+                      },
+                    ],
+                  },
+                ],
+              }),
+            );
+          }
+          return HttpClientResponse.fromWeb(request, Response.json({}));
+        }),
+      );
+      const h = yield* makeHarness({
+        usageAccess: Effect.sync(() => allowed),
+        signedIn: true,
+        usageVersion: "1.5.22",
+      }).pipe(Effect.provideService(HttpClient.HttpClient, usageHttpClient));
+      const before = yield* usageLimitsMatching(h);
+      expect(before.usageLimits?.windows.map((window) => window.id)).toEqual(["gemini-weekly"]);
+      expect(before.auth.email).toBe("person@example.com");
+      const readsBeforeDeny = quotaReads;
+      expect(readsBeforeDeny).toBeGreaterThan(0);
+
+      allowed = false;
+      // A failed health check cannot publish limits, so it must not be what clears them.
+      h.controls.failResolution = true;
+      // What the registry runs when the permission changes; the clock stays inside the throttle.
+      yield* h.instance.snapshot.refreshUsage!({ fresh: true });
+      const after = yield* usageLimitsMatching(h, (limits) => limits.needsUsageAccess === true);
+      expect(after.usageLimits?.windows).toEqual([]);
+      expect(after.auth.email).toBeUndefined();
+      expect(quotaReads).toBe(readsBeforeDeny);
+      expect(h.launches.filter((launch) => launch.args.includes("usage"))).toEqual([]);
       yield* h.assertClosed;
     }),
   );

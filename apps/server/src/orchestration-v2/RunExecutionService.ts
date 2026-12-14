@@ -2242,7 +2242,7 @@ export const layer: Layer.Layer<
           yield* trackChildLifecycle(event, deliveredEvent !== null);
           yield* scheduleIdleFlush;
         });
-        const providerEventFiber = yield* eventSink
+        const consumeEvents = eventSink
           .consumeProviderEvents(
             eventSubscription.events.pipe(
               Stream.merge(Stream.fromQueue(idleFlushTicks), { haltStrategy: "left" }),
@@ -2531,7 +2531,6 @@ export const layer: Layer.Layer<
             ),
             Effect.ensuring(endPreviewActivity),
             Effect.ensuring(eventSubscription.close),
-            Effect.forkDetach,
           );
 
         // A provider turn is a sign that the session is still alive. Keep
@@ -2543,36 +2542,87 @@ export const layer: Layer.Layer<
             message: "Failed to refresh MCP credential liveness.",
           }),
         );
-        yield* touchMcpCredential;
-        const appContext = yield* McpAppModelContext.forProvider(
-          mcpAppModelContext,
-          input.run.threadId,
+        // Install the consumer's finalizers before Stop can interrupt startup. Once we
+        // submit the turn, the consumer must outlive the startup worker.
+        const prepared = yield* Effect.acquireUseRelease(
+          Effect.forkDetach(consumeEvents, { startImmediately: true }),
+          (providerEventFiber) =>
+            Effect.gen(function* () {
+              yield* touchMcpCredential;
+              const appContext = yield* McpAppModelContext.forProvider(
+                mcpAppModelContext,
+                input.run.threadId,
+              );
+              yield* TurnMemoryDelivery.handleTurnMemoryClearSlashCommand(turnMemoryDeps, {
+                projectId: input.appThread.projectId,
+                threadId: input.run.threadId,
+                providerThread: input.providerThread,
+                message: input.message,
+              });
+              const preparedTurnMemory = yield* TurnMemoryDelivery.prepareTurnMemoryDelivery(
+                turnMemoryDeps,
+                {
+                  projectId: input.appThread.projectId,
+                  threadId: input.run.threadId,
+                  runId: input.run.id,
+                  providerThread: input.providerThread,
+                  session: input.session,
+                  message: input.message,
+                  freshContext: input.run.freshContext === true,
+                  resume: input.resume === true,
+                  markInFlight: true,
+                },
+              );
+              yield* Ref.set(preparedTurnMemoryRef, preparedTurnMemory);
+              const combinedAppContext = TurnMemoryDelivery.mergeTurnMemoryIntoAppContext(
+                appContext,
+                preparedTurnMemory,
+              );
+              // Ingestion can settle the run during the context read. A failed
+              // ownership read fails the start below.
+              const shouldStart =
+                input.shouldStartProviderTurn === undefined
+                  ? Exit.succeed(true)
+                  : yield* Effect.exit(input.shouldStartProviderTurn());
+              if (Exit.isSuccess(shouldStart) && !shouldStart.value) return null;
+              return { providerEventFiber, combinedAppContext, shouldStart };
+            }),
+          (fiber, exit) =>
+            Exit.isFailure(exit) || exit.value === null
+              ? Effect.gen(function* () {
+                  const preparedTurnMemory = yield* Ref.get(preparedTurnMemoryRef);
+                  if (preparedTurnMemory !== null) {
+                    if (
+                      preparedTurnMemory.project.mutatedToPending ||
+                      preparedTurnMemory.user.mutatedToPending
+                    ) {
+                      yield* TurnMemoryDelivery.rollbackPreparedTurnMemoryPending(turnMemoryDeps, {
+                        projectId: input.appThread.projectId,
+                        threadId: input.run.threadId,
+                        providerThread: input.providerThread,
+                        prepared: preparedTurnMemory,
+                      });
+                    } else if (
+                      TurnMemoryDelivery.isMemoryEligibleTurn({
+                        message: input.message,
+                        resume: input.resume,
+                      })
+                    ) {
+                      yield* TurnMemoryDelivery.settleTurnMemoryDelivery(turnMemoryDeps, {
+                        projectId: input.appThread.projectId,
+                        threadId: input.run.threadId,
+                        providerThread: input.providerThread,
+                        deliveryState: "dropped",
+                        prepared: preparedTurnMemory,
+                        onlyIfCurrentStateIn: ["pending"],
+                      });
+                    }
+                  }
+                }).pipe(Effect.ensuring(Fiber.interrupt(fiber)))
+              : Effect.void,
         );
-        yield* TurnMemoryDelivery.handleTurnMemoryClearSlashCommand(turnMemoryDeps, {
-          projectId: input.appThread.projectId,
-          threadId: input.run.threadId,
-          providerThread: input.providerThread,
-          message: input.message,
-        });
-        const preparedTurnMemory = yield* TurnMemoryDelivery.prepareTurnMemoryDelivery(
-          turnMemoryDeps,
-          {
-            projectId: input.appThread.projectId,
-            threadId: input.run.threadId,
-            runId: input.run.id,
-            providerThread: input.providerThread,
-            session: input.session,
-            message: input.message,
-            freshContext: input.run.freshContext === true,
-            resume: input.resume === true,
-            markInFlight: true,
-          },
-        );
-        yield* Ref.set(preparedTurnMemoryRef, preparedTurnMemory);
-        const combinedAppContext = TurnMemoryDelivery.mergeTurnMemoryIntoAppContext(
-          appContext,
-          preparedTurnMemory,
-        );
+        if (prepared === null) return;
+        const { providerEventFiber, combinedAppContext, shouldStart } = prepared;
         const turnInput = {
           appThread: input.appThread,
           threadId: input.run.threadId,
@@ -2598,42 +2648,6 @@ export const layer: Layer.Layer<
             ? {}
             : { readLatestProviderTurnOrdinal: input.readLatestProviderTurnOrdinal }),
         };
-        // Check after the context read: ingestion can settle the run while
-        // it awaits. A failed ownership read fails the start below.
-        const shouldStart =
-          input.shouldStartProviderTurn === undefined
-            ? Exit.succeed(true)
-            : yield* Effect.exit(input.shouldStartProviderTurn());
-        if (Exit.isSuccess(shouldStart) && !shouldStart.value) {
-          if (
-            preparedTurnMemory.project.mutatedToPending ||
-            preparedTurnMemory.user.mutatedToPending
-          ) {
-            yield* TurnMemoryDelivery.rollbackPreparedTurnMemoryPending(turnMemoryDeps, {
-              projectId: input.appThread.projectId,
-              threadId: input.run.threadId,
-              providerThread: input.providerThread,
-              prepared: preparedTurnMemory,
-            });
-          } else if (
-            TurnMemoryDelivery.isMemoryEligibleTurn({
-              message: input.message,
-              resume: input.resume,
-            })
-          ) {
-            yield* TurnMemoryDelivery.settleTurnMemoryDelivery(turnMemoryDeps, {
-              projectId: input.appThread.projectId,
-              threadId: input.run.threadId,
-              providerThread: input.providerThread,
-              deliveryState: "dropped",
-              prepared: preparedTurnMemory,
-              onlyIfCurrentStateIn: ["pending"],
-            });
-          }
-          yield* Fiber.interrupt(providerEventFiber);
-          return;
-        }
-
         const compact =
           input.message.attachments.length === 0 &&
           input.message.text.trim().toLowerCase() === "/compact";

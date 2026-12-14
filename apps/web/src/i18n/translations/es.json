@@ -1,4 +1,9 @@
 {
+  "a412efdadf33bfca": "Este modelo admite audio. Puedes activar el audio original en los ajustes de voz.",
+  "86e2b95d33827ca8": "Ajustes de voz",
+  "fb3692e31c480e22": "Grabar audio",
+  "e5b62c3f63ffccc9": "Adjunta la grabación sin transcribirla cuando el modelo admita audio.",
+  "50b334d6f70f8d11": "Audio original",
   "58340a699c9ec941": "Chat lateral",
   "ee478f4526b4ca8f": "Hilo",
   "e059497cb4d3306a": ["Hilo en ", ["machine"]],
@@ -212,6 +217,12 @@
   "883d489d2c10e9c0": ["Aceptado para ", ["machine"]],
   "9438f05ee269d191": "Rechazado",
   "d507ee6caf81d7fd": "Cerrado",
+  "127f416f5b8ac336": "macOS puede incluir los agentes locales y sus herramientas en el consumo de memoria de T3 Code.",
+  "0720c6a62e83b5b4": [
+    "Los agentes locales y sus herramientas usan unos ",
+    ["usage"],
+    ". macOS puede incluirlos en el consumo de memoria de T3 Code."
+  ],
   "cd1f04ec5213bc69": ["cerró esta issue como ", ["reason"]],
   "37e7b53aa3d58048": "cerró esta issue",
   "1dde5015333c008e": "reabrió esta issue",
@@ -3656,6 +3667,7 @@
       }
     ]
   ],
+  "cb0cedce492117a7": "En caché",
   "37c2334897cd002b": ["Fase ", ["number"]],
   "9549028c19657d3b": "Flujo de trabajo",
   "8d8b53f61fcb4f53": [
@@ -3740,6 +3752,9 @@
   "d6e16bc660376879": ["Ejecutando · ", ["label"]],
   "82aeb2358dc16045": ["Esperando a ", ["groups"]],
   "1bd9dfcadea4c554": ["Ejecutando ", ["groups"]],
+  "4b4347a583a51a97": "Te necesita",
+  "2b33fbdee40824e8": "Te necesita",
+  "94d9357656f20c22": ["Esperándote · ", ["tasks"]],
   "d0a56145cb89b208": "Esperando a un subagente",
   "b20c254fc4f4c948": "Ejecutando un subagente",
   "70e182db5b885c48": "Esperando a un comando",
@@ -8530,11 +8545,7 @@
           [
             "term",
             "select",
-            {
-              "cr": "solicitud de cambios",
-              "mr": "merge request",
-              "other": "pull request"
-            }
+            { "cr": "solicitud de cambios", "mr": "merge request", "other": "pull request" }
           ]
         ],
         "other": [
@@ -8543,11 +8554,7 @@
           [
             "term",
             "select",
-            {
-              "cr": "solicitudes de cambios",
-              "mr": "merge requests",
-              "other": "pull requests"
-            }
+            { "cr": "solicitudes de cambios", "mr": "merge requests", "other": "pull requests" }
           ]
         ]
       }
@@ -10275,9 +10282,6 @@
   "a8175464e9a87042": "Más opciones de aprobación",
   "6c11f1262e9345cf": "Mostrar la pregunta y sus opciones",
   "8d81f55316b149aa": "Ocultar la pregunta y sus opciones",
-  "4664bc74668eba7f": "Pregunta",
-  "495fcf43280549d1": [["provider"], " necesita una respuesta"],
-  "f2491d1cd8ba6272": "El agente necesita una respuesta",
   "2b5e43938bc6c7cf": "Descartar la pregunta sin responder",
   "22fd06b218d9da8a": "Enviando...",
   "90fb00d7799dd2a1": "Enviar",
@@ -10751,8 +10755,6 @@
   "06eaa31e4413f4f0": "Abrir el hilo principal",
   "54667f9a590bed16": "Cargar turnos anteriores",
   "95e434270986b514": "Cargando turnos anteriores…",
-  "d4f75b155683fe16": "Cargando turnos omitidos…",
-  "d97ed11658559960": "Cargar turnos omitidos",
   "c8b554791f39f200": [["title"], " ", ["before"], " → ", ["after"], " tokens"],
   "be8f34b3eb795bd9": "No se pudo cargar el trabajo. Haz clic para reintentarlo.",
   "af6bc7ae73374c91": "Cargando el historial de trabajo",
@@ -11100,6 +11102,7 @@
   "aae1e87a3919b642": "Puede que tenga poca memoria. Forzar la detención mata sus procesos.",
   "e9d48e7c2bae2f68": "Forzando la detención...",
   "b9a547b1936fb658": "Forzar detención",
+  "b1ce6149856a7fd3": "Esperándote",
   "3ec95125ff90f5aa": [
     "Esperando · ",
     {
@@ -12064,7 +12067,7 @@
   "782f53e41d8cb118": "Acceso completo",
   "6420d1b544e25bc0": "Permite comandos y ediciones sin preguntar.",
   "f3e628efe079a3fc": [["organization"], " limita los hilos a ", ["mode"], "."],
-  "cbe29abb29b7b6e7": "Entorno y worktree",
+  "d7cb45af5c78b157": "Checkout local o worktree",
   "4a5b2fa42b4f00e5": "Rama y pull request",
   "aa3c0b142e86e0b7": "Cambios",
   "89b47ad6c14843e3": "Servidores",
@@ -14262,6 +14265,7 @@
   ],
   "e91952ce5869d80c": "ahora",
   "216ab7514aea1d61": "Empezar sin agente",
+  "3ea437f214bc0c1d": "Volver",
   "b089e0792d542bed": [
     "T3 Code recopila datos de uso del producto seudonimizados para mejorar la app. Para desactivarlo, consulta la",
     " ",
@@ -14598,17 +14602,7 @@
   "f0e72f780902f355": "URL de la pull request o #42",
   "ec4bf0bce12d6b9c": "Vinculando...",
   "3e42814d5a07cf27": "Vincular",
-  "d623762e04508b76": [
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " quiere fusionar en ",
-    {
-      "i": 2,
-      "v": "v"
-    }
-  ],
+  "d623762e04508b76": [{ "i": 1, "v": "v" }, " quiere fusionar en ", { "i": 2, "v": "v" }],
   "2fa87a620c5db1e0": "Vincular pull request",
   "0c29d9cc83d6b7a4": "No se pudo guardar el acceso de los mantenedores",
   "df7748381aa2e73b": [
@@ -16289,33 +16283,12 @@
   "5f029a6440de2840": "Elementos vinculados no disponibles",
   "f4c3f09d10b451b3": "El entorno del hilo no está disponible.",
   "d2645d42c8609ac7": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " vinculada"],
-        "other": [["count"], " vinculadas"]
-      }
-    ]
+    ["count", "plural", { "one": [["count"], " vinculada"], "other": [["count"], " vinculadas"] }]
   ],
   "5b244ccb8a5d771e": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " abierta"],
-        "other": [["count"], " abiertas"]
-      }
-    ]
+    ["count", "plural", { "one": [["count"], " abierta"], "other": [["count"], " abiertas"] }]
   ],
-  "a3d03da7c8b9912e": [
-    "vinculada",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
+  "a3d03da7c8b9912e": ["vinculada", " ", { "i": 1, "v": "v" }],
   "106c1bf3308a8c33": "Siguiendo: el agente se activa cuando terminan las comprobaciones, alguien comenta o la rama tiene conflictos",
   "15a560968264b0ed": "Abrir",
   "a4e0e1e0bad3dcd8": "No hay pull requests vinculadas",
@@ -17004,16 +16977,7 @@
   "4b4f2abe09e6fc61": "Reducir el intervalo de fetch de Git",
   "77b6d6c4da179db9": "Intervalo de fetch de Git en segundos",
   "5211c9a084b5167e": "Aumentar el intervalo de fetch de Git",
-  "f611fca39aa67e8f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": "segundo",
-        "other": "segundos"
-      }
-    ]
-  ],
+  "f611fca39aa67e8f": [["count", "plural", { "one": "segundo", "other": "segundos" }]],
   "ff4ad0fdb7121f7d": "Reducir el intervalo de estado de proveedores",
   "87d58280a7c49e0e": "Intervalo de estado de proveedores en segundos",
   "7c02954ce7ad1812": "Aumentar el intervalo de estado de proveedores",
@@ -18564,6 +18528,8 @@
   "7fb7ec3e37bcad13": "No se pudo guardar. Inténtalo de nuevo.",
   "9d32746c0e493ffb": "Beta",
   "305873990baf4738": "Agrupa los hilos de la barra lateral en carpetas de proyecto. Los hilos fijados quedan arriba, y Pospuestos y Resueltos quedan debajo de las carpetas.",
+  "36cb362e5532a52c": "Desactivar la barra lateral simple",
+  "2538540e3b2f58ed": "Activar la barra lateral simple",
   "ccc1e5c173b087a2": "Barra lateral simple (agrupar por proyecto)",
   "163de303cac06994": "En la barra lateral, elige «Añadir a un grupo…» o «Mover a un grupo…» (en «Organizar» si aparece). Las bifurcaciones y los hilos iniciados por el agente se añaden automáticamente. Los subagentes quedan aparte.",
   "2f50aa20dc2b1bf0": "Grupos de hilos",
@@ -18579,6 +18545,8 @@
   "a8db80235fa5f820": "Restablecer las ejecuciones omitidas conservadas al valor predeterminado",
   "b02798098387a77e": "Ejecuciones omitidas conservadas",
   "bb45f1f3e73b1a88": "Mixto",
+  "8c876bf61f962449": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno, en los proveedores que lo admiten. Tab lo usa en la web y el escritorio, y Espacio en el móvil. Cada uno es una solicitud extra en caché de tu plan. Los hilos abiertos pueden necesitar reiniciarse para aplicar un cambio.",
+  "ab8c13ed56c1c28b": "Sugerir el siguiente prompt",
   "bfe8496c33b2169d": "Compactación en segundo plano",
   "4674823505f89562": "Los agentes acceden a los servidores MCP HTTP a través de T3 Code, que inicia sesión en ellos y mantiene la sesión fuera de la configuración del agente. Los servidores con sesión iniciada en otro lugar vuelven a iniciarla aquí. Los hilos abiertos cambian cuando su agente se reinicia.",
   "889c35cc22f62748": "Pasarela MCP",
@@ -19419,7 +19387,8 @@
   "0cd1d572e8d4d0de": "Argumentos de CLI adicionales que se pasan a pi --mode rpc al iniciar la sesión.",
   "5de5b5e2925cbf52": "Limitado a un repositorio, proyecto o espacio de trabajo. Créalo en los ajustes de Bitbucket de ese elemento.",
   "9e5b039959e38eb3": "Con un token de API en lugar de un token de acceso.",
-  "cdeb60d92a16086a": "Llega a todos los repositorios a los que llega tu cuenta de Atlassian. Dale acceso de lectura y escritura a repositorios y pull requests, además de read:user:bitbucket y read:workspace:bitbucket.",
+  "6a1b4100eb1d93cb": "Llega a todos los repositorios a los que llega tu cuenta de Atlassian.",
+  "f747f15315fb3022": "Crear un token de API",
   "733db4a56e82c7a4": "Un token de git.cafe, que se usa antes que CAFE_TOKEN y el inicio de sesión de cafe, para que GitCafe funcione sin la CLI con sesión iniciada.",
   "cac6fd72a138de86": "p. ej., --chrome",
   "517b443f80c8d58e": "p. ej., 300000",
@@ -19461,6 +19430,7 @@
   "e466d65f3252de93": ["No se pudo actualizar ", ["provider"]],
   "f3d22b20bb1626fd": "No se pudo iniciar el comando de actualización del proveedor.",
   "bf8dc75bfb03ff52": "No se pudo actualizar la instancia del proveedor",
+  "16cd2351d95d9dbc": "Este ajuste ya no existe en la versión de T3 Code que ejecuta este entorno.",
   "1e152e52e1854268": "Este entorno no admite este ajuste. Actualiza T3 Code en él.",
   "169deb753849aaea": ["¿Quitar la instancia del proveedor ", ["provider"], "?"],
   "c7cbf68c5346e288": "No se pudo eliminar la instancia del proveedor",
@@ -20518,9 +20488,7 @@
   "0f2f621b14cb9594": "Expandidos",
   "5343a6d5a58c9fee": "Abre primero los subagentes activos y las pull requests vinculadas. Si no hay, abre Cambios cuando se editan al menos 3 archivos o 50 líneas.",
   "04f0afcb696860e0": "Restablecer los paneles proactivos al valor predeterminado",
-  "1fdf38562bbcf86e": "Muestra un mensaje siguiente previsto en el cuadro de mensaje vacío tras un turno de Claude o Codex. Tab lo usa. Cada uno es una solicitud extra en caché de tu plan. Requiere Codex 0.165+. Los hilos de Claude se actualizan al reiniciar.",
   "c6fcc247fc1ddb08": "Restablecer la sugerencia del siguiente prompt al valor predeterminado",
-  "ab8c13ed56c1c28b": "Sugerir el siguiente prompt",
   "d0f59e3bd18a620a": "Cuándo compactar un hilo inactivo de Claude con más de 200 000 tokens: al volver, justo antes de que caduque su caché de prompts o nunca. Cada proveedor de Claude puede anularlo.",
   "c4187917b1a58a7f": "Restablecer la compactación de hilos inactivos al valor predeterminado",
   "e4ca6af30278cfd4": "Proyectos nuevos",
@@ -22814,7 +22782,6 @@
       }
     ]
   ],
-  "4eee0e126aaba815": "Descartar notificación de reactivación",
   "2e39e8c8279662d7": "Reactivar hilo ahora",
   "a8f30f631e2b010e": "Esperando para sincronizar con su entorno",
   "374dac09151d4578": "Pendiente",
@@ -22836,7 +22803,6 @@
   "b0b811c800c8af57": "Desfijar hilo",
   "4851fe12e61ec84b": "Descartar notificación de reactivación",
   "4fca00950ff1db87": "Regenerando título",
-  "6bf3499c98fc67f2": "Reactivado",
   "467c8192b9726ba6": "Quitar hilo de resueltos",
   "9e8470dfcf1004d6": "Resolver hilo",
   "a50ebf873ed7e8af": [
@@ -25113,5 +25079,19 @@
   "dbfbf6ac6a57c87e": "Could not parse pull request reference from URL.",
   "532a2eb0e9aece31": "No registered project matched this pull request.",
   "bf43f50bfd591f30": "New Discussion",
-  "1634284963571239": "History"
+  "1634284963571239": "History",
+  "cb6e80b32c4159b4": "En cola",
+  "a49146194dd37d55": "Espera a que termine el turno actual y luego inicia un turno nuevo.",
+  "db00c929f2ff47c0": "Redirigir o iniciar",
+  "8f978068b714399f": "Redirige el turno actual cuando puede recibir nuevas instrucciones. Si no, funciona como «En cola», que inicia un turno nuevo cuando el hilo está inactivo.",
+  "7434809c62781474": "En cola",
+  "bbf04c5214fca9bb": "Entrega",
+  "280f5129804c69ed": [["label"], " (opcional)"],
+  "025dcc42eb22e58a": "Abrir los hilos en tu último mensaje",
+  "3b2d9ef9d4799c03": "Abrir hilos",
+  "a4b4399b75cd2179": "Muestra tu último mensaje arriba con la respuesta debajo, en lugar de saltar al final.",
+  "1b8cfc667adcf52e": "Restablecer abrir los hilos en tu último mensaje",
+  "e49e4b1059a2797c": "desplazamiento posición anclar saltar abajo final último mensaje respuesta inicio leer",
+  "f2e105ed82b1ed6f": "Cargando elementos omitidos…",
+  "6b499328e2821246": "Cargar elementos omitidos"
 }

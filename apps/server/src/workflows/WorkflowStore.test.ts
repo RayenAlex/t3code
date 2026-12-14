@@ -1699,6 +1699,8 @@ it.effect("tells the milestone hub of each run and question transition once", ()
       yield* store.waitSignalled("r1", "approve", { expired: false, value: true });
       yield* store.waitSignalled("r1", "approve", { expired: false, value: false });
       yield* store.waitSignalled("r1", "checks", { expired: false, value: null });
+      yield* ask("active", { title: "Continue?" });
+      yield* store.waitSignalledIfActive("r1", "review", "active", { expired: false, value: true });
       yield* ask("later", {});
       yield* store.waitSignalled("r1", "later", { expired: true, value: null });
       yield* ask("last", { title: "Anything else?" });
@@ -1713,7 +1715,13 @@ it.effect("tells the milestone hub of each run and question transition once", ()
         idempotencyKey: "child",
         parent: { runId: "r1", wait: "child" },
       });
-      yield* store.runEnded("r1", "cancelled", "stopped by a person", null);
+      // A fresh hub after restart has no memory of the earlier resolution events.
+      const afterRestart = yield* Effect.gen(function* () {
+        const restarted = yield* WorkflowStore.make;
+        const freshHub = yield* MilestoneHub.MilestoneHub;
+        yield* restarted.runEnded("r1", "cancelled", "stopped by a person", null);
+        return (yield* freshHub.recent()).events;
+      }).pipe(Effect.provide(Layer.fresh(MilestoneHub.layer)));
       yield* store.runEnded("r1", "completed", null, null);
       // An ended run opens no wait: it would claim channel mail meant for a live run.
       yield* ask("too late", { title: "Still there?" });
@@ -1725,7 +1733,7 @@ it.effect("tells the milestone hub of each run and question transition once", ()
       );
       const { events } = yield* hub.recent({ filter: { includeSubagentChildren: true } });
       assert.deepStrictEqual(
-        events.map((event): unknown => {
+        [...events, ...afterRestart].map((event): unknown => {
           const { id: _id, occurredAt: _at, ...rest } = event;
           return rest;
         }),
@@ -1733,6 +1741,8 @@ it.effect("tells the milestone hub of each run and question transition once", ()
           { type: "workflow.run_started" },
           { type: "workflow.needs_input", step: "approve", question: "Ship it?" },
           { type: "workflow.input_resolved", step: "approve", resolution: "answered" },
+          { type: "workflow.needs_input", step: "active", question: "Continue?" },
+          { type: "workflow.input_resolved", step: "active", resolution: "answered" },
           { type: "workflow.needs_input", step: "later", question: "later" },
           { type: "workflow.input_resolved", step: "later", resolution: "expired" },
           { type: "workflow.needs_input", step: "last", question: "Anything else?" },

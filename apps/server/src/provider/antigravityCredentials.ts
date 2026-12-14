@@ -49,6 +49,7 @@ export interface AntigravityOAuthCredentialInput {
   readonly authMethod: AntigravityOAuthMethod;
   readonly platform: NodeJS.Platform;
   readonly architecture: NodeJS.Architecture;
+  readonly environment?: NodeJS.ProcessEnv;
   readonly readKeyringSecret?: Effect.Effect<string | undefined, AntigravityKeyringError>;
   readonly forTextGeneration?: boolean;
 }
@@ -56,6 +57,8 @@ export interface AntigravityOAuthCredentialInput {
 const ANTIGRAVITY_ACP_DIR = "antigravity-acp";
 const ANTIGRAVITY_TOKEN_FILE = "acp_token.json";
 export const ANTIGRAVITY_CLI_TOKEN_FILE = "antigravity-oauth-token";
+const ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE = `${ANTIGRAVITY_CLI_TOKEN_FILE}-unified`;
+const ANTIGRAVITY_CLI_UNIFIED_SESSION_MARKER = `${ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE}-session`;
 const ANTIGRAVITY_TOKEN_EXPIRY_BUFFER_MS = 60_000;
 const MANUAL_REDIRECT: RequestInit = { redirect: "manual" };
 
@@ -82,6 +85,33 @@ const decodeTokenFile = Schema.decodeEffect(Schema.fromJsonString(AntigravityTok
 const decodeCliTokenFile = Schema.decodeEffect(Schema.fromJsonString(AntigravityCliTokenFile));
 const decodeTokenResponse = Schema.decodeUnknownEffect(GoogleTokenResponse);
 
+function allowsAntigravityUnifiedLogin(environment?: NodeJS.ProcessEnv): boolean {
+  return ["", "1", "true", "on"].includes(
+    (environment?.AGY_UNIFIED_LOGIN ?? "").trim().toLowerCase(),
+  );
+}
+
+export const resolveActiveAntigravityCliTokenPath = Effect.fn(
+  "antigravityCredentials.resolveActiveAntigravityCliTokenPath",
+)(function* (profileDirectory: string, environment?: NodeJS.ProcessEnv) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const acpDirectory = path.join(profileDirectory, ANTIGRAVITY_ACP_DIR);
+  if (
+    allowsAntigravityUnifiedLogin(environment) &&
+    (yield* fs.exists(path.join(acpDirectory, ANTIGRAVITY_CLI_UNIFIED_SESSION_MARKER)))
+  ) {
+    return {
+      filePath: path.join(acpDirectory, ANTIGRAVITY_CLI_UNIFIED_TOKEN_FILE),
+      isUnified: true,
+    } as const;
+  }
+  return {
+    filePath: path.join(acpDirectory, ANTIGRAVITY_CLI_TOKEN_FILE),
+    isUnified: false,
+  } as const;
+});
+
 function antigravityCredentialPaths(path: Path.Path, profileDirectory: string) {
   const acpDirectory = path.join(profileDirectory, ANTIGRAVITY_ACP_DIR);
   return {
@@ -93,11 +123,19 @@ function antigravityCredentialPaths(path: Path.Path, profileDirectory: string) {
 
 export const hasAntigravityOAuthTokenFiles = Effect.fn("hasAntigravityOAuthTokenFiles")(function* (
   profileDirectory: string,
+  environment?: NodeJS.ProcessEnv,
 ): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const { cliTokenPath, tokenPath } = antigravityCredentialPaths(path, profileDirectory);
-  for (const filePath of [cliTokenPath, tokenPath]) {
+  const activeCliTokenPath = yield* resolveActiveAntigravityCliTokenPath(
+    profileDirectory,
+    environment,
+  ).pipe(
+    Effect.map(({ filePath }) => filePath),
+    Effect.orElseSucceed(() => cliTokenPath),
+  );
+  for (const filePath of [activeCliTokenPath, tokenPath]) {
     const hasNonEmptyFile = yield* fs.stat(filePath).pipe(
       Effect.map((info) => info.type === "File" && info.size > 0n),
       Effect.orElseSucceed(() => false),
@@ -112,7 +150,7 @@ const readStoredAntigravityCredential = Effect.fn(
 )(function* (input: AntigravityOAuthCredentialInput) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const { tokenPath, cliTokenPath } = antigravityCredentialPaths(path, input.profileDirectory);
+  const { tokenPath } = antigravityCredentialPaths(path, input.profileDirectory);
 
   const hasTokenFile = yield* fs.exists(tokenPath).pipe(
     Effect.mapError(
@@ -150,6 +188,19 @@ const readStoredAntigravityCredential = Effect.fn(
     };
   }
 
+  const { filePath: cliTokenPath, isUnified } = yield* resolveActiveAntigravityCliTokenPath(
+    input.profileDirectory,
+    input.environment,
+  ).pipe(
+    Effect.mapError(
+      (cause) =>
+        new AntigravityCredentialError({
+          reason: "readFailed",
+          detail: "Could not check Antigravity CLI credentials on disk.",
+          cause,
+        }),
+    ),
+  );
   const hasCliTokenFile = yield* fs.exists(cliTokenPath).pipe(
     Effect.mapError(
       (cause) =>
@@ -171,7 +222,7 @@ const readStoredAntigravityCredential = Effect.fn(
             }),
         ),
       )
-    : input.authMethod === "oauth-business" && !input.forTextGeneration
+    : !isUnified && input.authMethod === "oauth-business" && !input.forTextGeneration
       ? yield* (
           input.readKeyringSecret ??
           readAntigravityCliKeyringSecret(input.platform, input.architecture)

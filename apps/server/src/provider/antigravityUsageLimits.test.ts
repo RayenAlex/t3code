@@ -1,12 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Layer from "effect/Layer";
 import { describe, expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as TestClock from "effect/testing/TestClock";
 import { FetchHttpClient, HttpClient, HttpClientResponse } from "effect/http";
@@ -70,6 +70,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
     nativeKeyring?: boolean;
     codeAssist?: unknown;
     codeAssistStatus?: number;
+    environment?: NodeJS.ProcessEnv;
   } = {},
 ) {
   const fs = yield* FileSystem.FileSystem;
@@ -149,6 +150,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
   const usage = yield* makeAntigravityUsageProbe({
     profileDirectory,
     authMethod: options.authMethod ?? "oauth-personal",
+    ...(options.environment ? { environment: options.environment } : {}),
     ...(options.nativeKeyring ? {} : { readKeyringSecret: Effect.succeed(options.keyringSecret) }),
   }).pipe(Effect.provideService(HttpClient.HttpClient, http));
   return { ...usage, requests, writeToken, tokenPath };
@@ -714,6 +716,37 @@ describe("Antigravity subscription limits", () => {
         "Sign in with Google to see Antigravity limits.",
       );
       expect(limits.unavailable?.reason).not.toBe("unsupported");
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("uses the active unified sign-in even when the legacy CLI token is still on disk", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { probe, accountEmail, tokenPath } = yield* fixture({ missingToken: true });
+      const acpDir = path.dirname(tokenPath);
+      yield* fs.writeFileString(
+        path.join(acpDir, "antigravity-oauth-token"),
+        JSON.stringify({
+          token: { access_token: "legacy-token", expiry: "2099-01-01T00:00:00Z" },
+          id_token_email: "legacy@example.com",
+        }),
+      );
+      yield* fs.writeFileString(
+        path.join(acpDir, "antigravity-oauth-token-unified"),
+        JSON.stringify({
+          token: { access_token: "access-token", expiry: "2099-01-01T00:00:00Z" },
+          id_token_email: "active@example.com",
+        }),
+      );
+      yield* fs.writeFileString(path.join(acpDir, "antigravity-oauth-token-unified-session"), "");
+
+      expect((yield* probe).windows).toHaveLength(4);
+      expect(yield* accountEmail).toBe("active@example.com");
+
+      yield* fs.remove(path.join(acpDir, "antigravity-oauth-token-unified"));
+      expect((yield* probe).unavailable?.reason).toBe("unsupported");
+      expect(yield* accountEmail).toBeUndefined();
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

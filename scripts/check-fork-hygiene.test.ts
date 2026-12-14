@@ -458,14 +458,13 @@ it.layer(NodeServices.layer)("fork-hygiene checker", (it) => {
             yield* gitChecked(repo, ["update-ref", "refs/remotes/origin/main", "HEAD"]);
 
             yield* gitChecked(repo, ["checkout", "-q", "custom-dock-base"]);
-            yield* gitChecked(repo, [
-              "merge",
-              "-q",
-              "--no-ff",
-              "origin/main",
-              "-m",
-              "Merge origin/main",
-            ]);
+            yield* gitChecked(repo, ["merge", "-q", "--no-ff", "--no-commit", "origin/main"]);
+            const stagedMerge = yield* runForkHygieneCheck({ repoRoot: repo, mode: "staged" });
+            expect(stagedMerge.ok).toBe(true);
+            expect(stagedMerge.mergeBase).toBe(
+              yield* gitChecked(repo, ["rev-parse", "origin/main"]),
+            );
+            yield* gitChecked(repo, ["commit", "-q", "-m", "Merge origin/main"]);
             const pureMerge = yield* runForkHygieneCheck({
               repoRoot: repo,
               mode: "commit",
@@ -501,6 +500,10 @@ it.layer(NodeServices.layer)("fork-hygiene checker", (it) => {
               ["/* oxlint-disable */", "export const shared = 'resolved';", ""].join("\n"),
             );
             yield* gitChecked(repo, ["add", "apps/web/src/shared.ts"]);
+            const stagedConflict = yield* runForkHygieneCheck({ repoRoot: repo, mode: "staged" });
+            expect(stagedConflict.violations.some((v) => v.kind === "a1-blanket-disable")).toBe(
+              true,
+            );
             yield* gitChecked(repo, [
               "commit",
               "-q",

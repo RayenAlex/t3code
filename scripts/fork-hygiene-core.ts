@@ -979,7 +979,17 @@ export const runForkHygieneCheck = Effect.fn("forkHygiene.check")(function* (
     };
   }
 
-  const mergeBaseResult = yield* runGit(repoRoot, ["merge-base", candidateHeadRef, baseRef]);
+  const parents = [candidateHeadRef];
+  if (options.mode === "staged") {
+    const incoming = yield* runGit(repoRoot, [
+      "rev-parse",
+      "--verify",
+      "-q",
+      "MERGE_HEAD^{commit}",
+    ]);
+    if (incoming.status === 0) parents.push(incoming.stdout.trim());
+  }
+  const mergeBaseResult = yield* runGit(repoRoot, ["merge-base", baseRef, ...parents]);
   const mergeBase = mergeBaseResult.stdout.trim();
   if (mergeBaseResult.status !== 0 || mergeBase.length === 0) {
     return {

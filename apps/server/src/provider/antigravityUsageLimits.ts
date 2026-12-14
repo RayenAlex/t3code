@@ -21,7 +21,10 @@ import {
   readWindowsSystemProxy,
   resolveEnvHttpProxy,
 } from "../outboundHttp.ts";
-import { makeAntigravityOAuthCredentialLoader } from "./antigravityCredentials.ts";
+import {
+  makeAntigravityOAuthCredentialLoader,
+  resolveActiveAntigravityCliTokenPath,
+} from "./antigravityCredentials.ts";
 import type { AntigravityKeyringError } from "./antigravityKeyring.ts";
 
 export function antigravityUserAgent(platform: NodeJS.Platform, architecture: NodeJS.Architecture) {
@@ -274,6 +277,7 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
         authMethod: input.authMethod,
         platform,
         architecture,
+        ...(input.environment ? { environment: input.environment } : {}),
         ...(input.readKeyringSecret ? { readKeyringSecret: input.readKeyringSecret } : {}),
       })
       .pipe(
@@ -463,18 +467,16 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     ),
     accountEmail:
       input.authMethod === "oauth-personal" || input.authMethod === "oauth-business"
-        ? fs
-            .readFileString(
-              path.join(input.profileDirectory, "antigravity-acp", "antigravity-oauth-token"),
-            )
-            .pipe(
-              Effect.map(
-                (text) =>
-                  Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() ||
-                  undefined,
-              ),
-              Effect.orElseSucceed(() => undefined),
-            )
+        ? resolveActiveAntigravityCliTokenPath(input.profileDirectory, input.environment).pipe(
+            Effect.flatMap(({ filePath }) => fs.readFileString(filePath)),
+            Effect.map(
+              (text) =>
+                Option.getOrUndefined(decodeTokenEmail(text))?.id_token_email?.trim() || undefined,
+            ),
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.provideService(Path.Path, path),
+            Effect.orElseSucceed(() => undefined),
+          )
         : Effect.undefined,
   };
 });
