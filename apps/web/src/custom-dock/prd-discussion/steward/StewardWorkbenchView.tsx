@@ -30,6 +30,12 @@ import { StewardBuildPane } from "./StewardBuildPane";
 import { StewardDesignPane } from "./StewardDesignPane";
 import { StewardJourneyNav } from "./StewardJourneyNav";
 import type { StewardChatHandoffRequest } from "./stewardHandoff";
+import {
+  formatStewardFailureDetail,
+  formatStewardStepDisplay,
+  stewardFailureBadgeVariant,
+  stewardFailureKindLabel,
+} from "./stewardDiagnostics";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardReportPane } from "./StewardReportPane";
 import { StewardRosterSection } from "./StewardRosterSection";
@@ -87,11 +93,15 @@ function tierBadgeVariant(tier: StewardTier): "secondary" | "info" | "warning" {
 
 function statusPillInfo(
   phase: StewardRunPhase | null,
+  runPaused: boolean,
   copy: ReturnType<typeof useDockCopy>,
 ): {
   readonly label: string;
   readonly variant: "info" | "warning" | "success" | "secondary" | "error";
 } {
+  if (runPaused) {
+    return { label: copy.stewardStatusPaused, variant: "warning" };
+  }
   switch (phase) {
     case "align":
       return { label: copy.stewardStatusAlign, variant: "info" };
@@ -191,7 +201,12 @@ export function StewardWorkbenchView({
     ? getActiveSeatCountForTier(teamStore.config, previewTier)
     : (parsed?.activeSeatCount ?? getActiveSeatCountForTier(teamStore.config, activeTier));
 
-  const statusPill = statusPillInfo(isComposing ? null : (parsed?.phase ?? "align"), copy);
+  const isPausedRun = !isComposing && activeRun !== null && parsed?.runPaused === true;
+  const statusPill = statusPillInfo(
+    isComposing ? null : (parsed?.phase ?? "align"),
+    isPausedRun,
+    copy,
+  );
   const currentPhase: StewardRunPhase = isComposing ? "align" : (parsed?.phase ?? "align");
   const activeStage: StewardJourneyStage = isComposing
     ? "align"
@@ -215,8 +230,23 @@ export function StewardWorkbenchView({
   const effectiveWorktreePath = isComposing ? null : (parsed?.worktreePath ?? null);
   const effectiveCommitSha = isComposing ? null : (parsed?.commitSha ?? null);
   const stoppedReason = isComposing ? null : (parsed?.stopReason ?? null);
+  const latestFailure = isComposing ? null : (parsed?.latestFailure ?? null);
   const lastThreadTarget = isComposing ? null : (parsed?.lastThreadTarget ?? null);
   const isStoppedRun = !isComposing && activeRun !== null && currentPhase === "cancelled";
+  const showStatusBanner = isStoppedRun || isPausedRun;
+  const latestFailureText =
+    latestFailure !== null
+      ? formatStewardFailureDetail({
+          kind: latestFailure.kind,
+          detail: latestFailure.detail,
+          copy,
+        })
+      : "";
+  const canShowPreservedHint =
+    effectiveWorktreePath !== null ||
+    (effectiveBranch !== null &&
+      latestFailure?.kind !== "unverified_workspace" &&
+      parsed?.stewardStatus === null);
 
   const copyToClipboard = async (field: "worktree" | "branch", text: string) => {
     try {
@@ -237,13 +267,11 @@ export function StewardWorkbenchView({
       return;
     }
     const handoff = async () => {
-      const relatedThreadIds = Array.from(
-        new Set(
-          (parsed?.roster ?? [])
-            .map((m) => m.threadId)
-            .filter((id): id is NonNullable<typeof id> => id !== null),
-        ),
-      );
+      const relatedThreads = (parsed?.relatedThreads ?? []).map((entry) => ({
+        threadId: entry.threadId,
+        stepName: entry.stepName,
+      }));
+      const relatedThreadIds = relatedThreads.map((entry) => entry.threadId);
       await onHandOffToChat({
         environmentId,
         runId: activeRun.runId,
@@ -255,12 +283,14 @@ export function StewardWorkbenchView({
         worktreePath: effectiveWorktreePath,
         commitSha: effectiveCommitSha,
         stopReason: stoppedReason,
+        lastFailure: latestFailure,
         uiVisualCheckStatus: parsed?.report?.uiVisualCheckStatus ?? null,
         uiPageFiles: parsed?.report?.uiPageFiles,
         uiScreenshots: parsed?.report?.uiScreenshots,
         residualRisks: parsed?.report?.residualRisks,
         advisoryNotes: parsed?.report?.advisoryNotes ?? parsed?.build?.advisoryNotes,
         relatedThreadIds,
+        relatedThreads,
       });
     };
     setHandoffBusy(true);
@@ -422,16 +452,29 @@ export function StewardWorkbenchView({
 
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both p-5">
         <div className="mx-auto flex max-w-5xl flex-col gap-4">
-          {isStoppedRun && (
+          {showStatusBanner && (
             <section
               role="status"
-              data-steward-stopped-banner=""
-              className="flex flex-col gap-3 rounded-xl border border-destructive/35 bg-destructive/8 p-4"
+              data-steward-stopped-banner={isStoppedRun ? "" : undefined}
+              data-steward-paused-banner={isPausedRun ? "" : undefined}
+              className={cn(
+                "flex flex-col gap-3 rounded-xl border p-4",
+                isPausedRun
+                  ? "border-warning/45 bg-warning/8"
+                  : "border-destructive/35 bg-destructive/8",
+              )}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                  <AlertTriangle className="size-4 shrink-0 text-destructive" />
-                  <span>{copy.stewardStoppedBannerTitle}</span>
+                  <AlertTriangle
+                    className={cn(
+                      "size-4 shrink-0",
+                      isPausedRun ? "text-warning-foreground" : "text-destructive",
+                    )}
+                  />
+                  <span>
+                    {isPausedRun ? copy.stewardPausedBannerTitle : copy.stewardStoppedBannerTitle}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {effectiveBranch && <Badge variant="outline">{effectiveBranch}</Badge>}
@@ -442,10 +485,65 @@ export function StewardWorkbenchView({
               </div>
 
               <p data-steward-stopped-reason="" className="text-sm leading-relaxed text-foreground">
-                {stoppedReason ?? copy.stewardStoppedBannerDefaultReason}
+                {isPausedRun
+                  ? stoppedReason !== null &&
+                    (latestFailure === null || latestFailure.detail !== stoppedReason)
+                    ? stoppedReason
+                    : copy.stewardPausedBannerDefaultReason
+                  : (stoppedReason ?? copy.stewardStoppedBannerDefaultReason)}
               </p>
 
-              {(effectiveBranch !== null || effectiveWorktreePath !== null) && (
+              {latestFailure !== null && (
+                <div
+                  data-steward-failure-diagnostic=""
+                  data-steward-failure-kind={latestFailure.kind}
+                  className="flex flex-col gap-1.5 rounded-lg border border-border bg-card/85 px-3.5 py-2.5"
+                >
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge
+                      size="sm"
+                      variant={stewardFailureBadgeVariant(latestFailure.kind)}
+                      data-steward-failure-kind-badge={latestFailure.kind}
+                    >
+                      {stewardFailureKindLabel(latestFailure.kind, copy)}
+                    </Badge>
+                    {latestFailure.stepName !== null && (
+                      <span
+                        data-steward-failure-step=""
+                        className="text-xs font-medium text-foreground"
+                      >
+                        {(isPausedRun
+                          ? copy.stewardFailurePausedStepLabel
+                          : copy.stewardFailureBeforeStopLabel
+                        ).replace("{step}", formatStewardStepDisplay(latestFailure.stepName, copy))}
+                      </span>
+                    )}
+                    {latestFailure.attempts !== null && (
+                      <Badge size="sm" variant="outline" data-steward-failure-attempts="">
+                        {copy.stewardFailureAttemptsBadge.replace(
+                          "{count}",
+                          String(latestFailure.attempts),
+                        )}
+                      </Badge>
+                    )}
+                    {latestFailure.threadStarted === false && (
+                      <Badge size="sm" variant="secondary" data-steward-failure-unstarted="">
+                        {copy.stewardFailureNoThreadStarted}
+                      </Badge>
+                    )}
+                  </div>
+                  {latestFailureText !== "" && (
+                    <p
+                      data-steward-failure-detail=""
+                      className="text-xs leading-relaxed text-muted-foreground"
+                    >
+                      {latestFailureText}
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {canShowPreservedHint && (
                 <p className="text-xs leading-relaxed text-muted-foreground">
                   {copy.stewardStoppedBannerPreservedHint}
                   {effectiveWorktreePath ? ` (${effectiveWorktreePath})` : ""}
@@ -542,6 +640,7 @@ export function StewardWorkbenchView({
               alignView={parsed?.align ?? null}
               runPhase={currentPhase}
               activeGate={parsed?.activeGate ?? null}
+              latestFailure={latestFailure}
               onStartedRun={(runId) => {
                 setComposingNew(false);
                 setSignoffSubmitting(false);
@@ -559,6 +658,7 @@ export function StewardWorkbenchView({
               runPhase={currentPhase}
               runEndedAtMs={parsed?.runEndedAtMs ?? null}
               activeGate={parsed?.activeGate ?? null}
+              latestFailure={latestFailure}
               activeDesignMember={activeDesignMember}
               onOpenThread={onOpenThread}
             />
@@ -570,8 +670,10 @@ export function StewardWorkbenchView({
               runId={activeRun?.runId ?? null}
               buildView={parsed?.build ?? null}
               runPhase={currentPhase}
+              runPaused={isPausedRun}
               runEndedAtMs={parsed?.runEndedAtMs ?? null}
               activeGate={parsed?.activeGate ?? null}
+              latestFailure={latestFailure}
               activeThreadsByStep={parsed?.activeThreadsByStep ?? new Map()}
               onOpenThread={onOpenThread}
             />
@@ -589,6 +691,7 @@ export function StewardWorkbenchView({
               fallbackThreadId={lastThreadTarget?.threadId ?? null}
               reportView={parsed?.report ?? null}
               activeGate={parsed?.activeGate ?? null}
+              latestFailure={latestFailure}
               onOpenThread={onOpenThread}
               onHandOffToChat={onHandOffToChat}
               onSignoffSubmittingChange={setSignoffSubmitting}

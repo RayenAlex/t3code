@@ -28,6 +28,11 @@ import { serverEnvironment } from "../../../state/server";
 import { useEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useDockCopy } from "../../host/panelContext";
+import {
+  classifyStewardFailure,
+  stewardFailureBadgeVariant,
+  stewardFailureKindLabel,
+} from "./stewardDiagnostics";
 import { CHIEF_STEWARD_WORKFLOW_NAME } from "./stewardSchemas";
 
 const TERMINAL_STATUSES = new Set(["completed", "cancelled", "stopped", "failed"]);
@@ -318,6 +323,7 @@ export function StewardTalkBar({
     effectiveSteward !== null ? stewardPhaseBadgeInfo(effectiveSteward.phase, copy) : null;
   const receiptText = effectiveSteward !== null ? formatReceiptCopy(effectiveSteward, copy) : null;
   const controlReason = effectiveSteward?.reason?.trim() ?? "";
+  const controlFailureKind = controlReason !== "" ? classifyStewardFailure(controlReason) : "other";
   const controlWorktreePath =
     effectiveSteward !== null &&
     (effectiveSteward.phase === "takeover" ||
@@ -374,6 +380,16 @@ export function StewardTalkBar({
               >
                 {controlWorktreePath}
               </span>
+            )}
+
+            {controlFailureKind !== "other" && (
+              <Badge
+                size="sm"
+                variant={stewardFailureBadgeVariant(controlFailureKind)}
+                data-steward-control-failure-kind={controlFailureKind}
+              >
+                {stewardFailureKindLabel(controlFailureKind, copy)}
+              </Badge>
             )}
 
             {controlReason !== "" && (

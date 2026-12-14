@@ -10,7 +10,15 @@ import { Activity, DurableDeferred } from "effect/workflow";
 
 import { checkOptions } from "./options.ts";
 import { stepReferences } from "./runReferences.ts";
-import { finishSteward, startSteward } from "./StewardDispatch.ts";
+import {
+  DEVELOPMENT_LIMIT_MS,
+  DEVELOPMENT_LIMIT_REASON,
+  developmentStep,
+  finishSteward,
+  reviewDevelopment,
+  startSteward,
+  type StewardFollowUp,
+} from "./StewardDispatch.ts";
 import { isSteward } from "./StewardStore.ts";
 import {
   claim,
@@ -42,6 +50,7 @@ export interface AgentThread {
 }
 
 const CORRECTIONS = 2;
+const STEWARD_DEFAULT_QUIET = Duration.minutes(3);
 
 export interface AgentOptions<A, I> extends AgentLaunch {
   readonly brief: string;
@@ -112,6 +121,9 @@ export const TurnWatch = Schema.Struct({
     startedAt: Schema.optional(Schema.Number),
     timeoutMs: Schema.optional(Schema.Number),
     quietMs: Schema.optional(Schema.Number),
+    untilDelegatedWorkSettled: Schema.optional(Schema.Boolean),
+    dynamicQuiet: Schema.optional(Schema.Boolean),
+    development: Schema.optional(Schema.String),
     owesOutput: Schema.Boolean,
     onFailure: Schema.Literals(["pause", "return"]),
   }),
@@ -126,15 +138,22 @@ export const TurnEnd = Schema.Union([
 export type TurnEnd = typeof TurnEnd.Type;
 
 /** The turn's result, or its thread stopped when the step's time is up. */
-export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
-  agent: watch,
-}: TurnWatch): Effect.fn.Return<TurnEnd, never, WorkflowAgents> {
+export const settleTurn = Effect.fn("workflow.agent.settle")(function* (
+  { agent: watch }: TurnWatch,
+  context?: { store: WorkflowStore.WorkflowStore["Service"]; runId: string },
+): Effect.fn.Return<TurnEnd, never, WorkflowAgents> {
   const agents = yield* WorkflowAgents;
   const { turn, startedAt } = watch;
   const threadOf = { threadId: turn.threadId, environment: turn.environment };
   const resultOf = (quiet: number | undefined) =>
     agents
-      .result(turn, { quiet: quiet === undefined ? undefined : Duration.millis(quiet) })
+      .result(turn, {
+        quiet: quiet !== undefined && quiet > 0 ? Duration.millis(quiet) : undefined,
+        ...(watch.untilDelegatedWorkSettled && quiet !== undefined
+          ? { untilDelegatedWorkSettled: true }
+          : {}),
+        ...(watch.dynamicQuiet && quiet !== undefined ? { dynamicQuiet: true } : {}),
+      })
       .pipe(
         watch.onFailure === "pause"
           ? identity
@@ -143,26 +162,63 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
             ),
       );
   const settled = Effect.gen(function* () {
-    if (watch.timeoutMs === undefined || startedAt === undefined) {
+    const step = watch.development;
+    let timing =
+      context && step
+        ? (yield* context.store.steward.read(context.runId)).development?.[step]
+        : undefined;
+    if (startedAt === undefined || (watch.timeoutMs === undefined && !timing)) {
       return yield* resultOf(watch.quietMs);
     }
-    const limit = Duration.millis(watch.timeoutMs);
-    const left = startedAt + watch.timeoutMs - (yield* Clock.currentTimeMillis);
-    if (left > 0) {
+    let deadline = timing?.deadline ?? startedAt + (watch.timeoutMs ?? DEVELOPMENT_LIMIT_MS);
+    const cap = timing ? timing.startedAt + DEVELOPMENT_LIMIT_MS : undefined;
+    const expiry = Effect.gen(function* () {
+      while (true) {
+        const left = deadline - (yield* Clock.currentTimeMillis);
+        if (left > 0) yield* Effect.sleep(Duration.millis(left));
+        if (!timing || !context || !step || turn.receiptFor !== undefined) break;
+        const extended = yield* reviewDevelopment(
+          context.store,
+          agents,
+          context.runId,
+          step,
+          turn,
+          timing,
+        );
+        if (!extended || extended.deadline <= deadline) break;
+        timing = extended;
+        deadline = extended.deadline;
+      }
+    });
+    const left = deadline - (yield* Clock.currentTimeMillis);
+    if (timing?.adaptive && turn.receiptFor === undefined) {
+      const result = yield* Effect.raceFirst(resultOf(watch.quietMs), expiry);
+      if (result !== undefined) return result;
+    } else if (left > 0) {
       const result = yield* resultOf(watch.quietMs).pipe(
         Effect.timeoutOption(Duration.millis(left)),
       );
       if (Option.isSome(result)) return result.value;
     }
+    const limit = Duration.millis(deadline - (timing?.startedAt ?? startedAt));
+    const reachedCap = cap !== undefined && (yield* Clock.currentTimeMillis) >= cap;
+    let late = `it was not done after ${Duration.format(limit)}`;
+    if (reachedCap) {
+      late = DEVELOPMENT_LIMIT_REASON;
+    } else if (timing?.adaptive) {
+      late += " (no further development extension)";
+    }
     // A stop that still fails pauses the run, so resuming tries the stop again. A step that
     // returns its failure says the turn may still be running.
     const stopping = agents
-      .interrupt({ ...threadOf, turnId: turn.turnId })
+      .interrupt(
+        { ...threadOf, turnId: turn.turnId },
+        watch.untilDelegatedWorkSettled ? { requireThreadIdle: true } : undefined,
+      )
       .pipe(Effect.retry({ times: 2 }));
     const stop: "stopped" | "ended" | "failed" = yield* watch.onFailure === "pause"
       ? stopping
       : stopping.pipe(Effect.orElseSucceed(() => "failed" as const));
-    const late = `it was not done after ${Duration.format(limit)}`;
     if (stop === "ended") {
       // The turn ended before it could be stopped, maybe long ago, as a run that resumes late
       // finds it. What it left is the answer when it is one, read in bounded time: the read can
@@ -188,7 +244,12 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* ({
     };
   });
   return yield* settled.pipe(
-    Effect.map((result): TurnEnd => ({ result })),
+    Effect.map((result): TurnEnd => {
+      if (!watch.untilDelegatedWorkSettled || result.output !== undefined || !("output" in result))
+        return { result };
+      const { output: _output, ...withoutReceipt } = result;
+      return { result: withoutReceipt };
+    }),
     Effect.catch((error) => Effect.succeed<TurnEnd>({ lost: text(error) })),
   );
 });
@@ -224,10 +285,19 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
   const outputSchema =
     options.returns === undefined ? undefined : jsonSchemaOf(options.returns, true);
   // Only a turn asked for a result can owe one from a later turn.
-  const quiet =
-    options.quiet === undefined || outputSchema === undefined
+  const quietInput =
+    outputSchema === undefined
       ? undefined
-      : Duration.fromInputUnsafe(options.quiet);
+      : options.quiet !== undefined
+        ? Duration.fromInputUnsafe(options.quiet)
+        : managed
+          ? STEWARD_DEFAULT_QUIET
+          : undefined;
+  const quietMs =
+    quietInput !== undefined && Duration.isFinite(quietInput)
+      ? Duration.toMillis(quietInput)
+      : undefined;
+  const effectiveQuietMs = quietMs !== undefined && quietMs > 0 ? quietMs : undefined;
   const outputCodec =
     options.returns === undefined ? undefined : Schema.toCodecJson(options.returns);
   const decodeOutput = outputCodec === undefined ? undefined : Schema.decodeEffect(outputCodec);
@@ -251,7 +321,12 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
-  const start = (key: string, prompt: string, thread: AgentThread | undefined) => {
+  const start = (
+    key: string,
+    prompt: string,
+    thread: AgentThread | undefined,
+    followUp?: StewardFollowUp,
+  ) => {
     const input = {
       key: `${run.runId}/${name}/${key}`,
       origin: { runId: run.runId, workflow: run.workflow, step: name },
@@ -267,12 +342,19 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       issue: options.issue,
     };
     const started: Effect.Effect<AgentTurn, WorkflowInputError | WorkflowAgentError> = managed
-      ? startSteward(run.store, agents, input)
+      ? startSteward(run.store, agents, input, followUp, timeoutMs)
       : agents.start(input);
     return started.pipe(
       Effect.provideContext(touches),
       Effect.tap((turn) =>
-        run.store.stepThread(run.runId, name, turn.threadId, turn.environment ?? null, turn.turnId),
+        run.store.stepThread(
+          run.runId,
+          name,
+          turn.threadId,
+          turn.environment ?? null,
+          turn.turnId,
+          followUp?.kind === "relay" || followUp?.kind === "retry",
+        ),
       ),
       Effect.zipWith(Clock.currentTimeMillis, (turn, startedAt): AgentTurn => ({
         ...turn,
@@ -295,6 +377,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     startedAt: number | undefined,
     round: number,
     correction: number,
+    reminded: boolean,
   ) {
     const watch = WorkflowStore.jsonText(
       yield* encodeWatch({
@@ -303,7 +386,12 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
           turn,
           startedAt,
           timeoutMs,
-          quietMs: quiet === undefined ? undefined : Duration.toMillis(quiet),
+          ...(managed ? { development: developmentStep(name) } : {}),
+          quietMs: reminded ? Duration.toMillis("2 minutes") : effectiveQuietMs,
+          ...(managed && effectiveQuietMs !== undefined ? { untilDelegatedWorkSettled: true } : {}),
+          ...(managed && options.quiet === undefined && effectiveQuietMs !== undefined
+            ? { dynamicQuiet: true }
+            : {}),
           owesOutput: outputSchema !== undefined,
           onFailure,
         },
@@ -376,10 +464,29 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       name,
       `agent/${name}/${round}/start`,
       AgentTurn,
-      Effect.andThen(
-        run.store.stepStarted(run.runId, name, "agent"),
-        start(`${round}`, options.brief, options.thread),
-      ),
+      Effect.flatMap(run.store.stepStarted(run.runId, name, "agent"), (attempt) => {
+        const started = start(`${round}`, options.brief, options.thread);
+        if (!managed) return started;
+        return started.pipe(
+          Effect.catchIf(
+            (error) =>
+              onFailure === "return" &&
+              error._tag === "WorkflowInputError" &&
+              error.problem === DEVELOPMENT_LIMIT_REASON,
+            () =>
+              Effect.succeed<AgentTurn>({
+                threadId: "",
+                turnId: "",
+                failed: DEVELOPMENT_LIMIT_REASON,
+              }),
+          ),
+          Effect.tapError((error) =>
+            run.store.steward
+              .recordLaunchFailure(run.runId, name, attempt, text(error))
+              .pipe(Effect.ignore),
+          ),
+        );
+      }),
     );
     // Counted from the step's first turn, so corrections do not buy more time.
     const startedAt = turn.startedAt;
@@ -387,27 +494,89 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     let stopped = false;
     let died = false;
     let superseded = false;
+    let dispatchKey = `${round}`;
+    let reminded = false;
+    const deadline =
+      startedAt !== undefined && timeoutMs !== undefined ? startedAt + timeoutMs : undefined;
+    const follow = (kind: StewardFollowUp["kind"], until: number, prompt: string) => {
+      const key = `${round}/${kind}`;
+      return journaled(
+        run,
+        name,
+        `agent/${name}/${key}`,
+        AgentTurn,
+        start(key, prompt, kind === "relay" ? undefined : threadOf(turn), {
+          kind,
+          previousTurn: turn,
+          previousKey: `${run.runId}/${name}/${dispatchKey}`,
+          deadline: until,
+        }).pipe(
+          Effect.catch((error) => Effect.succeed<AgentTurn>({ ...turn, failed: text(error) })),
+        ),
+      );
+    };
     for (let correction = 0; turn.failed === undefined; correction++) {
-      let result = yield* ended(turn, startedAt, round, correction);
+      let result = yield* ended(turn, startedAt, round, correction, reminded);
       if (managed) {
+        if (
+          result.ending === "completed" &&
+          result.output === undefined &&
+          outputSchema &&
+          !reminded &&
+          options.quiet === undefined &&
+          deadline !== undefined
+        ) {
+          const reminder = yield* follow(
+            "remind",
+            deadline,
+            "Your turn ended without an accepted result. Check the existing work only. If a required check is still running, wait for its result. Do not wait for development servers. Do not redo the work or edit files. Call `t3_submit_output` with the actual result, including any failed checks.",
+          );
+          if (reminder.failed === undefined) {
+            turn = reminder;
+            reminded = true;
+            continue;
+          }
+        }
         const accepted = yield* journaled(
           run,
           name,
-          `agent/${name}/${round}/settled`,
+          `agent/${name}/${dispatchKey}/settled`,
           Schema.Boolean,
           finishSteward(
             run.store,
             agents,
             run.runId,
-            `${run.runId}/${name}/${round}`,
+            `${run.runId}/${name}/${dispatchKey}`,
             turn,
             result,
+            outputSchema !== undefined,
           ),
           true,
         );
         if (!accepted) {
           superseded = true;
           result = { ending: "stopped", detail: "Steward control superseded turn", reply: "" };
+        } else if (
+          result.ending === "failed" &&
+          result.providerFailure &&
+          !reminded &&
+          dispatchKey !== `${round}/relay` &&
+          deadline !== undefined
+        ) {
+          const kind =
+            result.providerFailure === "unavailable" && dispatchKey === `${round}`
+              ? "retry"
+              : "relay";
+          const next = yield* follow(kind, deadline, options.brief);
+          if (next.failed === undefined) {
+            turn = next;
+            dispatchKey = `${round}/${kind}`;
+            continue;
+          }
+          result = {
+            ...result,
+            detail: `${result.detail}. Recovery unavailable: ${next.failed}`,
+          };
         }
       }
       if (result.ending !== "completed") {

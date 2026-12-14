@@ -27,7 +27,7 @@ import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_Workflow
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/133_WorkflowRunResultPreviews.ts";
 import StewardMigration from "../persistence/Migrations/141_StewardControl.ts";
 import { chargeRecovery } from "./StewardDispatch.ts";
-import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
+import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import { type WorkflowDefinition } from "./workflow.ts";
@@ -99,6 +99,50 @@ const setup = Effect.fn("setup")(function* (
   ).pipe(Effect.provideService(FileSystem.FileSystem, wrap(fileSystem, folder)));
   return { fileSystem, at, directory, made, runtime: Layer.effectContext(made), database };
 });
+
+it.effect("steward keeps each rejected launch when a resumed step overwrites its detail", () =>
+  Effect.gen(function* () {
+    let attempt = 0;
+    const { fileSystem, at, runtime, database } = yield* setup(undefined, undefined, {
+      stewardContext: () =>
+        Effect.fail(new WorkflowAgentError({ reason: `Unavailable context ${++attempt}` })),
+      start: () => Effect.die("Unexpected launch"),
+      result: () => Effect.die("Unexpected wait"),
+      interrupt: () => Effect.die("Unexpected interrupt"),
+    });
+    yield* fileSystem.writeFileString(
+      at("chief.ts"),
+      `T3.workflow("chief-steward", { version: 3, payload: Schema.Struct({ project: Schema.String }) }, () =>
+        Effect.asVoid(T3.agent.try("build/implement/1", { project: "p", brief: "Implement" })));`,
+    );
+    const runId = yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const run = yield* workflows.start(
+        "chief-steward",
+        { project: "p" },
+        { idempotencyKey: "a" },
+      );
+      for (const ordinal of [1, 2, 3]) {
+        if (ordinal > 1) yield* workflows.resume(run.runId);
+        const paused = yield* workflows.waitFor(run.runId, (row) => row.status === "paused");
+        assert.include(paused.detail, `Unavailable context ${ordinal}`);
+      }
+      return run.runId;
+    }).pipe(Effect.provide(runtime), Effect.scoped);
+    const state = yield* Effect.flatMap(WorkflowStore.WorkflowStore, (store) =>
+      store.steward.read(runId),
+    ).pipe(Effect.provide(WorkflowStore.layer.pipe(Layer.provide(database))));
+    assert.deepStrictEqual(
+      state.launchFailures?.map(({ attempt, reason }) => [attempt, reason]),
+      [1, 2, 3].map((ordinal) => [ordinal, `Unavailable context ${ordinal}`]),
+    );
+    assert.strictEqual(state.spent, 0);
+  }).pipe(
+    Effect.provide(NodeServices.layer),
+    Effect.scoped,
+    Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+  ),
+);
 
 it.effect("steward recovery reopens SQLite with a full ledger and revokes unused consent", () =>
   Effect.gen(function* () {

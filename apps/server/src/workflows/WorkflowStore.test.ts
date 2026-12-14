@@ -2,7 +2,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ProviderDriverKind, ProviderInstanceId, type StewardControl } from "@t3tools/contracts";
 import { assert, it } from "@effect/vitest";
+import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -25,9 +28,15 @@ import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/133_Wo
 import StewardMigration from "../persistence/Migrations/141_StewardControl.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { finishSteward, startSteward } from "./StewardDispatch.ts";
+import {
+  developmentStep,
+  finishSteward,
+  settleStewardStop,
+  startSteward,
+} from "./StewardDispatch.ts";
 import { sealSteward } from "./steward.ts";
-import { WorkflowAgentError, type WorkflowAgents } from "./WorkflowAgents.ts";
+import { WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
+import { settleTurn } from "./workflowAgent.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 
 const sender = { answeredBy: "t3 CLI", answeredAt: "2026-01-01T00:00:00.000Z" };
@@ -65,6 +74,121 @@ const withStore = <A, E>(
       ),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped);
+
+it.effect(
+  "development reviews persist the shared deadline across watches and cap each requirement at two hours",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const runId = "development";
+        const step = "build/implement/1";
+        const turn = { threadId: "coder", turnId: "original" };
+        const minute = 60_000;
+        const startedAt = yield* Clock.currentTimeMillis;
+        const reviews: number[] = [];
+        const stops: number[] = [];
+        let activity: "progress" | "background" | undefined = "progress";
+        yield* store.runStarted({
+          runId,
+          workflow: "chief-steward",
+          version: 3,
+          engineTag: "chief-steward@3",
+          idempotencyKey: runId,
+          input: { project: "demo" },
+        });
+        yield* store.steward.change(runId, (state) =>
+          Effect.sync(() => {
+            state.dispatches[step] = {
+              model: { instanceId: "codex", model: "gpt-6.3-astra" },
+              identity: "gpt-6.3-astra",
+              epoch: state.epoch,
+              writer: true,
+              audit: false,
+              turn,
+            };
+            state.development = {
+              [step]: { startedAt, deadline: startedAt + 45 * minute, adaptive: true },
+            };
+          }),
+        );
+        const watch = Effect.fnUntraced(function* (name: string) {
+          const started = yield* Deferred.make<void>();
+          const agents = WorkflowAgents.of({
+            start: () => Effect.die("unexpected launch"),
+            result: () => Effect.andThen(Deferred.succeed(started, undefined), Effect.never),
+            stewardProgress: () =>
+              Effect.map(Clock.currentTimeMillis, (now) => {
+                reviews.push((now - startedAt) / minute);
+                return activity;
+              }),
+            interrupt: () =>
+              Effect.map(Clock.currentTimeMillis, (now) => {
+                stops.push((now - startedAt) / minute);
+                return "stopped" as const;
+              }),
+          });
+          const fiber = yield* settleTurn(
+            {
+              agent: {
+                step: name,
+                development: developmentStep(name),
+                turn,
+                startedAt,
+                timeoutMs: 45 * minute,
+                owesOutput: true,
+                onFailure: "return",
+              },
+            },
+            { store, runId },
+          ).pipe(Effect.provideService(WorkflowAgents, agents), Effect.forkChild);
+          yield* Deferred.await(started);
+          return fiber;
+        });
+        const first = yield* watch(step);
+        yield* TestClock.adjust("50 minutes");
+        assert.deepStrictEqual(reviews, [45]);
+        assert.isEmpty(stops);
+        yield* Fiber.interrupt(first);
+        const saved = (yield* store.steward.read(runId)).development![step]!;
+        assert.strictEqual(saved.deadline, startedAt + 60 * minute);
+        const resumed = yield* watch(`${step}/retry/1`);
+        yield* TestClock.adjust("69 minutes");
+        assert.deepStrictEqual(reviews, [45, 60, 75, 90, 105]);
+        assert.isEmpty(stops);
+        yield* TestClock.adjust("1 minute");
+        const end = yield* Fiber.join(resumed);
+        assert.deepStrictEqual(stops, [120]);
+        assert.include("result" in end ? end.result.detail : "", "STEWARD_DEVELOPMENT_LIMIT");
+        const part = `${step}/part/1`;
+        yield* store.steward.change(runId, (state) =>
+          Effect.sync(() => {
+            state.development![part] = {
+              startedAt: startedAt + 120 * minute,
+              deadline: startedAt + 165 * minute,
+              adaptive: true,
+            };
+          }),
+        );
+        activity = "background";
+        const split = yield* watch(part);
+        yield* TestClock.adjust("50 minutes");
+        const stalled = yield* Fiber.join(split);
+        assert.deepStrictEqual(stops, [120, 170]);
+        assert.notInclude(
+          "result" in stalled ? stalled.result.detail : "",
+          "STEWARD_DEVELOPMENT_LIMIT",
+        );
+        assert.strictEqual((yield* store.steward.read(runId)).spent, 0);
+        assert.isUndefined(developmentStep("build/spec-audit/1"));
+        assert.isUndefined(developmentStep("development-review/build/implement/1/1"));
+        assert.strictEqual(
+          developmentStep("build/runtime-verify/1/0/part/4/retry/1"),
+          "build/runtime-verify/1/0/part/4",
+        );
+      }),
+    ),
+);
 
 it.live(
   "steward fences late writers, rechecks consent and seals only a fully drained Git snapshot",
@@ -277,6 +401,873 @@ it.live(
             [final.phase, final.lastConsumedSeq, final.maxReceivedSeq],
             ["delivered", 4, 4],
           );
+          const missingId = "missing-receipt";
+          yield* store.runStarted({
+            runId: missingId,
+            workflow,
+            version: 3,
+            engineTag: "chief-steward@3",
+            idempotencyKey: missingId,
+            input: { project },
+          });
+          const missingTurn = { threadId: "late-writer", turnId: "quiet-ended", worktreePath };
+          yield* steward.change(missingId, (state) =>
+            Effect.sync(() => {
+              state.workspace = final.workspace!;
+              state.dispatches.writer = {
+                epoch: state.epoch,
+                identity: model.model,
+                model,
+                writer: true,
+                audit: false,
+                turn: missingTurn,
+              };
+            }),
+          );
+          yield* finishSteward(store, agents, missingId, "writer", missingTurn, {
+            ending: "completed",
+            reply: "",
+            detail: "",
+          });
+          const fenced = yield* steward.read(missingId);
+          assert.include(fenced.abandoned, worktreePath);
+          assert.notStrictEqual(fenced.workspace?.worktreePath, worktreePath);
+          assert.isTrue(fenced.dispatches.writer?.finished);
+          assert.strictEqual(fenced.spent, 0);
+          assert.isFalse(
+            yield* finishSteward(store, agents, missingId, "writer", missingTurn, success),
+          );
+          const expiredAt = yield* Clock.currentTimeMillis;
+          const base = "build/implement/1";
+          yield* steward.change(missingId, (state) =>
+            Effect.sync(() => {
+              state.development = {
+                [base]: { startedAt: expiredAt - 7_200_000, deadline: expiredAt, adaptive: true },
+              };
+            }),
+          );
+          const attempts: Array<Parameters<WorkflowAgents["Service"]["start"]>[0]> = [];
+          const dispatch = (step: string) =>
+            startSteward(
+              store,
+              {
+                ...agents,
+                start: (input) => {
+                  attempts.push(input);
+                  return agents.start(input);
+                },
+              },
+              {
+                key: step,
+                origin: { runId: missingId, workflow, step },
+                project,
+                title: step,
+                prompt: step,
+                outputSchema: undefined,
+                model,
+                environment: undefined,
+                thread: undefined,
+                launch: { workspace: { type: "existing_worktree", worktreePath: old } },
+              },
+              undefined,
+              45 * 60_000,
+            );
+          const expired = yield* Effect.flip(dispatch(`${base}/retry/1`));
+          assert.include(expired.message, "STEWARD_DEVELOPMENT_LIMIT");
+          assert.isEmpty(attempts);
+          assert.strictEqual((yield* steward.read(missingId)).spent, 0);
+          const review = yield* dispatch(`development-review/${base}/1`);
+          assert.strictEqual(attempts[0]?.launch?.interactionMode, "plan");
+          assert.strictEqual(review.worktreePath, fenced.workspace?.worktreePath);
+          const part = `${base}/part/1`;
+          assert.isTrue(yield* Effect.isFailure(dispatch(part)));
+          yield* finishSteward(store, agents, missingId, review.turnId, review, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { decision: "split" },
+          });
+          const segment = yield* dispatch(part);
+          assert.strictEqual(segment.worktreePath, review.worktreePath);
+          const segmentTime = (yield* steward.read(missingId)).development![part]!;
+          assert.isAtLeast(segmentTime.startedAt, expiredAt);
+          assert.strictEqual(segmentTime.deadline - segmentTime.startedAt, 45 * 60_000);
+        }),
+      );
+    }).pipe(
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+      Effect.scoped,
+    ),
+);
+
+it.live(
+  "steward backfills deferred worktree binding, recovers legacy records on resume, and keeps pre-dispatch rejections clean",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const home = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "steward-bind-" }),
+      );
+      const project = path.join(home, "repo");
+      yield* fs.makeDirectory(project);
+      const git = Effect.fnUntraced(function* (cwd: string, ...args: string[]) {
+        const result = yield* runner.run({
+          cwd,
+          command: "git",
+          args: ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.trim();
+      });
+      yield* git(project, "init", "-b", "main");
+      yield* git(project, "commit", "--allow-empty", "-m", "base");
+      const baseSha = yield* git(project, "rev-parse", "HEAD");
+
+      const coderModel = { instanceId: "codex", model: "gpt-6.3-astra" };
+      const neonModel = { instanceId: "codex", model: "gpt-6.1-terra" };
+      const auditModel = { instanceId: "codex", model: "gpt-6.2-sol" };
+      const providers = [
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: "1",
+          status: "ready" as const,
+          auth: { status: "authenticated" as const },
+          checkedAt: "2026-12-14T00:00:00.000Z",
+          models: [coderModel, neonModel, auditModel].map((entry) => ({
+            slug: entry.model,
+            name: entry.model,
+            isCustom: false,
+            capabilities: null,
+          })),
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+
+      yield* withStore(
+        Effect.gen(function* () {
+          const store = yield* WorkflowStore.WorkflowStore;
+          const { steward } = store;
+          const workflow = "chief-steward";
+
+          const deferredRunId = "deferred-handoff";
+          const deferredWt = path.join(home, "wt-deferred");
+          const deferredBranch = "chief-steward/deferred";
+          yield* store.runStarted({
+            runId: deferredRunId,
+            workflow,
+            version: 3,
+            engineTag: "chief-steward@3",
+            idempotencyKey: deferredRunId,
+            input: { project },
+          });
+          let asyncBound = false;
+          const deferredStarts: Array<{
+            readonly step: string;
+            readonly model?: string | undefined;
+            readonly strategy?: string | undefined;
+            readonly worktreePath?: string | undefined;
+          }> = [];
+          const deferredAgents: WorkflowAgents["Service"] = {
+            stewardContext: (_proj, thread) =>
+              Effect.succeed({
+                projectRoot: project,
+                fallback: coderModel,
+                providers,
+                ...(thread
+                  ? {
+                      threadModel: thread.includes("retry") ? neonModel : coderModel,
+                      threadPath: asyncBound ? deferredWt : null,
+                      threadBranch: asyncBound ? deferredBranch : null,
+                      threadRunId: deferredRunId,
+                      threadActive: false,
+                    }
+                  : {}),
+              }),
+            start: (input) =>
+              Effect.sync(() => {
+                const strategy = input.launch?.workspace;
+                deferredStarts.push({
+                  step: input.origin.step,
+                  model: input.model?.model,
+                  strategy: strategy?.type,
+                  ...(strategy?.type === "existing_worktree"
+                    ? { worktreePath: strategy.worktreePath }
+                    : {}),
+                });
+                return {
+                  threadId: `thread-${input.origin.step}`,
+                  turnId: `turn-${input.origin.step}`,
+                  ...(strategy?.type === "existing_worktree"
+                    ? { worktreePath: strategy.worktreePath }
+                    : {}),
+                };
+              }),
+            result: () => Effect.never,
+            interrupt: () => Effect.succeed("ended"),
+          };
+
+          const firstTurn = yield* startSteward(store, deferredAgents, {
+            key: `${deferredRunId}/build/implement-verify/1/0`,
+            origin: { runId: deferredRunId, workflow, step: "build/implement-verify/1" },
+            project,
+            title: "build 1",
+            prompt: "implement",
+            outputSchema: undefined,
+            model: coderModel,
+            environment: undefined,
+            thread: undefined,
+            launch: {
+              workspace: { type: "worktree", baseRef: baseSha, branch: deferredBranch },
+            },
+          });
+          assert.isUndefined(firstTurn.worktreePath);
+          assert.isUndefined((yield* steward.read(deferredRunId)).workspace);
+
+          yield* git(project, "worktree", "add", "-b", deferredBranch, deferredWt, baseSha);
+          asyncBound = true;
+          yield* fs
+            .writeFileString(path.join(deferredWt, "note.txt"), "fixed\n")
+            .pipe(Effect.orDie);
+          yield* git(deferredWt, "add", "note.txt");
+          yield* git(deferredWt, "commit", "-m", "writer commit");
+          const writerSha = yield* git(deferredWt, "rev-parse", "HEAD");
+
+          assert.isTrue(
+            yield* finishSteward(
+              store,
+              deferredAgents,
+              deferredRunId,
+              `${deferredRunId}/build/implement-verify/1/0`,
+              firstTurn,
+              { ending: "completed", detail: "", reply: "" },
+            ),
+          );
+          const afterFirst = yield* steward.read(deferredRunId);
+          assert.deepStrictEqual(afterFirst.workspace, {
+            worktreePath: deferredWt,
+            branch: deferredBranch,
+            cleanSha: writerSha,
+            projectRoot: project,
+          });
+          assert.isUndefined(afterFirst.tested);
+
+          const retryTurn = yield* startSteward(store, deferredAgents, {
+            key: `${deferredRunId}/build/implement-verify/1/retry/1/0`,
+            origin: { runId: deferredRunId, workflow, step: "build/implement-verify/1/retry/1" },
+            project,
+            title: "retry 1",
+            prompt: "verify and submit",
+            outputSchema: undefined,
+            model: neonModel,
+            environment: undefined,
+            thread: undefined,
+            launch: {
+              workspace: {
+                type: "existing_worktree",
+                worktreePath: deferredWt,
+                branch: deferredBranch,
+              },
+            },
+          });
+          assert.strictEqual(yield* git(deferredWt, "rev-parse", "HEAD"), writerSha);
+          assert.strictEqual((yield* steward.read(deferredRunId)).spent, 1);
+          assert.isTrue(
+            yield* finishSteward(
+              store,
+              deferredAgents,
+              deferredRunId,
+              `${deferredRunId}/build/implement-verify/1/retry/1/0`,
+              retryTurn,
+              {
+                ending: "completed",
+                detail: "",
+                reply: "",
+                output: {
+                  worktreePath: deferredWt,
+                  branch: deferredBranch,
+                  commitSha: writerSha,
+                  workingTreeClean: true,
+                  passed: true,
+                  scenarioChecks: [{ label: "unit", passed: true }],
+                },
+              },
+            ),
+          );
+          assert.strictEqual((yield* steward.read(deferredRunId)).tested, writerSha);
+
+          const auditTurn = yield* startSteward(store, deferredAgents, {
+            key: `${deferredRunId}/build/spec-audit/1/0`,
+            origin: { runId: deferredRunId, workflow, step: "build/spec-audit/1" },
+            project,
+            title: "audit 1",
+            prompt: "audit",
+            outputSchema: undefined,
+            model: auditModel,
+            environment: undefined,
+            thread: undefined,
+            launch: {
+              workspace: {
+                type: "existing_worktree",
+                worktreePath: deferredWt,
+                branch: deferredBranch,
+              },
+            },
+          });
+          assert.isTrue(
+            yield* finishSteward(
+              store,
+              deferredAgents,
+              deferredRunId,
+              `${deferredRunId}/build/spec-audit/1/0`,
+              auditTurn,
+              {
+                ending: "completed",
+                detail: "",
+                reply: "",
+                output: {
+                  reviewedCommitSha: writerSha,
+                  verdict: "approved",
+                  blockingFindings: [],
+                },
+              },
+            ),
+          );
+          assert.isTrue(
+            yield* sealSteward(store, deferredRunId, {
+              op: "seal",
+              sha: writerSha,
+              runtimeSha: writerSha,
+              auditSha: writerSha,
+              worktreePath: deferredWt,
+            }),
+          );
+          assert.strictEqual((yield* steward.read(deferredRunId)).phase, "delivered");
+          assert.deepStrictEqual(
+            deferredStarts.map((item) => [item.step, item.model, item.strategy]),
+            [
+              ["build/implement-verify/1", coderModel.model, "worktree"],
+              ["build/implement-verify/1/retry/1", neonModel.model, "existing_worktree"],
+              ["build/spec-audit/1", auditModel.model, "existing_worktree"],
+            ],
+          );
+
+          const legacyRunId = "legacy-paused";
+          const legacyWt = path.join(home, "wt-legacy");
+          const legacyBranch = "chief-steward/legacy";
+          yield* git(project, "worktree", "add", "-b", legacyBranch, legacyWt, baseSha);
+          yield* fs.writeFileString(path.join(legacyWt, "legacy.txt"), "kept\n").pipe(Effect.orDie);
+          yield* git(legacyWt, "add", "legacy.txt");
+          yield* git(legacyWt, "commit", "-m", "legacy commit");
+          const legacySha = yield* git(legacyWt, "rev-parse", "HEAD");
+          yield* store.runStarted({
+            runId: legacyRunId,
+            workflow,
+            version: 3,
+            engineTag: "chief-steward@3",
+            idempotencyKey: legacyRunId,
+            input: { project },
+          });
+          const legacyRetryKey = `${legacyRunId}/build/implement-verify/1/retry/1/0`;
+          yield* steward.change(legacyRunId, (state) =>
+            Effect.sync(() => {
+              state.spent = 1;
+              state.retries["build/implement-verify/1"] = 1;
+              state.writers.push(coderModel.model, neonModel.model);
+              state.dispatches[`${legacyRunId}/build/implement-verify/1/0`] = {
+                epoch: 1,
+                identity: coderModel.model,
+                model: coderModel,
+                writer: true,
+                audit: false,
+                turn: { threadId: "legacy-thread-1", turnId: "legacy-turn-1" },
+                finished: true,
+              };
+              state.dispatches[legacyRetryKey] = {
+                epoch: 1,
+                identity: neonModel.model,
+                model: neonModel,
+                writer: true,
+                audit: false,
+              };
+            }),
+          );
+          let legacyLaunched = 0;
+          const legacyAgents: WorkflowAgents["Service"] = {
+            stewardContext: (_proj, thread) =>
+              Effect.succeed({
+                projectRoot: project,
+                fallback: coderModel,
+                providers,
+                ...(thread === "legacy-thread-1"
+                  ? {
+                      threadModel: coderModel,
+                      threadPath: legacyWt,
+                      threadBranch: legacyBranch,
+                      threadRunId: legacyRunId,
+                      threadActive: false,
+                    }
+                  : {}),
+              }),
+            start: (input) =>
+              Effect.sync(() => {
+                legacyLaunched += 1;
+                const strategy = input.launch?.workspace;
+                assert.strictEqual(strategy?.type, "existing_worktree");
+                if (strategy?.type === "existing_worktree") {
+                  assert.strictEqual(strategy.worktreePath, legacyWt);
+                  assert.strictEqual(strategy.branch, legacyBranch);
+                }
+                return {
+                  threadId: "legacy-thread-2",
+                  turnId: "legacy-turn-2",
+                  worktreePath: legacyWt,
+                };
+              }),
+            result: () => Effect.never,
+            interrupt: () => Effect.succeed("ended"),
+          };
+          const recoveredTurn = yield* startSteward(store, legacyAgents, {
+            key: legacyRetryKey,
+            origin: { runId: legacyRunId, workflow, step: "build/implement-verify/1/retry/1" },
+            project,
+            title: "resume legacy",
+            prompt: "continue",
+            outputSchema: undefined,
+            model: neonModel,
+            environment: undefined,
+            thread: undefined,
+            launch: {
+              workspace: {
+                type: "existing_worktree",
+                worktreePath: legacyWt,
+                branch: legacyBranch,
+              },
+            },
+          });
+          assert.strictEqual(legacyLaunched, 1);
+          assert.strictEqual(recoveredTurn.threadId, "legacy-thread-2");
+          const afterLegacy = yield* steward.read(legacyRunId);
+          assert.strictEqual(afterLegacy.spent, 1);
+          assert.strictEqual(afterLegacy.workspace?.worktreePath, legacyWt);
+          assert.strictEqual(afterLegacy.workspace?.cleanSha, legacySha);
+          assert.strictEqual(yield* git(legacyWt, "rev-parse", "HEAD"), legacySha);
+
+          const dirtyRunId = "legacy-dirty-continue";
+          const dirtyWt = path.join(home, "wt-dirty");
+          const dirtyBranch = "chief-steward/dirty";
+          yield* git(project, "worktree", "add", "-b", dirtyBranch, dirtyWt, baseSha);
+          yield* fs
+            .writeFileString(path.join(dirtyWt, "wip.txt"), "uncommitted progress\n")
+            .pipe(Effect.orDie);
+          yield* store.runStarted({
+            runId: dirtyRunId,
+            workflow,
+            version: 3,
+            engineTag: "chief-steward@3",
+            idempotencyKey: dirtyRunId,
+            input: { project },
+          });
+          yield* steward.change(dirtyRunId, (state) =>
+            Effect.sync(() => {
+              state.writers.push(coderModel.model);
+              state.dispatches[`${dirtyRunId}/build/implement-verify/1/0`] = {
+                epoch: 1,
+                identity: coderModel.model,
+                model: coderModel,
+                writer: true,
+                audit: false,
+                turn: { threadId: "dirty-thread-1", turnId: "dirty-turn-1" },
+                finished: true,
+              };
+            }),
+          );
+          let continuedSameThread: string | undefined;
+          const dirtyAgents: WorkflowAgents["Service"] = {
+            stewardContext: (_proj, thread) =>
+              Effect.succeed({
+                projectRoot: project,
+                fallback: coderModel,
+                providers,
+                ...(thread === "dirty-thread-1"
+                  ? {
+                      threadModel: coderModel,
+                      threadPath: dirtyWt,
+                      threadBranch: dirtyBranch,
+                      threadRunId: dirtyRunId,
+                      threadActive: false,
+                    }
+                  : {}),
+              }),
+            start: (input) =>
+              Effect.sync(() => {
+                continuedSameThread = input.thread;
+                assert.isUndefined(input.launch);
+                return {
+                  threadId: "dirty-thread-1",
+                  turnId: "dirty-turn-2",
+                  worktreePath: dirtyWt,
+                };
+              }),
+            result: () => Effect.never,
+            interrupt: () => Effect.succeed("ended"),
+          };
+          yield* startSteward(store, dirtyAgents, {
+            key: `${dirtyRunId}/build/implement-verify/1/retry/1/0`,
+            origin: { runId: dirtyRunId, workflow, step: "build/implement-verify/1/retry/1" },
+            project,
+            title: "retry same",
+            prompt: "finish uncommitted work",
+            outputSchema: undefined,
+            model: coderModel,
+            environment: undefined,
+            thread: "dirty-thread-1",
+            launch: undefined,
+          });
+          assert.strictEqual(continuedSameThread, "dirty-thread-1");
+          assert.strictEqual((yield* steward.read(dirtyRunId)).workspace?.worktreePath, dirtyWt);
+          assert.strictEqual(
+            yield* fs.readFileString(path.join(dirtyWt, "wip.txt")).pipe(Effect.orDie),
+            "uncommitted progress\n",
+          );
+
+          const guardRunId = "guard-clean-reject";
+          const rogueWt = path.join(home, "wt-rogue");
+          const rogueBranch = "chief-steward/rogue";
+          yield* git(project, "worktree", "add", "-b", rogueBranch, rogueWt, baseSha);
+          yield* store.runStarted({
+            runId: guardRunId,
+            workflow,
+            version: 3,
+            engineTag: "chief-steward@3",
+            idempotencyKey: guardRunId,
+            input: { project },
+          });
+          let guardStarts = 0;
+          let probeOverride: {
+            threadPath?: string | null;
+            threadBranch?: string | null;
+            threadRunId?: string | null;
+            threadActive?: boolean;
+          } = {
+            threadPath: rogueWt,
+            threadBranch: rogueBranch,
+            threadRunId: guardRunId,
+            threadActive: false,
+          };
+          let failStartAfterReserve = false;
+          const guardAgents: WorkflowAgents["Service"] = {
+            stewardContext: (_proj, thread) =>
+              Effect.succeed({
+                projectRoot: project,
+                fallback: coderModel,
+                providers,
+                ...(thread ? { threadModel: coderModel, ...probeOverride } : {}),
+              }),
+            start: () =>
+              failStartAfterReserve
+                ? Effect.fail(new WorkflowAgentError({ reason: "provider RPC dropped" }))
+                : Effect.sync(() => {
+                    guardStarts += 1;
+                    return { threadId: "guard-started", turnId: "guard-turn" };
+                  }),
+            result: () => Effect.never,
+            interrupt: () => Effect.succeed("ended"),
+          };
+
+          const noOwnerErr = yield* Effect.flip(
+            startSteward(store, guardAgents, {
+              key: `${guardRunId}/build/implement-verify/1/retry/1/0`,
+              origin: { runId: guardRunId, workflow, step: "build/implement-verify/1/retry/1" },
+              project,
+              title: "forged",
+              prompt: "forged",
+              outputSchema: undefined,
+              model: neonModel,
+              environment: undefined,
+              thread: undefined,
+              launch: {
+                workspace: {
+                  type: "existing_worktree",
+                  worktreePath: rogueWt,
+                  branch: rogueBranch,
+                },
+              },
+            }),
+          );
+          assert.strictEqual(noOwnerErr.message, "Refusing an unverified workspace");
+          assert.strictEqual(guardStarts, 0);
+          const cleanAfterNoOwner = yield* steward.read(guardRunId);
+          assert.strictEqual(cleanAfterNoOwner.spent, 0);
+          assert.deepStrictEqual(cleanAfterNoOwner.retries, {});
+          assert.deepStrictEqual(cleanAfterNoOwner.writers, []);
+          assert.deepStrictEqual(cleanAfterNoOwner.dispatches, {});
+          assert.strictEqual(cleanAfterNoOwner.phase, "running");
+
+          yield* steward.change(guardRunId, (state) =>
+            Effect.sync(() => {
+              state.writers.push(coderModel.model);
+              state.dispatches[`${guardRunId}/build/implement-verify/1/0`] = {
+                epoch: 1,
+                identity: coderModel.model,
+                model: coderModel,
+                writer: true,
+                audit: false,
+                turn: { threadId: "guard-t1", turnId: "guard-r1" },
+                finished: true,
+              };
+            }),
+          );
+
+          const assertCleanRefusal = (
+            label: string,
+            launchWorkspace: {
+              readonly type: "existing_worktree";
+              readonly worktreePath: string;
+              readonly branch: string;
+            },
+          ) =>
+            Effect.gen(function* () {
+              const err = yield* Effect.flip(
+                startSteward(store, guardAgents, {
+                  key: `${guardRunId}/build/implement-verify/1/retry/1/${label}`,
+                  origin: { runId: guardRunId, workflow, step: "build/implement-verify/1/retry/1" },
+                  project,
+                  title: label,
+                  prompt: label,
+                  outputSchema: undefined,
+                  model: neonModel,
+                  environment: undefined,
+                  thread: undefined,
+                  launch: { workspace: launchWorkspace },
+                }),
+              );
+              assert.strictEqual(err.message, "Refusing an unverified workspace", label);
+              assert.strictEqual(guardStarts, 0, label);
+              const s = yield* steward.read(guardRunId);
+              assert.strictEqual(s.spent, 0, label);
+              assert.deepStrictEqual(s.writers, [coderModel.model], label);
+              assert.isUndefined(
+                s.dispatches[`${guardRunId}/build/implement-verify/1/retry/1/${label}`],
+                label,
+              );
+              assert.isUndefined(s.workspace, label);
+            });
+
+          probeOverride = {
+            threadPath: rogueWt,
+            threadBranch: rogueBranch,
+            threadRunId: "other-run",
+            threadActive: false,
+          };
+          yield* assertCleanRefusal("foreign-run", {
+            type: "existing_worktree",
+            worktreePath: rogueWt,
+            branch: rogueBranch,
+          });
+
+          probeOverride = {
+            threadPath: rogueWt,
+            threadBranch: rogueBranch,
+            threadRunId: guardRunId,
+            threadActive: true,
+          };
+          yield* assertCleanRefusal("still-active", {
+            type: "existing_worktree",
+            worktreePath: rogueWt,
+            branch: rogueBranch,
+          });
+
+          probeOverride = {
+            threadPath: rogueWt,
+            threadBranch: rogueBranch,
+            threadRunId: guardRunId,
+            threadActive: false,
+          };
+          yield* assertCleanRefusal("mismatched-path", {
+            type: "existing_worktree",
+            worktreePath: legacyWt,
+            branch: legacyBranch,
+          });
+          yield* assertCleanRefusal("mismatched-branch", {
+            type: "existing_worktree",
+            worktreePath: rogueWt,
+            branch: "chief-steward/wrong-branch",
+          });
+
+          probeOverride = {
+            threadPath: project,
+            threadBranch: "main",
+            threadRunId: guardRunId,
+            threadActive: false,
+          };
+          yield* assertCleanRefusal("main-checkout", {
+            type: "existing_worktree",
+            worktreePath: project,
+            branch: "main",
+          });
+
+          const rogueLink = path.join(home, "wt-rogue-link");
+          yield* fs.symlink(rogueWt, rogueLink);
+          yield* steward.change(guardRunId, (state) =>
+            Effect.sync(() => {
+              state.abandoned.push(rogueWt);
+            }),
+          );
+          probeOverride = {
+            threadPath: rogueLink,
+            threadBranch: rogueBranch,
+            threadRunId: guardRunId,
+            threadActive: false,
+          };
+          yield* assertCleanRefusal("abandoned-symlink", {
+            type: "existing_worktree",
+            worktreePath: rogueLink,
+            branch: rogueBranch,
+          });
+
+          yield* steward.change(guardRunId, (state) =>
+            Effect.sync(() => {
+              state.abandoned = [];
+            }),
+          );
+          probeOverride = {
+            threadPath: rogueWt,
+            threadBranch: rogueBranch,
+            threadRunId: guardRunId,
+            threadActive: false,
+          };
+          failStartAfterReserve = true;
+          const postLaunchErr = yield* Effect.flip(
+            startSteward(store, guardAgents, {
+              key: `${guardRunId}/build/implement-verify/1/retry/1/post-launch`,
+              origin: { runId: guardRunId, workflow, step: "build/implement-verify/1/retry/1" },
+              project,
+              title: "post-launch",
+              prompt: "post-launch",
+              outputSchema: undefined,
+              model: neonModel,
+              environment: undefined,
+              thread: undefined,
+              launch: {
+                workspace: {
+                  type: "existing_worktree",
+                  worktreePath: rogueWt,
+                  branch: rogueBranch,
+                },
+              },
+            }),
+          );
+          assert.strictEqual(postLaunchErr.message, "provider RPC dropped");
+          const afterPostLaunch = yield* steward.read(guardRunId);
+          assert.strictEqual(afterPostLaunch.phase, "awaiting_human");
+          assert.match(afterPostLaunch.reason ?? "", /Launch outcome unknown/);
+          assert.strictEqual(afterPostLaunch.spent, 1);
+          assert.include(afterPostLaunch.writers, neonModel.model);
+
+          for (const confirmed of [true, false]) {
+            const stopRunId = confirmed ? "stop-confirmed" : "stop-unconfirmed";
+            const stopWt = path.join(home, `wt-${stopRunId}`);
+            const stopBranch = `chief-steward/${stopRunId}`;
+            yield* git(project, "worktree", "add", "-b", stopBranch, stopWt, baseSha);
+            yield* store.runStarted({
+              runId: stopRunId,
+              workflow,
+              version: 3,
+              engineTag: "chief-steward@3",
+              idempotencyKey: stopRunId,
+              input: { project },
+            });
+            const stopAgents: WorkflowAgents["Service"] = {
+              stewardContext: (_proj, thread) =>
+                Effect.succeed({
+                  projectRoot: project,
+                  fallback: coderModel,
+                  providers,
+                  ...(thread
+                    ? {
+                        threadModel: coderModel,
+                        threadPath: stopWt,
+                        threadBranch: stopBranch,
+                        threadRunId: stopRunId,
+                        threadActive: !confirmed,
+                      }
+                    : {}),
+                }),
+              start: () =>
+                Effect.succeed({ threadId: `${stopRunId}-t1`, turnId: `${stopRunId}-r1` }),
+              result: () => Effect.never,
+              interrupt: () =>
+                confirmed
+                  ? Effect.succeed("stopped")
+                  : Effect.fail(new WorkflowAgentError({ reason: "still writing" })),
+            };
+            yield* steward.change(stopRunId, (state) =>
+              Effect.sync(() => {
+                state.writers.push(coderModel.model);
+                state.dispatches[`${stopRunId}/build/implement-verify/1/0`] = {
+                  epoch: 1,
+                  identity: coderModel.model,
+                  model: coderModel,
+                  writer: true,
+                  audit: false,
+                  turn: { threadId: `${stopRunId}-t1`, turnId: `${stopRunId}-r1` },
+                };
+              }),
+            );
+            const paused = yield* steward.receive(
+              {
+                runId: stopRunId,
+                messageId: "pause-1",
+                control: { action: "pause", epoch: 1 },
+                value: null,
+              },
+              "device",
+            );
+            assert.strictEqual(paused.state.phase, "stopping");
+            const settled = yield* settleStewardStop(
+              store,
+              stopAgents,
+              stopRunId,
+              paused.state.epoch,
+            );
+            if (confirmed) {
+              assert.strictEqual(settled.phase, "paused");
+              assert.strictEqual(settled.workspace?.worktreePath, stopWt);
+              const returned = yield* steward.receive(
+                {
+                  runId: stopRunId,
+                  messageId: "verify-1",
+                  control: { action: "return_verify", epoch: settled.epoch },
+                  value: null,
+                },
+                "device",
+              );
+              assert.strictEqual(returned.state.mode, "verify");
+            } else {
+              assert.strictEqual(settled.phase, "awaiting_human");
+              assert.include(settled.abandoned, stopWt);
+              assert.isUndefined(settled.workspace);
+              assert.isTrue(
+                yield* Effect.isFailure(
+                  steward.receive(
+                    {
+                      runId: stopRunId,
+                      messageId: "continue-blocked",
+                      control: { action: "return_continue", epoch: settled.epoch },
+                      value: null,
+                    },
+                    "device",
+                  ),
+                ),
+              );
+            }
+          }
         }),
       );
     }).pipe(

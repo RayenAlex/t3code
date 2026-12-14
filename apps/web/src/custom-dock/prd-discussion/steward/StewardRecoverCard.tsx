@@ -3,6 +3,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import { EnvironmentId, ThreadId, type WorkflowQuestion } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import {
@@ -20,9 +21,16 @@ import { Button } from "../../../components/ui/button";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useDockCopy } from "../../host/panelContext";
-import { formatRecoveryFailureReason } from "../execution/recoveryFormatting";
 import { SeatModelPicker } from "../modals/SeatModelPicker";
 import type { ModelSpec } from "../schemas";
+import {
+  classifyStewardFailure,
+  formatStewardFailureDetail,
+  stewardFailureBadgeVariant,
+  stewardFailureKindLabel,
+  stripStewardRetrySuffix,
+  type StewardFailureDiagnostic,
+} from "./stewardDiagnostics";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import type { StewardRecoverQuestionData } from "./stewardSchemas";
 import { toModelKey } from "./stewardSteps";
@@ -31,6 +39,7 @@ export interface StewardRecoverCardProps {
   readonly environmentId: EnvironmentId;
   readonly question: WorkflowQuestion;
   readonly data: StewardRecoverQuestionData | null;
+  readonly failedStep?: StewardFailureDiagnostic | null | undefined;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
 }
 
@@ -53,6 +62,7 @@ export function StewardRecoverCard({
   environmentId,
   question,
   data,
+  failedStep,
   onOpenThread,
 }: StewardRecoverCardProps) {
   const copy = useDockCopy();
@@ -90,9 +100,13 @@ export function StewardRecoverCard({
   const selectedAuditorCollision =
     selectedModel !== undefined && forbidAuditorSet.has(toModelKey(selectedModel));
 
+  const choices = new Set(readWorkflowQuestion(question).choices.map((choice) => choice.value));
   const canAddCycle = !isReworkExhausted || data?.canAddCycle !== false;
-  const canSwitchAuditor = isReworkExhausted && data?.canSwitchAuditor === true;
-  const canApproveWithRisks = !isReworkExhausted || data?.canApproveWithRisks === true;
+  const canSwitchModel = canAddCycle && choices.has("switch_model");
+  const canSwitchAuditor =
+    isReworkExhausted && data?.canSwitchAuditor === true && choices.has("switch_auditor");
+  const canTakeOver =
+    choices.has("human_takeover") && (!isReworkExhausted || data?.canApproveWithRisks === true);
   const blockingFindings = Array.from(new Set(data?.blockingFindings ?? []));
   const visibleFindings = blockingFindings.slice(0, 5);
   const hiddenFindingsCount = Math.max(0, blockingFindings.length - visibleFindings.length);
@@ -100,7 +114,7 @@ export function StewardRecoverCard({
   const submitChoice = async (
     choice: "retry_same" | "switch_model" | "switch_auditor" | "human_takeover" | "abort",
   ) => {
-    if (submittingRef.current || submitting || !canAnswer) return;
+    if (submittingRef.current || submitting || !canAnswer || !choices.has(choice)) return;
     if (choice === "switch_model") {
       if (selectedModel === undefined) return;
       if (forbidSet.has(toModelKey(selectedModel))) {
@@ -141,15 +155,39 @@ export function StewardRecoverCard({
     }
   };
 
+  const matchingStep =
+    failedStep != null &&
+    data !== null &&
+    failedStep.logicalStep !== null &&
+    failedStep.logicalStep === stripStewardRetrySuffix(data.failedStepPath)
+      ? failedStep
+      : null;
+
+  const failureKind =
+    data !== null
+      ? classifyStewardFailure(data.failureReason, {
+          isReworkExhausted,
+          stepKind: matchingStep !== null ? "agent" : null,
+          threadStarted:
+            matchingStep?.threadStarted ?? (data.failedThreadId !== null ? true : null),
+        })
+      : "other";
+
   const formattedReason =
     data !== null && data.failureReason.trim() !== ""
-      ? formatRecoveryFailureReason(data.failureReason, gt)
+      ? formatStewardFailureDetail({
+          kind: failureKind,
+          detail: data.failureReason,
+          copy,
+          gt,
+        })
       : copy.stewardRecoverHeading.replace("{stage}", data?.stage ?? "");
 
   return (
     <section
       data-steward-recover-card={questionKey}
       data-steward-recover-mode={isReworkExhausted ? "rework_exhausted" : "step_failure"}
+      data-steward-recover-failure-kind={failureKind !== "other" ? failureKind : undefined}
       className="flex flex-col gap-3.5 rounded-xl border border-warning/45 bg-warning/8 p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -157,13 +195,35 @@ export function StewardRecoverCard({
           <AlertTriangle className="size-4 shrink-0 text-warning-foreground" />
           <span>{copy.stewardRecoverHeading.replace("{stage}", data?.stage ?? "")}</span>
         </div>
-        {data !== null && (
-          <Badge variant="warning">
-            {copy.stewardRecoverAttemptBadge
-              .replace("{attempt}", String(data.attemptCount))
-              .replace("{max}", String(data.maxRecover))}
-          </Badge>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {failureKind !== "other" && (
+            <Badge
+              variant={stewardFailureBadgeVariant(failureKind)}
+              data-steward-failure-kind-badge={failureKind}
+            >
+              {stewardFailureKindLabel(failureKind, copy)}
+            </Badge>
+          )}
+          {matchingStep?.attempts != null && matchingStep.attempts > 1 && (
+            <Badge variant="outline" data-steward-recover-step-attempts="">
+              {copy.stewardFailureAttemptsBadge.replace("{count}", String(matchingStep.attempts))}
+            </Badge>
+          )}
+          {data !== null &&
+            data.failedThreadId === null &&
+            (failureKind === "dispatch_not_started" || failureKind === "unverified_workspace") && (
+              <Badge variant="secondary" data-steward-recover-unstarted="">
+                {copy.stewardFailureNoThreadStarted}
+              </Badge>
+            )}
+          {data !== null && (
+            <Badge variant="warning">
+              {copy.stewardRecoverAttemptBadge
+                .replace("{attempt}", String(data.attemptCount))
+                .replace("{max}", String(data.maxRecover))}
+            </Badge>
+          )}
+        </div>
       </div>
 
       <p className="text-sm leading-relaxed text-foreground">{formattedReason}</p>
@@ -220,7 +280,7 @@ export function StewardRecoverCard({
       )}
 
       <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-        {(canAddCycle || canSwitchAuditor) && (
+        {(canSwitchModel || canSwitchAuditor) && (
           <div className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3.5">
             <SeatModelPicker
               environmentId={environmentId}
@@ -238,7 +298,7 @@ export function StewardRecoverCard({
               <p className="text-xs text-destructive">{copy.stewardRecoverCollisionError}</p>
             )}
             <div className="flex flex-wrap items-center gap-2">
-              {canAddCycle && (
+              {canSwitchModel && (
                 <Button
                   type="button"
                   size="sm"
@@ -278,7 +338,7 @@ export function StewardRecoverCard({
         )}
 
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-card p-3.5">
-          {!currentModelCollides && canAddCycle && (
+          {!currentModelCollides && canAddCycle && choices.has("retry_same") && (
             <Button
               type="button"
               size="sm"
@@ -316,7 +376,7 @@ export function StewardRecoverCard({
               </Button>
             )}
 
-          {!currentModelCollides && canApproveWithRisks && (
+          {!currentModelCollides && canTakeOver && (
             <Button
               type="button"
               size="sm"
@@ -332,17 +392,19 @@ export function StewardRecoverCard({
             </Button>
           )}
 
-          <Button
-            type="button"
-            size="sm"
-            variant="destructive-outline"
-            data-steward-recover-choice="abort"
-            disabled={!canAnswer || submitting}
-            onClick={() => void submitChoice("abort")}
-          >
-            <XCircle className="size-3.5" />
-            {isReworkExhausted ? copy.stewardRecoverReworkAbortBtn : copy.stewardRecoverAbortBtn}
-          </Button>
+          {choices.has("abort") && (
+            <Button
+              type="button"
+              size="sm"
+              variant="destructive-outline"
+              data-steward-recover-choice="abort"
+              disabled={!canAnswer || submitting}
+              onClick={() => void submitChoice("abort")}
+            >
+              <XCircle className="size-3.5" />
+              {isReworkExhausted ? copy.stewardRecoverReworkAbortBtn : copy.stewardRecoverAbortBtn}
+            </Button>
+          )}
         </div>
       </div>
     </section>

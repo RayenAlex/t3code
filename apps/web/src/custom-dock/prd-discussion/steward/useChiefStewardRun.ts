@@ -1,3 +1,4 @@
+import { isStewardControlSupported } from "@t3tools/client-runtime/workflows";
 import {
   EnvironmentId,
   ThreadId,
@@ -45,6 +46,13 @@ import {
   type StewardTeamConfig,
   type StewardTier,
 } from "./stewardSchemas";
+import {
+  collectStartedStewardThreads,
+  resolveLatestFailureDiagnostic,
+  resolveSwitchedSeatModels,
+  type StewardFailureDiagnostic,
+  type StewardStartedThreadRef,
+} from "./stewardDiagnostics";
 import {
   formatModelShortLabel,
   getActiveReviewersForTier,
@@ -116,15 +124,19 @@ export interface ParsedChiefStewardRun {
   readonly activeSeatCount: number;
   readonly activeGate: StewardActiveGate | null;
   readonly stopReason: string | null;
+  readonly latestFailure: StewardFailureDiagnostic | null;
+  readonly runPaused: boolean;
   readonly runEnded: boolean;
   readonly runEndedAtMs: number | null;
   readonly worktreePath: string | null;
   readonly commitSha: string | null;
   readonly lastThreadTarget: StewardThreadOpenTarget | null;
+  readonly relatedThreads: ReadonlyArray<StewardStartedThreadRef>;
   readonly activeThreadsByStep: ReadonlyMap<
     string,
     {
       readonly stepName: string;
+      readonly stepStatus: WorkflowStep["status"] | null;
       readonly threadId: ThreadId | null;
       readonly environmentId: EnvironmentId;
       readonly startedAtMs: number;
@@ -179,6 +191,12 @@ function classifyGateQuestion(question: WorkflowQuestion): StewardActiveGate {
     question,
     data: Option.isSome(decoded) ? decoded.value : null,
   };
+}
+
+function parseOptionalThreadId(raw: string | null | undefined): ThreadId | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  return trimmed !== "" ? ThreadId.make(trimmed) : null;
 }
 
 function parseStepStartMs(step: WorkflowStep | undefined, fallbackRunStartIso: string): number {
@@ -346,6 +364,7 @@ function parseChiefStewardRunDetail(input: {
     designSkipped,
   });
 
+  const runPaused = input.run.status === "paused";
   const runEnded =
     input.run.endedAt !== null ||
     input.run.status === "completed" ||
@@ -362,6 +381,7 @@ function parseChiefStewardRunDetail(input: {
     string,
     {
       readonly stepName: string;
+      readonly stepStatus: WorkflowStep["status"] | null;
       readonly threadId: ThreadId | null;
       readonly environmentId: EnvironmentId;
       readonly startedAtMs: number;
@@ -372,13 +392,14 @@ function parseChiefStewardRunDetail(input: {
   for (const key of ["implement", "ce_tests", "runtime_verify", "spec_audit"] as const) {
     const matched = findLatestStepForKinds(steps, (name) => resolveBuildStepMatch(key, name));
     const viewEntry = build?.steps.find((s) => s.key === key);
-    const rawThreadId = matched?.threadId ?? viewEntry?.threadId ?? null;
+    const rawThreadId = matched !== null ? matched.threadId : (viewEntry?.threadId ?? null);
     const envId = matched?.environmentId
       ? EnvironmentId.make(matched.environmentId)
       : input.environmentId;
     activeThreadsByStep.set(key, {
       stepName: matched?.name ?? key,
-      threadId: rawThreadId ? ThreadId.make(rawThreadId) : null,
+      stepStatus: matched?.status ?? null,
+      threadId: parseOptionalThreadId(rawThreadId),
       environmentId: envId,
       startedAtMs: parseStepStartMs(matched ?? undefined, input.run.startedAt),
       endedAtMs: parseStepEndMs(matched ?? undefined, runEnded ? runEndedAtMs : null),
@@ -386,6 +407,9 @@ function parseChiefStewardRunDetail(input: {
   }
 
   const effectiveTeam = input.teamConfig;
+  const switchedSeatModels = resolveSwitchedSeatModels(steps);
+  const effectiveCoderModel = switchedSeatModels.coder ?? effectiveTeam.coder;
+  const effectiveAuditorModel = switchedSeatModels.auditor ?? effectiveTeam.auditor;
   const reviewers: ReadonlyArray<StewardReviewerSeat> =
     executionPlan !== null
       ? executionPlan.activeReviewerIds.map(
@@ -397,10 +421,11 @@ function parseChiefStewardRunDetail(input: {
     steps,
     (name) =>
       name.startsWith("align/brief/") ||
+      name.startsWith("development-review/") ||
       name.startsWith("design/tla/") ||
       name.startsWith("design/synthesis/"),
   );
-  const stewardRunning = stewardStep?.status === "running" && !runEnded;
+  const stewardRunning = stewardStep?.status === "running" && !runEnded && !runPaused;
 
   const coderStep = findLatestStepForKinds(steps, (name) => {
     const parsedStep = parseStewardStepName(name);
@@ -410,10 +435,10 @@ function parseChiefStewardRunDetail(input: {
       parsedStep?.kind === "build_runtime_verify"
     );
   });
-  const coderRunning = coderStep?.status === "running" && !runEnded;
+  const coderRunning = coderStep?.status === "running" && !runEnded && !runPaused;
 
   const auditorStep = findLatestStepForKinds(steps, (name) => name.startsWith("build/spec-audit/"));
-  const auditorRunning = auditorStep?.status === "running" && !runEnded;
+  const auditorRunning = auditorStep?.status === "running" && !runEnded && !runPaused;
 
   const roster: Array<StewardRosterMemberState> = [
     {
@@ -440,7 +465,7 @@ function parseChiefStewardRunDetail(input: {
             : phase === "build"
               ? copy.stewardRosterDoingStewardBuild
               : copy.stewardRosterDoingStewardDefault,
-      threadId: stewardStep?.threadId ? ThreadId.make(stewardStep.threadId) : null,
+      threadId: parseOptionalThreadId(stewardStep?.threadId),
       environmentId: stewardStep?.environmentId
         ? EnvironmentId.make(stewardStep.environmentId)
         : input.environmentId,
@@ -455,7 +480,7 @@ function parseChiefStewardRunDetail(input: {
           (name.startsWith(`design/proposal/`) && name.includes(`/${seat.id}`)) ||
           (name.startsWith(`design/cross-review/`) && name.includes(`/${seat.id}`)),
       );
-      const revRunning = revStep?.status === "running" && !runEnded;
+      const revRunning = revStep?.status === "running" && !runEnded && !runPaused;
       const revDone =
         revStep?.status === "completed" ||
         (!designSkipped &&
@@ -472,7 +497,7 @@ function parseChiefStewardRunDetail(input: {
           : revDone
             ? copy.stewardRosterDoingReviewerDone
             : copy.stewardRosterDoingReviewerQueued,
-        threadId: revStep?.threadId ? ThreadId.make(revStep.threadId) : null,
+        threadId: parseOptionalThreadId(revStep?.threadId),
         environmentId: revStep?.environmentId
           ? EnvironmentId.make(revStep.threadId ? revStep.environmentId : input.environmentId)
           : input.environmentId,
@@ -485,7 +510,7 @@ function parseChiefStewardRunDetail(input: {
       badgeCode: copy.stewardRosterBadgeCoder,
       roleKind: "coder",
       seatId: "coder",
-      modelLabel: formatModelShortLabel(effectiveTeam.coder, copy.stewardConfigModelPlaceholder),
+      modelLabel: formatModelShortLabel(effectiveCoderModel, copy.stewardConfigModelPlaceholder),
       status:
         phase === "report" || phase === "done"
           ? "done"
@@ -502,7 +527,7 @@ function parseChiefStewardRunDetail(input: {
             : phase === "build"
               ? copy.stewardRosterDoingCoderBuild
               : copy.stewardRosterDoingCoderQueued,
-      threadId: coderStep?.threadId ? ThreadId.make(coderStep.threadId) : null,
+      threadId: parseOptionalThreadId(coderStep?.threadId),
       environmentId: coderStep?.environmentId
         ? EnvironmentId.make(coderStep.environmentId)
         : input.environmentId,
@@ -514,7 +539,7 @@ function parseChiefStewardRunDetail(input: {
       badgeCode: copy.stewardRosterBadgeAuditor,
       roleKind: "auditor",
       seatId: "auditor",
-      modelLabel: formatModelShortLabel(effectiveTeam.auditor, copy.stewardConfigModelPlaceholder),
+      modelLabel: formatModelShortLabel(effectiveAuditorModel, copy.stewardConfigModelPlaceholder),
       status:
         phase === "report" || phase === "done" || build?.auditPassedSha
           ? "done"
@@ -529,7 +554,7 @@ function parseChiefStewardRunDetail(input: {
           : auditorRunning
             ? copy.stewardRosterDoingAuditorRunning
             : copy.stewardRosterDoingAuditorQueued,
-      threadId: auditorStep?.threadId ? ThreadId.make(auditorStep.threadId) : null,
+      threadId: parseOptionalThreadId(auditorStep?.threadId),
       environmentId: auditorStep?.environmentId
         ? EnvironmentId.make(auditorStep.environmentId)
         : input.environmentId,
@@ -542,20 +567,40 @@ function parseChiefStewardRunDetail(input: {
     typeof input.run.detail === "string" && input.run.detail.trim() !== ""
       ? input.run.detail.trim()
       : null;
-  const worktreePath = input.detail?.steward
-    ? (input.detail.steward.worktreePath ?? null)
-    : (report?.worktreePath ?? build?.worktreePath ?? null);
+  const latestFailure = resolveLatestFailureDiagnostic({
+    run: input.run,
+    steps,
+    stewardStatus: input.detail?.steward ?? null,
+  });
+  const worktreePath =
+    isStewardControlSupported(input.run) || input.detail?.steward
+      ? (input.detail?.steward?.worktreePath ?? null)
+      : (report?.worktreePath ?? build?.worktreePath ?? null);
   const commitSha = report?.commitSha ?? build?.commitSha ?? null;
+
+  const relatedThreads = collectStartedStewardThreads({
+    steps,
+    defaultEnvironmentId: input.environmentId,
+    fallbackThreadIds: [
+      ...Object.values(reassembled.stages).flatMap((stage) => stage?.sourceThreadIds ?? []),
+      align?.threadId,
+      ...(design?.threadIds ?? []),
+      ...(build?.steps.map((entry) => entry.threadId) ?? []),
+      report?.coderThreadId,
+      report?.auditorThreadId,
+    ],
+  });
 
   let lastThreadTarget: StewardThreadOpenTarget | null = null;
   for (let i = steps.length - 1; i >= 0; i -= 1) {
     const step = steps[i];
-    if (step?.threadId) {
+    const trimmedThreadId = typeof step?.threadId === "string" ? step.threadId.trim() : "";
+    if (trimmedThreadId !== "") {
       lastThreadTarget = {
-        environmentId: step.environmentId
+        environmentId: step?.environmentId
           ? EnvironmentId.make(step.environmentId)
           : input.environmentId,
-        threadId: ThreadId.make(step.threadId),
+        threadId: ThreadId.make(trimmedThreadId),
         runId: input.run.runId,
       };
       break;
@@ -573,6 +618,15 @@ function parseChiefStewardRunDetail(input: {
         threadId: fallbackMember.threadId,
         runId: input.run.runId,
       };
+    } else {
+      const lastRelated = relatedThreads.at(-1) ?? null;
+      if (lastRelated !== null) {
+        lastThreadTarget = {
+          environmentId: lastRelated.environmentId,
+          threadId: lastRelated.threadId,
+          runId: input.run.runId,
+        };
+      }
     }
   }
 
@@ -599,11 +653,14 @@ function parseChiefStewardRunDetail(input: {
     activeSeatCount: roster.length,
     activeGate,
     stopReason,
+    latestFailure,
+    runPaused,
     runEnded,
     runEndedAtMs,
     worktreePath,
     commitSha,
     lastThreadTarget,
+    relatedThreads,
     activeThreadsByStep,
     roster,
   };

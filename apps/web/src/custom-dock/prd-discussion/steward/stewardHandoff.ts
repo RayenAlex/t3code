@@ -1,6 +1,22 @@
 import type { EnvironmentId } from "@t3tools/contracts";
 
+import enCopy from "../../copy/en.json";
+import zhCopy from "../../copy/zh.json";
+import { stewardFailureKindLabel, type StewardFailureKind } from "./stewardDiagnostics";
 import type { StewardUiScreenshot, StewardUiVisualCheckStatus } from "./stewardSchemas";
+
+export interface StewardHandoffThreadRef {
+  readonly threadId: string;
+  readonly stepName?: string | null | undefined;
+}
+
+export interface StewardHandoffFailureSummary {
+  readonly kind: StewardFailureKind;
+  readonly stepName?: string | null | undefined;
+  readonly attempts?: number | null | undefined;
+  readonly threadStarted?: boolean | null | undefined;
+  readonly detail?: string | null | undefined;
+}
 
 export interface StewardChatHandoffRequest {
   readonly environmentId: EnvironmentId;
@@ -13,12 +29,56 @@ export interface StewardChatHandoffRequest {
   readonly worktreePath?: string | null | undefined;
   readonly commitSha?: string | null | undefined;
   readonly stopReason?: string | null | undefined;
+  readonly lastFailure?: StewardHandoffFailureSummary | null | undefined;
   readonly uiVisualCheckStatus?: StewardUiVisualCheckStatus | null | undefined;
   readonly uiPageFiles?: ReadonlyArray<string> | undefined;
   readonly uiScreenshots?: ReadonlyArray<StewardUiScreenshot> | undefined;
   readonly residualRisks?: ReadonlyArray<string> | undefined;
   readonly advisoryNotes?: ReadonlyArray<string> | undefined;
   readonly relatedThreadIds?: ReadonlyArray<string> | undefined;
+  readonly relatedThreads?: ReadonlyArray<StewardHandoffThreadRef> | undefined;
+}
+
+function formatHandoffFailureLine(failure: StewardHandoffFailureSummary, isZh: boolean): string {
+  const copy = isZh ? zhCopy : enCopy;
+  const kindLabel = stewardFailureKindLabel(failure.kind, copy);
+  const stepText = failure.stepName?.trim() ?? "";
+  const metaParts: Array<string> = [];
+  if (failure.attempts != null && failure.attempts > 0) {
+    metaParts.push(copy.stewardHandoffAttemptsPart.replace("{count}", String(failure.attempts)));
+  }
+  if (failure.threadStarted === false) {
+    metaParts.push(copy.stewardHandoffUnstartedPart);
+  }
+  const detailText = failure.detail?.trim() ?? "";
+  const stepSegment = stepText !== "" ? ` ${stepText}` : "";
+  const metaSegment =
+    metaParts.length > 0
+      ? isZh
+        ? `（${metaParts.join("，")}）`
+        : ` (${metaParts.join(", ")})`
+      : "";
+  const detailSegment = detailText !== "" ? (isZh ? `：${detailText}` : `: ${detailText}`) : "";
+  return `${copy.stewardHandoffLastFailurePrefix}[${kindLabel}]${stepSegment}${metaSegment}${detailSegment}`;
+}
+
+function formatRelatedThreadsText(request: StewardChatHandoffRequest): string | null {
+  if (request.relatedThreads && request.relatedThreads.length > 0) {
+    const formatted = request.relatedThreads
+      .map((entry) => {
+        const id = entry.threadId.trim();
+        if (id === "") return "";
+        const step = entry.stepName?.trim() ?? "";
+        return step !== "" ? `${id} (${step})` : id;
+      })
+      .filter((entry) => entry !== "");
+    if (formatted.length > 0) return formatted.join(", ");
+  }
+  if (request.relatedThreadIds && request.relatedThreadIds.length > 0) {
+    const formatted = request.relatedThreadIds.map((id) => id.trim()).filter((id) => id !== "");
+    if (formatted.length > 0) return formatted.join(", ");
+  }
+  return null;
 }
 
 export function buildStewardChatHandoffPrompt(
@@ -26,6 +86,7 @@ export function buildStewardChatHandoffPrompt(
   isZh: boolean,
 ): string {
   const lines: Array<string> = [];
+  const relatedThreadsText = formatRelatedThreadsText(request);
   if (isZh) {
     lines.push("请接手处理以下研发大总管（Chief Steward）工作流任务：");
     lines.push(`- Workflow ID: ${request.runId}`);
@@ -42,8 +103,11 @@ export function buildStewardChatHandoffPrompt(
     if (request.stopReason && request.stopReason.trim() !== "") {
       lines.push(`- 停止/暂停原因: ${request.stopReason.trim()}`);
     }
-    if (request.relatedThreadIds && request.relatedThreadIds.length > 0) {
-      lines.push(`- 关联执行线程: ${request.relatedThreadIds.join(", ")}`);
+    if (request.lastFailure) {
+      lines.push(formatHandoffFailureLine(request.lastFailure, true));
+    }
+    if (relatedThreadsText !== null) {
+      lines.push(`- 关联执行线程: ${relatedThreadsText}`);
     }
     if (request.uiVisualCheckStatus === "missing_screenshots") {
       const filesText =
@@ -91,8 +155,11 @@ export function buildStewardChatHandoffPrompt(
     if (request.stopReason && request.stopReason.trim() !== "") {
       lines.push(`- Stop reason: ${request.stopReason.trim()}`);
     }
-    if (request.relatedThreadIds && request.relatedThreadIds.length > 0) {
-      lines.push(`- Related threads: ${request.relatedThreadIds.join(", ")}`);
+    if (request.lastFailure) {
+      lines.push(formatHandoffFailureLine(request.lastFailure, false));
+    }
+    if (relatedThreadsText !== null) {
+      lines.push(`- Related threads: ${relatedThreadsText}`);
     }
     if (request.uiVisualCheckStatus === "missing_screenshots") {
       const filesText =

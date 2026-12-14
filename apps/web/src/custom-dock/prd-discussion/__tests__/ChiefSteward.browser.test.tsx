@@ -492,6 +492,7 @@ function agentStep(
   name: string,
   status: "completed" | "failed" | "running",
   threadId: string | null,
+  overrides: Partial<WorkflowStep> = {},
 ): WorkflowStep {
   return {
     name,
@@ -505,6 +506,7 @@ function agentStep(
     said: null,
     startedAt: T0,
     endedAt: status === "running" ? null : T0,
+    ...overrides,
   };
 }
 
@@ -2782,5 +2784,478 @@ describe("Chief Steward Workbench", () => {
           .replace("{pending}", "1"),
       );
     expect(signals().at(-1)!.control).toBeUndefined();
+  });
+
+  it("surfaces unverified-workspace diagnostics on paused/cancelled v3 runs, preserves started coder threads for handoff without binding unstarted retries, and respects v3 trusted worktree", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+    hoisted.projects = [
+      {
+        id: PROJECT_ID,
+        environmentId: ENVIRONMENT_ID,
+        title: "t3code",
+        workspaceRoot: PROJECT_ROOT,
+      },
+    ] as unknown as ReadonlyArray<EnvironmentProject>;
+    hoisted.storeEntries = [
+      {
+        key: CHIEF_STEWARD_TEAM_CONFIG_KEY,
+        value: {
+          version: 1,
+          coder: { instanceId: "inst-2", model: "gemini-4-neon" },
+          reviewers: [{ id: "arch-a" }, { id: "arch-b" }],
+        },
+        etag: "etag-incident",
+      },
+    ];
+
+    const untrustedViewWorktree = "/tmp/untrusted-view-wt-must-not-bypass";
+    const incidentBuildView: StewardBuildViewPayload = {
+      cycle: 1,
+      fixRound: 0,
+      worktreePath: untrustedViewWorktree,
+      branch: "chief-steward/incident-v3",
+      commitSha: null,
+      workingTreeClean: false,
+      hasCounterexamples: false,
+      actualWriters: ["inst-2\0gemini-4-neon"],
+      ceTestsPassedSha: null,
+      runtimePassedSha: null,
+      auditPassedSha: null,
+      steps: [
+        {
+          key: "implement",
+          status: "running",
+          summary: "Implementing on isolated branch.",
+          threadId: CODER_THREAD,
+          modelLabel: "gemini-4-neon (inst-2)",
+        },
+        { key: "ce_tests", status: "pending", summary: "", threadId: null },
+        { key: "runtime_verify", status: "pending", summary: "", threadId: null },
+        { key: "spec_audit", status: "pending", summary: "", threadId: null },
+      ],
+    };
+
+    const incidentSteps: ReadonlyArray<WorkflowStep> = [
+      resultStep("run/init", { reviewerIds: ["arch-a", "arch-b"] }),
+      agentStep("align/brief/1", "completed", STEWARD_THREAD),
+      ...viewSteps("build", 1, incidentBuildView, [CODER_THREAD]),
+      resultStep("steward/checkpoint/build/implement/1/pre/1", { mode: "continue" }),
+      agentStep("build/implement/1", "failed", CODER_THREAD, {
+        attempts: 1,
+        detail: "the agent did not return a result: its turn ended with none accepted",
+      }),
+      resultStep("steward/checkpoint/build/implement/1/post-fail/2", { mode: "continue" }),
+      {
+        name: "recover/build/implement/1/1",
+        kind: "ask",
+        status: "completed",
+        attempts: 1,
+        detail: null,
+        threadId: null,
+        environmentId: null,
+        result: {
+          choice: "switch_model",
+          reason: '{"instanceId":"inst-1","model":"gpt-6.2-sol"}',
+        } as WorkflowStep["result"],
+        said: null,
+        startedAt: T0,
+        endedAt: T0,
+      },
+      resultStep("steward/checkpoint/build/implement/1/retry/1/pre/3", { mode: "continue" }),
+      agentStep("build/implement/1/retry/1", "failed", null, {
+        attempts: 3,
+        detail: "Refusing an unverified workspace",
+      }),
+    ];
+
+    const v3UnverifiedSteward: StewardStatus = {
+      phase: "running",
+      epoch: 1,
+      spent: 1,
+      limit: 10,
+      lastConsumedSeq: 0,
+      maxReceivedSeq: 0,
+      degraded: false,
+    };
+
+    const router = {
+      navigate: vi.fn().mockResolvedValue(undefined),
+      state: { matches: [] },
+    } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    setScene({
+      run: makeRun("paused", {
+        version: 3,
+        detail: "Refusing an unverified workspace",
+        pauses: 1,
+      }),
+      steps: incidentSteps,
+      steward: v3UnverifiedSteward,
+    });
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusPaused);
+    const pausedBanner = must(screen.container.querySelector("[data-steward-paused-banner]"));
+    expect(textOf(pausedBanner)).toContain(enCopy.stewardPausedBannerTitle);
+    const pausedDiag = must(pausedBanner.querySelector("[data-steward-failure-diagnostic]"));
+    expect(pausedDiag.getAttribute("data-steward-failure-kind")).toBe("unverified_workspace");
+    expect(textOf(pausedDiag.querySelector("[data-steward-failure-kind-badge]"))).toBe(
+      enCopy.stewardFailureKindUnverifiedWorkspace,
+    );
+    expect(textOf(pausedDiag.querySelector("[data-steward-failure-step]"))).toContain(
+      "build/implement/1/retry/1",
+    );
+    expect(textOf(pausedDiag.querySelector("[data-steward-failure-attempts]"))).toBe(
+      enCopy.stewardFailureAttemptsBadge.replace("{count}", "3"),
+    );
+    expect(textOf(pausedDiag.querySelector("[data-steward-failure-unstarted]"))).toBe(
+      enCopy.stewardFailureNoThreadStarted,
+    );
+    expect(textOf(pausedDiag.querySelector("[data-steward-failure-detail]"))).toContain(
+      "Refusing an unverified workspace",
+    );
+    expect(pausedBanner.querySelector("[data-steward-stopped-copy-worktree]")).toBeNull();
+    expect(textOf(pausedBanner)).not.toContain(untrustedViewWorktree);
+
+    const implementCard = must(
+      screen.container.querySelector<HTMLElement>('[data-steward-build-card="implement"]'),
+    );
+    expect(implementCard.getAttribute("data-status")).toBe("failed");
+    expect(must(implementCard.querySelector<HTMLButtonElement>(":scope > button")).disabled).toBe(
+      true,
+    );
+    expect(implementCard.querySelector("[data-steward-live-panel]")).toBeNull();
+
+    await userEvent.click(must(screen.container.querySelector("[data-steward-team-drawer-btn]")));
+    const coderRosterCard = must(
+      roster(screen.container).querySelector<HTMLElement>('[data-steward-roster-card="coder"]'),
+    );
+    expect(textOf(coderRosterCard)).toContain("gpt-6.2-sol");
+    expect(textOf(coderRosterCard)).toContain(enCopy.stewardRosterStatusFailed);
+    expect(must(coderRosterCard.querySelector<HTMLButtonElement>("button")).disabled).toBe(true);
+    expect(coderRosterCard.querySelector("[data-steward-live-panel]")).toBeNull();
+
+    setScene({
+      run: makeRun("cancelled", {
+        version: 3,
+        detail: null,
+        endedAt: T1,
+        updatedAt: T1,
+      }),
+      steps: [...incidentSteps, resultStep("onEnd", null)],
+      steward: v3UnverifiedSteward,
+    });
+    await refresh();
+
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusCancelled);
+    const stoppedBanner = must(screen.container.querySelector("[data-steward-stopped-banner]"));
+    expect(textOf(stoppedBanner.querySelector("[data-steward-stopped-reason]"))).toBe(
+      enCopy.stewardStoppedBannerDefaultReason,
+    );
+    const stoppedDiag = must(stoppedBanner.querySelector("[data-steward-failure-diagnostic]"));
+    expect(stoppedDiag.getAttribute("data-steward-failure-kind")).toBe("unverified_workspace");
+    expect(textOf(stoppedDiag.querySelector("[data-steward-failure-kind-badge]"))).toBe(
+      enCopy.stewardFailureKindUnverifiedWorkspace,
+    );
+    expect(textOf(stoppedDiag.querySelector("[data-steward-failure-step]"))).toContain(
+      "build/implement/1/retry/1",
+    );
+    expect(textOf(stoppedDiag.querySelector("[data-steward-failure-attempts]"))).toBe(
+      enCopy.stewardFailureAttemptsBadge.replace("{count}", "3"),
+    );
+    expect(textOf(stoppedDiag.querySelector("[data-steward-failure-unstarted]"))).toBe(
+      enCopy.stewardFailureNoThreadStarted,
+    );
+    expect(textOf(stoppedDiag.querySelector("[data-steward-failure-detail]"))).toContain(
+      "Refusing an unverified workspace",
+    );
+    expect(stoppedBanner.querySelector("[data-steward-stopped-copy-worktree]")).toBeNull();
+    expect(textOf(stoppedBanner)).not.toContain(untrustedViewWorktree);
+
+    await userEvent.click(
+      must(stoppedBanner.querySelector<HTMLButtonElement>("[data-steward-stopped-open-thread]")),
+    );
+    expect(vi.mocked(router.navigate).mock.calls[0]).toEqual([
+      {
+        to: "/workflows",
+        search: { env: ENVIRONMENT_ID, run: STEWARD_RUN_ID, pane: [{ thread: CODER_THREAD }] },
+      },
+    ]);
+
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const handoffBtn = must(
+      screen.container.querySelector<HTMLButtonElement>("[data-steward-stopped-handoff-chat]"),
+    );
+    await userEvent.click(handoffBtn);
+    await vi.waitFor(() => {
+      const navCalls = (router.navigate as ReturnType<typeof vi.fn>).mock.calls;
+      expect(navCalls.some((call) => call[0]?.to === "/draft/$draftId")).toBe(true);
+    });
+    const draftNavCall = (router.navigate as ReturnType<typeof vi.fn>).mock.calls.find(
+      (call) => call[0]?.to === "/draft/$draftId",
+    );
+    const createdDraftId = draftNavCall?.[0]?.params?.draftId as string;
+    const draftThread = useComposerDraftStore.getState().getDraftThread(createdDraftId as never);
+    const draftState = useComposerDraftStore.getState().getComposerDraft(createdDraftId as never);
+    expect(draftThread?.envMode).toBe("local");
+    expect(draftThread?.worktreePath).toBeNull();
+    expect(draftState?.prompt).toContain(`Workflow ID: ${STEWARD_RUN_ID}`);
+    expect(draftState?.prompt).toContain("Status: cancelled");
+    expect(draftState?.prompt).not.toContain("Stop reason:");
+    expect(draftState?.prompt).not.toContain(untrustedViewWorktree);
+    expect(draftState?.prompt).toContain(
+      "Last step failure: [Unverified workspace] build/implement/1/retry/1 (attempts: 3, no thread started): Refusing an unverified workspace",
+    );
+    expect(draftState?.prompt).toContain(
+      `Related threads: ${STEWARD_THREAD} (align/brief/1), ${CODER_THREAD} (build/implement/1)`,
+    );
+    expect(draftState?.prompt).not.toContain("gpt-6.2-sol");
+  });
+
+  it("distinguishes timeout, missing result, unverified workspace, and dispatch-not-started across stopped/recover/control prompts and ignores resolved old failures", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    const stoppedCases: ReadonlyArray<{
+      readonly step: WorkflowStep;
+      readonly expectedKind: string;
+      readonly expectedBadge: string;
+      readonly expectUnstarted: boolean;
+    }> = [
+      {
+        step: agentStep("build/implement/1", "failed", CODER_THREAD, {
+          attempts: 1,
+          detail: "the agent's turn was stopped: it was not done after 20m",
+        }),
+        expectedKind: "timeout",
+        expectedBadge: enCopy.stewardFailureKindTimeout,
+        expectUnstarted: false,
+      },
+      {
+        step: agentStep("build/implement/1", "failed", CODER_THREAD, {
+          attempts: 1,
+          detail: "the agent did not return a result: its turn ended with none accepted",
+        }),
+        expectedKind: "missing_result",
+        expectedBadge: enCopy.stewardFailureKindMissingResult,
+        expectUnstarted: false,
+      },
+      {
+        step: agentStep("build/implement/1/retry/1", "failed", null, {
+          attempts: 2,
+          detail: "the agent could not be started: Provider offline",
+        }),
+        expectedKind: "dispatch_not_started",
+        expectedBadge: enCopy.stewardFailureKindDispatchNotStarted,
+        expectUnstarted: true,
+      },
+      {
+        step: agentStep("build/implement/1/retry/1", "failed", null, {
+          attempts: 3,
+          detail: "Refusing an unverified workspace",
+        }),
+        expectedKind: "unverified_workspace",
+        expectedBadge: enCopy.stewardFailureKindUnverifiedWorkspace,
+        expectUnstarted: true,
+      },
+    ];
+
+    setScene({
+      run: makeRun("cancelled", { version: 3, detail: null, endedAt: T1 }),
+      steps: [resultStep("run/init", { reviewerIds: ["arch-a"] }), stoppedCases[0]!.step],
+    });
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    for (const testCase of stoppedCases) {
+      setScene({
+        run: makeRun("cancelled", { version: 3, detail: null, endedAt: T1 }),
+        steps: [resultStep("run/init", { reviewerIds: ["arch-a"] }), testCase.step],
+      });
+      await refresh();
+      const diag = must(screen.container.querySelector("[data-steward-failure-diagnostic]"));
+      expect(diag.getAttribute("data-steward-failure-kind")).toBe(testCase.expectedKind);
+      expect(textOf(diag.querySelector("[data-steward-failure-kind-badge]"))).toBe(
+        testCase.expectedBadge,
+      );
+      expect(diag.querySelector("[data-steward-failure-unstarted]") !== null).toBe(
+        testCase.expectUnstarted,
+      );
+    }
+
+    const recoverCases: ReadonlyArray<{
+      readonly name: string;
+      readonly failureReason: string;
+      readonly failedThreadId: string | null;
+      readonly expectedKind: string;
+      readonly expectedBadge: string;
+      readonly choices?: ReadonlyArray<string>;
+    }> = [
+      {
+        name: "recover/build/implement/1/1",
+        failureReason:
+          "自动续做一次后仍未通过。the agent did not return a result: its turn ended with none accepted",
+        failedThreadId: CODER_THREAD,
+        expectedKind: "missing_result",
+        expectedBadge: enCopy.stewardFailureKindMissingResult,
+      },
+      {
+        name: "recover/build/implement/1/2",
+        failureReason: "the agent could not be started: Provider offline",
+        failedThreadId: null,
+        expectedKind: "dispatch_not_started",
+        expectedBadge: enCopy.stewardFailureKindDispatchNotStarted,
+      },
+      {
+        name: "recover/build/implement/1/3",
+        failureReason: "Refusing an unverified workspace",
+        failedThreadId: null,
+        expectedKind: "unverified_workspace",
+        expectedBadge: enCopy.stewardFailureKindUnverifiedWorkspace,
+      },
+      {
+        name: "recover/build/implement/1/4",
+        choices: ["human_takeover", "abort"],
+        failureReason: "the agent's turn was stopped: it was not done after 15m",
+        failedThreadId: CODER_THREAD,
+        expectedKind: "timeout",
+        expectedBadge: enCopy.stewardFailureKindTimeout,
+      },
+    ];
+
+    for (const testCase of recoverCases) {
+      setScene({
+        run: makeRun("waiting", { version: 3 }),
+        steps: [
+          resultStep("run/init", { reviewerIds: ["arch-a"] }),
+          agentStep("build/implement/1", "failed", testCase.failedThreadId, {
+            attempts: 2,
+            detail: testCase.failureReason,
+          }),
+        ],
+        questions: [
+          question(
+            testCase.name,
+            "recover",
+            "Needs your help",
+            testCase.choices ?? ["retry_same", "switch_model", "human_takeover", "abort"],
+            {
+              recoverStep: testCase.name,
+              failedStepPath: "build/implement/1",
+              attemptCount: 1,
+              maxRecover: 6,
+              stage: "隔离分支编码",
+              seatRole: "coder",
+              failureReason: testCase.failureReason,
+              failedThreadId: testCase.failedThreadId,
+              failedEnvironment: null,
+              currentModel: null,
+              forbidModelKeys: [],
+              canSkip: false,
+              canRollback: false,
+            },
+          ),
+        ],
+        steward: {
+          phase: "awaiting_human",
+          epoch: 2,
+          spent: 1,
+          limit: 10,
+          lastConsumedSeq: 0,
+          maxReceivedSeq: 0,
+          degraded: false,
+          reason:
+            testCase.expectedKind === "unverified_workspace"
+              ? "Termination unconfirmed. Workspace quarantined."
+              : "Launch outcome unknown: Timeout",
+        },
+      });
+      await refresh();
+      const card = must(screen.container.querySelector("[data-steward-recover-card]"));
+      if (testCase.choices) {
+        expect(
+          Array.from(card.querySelectorAll("[data-steward-recover-choice]"), (button) =>
+            button.getAttribute("data-steward-recover-choice"),
+          ),
+        ).toEqual(testCase.choices);
+      }
+      expect(card.getAttribute("data-steward-recover-failure-kind")).toBe(testCase.expectedKind);
+      expect(textOf(card.querySelector("[data-steward-failure-kind-badge]"))).toBe(
+        testCase.expectedBadge,
+      );
+      const expectedControlKind =
+        testCase.expectedKind === "unverified_workspace"
+          ? "unverified_workspace"
+          : "launch_unknown";
+      expect(
+        screen.container
+          .querySelector(`[data-steward-control-failure-kind="${expectedControlKind}"]`)
+          ?.textContent?.trim(),
+      ).toBe(
+        expectedControlKind === "unverified_workspace"
+          ? enCopy.stewardFailureKindUnverifiedWorkspace
+          : enCopy.stewardFailureKindLaunchUnknown,
+      );
+    }
+
+    setScene({
+      run: makeRun("cancelled", { version: 3, detail: null, endedAt: T1 }),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a"] }),
+        agentStep("align/brief/1", "failed", "thread-steward-old", {
+          attempts: 1,
+          detail: "the agent's turn was stopped: it was not done after 10m",
+        }),
+        agentStep("align/brief/1/retry/1", "completed", STEWARD_THREAD),
+        agentStep("build/implement/1", "completed", CODER_THREAD),
+        agentStep("build/spec-audit/1", "failed", AUDITOR_THREAD, {
+          attempts: 1,
+          detail: "cancelled",
+        }),
+      ],
+    });
+    await refresh();
+    expect(screen.container.querySelector("[data-steward-stopped-banner]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-steward-failure-diagnostic]")).toBeNull();
+
+    setScene({
+      run: makeRun("cancelled", { version: 3, detail: null, endedAt: T1 }),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a"] }),
+        agentStep("build/implement/1", "failed", CODER_THREAD, {
+          attempts: 1,
+          detail: "the agent did not return a result: its turn ended with none accepted",
+        }),
+        agentStep("build/implement/1/retry/1", "failed", "thread-steward-coder-2", {
+          attempts: 1,
+          detail: "cancelled",
+        }),
+      ],
+    });
+    await refresh();
+    expect(screen.container.querySelector("[data-steward-stopped-banner]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-steward-failure-diagnostic]")).toBeNull();
   });
 });

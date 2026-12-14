@@ -15,6 +15,7 @@ import { cn } from "../../../lib/utils";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useDockCopy } from "../../host/panelContext";
+import type { StewardFailureDiagnostic } from "./stewardDiagnostics";
 import { StewardLivePanel, type StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
 import type { StewardDesignViewPayload, StewardRunPhase } from "./stewardSchemas";
@@ -27,6 +28,7 @@ export interface StewardDesignPaneProps {
   readonly runPhase?: StewardRunPhase | undefined;
   readonly runEndedAtMs?: number | null | undefined;
   readonly activeGate: StewardActiveGate | null;
+  readonly latestFailure?: StewardFailureDiagnostic | null | undefined;
   readonly activeDesignMember: StewardRosterMemberState | null;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
 }
@@ -58,6 +60,7 @@ export function StewardDesignPane({
   runPhase,
   runEndedAtMs,
   activeGate,
+  latestFailure,
   activeDesignMember,
   onOpenThread,
 }: StewardDesignPaneProps) {
@@ -152,6 +155,7 @@ export function StewardDesignPane({
           environmentId={environmentId}
           question={activeGate.question}
           data={activeGate.data}
+          failedStep={latestFailure}
           onOpenThread={onOpenThread}
         />
       )}

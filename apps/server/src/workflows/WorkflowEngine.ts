@@ -274,7 +274,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       watchingTurns.delete(id);
       return;
     }
-    yield* settleTurn(watch.value).pipe(
+    yield* settleTurn(watch.value, { store, runId: wait.run_id }).pipe(
       Effect.flatMap(encodeTurnEnd),
       Effect.catch((error) => encodeTurnEnd({ lost: text(error) })),
       Effect.flatMap(

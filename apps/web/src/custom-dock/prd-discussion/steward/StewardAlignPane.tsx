@@ -54,6 +54,7 @@ import { SeatModelPicker } from "../modals/SeatModelPicker";
 import type { ModelSpec } from "../schemas";
 import { WorkflowInstallerCard } from "../views/WorkflowInstallerCard";
 import { CHIEF_STEWARD_BUNDLE } from "../workflow/bundledWorkflow";
+import type { StewardFailureDiagnostic } from "./stewardDiagnostics";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
 import {
@@ -100,6 +101,7 @@ export interface StewardAlignPaneProps {
   readonly alignView: StewardAlignViewPayload | null;
   readonly runPhase?: StewardRunPhase | undefined;
   readonly activeGate: StewardActiveGate | null;
+  readonly latestFailure?: StewardFailureDiagnostic | null | undefined;
   readonly onStartedRun: (runId: string) => void;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
 }
@@ -330,6 +332,7 @@ export function StewardAlignPane({
   alignView,
   runPhase,
   activeGate,
+  latestFailure,
   onStartedRun,
   onOpenThread,
 }: StewardAlignPaneProps) {
@@ -1196,6 +1199,7 @@ export function StewardAlignPane({
           environmentId={environmentId}
           question={activeGate.question}
           data={activeGate.data}
+          failedStep={latestFailure}
           onOpenThread={onOpenThread}
         />
       )}

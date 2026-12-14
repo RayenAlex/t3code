@@ -1,6 +1,8 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   MODEL_SLUG_ALIASES_BY_PROVIDER,
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+  type OrchestrationV2ProviderFailure,
   ProviderDriverKind,
   isProviderAvailable,
   type ServerProvider,
@@ -43,6 +45,17 @@ export type SelectStewardModelResult =
       readonly kind: "consent" | "unavailable";
       readonly reason: string;
     };
+
+export type StewardProviderFailureKind = "quota" | "unavailable";
+
+export interface SelectStewardRelayInput {
+  readonly providers: ReadonlyArray<ServerProvider>;
+  readonly candidates: ReadonlyArray<AgentModel>;
+  readonly writers: ReadonlyArray<string>;
+  readonly failed: ReadonlyArray<string>;
+  readonly audit: boolean;
+  readonly fast: boolean;
+}
 
 interface ResolvedCandidate {
   readonly model: AgentModel;
@@ -472,6 +485,7 @@ function parseHistory(
   entries: ReadonlyArray<string>,
   providers: ReadonlyArray<ServerProvider>,
   providerById: ReadonlyMap<string, ServerProvider>,
+  relay?: "failure" | "writer",
 ): ParsedHistory {
   const identities = new Set<string>();
   const softIdentities = new Set<string>();
@@ -507,6 +521,7 @@ function parseHistory(
       softIdentities.add(identity);
       const slug = catalogResolved?.catalogModel.slug ?? scoped.rawModel;
       instanceKeys.add(instanceKeyOf(scoped.provider.instanceId, slug));
+      if (relay) instanceKeys.add(instanceKeyOf(scoped.provider.instanceId, identity));
       continue;
     }
 
@@ -515,6 +530,15 @@ function parseHistory(
       continue;
     }
 
+    if (relay) {
+      const matches = resolveProviderAliasIdentities(trimmed, providers);
+      if (matches.size > 1 && relay === "writer") hasUnconfirmed = true;
+      for (const match of matches) {
+        identities.add(match);
+        softIdentities.add(match);
+      }
+      if (matches.size && canonicalizeModelIdentity(trimmed, undefined) === undefined) continue;
+    }
     const identity =
       canonicalizeModelIdentity(trimmed, undefined) ??
       resolveUniqueProviderAlias(trimmed, providers);
@@ -707,4 +731,210 @@ export function selectStewardModel(input: SelectStewardModelInput): SelectStewar
     identity: remaining.identity,
     degraded: true,
   };
+}
+
+const MULTI_VENDOR_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set([
+  CURSOR_DRIVER,
+  OPENCODE_DRIVER,
+  PI_DRIVER,
+  FX_DRIVER,
+]);
+
+const NO_RELAY = [
+  /launch outcome unknown|workspace|agent's turn was stopped|none accepted|control superseded|cancelled|aborted by user/,
+  /\b(?:401|403|forbidden|unauthorized|unauthenticated|permission denied|permission error|validation error|sign in|invalid api key)\b/,
+  /\b(?:command|shell|mcp|tool execution|assertionerror|vitest|tests? failed|exit code|eagain|resource temporarily unavailable)\b/,
+  /\bfail\s+\S+\.(?:spec|test)\.|鉴权失败|工作区|命令失败|测试失败|用户停止/,
+];
+
+const QUOTA_ERRORS = [
+  /\b(?:usage limit|usagelimitexceeded|rate limit(?:ed)?|insufficient quota|quota (?:exceeded|exhausted|reached)|resource exhausted|too many requests)\b/,
+  /\b(?:reached|exceeded|hit)\b.{0,60}\b(?:quota|spending limit)\b/,
+  /\b(?:weekly|daily|monthly|spend|spending) limit (?:reached|exceeded)\b/,
+  /credit balance is too low|insufficient credits|out of credits|402 payment required|are cooling down/,
+  /(?:额度|配额)(?:已)?(?:耗尽|用尽|不足|超限)|超出配额|达到使用限额|触发限流/,
+];
+
+const SERVICE_ERRORS = [
+  /\b(?:overloaded|at capacity|no capacity available|service unavailable|bad gateway|internal server error|api server error)\b/,
+  /\b(?:service|provider|model|upstream) (?:is )?(?:(?:currently|temporarily) unavailable|down for maintenance)\b/,
+  /server had an error while processing your request|internal error encountered|504 gateway timeout|status: (?:unavailable|internal)\b/,
+  /(?:服务|模型|上游|服务器)(?:暂时|当前)?(?:不可用|过载|繁忙|容量不足)|服务端内部故障/,
+];
+
+export function classifyStewardProviderFailure(
+  failure: Pick<OrchestrationV2ProviderFailure, "class" | "code" | "message" | "verificationUrl">,
+): StewardProviderFailureKind | undefined {
+  if (
+    failure.verificationUrl ||
+    failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE ||
+    failure.class === "permission_error" ||
+    failure.class === "validation_error"
+  )
+    return undefined;
+  const code = failure.code?.trim().toUpperCase();
+  if (
+    code &&
+    ["401", "403", "UNAUTHENTICATED", "PERMISSION_DENIED", "INVALID_API_KEY"].includes(code)
+  )
+    return undefined;
+  if (failure.class === "usage_limit") return "quota";
+  const diagnostic = `${code ?? ""} ${failure.message}`
+    .toLowerCase()
+    .replaceAll(/[_-]+/g, " ")
+    .replaceAll(/\s+/g, " ")
+    .trim();
+  if (!diagnostic || NO_RELAY.some((pattern) => pattern.test(diagnostic))) return undefined;
+  const status =
+    code && /^\d{3}$/.test(code)
+      ? code
+      : /\b(?:http(?:\/\d\.\d)?(?: ?status(?: ?code)?)?|api error|error)[:= ]+(\d{3})\b/.exec(
+          diagnostic,
+        )?.[1];
+  if (status === "429" || QUOTA_ERRORS.some((pattern) => pattern.test(diagnostic))) return "quota";
+  if (
+    code === "UNAVAILABLE" ||
+    (status && ["500", "502", "503", "504", "529"].includes(status)) ||
+    SERVICE_ERRORS.some((pattern) => pattern.test(diagnostic))
+  )
+    return "unavailable";
+  return undefined;
+}
+
+function resolveProviderAliasIdentities(
+  raw: string,
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlySet<string> {
+  const lowered = stripContextWindowSuffix(raw).toLowerCase();
+  if (lowered.length === 0) return new Set();
+  const matches = new Set<string>();
+  for (const provider of providers) {
+    for (const model of provider.models) {
+      if (model.isCustom) continue;
+      if (model.slug.toLowerCase() === lowered) return new Set();
+      if (!model.aliases?.some((alias) => alias.toLowerCase() === lowered)) continue;
+      const identity = canonicalizeModelIdentity(model.slug, provider.driver);
+      if (identity !== undefined) matches.add(identity);
+    }
+  }
+  return matches;
+}
+
+function providersHostingIdentity(
+  providers: ReadonlyArray<ServerProvider>,
+  identity: string,
+): ReadonlyArray<ServerProvider> {
+  const singleVendor: Array<ServerProvider> = [];
+  const multiVendor: Array<ServerProvider> = [];
+  for (const provider of providers) {
+    const hosts = provider.models.some((model) => {
+      if (model.isCustom) return false;
+      const source =
+        provider.driver === KIRO_DRIVER && model.slug.toLowerCase() === "default"
+          ? model.aliases?.[0]?.trim()
+          : model.slug;
+      if (source === undefined) return false;
+      return canonicalizeModelIdentity(source, provider.driver) === identity;
+    });
+    if (!hosts) continue;
+    if (MULTI_VENDOR_DRIVERS.has(provider.driver)) {
+      multiVendor.push(provider);
+    } else {
+      singleVendor.push(provider);
+    }
+  }
+  return singleVendor.length > 0 ? singleVendor : multiVendor;
+}
+
+function rankRelayAfterFailure(
+  alive: ReadonlyArray<ResolvedCandidate>,
+  rejected: ReadonlyArray<ResolvedCandidate>,
+  failedHistory: ParsedHistory,
+  providers: ReadonlyArray<ServerProvider>,
+): ReadonlyArray<ResolvedCandidate> {
+  if (
+    failedHistory.identities.size === 0 &&
+    failedHistory.instanceKeys.size === 0 &&
+    failedHistory.softIdentities.size === 0
+  ) {
+    return alive;
+  }
+
+  const failedDrivers = new Set<ProviderDriverKind>(failedHistory.drivers);
+  const failedInstances = new Set<string>(failedHistory.instanceIds);
+  for (const entry of rejected) {
+    failedDrivers.add(entry.driver);
+    failedInstances.add(entry.instanceId);
+  }
+  for (const failedIdentity of failedHistory.identities) {
+    for (const provider of providersHostingIdentity(providers, failedIdentity)) {
+      failedDrivers.add(provider.driver);
+      failedInstances.add(provider.instanceId);
+    }
+  }
+
+  return rankAfterFailure(
+    alive,
+    { ...failedHistory, drivers: failedDrivers, instanceIds: failedInstances },
+    undefined,
+  );
+}
+
+export function selectStewardRelay(input: SelectStewardRelayInput): AgentModel | undefined {
+  if (input.candidates.length === 0) return undefined;
+
+  const providerById = new Map<string, ServerProvider>(
+    input.providers.map((provider) => [provider.instanceId, provider] as const),
+  );
+
+  const usable: Array<ResolvedCandidate> = [];
+  const seenInstanceKeys = new Set<string>();
+  for (const candidate of input.candidates) {
+    const resolved = resolveCandidateModel(candidate, providerById, false);
+    if (!resolved.ok) continue;
+    if (seenInstanceKeys.has(resolved.value.instanceKey)) continue;
+    seenInstanceKeys.add(resolved.value.instanceKey);
+    usable.push(resolved.value);
+  }
+  if (usable.length === 0) return undefined;
+
+  const failedHistory = parseHistory(input.failed, input.providers, providerById, "failure");
+  const alive: Array<ResolvedCandidate> = [];
+  const rejected: Array<ResolvedCandidate> = [];
+  for (const entry of usable) {
+    const isFailed =
+      failedHistory.identities.has(entry.identity) ||
+      failedHistory.instanceKeys.has(entry.instanceKey) ||
+      failedHistory.instanceKeys.has(instanceKeyOf(entry.instanceId, entry.identity));
+    if (isFailed) {
+      rejected.push(entry);
+    } else {
+      alive.push(entry);
+    }
+  }
+  if (alive.length === 0) return undefined;
+
+  const ranked = rankRelayAfterFailure(alive, rejected, failedHistory, input.providers);
+  const writerHistory = parseHistory(input.writers, input.providers, providerById, "writer");
+  const writerIdentities = writerHistory.softIdentities;
+
+  if (input.audit) {
+    // Auto-relay never degrades to same-source audit, even in fast mode.
+    if (writerHistory.hasUnconfirmed) return undefined;
+    return ranked.find((entry) => !writerIdentities.has(entry.identity))?.model;
+  }
+
+  if (!input.fast && !writerHistory.hasUnconfirmed) {
+    const remainingNonWriterIdentities = new Set(
+      alive.filter((entry) => !writerIdentities.has(entry.identity)).map((entry) => entry.identity),
+    );
+    const preserving = ranked.find((entry) =>
+      writerIdentities.has(entry.identity)
+        ? remainingNonWriterIdentities.size >= 1
+        : remainingNonWriterIdentities.size >= 2,
+    );
+    if (preserving !== undefined) return preserving.model;
+  }
+
+  return ranked[0]!.model;
 }

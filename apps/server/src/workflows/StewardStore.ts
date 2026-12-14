@@ -1,4 +1,5 @@
 import type { StewardStatus, WorkflowInterjectSignalInput } from "@t3tools/contracts";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
@@ -23,9 +24,19 @@ export type Dispatch = {
   identity: string;
   writer: boolean;
   audit: boolean;
+  review?: boolean;
+  branch?: string;
   turn?: AgentTurn;
   finished?: boolean;
 };
+
+export interface DevelopmentTime {
+  startedAt: number;
+  deadline: number;
+  adaptive: boolean;
+  reviewedAt?: number;
+  lastReason?: "progress" | "background";
+}
 
 export interface StewardState {
   epoch: number;
@@ -37,6 +48,8 @@ export interface StewardState {
   reason?: string;
   spent: number;
   retries: Record<string, number>;
+  development?: Record<string, DevelopmentTime>;
+  launchFailures?: Array<{ step: string; attempt: number; at: number; reason: string }>;
   stalled: number;
   degraded: boolean;
   consent?: string;
@@ -263,5 +276,14 @@ export function makeStewardStore(sql: SqlClient.SqlClient, changes: PubSub.PubSu
         }));
       }),
     );
-  return { read, change, receive, drain, exclusive };
+  const recordLaunchFailure = (runId: string, step: string, attempt: number, reason: string) =>
+    change(runId, (state) =>
+      Effect.gen(function* () {
+        const at = yield* Clock.currentTimeMillis;
+        const failures = state.launchFailures ?? [];
+        failures.push({ step, attempt, at, reason });
+        state.launchFailures = failures.slice(-20);
+      }),
+    );
+  return { read, change, receive, drain, exclusive, recordLaunchFailure };
 }

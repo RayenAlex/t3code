@@ -37,6 +37,7 @@ import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { vcsEnvironment } from "../../../state/vcs";
 import { useDockCopy } from "../../host/panelContext";
+import type { StewardFailureDiagnostic } from "./stewardDiagnostics";
 import type { StewardChatHandoffRequest } from "./stewardHandoff";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
@@ -57,6 +58,7 @@ export interface StewardReportPaneProps {
   readonly fallbackThreadId?: ThreadId | null | undefined;
   readonly reportView: StewardReportViewPayload | null;
   readonly activeGate: StewardActiveGate | null;
+  readonly latestFailure?: StewardFailureDiagnostic | null | undefined;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
   readonly onHandOffToChat?:
     | ((request: StewardChatHandoffRequest) => void | Promise<void>)
@@ -249,6 +251,7 @@ export function StewardReportPane({
   fallbackThreadId,
   reportView,
   activeGate,
+  latestFailure,
   onOpenThread,
   onHandOffToChat,
   onSignoffSubmittingChange,
@@ -640,6 +643,7 @@ export function StewardReportPane({
           environmentId={environmentId}
           question={activeGate.question}
           data={activeGate.data}
+          failedStep={latestFailure}
           onOpenThread={onOpenThread}
         />
       )}

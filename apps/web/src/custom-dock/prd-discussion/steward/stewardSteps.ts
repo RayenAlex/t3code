@@ -196,10 +196,12 @@ const DESIGN_TLA_RE = /^design\/tla\/(\d+)\/(\d+)(?:\/retry\/(\d+))?$/;
 const DESIGN_SYNTHESIS_RE = /^design\/synthesis\/(\d+)(?:\/retry\/(\d+))?$/;
 const DECISION_RE = /^decision\/(\d+)$/;
 const ESCALATION_CONFIRM_RE = /^escalation\/confirm\/(.+)$/;
-const BUILD_IMPLEMENT_RE = /^build\/implement\/(\d+)(?:\/retry\/(\d+))?$/;
-const BUILD_IMPLEMENT_VERIFY_RE = /^build\/implement-verify\/(\d+)(?:\/(\d+))?(?:\/retry\/(\d+))?$/;
-const BUILD_CE_TESTS_RE = /^build\/ce-tests\/(\d+)(?:\/retry\/(\d+))?$/;
-const BUILD_RUNTIME_VERIFY_RE = /^build\/runtime-verify\/(\d+)\/(\d+)(?:\/retry\/(\d+))?$/;
+const BUILD_IMPLEMENT_RE = /^build\/implement\/(\d+)(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_IMPLEMENT_VERIFY_RE =
+  /^build\/implement-verify\/(\d+)(?:\/(\d+))?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_CE_TESTS_RE = /^build\/ce-tests\/(\d+)(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_RUNTIME_VERIFY_RE =
+  /^build\/runtime-verify\/(\d+)\/(\d+)(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
 const BUILD_SPEC_AUDIT_RE = /^build\/spec-audit\/(\d+)(?:\/retry\/(\d+))?$/;
 const REPORT_ASSEMBLE_RE = /^report\/assemble\/(\d+)$/;
 const SIGNOFF_RE = /^signoff\/(\d+)(?:\/late-check(?:\/\d+)?)?$/;

@@ -3083,4 +3083,1688 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       g.__chiefStewardV2GitMock = prevGlobals.__chiefStewardV2GitMock;
     }
   });
+
+  it("handles chief-steward@3 STEWARD_DEVELOPMENT_LIMIT long-task splitting, nested subdivision, full acceptance, and non-long-task recovery", async () => {
+    type SimEffect =
+      | { readonly _tag: "sync"; readonly fn: () => unknown }
+      | { readonly _tag: "succeed"; readonly val: unknown }
+      | { readonly _tag: "fail"; readonly err: unknown }
+      | { readonly _tag: "gen"; readonly body: () => Generator<any, any, any> }
+      | { readonly _tag: "all"; readonly items: ReadonlyArray<SimEffect> }
+      | { readonly _tag: "step"; readonly name: string; readonly eff: SimEffect }
+      | { readonly _tag: "agent"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "ask"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "wait"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "steward"; readonly name: string; readonly request: Record<string, any> }
+      | { readonly _tag: "stop"; readonly reason: string }
+      | { readonly _tag: "noop" };
+
+    const makeSim = (node: Record<string, unknown>) => ({
+      ...node,
+      *[Symbol.iterator](): Generator<any, any, any> {
+        return yield node;
+      },
+    });
+
+    let currentAgentHandler: (name: string, opts: Record<string, any>) => any = () => ({});
+    let currentAskHandler: (name: string, opts: Record<string, any>) => any = () => ({});
+    let currentStewardHandler: (name: string, request: Record<string, any>) => any = () => ({
+      messages: [],
+      mode: "continue",
+      degraded: false,
+    });
+    let stepOrder: Array<string> = [];
+
+    const runSim = (eff: SimEffect): any => {
+      switch (eff._tag) {
+        case "sync":
+          return eff.fn();
+        case "succeed":
+          return eff.val;
+        case "fail":
+          throw eff.err instanceof Error ? eff.err : new Error(String(eff.err));
+        case "noop":
+          return undefined;
+        case "stop":
+          throw new Error(`WORKFLOW_STOP:${eff.reason}`);
+        case "all":
+          return eff.items.map((item) => runSim(item));
+        case "step":
+          stepOrder.push(`step:${eff.name}`);
+          return runSim(eff.eff);
+        case "gen": {
+          const iter = eff.body();
+          let step = iter.next();
+          while (!step.done) {
+            const val = runSim(step.value as SimEffect);
+            step = iter.next(val);
+          }
+          return step.value;
+        }
+        case "agent":
+          stepOrder.push(`agent:${eff.name}`);
+          return currentAgentHandler(eff.name, eff.opts);
+        case "ask":
+          stepOrder.push(`ask:${eff.name}`);
+          return Option.some(currentAskHandler(eff.name, eff.opts));
+        case "wait":
+          return Option.none();
+        case "steward":
+          stepOrder.push(`steward:${eff.name}:${String(eff.request.op)}`);
+          return currentStewardHandler(eff.name, eff.request);
+      }
+    };
+
+    const strippedJs = NodeModule.stripTypeScriptTypes(CHIEF_STEWARD_WORKFLOW_SOURCE, {
+      mode: "strip",
+    });
+    const g = globalThis as Record<string, unknown>;
+    const prevGlobals = {
+      T3: g.T3,
+      Effect: g.Effect,
+      Schema: g.Schema,
+      Option: g.Option,
+      Duration: g.Duration,
+      __chiefStewardGitInspector: g.__chiefStewardGitInspector,
+      __chiefStewardV2GitMock: g.__chiefStewardV2GitMock,
+    };
+
+    g.Effect = {
+      gen: (body: () => Generator<any, any, any>) => makeSim({ _tag: "gen", body }),
+      all: (items: ReadonlyArray<SimEffect>) => makeSim({ _tag: "all", items }),
+      sync: (fn: () => unknown) => makeSim({ _tag: "sync", fn }),
+      succeed: (val: unknown) => makeSim({ _tag: "succeed", val }),
+      fail: (err: unknown) => makeSim({ _tag: "fail", err }),
+    };
+    g.Schema = Schema;
+    g.Option = Option;
+    g.Duration = Duration;
+    g.T3 = {
+      workflow: (name: string, options: Record<string, unknown>, body: unknown) => ({
+        name,
+        ...options,
+        body,
+      }),
+      step: Object.assign(
+        (name: string, _opts: unknown, eff: SimEffect) => makeSim({ _tag: "step", name, eff }),
+        {
+          try: (name: string, _opts: unknown, eff: SimEffect) =>
+            makeSim({ _tag: "step", name, eff }),
+        },
+      ),
+      agent: Object.assign(
+        (name: string, opts: Record<string, any>) => makeSim({ _tag: "agent", name, opts }),
+        {
+          try: (name: string, opts: Record<string, any>) => makeSim({ _tag: "agent", name, opts }),
+        },
+      ),
+      ask: (name: string, opts: Record<string, any>) => makeSim({ _tag: "ask", name, opts }),
+      wait: (name: string, opts: Record<string, any>) => makeSim({ _tag: "wait", name, opts }),
+      steward: (name: string, request: Record<string, any>) =>
+        makeSim({ _tag: "steward", name, request }),
+      stop: (reason: string) => makeSim({ _tag: "stop", reason }),
+      title: () => makeSim({ _tag: "noop" }),
+      tags: () => makeSim({ _tag: "noop" }),
+    };
+
+    const BASE_SHA = "1111111111111111111111111111111111111111";
+    const SHA_P1 = "2222222222222222222222222222222222222222";
+    const SHA_P3 = "3333333333333333333333333333333333333333";
+    const SHA_P4 = "4444444444444444444444444444444444444444";
+    const SHA_FINAL = "5555555555555555555555555555555555555555";
+    const LIMIT_REASON =
+      "the agent's turn was stopped: it was not done after 2h (STEWARD_DEVELOPMENT_LIMIT)";
+
+    let diskHead = SHA_P1;
+    let diskClean = true;
+    const mockDiffFiles: Array<Record<string, unknown>> = [
+      { path: "src/moduleA.ts", status: "M", additions: 24, deletions: 4, category: "production" },
+      { path: "src/moduleB.ts", status: "A", additions: 30, deletions: 0, category: "production" },
+    ];
+    g.__chiefStewardGitInspector = () => ({
+      ok: true,
+      headSha: diskHead,
+      clean: diskClean,
+      error: null,
+    });
+    g.__chiefStewardV2GitMock = {
+      resolveBaseRef: () => ({ baseRef: "main", initialBaseCommitSha: BASE_SHA }),
+      captureBaseCommit: () => BASE_SHA,
+      inspectDiff: () => ({ ok: true, files: mockDiffFiles }),
+      inspectDiffNameOnly: () => mockDiffFiles.map((f) => String(f.path)),
+    };
+
+    try {
+      const modUrl = `data:text/javascript;base64,${NodeBuffer.Buffer.from(strippedJs, "utf8").toString("base64")}`;
+      const evaluated = (await import(/* @vite-ignore */ modUrl)) as {
+        readonly __chiefStewardInternal: Record<string, any>;
+      };
+      const internal = evaluated.__chiefStewardInternal;
+      const v2 = internal.definitionV2 as {
+        readonly body: (p: any, r: { readonly id: string }) => SimEffect;
+      };
+      const v3 = internal.definitionV3 as {
+        readonly body: (p: any, r: { readonly id: string }) => SimEffect;
+      };
+
+      expect(internal.isDevelopmentLimitReason(LIMIT_REASON)).toBe(true);
+      expect(internal.isDevelopmentLimitReason(`provider error: ${LIMIT_REASON}`)).toBe(false);
+      expect(
+        internal.isDevelopmentLimitReason(
+          "the agent's turn was stopped: it was not done after 30m",
+        ),
+      ).toBe(false);
+      expect(internal.isEligibleDevelopmentLimitStep("build/implement/1")).toBe(true);
+      expect(internal.isEligibleDevelopmentLimitStep("build/implement-verify/2")).toBe(true);
+      expect(internal.isEligibleDevelopmentLimitStep("build/ce-tests/1")).toBe(true);
+      expect(internal.isEligibleDevelopmentLimitStep("build/runtime-verify/1/0")).toBe(true);
+      expect(internal.isEligibleDevelopmentLimitStep("build/runtime-verify/2/3")).toBe(true);
+      expect(internal.isEligibleDevelopmentLimitStep("build/spec-audit/1")).toBe(false);
+      expect(internal.isEligibleDevelopmentLimitStep("align/brief/1")).toBe(false);
+      expect(internal.isEligibleDevelopmentLimitStep("design/proposal/1/arch-a")).toBe(false);
+      expect(internal.formatDevelopmentReviewStepName("build/implement/1", 1)).toBe(
+        "development-review/build/implement/1/1",
+      );
+      expect(internal.formatDevelopmentPartStepName("build/implement/1", 2)).toBe(
+        "build/implement/1/part/2",
+      );
+
+      expect(
+        internal.validateDevelopmentLimitReview({
+          raw: {
+            verdict: "long_task",
+            summary: "No verified disk progress",
+            hasVerifiedProgress: false,
+            observedProgressSummary: "",
+            remainingPoints: [
+              { id: "p1", title: "Part 1", scope: "Scope 1", acceptanceCriteria: ["test"] },
+            ],
+          },
+          remainingPartBudget: 5,
+          completedPoints: [],
+        }),
+      ).toMatchObject({ ok: false, verdict: "invalid_review" });
+
+      expect(
+        internal.validateDevelopmentLimitReview({
+          raw: {
+            verdict: "long_task",
+            summary: "Duplicate scope",
+            hasVerifiedProgress: true,
+            observedProgressSummary: "Committed API",
+            remainingPoints: [
+              { id: "p1", title: "Part A", scope: "Same scope", acceptanceCriteria: ["c1"] },
+              { id: "p2", title: "Part B", scope: "Same scope", acceptanceCriteria: ["c2"] },
+            ],
+          },
+          remainingPartBudget: 5,
+          completedPoints: [],
+        }),
+      ).toMatchObject({ ok: false, verdict: "invalid_review" });
+
+      expect(
+        internal.validateDevelopmentLimitReview({
+          raw: {
+            verdict: "long_task",
+            summary: "Unnarrowed timed-out point",
+            hasVerifiedProgress: true,
+            observedProgressSummary: "Partial edits",
+            remainingPoints: [
+              {
+                id: "p2",
+                title: "Module B",
+                scope: "Implement Module B",
+                acceptanceCriteria: ["t1"],
+              },
+              {
+                id: "p3",
+                title: "Module C",
+                scope: "Implement Module C",
+                acceptanceCriteria: ["t2"],
+              },
+            ],
+          },
+          remainingPartBudget: 5,
+          completedPoints: [],
+          timedOutPoint: {
+            id: "p2",
+            title: "Module B",
+            scope: "Implement Module B",
+            acceptanceCriteria: ["t1"],
+          },
+        }),
+      ).toMatchObject({ ok: false, verdict: "invalid_review" });
+
+      expect(
+        internal.validateDevelopmentLimitReview({
+          raw: {
+            verdict: "needs_decision",
+            summary: "Need schema choice",
+            hasVerifiedProgress: true,
+            observedProgressSummary: "Analyzed modules",
+            blockerReason: "Storage engine choice required",
+            decisionQuestions: ["Use SQLite or Redis?"],
+            remainingPoints: [],
+          },
+          remainingPartBudget: 5,
+          completedPoints: [],
+        }),
+      ).toMatchObject({
+        ok: false,
+        verdict: "needs_decision",
+        findings: ["Storage engine choice required", "待决策：Use SQLite or Redis?"],
+      });
+
+      const stewardModel = { instanceId: "inst-steward", model: "claude-opus-4-6" };
+      const coderModel = { instanceId: "inst-coder", model: "gemini-4-hydrogen" };
+      const auditorModel = { instanceId: "inst-auditor", model: "gpt-6.2-sol" };
+
+      const longTaskCalls: Array<{ readonly name: string; readonly opts: Record<string, any> }> =
+        [];
+      stepOrder = [];
+      diskHead = BASE_SHA;
+      diskClean = false;
+      currentStewardHandler = (name, request) => {
+        if (request.op === "checkpoint" && name.includes("build/implement/1/post-fail")) {
+          return {
+            messages: [],
+            mode: "continue",
+            worktreePath: "/wt-long-trusted",
+            branch: "chief-steward/long-branch",
+            degraded: false,
+          };
+        }
+        return { messages: [], mode: "continue", degraded: false };
+      };
+      currentAskHandler = (name) => {
+        if (name === "align/confirm/1") return { choice: "confirm" };
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected ask in long-task scenario: ${name}`);
+      };
+      currentAgentHandler = (name, opts) => {
+        longTaskCalls.push({ name, opts });
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-steward-align" },
+            value: {
+              summary: "Implement modules A and B",
+              goalPoints: ["Module A", "Module B"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              verifyPlan: ["vp test run"],
+              planRationale: "medium",
+              scopeSignals: {
+                estimatedFiles: 4,
+                crossModule: true,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: false,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: false,
+              },
+            },
+          };
+        }
+        if (name === "design/proposal/1/arch-a") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-rev-a" },
+            value: {
+              summary: "Design ready",
+              architectureHighlights: ["Clean split"],
+              risksFound: [],
+              recommendations: [],
+              needsBusinessDecision: false,
+              implementationBrief: "Build Module A and Module B with full tests.",
+            },
+          };
+        }
+        if (name === "build/implement/1") {
+          return {
+            outcome: "failed",
+            reason: LIMIT_REASON,
+            thread: { threadId: "th-coder-exhausted" },
+          };
+        }
+        if (name === "development-review/build/implement/1/1") {
+          expect(opts.interactionMode).toBe("plan");
+          expect(opts.model).toEqual(stewardModel);
+          expect(opts.thread).toBeUndefined();
+          expect(opts.workspace).toEqual({
+            type: "existing_worktree",
+            worktreePath: "/wt-long-trusted",
+            branch: "chief-steward/long-branch",
+          });
+          return {
+            outcome: "done",
+            thread: { threadId: "th-review-1" },
+            value: {
+              verdict: "long_task",
+              summary: "Verified scaffold progress; split remaining work into 2 bounded parts",
+              hasVerifiedProgress: true,
+              observedProgressSummary: "Scaffolded shared types and partial module A in worktree",
+              remainingPoints: [
+                {
+                  id: "pt-a",
+                  title: "Complete Module A",
+                  scope: "Finish Module A logic and unit tests",
+                  acceptanceCriteria: ["Module A unit tests pass"],
+                },
+                {
+                  id: "pt-b",
+                  title: "Complete Module B",
+                  scope: "Implement Module B API and integration handlers",
+                  acceptanceCriteria: ["Module B API and tests pass"],
+                },
+              ],
+            },
+          };
+        }
+        if (name === "build/implement/1/part/1") {
+          expect(opts.thread).toBeUndefined();
+          expect(opts.workspace).toEqual({
+            type: "existing_worktree",
+            worktreePath: "/wt-long-trusted",
+            branch: "chief-steward/long-branch",
+          });
+          diskHead = SHA_P1;
+          diskClean = true;
+          return {
+            outcome: "done",
+            thread: { threadId: "th-part-1" },
+            value: {
+              pointId: "pt-a",
+              partCompleted: false,
+              worktreePath: "/wt-long-trusted",
+              branch: "chief-steward/long-branch",
+              commitSha: SHA_P1,
+              workingTreeClean: true,
+              summary: "Still fixing one Module A edge case",
+              filesChanged: ["src/moduleA.ts"],
+              verificationChecks: [{ label: "Module A unit test", passed: false }],
+            },
+          };
+        }
+        if (name === "build/implement/1/part/1/retry/1") {
+          expect(opts.thread).toEqual({ threadId: "th-part-1" });
+          diskHead = SHA_P1;
+          diskClean = true;
+          return {
+            outcome: "done",
+            thread: { threadId: "th-part-1" },
+            value: {
+              pointId: "pt-a",
+              partCompleted: true,
+              worktreePath: "/wt-long-trusted",
+              branch: "chief-steward/long-branch",
+              commitSha: SHA_P1,
+              workingTreeClean: true,
+              summary: "Completed Module A and verified tests",
+              filesChanged: ["src/moduleA.ts"],
+              verificationChecks: [{ label: "Module A unit test", passed: true }],
+            },
+          };
+        }
+        if (name === "build/implement/1/part/2") {
+          expect(opts.thread).toBeUndefined();
+          expect(opts.workspace).toEqual({
+            type: "existing_worktree",
+            worktreePath: "/wt-long-trusted",
+            branch: "chief-steward/long-branch",
+          });
+          return {
+            outcome: "failed",
+            reason: LIMIT_REASON,
+            thread: { threadId: "th-part-2-exhausted" },
+          };
+        }
+        if (name === "development-review/build/implement/1/2") {
+          expect(opts.interactionMode).toBe("plan");
+          expect(opts.model).toEqual(stewardModel);
+          expect(opts.thread).toBeUndefined();
+          expect(opts.brief).toContain("pt-a");
+          expect(opts.brief).toContain("pt-b");
+          return {
+            outcome: "done",
+            thread: { threadId: "th-review-2" },
+            value: {
+              verdict: "long_task",
+              summary: "Subdivide remaining Module B work into storage and handler slices",
+              hasVerifiedProgress: true,
+              observedProgressSummary: "Module B schema added; handlers and tests remain",
+              remainingPoints: [
+                {
+                  id: "pt-b1",
+                  title: "Module B Storage",
+                  scope: "Complete Module B storage adapter and unit tests",
+                  acceptanceCriteria: ["Storage adapter tests pass"],
+                },
+                {
+                  id: "pt-b2",
+                  title: "Module B Handlers",
+                  scope: "Complete Module B handlers and contract tests",
+                  acceptanceCriteria: ["Handler contract tests pass"],
+                },
+              ],
+            },
+          };
+        }
+        if (name === "build/implement/1/part/3") {
+          diskHead = SHA_P3;
+          diskClean = true;
+          return {
+            outcome: "done",
+            thread: { threadId: "th-part-3" },
+            value: {
+              pointId: "pt-b1",
+              partCompleted: true,
+              worktreePath: "/wt-long-trusted",
+              branch: "chief-steward/long-branch",
+              commitSha: SHA_P3,
+              workingTreeClean: true,
+              summary: "Completed Module B storage",
+              filesChanged: ["src/moduleB.ts"],
+              verificationChecks: [{ label: "Storage tests", passed: true }],
+            },
+          };
+        }
+        if (name === "build/implement/1/part/4") {
+          diskHead = SHA_P4;
+          diskClean = true;
+          return {
+            outcome: "done",
+            thread: { threadId: "th-part-4" },
+            value: {
+              pointId: "pt-b2",
+              partCompleted: true,
+              worktreePath: "/wt-long-trusted",
+              branch: "chief-steward/long-branch",
+              commitSha: SHA_P4,
+              workingTreeClean: true,
+              summary: "Completed Module B handlers",
+              filesChanged: ["src/moduleB.ts"],
+              verificationChecks: [{ label: "Handler tests", passed: true }],
+            },
+          };
+        }
+        if (name === "build/implement/1/part/5") {
+          expect(opts.thread).toBeUndefined();
+          expect(opts.workspace).toEqual({
+            type: "existing_worktree",
+            worktreePath: "/wt-long-trusted",
+            branch: "chief-steward/long-branch",
+          });
+          expect(opts.brief).toContain("最终全量验收");
+          diskHead = SHA_FINAL;
+          diskClean = true;
+          return {
+            outcome: "done",
+            thread: { threadId: "th-part-final" },
+            value: {
+              worktreePath: "/wt-long-trusted",
+              branch: "chief-steward/long-branch",
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              summary: "Full integration verified across Module A and Module B",
+              filesChanged: ["src/moduleA.ts", "src/moduleB.ts"],
+              subStepsSummary: ["Module A", "Module B storage", "Module B handlers", "Full check"],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-part-final" },
+            value: {
+              passed: true,
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              ceTestsIncludedPassed: false,
+              summary: "All checks green",
+              scenarioChecks: [{ label: "Full test suite", passed: true }],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          expect(opts.interactionMode).toBe("plan");
+          return {
+            outcome: "done",
+            thread: { threadId: "th-auditor-final" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: SHA_FINAL,
+              summary: "Independent audit approved full delivery",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: ["Full diff matches spec"],
+            },
+          };
+        }
+        throw new Error(`Unexpected agent step in long-task scenario: ${name}`);
+      };
+
+      const longTaskRes = runSim(
+        v3.body(
+          {
+            requirement: "Implement modules A and B",
+            project: "/repo",
+            requestedTier: "medium",
+            team: {
+              steward: stewardModel,
+              coder: coderModel,
+              auditor: auditorModel,
+              reviewers: [{ id: "arch-a" }, { id: "arch-b" }],
+            },
+          },
+          { id: "run-v3-long-split" },
+        ),
+      );
+
+      expect(longTaskRes).toMatchObject({
+        version: 3,
+        worktreePath: "/wt-long-trusted",
+        branch: "chief-steward/long-branch",
+        deliveredSha: SHA_FINAL,
+        signoffChoice: "accept_local",
+      });
+      expect(longTaskRes.actualWriters).toEqual([toModelKey(coderModel)]);
+      expect(longTaskRes.actualWriters).not.toContain(toModelKey(stewardModel));
+
+      const longAgentNames = longTaskCalls.map((c) => c.name);
+      expect(longAgentNames).toEqual([
+        "align/brief/1",
+        "design/proposal/1/arch-a",
+        "build/implement/1",
+        "development-review/build/implement/1/1",
+        "build/implement/1/part/1",
+        "build/implement/1/part/1/retry/1",
+        "build/implement/1/part/2",
+        "development-review/build/implement/1/2",
+        "build/implement/1/part/3",
+        "build/implement/1/part/4",
+        "build/implement/1/part/5",
+        "build/runtime-verify/1/0",
+        "build/spec-audit/1",
+      ]);
+      expect(longAgentNames).not.toContain("build/implement/1/retry/1");
+      expect(longAgentNames).not.toContain("build/implement/1/part/2/retry/1");
+      const postFailIdx = stepOrder.findIndex((s) =>
+        s.startsWith("steward:steward/checkpoint/build/implement/1/post-fail/"),
+      );
+      const review1Idx = stepOrder.indexOf("agent:development-review/build/implement/1/1");
+      expect(postFailIdx).toBeGreaterThan(-1);
+      expect(review1Idx).toBeGreaterThan(postFailIdx);
+      const part2PostFailIdx = stepOrder.findIndex((s) =>
+        s.startsWith("steward:steward/checkpoint/build/implement/1/part/2/post-fail/"),
+      );
+      const review2Idx = stepOrder.indexOf("agent:development-review/build/implement/1/2");
+      expect(part2PostFailIdx).toBeGreaterThan(-1);
+      expect(review2Idx).toBeGreaterThan(part2PostFailIdx);
+      expect(stepOrder).toContain("step:git-check/build/implement/1/part/1/retry/1");
+      expect(stepOrder).toContain("step:git-check/build/implement/1/part/5");
+
+      const largeSteps: Array<string> = [];
+      stepOrder = [];
+      diskHead = SHA_FINAL;
+      diskClean = true;
+      currentStewardHandler = () => ({
+        messages: [],
+        mode: "continue",
+        worktreePath: "/wt-large-ce",
+        branch: "chief-steward/large-ce",
+        degraded: false,
+      });
+      currentAskHandler = (name) => {
+        if (name === "align/confirm/1") return { choice: "confirm" };
+        if (name === "decision/1") return { choice: "approve", reason: "opt1" };
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected ask in large ce+verify split scenario: ${name}`);
+      };
+      currentAgentHandler = (name, opts) => {
+        largeSteps.push(name);
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-st-l" },
+            value: {
+              summary: "Large concurrent feature",
+              goalPoints: ["State safety", "Runtime verify"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: true,
+              formalVerify: true,
+              tlaScope: "Queue lock",
+              verifyPlan: ["CE suite", "Full tests"],
+              planRationale: "large",
+              scopeSignals: {
+                estimatedFiles: 18,
+                crossModule: true,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: true,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: true,
+              },
+            },
+          };
+        }
+        if (name.startsWith("design/proposal/1/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: `th-${name}` },
+            value: {
+              summary: "proposal",
+              architectureHighlights: ["safe"],
+              risksFound: [],
+              recommendations: [],
+            },
+          };
+        }
+        if (name.startsWith("design/cross-review/1/")) {
+          return {
+            outcome: "done",
+            thread: { threadId: `th-${name}` },
+            value: {
+              summary: "reviewed",
+              interceptedRisks: [],
+              consensusPoints: ["ok"],
+              openBusinessQuestions: [],
+            },
+          };
+        }
+        if (name === "design/tla/1/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-tla" },
+            value: {
+              converged: true,
+              statesChecked: 1000,
+              summary: "converged",
+              counterexamples: [{ id: "CE-1", title: "Race guard", mitigation: "Lock" }],
+              mitigationsApplied: ["Lock"],
+            },
+          };
+        }
+        if (name === "design/synthesis/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-st-l" },
+            value: {
+              headline: "Plan",
+              crossReviewBullet: "ok",
+              interceptedRisksCount: 1,
+              highlights: [],
+              decisionPrompt: "approve?",
+              decisionRationale: "safe",
+              decisionOptions: [
+                { id: "opt1", title: "Option 1", recommended: true, description: "d" },
+              ],
+              implementationBrief: "Build safely",
+            },
+          };
+        }
+        if (name === "build/implement/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-l" },
+            value: {
+              worktreePath: "/wt-large-ce",
+              branch: "chief-steward/large-ce",
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              summary: "implemented",
+              filesChanged: ["src/moduleA.ts"],
+              subStepsSummary: ["done"],
+            },
+          };
+        }
+        if (name === "build/ce-tests/1") {
+          return { outcome: "failed", reason: LIMIT_REASON, thread: { threadId: "th-coder-l" } };
+        }
+        if (name === "development-review/build/ce-tests/1/1") {
+          expect(opts.interactionMode).toBe("plan");
+          expect(opts.model).toEqual(stewardModel);
+          return {
+            outcome: "done",
+            thread: { threadId: "th-rev-ce" },
+            value: {
+              verdict: "long_task",
+              summary: "Split remaining CE test",
+              hasVerifiedProgress: true,
+              observedProgressSummary: "Harness created",
+              remainingPoints: [
+                {
+                  id: "ce-pt-1",
+                  title: "CE-1 test",
+                  scope: "Add deterministic CE-1 test",
+                  acceptanceCriteria: ["CE-1 passes"],
+                },
+              ],
+            },
+          };
+        }
+        if (name === "build/ce-tests/1/part/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-ce-p1" },
+            value: {
+              pointId: "ce-pt-1",
+              partCompleted: true,
+              worktreePath: "/wt-large-ce",
+              branch: "chief-steward/large-ce",
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              summary: "Added CE-1 test",
+              filesChanged: ["src/moduleB.ts"],
+              verificationChecks: [{ label: "CE-1 test", passed: true }],
+            },
+          };
+        }
+        if (name === "build/ce-tests/1/part/2") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-ce-final" },
+            value: {
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              allPassed: true,
+              summary: "All CE tests green",
+              testFiles: ["src/moduleB.ts"],
+              coveredCaseIds: ["CE-1"],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0") {
+          return { outcome: "failed", reason: LIMIT_REASON, thread: { threadId: "th-ce-final" } };
+        }
+        if (name === "development-review/build/runtime-verify/1/0/1") {
+          expect(opts.interactionMode).toBe("plan");
+          expect(opts.model).toEqual(stewardModel);
+          return {
+            outcome: "done",
+            thread: { threadId: "th-rev-rv" },
+            value: {
+              verdict: "long_task",
+              summary: "Split remaining verify checks",
+              hasVerifiedProgress: true,
+              observedProgressSummary: "Unit suite passed; contract checks remain",
+              remainingPoints: [
+                {
+                  id: "rv-pt-1",
+                  title: "Contract checks",
+                  scope: "Run contract verification checks",
+                  acceptanceCriteria: ["Contract suite green"],
+                },
+              ],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0/part/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-rv-p1" },
+            value: {
+              pointId: "rv-pt-1",
+              partCompleted: true,
+              worktreePath: "/wt-large-ce",
+              branch: "chief-steward/large-ce",
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              summary: "Contract checks passed",
+              filesChanged: [],
+              verificationChecks: [{ label: "Contract suite", passed: true }],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0/part/2") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-rv-final" },
+            value: {
+              passed: true,
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              ceTestsIncludedPassed: true,
+              summary: "Full runtime verify green",
+              scenarioChecks: [
+                { label: "CE-1", passed: true },
+                { label: "Contract suite", passed: true },
+              ],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-l" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: SHA_FINAL,
+              summary: "Approved",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: ["Verified"],
+              requirementCoverage: [
+                { goalIndex: 0, status: "verified", evidenceFiles: ["src/moduleA.ts"], note: "ok" },
+                { goalIndex: 1, status: "verified", evidenceFiles: ["src/moduleB.ts"], note: "ok" },
+              ],
+            },
+          };
+        }
+        throw new Error(`Unexpected large step: ${name}`);
+      };
+
+      const largeRes = runSim(
+        v3.body(
+          {
+            requirement: "Large concurrent feature",
+            project: "/repo",
+            requestedTier: "large",
+            team: {
+              steward: stewardModel,
+              coder: coderModel,
+              auditor: auditorModel,
+              reviewers: [{ id: "arch-a" }, { id: "arch-b" }],
+            },
+          },
+          { id: "run-v3-large-split" },
+        ),
+      );
+      expect(largeRes).toMatchObject({ version: 3, deliveredSha: SHA_FINAL });
+      expect(largeSteps).toContain("development-review/build/ce-tests/1/1");
+      expect(largeSteps).toContain("build/ce-tests/1/part/1");
+      expect(largeSteps).toContain("build/ce-tests/1/part/2");
+      expect(largeSteps).toContain("development-review/build/runtime-verify/1/0/1");
+      expect(largeSteps).toContain("build/runtime-verify/1/0/part/1");
+      expect(largeSteps).toContain("build/runtime-verify/1/0/part/2");
+
+      const runSmallLimitScenario = (
+        reviewHandler: (name: string, opts: Record<string, any>) => any,
+        askAnswers: ReadonlyArray<{ readonly choice: string; readonly reason?: string }>,
+        postFailMode: "continue" | "verify" = "continue",
+      ) => {
+        const seenAgents: Array<string> = [];
+        const seenAsks: Array<{
+          readonly name: string;
+          readonly choices: ReadonlyArray<string>;
+          readonly data: Record<string, any>;
+        }> = [];
+        let askIdx = 0;
+        stepOrder = [];
+        diskHead = SHA_FINAL;
+        diskClean = true;
+        currentStewardHandler = (name, request) => {
+          if (request.op === "checkpoint" && name.includes("post-fail")) {
+            return {
+              messages: [],
+              mode: postFailMode,
+              worktreePath: "/wt-small-limit",
+              branch: "chief-steward/small-limit",
+              degraded: false,
+            };
+          }
+          return { messages: [], mode: "continue", degraded: false };
+        };
+        currentAskHandler = (name, opts) => {
+          const choiceValues = (
+            opts.choices as ReadonlyArray<string | { readonly value: string }>
+          ).map((c) => (typeof c === "string" ? c : c.value));
+          seenAsks.push({ name, choices: choiceValues, data: opts.data });
+          if (name === "signoff/1") return { choice: "accept_local" };
+          const next = askAnswers[askIdx++];
+          if (!next) throw new Error(`No queued answer for ask ${name}`);
+          return next;
+        };
+        currentAgentHandler = (name, opts) => {
+          seenAgents.push(name);
+          if (name === "align/brief/1") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-st-s" },
+              value: {
+                summary: "Small change",
+                goalPoints: ["Small goal"],
+                assumptions: [],
+                outOfScope: [],
+                crossReview: false,
+                formalVerify: false,
+                verifyPlan: ["unit test"],
+                planRationale: "small",
+                scopeSignals: {
+                  estimatedFiles: 1,
+                  crossModule: false,
+                  touchesAuthOrSecurity: false,
+                  touchesConcurrencyOrStateMachine: false,
+                  touchesBillingOrMigration: false,
+                  touchesPublicContract: false,
+                },
+              },
+            };
+          }
+          if (name === "build/implement-verify/1") {
+            return {
+              outcome: "failed",
+              reason: LIMIT_REASON,
+              thread: { threadId: "th-coder-small-limit" },
+            };
+          }
+          if (name === "build/runtime-verify/1/0") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-verify-s" },
+              value: {
+                passed: true,
+                commitSha: SHA_FINAL,
+                workingTreeClean: true,
+                ceTestsIncludedPassed: false,
+                summary: "Verified",
+                scenarioChecks: [{ label: "Unit test", passed: true }],
+              },
+            };
+          }
+          if (name === "build/spec-audit/1") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-aud-s" },
+              value: {
+                verdict: "approved",
+                reviewedCommitSha: SHA_FINAL,
+                summary: "Approved",
+                blockingFindings: [],
+                advisoryNotes: [],
+                auditHighlights: ["Clean"],
+              },
+            };
+          }
+          return reviewHandler(name, opts);
+        };
+        let result: any = null;
+        let stoppedError: string | null = null;
+        try {
+          result = runSim(
+            v3.body(
+              {
+                requirement: "Small task",
+                project: "/repo",
+                skipAlignConfirm: true,
+                team: {
+                  steward: stewardModel,
+                  coder: coderModel,
+                  auditor: auditorModel,
+                },
+              },
+              { id: "run-v3-small-limit" },
+            ),
+          );
+        } catch (cause) {
+          stoppedError = cause instanceof Error ? cause.message : String(cause);
+        }
+        return { seenAgents, seenAsks, result, stoppedError };
+      };
+
+      const stuckRun = runSmallLimitScenario(
+        (name, opts) => {
+          if (name === "development-review/build/implement-verify/1/1") {
+            expect(opts.interactionMode).toBe("plan");
+            expect(opts.model).toEqual(stewardModel);
+            return {
+              outcome: "done",
+              thread: { threadId: "th-rev-stuck" },
+              value: {
+                verdict: "stuck",
+                summary: "Repeatedly failed on same mock port conflict",
+                hasVerifiedProgress: false,
+                observedProgressSummary: "No clean progress",
+                blockerReason: "Test fixture port loop",
+                remainingPoints: [],
+              },
+            };
+          }
+          throw new Error(`Unexpected step in stuck scenario: ${name}`);
+        },
+        [
+          { choice: "retry_same" },
+          {
+            choice: "switch_model",
+            reason: JSON.stringify({ instanceId: "inst-alt", model: "alt-model" }),
+          },
+          { choice: "human_takeover" },
+          { choice: "abort" },
+        ],
+      );
+      expect(stuckRun.stoppedError).toContain("WORKFLOW_STOP:");
+      expect(stuckRun.seenAgents).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "development-review/build/implement-verify/1/1",
+      ]);
+      expect(stuckRun.seenAgents).not.toContain("build/implement-verify/1/retry/1");
+      expect(stuckRun.seenAgents).not.toContain("build/implement-verify/1/part/1");
+      expect(stuckRun.seenAsks.map((a) => a.name)).toEqual([
+        "recover/build/implement-verify/1/1",
+        "recover/build/implement-verify/1/2",
+        "recover/build/implement-verify/1/3",
+        "recover/build/implement-verify/1/4",
+      ]);
+      expect(stuckRun.seenAsks[0]?.choices).not.toContain("retry_same");
+      expect(stuckRun.seenAsks[0]?.choices).not.toContain("switch_model");
+      expect(stuckRun.seenAsks[0]?.data.failureReason).toContain("stuck");
+      expect(stuckRun.seenAsks[1]?.data.previousError).toContain("不允许重开同名步骤");
+      expect(stuckRun.seenAsks[2]?.data.previousError).toContain("不允许重开同名步骤");
+      expect(stuckRun.seenAsks[3]?.data.previousError).toContain("verify");
+
+      const needsDecisionRun = runSmallLimitScenario(
+        (name) => {
+          if (name === "development-review/build/implement-verify/1/1") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-rev-dec" },
+              value: {
+                verdict: "needs_decision",
+                summary: "Product ambiguity",
+                hasVerifiedProgress: true,
+                observedProgressSummary: "Drafted core logic",
+                blockerReason: "Need confirmation on fallback policy",
+                decisionQuestions: ["Fallback to cache or fail closed?"],
+                remainingPoints: [],
+              },
+            };
+          }
+          throw new Error(`Unexpected step in needs_decision scenario: ${name}`);
+        },
+        [{ choice: "abort" }],
+      );
+      expect(needsDecisionRun.stoppedError).toContain("WORKFLOW_STOP:");
+      expect(needsDecisionRun.seenAsks[0]?.data.failureReason).toContain("needs_decision");
+      expect(needsDecisionRun.seenAsks[0]?.data.blockingFindings).toContain(
+        "待决策：Fallback to cache or fail closed?",
+      );
+
+      const cannotSplitRun = runSmallLimitScenario(
+        (name) => {
+          if (name === "development-review/build/implement-verify/1/1") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-rev-cant" },
+              value: {
+                verdict: "cannot_split",
+                summary: "Atomic schema migration cannot be safely sliced",
+                hasVerifiedProgress: true,
+                observedProgressSummary: "Migration partially drafted",
+                blockerReason: "Atomic migration",
+                remainingPoints: [],
+              },
+            };
+          }
+          throw new Error(`Unexpected step in cannot_split scenario: ${name}`);
+        },
+        [{ choice: "abort" }],
+      );
+      expect(cannotSplitRun.stoppedError).toContain("WORKFLOW_STOP:");
+      expect(cannotSplitRun.seenAsks[0]?.data.failureReason).toContain("cannot_split");
+
+      const reviewFailedRun = runSmallLimitScenario(
+        (name) => {
+          if (name === "development-review/build/implement-verify/1/1") {
+            return {
+              outcome: "failed",
+              reason: "provider unavailable during review",
+              thread: { threadId: "th-rev-err" },
+            };
+          }
+          throw new Error(`Unexpected step in review-failed scenario: ${name}`);
+        },
+        [{ choice: "abort" }],
+      );
+      expect(reviewFailedRun.stoppedError).toContain("WORKFLOW_STOP:");
+      expect(reviewFailedRun.seenAsks[0]?.name).toBe("recover/build/implement-verify/1/1");
+      expect(reviewFailedRun.seenAsks[0]?.data.failureReason).toContain("执行失败");
+
+      const reviewCapRun = runSmallLimitScenario(
+        (name) => {
+          if (name.startsWith("development-review/build/implement-verify/1/")) {
+            const seq = Number(name.split("/").at(-1));
+            return {
+              outcome: "done",
+              thread: { threadId: `th-rev-cap-${seq}` },
+              value: {
+                verdict: "long_task",
+                summary: `Narrowing slice #${seq}`,
+                hasVerifiedProgress: true,
+                observedProgressSummary: `Observed progress #${seq}`,
+                remainingPoints: [
+                  {
+                    id: `cap-pt-${seq}`,
+                    title: `Narrowed Slice ${seq}`,
+                    scope: `Narrowed scope level ${seq}`,
+                    acceptanceCriteria: [`Check ${seq}`],
+                  },
+                ],
+              },
+            };
+          }
+          if (name.startsWith("build/implement-verify/1/part/")) {
+            return {
+              outcome: "failed",
+              reason: LIMIT_REASON,
+              thread: { threadId: `th-${name}` },
+            };
+          }
+          throw new Error(`Unexpected step in review-cap scenario: ${name}`);
+        },
+        [{ choice: "abort" }],
+      );
+      expect(reviewCapRun.stoppedError).toContain("WORKFLOW_STOP:");
+      expect(reviewCapRun.seenAgents).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "development-review/build/implement-verify/1/1",
+        "build/implement-verify/1/part/1",
+        "development-review/build/implement-verify/1/2",
+        "build/implement-verify/1/part/2",
+        "development-review/build/implement-verify/1/3",
+        "build/implement-verify/1/part/3",
+      ]);
+      expect(reviewCapRun.seenAsks[0]?.name).toBe("recover/build/implement-verify/1/part/3/1");
+      expect(reviewCapRun.seenAsks[0]?.data.failureReason).toContain("长任务复核细分上限");
+
+      const verifyPriorityRun = runSmallLimitScenario(
+        (name) => {
+          throw new Error(`development-review should not run when post-fail mode=verify: ${name}`);
+        },
+        [],
+        "verify",
+      );
+      expect(verifyPriorityRun.stoppedError).toBeNull();
+      expect(verifyPriorityRun.result).toMatchObject({
+        version: 3,
+        worktreePath: "/wt-small-limit",
+        deliveredSha: SHA_FINAL,
+      });
+      expect(verifyPriorityRun.seenAgents).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "build/runtime-verify/1/0",
+        "build/spec-audit/1",
+      ]);
+
+      const smallSplitRun = runSmallLimitScenario((name, opts) => {
+        if (name === "development-review/build/implement-verify/1/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-rev-small-ok" },
+            value: {
+              verdict: "long_task",
+              summary: "One bounded slice left",
+              hasVerifiedProgress: true,
+              observedProgressSummary: "Core edit done",
+              remainingPoints: [
+                {
+                  id: "sm-1",
+                  title: "Finish helper",
+                  scope: "Complete helper and test",
+                  acceptanceCriteria: ["Helper test passes"],
+                },
+              ],
+            },
+          };
+        }
+        if (name === "build/implement-verify/1/part/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-sm-p1" },
+            value: {
+              pointId: "sm-1",
+              partCompleted: true,
+              worktreePath: "/wt-small-limit",
+              branch: "chief-steward/small-limit",
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              summary: "Helper done",
+              filesChanged: ["src/moduleA.ts"],
+              verificationChecks: [{ label: "Helper test", passed: true }],
+            },
+          };
+        }
+        if (name === "build/implement-verify/1/part/2") {
+          expect(opts.brief).toContain("最终全量验收");
+          return {
+            outcome: "done",
+            thread: { threadId: "th-sm-final" },
+            value: {
+              worktreePath: "/wt-small-limit",
+              branch: "chief-steward/small-limit",
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              passed: true,
+              summary: "Partial check passed only",
+              filesChanged: ["src/moduleA.ts"],
+              subStepsSummary: ["Helper"],
+              scenarioChecks: [{ label: "Full unit test", passed: false }],
+            },
+          };
+        }
+        if (name === "build/implement-verify/1/part/2/retry/1") {
+          expect(opts.thread).toEqual({ threadId: "th-sm-final" });
+          return {
+            outcome: "done",
+            thread: { threadId: "th-sm-final" },
+            value: {
+              worktreePath: "/wt-small-limit",
+              branch: "chief-steward/small-limit",
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              passed: true,
+              summary: "Full small implement-verify passed",
+              filesChanged: ["src/moduleA.ts"],
+              subStepsSummary: ["Helper", "Full check"],
+              scenarioChecks: [{ label: "Full unit test", passed: true }],
+            },
+          };
+        }
+        throw new Error(`Unexpected step in small split run: ${name}`);
+      }, []);
+      expect(smallSplitRun.stoppedError).toBeNull();
+      expect(smallSplitRun.result).toMatchObject({ version: 3, deliveredSha: SHA_FINAL });
+      expect(smallSplitRun.seenAgents).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "development-review/build/implement-verify/1/1",
+        "build/implement-verify/1/part/1",
+        "build/implement-verify/1/part/2",
+        "build/implement-verify/1/part/2/retry/1",
+        "build/spec-audit/1",
+      ]);
+
+      const partBudgetCapRun = runSmallLimitScenario(
+        (name) => {
+          if (name === "development-review/build/implement-verify/1/1") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-rev-pcap-1" },
+              value: {
+                verdict: "long_task",
+                summary: "Split into 5 bounded points",
+                hasVerifiedProgress: true,
+                observedProgressSummary: "Initial scaffold done",
+                remainingPoints: [1, 2, 3, 4, 5].map((idx) => ({
+                  id: `pcap-a-${idx}`,
+                  title: `Slice A${idx}`,
+                  scope: `Implement slice A${idx}`,
+                  acceptanceCriteria: [`A${idx} green`],
+                })),
+              },
+            };
+          }
+          if (
+            name === "build/implement-verify/1/part/1" ||
+            name === "build/implement-verify/1/part/2" ||
+            name === "build/implement-verify/1/part/3" ||
+            name === "build/implement-verify/1/part/4"
+          ) {
+            const idx = Number(name.split("/").at(-1));
+            return {
+              outcome: "done",
+              thread: { threadId: `th-pcap-${idx}` },
+              value: {
+                pointId: `pcap-a-${idx}`,
+                partCompleted: true,
+                worktreePath: "/wt-small-limit",
+                branch: "chief-steward/small-limit",
+                commitSha: SHA_FINAL,
+                workingTreeClean: true,
+                summary: `Slice A${idx} done`,
+                filesChanged: ["src/moduleA.ts"],
+                verificationChecks: [{ label: `A${idx} green`, passed: true }],
+              },
+            };
+          }
+          if (name === "build/implement-verify/1/part/5") {
+            return { outcome: "failed", reason: LIMIT_REASON, thread: { threadId: "th-pcap-5" } };
+          }
+          if (name === "development-review/build/implement-verify/1/2") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-rev-pcap-2" },
+              value: {
+                verdict: "long_task",
+                summary: "Subdivide Slice A5 into 2 slices",
+                hasVerifiedProgress: true,
+                observedProgressSummary: "Half of A5 done",
+                remainingPoints: [
+                  {
+                    id: "pcap-b-1",
+                    title: "Slice A5 part 1",
+                    scope: "First half of A5 remainder",
+                    acceptanceCriteria: ["A5-1 green"],
+                  },
+                  {
+                    id: "pcap-b-2",
+                    title: "Slice A5 part 2",
+                    scope: "Second half of A5 remainder",
+                    acceptanceCriteria: ["A5-2 green"],
+                  },
+                ],
+              },
+            };
+          }
+          if (name === "build/implement-verify/1/part/6") {
+            return {
+              outcome: "done",
+              thread: { threadId: "th-pcap-6" },
+              value: {
+                pointId: "pcap-b-1",
+                partCompleted: true,
+                worktreePath: "/wt-small-limit",
+                branch: "chief-steward/small-limit",
+                commitSha: SHA_FINAL,
+                workingTreeClean: true,
+                summary: "Slice A5 part 1 done",
+                filesChanged: ["src/moduleA.ts"],
+                verificationChecks: [{ label: "A5-1 green", passed: true }],
+              },
+            };
+          }
+          if (name === "build/implement-verify/1/part/7") {
+            return { outcome: "failed", reason: LIMIT_REASON, thread: { threadId: "th-pcap-7" } };
+          }
+          throw new Error(`Unexpected step in global part-cap scenario: ${name}`);
+        },
+        [{ choice: "abort" }],
+      );
+      expect(partBudgetCapRun.stoppedError).toContain("WORKFLOW_STOP:");
+      expect(partBudgetCapRun.seenAgents).not.toContain(
+        "development-review/build/implement-verify/1/3",
+      );
+      expect(partBudgetCapRun.seenAgents).not.toContain("build/implement-verify/1/part/8");
+      expect(partBudgetCapRun.seenAsks[0]?.name).toBe("recover/build/implement-verify/1/part/7/1");
+      expect(partBudgetCapRun.seenAsks[0]?.data.failureReason).toContain("全局分段点数上限");
+
+      let supersededReviewTakeover = false;
+      const supersededAndVerifySteps: Array<string> = [];
+      currentStewardHandler = (name, request) => {
+        if (request.op === "checkpoint" && name.includes("build/implement-verify/1/post-fail")) {
+          return {
+            messages: [],
+            mode: "continue",
+            worktreePath: "/wt-before-pause",
+            branch: "chief-steward/before-pause",
+            degraded: false,
+          };
+        }
+        if (
+          request.op === "checkpoint" &&
+          name.includes("development-review/build/implement-verify/1/1/post-fail")
+        ) {
+          return {
+            messages: [],
+            mode: "continue",
+            worktreePath: "/wt-after-pause",
+            branch: "chief-steward/after-pause",
+            degraded: false,
+          };
+        }
+        if (request.op === "checkpoint" && name.includes("takeover-check")) {
+          supersededReviewTakeover = true;
+          return {
+            messages: [],
+            mode: "verify",
+            worktreePath: "/wt-after-pause",
+            branch: "chief-steward/after-pause",
+            degraded: false,
+          };
+        }
+        return { messages: [], mode: "continue", degraded: false };
+      };
+      currentAskHandler = (name) => {
+        if (name === "recover/build/implement-verify/1/1") return { choice: "human_takeover" };
+        if (name === "signoff/1") return { choice: "accept_local" };
+        throw new Error(`Unexpected ask in superseded+verify scenario: ${name}`);
+      };
+      currentAgentHandler = (name, opts) => {
+        supersededAndVerifySteps.push(name);
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-st-sup" },
+            value: {
+              summary: "Small change",
+              goalPoints: ["Small goal"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              verifyPlan: ["unit test"],
+              planRationale: "small",
+              scopeSignals: {
+                estimatedFiles: 1,
+                crossModule: false,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: false,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: false,
+              },
+            },
+          };
+        }
+        if (name === "build/implement-verify/1") {
+          return { outcome: "failed", reason: LIMIT_REASON, thread: { threadId: "th-c-sup" } };
+        }
+        if (name === "development-review/build/implement-verify/1/1") {
+          return {
+            outcome: "failed",
+            reason: "Steward control superseded turn",
+            superseded: true,
+            thread: { threadId: "th-rev-sup-1" },
+          };
+        }
+        if (name === "development-review/build/implement-verify/1/2") {
+          expect(opts.workspace).toEqual({
+            type: "existing_worktree",
+            worktreePath: "/wt-after-pause",
+            branch: "chief-steward/after-pause",
+          });
+          return {
+            outcome: "done",
+            thread: { threadId: "th-rev-sup-2" },
+            value: {
+              verdict: "stuck",
+              summary: "Blocked after pause",
+              hasVerifiedProgress: false,
+              observedProgressSummary: "",
+              blockerReason: "Human took over worktree",
+              remainingPoints: [],
+            },
+          };
+        }
+        if (name === "build/runtime-verify/1/0") {
+          expect(opts.workspace).toEqual({
+            type: "existing_worktree",
+            worktreePath: "/wt-after-pause",
+            branch: "chief-steward/after-pause",
+          });
+          return {
+            outcome: "done",
+            thread: { threadId: "th-ver-sup" },
+            value: {
+              passed: true,
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              ceTestsIncludedPassed: false,
+              summary: "Verified manual worktree",
+              scenarioChecks: [{ label: "Unit test", passed: true }],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-aud-sup" },
+            value: {
+              verdict: "approved",
+              reviewedCommitSha: SHA_FINAL,
+              summary: "Approved",
+              blockingFindings: [],
+              advisoryNotes: [],
+              auditHighlights: ["Clean"],
+            },
+          };
+        }
+        throw new Error(`Unexpected step in superseded+verify scenario: ${name}`);
+      };
+      const supersededRes = runSim(
+        v3.body(
+          {
+            requirement: "Pause during review then handback verify",
+            project: "/repo",
+            skipAlignConfirm: true,
+            team: { steward: stewardModel, coder: coderModel, auditor: auditorModel },
+          },
+          { id: "run-v3-sup-verify" },
+        ),
+      );
+      expect(supersededReviewTakeover).toBe(true);
+      expect(supersededRes).toMatchObject({
+        version: 3,
+        worktreePath: "/wt-after-pause",
+        branch: "chief-steward/after-pause",
+        deliveredSha: SHA_FINAL,
+      });
+      expect(supersededAndVerifySteps).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "development-review/build/implement-verify/1/1",
+        "development-review/build/implement-verify/1/2",
+        "build/runtime-verify/1/0",
+        "build/spec-audit/1",
+      ]);
+
+      const auditLimitSteps: Array<string> = [];
+      const auditLimitAsks: Array<string> = [];
+      currentStewardHandler = () => ({ messages: [], mode: "continue", degraded: false });
+      currentAskHandler = (name) => {
+        auditLimitAsks.push(name);
+        return { choice: "abort" };
+      };
+      currentAgentHandler = (name) => {
+        auditLimitSteps.push(name);
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-st-aud" },
+            value: {
+              summary: "Small change",
+              goalPoints: ["Small goal"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              verifyPlan: ["unit test"],
+              planRationale: "small",
+              scopeSignals: {
+                estimatedFiles: 1,
+                crossModule: false,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: false,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: false,
+              },
+            },
+          };
+        }
+        if (name === "build/implement-verify/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-coder-aud" },
+            value: {
+              worktreePath: "/wt-aud-limit",
+              branch: "chief-steward/aud-limit",
+              commitSha: SHA_FINAL,
+              workingTreeClean: true,
+              passed: true,
+              summary: "Done",
+              filesChanged: ["src/moduleA.ts"],
+              subStepsSummary: ["Done"],
+              scenarioChecks: [{ label: "Unit test", passed: true }],
+            },
+          };
+        }
+        if (name === "build/spec-audit/1") {
+          return { outcome: "failed", reason: LIMIT_REASON, thread: { threadId: "th-aud-err" } };
+        }
+        throw new Error(`Unexpected step in spec-audit limit check: ${name}`);
+      };
+      expect(() =>
+        runSim(
+          v3.body(
+            { requirement: "Audit non-eligible check", project: "/repo", skipAlignConfirm: true },
+            { id: "run-v3-audit-limit" },
+          ),
+        ),
+      ).toThrow("WORKFLOW_STOP:");
+      expect(auditLimitSteps).toEqual([
+        "align/brief/1",
+        "build/implement-verify/1",
+        "build/spec-audit/1",
+      ]);
+      expect(auditLimitAsks).toEqual(["recover/build/spec-audit/1/1"]);
+
+      const v2LimitSteps: Array<string> = [];
+      const v2LimitAsks: Array<string> = [];
+      currentAskHandler = (name) => {
+        v2LimitAsks.push(name);
+        return { choice: "abort" };
+      };
+      currentAgentHandler = (name) => {
+        v2LimitSteps.push(name);
+        if (name === "align/brief/1") {
+          return {
+            outcome: "done",
+            thread: { threadId: "th-v2-st" },
+            value: {
+              summary: "Small v2 change",
+              goalPoints: ["Small goal"],
+              assumptions: [],
+              outOfScope: [],
+              crossReview: false,
+              formalVerify: false,
+              verifyPlan: ["unit test"],
+              planRationale: "small",
+              scopeSignals: {
+                estimatedFiles: 1,
+                crossModule: false,
+                touchesAuthOrSecurity: false,
+                touchesConcurrencyOrStateMachine: false,
+                touchesBillingOrMigration: false,
+                touchesPublicContract: false,
+              },
+            },
+          };
+        }
+        if (name === "build/implement-verify/1") {
+          return { outcome: "failed", reason: LIMIT_REASON, thread: { threadId: "th-v2-coder" } };
+        }
+        throw new Error(`Unexpected v2 step: ${name}`);
+      };
+      expect(() =>
+        runSim(
+          v2.body(
+            { requirement: "v2 compat check", project: "/repo", skipAlignConfirm: true },
+            { id: "run-v2-limit-compat" },
+          ),
+        ),
+      ).toThrow("WORKFLOW_STOP:");
+      expect(v2LimitSteps).toEqual(["align/brief/1", "build/implement-verify/1"]);
+      expect(v2LimitAsks).toEqual(["recover/build/implement-verify/1/1"]);
+    } finally {
+      g.T3 = prevGlobals.T3;
+      g.Effect = prevGlobals.Effect;
+      g.Schema = prevGlobals.Schema;
+      g.Option = prevGlobals.Option;
+      g.Duration = prevGlobals.Duration;
+      g.__chiefStewardGitInspector = prevGlobals.__chiefStewardGitInspector;
+      g.__chiefStewardV2GitMock = prevGlobals.__chiefStewardV2GitMock;
+    }
+  });
 });

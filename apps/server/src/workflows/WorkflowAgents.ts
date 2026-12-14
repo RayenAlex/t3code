@@ -40,6 +40,7 @@ export interface AgentLaunch {
 export const AgentTurn = Schema.Struct({
   threadId: Schema.String,
   turnId: Schema.String,
+  receiptFor: Schema.optional(Schema.String),
   worktreePath: Schema.optional(Schema.String),
   /** The linked environment the thread is in. Absent for this one. */
   environment: Schema.optional(Schema.String),
@@ -57,6 +58,7 @@ export const AgentResult = Schema.Struct({
    */
   ending: Schema.Literals(["completed", "failed", "stopped"]),
   detail: Schema.String,
+  providerFailure: Schema.optional(Schema.Literals(["quota", "unavailable"])),
   reply: Schema.String,
   /** What the agent submitted against the output schema, when it did. */
   output: Schema.optional(Schema.Json),
@@ -77,6 +79,11 @@ export const isProjectPath = (project: string) =>
 export class WorkflowAgents extends Context.Service<
   WorkflowAgents,
   {
+    readonly stewardProgress?: (
+      turn: AgentTurn,
+      runId: string,
+      since: number,
+    ) => Effect.Effect<"progress" | "background" | undefined, WorkflowAgentError>;
     readonly stewardContext?: (
       project: string,
       thread?: string,
@@ -87,6 +94,9 @@ export class WorkflowAgents extends Context.Service<
         projectRoot: string;
         threadModel?: AgentModel;
         threadPath?: string | null;
+        threadBranch?: string | null;
+        threadRunId?: string | null;
+        threadActive?: boolean;
       },
       WorkflowAgentError
     >;
@@ -94,6 +104,7 @@ export class WorkflowAgents extends Context.Service<
     readonly start: (input: {
       readonly key: string;
       readonly steward?: boolean;
+      readonly stewardReminderFor?: string;
       /** The run and step this turn is for, which a new thread is marked with. */
       readonly origin: { readonly runId: string; readonly workflow: string; readonly step: string };
       readonly title: string;
@@ -119,7 +130,11 @@ export class WorkflowAgents extends Context.Service<
      */
     readonly result: (
       turn: AgentTurn,
-      options?: { readonly quiet?: Duration.Duration | undefined },
+      options?: {
+        readonly quiet?: Duration.Duration | undefined;
+        readonly untilDelegatedWorkSettled?: boolean;
+        readonly dynamicQuiet?: boolean;
+      },
     ) => Effect.Effect<AgentResult, WorkflowAgentError>;
     /**
      * Stop whatever the thread is doing, when its run is cancelled. `ended` when there was nothing
@@ -132,7 +147,7 @@ export class WorkflowAgents extends Context.Service<
         /** The step's own turn. With it, a turn of someone else's on the same thread is left alone. */
         readonly turnId?: string | undefined;
       },
-      options?: { readonly once?: boolean },
+      options?: { readonly once?: boolean; readonly requireThreadIdle?: boolean },
     ) => Effect.Effect<"stopped" | "ended", WorkflowAgentError>;
   }
 >()("t3/workflows/WorkflowAgents") {}

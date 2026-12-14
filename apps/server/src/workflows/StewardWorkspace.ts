@@ -31,6 +31,18 @@ export interface StewardSnapshot {
   readonly branch: string;
 }
 
+export interface VerifyStewardWorkspaceInput {
+  readonly projectRoot: string;
+  readonly worktreePath: string;
+  readonly expectedBranch?: string | null | undefined;
+  readonly abandoned?: ReadonlyArray<string> | undefined;
+  readonly requireClean?: boolean | undefined;
+}
+
+export interface VerifiedStewardWorkspace extends StewardSnapshot {
+  readonly worktreePath: string;
+}
+
 interface WorktreeRecord {
   readonly path: string;
   readonly bare: boolean;
@@ -398,10 +410,189 @@ const forkStewardWorkspaceCore = Effect.fn("StewardWorkspace.forkStewardWorkspac
   }).pipe(Effect.tapError(() => cleanupCreated));
 });
 
+const canonicalPathCore = Effect.fn("StewardWorkspace.canonicalPathCore")(function* (
+  rawPath: string,
+): Effect.fn.Return<string, never, FileSystem.FileSystem | Path.Path> {
+  const fileSystem = yield* FileSystem.FileSystem;
+  const pathService = yield* Path.Path;
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0) return "";
+  return yield* fileSystem
+    .realPath(trimmed)
+    .pipe(Effect.orElseSucceed(() => pathService.normalize(pathService.resolve(trimmed))));
+});
+
+const isPathAbandonedCore = Effect.fn("StewardWorkspace.isPathAbandonedCore")(function* (
+  targetPath: string,
+  abandoned: ReadonlyArray<string>,
+): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+  if (abandoned.length === 0) return false;
+  const pathService = yield* Path.Path;
+  const trimmed = targetPath.trim();
+  if (trimmed.length === 0) return false;
+  const canonicalTarget = yield* canonicalPathCore(trimmed);
+  for (const entry of abandoned) {
+    const trimmedEntry = entry.trim();
+    if (trimmedEntry.length === 0) continue;
+    if (trimmedEntry === trimmed || trimmedEntry === canonicalTarget) return true;
+    const canonicalEntry = yield* canonicalPathCore(trimmedEntry);
+    if (
+      canonicalEntry.length > 0 &&
+      canonicalTarget.length > 0 &&
+      pathsOverlap(pathService, canonicalEntry, canonicalTarget)
+    ) {
+      return true;
+    }
+  }
+  return false;
+});
+
+const verifyStewardWorkspaceCore = Effect.fn("StewardWorkspace.verifyStewardWorkspaceCore")(
+  function* (
+    input: VerifyStewardWorkspaceInput,
+  ): Effect.fn.Return<
+    VerifiedStewardWorkspace,
+    WorkflowAgentError,
+    FileSystem.FileSystem | Path.Path | ProcessRunner.ProcessRunner
+  > {
+    const fileSystem = yield* FileSystem.FileSystem;
+    const pathService = yield* Path.Path;
+    const realProjectRoot = yield* requireDirectoryRealPath(input.projectRoot, "projectRoot");
+    const realTarget = yield* requireDirectoryRealPath(input.worktreePath, "worktreePath");
+    if (pathsOverlap(pathService, realProjectRoot, realTarget)) {
+      return yield* failClosed("Workspace path must be isolated from projectRoot.");
+    }
+    if (
+      input.abandoned !== undefined &&
+      ((yield* isPathAbandonedCore(input.worktreePath, input.abandoned)) ||
+        (yield* isPathAbandonedCore(realTarget, input.abandoned)))
+    ) {
+      return yield* failClosed(`Workspace path has been abandoned: ${realTarget}`);
+    }
+
+    const projectCommonDir = yield* readGitCommonDir(realProjectRoot, "projectRoot");
+    yield* assertInsideWorkTree(realTarget, "worktreePath");
+    const targetCommonDir = yield* readGitCommonDir(realTarget, "worktreePath");
+    if (targetCommonDir !== projectCommonDir) {
+      return yield* failClosed(
+        "worktreePath does not belong to the same Git repository as projectRoot.",
+      );
+    }
+
+    const registered = yield* listRegisteredWorktrees(realProjectRoot);
+    const mainRoot = yield* fileSystem
+      .realPath(registered[0]!.path)
+      .pipe(
+        Effect.mapError(() =>
+          failClosed(`Could not resolve main checkout for ${realProjectRoot}.`),
+        ),
+      );
+    if (pathsOverlap(pathService, realTarget, mainRoot)) {
+      return yield* failClosed(
+        "Workspace path must be a linked Git worktree, not the main checkout.",
+      );
+    }
+
+    let registeredPath: string | undefined;
+    for (const candidate of registered.slice(1)) {
+      if (candidate.bare || candidate.prunable) continue;
+      const candidateReal = yield* fileSystem
+        .realPath(candidate.path)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (candidateReal === realTarget) {
+        registeredPath = candidate.path;
+        break;
+      }
+    }
+    if (registeredPath === undefined) {
+      return yield* failClosed(
+        `Workspace ${realTarget} is not a registered linked worktree of ${realProjectRoot}.`,
+      );
+    }
+    if (
+      input.abandoned !== undefined &&
+      (yield* isPathAbandonedCore(registeredPath, input.abandoned))
+    ) {
+      return yield* failClosed(`Workspace path has been abandoned: ${registeredPath}`);
+    }
+
+    const snapshot = yield* readStewardSnapshotCore(registeredPath);
+    if (snapshot.projectRoot !== mainRoot) {
+      return yield* failClosed(
+        `Workspace ${registeredPath} resolved to an unexpected project root.`,
+      );
+    }
+    if (snapshot.branch.length === 0) {
+      return yield* failClosed(
+        `Workspace ${registeredPath} has a detached HEAD; a named branch is required.`,
+      );
+    }
+    const expectedBranch = input.expectedBranch?.trim();
+    if (expectedBranch && snapshot.branch !== expectedBranch) {
+      return yield* failClosed(
+        `Workspace ${registeredPath} is on branch ${snapshot.branch}, expected ${expectedBranch}.`,
+      );
+    }
+    if (input.requireClean === true && !snapshot.clean) {
+      return yield* failClosed(`Workspace ${registeredPath} has uncommitted changes.`);
+    }
+
+    return { ...snapshot, worktreePath: registeredPath };
+  },
+);
+
+const isStewardWorkspacePathMatchCore = Effect.fn(
+  "StewardWorkspace.isStewardWorkspacePathMatchCore",
+)(function* (
+  left: string,
+  right: string,
+): Effect.fn.Return<boolean, never, FileSystem.FileSystem | Path.Path> {
+  const trimmedLeft = left.trim();
+  const trimmedRight = right.trim();
+  if (trimmedLeft.length === 0 || trimmedRight.length === 0) return false;
+  if (trimmedLeft === trimmedRight) return true;
+  const [canonicalLeft, canonicalRight] = yield* Effect.all([
+    canonicalPathCore(trimmedLeft),
+    canonicalPathCore(trimmedRight),
+  ]);
+  return canonicalLeft.length > 0 && canonicalLeft === canonicalRight;
+});
+
+const stewardQuarantinePathsCore = Effect.fn("StewardWorkspace.stewardQuarantinePathsCore")(
+  function* (
+    rawPath: string,
+  ): Effect.fn.Return<ReadonlyArray<string>, never, FileSystem.FileSystem | Path.Path> {
+    const trimmed = rawPath.trim();
+    if (trimmed.length === 0) return [];
+    const canonical = yield* canonicalPathCore(trimmed);
+    return canonical.length > 0 && canonical !== trimmed ? [trimmed, canonical] : [trimmed];
+  },
+);
+
 export const readStewardSnapshot = (
   path: string,
 ): Effect.Effect<StewardSnapshot, WorkflowAgentError> =>
   readStewardSnapshotCore(path).pipe(Effect.provide(runtimeLayer));
+
+export const verifyStewardWorkspace = (
+  input: VerifyStewardWorkspaceInput,
+): Effect.Effect<VerifiedStewardWorkspace, WorkflowAgentError> =>
+  verifyStewardWorkspaceCore(input).pipe(Effect.provide(runtimeLayer));
+
+export const resolveStewardCanonicalPath = (path: string): Effect.Effect<string> =>
+  canonicalPathCore(path).pipe(Effect.provide(runtimeLayer));
+
+export const isStewardWorkspacePathMatch = (left: string, right: string): Effect.Effect<boolean> =>
+  isStewardWorkspacePathMatchCore(left, right).pipe(Effect.provide(runtimeLayer));
+
+export const isStewardPathAbandoned = (
+  targetPath: string,
+  abandoned: ReadonlyArray<string>,
+): Effect.Effect<boolean> =>
+  isPathAbandonedCore(targetPath, abandoned).pipe(Effect.provide(runtimeLayer));
+
+export const stewardQuarantinePaths = (rawPath: string): Effect.Effect<ReadonlyArray<string>> =>
+  stewardQuarantinePathsCore(rawPath).pipe(Effect.provide(runtimeLayer));
 
 export const forkStewardWorkspace = (
   input: ForkStewardWorkspaceInput,

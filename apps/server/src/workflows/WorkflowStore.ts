@@ -463,6 +463,7 @@ export class WorkflowStore extends Context.Service<
       threadId: string,
       environment: string | null,
       turnId: string,
+      recovery?: boolean,
     ) => Effect.Effect<void>;
     /** The threads of agent steps still running in this run, with each step's own turn. */
     readonly runningThreads: (runId: string) => Effect.Effect<ReadonlyArray<RunningThread>>;
@@ -1615,18 +1616,24 @@ export const make = Effect.gen(function* () {
       CROSS JOIN workflow_runs c ON c.parent_run_id = w.run_id AND c.parent_wait = w.name
       WHERE w.signalled_at IS NULL AND c.ended_at IS NOT NULL
     `.pipe(Effect.orDie),
-    stepThread: Effect.fn("WorkflowStore.stepThread")(
-      function* (runId, name, threadId, environment, turnId) {
-        yield* write(
-          runId,
-          sql`
+    stepThread: Effect.fn("WorkflowStore.stepThread")(function* (
+      runId,
+      name,
+      threadId,
+      environment,
+      turnId,
+      recovery = false,
+    ) {
+      yield* write(
+        runId,
+        sql`
           UPDATE workflow_steps
-          SET thread_id = ${threadId}, environment_id = ${environment}, turn_id = ${turnId}
+          SET thread_id = ${threadId}, environment_id = ${environment}, turn_id = ${turnId},
+              attempts = attempts + CASE WHEN ${recovery ? 1 : 0} AND turn_id IS NOT ${turnId} THEN 1 ELSE 0 END
           WHERE run_id = ${runId} AND name = ${name}
         `,
-        );
-      },
-    ),
+      );
+    }),
     runningThreads: Effect.fn("WorkflowStore.runningThreads")(function* (runId) {
       const rows = yield* sql<{
         name: string;

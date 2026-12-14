@@ -1,10 +1,11 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId, WorkflowStep } from "@t3tools/contracts";
 import { AlertTriangle, Check, Play, XCircle } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../../components/ui/badge";
 import { cn } from "../../../lib/utils";
 import { useDockCopy } from "../../host/panelContext";
+import type { StewardFailureDiagnostic } from "./stewardDiagnostics";
 import { StewardEscalationCard } from "./StewardEscalationCard";
 import { StewardLivePanel, type StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
@@ -22,12 +23,15 @@ export interface StewardBuildPaneProps {
   readonly runId: string | null;
   readonly buildView: StewardBuildViewPayload | null;
   readonly runPhase?: StewardRunPhase | undefined;
+  readonly runPaused?: boolean | undefined;
   readonly runEndedAtMs?: number | null | undefined;
   readonly activeGate: StewardActiveGate | null;
+  readonly latestFailure?: StewardFailureDiagnostic | null | undefined;
   readonly activeThreadsByStep: ReadonlyMap<
     string,
     {
       readonly stepName: string;
+      readonly stepStatus?: WorkflowStep["status"] | null | undefined;
       readonly threadId: ThreadId | null;
       readonly environmentId: EnvironmentId;
       readonly startedAtMs: number;
@@ -90,21 +94,23 @@ export function StewardBuildPane({
   runId,
   buildView,
   runPhase,
+  runPaused = false,
   runEndedAtMs,
   activeGate,
+  latestFailure,
   activeThreadsByStep,
   onOpenThread,
 }: StewardBuildPaneProps) {
   const copy = useDockCopy();
   const isRunStopped = runPhase === "cancelled";
   const isRunEnded = isRunStopped || runPhase === "done";
+  const isRunPaused = runPaused && !isRunEnded;
 
   const steps: ReadonlyArray<StewardBuildStepEntry> =
     buildView !== null && buildView.steps.length > 0 ? buildView.steps : [];
 
-  const autoRunningStepKey = isRunEnded
-    ? null
-    : (steps.find((s) => s.status === "running")?.key ?? null);
+  const autoRunningStepKey =
+    isRunEnded || isRunPaused ? null : (steps.find((s) => s.status === "running")?.key ?? null);
   const [expandedOverride, setExpandedOverride] = useState<{
     readonly autoKey: string | null;
     readonly key: string | null;
@@ -153,6 +159,7 @@ export function StewardBuildPane({
           environmentId={environmentId}
           question={activeGate.question}
           data={activeGate.data}
+          failedStep={latestFailure}
           onOpenThread={onOpenThread}
         />
       )}
@@ -198,7 +205,7 @@ export function StewardBuildPane({
             data-steward-build-waiting=""
             className={cn(
               "flex items-start gap-3.5 rounded-xl border bg-background px-4 py-3.5",
-              isRunStopped ? "border-border" : "border-info/45",
+              isRunStopped ? "border-border" : isRunPaused ? "border-warning/45" : "border-info/45",
             )}
           >
             <span
@@ -206,10 +213,18 @@ export function StewardBuildPane({
                 "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border text-xs font-bold",
                 isRunStopped
                   ? "border-destructive/35 bg-destructive/10 text-destructive"
-                  : "border-info/45 bg-info/12 text-info-foreground",
+                  : isRunPaused
+                    ? "border-warning/45 bg-warning/12 text-warning-foreground"
+                    : "border-info/45 bg-info/12 text-info-foreground",
               )}
             >
-              {isRunStopped ? <XCircle className="size-4" /> : <Play className="size-3.5" />}
+              {isRunStopped ? (
+                <XCircle className="size-4" />
+              ) : isRunPaused ? (
+                <AlertTriangle className="size-4" />
+              ) : (
+                <Play className="size-3.5" />
+              )}
             </span>
             <div className="min-w-0 flex-1">
               <div className="truncate text-sm font-semibold text-foreground">
@@ -218,11 +233,17 @@ export function StewardBuildPane({
               <p className="mt-1 text-sm leading-relaxed text-muted-foreground">
                 {isRunStopped
                   ? copy.stewardStoppedBannerDefaultReason
-                  : copy.stewardBuildWaitingSummary}
+                  : isRunPaused
+                    ? copy.stewardPausedBannerDefaultReason
+                    : copy.stewardBuildWaitingSummary}
               </p>
             </div>
-            <Badge variant={isRunStopped ? "error" : "info"}>
-              {isRunStopped ? copy.stewardBuildStateStopped : copy.stewardBuildStatePending}
+            <Badge variant={isRunStopped ? "error" : isRunPaused ? "warning" : "info"}>
+              {isRunStopped
+                ? copy.stewardBuildStateStopped
+                : isRunPaused
+                  ? copy.stewardBuildStatePaused
+                  : copy.stewardBuildStatePending}
             </Badge>
           </div>
         ) : (
@@ -233,15 +254,25 @@ export function StewardBuildPane({
                 step.label && step.label.trim() !== "" ? step.label.trim() : meta.title;
               const liveTarget = activeThreadsByStep.get(step.key);
               const threadId =
-                liveTarget?.threadId ?? (step.threadId ? (step.threadId as ThreadId) : null);
+                liveTarget !== undefined
+                  ? liveTarget.threadId
+                  : step.threadId
+                    ? (step.threadId as ThreadId)
+                    : null;
               const effectiveStatus =
                 isRunStopped && (step.status === "running" || step.status === "rework")
                   ? "stopped"
                   : runPhase === "done" && (step.status === "running" || step.status === "rework")
                     ? "completed"
-                    : step.status;
+                    : isRunPaused && liveTarget?.stepStatus === "failed"
+                      ? "failed"
+                      : isRunPaused && (step.status === "running" || step.status === "rework")
+                        ? "paused"
+                        : step.status;
               const isRunning =
-                !isRunEnded && (effectiveStatus === "running" || effectiveStatus === "rework");
+                !isRunEnded &&
+                !isRunPaused &&
+                (effectiveStatus === "running" || effectiveStatus === "rework");
               const canExpand = isRunning || threadId !== null;
               const isExpanded = canExpand && expandedStepKey === step.key;
 
@@ -252,22 +283,24 @@ export function StewardBuildPane({
                     ? copy.stewardBuildStateSkipped
                     : effectiveStatus === "stopped"
                       ? copy.stewardBuildStateStopped
-                      : effectiveStatus === "failed"
-                        ? copy.stewardBuildStateFailed
-                        : effectiveStatus === "rework"
-                          ? copy.stewardBuildStateRework
-                          : isRunning
-                            ? isExpanded
-                              ? copy.stewardBuildStateRunningCollapse
-                              : copy.stewardBuildStateRunningExpand
-                            : copy.stewardBuildStatePending;
+                      : effectiveStatus === "paused"
+                        ? copy.stewardBuildStatePaused
+                        : effectiveStatus === "failed"
+                          ? copy.stewardBuildStateFailed
+                          : effectiveStatus === "rework"
+                            ? copy.stewardBuildStateRework
+                            : isRunning
+                              ? isExpanded
+                                ? copy.stewardBuildStateRunningCollapse
+                                : copy.stewardBuildStateRunningExpand
+                              : copy.stewardBuildStatePending;
 
               const badgeVariant =
                 effectiveStatus === "completed"
                   ? "success"
                   : effectiveStatus === "stopped" || effectiveStatus === "failed"
                     ? "error"
-                    : effectiveStatus === "rework"
+                    : effectiveStatus === "paused" || effectiveStatus === "rework"
                       ? "warning"
                       : isRunning
                         ? "info"
