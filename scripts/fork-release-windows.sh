@@ -464,9 +464,9 @@ run_build() {
   run_logged dependencies vp i -- --registry="$REGISTRY"
 
   if [[ $run_checks -eq 1 ]]; then
-    log "typechecking contracts, server, web and desktop"
-    run_logged typecheck vp run --filter @t3tools/contracts --filter t3 --filter @t3tools/web \
-      --filter @t3tools/desktop --concurrency-limit 2 typecheck
+    log "checking contracts, server, web and desktop"
+    run_logged typecheck vp exec effect-tsgo vp check --no-fmt --no-error-on-unmatched-pattern \
+      packages/contracts apps/server apps/web apps/desktop
     run_logged i18n-final vp run i18n:check
   fi
 
