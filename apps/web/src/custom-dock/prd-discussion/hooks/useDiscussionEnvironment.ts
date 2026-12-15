@@ -20,10 +20,13 @@ export interface DiscussionEnvironmentState {
   readonly activeEnvironmentId: EnvironmentId | null;
   readonly workflowsEnabled: boolean;
   readonly installed: boolean;
+  readonly installedVersion: number | null;
   readonly runs: ReadonlyArray<WorkflowRun>;
   readonly openQuestions: ReadonlyArray<WorkflowQuestion>;
   readonly stewardInstalled: boolean;
-  readonly stewardV2Installed: boolean;
+  readonly stewardInstalledVersion: number | null;
+  readonly stewardCurrentInstalled: boolean;
+  readonly stewardHasNewerVersion: boolean;
   readonly stewardNeedsUpgrade: boolean;
   readonly stewardRuns: ReadonlyArray<WorkflowRun>;
   readonly stewardOpenQuestions: ReadonlyArray<WorkflowQuestion>;
@@ -70,8 +73,16 @@ export function useDiscussionEnvironment(
   );
 
   const snapshot = live.data;
-  const installed =
-    snapshot?.workflows.some((workflow) => workflow.name === PRD_DISCUSSION_WORKFLOW_NAME) ?? false;
+  const prdVersions = (snapshot?.workflows ?? [])
+    .filter(
+      (workflow) =>
+        workflow.name === PRD_DISCUSSION_WORKFLOW_NAME &&
+        Number.isSafeInteger(workflow.version) &&
+        workflow.version > 0,
+    )
+    .map((workflow) => workflow.version);
+  const installed = prdVersions.length > 0;
+  const installedVersion = prdVersions.length > 0 ? Math.max(...prdVersions) : null;
   const runs = (snapshot?.runs ?? []).filter(
     (run) => run.workflow === PRD_DISCUSSION_WORKFLOW_NAME,
   );
@@ -80,15 +91,21 @@ export function useDiscussionEnvironment(
     runIds.has(question.runId),
   );
 
-  const stewardInstalled =
-    snapshot?.workflows.some((workflow) => workflow.name === CHIEF_STEWARD_WORKFLOW_NAME) ?? false;
-  const stewardV2Installed =
-    snapshot?.workflows.some(
+  const stewardVersions = (snapshot?.workflows ?? [])
+    .filter(
       (workflow) =>
         workflow.name === CHIEF_STEWARD_WORKFLOW_NAME &&
-        workflow.version === CHIEF_STEWARD_LATEST_VERSION,
-    ) ?? false;
-  const stewardNeedsUpgrade = stewardInstalled && !stewardV2Installed;
+        Number.isSafeInteger(workflow.version) &&
+        workflow.version > 0,
+    )
+    .map((workflow) => workflow.version);
+  const stewardInstalledVersion = stewardVersions.length > 0 ? Math.max(...stewardVersions) : null;
+  const stewardInstalled = stewardVersions.length > 0;
+  const stewardCurrentInstalled = stewardVersions.includes(CHIEF_STEWARD_LATEST_VERSION);
+  const stewardHasNewerVersion =
+    stewardInstalledVersion !== null && stewardInstalledVersion > CHIEF_STEWARD_LATEST_VERSION;
+  const stewardNeedsUpgrade =
+    stewardInstalled && !stewardCurrentInstalled && !stewardHasNewerVersion;
   const stewardRuns = (snapshot?.runs ?? []).filter(
     (run) => run.workflow === CHIEF_STEWARD_WORKFLOW_NAME,
   );
@@ -103,10 +120,13 @@ export function useDiscussionEnvironment(
     activeEnvironmentId,
     workflowsEnabled,
     installed,
+    installedVersion,
     runs,
     openQuestions,
     stewardInstalled,
-    stewardV2Installed,
+    stewardInstalledVersion,
+    stewardCurrentInstalled,
+    stewardHasNewerVersion,
     stewardNeedsUpgrade,
     stewardRuns,
     stewardOpenQuestions,

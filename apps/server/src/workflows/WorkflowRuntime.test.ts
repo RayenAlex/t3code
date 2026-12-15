@@ -1,6 +1,8 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -160,6 +162,32 @@ it.effect("steward keeps each rejected launch when a resumed step overwrites its
     Effect.scoped,
     Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
   ),
+);
+
+it.effect("steward updates preserve newer versions and edits made after inspection", () =>
+  Effect.gen(function* () {
+    const { fileSystem, at, runtime } = yield* setup();
+    const name = "chief-steward.ts";
+    const versionTwo = hold
+      .replace('"hold"', '"chief-steward"')
+      .replace("version: 1", "version: 2");
+    const versionThree = versionTwo.replace("version: 2", "version: 3");
+    const current = versionTwo + versionThree;
+    const updated = current.replaceAll("nobody", "updated");
+    const expected = bytesToHex(sha256(new TextEncoder().encode(current)));
+    yield* Effect.gen(function* () {
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      assert.isTrue((yield* definitions.save(name, current, null)).changed);
+      const downgrade = yield* definitions.save(name, versionTwo);
+      assert.isFalse(downgrade.changed);
+      assert.include(downgrade.problems[0]?.message ?? "", "chief-steward@3");
+      assert.isFalse((yield* definitions.save(name, updated, null)).changed);
+      assert.equal(yield* fileSystem.readFileString(at(name)), current);
+      assert.isTrue((yield* definitions.save(name, updated, expected)).changed);
+      assert.isFalse((yield* definitions.save(name, current, expected)).changed);
+      assert.equal(yield* fileSystem.readFileString(at(name)), updated);
+    }).pipe(Effect.provide(runtime), Effect.scoped);
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("steward recovery reopens SQLite with a full ledger and revokes unused consent", () =>

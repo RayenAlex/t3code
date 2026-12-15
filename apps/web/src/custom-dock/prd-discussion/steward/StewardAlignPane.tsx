@@ -36,7 +36,7 @@ import {
 } from "../../../components/ui/select";
 import { Switch } from "../../../components/ui/switch";
 import { Textarea } from "../../../components/ui/textarea";
-import { randomUUID } from "../../../lib/utils";
+import { cn, randomUUID } from "../../../lib/utils";
 import { providerInstanceEntriesFor, type ProviderInstanceEntry } from "../../../providerInstances";
 import { useVisibleThreadShells } from "../../../state/entities";
 import { useEnvironmentProviders } from "../../../state/environments";
@@ -88,8 +88,9 @@ export interface StewardAlignPaneProps {
   readonly environmentId: EnvironmentId | null;
   readonly workflowsEnabled: boolean;
   readonly stewardInstalled: boolean;
-  readonly stewardV2Installed?: boolean | undefined;
-  readonly stewardNeedsUpgrade?: boolean | undefined;
+  readonly stewardInstalledVersion: number | null;
+  readonly stewardCurrentInstalled: boolean;
+  readonly stewardNeedsUpgrade: boolean;
   readonly projects: ReadonlyArray<StewardProjectOption>;
   readonly selectedProjectRoot: string;
   readonly onSelectProjectRoot: (root: string) => void;
@@ -319,7 +320,8 @@ export function StewardAlignPane({
   environmentId,
   workflowsEnabled,
   stewardInstalled,
-  stewardV2Installed,
+  stewardInstalledVersion,
+  stewardCurrentInstalled,
   stewardNeedsUpgrade,
   projects,
   selectedProjectRoot,
@@ -472,9 +474,9 @@ export function StewardAlignPane({
     )
     .slice(0, 12);
 
-  const v2Ready = stewardV2Installed ?? (stewardNeedsUpgrade === true ? false : stewardInstalled);
-  const needsUpgrade = stewardInstalled && (stewardNeedsUpgrade === true || !v2Ready);
-  const canLaunchV2 = stewardInstalled && v2Ready && stewardNeedsUpgrade !== true;
+  const needsUpgrade = stewardNeedsUpgrade;
+  const clientOutdated = stewardInstalled && !stewardCurrentInstalled && !needsUpgrade;
+  const canLaunch = stewardInstalled && stewardCurrentInstalled;
 
   const handleFilesSelected = async (event: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files ?? []);
@@ -509,7 +511,7 @@ export function StewardAlignPane({
       starting ||
       environmentId === null ||
       !workflowsEnabled ||
-      !canLaunchV2 ||
+      !canLaunch ||
       !canStart ||
       selectedProject === null ||
       requirement.trim() === ""
@@ -591,30 +593,53 @@ export function StewardAlignPane({
           ]
         : refsList;
 
+    const showExpandedInstallerBanner = !stewardInstalled || needsUpgrade || clientOutdated;
+
     return (
       <section data-steward-align-composer="" className="flex flex-col gap-4">
-        {environmentId !== null && workflowsEnabled && (!stewardInstalled || needsUpgrade) && (
+        {environmentId !== null && workflowsEnabled && (
           <div
-            data-steward-installer-banner=""
-            className="flex flex-col gap-2.5 rounded-xl border border-warning/40 bg-warning/8 p-4 text-sm"
+            data-steward-installer-banner={showExpandedInstallerBanner ? "" : undefined}
+            data-steward-installer-compact={showExpandedInstallerBanner ? undefined : ""}
+            className={cn(
+              "flex flex-col rounded-xl border text-sm",
+              showExpandedInstallerBanner
+                ? "gap-2.5 border-warning/40 bg-warning/8 p-4"
+                : "gap-2 border-border bg-muted/25 px-3.5 py-2.5",
+            )}
           >
-            <div className="flex flex-wrap items-center gap-2">
-              {needsUpgrade && (
-                <Badge size="sm" variant="warning" data-steward-upgrade-badge="">
-                  {copy.stewardHeaderBadgeUpgrade}
-                </Badge>
-              )}
-              <p className="text-foreground">
-                {(!stewardInstalled
-                  ? copy.stewardAlignInstallHint
-                  : copy.stewardAlignUpgradeHint
-                ).replace("{file}", CHIEF_STEWARD_BUNDLE.filename)}
-              </p>
-            </div>
+            {showExpandedInstallerBanner ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {needsUpgrade && (
+                  <Badge size="sm" variant="warning" data-steward-upgrade-badge="">
+                    {copy.stewardHeaderBadgeUpgrade}
+                  </Badge>
+                )}
+                {clientOutdated && (
+                  <Badge size="sm" variant="warning" data-steward-client-outdated-badge="">
+                    {copy.stewardHeaderBadgeClientOutdated}
+                  </Badge>
+                )}
+                <p className="text-foreground">
+                  {(!stewardInstalled
+                    ? copy.stewardAlignInstallHint
+                    : clientOutdated
+                      ? copy.stewardAlignClientOutdatedHint
+                          .replace(
+                            "{installed}",
+                            stewardInstalledVersion !== null ? `v${stewardInstalledVersion}` : "",
+                          )
+                          .replace("{bundled}", `v${CHIEF_STEWARD_LATEST_VERSION}`)
+                      : copy.stewardAlignUpgradeHint
+                  ).replace("{file}", CHIEF_STEWARD_BUNDLE.filename)}
+                </p>
+              </div>
+            ) : null}
             <WorkflowInstallerCard
               environmentId={environmentId}
               workflowsEnabled={workflowsEnabled}
               installed={stewardInstalled}
+              installedVersion={stewardInstalledVersion}
               target={CHIEF_STEWARD_BUNDLE}
               compact
             />
@@ -1095,7 +1120,7 @@ export function StewardAlignPane({
                 starting ||
                 environmentId === null ||
                 !workflowsEnabled ||
-                !canLaunchV2 ||
+                !canLaunch ||
                 !canStart ||
                 selectedProject === null ||
                 requirement.trim() === ""

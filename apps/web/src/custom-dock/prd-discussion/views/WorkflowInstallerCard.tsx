@@ -19,12 +19,14 @@ import {
   PRD_DISCUSSION_BUNDLE,
   type BundledWorkflowSpec,
   computeLineDiff,
+  highestWorkflowVersion,
 } from "../workflow/bundledWorkflow";
 
 export interface WorkflowInstallerCardProps {
   readonly environmentId: EnvironmentId | null;
   readonly workflowsEnabled: boolean;
   readonly installed: boolean;
+  readonly installedVersion?: number | null | undefined;
   readonly compact?: boolean;
   readonly target?: BundledWorkflowSpec | undefined;
 }
@@ -50,6 +52,8 @@ function formatInstallerError(
       return copy.prdInstallDuplicateWorkflow
         .replace("{file}", state.conflictingFileName ?? "")
         .replace("{version}", state.conflictingVersion ?? "");
+    case "newer_version":
+      return copy.prdInstallNewerVersionError.replace("{file}", targetFilename);
     case "readback_failed":
       return copy.prdInstallReadbackFailed.replace("{detail}", state.detail ?? "");
     case "inspect_failed":
@@ -63,6 +67,7 @@ export function WorkflowInstallerCard({
   environmentId,
   workflowsEnabled,
   installed,
+  installedVersion,
   compact = false,
   target,
 }: WorkflowInstallerCardProps) {
@@ -75,27 +80,109 @@ export function WorkflowInstallerCard({
     target: activeTarget,
   });
 
-  const { state, busy, canReadDefinitions, canSaveDefinition } = installer;
+  const {
+    state,
+    busy,
+    canReadDefinitions,
+    canSaveDefinition,
+    installedVersion: fileInstalledVersion,
+    sourceStatus,
+  } = installer;
   const permissionDenied =
     workflowsEnabled && environmentId !== null && (!canReadDefinitions || !canSaveDefinition);
+
+  const bundledVersion = highestWorkflowVersion(activeTarget.targetVersions, activeTarget.id);
+  const snapshotVersion = installedVersion ?? null;
+  const snapshotNewer =
+    snapshotVersion !== null && bundledVersion !== null && snapshotVersion > bundledVersion;
+  const effectiveInstalledVersion =
+    snapshotNewer && (fileInstalledVersion === null || snapshotVersion > fileInstalledVersion)
+      ? snapshotVersion
+      : (fileInstalledVersion ?? snapshotVersion);
+  const effectiveSourceStatus = sourceStatus === "newer" || snapshotNewer ? "newer" : sourceStatus;
+  const isNewerVersion = effectiveSourceStatus === "newer";
+  const hasSameVersionUpdate =
+    effectiveSourceStatus === "different" &&
+    effectiveInstalledVersion !== null &&
+    bundledVersion !== null &&
+    effectiveInstalledVersion === bundledVersion;
+  const bundledVersionLabel = bundledVersion !== null ? `v${bundledVersion}` : activeTarget.id;
+  const installedVersionLabel =
+    effectiveInstalledVersion !== null ? `v${effectiveInstalledVersion}` : "";
 
   const diffResult =
     state.kind === "diff_confirm" ? computeLineDiff(state.remoteSource, activeTarget.source) : null;
 
   return (
     <div className="flex flex-col gap-2" data-prd-workflow-installer="">
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div
+          className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
+          data-prd-workflow-version-meta=""
+        >
+          <span className="font-mono text-foreground">{activeTarget.filename}</span>
+          <Badge size="sm" variant="outline" data-prd-installed-version="">
+            {effectiveInstalledVersion !== null
+              ? copy.prdInstallVersionInstalled.replace("{version}", installedVersionLabel)
+              : installed
+                ? copy.prdInstalledBadge
+                : copy.prdInstallVersionNone}
+          </Badge>
+          {bundledVersion !== null && (
+            <Badge size="sm" variant="secondary" data-prd-bundled-version="">
+              {copy.prdInstallVersionBundled.replace("{version}", bundledVersionLabel)}
+            </Badge>
+          )}
+          {hasSameVersionUpdate && (
+            <Badge size="sm" variant="warning" data-prd-same-version-update="">
+              {copy.prdInstallSameVersionUpdate}
+            </Badge>
+          )}
+          {isNewerVersion && (
+            <Badge size="sm" variant="warning" data-prd-newer-version-badge="">
+              {copy.prdInstallNewerVersionBadge}
+            </Badge>
+          )}
+          {effectiveSourceStatus === "current" && effectiveInstalledVersion !== null && (
+            <Badge size="sm" variant="success" data-prd-workflow-current-badge="">
+              {copy.prdInstallTemplateCurrent}
+            </Badge>
+          )}
+        </div>
+
         <Button
           size={compact ? "xs" : "sm"}
           variant={installed ? "outline" : "default"}
           data-prd-install-workflow=""
-          disabled={environmentId === null || !workflowsEnabled || permissionDenied || busy}
+          disabled={
+            environmentId === null ||
+            !workflowsEnabled ||
+            permissionDenied ||
+            isNewerVersion ||
+            busy
+          }
           onClick={() => void installer.startInstall()}
         >
           {busy ? <RefreshCw className="size-3.5" /> : <Download className="size-3.5" />}
           {busy ? copy.prdInstalling : installed ? copy.prdUpdateButton : copy.prdInstallButton}
         </Button>
       </div>
+
+      {isNewerVersion && state.kind !== "error" && (
+        <div
+          role="status"
+          data-prd-install-newer-notice=""
+          className="flex items-start gap-1.5 rounded-lg border border-warning/35 bg-warning/8 px-2.5 py-2 text-xs text-warning-foreground"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            {copy.prdInstallNewerVersionHint
+              .replace("{file}", activeTarget.filename)
+              .replace("{installed}", installedVersionLabel)
+              .replace("{bundled}", bundledVersionLabel)}
+          </span>
+        </div>
+      )}
 
       {permissionDenied && (
         <div
@@ -110,7 +197,7 @@ export function WorkflowInstallerCard({
         </div>
       )}
 
-      {state.kind === "success" && (
+      {state.kind === "success" && effectiveSourceStatus === "current" && (
         <div
           role="status"
           data-prd-install-status={state.status}
@@ -159,12 +246,30 @@ export function WorkflowInstallerCard({
             <DialogHeader>
               <DialogTitle>{copy.prdDiffTitle}</DialogTitle>
               <DialogDescription>
-                {copy.prdDiffSubtitle.replace("{file}", state.fileName)}
+                {copy.prdDiffSubtitle
+                  .replace("{file}", state.fileName)
+                  .replace("{version}", bundledVersionLabel)}
               </DialogDescription>
             </DialogHeader>
 
             <DialogPanel>
               <div className="flex flex-col gap-3">
+                {isNewerVersion && (
+                  <div
+                    role="alert"
+                    data-prd-diff-newer-version=""
+                    className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+                  >
+                    <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                    <span>
+                      {copy.prdInstallNewerVersionHint
+                        .replace("{file}", state.fileName)
+                        .replace("{installed}", installedVersionLabel)
+                        .replace("{bundled}", bundledVersionLabel)}
+                    </span>
+                  </div>
+                )}
+
                 {state.remoteChanged && (
                   <div
                     role="alert"
@@ -257,7 +362,7 @@ export function WorkflowInstallerCard({
                 size="sm"
                 variant="default"
                 data-prd-diff-confirm=""
-                disabled={busy}
+                disabled={busy || isNewerVersion}
                 onClick={() => void installer.confirmDiff()}
               >
                 {busy ? copy.prdInstalling : copy.prdDiffConfirm}

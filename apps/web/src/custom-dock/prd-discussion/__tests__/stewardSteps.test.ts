@@ -52,6 +52,8 @@ import {
   CHIEF_STEWARD_BUNDLE,
   CHIEF_STEWARD_WORKFLOW_SOURCE,
   PRD_DISCUSSION_BUNDLE,
+  inspectWorkflowInstallTarget,
+  verifyInstalledReadback,
 } from "../workflow/bundledWorkflow";
 
 describe("chief-steward steps, view reassembly, audit independence, and team config", () => {
@@ -287,6 +289,31 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       "chief-steward@3",
     ]);
     expect(PRD_DISCUSSION_BUNDLE.targetVersions).toEqual(["prd-discussion@1", "prd-discussion@2"]);
+    const installed = {
+      directory: "/workflows",
+      single: false,
+      revision: 1,
+      problems: [],
+      problem: null,
+      files: [
+        {
+          name: CHIEF_STEWARD_BUNDLE.filename,
+          workflows: CHIEF_STEWARD_BUNDLE.targetVersions,
+          source: "previous v3 template",
+          problems: [],
+        },
+      ],
+    };
+    expect(inspectWorkflowInstallTarget(installed, CHIEF_STEWARD_BUNDLE).kind).toBe(
+      "needs_diff_confirm",
+    );
+    expect(verifyInstalledReadback(installed, CHIEF_STEWARD_BUNDLE).ok).toBe(false);
+    expect(
+      inspectWorkflowInstallTarget(installed, {
+        ...CHIEF_STEWARD_BUNDLE,
+        targetVersions: ["chief-steward@1", "chief-steward@2"],
+      }).kind,
+    ).toBe("newer_version");
     expect(CHIEF_STEWARD_WORKFLOW_SOURCE).toContain("chief-steward");
     expect(CHIEF_STEWARD_WORKFLOW_SOURCE).toContain("resumeAfter: []");
     expect(CHIEF_STEWARD_WORKFLOW_SOURCE).not.toMatch(/(?:^|\n)\s*import\s+[^;]*from\s+["']\./);

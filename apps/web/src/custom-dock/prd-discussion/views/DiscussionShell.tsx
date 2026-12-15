@@ -6,11 +6,15 @@ import type { AnyRouter } from "@tanstack/react-router";
 import * as Option from "effect/Option";
 import { T, useGT, useLocale } from "gt-react";
 import { ArrowUpRight, History, Layers, Plus, Scale, Shield, Users, XIcon } from "lucide-react";
-import { useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useStore } from "zustand";
 
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
+import {
+  PortalContainerContext,
+  usePortalContainer,
+} from "../../../components/ui/portal-container";
 import { openWorkflowPaneTab } from "../../../components/workflows/workflowPane.logic";
 import { isElectron } from "../../../env";
 import { createNewThreadHandler } from "../../../hooks/useHandleNewThread";
@@ -95,6 +99,24 @@ function parsePullRequestUrl(
   }
 }
 
+function DiscussionLayer({ children }: { readonly children: ReactNode }) {
+  const parentPortalContainer = usePortalContainer();
+  const [shellPortalHost, setShellPortalHost] = useState<HTMLDivElement | null>(null);
+  return (
+    <div className="fixed inset-0 z-100 [-webkit-app-region:no-drag]">
+      <div
+        aria-hidden="true"
+        data-prd-discussion-backdrop=""
+        className="absolute inset-0 bg-foreground/20 backdrop-blur-xs"
+      />
+      <PortalContainerContext value={shellPortalHost ?? parentPortalContainer}>
+        {children}
+      </PortalContainerContext>
+      <div ref={setShellPortalHost} data-prd-discussion-portal-host="" />
+    </div>
+  );
+}
+
 export function DiscussionShell({ router }: { readonly router: AppRouter }) {
   const copy = useDockCopy();
   const gt = useGT();
@@ -129,6 +151,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
     readonly moderatorRoleId: string;
   } | null>(null);
   const [reopenContext, setReopenContext] = useState<ReopenDiscussionContext | null>(null);
+  const parentPortalContainer = usePortalContainer();
 
   const activeRun = env.runs.find((run) => run.runId === selectedRunId) ?? env.runs[0] ?? null;
   const activeStewardRun =
@@ -315,12 +338,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
     mode === "steward" ? (activeStewardRun?.runId ?? null) : (activeRun?.runId ?? null);
 
   return (
-    <div className="fixed inset-0 z-100 [-webkit-app-region:no-drag]">
-      <div
-        aria-hidden="true"
-        data-prd-discussion-backdrop=""
-        className="absolute inset-0 bg-foreground/20 backdrop-blur-xs"
-      />
+    <DiscussionLayer>
       <div
         role="dialog"
         aria-modal="true"
@@ -353,7 +371,9 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                 variant={
                   !env.workflowsEnabled
                     ? "warning"
-                    : mode === "steward" && env.stewardNeedsUpgrade
+                    : mode === "steward" &&
+                        (env.stewardNeedsUpgrade ||
+                          (env.stewardHasNewerVersion && !env.stewardCurrentInstalled))
                       ? "warning"
                       : modeInstalled
                         ? "success"
@@ -365,9 +385,11 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                   : mode === "steward"
                     ? env.stewardNeedsUpgrade
                       ? copy.stewardHeaderBadgeUpgrade
-                      : env.stewardInstalled
-                        ? copy.stewardHeaderBadgeReady
-                        : copy.stewardHeaderBadgeNotInstalled
+                      : env.stewardHasNewerVersion && !env.stewardCurrentInstalled
+                        ? copy.stewardHeaderBadgeClientOutdated
+                        : env.stewardInstalled
+                          ? copy.stewardHeaderBadgeReady
+                          : copy.stewardHeaderBadgeNotInstalled
                     : env.installed
                       ? copy.prdInstalledBadge
                       : copy.prdNotInstalledBadge}
@@ -523,7 +545,8 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
               environmentId={env.activeEnvironmentId}
               workflowsEnabled={env.workflowsEnabled}
               stewardInstalled={env.stewardInstalled}
-              stewardV2Installed={env.stewardV2Installed}
+              stewardInstalledVersion={env.stewardInstalledVersion}
+              stewardCurrentInstalled={env.stewardCurrentInstalled}
               stewardNeedsUpgrade={env.stewardNeedsUpgrade}
               runs={env.stewardRuns}
               openQuestions={env.stewardOpenQuestions}
@@ -654,6 +677,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                               environmentId={env.activeEnvironmentId}
                               workflowsEnabled={env.workflowsEnabled}
                               installed={env.installed}
+                              installedVersion={env.installedVersion}
                             />
                             <Button
                               size="sm"
@@ -691,6 +715,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                               environmentId={env.activeEnvironmentId}
                               workflowsEnabled={env.workflowsEnabled}
                               installed={env.installed}
+                              installedVersion={env.installedVersion}
                               compact
                             />
                           </div>
@@ -795,11 +820,13 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                 className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both p-6 outline-none"
               >
                 <div className="mx-auto max-w-5xl">
-                  <RoleLibraryView
-                    environmentId={env.activeEnvironmentId}
-                    storeClient={storeClient}
-                    onStartDiscussionWithTeam={handleStartWithTeam}
-                  />
+                  <PortalContainerContext value={parentPortalContainer}>
+                    <RoleLibraryView
+                      environmentId={env.activeEnvironmentId}
+                      storeClient={storeClient}
+                      onStartDiscussionWithTeam={handleStartWithTeam}
+                    />
+                  </PortalContainerContext>
                 </div>
               </Tabs.Panel>
 
@@ -822,28 +849,30 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
               </Tabs.Panel>
             </Tabs.Root>
 
-            <NewDiscussionModal
-              open={newDiscussionOpen}
-              onOpenChange={(nextOpen) => {
-                discussionShellStore.getState().setNewDiscussionOpen(nextOpen);
-                if (!nextOpen) {
-                  setReopenContext(null);
-                }
-              }}
-              environmentId={env.activeEnvironmentId}
-              defaultProject={defaultProjectCwd}
-              storeClient={storeClient}
-              initialSeatRoleIds={prefilledTeam?.seatRoleIds}
-              initialModeratorRoleId={prefilledTeam?.moderatorRoleId}
-              onStartDiscussion={handleStartDiscussion}
-              onStarted={(runId) => {
-                discussionShellStore.getState().setSelectedRunId(runId);
-                discussionShellStore.getState().setActiveTab("debate");
-              }}
-            />
+            <PortalContainerContext value={parentPortalContainer}>
+              <NewDiscussionModal
+                open={newDiscussionOpen}
+                onOpenChange={(nextOpen) => {
+                  discussionShellStore.getState().setNewDiscussionOpen(nextOpen);
+                  if (!nextOpen) {
+                    setReopenContext(null);
+                  }
+                }}
+                environmentId={env.activeEnvironmentId}
+                defaultProject={defaultProjectCwd}
+                storeClient={storeClient}
+                initialSeatRoleIds={prefilledTeam?.seatRoleIds}
+                initialModeratorRoleId={prefilledTeam?.moderatorRoleId}
+                onStartDiscussion={handleStartDiscussion}
+                onStarted={(runId) => {
+                  discussionShellStore.getState().setSelectedRunId(runId);
+                  discussionShellStore.getState().setActiveTab("debate");
+                }}
+              />
+            </PortalContainerContext>
           </>
         )}
       </div>
-    </div>
+    </DiscussionLayer>
   );
 }

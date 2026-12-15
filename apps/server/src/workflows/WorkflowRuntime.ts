@@ -8,6 +8,8 @@ import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
 import type {
   WorkflowDefinitionChangeResult,
   WorkflowDefinitionFiles,
@@ -75,7 +77,11 @@ export class WorkflowDefinitions extends Context.Service<
      * Verify `source` as the file `name`, and when nothing is wrong write it and run it from now
      * on. A file that was written can still fail to run, and then says why.
      */
-    readonly save: (name: string, source: string) => Effect.Effect<WorkflowDefinitionChangeResult>;
+    readonly save: (
+      name: string,
+      source: string,
+      expectedSourceSha256?: string | null,
+    ) => Effect.Effect<WorkflowDefinitionChangeResult>;
     /** Take a file away, unless runs still need what it defines. */
     readonly remove: (name: string) => Effect.Effect<WorkflowDefinitionChangeResult>;
   }
@@ -815,7 +821,11 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     };
   });
 
-  const save = Effect.fn("WorkflowRuntime.save")(function* (name: string, source: string) {
+  const save = Effect.fn("WorkflowRuntime.save")(function* (
+    name: string,
+    source: string,
+    expectedSourceSha256?: string | null,
+  ) {
     const no = refused(name);
     if (no !== undefined) return refusal([no]);
     const file = path.join(directory, name);
@@ -833,8 +843,42 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     );
     if (!("definitions" in checked)) return refusal([checked.problem]);
     const definitions = checked.definitions;
+    const previous = good.get(name) ?? [];
+    for (const definition of previous) {
+      if (
+        definition.name === "chief-steward" &&
+        !definitions.some(
+          (next) => next.name === definition.name && next.version >= definition.version,
+        )
+      ) {
+        return refusal([
+          {
+            file: name,
+            message: `Cannot downgrade ${engineTag(definition)}. Update your client first.`,
+          },
+        ]);
+      }
+    }
     const problems = yield* wouldBreak((files) => files.set(name, definitions));
     if (problems.length > 0) return refusal(problems);
+    if (expectedSourceSha256 !== undefined) {
+      const current = yield* fileSystem.readFile(file).pipe(
+        Effect.map((contents) => bytesToHex(sha256(contents))),
+        Effect.catchIf(
+          (error) => error.reason._tag === "NotFound",
+          () => Effect.succeed(null),
+        ),
+        Effect.result,
+      );
+      if (current._tag === "Failure" || current.success !== expectedSourceSha256) {
+        return refusal([
+          {
+            file: name,
+            message: "The workflow file changed. Check for updates again before saving.",
+          },
+        ]);
+      }
+    }
     const written = yield* fileSystem.writeFileString(file, source).pipe(Effect.result);
     if (written._tag === "Failure") {
       return refusal([{ message: `Could not write ${file}: ${text(written.failure)}` }]);
@@ -890,8 +934,8 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
             .flatMap(([, problems]) => problems);
           return { directory, single, files, problems: [...misnamed, ...between, ...gone], ...at };
         }),
-        save: Effect.fn("WorkflowDefinitions.save")(function* (name, source) {
-          return yield* lock.withPermits(1)(save(name, source));
+        save: Effect.fn("WorkflowDefinitions.save")(function* (name, source, expectedSourceSha256) {
+          return yield* lock.withPermits(1)(save(name, source, expectedSourceSha256));
         }),
         remove: Effect.fn("WorkflowDefinitions.remove")(function* (name) {
           return yield* lock.withPermits(1)(remove(name));
@@ -1068,9 +1112,11 @@ export const gate = Effect.fn("WorkflowRuntime.gate")(function* <E, R>(
         WorkflowDefinitions,
         WorkflowDefinitions.of({
           read: Effect.flatMap(definitions, (files) => files.read),
-          save: Effect.fn("WorkflowDefinitions.save")(function* (name, source) {
-            return yield* (yield* definitions).save(name, source);
-          }),
+          save: Effect.fn("WorkflowDefinitions.save")(
+            function* (name, source, expectedSourceSha256) {
+              return yield* (yield* definitions).save(name, source, expectedSourceSha256);
+            },
+          ),
           remove: Effect.fn("WorkflowDefinitions.remove")(function* (name) {
             return yield* (yield* definitions).remove(name);
           }),

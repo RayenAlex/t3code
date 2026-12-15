@@ -55,7 +55,11 @@ import {
   type StewardViewStage,
 } from "../steward/stewardSchemas";
 import { formatViewChunkStep } from "../steward/stewardSteps";
-import { CHIEF_STEWARD_BUNDLE, CHIEF_STEWARD_WORKFLOW_SOURCE } from "../workflow/bundledWorkflow";
+import {
+  CHIEF_STEWARD_BUNDLE,
+  CHIEF_STEWARD_WORKFLOW_SOURCE,
+  workflowSourceHash,
+} from "../workflow/bundledWorkflow";
 import { DiscussionShell } from "../views/DiscussionShell";
 
 const ENVIRONMENT_ID = EnvironmentId.make("env-steward-e2e");
@@ -788,7 +792,11 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector('[data-prd-install-status="installed"]')))
       .toBeVisible();
     expect(inputsOf("saveDefinition")).toEqual([
-      { name: CHIEF_STEWARD_BUNDLE.filename, source: CHIEF_STEWARD_WORKFLOW_SOURCE },
+      {
+        name: CHIEF_STEWARD_BUNDLE.filename,
+        source: CHIEF_STEWARD_WORKFLOW_SOURCE,
+        expectedSourceSha256: null,
+      },
     ]);
     expect(textOf(screen.container.querySelector('[data-prd-install-status="installed"]'))).toBe(
       enCopy.prdInstallSuccess
@@ -820,7 +828,13 @@ describe("Chief Steward Workbench", () => {
     };
     await refresh();
     await expect.element(screen.getByText(enCopy.stewardHeaderBadgeReady)).toBeVisible();
-    expect(screen.container.querySelector("[data-prd-workflow-installer]")).toBeNull();
+    expect(screen.container.querySelector("[data-steward-installer-banner]")).toBeNull();
+    expect(screen.container.querySelector("[data-steward-upgrade-badge]")).toBeNull();
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
+      .toBeVisible();
+    expect(screen.container.querySelector("[data-prd-workflow-installer]")).not.toBeNull();
+    expect(screen.container.querySelector('[data-prd-install-status="installed"]')).not.toBeNull();
     expect(screen.container.querySelector("[data-steward-align-input]")).not.toBeNull();
   });
 
@@ -3257,5 +3271,263 @@ describe("Chief Steward Workbench", () => {
     await refresh();
     expect(screen.container.querySelector("[data-steward-stopped-banner]")).not.toBeNull();
     expect(screen.container.querySelector("[data-steward-failure-diagnostic]")).toBeNull();
+  });
+
+  it("keeps compact update entry when installed, hits diff confirm inside fullscreen shell for v3 same-version updates, and rejects v4 downgrades", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+    const oldV3Source = `${CHIEF_STEWARD_WORKFLOW_SOURCE}\n// older-v3-template-marker\n`;
+    hoisted.projects = [
+      {
+        id: PROJECT_ID,
+        environmentId: ENVIRONMENT_ID,
+        title: "t3code",
+        workspaceRoot: PROJECT_ROOT,
+      },
+    ] as unknown as ReadonlyArray<EnvironmentProject>;
+    hoisted.definitionFiles = {
+      ...emptyDefinitions(),
+      revision: 3,
+      files: [
+        {
+          name: CHIEF_STEWARD_BUNDLE.filename,
+          source: oldV3Source,
+          workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
+          problems: [],
+        },
+      ],
+    };
+    appAtomRegistry.set(definitionTick, appAtomRegistry.get(definitionTick) + 1);
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    await shellShows(enCopy.stewardTitle);
+
+    const header = () => must(shell().querySelector(":scope > header"));
+    const updateBtn = () =>
+      must(
+        screen.container.querySelector<HTMLButtonElement>(
+          "[data-steward-align-composer] [data-prd-install-workflow]",
+        ),
+      );
+
+    expect(textOf(header())).toContain(enCopy.stewardHeaderBadgeReady);
+    expect(screen.container.querySelector("[data-steward-installer-banner]")).toBeNull();
+    expect(screen.container.querySelector("[data-steward-upgrade-badge]")).toBeNull();
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
+      .toBeVisible();
+    expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v3"),
+    );
+    expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
+      enCopy.prdInstallVersionBundled.replace("{version}", "v3"),
+    );
+    await expect
+      .element(must(screen.container.querySelector("[data-prd-same-version-update]")))
+      .toBeVisible();
+    expect(textOf(screen.container.querySelector("[data-prd-same-version-update]"))).toBe(
+      enCopy.prdInstallSameVersionUpdate,
+    );
+    expect(textOf(updateBtn())).toBe(enCopy.prdUpdateButton);
+    expect(updateBtn().disabled).toBe(false);
+
+    await userEvent.click(updateBtn());
+    const diffDialog = () => must(document.querySelector<HTMLElement>("[data-prd-diff-dialog]"));
+    await expect.element(diffDialog()).toBeVisible();
+    const portalHost = must(
+      document.querySelector<HTMLElement>("[data-prd-discussion-portal-host]"),
+    );
+    expect(portalHost.contains(diffDialog())).toBe(true);
+    expect(textOf(diffDialog())).toContain(
+      enCopy.prdDiffSubtitle
+        .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
+        .replace("{version}", "v3"),
+    );
+    expect(textOf(diffDialog())).toContain("older-v3-template-marker");
+
+    const confirmBtn = must(
+      diffDialog().querySelector<HTMLButtonElement>("[data-prd-diff-confirm]"),
+    );
+    const rect = confirmBtn.getBoundingClientRect();
+    expect(rect.width).toBeGreaterThan(0);
+    expect(rect.height).toBeGreaterThan(0);
+    const hitTarget = document.elementFromPoint(
+      rect.left + rect.width / 2,
+      rect.top + rect.height / 2,
+    );
+    expect(hitTarget !== null && confirmBtn.contains(hitTarget)).toBe(true);
+
+    await userEvent.click(confirmBtn);
+    await expect
+      .element(must(screen.container.querySelector('[data-prd-install-status="installed"]')))
+      .toBeVisible();
+    expect(inputsOf("saveDefinition")).toEqual([
+      {
+        name: CHIEF_STEWARD_BUNDLE.filename,
+        source: CHIEF_STEWARD_WORKFLOW_SOURCE,
+        expectedSourceSha256: workflowSourceHash(oldV3Source),
+      },
+    ]);
+    expect(screen.container.querySelector("[data-prd-same-version-update]")).toBeNull();
+    await expect
+      .element(must(screen.container.querySelector("[data-prd-workflow-current-badge]")))
+      .toBeVisible();
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
+      .toBeVisible();
+    expect(updateBtn().disabled).toBe(false);
+
+    await userEvent.click(updateBtn());
+    await expect
+      .element(must(screen.container.querySelector('[data-prd-install-status="idempotent"]')))
+      .toBeVisible();
+    expect(inputsOf("saveDefinition")).toHaveLength(1);
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
+      .toBeVisible();
+    expect(screen.container.querySelector("[data-prd-install-workflow]")).not.toBeNull();
+
+    hoisted.snapshot = {
+      ...hoisted.snapshot,
+      workflows: [
+        { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
+      ],
+    };
+    hoisted.definitionFiles = {
+      ...emptyDefinitions(),
+      revision: 6,
+      files: [
+        {
+          name: CHIEF_STEWARD_BUNDLE.filename,
+          source: "// future chief-steward@4 definition\n",
+          workflows: ["chief-steward@4"],
+          problems: [],
+        },
+      ],
+    };
+    appAtomRegistry.set(definitionTick, appAtomRegistry.get(definitionTick) + 1);
+    await refresh();
+
+    expect(textOf(header())).toContain(enCopy.stewardHeaderBadgeClientOutdated);
+    expect(textOf(header())).not.toContain(enCopy.stewardHeaderBadgeUpgrade);
+    expect(textOf(header())).not.toContain(enCopy.stewardHeaderBadgeReady);
+    expect(screen.container.querySelector("[data-steward-upgrade-badge]")).toBeNull();
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-client-outdated-badge]")))
+      .toBeVisible();
+    expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v4"),
+    );
+    expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
+      enCopy.prdInstallVersionBundled.replace("{version}", "v3"),
+    );
+    await expect
+      .element(must(screen.container.querySelector("[data-prd-newer-version-badge]")))
+      .toBeVisible();
+    await expect
+      .element(must(screen.container.querySelector("[data-prd-install-newer-notice]")))
+      .toBeVisible();
+    expect(updateBtn().disabled).toBe(true);
+
+    const goalInput = must(
+      screen.container.querySelector<HTMLTextAreaElement>("[data-steward-align-input]"),
+    );
+    await userEvent.fill(goalInput, REQUIREMENT);
+    const submitBtn = must(
+      screen.container.querySelector<HTMLButtonElement>("[data-steward-align-submit]"),
+    );
+    expect(submitBtn.disabled).toBe(true);
+    expect(inputsOf("saveDefinition")).toHaveLength(1);
+
+    hoisted.snapshot = {
+      ...hoisted.snapshot,
+      workflows: [
+        { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
+      ],
+    };
+    hoisted.definitionFiles = {
+      ...emptyDefinitions(),
+      revision: 7,
+      files: [
+        {
+          name: CHIEF_STEWARD_BUNDLE.filename,
+          source: "// future chief-steward@4 alongside v3\n",
+          workflows: ["chief-steward@1", "chief-steward@2", "chief-steward@3", "chief-steward@4"],
+          problems: [],
+        },
+      ],
+    };
+    appAtomRegistry.set(definitionTick, appAtomRegistry.get(definitionTick) + 1);
+    await refresh();
+
+    expect(textOf(header())).toContain(enCopy.stewardHeaderBadgeReady);
+    expect(textOf(header())).not.toContain(enCopy.stewardHeaderBadgeUpgrade);
+    expect(screen.container.querySelector("[data-steward-upgrade-badge]")).toBeNull();
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
+      .toBeVisible();
+    expect(updateBtn().disabled).toBe(true);
+    await expect
+      .element(must(screen.container.querySelector("[data-prd-install-newer-notice]")))
+      .toBeVisible();
+
+    hoisted.snapshot = {
+      ...hoisted.snapshot,
+      workflows: [
+        { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
+      ],
+    };
+    hoisted.definitionFiles = {
+      ...emptyDefinitions(),
+      revision: 8,
+      files: [
+        {
+          name: CHIEF_STEWARD_BUNDLE.filename,
+          source: oldV3Source,
+          workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
+          problems: [],
+        },
+      ],
+    };
+    appAtomRegistry.set(definitionTick, appAtomRegistry.get(definitionTick) + 1);
+    await refresh();
+
+    await userEvent.click(updateBtn());
+    await expect.element(diffDialog()).toBeVisible();
+
+    hoisted.definitionFiles = {
+      ...emptyDefinitions(),
+      revision: 9,
+      files: [
+        {
+          name: CHIEF_STEWARD_BUNDLE.filename,
+          source: "// upgraded concurrently to v4\n",
+          workflows: ["chief-steward@4"],
+          problems: [],
+        },
+      ],
+    };
+    await userEvent.click(
+      must(diffDialog().querySelector<HTMLButtonElement>("[data-prd-diff-confirm]")),
+    );
+    await expect
+      .element(must(screen.container.querySelector('[data-prd-install-error="newer_version"]')))
+      .toBeVisible();
+    expect(textOf(screen.container.querySelector('[data-prd-install-error="newer_version"]'))).toBe(
+      enCopy.prdInstallNewerVersionError.replace("{file}", CHIEF_STEWARD_BUNDLE.filename),
+    );
+    expect(inputsOf("saveDefinition")).toHaveLength(1);
   });
 });

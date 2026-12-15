@@ -54,8 +54,9 @@ export interface StewardWorkbenchViewProps {
   readonly environmentId: EnvironmentId | null;
   readonly workflowsEnabled: boolean;
   readonly stewardInstalled: boolean;
-  readonly stewardV2Installed?: boolean | undefined;
-  readonly stewardNeedsUpgrade?: boolean | undefined;
+  readonly stewardInstalledVersion: number | null;
+  readonly stewardCurrentInstalled: boolean;
+  readonly stewardNeedsUpgrade: boolean;
   readonly runs: ReadonlyArray<WorkflowRun>;
   readonly openQuestions: ReadonlyArray<WorkflowQuestion>;
   readonly selectedRunId: string | null;
@@ -126,7 +127,8 @@ export function StewardWorkbenchView({
   environmentId,
   workflowsEnabled,
   stewardInstalled,
-  stewardV2Installed,
+  stewardInstalledVersion,
+  stewardCurrentInstalled,
   stewardNeedsUpgrade,
   runs,
   openQuestions,
@@ -624,7 +626,8 @@ export function StewardWorkbenchView({
               environmentId={environmentId}
               workflowsEnabled={workflowsEnabled}
               stewardInstalled={stewardInstalled}
-              stewardV2Installed={stewardV2Installed}
+              stewardInstalledVersion={stewardInstalledVersion}
+              stewardCurrentInstalled={stewardCurrentInstalled}
               stewardNeedsUpgrade={stewardNeedsUpgrade}
               projects={projects}
               selectedProjectRoot={effectiveProject?.workspaceRoot ?? ""}

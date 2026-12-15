@@ -1,4 +1,7 @@
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
 import type { WorkflowDefinitionFiles, WorkflowDefinitionProblem } from "@t3tools/contracts";
+import { diffArrays } from "diff";
 import domesticChecklistPromptMd from "../steward/prompts/domestic-checklist.md?raw";
 import domesticExploratoryPromptMd from "../steward/prompts/domestic-exploratory.md?raw";
 import frontierPromptMd from "../steward/prompts/frontier.md?raw";
@@ -88,7 +91,44 @@ export const CHIEF_STEWARD_BUNDLE: BundledWorkflowSpec = {
   source: CHIEF_STEWARD_WORKFLOW_SOURCE,
 };
 
+export function workflowSourceHash(source: string): string {
+  return bytesToHex(sha256(new TextEncoder().encode(source)));
+}
+
+export function highestWorkflowVersion(tags: ReadonlyArray<string>, id: string): number | null {
+  const prefix = `${id}@`;
+  let highest: number | null = null;
+  for (const tag of tags) {
+    if (!tag.startsWith(prefix)) continue;
+    const version = Number(tag.slice(prefix.length));
+    if (Number.isSafeInteger(version) && version > (highest ?? 0)) highest = version;
+  }
+  return highest;
+}
+
+export function workflowInstallStatus(
+  files: WorkflowDefinitionFiles | null,
+  target: BundledWorkflowSpec,
+) {
+  const file = files?.files.find((entry) => entry.name === target.filename);
+  const installedVersion = highestWorkflowVersion(
+    files?.files.flatMap((entry) => entry.workflows) ?? [],
+    target.id,
+  );
+  const latest = highestWorkflowVersion(target.targetVersions, target.id);
+  const sourceStatus: "newer" | "unknown" | "current" | "different" =
+    installedVersion !== null && latest !== null && installedVersion > latest
+      ? "newer"
+      : file === undefined
+        ? "unknown"
+        : workflowSourceHash(file.source) === workflowSourceHash(target.source)
+          ? "current"
+          : "different";
+  return { installedVersion, sourceStatus } as const;
+}
+
 export type WorkflowInstallInspection =
+  | { readonly kind: "newer_version" }
   | {
       readonly kind: "blocked_single_mode";
       readonly existingFileName: string | null;
@@ -156,10 +196,11 @@ function hasTargetWorkflowVersions(
 
 export function inspectWorkflowInstallTarget(
   filesResult: WorkflowDefinitionFiles,
-  targetSource: string = PRD_DISCUSSION_WORKFLOW_SOURCE,
-  targetFilename: string = PRD_DISCUSSION_WORKFLOW_FILENAME,
-  targetVersions: ReadonlyArray<string> = PRD_DISCUSSION_TARGET_VERSIONS,
+  target: BundledWorkflowSpec = PRD_DISCUSSION_BUNDLE,
 ): WorkflowInstallInspection {
+  const { filename: targetFilename, targetVersions } = target;
+  const { sourceStatus } = workflowInstallStatus(filesResult, target);
+  if (sourceStatus === "newer") return { kind: "newer_version" };
   if (filesResult.single) {
     const singleFile = filesResult.files[0];
     if (singleFile === undefined || singleFile.name !== targetFilename) {
@@ -191,7 +232,7 @@ export function inspectWorkflowInstallTarget(
     };
   }
 
-  if (existingFile.source === targetSource) {
+  if (sourceStatus === "current") {
     const existingProblems = [...filesResult.problems, ...existingFile.problems];
     if (
       existingProblems.length === 0 &&
@@ -221,9 +262,9 @@ export function inspectWorkflowInstallTarget(
 
 export function verifyInstalledReadback(
   filesResult: WorkflowDefinitionFiles,
-  targetFilename: string = PRD_DISCUSSION_WORKFLOW_FILENAME,
-  targetVersions: ReadonlyArray<string> = PRD_DISCUSSION_TARGET_VERSIONS,
+  target: BundledWorkflowSpec = PRD_DISCUSSION_BUNDLE,
 ): ReadbackVerificationResult {
+  const { filename: targetFilename, targetVersions } = target;
   const file = filesResult.files.find((entry) => entry.name === targetFilename);
   if (file === undefined) {
     return {
@@ -238,7 +279,10 @@ export function verifyInstalledReadback(
   const problems = [...filesResult.problems, ...file.problems];
   const missingVersions = targetVersions.filter((version) => !file.workflows.includes(version));
   return {
-    ok: problems.length === 0 && missingVersions.length === 0,
+    ok:
+      problems.length === 0 &&
+      missingVersions.length === 0 &&
+      workflowInstallStatus(filesResult, target).sourceStatus === "current",
     fileMissing: false,
     workflows: file.workflows,
     problems,
@@ -246,119 +290,29 @@ export function verifyInstalledReadback(
   };
 }
 
-function splitLines(text: string): ReadonlyArray<string> {
+function splitLines(text: string): string[] {
   if (text === "") return [];
   return text.split("\n");
 }
 
-function computeLineOps(
-  oldLines: ReadonlyArray<string>,
-  newLines: ReadonlyArray<string>,
-): ReadonlyArray<LineDiffRow> {
-  let prefix = 0;
-  while (
-    prefix < oldLines.length &&
-    prefix < newLines.length &&
-    oldLines[prefix] === newLines[prefix]
-  ) {
-    prefix += 1;
-  }
-
-  let suffix = 0;
-  while (
-    suffix < oldLines.length - prefix &&
-    suffix < newLines.length - prefix &&
-    oldLines[oldLines.length - 1 - suffix] === newLines[newLines.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-
-  const rows: Array<LineDiffRow> = [];
-  for (let i = 0; i < prefix; i++) {
-    rows.push({ kind: "context", oldLine: i + 1, newLine: i + 1, text: oldLines[i]! });
-  }
-
-  const midOld = oldLines.slice(prefix, oldLines.length - suffix);
-  const midNew = newLines.slice(prefix, newLines.length - suffix);
-  const m = midOld.length;
-  const n = midNew.length;
-
-  if (m === 0 && n === 0) {
-    return rows;
-  }
-
-  if (m * n <= 250_000) {
-    const stride = n + 1;
-    const dp = new Int32Array((m + 1) * stride);
-    for (let i = m - 1; i >= 0; i--) {
-      for (let j = n - 1; j >= 0; j--) {
-        if (midOld[i] === midNew[j]) {
-          dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)]! + 1;
-        } else {
-          const down = dp[(i + 1) * stride + j]!;
-          const right = dp[i * stride + (j + 1)]!;
-          dp[i * stride + j] = down >= right ? down : right;
-        }
-      }
-    }
-    let i = 0;
-    let j = 0;
-    while (i < m && j < n) {
-      if (midOld[i] === midNew[j]) {
-        rows.push({
-          kind: "context",
-          oldLine: prefix + i + 1,
-          newLine: prefix + j + 1,
-          text: midOld[i]!,
-        });
-        i += 1;
-        j += 1;
-      } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + (j + 1)]!) {
-        rows.push({
-          kind: "removed",
-          oldLine: prefix + i + 1,
-          newLine: null,
-          text: midOld[i]!,
-        });
-        i += 1;
-      } else {
-        rows.push({
-          kind: "added",
-          oldLine: null,
-          newLine: prefix + j + 1,
-          text: midNew[j]!,
-        });
-        j += 1;
-      }
-    }
-    while (i < m) {
-      rows.push({ kind: "removed", oldLine: prefix + i + 1, newLine: null, text: midOld[i]! });
-      i += 1;
-    }
-    while (j < n) {
-      rows.push({ kind: "added", oldLine: null, newLine: prefix + j + 1, text: midNew[j]! });
-      j += 1;
-    }
-  } else {
-    for (let i = 0; i < m; i++) {
-      rows.push({ kind: "removed", oldLine: prefix + i + 1, newLine: null, text: midOld[i]! });
-    }
-    for (let j = 0; j < n; j++) {
-      rows.push({ kind: "added", oldLine: null, newLine: prefix + j + 1, text: midNew[j]! });
+function computeLineOps(oldLines: string[], newLines: string[]): ReadonlyArray<LineDiffRow> {
+  const changes = diffArrays(oldLines, newLines, { maxEditLength: 4096 }) ?? [
+    { value: oldLines, removed: true, added: false },
+    { value: newLines, removed: false, added: true },
+  ];
+  let oldLine = 0;
+  let newLine = 0;
+  const rows: LineDiffRow[] = [];
+  for (const change of changes) {
+    for (const text of change.value) {
+      rows.push({
+        kind: change.added ? "added" : change.removed ? "removed" : "context",
+        oldLine: change.added ? null : ++oldLine,
+        newLine: change.removed ? null : ++newLine,
+        text,
+      });
     }
   }
-
-  for (let s = 0; s < suffix; s++) {
-    const oldIdx = oldLines.length - suffix + s;
-    const newIdx = newLines.length - suffix + s;
-    rows.push({
-      kind: "context",
-      oldLine: oldIdx + 1,
-      newLine: newIdx + 1,
-      text: oldLines[oldIdx]!,
-    });
-  }
-
   return rows;
 }
 

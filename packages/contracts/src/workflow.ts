@@ -181,6 +181,7 @@ export const WorkflowDefinitionGetInput = Schema.Struct({});
 export const WorkflowDefinitionSaveInput = Schema.Struct({
   name: Schema.String,
   source: Schema.String,
+  expectedSourceSha256: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export const WorkflowDefinitionDeleteInput = Schema.Struct({ name: Schema.String });
 export const WorkflowDefinitionChangeResult = Schema.Struct({

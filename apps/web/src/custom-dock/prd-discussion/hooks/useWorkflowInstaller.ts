@@ -24,6 +24,8 @@ import {
   type BundledWorkflowSpec,
   inspectWorkflowInstallTarget,
   verifyInstalledReadback,
+  workflowInstallStatus,
+  workflowSourceHash,
 } from "../workflow/bundledWorkflow";
 
 export type WorkflowInstallerState =
@@ -53,6 +55,7 @@ export type WorkflowInstallerState =
         | "inspect_failed"
         | "single_mode_blocked"
         | "duplicate_workflow"
+        | "newer_version"
         | "save_failed"
         | "save_problems"
         | "readback_failed";
@@ -137,6 +140,7 @@ export function useWorkflowInstaller(options: {
       : null;
 
   const definitionQuery = useEnvironmentQuery(queryAtom);
+  const status = workflowInstallStatus(definitionQuery.data, target);
   const saveDefinition = useAtomCommand(serverEnvironment.saveWorkflowDefinition, {
     label: `${target.id} save-definition`,
     reportFailure: false,
@@ -172,6 +176,7 @@ export function useWorkflowInstaller(options: {
   const saveAndVerifyReadback = async (
     environmentId: EnvironmentId,
     fileName: string,
+    previousSource: string | null,
   ): Promise<void> => {
     setState({ kind: "saving", fileName });
     const saveResult = await saveDefinition({
@@ -179,6 +184,7 @@ export function useWorkflowInstaller(options: {
       input: {
         name: fileName,
         source: target.source,
+        expectedSourceSha256: previousSource === null ? null : workflowSourceHash(previousSource),
       },
     });
     if (saveResult._tag === "Failure") {
@@ -222,17 +228,13 @@ export function useWorkflowInstaller(options: {
       return;
     }
 
-    const verification = verifyInstalledReadback(
-      readbackFetch.data,
-      fileName,
-      target.targetVersions,
-    );
+    const verification = verifyInstalledReadback(readbackFetch.data, target);
     if (!verification.ok) {
       const detail = verification.fileMissing
         ? fileName
         : verification.missingVersions.length > 0
           ? verification.missingVersions.join(", ")
-          : verification.problems[0]?.message;
+          : (verification.problems[0]?.message ?? fileName);
       setState({
         kind: "error",
         code: "readback_failed",
@@ -255,14 +257,12 @@ export function useWorkflowInstaller(options: {
     filesResult: WorkflowDefinitionFiles,
     previousDiff?: { readonly remoteSource: string; readonly revision: number },
   ): Promise<void> => {
-    const inspection = inspectWorkflowInstallTarget(
-      filesResult,
-      target.source,
-      target.filename,
-      target.targetVersions,
-    );
+    const inspection = inspectWorkflowInstallTarget(filesResult, target);
 
     switch (inspection.kind) {
+      case "newer_version":
+        setState({ kind: "error", code: "newer_version", problems: [] });
+        return;
       case "blocked_single_mode":
         setState({
           kind: "error",
@@ -305,7 +305,7 @@ export function useWorkflowInstaller(options: {
           previousDiff.remoteSource === inspection.remoteSource &&
           previousDiff.revision === inspection.revision
         ) {
-          await saveAndVerifyReadback(environmentId, inspection.fileName);
+          await saveAndVerifyReadback(environmentId, inspection.fileName, inspection.remoteSource);
           return;
         }
         setState({
@@ -327,10 +327,10 @@ export function useWorkflowInstaller(options: {
           });
           return;
         }
-        await saveAndVerifyReadback(environmentId, inspection.fileName);
+        await saveAndVerifyReadback(environmentId, inspection.fileName, null);
         return;
       case "ready_repair":
-        await saveAndVerifyReadback(environmentId, inspection.fileName);
+        await saveAndVerifyReadback(environmentId, inspection.fileName, target.source);
         return;
     }
   };
@@ -437,6 +437,7 @@ export function useWorkflowInstaller(options: {
   };
 
   return {
+    ...status,
     state,
     busy,
     canReadDefinitions,
