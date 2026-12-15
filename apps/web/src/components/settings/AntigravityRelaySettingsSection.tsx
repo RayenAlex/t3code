@@ -8,11 +8,11 @@ import {
   type ServerProvider,
   type UnifiedSettings,
 } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, type Msg } from "gt-react";
+import { mSource, msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { AlertTriangleIcon } from "lucide-react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { getAppModelOptionsForInstance } from "../../modelSelection";
 import { NO_PROVIDER_MODEL_SELECTION, type ProviderInstanceEntry } from "../../providerInstances";
@@ -221,7 +221,7 @@ export function deriveAntigravityRelayProviderPickerData(input: {
   readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   readonly getModelDisabledReason: (instanceId: ProviderInstanceId, model: string) => string | null;
 } {
-  const resolve = input.resolve ?? m;
+  const resolve = input.resolve ?? mSource;
   const isTextGenerator = (instanceId: ProviderInstanceId) =>
     Object.hasOwn(input.settings.textGenerators ?? {}, instanceId);
   const instanceEntries = input.entries.filter((entry) => {

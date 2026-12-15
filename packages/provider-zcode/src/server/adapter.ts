@@ -18,10 +18,10 @@ import * as EffectAcpErrors from "effect-acp/errors";
 
 import type * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import {
-  AcpProviderCapabilitiesV2,
-  makeAcpAdapterV2,
-  type AcpAdapterV2Flavor,
-  type AcpAdapterV2RuntimeInput,
+  AcpProviderCapabilities,
+  makeAcpAdapter,
+  type AcpAdapterFlavor,
+  type AcpAdapterRuntimeInput,
 } from "@t3tools/provider-acp/server/adapter";
 import { makeAcpNativeLoggerFactory } from "@t3tools/provider-acp/server/nativeLogging";
 import {
@@ -55,13 +55,13 @@ T3 Code's Task Coordination panel shows your live progress from \`TodoWrite\`. W
 </task_progress_reporting>`;
 
 const ZcodeProviderCapabilitiesV2 = {
-  ...AcpProviderCapabilitiesV2,
+  ...AcpProviderCapabilities,
   sessions: {
-    ...AcpProviderCapabilitiesV2.sessions,
+    ...AcpProviderCapabilities.sessions,
     supportsModelSwitchInSession: true,
   },
   tools: {
-    ...AcpProviderCapabilitiesV2.tools,
+    ...AcpProviderCapabilities.tools,
     supportsMcpTools: true,
   },
 } satisfies OrchestrationV2ProviderCapabilities;
@@ -93,26 +93,26 @@ function resolveZcodeModelId(selection: ModelSelection): string | undefined {
 }
 
 export interface ZcodeAdapterV2Options {
-  readonly instanceId: Parameters<typeof makeAcpAdapterV2>[0]["instanceId"];
+  readonly instanceId: Parameters<typeof makeAcpAdapter>[0]["instanceId"];
   readonly resolved: ZcodeResolvedPaths;
   readonly environment: NodeJS.ProcessEnv;
   readonly selfInvocation: SelfInvocation;
-  readonly nativeLogging?: Parameters<typeof makeAcpAdapterV2>[0]["nativeLogging"];
+  readonly nativeLogging?: Parameters<typeof makeAcpAdapter>[0]["nativeLogging"];
   readonly makeRuntime?: (
-    input: AcpAdapterV2RuntimeInput,
+    input: AcpAdapterRuntimeInput,
   ) => Effect.Effect<
     AcpSessionRuntime.AcpSessionRuntime["Service"],
     EffectAcpErrors.AcpError,
     ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
   >;
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
-  readonly testHooks?: Parameters<typeof makeAcpAdapterV2>[0]["testHooks"];
+  readonly testHooks?: Parameters<typeof makeAcpAdapter>[0]["testHooks"];
 }
 
-function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterV2Flavor {
+function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterFlavor {
   const rawMakeRuntime =
     options.makeRuntime ??
-    ((input: AcpAdapterV2RuntimeInput) => {
+    ((input: AcpAdapterRuntimeInput) => {
       const { runtimePolicy, processEnvironment, ...runtimeInput } = input;
       const modeValue = zcodeModeValue(runtimePolicy);
       return makeZcodeAcpRuntime({
@@ -125,7 +125,7 @@ function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterV2
         },
       });
     });
-  const makeRuntime = (input: AcpAdapterV2RuntimeInput) =>
+  const makeRuntime = (input: AcpAdapterRuntimeInput) =>
     rawMakeRuntime(input).pipe(
       Effect.map((runtime): AcpSessionRuntime.AcpSessionRuntime["Service"] => {
         const plans = makeZcodeTodoWritePlans();
@@ -161,7 +161,7 @@ function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterV2
 export const makeZcodeAdapterV2 = Effect.fn("makeZcodeAdapterV2")(function* (
   options: ZcodeAdapterV2Options,
 ) {
-  return yield* makeAcpAdapterV2({
+  return yield* makeAcpAdapter({
     instanceId: options.instanceId,
     flavor: makeZcodeAcpAdapterFlavor(options),
     selfInvocation: options.selfInvocation,

@@ -24,7 +24,6 @@ import { useState } from "react";
 import * as Dialog from "../../components/ui/Dialog";
 import { ListActionRow } from "../../components/ui/ListActionRow";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
-import { m as resolveMessage } from "../../i18n/messages";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import {
   PROJECT_MEMORY_MODE_DESCRIPTIONS,
@@ -121,7 +120,7 @@ export function ProjectMemorySection(props: {
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
           gt`Could not update project memory mode`,
-          formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
+          formatProjectMemoryErrorMessage(error, messages, gt`An error occurred.`),
         );
       }
       return;

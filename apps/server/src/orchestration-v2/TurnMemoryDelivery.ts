@@ -8,8 +8,8 @@ import type {
 } from "@t3tools/contracts";
 import type {
   ProviderAdapterV2AppContextEntry,
-  ProviderAdapterV2SessionRuntime,
-  ProviderAdapterV2TurnMessage,
+  ProviderAdapterSessionRuntime,
+  ProviderAdapterTurnMessage,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Effect from "effect/Effect";
 
@@ -41,11 +41,11 @@ export interface TurnMemoryTarget {
     "id" | "providerInstanceId" | "nativeThreadRef"
   >;
   readonly session?: Pick<
-    ProviderAdapterV2SessionRuntime,
+    ProviderAdapterSessionRuntime,
     "needsAppContextRedelivery" | "compactionPreservesAppContext"
   >;
   readonly message: Pick<
-    ProviderAdapterV2TurnMessage,
+    ProviderAdapterTurnMessage,
     "text" | "attachments" | "createdBy" | "creationSource" | "scheduledTaskId"
   >;
   readonly environmentId?: EnvironmentId | undefined;

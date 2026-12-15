@@ -9,7 +9,7 @@ import type {
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { mSource as m, msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -22,13 +22,11 @@ import {
   Trash2Icon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { msg } from "gt-react";
 
 import { Button } from "~/components/ui/button";
 import { Spinner } from "~/components/ui/spinner";
 import { toastManager } from "~/components/ui/toast";
 import { useClientSettings } from "~/hooks/useSettings";
-import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { formatDateTimeTimestamp } from "~/timestampFormat";
 import { isSafeDataApiError, safeDataApi } from "./api";

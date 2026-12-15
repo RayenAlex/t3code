@@ -27,7 +27,6 @@ import { part, plural, T, useGT, useMessages } from "gt-react";
 import { BookMarkedIcon, LockIcon, NetworkIcon } from "lucide-react";
 import { useState } from "react";
 
-import { m as resolveMessage } from "../../i18n/messages";
 import {
   type ProjectMemoryMarkdownSubView,
   type ProjectMemoryPanelTab,
@@ -281,7 +280,7 @@ export function ProjectMemoryPanel(props: ProjectMemoryPanelProps) {
     toastManager.add({
       type: "error",
       title,
-      description: formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
+      description: formatProjectMemoryErrorMessage(error, messages, gt`An error occurred.`),
     });
   };
 

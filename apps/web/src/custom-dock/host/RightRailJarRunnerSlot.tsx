@@ -13,11 +13,11 @@ import {
 import { projectScriptCwd } from "@t3tools/shared/projectScripts";
 import { nextTerminalId } from "@t3tools/shared/terminalLabels";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useMessages } from "gt-react";
 import { useState } from "react";
 
 import { closingTerminalIds } from "../../components/terminal/closingTerminals";
 import { useThreadTerminalActions } from "../../components/terminal/useThreadTerminalActions";
-import { m } from "../../i18n/messages";
 import { revealThreadTerminal } from "../../lib/revealThreadTerminal";
 import { focusTerminal } from "../../lib/terminalFocus";
 import { randomUUID } from "../../lib/utils";
@@ -136,6 +136,7 @@ const EMPTY_CONFIGS: Readonly<Record<string, RunnerModuleConfig>> = {};
 const EMPTY_PROFILES: ReadonlyArray<string> = [];
 
 export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThreadRef }) {
+  const m = useMessages();
   const copy = useDockCopy();
   const canOpen = useAtomValue(terminalEnvironment.open.permissionAtom(scope.environmentId));
   const canWrite = useAtomValue(terminalEnvironment.write.permissionAtom(scope.environmentId));

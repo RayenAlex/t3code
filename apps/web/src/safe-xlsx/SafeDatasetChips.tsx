@@ -1,12 +1,11 @@
 import type { EnvironmentId, SafeDataTier } from "@t3tools/contracts";
-import { T, useGT, Var, msg } from "gt-react";
+import { T, useGT, useMessages, Var, msg } from "gt-react";
 import { AlertTriangleIcon, ShieldCheckIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Spinner } from "~/components/ui/spinner";
 import { toastManager } from "~/components/ui/toast";
-import { m } from "~/i18n/messages";
 import { isSafeDataApiError, safeDataApi } from "./api";
 import { useSafeDatasetStore, type StagedSafeDataset } from "./store";
 
@@ -20,6 +19,7 @@ export function SafeDatasetChips({
   readonly datasets: ReadonlyArray<StagedSafeDataset>;
 }) {
   const gt = useGT();
+  const m = useMessages();
   const [busyDatasetIds, setBusyDatasetIds] = useState<ReadonlySet<string>>(() => new Set());
   const updateDatasetTier = useSafeDatasetStore((state) => state.updateDatasetTier);
   const removeDataset = useSafeDatasetStore((state) => state.removeDataset);

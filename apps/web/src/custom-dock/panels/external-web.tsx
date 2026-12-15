@@ -13,6 +13,7 @@ import {
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
+import { useMessages } from "gt-react";
 import {
   ChevronDown,
   ExternalLink,
@@ -30,7 +31,6 @@ import { useStore } from "zustand";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { m } from "../../i18n/messages";
 import { randomUUID } from "../../lib/utils";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { usePrimaryEnvironmentId } from "../../state/environments";
@@ -137,6 +137,7 @@ function useAgyMonitorController(enabled: boolean, overridePort?: number) {
   const customPath = useStore(dockPreferences, (state) => state.agyMonitorPath);
   const port = overridePort ?? configuredPort;
 
+  const m = useMessages();
   const canRead = useAtomValue(
     enabled && environmentId !== null
       ? serverEnvironment.agyMonitorStatus.permissionAtom(environmentId)

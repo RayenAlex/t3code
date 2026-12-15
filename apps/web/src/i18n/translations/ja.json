@@ -48,11 +48,6 @@
     ["organization"],
     "'s policy does not allow project worktree layout commands."
   ],
-  "7f077a6f7a5a8548": [
-    "エージェントが ",
-    ["providers"],
-    " で作業中にコンテキストを準備します。Codex のテストでは待ち時間が 7～8 秒から 約 20 ミリ秒に短縮されました。Codex にはリモート圧縮 v2 が必要で、変更は次のターンで反映されます。"
-  ],
   "5d32a2f2dc3fa825": "Use default",
   "9166fb07e13f1ba7": "When you return",
   "6df173423afc9e8e": "Before the cache expires (beta)",
@@ -8019,7 +8014,6 @@
   "1f5e04895bb5ed00": ["Thread, ", ["title"]],
   "109d9b2e249f0b3b": "Some threads could not be updated",
   "69b4919df47f81df": "Check the connection and try again.",
-  "e383e5fef833243b": "Rename group",
   "016a8894ec3445da": "Ungroup threads",
   "3f6d72fd4277b411": "Add to group",
   "1d712cbfb1c36bc6": "Group name",
@@ -8954,7 +8948,6 @@
   "8df2dbefb38f01e9": "Setting not saved",
   "98fbae839ccbf26f": ["Could not save on ", ["label"], ": ", ["error"]],
   "b17960a16cc445b4": "The save failed. Try reconnecting and saving again.",
-  "917a4fde1c0f4874": "Update older servers to save this setting.",
   "80d6f348b2263cd0": "Setting saved on some environments",
   "e75521c17d51ef09": ["Saved on ", ["environments"], "."],
   "5ddd22b70b76ed3e": "Open in side panel",
@@ -21338,7 +21331,6 @@
   "dd34a9899eea60c4": "Settle group",
   "1a6b9a352e22522d": "Wake group",
   "4f6d4b853f5e7adc": "Snooze group",
-  "9061c9db0c7c9863": "Rename group",
   "67f766e89d72d0c8": "Ungroup threads",
   "fff4e0dabbb7668d": "New thread in group",
   "3054a3b9fe618eeb": ["In group ", ["name"]],
@@ -23917,9 +23909,6 @@
   "5741d1e0e382f983": "safe data daemon host process lifecycle",
   "2a75a0477e58f02c": ["Projects: ", ["projects"]],
   "a39800db88f2d5c6": ["Project settings for ", ["project"]],
-  "079c938b15263152": [
-    ["count", "plural", { "other": ["プルリクエストのあるスレッド ", ["shown"], " 件"] }]
-  ],
   "f463760dbdf1e4fa": ["このマシンで T3 Code を手動で ", ["version"], " に更新してください。"],
   "84173d68900b5a55": "Messages",
   "af8cf253663d2106": "System prompt",
@@ -24777,5 +24766,81 @@
   "1b8cfc667adcf52e": "スレッドを最後のメッセージから開く設定をデフォルトに戻す",
   "e49e4b1059a2797c": "スクロール 位置 アンカー ジャンプ 下 末尾 最後のメッセージ 返信 先頭 読む",
   "f2e105ed82b1ed6f": "スキップした項目を読み込んでいます…",
-  "6b499328e2821246": "スキップした項目を読み込む"
+  "6b499328e2821246": "スキップした項目を読み込む",
+  "b13dfb8a465528df": [
+    "エージェントが ",
+    ["providers"],
+    " で作業中にコンテキストを準備します。",
+    ["openCode"],
+    " では、次に T3 Code がサーバーを起動したときに変更が反映されます。Codex のテストでは待ち時間が 7～8 秒から 約 20 ミリ秒に短縮されました。Codex にはリモート圧縮 v2 が必要で、変更は次のターンで反映されます。"
+  ],
+  "9aea90dd2673afd1": "コマンド出力の高さを変更",
+  "9ac86d9a92dfda2c": "現在",
+  "bbfee7d6375fc94b": [["position"], " / ", ["count"]],
+  "f52752fa2ecef485": "現在",
+  "1def7da6605df6de": "最近のスレッド",
+  "8e36744e6d4d7f62": "離して開く",
+  "a18ad75272919742": "最近のスレッド: 次へ",
+  "ce5ca2a15e248983": "最近のスレッド: 前へ",
+  "ce10c93218c1a0df": "スレッドグループとそのスレッドをグループのアイコンの色で色付けします。",
+  "76d55f86413808ad": "グループの色を背景に表示",
+  "0fe6e693462795bc": "ベータ スレッド グループ 色付け 色 背景 ハイライト サイドバー tint colour background",
+  "43ce31475247915b": "プロバイダー CLI を自動更新",
+  "f1dda22dd1fee9bf": "エージェントが作業していないときに新しいプロバイダー CLI をインストールします。プロバイダーのアップデート確認が必要です。固定または手動インストールされた CLI は変更されません。",
+  "5ca008b1629ffacb": ["プルリクエスト：", ["count"]],
+  "8e13d7c081a05ceb": "グループを編集",
+  "4ee6b4e9f9d6e111": "グループの名前、アイコン、色を変更します。",
+  "6e2bc642c17e5d14": "アイコンを削除",
+  "69d1141bccec3edb": "グループを編集",
+  "59ca3b2b117d0f54": "仕事",
+  "afbbef0baf3004c3": "コード",
+  "24d6ed67b6dcbe09": "ファイル",
+  "a3a314ba1c5a1eb1": "ステータス",
+  "ef680014dbe0b225": "オブジェクト",
+  "09836b4f20f745f2": "場所",
+  "fa2be7d39b4fcad2": "仕事とテクノロジー",
+  "a20c235845dc6f7e": "アイデアとステータス",
+  "f98a3eced4876b0c": "趣味と生活",
+  "99787fcc8906b220": "絵文字",
+  "9f218771174cc38d": "モノグラム",
+  "d181b3bad4079daa": [
+    ["count", "plural", { "other": [["count"], " 件の T3 フィードバックを作成しました"] }]
+  ],
+  "e7c9da1231bedb7a": [
+    ["count", "plural", { "other": [["count"], " 件の T3 フィードバックの作成を試みました"] }]
+  ],
+  "99d5c1ebf7b55fa5": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "T3 フィードバックを作成しました",
+        "declined": "T3 フィードバックの作成は拒否されました",
+        "failed": "T3 フィードバックを作成できませんでした",
+        "inProgress": "T3 フィードバックを作成しています",
+        "other": "T3 フィードバックを作成しています",
+        "stopped": "T3 フィードバックの作成を中止しました"
+      }
+    ]
+  ],
+  "7691b8f075264bbf": [
+    ["count", "plural", { "other": ["T3 ツールを ", ["count"], " 回検索しました"] }]
+  ],
+  "8da6d26f2524bdc3": [
+    ["count", "plural", { "other": ["T3 ツールの検索を ", ["count"], " 回試みました"] }]
+  ],
+  "0bbbf11cb77ddc50": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "T3 ツールを検索しました",
+        "declined": "T3 ツールの検索は拒否されました",
+        "failed": "T3 ツールを検索できませんでした",
+        "inProgress": "T3 ツールを検索しています",
+        "other": "T3 ツールを検索しています",
+        "stopped": "T3 ツールの検索を中止しました"
+      }
+    ]
+  ]
 }

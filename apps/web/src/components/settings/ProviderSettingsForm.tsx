@@ -13,10 +13,10 @@ import {
   type ProviderSettingsFormSchemaAnnotation,
   type SecretReference,
 } from "@t3tools/contracts";
-import { msg, T, useGT, useMessages, type Msg } from "gt-react";
+import { mSource, msg, T, useGT, useMessages, type Msg } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { cn } from "../../lib/utils";
 import { Button, InlineButton } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
@@ -314,7 +314,7 @@ function hasConfiguredValue(config: unknown, key: string): boolean {
 export function deriveProviderSettingsFields(
   definition: SettingsFormDefinition,
   value?: unknown,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
   fieldOptions?: DeriveProviderSettingsFieldsOptions,
 ): ReadonlyArray<ProviderSettingsFieldModel> {
   const isLocalAcp =

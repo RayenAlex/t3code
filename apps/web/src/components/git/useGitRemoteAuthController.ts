@@ -11,9 +11,9 @@ import {
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import { useContext, useRef, useState } from "react";
-import { msg } from "gt-react";
+import { mSource, msg, useMessages } from "gt-react";
 
-import { m } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 import { gitEnvironment } from "../../state/git";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -50,20 +50,25 @@ export interface GitRemoteAuthModalSession extends GitRemoteAuthOpenInput {
 
 export function formatCredentialSaveNotice(
   status: GitRemoteAuthCredentialSaveStatus,
+  resolve: MessageResolver = mSource,
 ): string | null {
   switch (status) {
     case "submitted":
-      return m(msg("Credentials were saved to the host credential helper."));
+      return resolve(msg("Credentials were saved to the host credential helper."));
     case "not_configured":
-      return m(msg("Used for this run only because no host credential helper is configured."));
+      return resolve(
+        msg("Used for this run only because no host credential helper is configured."),
+      );
     case "skipped_no_permission":
-      return m(
+      return resolve(
         msg("Used for this run only because this connection lacks permission to update settings."),
       );
     case "failed":
-      return m(msg("Action succeeded, though saving credentials to the host helper failed."));
+      return resolve(msg("Action succeeded, though saving credentials to the host helper failed."));
     case "timed_out":
-      return m(msg("Action succeeded, though saving credentials to the host helper timed out."));
+      return resolve(
+        msg("Action succeeded, though saving credentials to the host helper timed out."),
+      );
     case "not_requested":
       return null;
   }
@@ -75,6 +80,7 @@ export function useGitRemoteAuthController(context: {
   readonly threadId?: string | null;
 }) {
   const registry = useContext(RegistryContext);
+  const m = useMessages();
   const [session, setSession] = useState<GitRemoteAuthModalSession | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);

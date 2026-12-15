@@ -4,10 +4,9 @@ import {
   type EnvironmentId,
   type SafeDataSettings,
 } from "@t3tools/contracts";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
 import { toastManager } from "~/components/ui/toast";
-import { m } from "~/i18n/messages";
 import { isSafeDataApiError, isSafeDataUnavailableError, safeDataApi } from "./api";
 import { useSafeDatasetStore, type StagedSafeDataset } from "./store";
 

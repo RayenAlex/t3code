@@ -22,10 +22,10 @@ vi.mock("gt-react", async (importOriginal) => {
   const actual = await importOriginal<typeof import("gt-react")>();
   const resolveGt = (first: unknown, ...rest: unknown[]) => {
     if (Array.isArray(first) || typeof first === "string") {
-      return actual.mFallback((actual.msg as (...args: unknown[]) => never)(first, ...rest));
+      return actual.mSource((actual.msg as (...args: unknown[]) => never)(first, ...rest));
     }
     return (strings: TemplateStringsArray, ...values: unknown[]) =>
-      actual.mFallback(
+      actual.mSource(
         (actual.msg as (options: unknown) => (...args: unknown[]) => never)(first)(
           strings,
           ...values,
@@ -37,7 +37,7 @@ vi.mock("gt-react", async (importOriginal) => {
     T: ({ children }: { readonly children?: ReactNode }) => children ?? null,
     Var: ({ children }: { readonly children?: ReactNode }) => children ?? null,
     useGT: () => resolveGt,
-    useMessages: () => actual.mFallback,
+    useMessages: () => actual.mSource,
   };
 });
 

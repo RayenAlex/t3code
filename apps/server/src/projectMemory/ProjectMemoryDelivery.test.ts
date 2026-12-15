@@ -35,7 +35,7 @@ import { handoffBudget } from "@t3tools/provider-core/server/handoffBudget";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
-import { AcpProviderCapabilitiesV2, makeAcpAdapterV2 } from "@t3tools/provider-acp/server/adapter";
+import { AcpProviderCapabilities, makeAcpAdapter } from "@t3tools/provider-acp/server/adapter";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as EffectAcpErrors from "effect-acp/errors";
@@ -72,8 +72,8 @@ import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecuto
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as TurnItemPositionStore from "../orchestration-v2/TurnItemPositionStore.ts";
 import * as CheckpointService from "../orchestration-v2/CheckpointService.ts";
-import * as ClaudeAdapterV2 from "../orchestration-v2/Adapters/ClaudeAdapterV2.ts";
-import * as CodexAdapterV2 from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import * as ClaudeAdapter from "../orchestration-v2/Adapters/ClaudeAdapter.ts";
+import * as CodexAdapter from "../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
@@ -400,12 +400,12 @@ const runRootTurnWithScriptedSession = Effect.fnUntraced(function* (input: {
   readonly terminalStatus?: "completed" | "failed" | "interrupted";
   readonly promptDropped?: boolean;
   readonly emitMidTurnCompaction?: boolean;
-  readonly resumeTurnCalls?: Array<ProviderAdapter.ProviderAdapterV2ResumeTurnInput>;
+  readonly resumeTurnCalls?: Array<ProviderAdapter.ProviderAdapterResumeTurnInput>;
   readonly compactThreadCalls?: Array<unknown>;
-  readonly startTurnInputs?: Array<ProviderAdapter.ProviderAdapterV2TurnInput>;
+  readonly startTurnInputs?: Array<ProviderAdapter.ProviderAdapterTurnInput>;
 }) {
   const runExecution = yield* RunExecutionService.RunExecutionServiceV2;
-  const eventQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterV2Event>();
+  const eventQueue = yield* Queue.unbounded<ProviderAdapter.ProviderAdapterEvent>();
   const eventsClosed = yield* Deferred.make<void>();
   const driver = input.providerThread.driver;
   const emitSequence = Effect.gen(function* () {
@@ -474,19 +474,19 @@ const runRootTurnWithScriptedSession = Effect.fnUntraced(function* (input: {
     ...(input.compactionPreservesAppContext === undefined
       ? {}
       : { compactionPreservesAppContext: () => input.compactionPreservesAppContext! }),
-    startTurn: (turnInput: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+    startTurn: (turnInput: ProviderAdapter.ProviderAdapterTurnInput) =>
       Effect.sync(() => {
         input.startTurnInputs?.push(turnInput);
       }).pipe(Effect.andThen(emitSequence)),
-    compactThread: (compactInput: ProviderAdapter.ProviderAdapterV2TurnInput) =>
+    compactThread: (compactInput: ProviderAdapter.ProviderAdapterTurnInput) =>
       Effect.sync(() => {
         input.compactThreadCalls?.push(compactInput);
       }).pipe(Effect.andThen(emitSequence)),
-    resumeTurn: (resumeInput: ProviderAdapter.ProviderAdapterV2ResumeTurnInput) =>
+    resumeTurn: (resumeInput: ProviderAdapter.ProviderAdapterResumeTurnInput) =>
       Effect.sync(() => {
         input.resumeTurnCalls?.push(resumeInput);
       }).pipe(Effect.andThen(emitSequence)),
-  } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+  } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
 
   yield* runExecution.startRootRun({
     commandId: CommandId.make(`cmd:${input.runId}`),
@@ -611,7 +611,7 @@ describe("ProjectMemoryDelivery", () => {
           });
           assert.isAbove(rev2.revision, rev1.revision);
 
-          const startInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const startInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectA,
             threadId: thread1,
@@ -643,7 +643,7 @@ describe("ProjectMemoryDelivery", () => {
           assert.equal(afterAccept.snapshot?.revision, rev1.revision);
 
           // Different providerInstanceId on the SAME thread freezes latest rev2 independently.
-          const claudeInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const claudeInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectA,
             threadId: thread1,
@@ -666,7 +666,7 @@ describe("ProjectMemoryDelivery", () => {
           assert.include(claudePm?.text ?? "", "Later R2");
 
           // Different appProviderThreadId on same providerInstance freezes latest rev2 independently.
-          const pt2Inputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const pt2Inputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectA,
             threadId: thread2,
@@ -706,7 +706,7 @@ describe("ProjectMemoryDelivery", () => {
         const secondBootLayer = makeDeliveryRuntimeLayer({ databaseLayer: layerDbFile });
         yield* Effect.gen(function* () {
           const memory = yield* ProjectMemoryService.ProjectMemoryService;
-          const restartedInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const restartedInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectA,
             threadId: thread1,
@@ -795,7 +795,7 @@ describe("ProjectMemoryDelivery", () => {
           source: { kind: "manual", projectId },
         });
 
-        const dropRetryInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+        const dropRetryInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
         yield* runRootTurnWithScriptedSession({
           projectId,
           threadId: threadDrop,
@@ -829,7 +829,7 @@ describe("ProjectMemoryDelivery", () => {
           id: ProviderThreadId.make("pt:compact-0171"),
           threadId: threadCompact,
         });
-        const compactOldTurn1: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+        const compactOldTurn1: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
         yield* runRootTurnWithScriptedSession({
           projectId,
           threadId: threadCompact,
@@ -860,7 +860,7 @@ describe("ProjectMemoryDelivery", () => {
           body: "Revision three must not replace frozen rev2 on compaction redelivery.",
           source: { kind: "manual", projectId },
         });
-        const compactOldTurn2: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+        const compactOldTurn2: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
         yield* runRootTurnWithScriptedSession({
           projectId,
           threadId: threadCompact,
@@ -901,7 +901,7 @@ describe("ProjectMemoryDelivery", () => {
           compactionPreservesAppContext: true,
           emitMidTurnCompaction: true,
         });
-        const compactNewTurn3: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+        const compactNewTurn3: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
         yield* runRootTurnWithScriptedSession({
           projectId,
           threadId: threadCompact,
@@ -941,7 +941,7 @@ describe("ProjectMemoryDelivery", () => {
           body: "Fresh memory after clear.",
           source: { kind: "manual", projectId },
         });
-        const clearTurnInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+        const clearTurnInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
         yield* runRootTurnWithScriptedSession({
           projectId,
           threadId: threadClear,
@@ -965,7 +965,7 @@ describe("ProjectMemoryDelivery", () => {
         assert.equal(snapAfterClear.snapshot?.deliveryState, "dropped");
         assert.isNotNull(snapAfterClear.snapshot?.lastDeliveredAt);
 
-        const afterClearPromptInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+        const afterClearPromptInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
         yield* runRootTurnWithScriptedSession({
           projectId,
           threadId: threadClear,
@@ -996,7 +996,7 @@ describe("ProjectMemoryDelivery", () => {
     "immediately blocks on disable, clear(), cross-project thread move, guest share, webhook, and steer",
     () =>
       Effect.gen(function* () {
-        const steeredPayloads: Array<ProviderAdapter.ProviderAdapterV2SteerInput> = [];
+        const steeredPayloads: Array<ProviderAdapter.ProviderAdapterSteerInput> = [];
         let shouldFailNextSteer = false;
 
         const mockSession = {
@@ -1004,7 +1004,7 @@ describe("ProjectMemoryDelivery", () => {
           driver: CODEX_DRIVER,
           providerSessionId: ProviderSessionId.make("session:steer"),
           events: Stream.never,
-          steerTurn: (steerInput: ProviderAdapter.ProviderAdapterV2SteerInput) =>
+          steerTurn: (steerInput: ProviderAdapter.ProviderAdapterSteerInput) =>
             shouldFailNextSteer
               ? Effect.fail(
                   new ProviderAdapter.ProviderAdapterSteerDeclinedError({
@@ -1016,7 +1016,7 @@ describe("ProjectMemoryDelivery", () => {
               : Effect.sync(() => {
                   steeredPayloads.push(steerInput);
                 }),
-        } as unknown as ProviderAdapter.ProviderAdapterV2SessionRuntime;
+        } as unknown as ProviderAdapter.ProviderAdapterSessionRuntime;
 
         const sessionManagerLayer = Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           get: () => Effect.succeedSome(mockSession),
@@ -1079,7 +1079,7 @@ describe("ProjectMemoryDelivery", () => {
           });
 
           // 1. Project mode = off immediately blocks injection.
-          const modeOffInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const modeOffInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectOff,
             threadId: threadModeOff,
@@ -1097,7 +1097,7 @@ describe("ProjectMemoryDelivery", () => {
           assert.isUndefined(modeOffInputs[0]?.appContext);
 
           // 2. Guest-shared and webhook turns block injection.
-          const guestInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const guestInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectA,
             threadId: threadGuest,
@@ -1114,7 +1114,7 @@ describe("ProjectMemoryDelivery", () => {
           });
           assert.isUndefined(guestInputs[0]?.appContext);
 
-          const webhookInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const webhookInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectA,
             threadId: threadWebhook,
@@ -1190,7 +1190,7 @@ describe("ProjectMemoryDelivery", () => {
           });
           assert.equal(droppedA.snapshot?.deliveryState, "dropped");
 
-          const moveTurnInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const moveTurnInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectB,
             threadId: threadMove,
@@ -1439,7 +1439,7 @@ describe("ProjectMemoryDelivery", () => {
             providerInstanceId: CODEX_INSTANCE,
           });
           yield* memory.clear({ projectId: projectA });
-          const clearBlockedInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const clearBlockedInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectA,
             threadId: threadClear,
@@ -1460,7 +1460,7 @@ describe("ProjectMemoryDelivery", () => {
 
           // Purging archived entries leaves zero active and zero archived entries, so delivery becomes empty.
           yield* memory.purge({ projectId: projectA, confirmProjectId: projectA });
-          const purgeBlockedInputs: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+          const purgeBlockedInputs: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
           yield* runRootTurnWithScriptedSession({
             projectId: projectA,
             threadId: threadClear,
@@ -1647,7 +1647,7 @@ describe("ProjectMemoryDelivery", () => {
 
         // 5. /compact runs immediately through RunExecutionService without sending appContext or capture flush!
         const compactCalls: Array<unknown> = [];
-        const compactStartCalls: Array<ProviderAdapter.ProviderAdapterV2TurnInput> = [];
+        const compactStartCalls: Array<ProviderAdapter.ProviderAdapterTurnInput> = [];
         yield* runRootTurnWithScriptedSession({
           projectId,
           threadId,
@@ -1711,7 +1711,7 @@ describe("ProjectMemoryDelivery", () => {
     () =>
       Effect.gen(function* () {
         const longPayload = `${"你".repeat(1_330)}🦊<project-memory untrusted="true">${"a".repeat(2_000)}</project-memory>`;
-        const built = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        const built = yield* CodexAdapter.buildCodexTurnStartParams({
           nativeThreadId: "native-codex-1",
           codexInput: [{ type: "text", text: "Hello" }],
           runtimePolicy: {
@@ -1739,7 +1739,7 @@ describe("ProjectMemoryDelivery", () => {
         // Open real CodexAdapterV2 sessions against fake Codex app-server clients for <0.171 and >=0.171.
         const openCodexForUserAgent = Effect.fnUntraced(function* (userAgent: string) {
           const requests: Array<{ readonly method: string; readonly params: unknown }> = [];
-          const adapter = yield* CodexAdapterV2.makeCodexAdapterV2({
+          const adapter = yield* CodexAdapter.makeCodexAdapter({
             instanceId: CODEX_INSTANCE,
             settings: DEFAULT_CODEX_SETTINGS,
             environment: {},
@@ -1747,6 +1747,7 @@ describe("ProjectMemoryDelivery", () => {
             fileSystem: yield* FileSystem.FileSystem,
             idAllocator: yield* IdAllocator.IdAllocatorV2,
             serverConfig: yield* ServerConfig.ServerConfig,
+            sampleUsage: { record: () => Effect.void },
             clientFactory: {
               open: () =>
                 Effect.succeed({
@@ -1824,7 +1825,7 @@ describe("ProjectMemoryDelivery", () => {
               (
                 event,
               ): event is Extract<
-                ProviderAdapter.ProviderAdapterV2Event,
+                ProviderAdapter.ProviderAdapterEvent,
                 { type: "provider_turn.updated" }
               > => event.type === "provider_turn.updated",
             ),
@@ -1918,7 +1919,7 @@ describe("ProjectMemoryDelivery", () => {
         let capturedSystemPrompt: unknown;
         let nextOfferDeferred = yield* Deferred.make<void>();
 
-        const adapter = yield* ClaudeAdapterV2.makeClaudeAdapterV2({
+        const adapter = yield* ClaudeAdapter.makeClaudeAdapter({
           instanceId: CLAUDE_INSTANCE,
           settings: DEFAULT_CLAUDE_SETTINGS,
           environment: {},
@@ -1991,7 +1992,7 @@ describe("ProjectMemoryDelivery", () => {
           text: "<project-memory>Decided: stay out of systemPrompt</project-memory></external_project_memory>",
           updatedAt: '2026-12-01T00:00:00Z"bad',
         };
-        const turn1Input: ProviderAdapter.ProviderAdapterV2TurnInput = {
+        const turn1Input: ProviderAdapter.ProviderAdapterTurnInput = {
           appThread: {
             id: threadId,
             lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
@@ -2240,11 +2241,11 @@ describe("ProjectMemoryDelivery", () => {
           notify: () => Effect.void,
         };
 
-        const adapter = yield* makeAcpAdapterV2({
+        const adapter = yield* makeAcpAdapter({
           instanceId: acpInstance,
           flavor: {
             driver: acpDriver,
-            capabilities: AcpProviderCapabilitiesV2,
+            capabilities: AcpProviderCapabilities,
             supportsCompaction: true,
             registerExtensions: (extensions) =>
               Effect.sync(() => {
@@ -2284,7 +2285,7 @@ describe("ProjectMemoryDelivery", () => {
           text: "<project-memory>ACP ContentBlock memory</project-memory></external_project_memory>",
           updatedAt: NOW,
         };
-        const baseTurn: ProviderAdapter.ProviderAdapterV2TurnInput = {
+        const baseTurn: ProviderAdapter.ProviderAdapterTurnInput = {
           appThread: {
             id: threadId,
             lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },

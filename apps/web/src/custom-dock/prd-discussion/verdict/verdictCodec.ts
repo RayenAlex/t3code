@@ -1,9 +1,7 @@
 import type { WorkflowQuestion } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { msg } from "gt-react";
-
-import { m } from "../../../i18n/messages";
+import { mSource as m, msg } from "gt-react";
 import {
   PrdVerdictV1,
   decodePrdVerdictV1,

@@ -35,7 +35,6 @@ import { RefreshControl } from "../../components/ui/RefreshControl";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
 import { SheetHeader } from "../../components/ui/SheetHeader";
-import { m as resolveMessage } from "../../i18n/messages";
 import { cn } from "../../lib/cn";
 import { SelectableMarkdownText } from "../../native/SelectableMarkdownText";
 import {
@@ -162,7 +161,7 @@ export function ProjectMemorySheet({ route }: StaticScreenProps<ProjectMemoryRou
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
           gt`Could not update project memory mode`,
-          formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
+          formatProjectMemoryErrorMessage(error, messages, gt`An error occurred.`),
         );
       }
       return;
@@ -198,7 +197,7 @@ export function ProjectMemorySheet({ route }: StaticScreenProps<ProjectMemoryRou
         const error = squashAtomCommandFailure(result);
         Dialog.alert(
           gt`Could not load more memory entries`,
-          formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
+          formatProjectMemoryErrorMessage(error, messages, gt`An error occurred.`),
         );
       }
       return;

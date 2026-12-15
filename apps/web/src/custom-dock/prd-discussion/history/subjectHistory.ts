@@ -6,9 +6,7 @@ import type {
   WorkflowRunSubject,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
-import { msg } from "gt-react";
-
-import { m } from "../../../i18n/messages";
+import { mSource as m, msg } from "gt-react";
 
 import {
   PRD_DISCUSSION_WORKFLOW_NAME,

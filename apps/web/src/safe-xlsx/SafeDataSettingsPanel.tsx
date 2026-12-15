@@ -13,7 +13,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
 import { CheckIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
 import { useState } from "react";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
 import {
   SettingResetButton,
@@ -33,7 +33,6 @@ import {
   SelectValue,
 } from "~/components/ui/select";
 import { Switch } from "~/components/ui/switch";
-import { m } from "~/i18n/messages";
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "~/hooks/useSettings";
 import type { EnvironmentPresentation } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
@@ -51,7 +50,7 @@ const safeDataHealthAtom = Atom.family((environmentId: EnvironmentId) =>
       catch: (error: unknown) =>
         isSafeDataApiError(error) || error instanceof Error
           ? error.message
-          : m(msg("Daemon unreachable")),
+          : mSource(msg("Daemon unreachable")),
     }),
   ).pipe(Atom.setIdleTTL(0), Atom.withLabel(`web:safe-data:health:${environmentId}`)),
 );

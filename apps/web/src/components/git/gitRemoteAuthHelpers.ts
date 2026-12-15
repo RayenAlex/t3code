@@ -7,9 +7,9 @@ import type {
 } from "@t3tools/contracts";
 import { normalizeHostname } from "@t3tools/shared/hostClassification";
 import * as Cause from "effect/Cause";
-import { msg } from "gt-react";
+import { mSource, msg } from "gt-react";
 
-import { m } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 export type GitRemoteAuthViewMode =
   | "http_credentials"
@@ -141,14 +141,17 @@ export function isConfidentialRemoteAuthTransport(prepared: PreparedConnection |
   );
 }
 
-export function providerDisplayLabel(hint: GitRemoteAuthProviderHint): string | null {
+export function providerDisplayLabel(
+  hint: GitRemoteAuthProviderHint,
+  resolve: MessageResolver = mSource,
+): string | null {
   switch (hint) {
     case "github":
       return "GitHub";
     case "gitlab":
       return "GitLab";
     case "gitee":
-      return m(msg("Gitee"));
+      return resolve(msg("Gitee"));
     case "bitbucket":
       return "Bitbucket";
     case "azure":

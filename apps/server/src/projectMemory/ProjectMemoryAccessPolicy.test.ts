@@ -85,7 +85,7 @@ import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as McpAppRequests from "../mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as OtlpEndpointCheck from "../observability/OtlpEndpointCheck.ts";
-import { CodexProviderCapabilitiesV2 } from "../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as NativeChildWorkQuery from "../orchestration-v2/NativeChildWorkQuery.ts";
@@ -897,10 +897,10 @@ it.effect(
       const adapter = {
         instanceId,
         driver: ProviderDriverKind.make("codex"),
-        getCapabilities: () => Effect.succeed(CodexProviderCapabilitiesV2),
+        getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
         planSelectionTransition: () => Effect.succeed({ type: "apply_on_next_turn" as const }),
         openSession: () => Effect.die("unused"),
-      } as ProviderAdapter.ProviderAdapterV2["Service"];
+      } as ProviderAdapter.ProviderAdapter["Service"];
       const hostname = Ref.makeUnsafe<string | null>("env.t3.test");
       const layerConfig = ServerConfig.layerTest(process.cwd(), {
         prefix: "t3-pm-guest-boundary-",
@@ -1276,7 +1276,7 @@ it.effect(
         Layer.mock(ResourceTelemetry.ResourceTelemetry)({}),
         Layer.mock(ReviewService.ReviewService)({}),
         Layer.mock(ScheduledTasks.ScheduledTaskService)({}),
-        Workflows.layerDisabled,
+        Layer.succeed(Workflows.Workflows, Workflows.disabled),
         Layer.mock(WorkflowRuntime.WorkflowDefinitions)({}),
         Layer.mock(SecretRequests.SecretRequests)({}),
         Layer.mock(SecretResolver.SecretResolver)({}),

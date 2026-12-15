@@ -7,6 +7,7 @@ import {
   type GitPanelTarget,
 } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
+import { useMessages } from "gt-react";
 import {
   AlertTriangleIcon,
   ArrowDownLeftIcon,
@@ -195,6 +196,7 @@ function GitPanelWorkspace({
   readonly copy: GitPanelCopy;
 }) {
   const registry = useContext(RegistryContext);
+  const m = useMessages();
   const canWrite = useEnvironmentScope(environmentId, AuthSourceControlWriteScope);
   const [previewedBranch, setPreviewedBranch] = useState<string>();
   const [selection, setSelection] = useState<DiffSelection | null>(null);
@@ -365,7 +367,7 @@ function GitPanelWorkspace({
               return;
             }
           }
-          const text = formatEnvironmentQueryError(result.cause);
+          const text = formatEnvironmentQueryError(result.cause, m);
           setNotified({
             kind: action.kind,
             text,

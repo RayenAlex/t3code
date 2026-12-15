@@ -4,16 +4,14 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { T, useGT, useMessages, Var } from "gt-react";
+import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import { ChevronRightIcon, RefreshCwIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
 import { useState } from "react";
-import { msg } from "gt-react";
 
 import { Button } from "~/components/ui/button";
 import { Input } from "~/components/ui/input";
 import { Spinner } from "~/components/ui/spinner";
 import { useClientSettings } from "~/hooks/useSettings";
-import { m } from "~/i18n/messages";
 import { cn } from "~/lib/utils";
 import { formatShortTimestamp } from "~/timestampFormat";
 import { isSafeDataApiError, isSafeDataUnavailableError, safeDataApi } from "./api";
@@ -46,7 +44,7 @@ const safeDataRecordsAtom = Atom.family((environmentId: EnvironmentId) =>
           message:
             isSafeDataApiError(error) || error instanceof Error
               ? error.message
-              : m(msg("Could not load masking records.")),
+              : mSource(msg("Could not load masking records.")),
         }),
       });
       const store = useSafeDatasetStore.getState();

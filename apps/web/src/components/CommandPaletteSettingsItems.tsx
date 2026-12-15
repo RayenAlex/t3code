@@ -16,10 +16,9 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { mFallback, useGT, useMessages } from "gt-react";
+import { mSource, useGT, useMessages } from "gt-react";
 import { BookMarkedIcon, NetworkIcon, RotateCcwIcon, SettingsIcon, Trash2Icon } from "lucide-react";
 
-import { m as resolveMessage } from "../i18n/messages";
 import { readLocalApi } from "../localApi";
 import { useRightPanelStore } from "../rightPanelStore";
 import { PROJECT_MEMORY_MODE_LABELS, projectMemoryEnvironment } from "../state/projectMemory";
@@ -65,7 +64,7 @@ export function useCommandPaletteSettingsItems(
       SETTINGS_SECTION_LABELS[item.to],
       SETTINGS_NAV_LABELS[item.to],
       ...(item.searchTerms ?? []),
-    ].flatMap((term) => [messages(term), mFallback(term)]),
+    ].flatMap((term) => [messages(term), mSource(term)]),
     title: messages(item.title),
     // The group is already headed "Settings"; the row names only its section.
     description: messages(SETTINGS_SECTION_LABELS[item.to]),
@@ -140,7 +139,7 @@ export function useCommandPaletteProjectMemoryItems(input: {
       type: "error",
       title,
       description:
-        errorDisplayMessage(error, resolveMessage) ??
+        errorDisplayMessage(error, messages) ??
         (error instanceof Error ? error.message : gt`An error occurred.`),
     });
   };

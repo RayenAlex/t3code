@@ -21,7 +21,6 @@ import { part, plural, T, useGT, useMessages } from "gt-react";
 import { RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
-import { m as resolveMessage } from "../../i18n/messages";
 import { readLocalApi } from "../../localApi";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useServerConfigs } from "../../state/entities";
@@ -112,7 +111,7 @@ export function ProjectMemorySettings(props: {
     toastManager.add({
       type: "error",
       title,
-      description: formatProjectMemoryErrorMessage(error, resolveMessage, gt`An error occurred.`),
+      description: formatProjectMemoryErrorMessage(error, messages, gt`An error occurred.`),
     });
   };
 

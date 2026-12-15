@@ -762,7 +762,7 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
               })),
             ),
         });
-        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        const runtimePolicy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
           cwd: import.meta.dirname,

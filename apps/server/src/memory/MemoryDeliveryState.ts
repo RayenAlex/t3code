@@ -1,7 +1,7 @@
 import { isCompactionCommandMessage, type ProjectMemoryDeliveryState } from "@t3tools/contracts";
 import type {
   ProviderAdapterV2AppContextEntry,
-  ProviderAdapterV2TurnMessage,
+  ProviderAdapterTurnMessage,
 } from "@t3tools/provider-core/server/ProviderAdapter";
 
 export const PROJECT_MEMORY_APP_CONTEXT_KEY = "project_memory";
@@ -22,7 +22,7 @@ export function isClearSlashCommandText(text: string): boolean {
 
 export function isMemoryEligibleTurn(input: {
   readonly message: Pick<
-    ProviderAdapterV2TurnMessage,
+    ProviderAdapterTurnMessage,
     "text" | "attachments" | "createdBy" | "creationSource"
   >;
   readonly resume?: boolean | undefined;

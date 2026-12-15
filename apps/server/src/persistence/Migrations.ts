@@ -166,6 +166,9 @@ import Migration0147 from "./Migrations/147_PendingHandoffIndex.ts";
 import Migration0148 from "./Migrations/148_ThreadWorktreeLookupIndex.ts";
 import Migration0149 from "./Migrations/149_IssueThreadIndex.ts";
 import Migration0150 from "./Migrations/150_ScheduledTaskSendMode.ts";
+import Migration0151 from "./Migrations/151_SubagentResultTransferIndex.ts";
+import Migration0152 from "./Migrations/152_EffectOutboxPruneIndex.ts";
+import Migration0153 from "./Migrations/153_WorkflowStepThreadIndex.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -319,6 +322,9 @@ const migrationEntries = [
   [148, "ThreadWorktreeLookupIndex", Migration0148],
   [149, "IssueThreadIndex", Migration0149],
   [150, "ScheduledTaskSendMode", Migration0150],
+  [151, "SubagentResultTransferIndex", Migration0151],
+  [152, "EffectOutboxPruneIndex", Migration0152],
+  [153, "WorkflowStepThreadIndex", Migration0153],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -412,10 +418,20 @@ export const isDatabaseBusy = (cause: unknown) =>
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   filename: string,
-  options?: { readonly writerWorker: boolean },
+  options?: {
+    readonly writerWorker?: boolean;
+    readonly sqliteClientLayer?: typeof NodeSqliteClient.layer;
+  },
 ) {
+  const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
   yield* checkMigrations().pipe(
-    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+    Effect.provide(
+      clientLayer({
+        ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
+        filename,
+        readonly: true,
+      }),
+    ),
   );
 });
 

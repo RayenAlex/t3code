@@ -13,9 +13,9 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { msg, useMessages, type Msg } from "gt-react";
+import { mSource as m, msg, useMessages, type Msg } from "gt-react";
 
-import { m, type MessageResolver } from "../../../i18n/messages";
+import type { MessageResolver } from "../../../i18n/messages";
 import { MASCOT_AVATAR_IDS, resolveMascotAvatarId } from "../avatars/MascotAvatar";
 import { ModelSpec, type SeatConfig } from "../schemas";
 import { BUILT_IN_ROLES, type BuiltInRoleId } from "./builtInRoles";

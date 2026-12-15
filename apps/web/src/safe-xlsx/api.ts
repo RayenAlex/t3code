@@ -37,10 +37,9 @@ import * as Option from "effect/Option";
 import { AtomRegistry } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { msg } from "gt-react";
+import { mSource as m, msg } from "gt-react";
 
 import { connectionAtomRuntime } from "~/connection/runtime";
-import { m } from "~/i18n/messages";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 
 export class SafeDataApiError extends Schema.TaggedError<
