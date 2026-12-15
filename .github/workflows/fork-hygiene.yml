@@ -108,7 +108,7 @@ jobs:
             esac
           done < "$paths_file"
           if (( ${#sources[@]} )); then
-            vp lint -- "${sources[@]}"
+            vp exec effect-tsgo vp lint -- "${sources[@]}"
           fi
 
       - name: Run fork hygiene and custom Oxlint rule tests
