@@ -7,30 +7,40 @@ import type { StewardJourneyStage, StewardRunPhase } from "./stewardSchemas";
 export interface StewardJourneyNavProps {
   readonly activeView: StewardJourneyStage;
   readonly runPhase: StewardRunPhase;
+  readonly hidePrototype?: boolean | undefined;
   readonly hideDesign?: boolean | undefined;
   readonly onSelectView: (stage: StewardJourneyStage) => void;
 }
 
-const STAGE_ORDER: ReadonlyArray<StewardJourneyStage> = ["align", "design", "build", "report"];
+const STAGE_ORDER: ReadonlyArray<StewardJourneyStage> = [
+  "align",
+  "prototype",
+  "design",
+  "build",
+  "report",
+];
 
 function phaseToOrderIndex(phase: StewardRunPhase): number {
   switch (phase) {
     case "align":
       return 0;
-    case "design":
+    case "prototype":
       return 1;
+    case "design":
+      return 2;
     case "build":
     case "cancelled":
-      return 2;
+      return 3;
     case "report":
     case "done":
-      return 3;
+      return 4;
   }
 }
 
 export function StewardJourneyNav({
   activeView,
   runPhase,
+  hidePrototype = true,
   hideDesign = false,
   onSelectView,
 }: StewardJourneyNavProps) {
@@ -46,6 +56,11 @@ export function StewardJourneyNav({
       stage: "align",
       title: copy.stewardJourneyAlignTitle,
       subtitle: copy.stewardJourneyAlignSub,
+    },
+    {
+      stage: "prototype",
+      title: copy.stewardJourneyPrototypeTitle,
+      subtitle: copy.stewardJourneyPrototypeSub,
     },
     {
       stage: "design",
@@ -64,7 +79,18 @@ export function StewardJourneyNav({
     },
   ];
 
-  const visibleItems = hideDesign ? allItems.filter((item) => item.stage !== "design") : allItems;
+  const visibleItems = allItems.filter((item) => {
+    if (hidePrototype && item.stage === "prototype") return false;
+    if (hideDesign && item.stage === "design") return false;
+    return true;
+  });
+
+  const gridColsClass =
+    visibleItems.length >= 5
+      ? "grid-cols-2 sm:grid-cols-5"
+      : visibleItems.length === 4
+        ? "grid-cols-2 sm:grid-cols-4"
+        : "grid-cols-1 sm:grid-cols-3";
 
   return (
     <nav
@@ -72,12 +98,7 @@ export function StewardJourneyNav({
       data-steward-journey-nav=""
       className="shrink-0 border-b border-border bg-muted/30 px-5 py-3"
     >
-      <div
-        className={cn(
-          "mx-auto grid max-w-5xl gap-2",
-          hideDesign ? "grid-cols-1 sm:grid-cols-3" : "grid-cols-2 sm:grid-cols-4",
-        )}
-      >
+      <div className={cn("mx-auto grid max-w-5xl gap-2", gridColsClass)}>
         {visibleItems.map((item, visibleIndex) => {
           const idx = STAGE_ORDER.indexOf(item.stage);
           const isActive = activeView === item.stage;

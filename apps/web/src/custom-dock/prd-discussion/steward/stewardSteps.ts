@@ -14,6 +14,7 @@ import {
 
 const STEWARD_BOUNDS = {
   maxAlign: 2,
+  maxPrototypeRev: 4,
   maxDesignRev: 2,
   maxTlaAttempt: 3,
   maxRuntimeFix: 3,
@@ -30,6 +31,15 @@ export function formatAlignBriefStep(round: number, retryAttempt?: number): stri
 
 export function formatAlignConfirmStep(round: number): string {
   return `align/confirm/${round}`;
+}
+
+export function formatPrototypeDraftStep(rev: number, retryAttempt?: number): string {
+  const base = `prototype/draft/${rev}`;
+  return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
+}
+
+export function formatPrototypeConfirmStep(rev: number): string {
+  return `prototype/confirm/${rev}`;
 }
 
 export function formatDesignProposalStep(
@@ -142,6 +152,8 @@ export type ParsedStewardStep =
   | { readonly kind: "init" }
   | { readonly kind: "align_brief"; readonly round: number; readonly retryAttempt: number }
   | { readonly kind: "align_confirm"; readonly round: number }
+  | { readonly kind: "prototype_draft"; readonly rev: number; readonly retryAttempt: number }
+  | { readonly kind: "prototype_confirm"; readonly rev: number }
   | {
       readonly kind: "design_proposal";
       readonly rev: number;
@@ -190,6 +202,8 @@ export type ParsedStewardStep =
 
 const ALIGN_BRIEF_RE = /^align\/brief\/(\d+)(?:\/retry\/(\d+))?$/;
 const ALIGN_CONFIRM_RE = /^align\/confirm\/(\d+)$/;
+const PROTOTYPE_DRAFT_RE = /^prototype\/draft\/(\d+)(?:\/retry\/(\d+))?$/;
+const PROTOTYPE_CONFIRM_RE = /^prototype\/confirm\/(\d+)$/;
 const DESIGN_PROPOSAL_RE = /^design\/proposal\/(\d+)\/([a-zA-Z0-9_-]+)(?:\/retry\/(\d+))?$/;
 const DESIGN_CROSS_REVIEW_RE = /^design\/cross-review\/(\d+)\/([a-zA-Z0-9_-]+)(?:\/retry\/(\d+))?$/;
 const DESIGN_TLA_RE = /^design\/tla\/(\d+)\/(\d+)(?:\/retry\/(\d+))?$/;
@@ -207,7 +221,7 @@ const REPORT_ASSEMBLE_RE = /^report\/assemble\/(\d+)$/;
 const SIGNOFF_RE = /^signoff\/(\d+)(?:\/late-check(?:\/\d+)?)?$/;
 const REPORT_DELIVER_RE = /^report\/deliver\/(\d+)$/;
 const RECOVER_RE = /^recover\/(.+)\/(\d+)$/;
-const VIEW_CHUNK_RE = /^view\/(plan|align|design|build|report)\/r(\d+)\/chunk\/(\d+)$/;
+const VIEW_CHUNK_RE = /^view\/(plan|align|prototype|design|build|report)\/r(\d+)\/chunk\/(\d+)$/;
 const DRAIN_RE = /^(.+)\/drain\/(\d+)$/;
 
 function parseOptionalInt(raw: string | undefined, fallback = 0): number {
@@ -257,6 +271,20 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
   match = ALIGN_CONFIRM_RE.exec(name);
   if (match !== null) {
     return { kind: "align_confirm", round: Number.parseInt(match[1]!, 10) };
+  }
+
+  match = PROTOTYPE_DRAFT_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "prototype_draft",
+      rev: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = PROTOTYPE_CONFIRM_RE.exec(name);
+  if (match !== null) {
+    return { kind: "prototype_confirm", rev: Number.parseInt(match[1]!, 10) };
   }
 
   match = DESIGN_PROPOSAL_RE.exec(name);

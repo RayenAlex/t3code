@@ -28,6 +28,8 @@ import {
   formatDrainStep,
   formatModelDisplayName,
   formatModelShortLabel,
+  formatPrototypeConfirmStep,
+  formatPrototypeDraftStep,
   formatRecoverStep,
   formatReportAssembleStep,
   formatReportDeliverStep,
@@ -65,6 +67,11 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       formatDrainStep("align/confirm/1", 1),
       formatAlignBriefStep(2),
       formatAlignConfirmStep(2),
+      formatPrototypeDraftStep(1),
+      formatPrototypeConfirmStep(1),
+      formatPrototypeDraftStep(2, 1),
+      formatPrototypeConfirmStep(2),
+      formatViewChunkStep("prototype", 2, 0),
       formatDesignProposalStep(1, "arch-a"),
       formatDesignProposalStep(1, "arch-b"),
       formatDesignCrossReviewStep(1, "arch-a"),
@@ -101,6 +108,21 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       stage: "build",
       rev: 3,
       chunkIndex: 1,
+    });
+    expect(parseStewardStepName("view/prototype/r2/chunk/0")).toEqual({
+      kind: "view_chunk",
+      stage: "prototype",
+      rev: 2,
+      chunkIndex: 0,
+    });
+    expect(parseStewardStepName("prototype/draft/2/retry/1")).toEqual({
+      kind: "prototype_draft",
+      rev: 2,
+      retryAttempt: 1,
+    });
+    expect(parseStewardStepName("prototype/confirm/2")).toEqual({
+      kind: "prototype_confirm",
+      rev: 2,
     });
     expect(parseStewardStepName("recover/build/runtime-verify/1/2/4")).toEqual({
       kind: "recover",
@@ -4784,6 +4806,412 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       ).toThrow("WORKFLOW_STOP:");
       expect(v2LimitSteps).toEqual(["align/brief/1", "build/implement-verify/1"]);
       expect(v2LimitAsks).toEqual(["recover/build/implement-verify/1/1"]);
+    } finally {
+      g.T3 = prevGlobals.T3;
+      g.Effect = prevGlobals.Effect;
+      g.Schema = prevGlobals.Schema;
+      g.Option = prevGlobals.Option;
+      g.Duration = prevGlobals.Duration;
+      g.__chiefStewardGitInspector = prevGlobals.__chiefStewardGitInspector;
+      g.__chiefStewardV2GitMock = prevGlobals.__chiefStewardV2GitMock;
+    }
+  });
+
+  it("enforces the independent UI prototype alignment gate before design/coding and feeds locked screens through to report", async () => {
+    const g = globalThis as Record<string, any>;
+    const prevGlobals = {
+      T3: g.T3,
+      Effect: g.Effect,
+      Schema: g.Schema,
+      Option: g.Option,
+      Duration: g.Duration,
+      __chiefStewardGitInspector: g.__chiefStewardGitInspector,
+      __chiefStewardV2GitMock: g.__chiefStewardV2GitMock,
+    };
+
+    const HEAD_SHA = "c1d2e3f4a5b60718293a4b5c6d7e8f9012345678";
+    const BASE_SHA = "b0c1d2e3f4a5061728394a5b6c7d8e9f01234567";
+    const WT_PATH = "/tmp/wt-steward-proto";
+
+    type SimEffect =
+      | { readonly _tag: "sync"; readonly fn: () => unknown }
+      | { readonly _tag: "succeed"; readonly val: unknown }
+      | { readonly _tag: "fail"; readonly err: unknown }
+      | { readonly _tag: "gen"; readonly body: () => Generator<any, any, any> }
+      | { readonly _tag: "all"; readonly items: ReadonlyArray<SimEffect> }
+      | { readonly _tag: "step"; readonly name: string; readonly eff: SimEffect }
+      | { readonly _tag: "agent"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "ask"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "wait"; readonly name: string; readonly opts: Record<string, any> }
+      | { readonly _tag: "steward"; readonly name: string; readonly request: Record<string, any> }
+      | { readonly _tag: "stop"; readonly reason: string }
+      | { readonly _tag: "noop" };
+
+    const makeSim = (node: Record<string, unknown>) => ({
+      ...node,
+      *[Symbol.iterator](): Generator<any, any, any> {
+        return yield node;
+      },
+    });
+
+    const recordedSteps: Array<string> = [];
+    const recordedBriefs: Record<string, string> = {};
+    const viewSteps: Array<{
+      readonly name: string;
+      readonly status: string;
+      readonly result: unknown;
+    }> = [];
+
+    try {
+      const definitions: Array<{
+        readonly name: string;
+        readonly version: number;
+        readonly body: (payload: any, run: { readonly id: string }) => SimEffect;
+      }> = [];
+
+      g.Schema = Schema;
+      g.Option = Option;
+      g.Duration = Duration;
+      g.Effect = {
+        gen: (body: () => Generator<any, any, any>) => makeSim({ _tag: "gen", body }),
+        all: (items: ReadonlyArray<SimEffect>) => makeSim({ _tag: "all", items }),
+        sync: (fn: () => unknown) => makeSim({ _tag: "sync", fn }),
+        succeed: (val: unknown) => makeSim({ _tag: "succeed", val }),
+        fail: (err: unknown) => makeSim({ _tag: "fail", err }),
+      };
+      g.T3 = {
+        workflow: (name: string, opts: { readonly version: number }, body: any) => {
+          const def = { name, version: opts.version, body };
+          definitions.push(def);
+          return def;
+        },
+        step: Object.assign(
+          (name: string, _opts: unknown, eff: SimEffect) => makeSim({ _tag: "step", name, eff }),
+          {
+            try: (name: string, _opts: unknown, eff: SimEffect) =>
+              makeSim({ _tag: "step", name, eff }),
+          },
+        ),
+        agent: Object.assign(
+          (name: string, opts: Record<string, any>) => makeSim({ _tag: "agent", name, opts }),
+          {
+            try: (name: string, opts: Record<string, any>) =>
+              makeSim({ _tag: "agent", name, opts }),
+          },
+        ),
+        ask: (name: string, opts: Record<string, any>) => makeSim({ _tag: "ask", name, opts }),
+        wait: (name: string, opts: Record<string, any>) => makeSim({ _tag: "wait", name, opts }),
+        steward: (name: string, request: Record<string, any>) =>
+          makeSim({ _tag: "steward", name, request }),
+        stop: (reason: string) => makeSim({ _tag: "stop", reason }),
+        title: () => makeSim({ _tag: "noop" }),
+        tags: () => makeSim({ _tag: "noop" }),
+      };
+      g.__chiefStewardGitInspector = () => ({
+        ok: true,
+        clean: true,
+        headSha: HEAD_SHA,
+        error: null,
+      });
+      g.__chiefStewardV2GitMock = {
+        resolveBaseRef: () => ({ baseRef: "main", initialBaseCommitSha: BASE_SHA }),
+        captureBaseCommit: () => BASE_SHA,
+        inspectDiff: () => ({
+          ok: true,
+          files: [
+            {
+              path: "apps/web/src/AuditPage.tsx",
+              status: "A",
+              additions: 120,
+              deletions: 0,
+              category: "production",
+            },
+          ],
+        }),
+        inspectDiffNameOnly: () => ["apps/web/src/AuditPage.tsx"],
+        verifyScreenshot: () => true,
+      };
+
+      const strippedJs = NodeModule.stripTypeScriptTypes(CHIEF_STEWARD_WORKFLOW_SOURCE);
+      const modUrl = `data:text/javascript;base64,${NodeBuffer.Buffer.from(strippedJs, "utf8").toString("base64")}#proto-gate-test`;
+      const mod = (await import(/* @vite-ignore */ modUrl)) as {
+        readonly __chiefStewardInternal: {
+          readonly definitionV3: {
+            readonly body: (payload: any, run: { readonly id: string }) => SimEffect;
+          };
+        };
+      };
+
+      const v3 = mod.__chiefStewardInternal.definitionV3;
+      expect(v3).toBeDefined();
+
+      const runSim = (eff: SimEffect): any => {
+        switch (eff._tag) {
+          case "noop":
+            return undefined;
+          case "succeed":
+            return eff.val;
+          case "sync":
+            return eff.fn();
+          case "fail":
+            throw eff.err;
+          case "stop":
+            throw new Error(`WORKFLOW_STOP:${eff.reason}`);
+          case "all":
+            return eff.items.map((item) => runSim(item));
+          case "step": {
+            const val = runSim(eff.eff);
+            if (eff.name.startsWith("view/")) {
+              viewSteps.push({ name: eff.name, status: "completed", result: val });
+            }
+            return val;
+          }
+          case "wait":
+            return Option.none();
+          case "steward":
+            return {
+              messages: [],
+              mode: "continue",
+              worktreePath: WT_PATH,
+              branch: "chief-steward/runv3proto",
+              degraded: false,
+            };
+          case "ask": {
+            recordedSteps.push(eff.name);
+            if (eff.name === "align/confirm/1") {
+              expect(eff.opts.data.recommendedPrototypeRequired).toBe(true);
+              return Option.some({ choice: "confirm" });
+            }
+            if (eff.name === "prototype/confirm/1") {
+              return Option.some({
+                choice: "revise_prototype",
+                reason: JSON.stringify({
+                  lockedScreenIds: ["detail"],
+                  feedbackLines: ["1. [留痕列表页 · 布局] 补推按钮加二次确认弹窗"],
+                }),
+              });
+            }
+            if (eff.name === "prototype/confirm/2") {
+              return Option.some({
+                choice: "approve",
+                reason: JSON.stringify({
+                  lockedScreenIds: ["list", "detail"],
+                  note: "按 R2 锁定",
+                }),
+              });
+            }
+            if (eff.name === "signoff/1") {
+              return Option.some({ choice: "accept_local" });
+            }
+            throw new Error(`Unexpected proto ask: ${eff.name}`);
+          }
+          case "agent": {
+            recordedSteps.push(eff.name);
+            recordedBriefs[eff.name] = String(eff.opts.brief ?? "");
+            if (eff.name === "align/brief/1") {
+              return {
+                outcome: "done",
+                thread: { threadId: "th-st-1" },
+                value: {
+                  summary: "新建统一接口留痕界面",
+                  goalPoints: ["留痕列表页", "报文详情抽屉"],
+                  assumptions: ["零业务风险"],
+                  outOfScope: ["不做重放"],
+                  crossReview: false,
+                  formalVerify: false,
+                  verifyPlan: ["vp test run"],
+                  planRationale: "标准档先对齐设计图",
+                  needsPrototype: true,
+                  prototypeScreensHint: ["留痕列表页", "报文详情抽屉"],
+                  scopeSignals: {
+                    estimatedFiles: 4,
+                    crossModule: true,
+                    touchesAuthOrSecurity: false,
+                    touchesConcurrencyOrStateMachine: false,
+                    touchesBillingOrMigration: false,
+                    touchesPublicContract: false,
+                  },
+                },
+              };
+            }
+            if (eff.name === "prototype/draft/1") {
+              return {
+                outcome: "done",
+                thread: { threadId: "th-st-1" },
+                value: {
+                  summary: "R1 初稿",
+                  screens: [
+                    {
+                      id: "list",
+                      title: "留痕列表页",
+                      summary: "筛选与补推列表",
+                      attachmentId: "att-list-r1",
+                      renderTitle: "[Prototype:list] 留痕列表页",
+                      height: 520,
+                    },
+                    {
+                      id: "detail",
+                      title: "报文详情抽屉",
+                      summary: "脱敏报文详情",
+                      attachmentId: "att-detail-r1",
+                      renderTitle: "[Prototype:detail] 报文详情抽屉",
+                      height: 460,
+                    },
+                  ],
+                },
+              };
+            }
+            if (eff.name === "prototype/draft/2") {
+              return {
+                outcome: "done",
+                thread: { threadId: "th-st-1" },
+                value: {
+                  summary: "R2 已补充二次确认弹窗",
+                  screens: [
+                    {
+                      id: "list",
+                      title: "留痕列表页",
+                      summary: "已按批注加补推确认弹窗",
+                      attachmentId: "att-list-r2",
+                      renderTitle: "[Prototype:list] 留痕列表页 R2",
+                      height: 540,
+                    },
+                    {
+                      id: "detail",
+                      title: "报文详情抽屉",
+                      summary: "保留已锁定详情页",
+                      attachmentId: "att-detail-r1",
+                      renderTitle: "[Prototype:detail] 报文详情抽屉",
+                      height: 460,
+                    },
+                  ],
+                },
+              };
+            }
+            if (eff.name === "design/proposal/1/arch-a") {
+              return {
+                outcome: "done",
+                thread: { threadId: "th-arch-1" },
+                value: {
+                  summary: "围绕已锁定设计图完成前后端接口设计",
+                  architectureHighlights: ["独立事务留痕表"],
+                  risksFound: [],
+                  recommendations: [],
+                  needsBusinessDecision: false,
+                  implementationBrief: "按设计图与接口契约实现 AuditPage.tsx",
+                },
+              };
+            }
+            if (eff.name === "build/implement/1") {
+              return {
+                outcome: "done",
+                thread: { threadId: "th-coder-1" },
+                value: {
+                  worktreePath: WT_PATH,
+                  branch: "chief-steward/runv3proto",
+                  commitSha: HEAD_SHA,
+                  workingTreeClean: true,
+                  summary: "已按锁定设计图完成页面与接口",
+                  filesChanged: ["apps/web/src/AuditPage.tsx"],
+                  subStepsSummary: ["完成列表与抽屉"],
+                },
+              };
+            }
+            if (eff.name === "build/runtime-verify/1/0") {
+              return {
+                outcome: "done",
+                thread: { threadId: "th-coder-1" },
+                value: {
+                  commitSha: HEAD_SHA,
+                  workingTreeClean: true,
+                  passed: true,
+                  ceTestsIncludedPassed: true,
+                  summary: "实测与内置浏览器截图通过",
+                  highlights: ["列表与详情抽屉渲染正常"],
+                  scenarioChecks: [{ label: "AuditPage render", passed: true }],
+                  uiScreenshots: [
+                    {
+                      path: "/tmp/shots/audit-page.png",
+                      label: "留痕列表页实拍",
+                      source: "builtin_browser",
+                    },
+                  ],
+                },
+              };
+            }
+            if (eff.name === "build/spec-audit/1") {
+              return {
+                outcome: "done",
+                thread: { threadId: "th-auditor-1" },
+                value: {
+                  verdict: "approved",
+                  reviewedCommitSha: HEAD_SHA,
+                  summary: "与锁定设计图完全一致",
+                  blockingFindings: [],
+                  advisoryNotes: [],
+                  auditHighlights: ["已对照锁定原型核验通过"],
+                },
+              };
+            }
+            throw new Error(`Unexpected proto agent step: ${eff.name}`);
+          }
+          case "gen": {
+            const iter = eff.body();
+            let next = iter.next();
+            while (!next.done) {
+              const res = runSim(next.value as SimEffect);
+              next = iter.next(res);
+            }
+            return next.value;
+          }
+        }
+      };
+
+      const result = runSim(
+        v3.body(
+          {
+            requirement: "新建接口收发留痕管理界面",
+            project: "/repo",
+            requestedTier: "medium",
+            prototypePolicy: "required",
+            baseRef: "main",
+            team: {
+              coder: { instanceId: "inst-a", model: "gemini-4-hydrogen" },
+              auditor: { instanceId: "inst-b", model: "gpt-6.2-sol" },
+            },
+          },
+          { id: "run-v3-proto" },
+        ),
+      );
+
+      expect(result).toMatchObject({
+        version: 3,
+        deliveredSha: HEAD_SHA,
+        signoffChoice: "accept_local",
+      });
+      expect(recordedSteps.indexOf("prototype/draft/1")).toBeLessThan(
+        recordedSteps.indexOf("design/proposal/1/arch-a"),
+      );
+      expect(recordedSteps.indexOf("prototype/confirm/2")).toBeLessThan(
+        recordedSteps.indexOf("design/proposal/1/arch-a"),
+      );
+      expect(recordedBriefs["prototype/draft/2"]).toContain("补推按钮加二次确认弹窗");
+      expect(recordedBriefs["prototype/draft/2"]).toContain("att-detail-r1");
+      expect(recordedBriefs["design/proposal/1/arch-a"]).toContain("【已锁定界面设计图合同");
+      expect(recordedBriefs["build/implement/1"]).toContain("att-list-r2");
+      expect(recordedBriefs["build/spec-audit/1"]).toContain("att-list-r2");
+
+      const reassembled = reassembleStewardViewStages(viewSteps);
+      const reportData = reassembled.stages.report?.data as {
+        readonly lockedPrototypes?: ReadonlyArray<{
+          readonly id: string;
+          readonly attachmentId: string;
+        }>;
+      };
+      expect(reportData.lockedPrototypes?.map((s) => `${s.id}:${s.attachmentId}`)).toEqual([
+        "list:att-list-r2",
+        "detail:att-detail-r1",
+      ]);
     } finally {
       g.T3 = prevGlobals.T3;
       g.Effect = prevGlobals.Effect;

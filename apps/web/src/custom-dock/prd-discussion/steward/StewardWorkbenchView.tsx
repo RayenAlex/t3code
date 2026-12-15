@@ -29,6 +29,7 @@ import { StewardAlignPane, type StewardProjectOption } from "./StewardAlignPane"
 import { StewardBuildPane } from "./StewardBuildPane";
 import { StewardDesignPane } from "./StewardDesignPane";
 import { StewardJourneyNav } from "./StewardJourneyNav";
+import { StewardPrototypePane } from "./StewardPrototypePane";
 import type { StewardChatHandoffRequest } from "./stewardHandoff";
 import {
   formatStewardFailureDetail,
@@ -42,6 +43,7 @@ import { StewardRosterSection } from "./StewardRosterSection";
 import { StewardTalkBar } from "./StewardTalkBar";
 import type {
   StewardJourneyStage,
+  StewardPrototypePolicy,
   StewardRequestedTier,
   StewardRunPhase,
   StewardTier,
@@ -106,6 +108,8 @@ function statusPillInfo(
   switch (phase) {
     case "align":
       return { label: copy.stewardStatusAlign, variant: "info" };
+    case "prototype":
+      return { label: copy.stewardStatusPrototype, variant: "warning" };
     case "design":
       return { label: copy.stewardStatusDesign, variant: "warning" };
     case "build":
@@ -160,6 +164,8 @@ export function StewardWorkbenchView({
   const [teamDrawerOpen, setTeamDrawerOpen] = useState(false);
   const [configOpen, setConfigOpen] = useState(false);
   const [selectedTier, setSelectedTier] = useState<StewardRequestedTier>("auto");
+  const [selectedPrototypePolicy, setSelectedPrototypePolicy] =
+    useState<StewardPrototypePolicy>("auto");
   const [signoffSubmitting, setSignoffSubmitting] = useState(false);
   const [copiedField, setCopiedField] = useState<"worktree" | "branch" | null>(null);
   const [handoffBusy, setHandoffBusy] = useState(false);
@@ -198,6 +204,9 @@ export function StewardWorkbenchView({
   const isComposing = composingNew || activeRun === null;
   const previewTier: StewardTier = selectedTier === "auto" ? "medium" : selectedTier;
   const activeTier: StewardTier = isComposing ? previewTier : (parsed?.effectiveTier ?? "medium");
+  const hidePrototype = isComposing
+    ? selectedPrototypePolicy === "skip"
+    : (parsed?.prototypeSkipped ?? true);
   const hideDesign = isComposing ? previewTier === "small" : (parsed?.designSkipped ?? false);
   const activeSeatCount = isComposing
     ? getActiveSeatCountForTier(teamStore.config, previewTier)
@@ -212,11 +221,15 @@ export function StewardWorkbenchView({
   const currentPhase: StewardRunPhase = isComposing ? "align" : (parsed?.phase ?? "align");
   const activeStage: StewardJourneyStage = isComposing
     ? "align"
-    : hideDesign && selectedView === "design"
-      ? parsed?.currentJourneyStage === "design"
+    : hidePrototype && selectedView === "prototype"
+      ? hideDesign
         ? "build"
-        : (parsed?.currentJourneyStage ?? "build")
-      : selectedView;
+        : "design"
+      : hideDesign && selectedView === "design"
+        ? parsed?.currentJourneyStage === "design"
+          ? "build"
+          : (parsed?.currentJourneyStage ?? "build")
+        : selectedView;
 
   const effectiveBranch = isComposing
     ? null
@@ -299,10 +312,10 @@ export function StewardWorkbenchView({
     await handoff().finally(() => setHandoffBusy(false));
   };
 
+  const activeStewardMember = parsed?.roster.find((m) => m.roleKind === "steward") ?? null;
   const activeDesignMember =
     parsed?.roster.find((m) => m.status === "running" && m.threadId !== null) ??
-    parsed?.roster.find((m) => m.roleKind === "steward") ??
-    null;
+    activeStewardMember;
 
   return (
     <div
@@ -445,6 +458,7 @@ export function StewardWorkbenchView({
       <StewardJourneyNav
         activeView={activeStage}
         runPhase={currentPhase}
+        hidePrototype={hidePrototype}
         hideDesign={hideDesign}
         onSelectView={(stage) => {
           if (stage !== "align") setComposingNew(false);
@@ -634,6 +648,8 @@ export function StewardWorkbenchView({
               onSelectProjectRoot={setSelectedProjectRoot}
               selectedTier={selectedTier}
               onSelectTier={setSelectedTier}
+              selectedPrototypePolicy={selectedPrototypePolicy}
+              onSelectPrototypePolicy={setSelectedPrototypePolicy}
               teamConfig={teamStore.config}
               onOpenTeamConfig={() => {
                 setTeamDrawerOpen(true);
@@ -649,6 +665,21 @@ export function StewardWorkbenchView({
                 setSignoffSubmitting(false);
                 onSelectRunId(runId);
               }}
+              onOpenThread={onOpenThread}
+            />
+          )}
+
+          {activeStage === "prototype" && (
+            <StewardPrototypePane
+              environmentId={environmentId}
+              runId={activeRun?.runId ?? null}
+              prototypeView={parsed?.prototype ?? null}
+              runPhase={currentPhase}
+              runEndedAtMs={parsed?.runEndedAtMs ?? null}
+              designSkipped={hideDesign}
+              activeGate={parsed?.activeGate ?? null}
+              latestFailure={latestFailure}
+              activeStewardMember={activeStewardMember}
               onOpenThread={onOpenThread}
             />
           )}
@@ -693,6 +724,10 @@ export function StewardWorkbenchView({
               }
               fallbackThreadId={lastThreadTarget?.threadId ?? null}
               reportView={parsed?.report ?? null}
+              lockedPrototypes={
+                parsed?.report?.lockedPrototypes ??
+                (parsed?.prototype?.approved ? parsed.prototype.screens : undefined)
+              }
               activeGate={parsed?.activeGate ?? null}
               latestFailure={latestFailure}
               onOpenThread={onOpenThread}

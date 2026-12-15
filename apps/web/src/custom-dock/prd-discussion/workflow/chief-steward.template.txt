@@ -193,6 +193,7 @@ const PROMPT_PACK_DOMESTIC_CHECKLIST: string =
   "__CHIEF_STEWARD_PROMPT_PACK_DOMESTIC_CHECKLIST__";
 
 const MAX_ALIGN = 2;
+const MAX_PROTOTYPE_REV = 4;
 const MAX_DESIGN_REV = 2;
 const MAX_TLA_ATTEMPT = 3;
 const MAX_RUNTIME_FIX = 3;
@@ -2900,6 +2901,7 @@ const chiefStewardV1 = T3.workflow(
 
 type StewardTierValue = "small" | "medium" | "large";
 type StewardRequestedTierValue = "auto" | StewardTierValue;
+type StewardPrototypePolicyValue = "auto" | "required" | "skip";
 type StewardPromptProfileValue =
   | "auto"
   | "frontier"
@@ -2922,12 +2924,33 @@ interface ScopeSignalsValue {
   readonly summary?: string | undefined;
 }
 
+interface PrototypeScreenValue {
+  readonly id: string;
+  readonly title: string;
+  readonly summary: string;
+  readonly attachmentId: string;
+  readonly renderTitle: string;
+  readonly height: number;
+  readonly locked?: boolean | undefined;
+}
+
+interface PrototypeRevisionValue {
+  readonly revision: number;
+  readonly summary: string;
+  readonly screens: ReadonlyArray<PrototypeScreenValue>;
+  readonly feedbackApplied?: ReadonlyArray<string> | undefined;
+  readonly createdAtIso?: string | undefined;
+}
+
 interface ExecutionPlanValue {
   readonly requestedTier: StewardRequestedTierValue;
   readonly effectiveTier: StewardTierValue;
   readonly floorTier: StewardTierValue;
   readonly userDowngraded: boolean;
   readonly skipAlignConfirm: boolean;
+  readonly prototypePolicy?: StewardPrototypePolicyValue | undefined;
+  readonly prototypeRequired?: boolean | undefined;
+  readonly prototypeSkipped?: boolean | undefined;
   readonly designSkipped: boolean;
   readonly decisionGateRequired: boolean;
   readonly activeReviewerIds: ReadonlyArray<string>;
@@ -2968,6 +2991,7 @@ const TIER_RANK: Readonly<Record<StewardTierValue, number>> = {
 
 const VALID_REQUESTED_TIERS = new Set<string>(["auto", "small", "medium", "large"]);
 const VALID_TIERS = new Set<string>(["small", "medium", "large"]);
+const VALID_PROTOTYPE_POLICIES = new Set<string>(["auto", "required", "skip"]);
 const VALID_PROMPT_PROFILES = new Set<string>([
   "auto",
   "frontier",
@@ -3169,6 +3193,7 @@ function resolveInitialRecommendedTier(
 function parseAlignConfirmAnswer(rawAnswer: any): {
   readonly overrideTier?: StewardTierValue | undefined;
   readonly confirmDowngrade: boolean;
+  readonly overridePrototypeRequired?: boolean | undefined;
   readonly userText: string;
 } {
   const directOverride =
@@ -3176,6 +3201,10 @@ function parseAlignConfirmAnswer(rawAnswer: any): {
       ? (rawAnswer.overrideTier as StewardTierValue)
       : undefined;
   const directConfirmDowngrade = rawAnswer?.confirmDowngrade === true;
+  const directOverrideProto =
+    typeof rawAnswer?.overridePrototypeRequired === "boolean"
+      ? rawAnswer.overridePrototypeRequired
+      : undefined;
   const rawReason = typeof rawAnswer?.reason === "string" ? rawAnswer.reason.trim() : "";
 
   if (rawReason.startsWith("{")) {
@@ -3188,6 +3217,10 @@ function parseAlignConfirmAnswer(rawAnswer: any): {
             : directOverride;
         const parsedDowngrade =
           parsed.confirmDowngrade === true || directConfirmDowngrade;
+        const parsedProto =
+          typeof parsed.overridePrototypeRequired === "boolean"
+            ? parsed.overridePrototypeRequired
+            : directOverrideProto;
         const noteText =
           typeof parsed.note === "string"
             ? parsed.note.trim()
@@ -3199,6 +3232,7 @@ function parseAlignConfirmAnswer(rawAnswer: any): {
         return {
           ...(parsedTier !== undefined ? { overrideTier: parsedTier } : {}),
           confirmDowngrade: parsedDowngrade,
+          ...(parsedProto !== undefined ? { overridePrototypeRequired: parsedProto } : {}),
           userText: noteText,
         };
       }
@@ -3210,8 +3244,131 @@ function parseAlignConfirmAnswer(rawAnswer: any): {
   return {
     ...(directOverride !== undefined ? { overrideTier: directOverride } : {}),
     confirmDowngrade: directConfirmDowngrade,
+    ...(directOverrideProto !== undefined ? { overridePrototypeRequired: directOverrideProto } : {}),
     userText: rawReason,
   };
+}
+
+function resolvePrototypeRequired(params: {
+  readonly policy: StewardPrototypePolicyValue;
+  readonly hasExplicitPolicy: boolean;
+  readonly alignNeedsPrototype: unknown;
+  readonly requirement: string;
+  readonly goalPoints: ReadonlyArray<string>;
+}): boolean {
+  if (params.policy === "required") return true;
+  if (params.policy === "skip") return false;
+  if (typeof params.alignNeedsPrototype === "boolean") {
+    return params.alignNeedsPrototype;
+  }
+  if (params.hasExplicitPolicy) {
+    return requirementMentionsUiPage(
+      `${params.requirement}\n${params.goalPoints.join("\n")}`,
+    );
+  }
+  return false;
+}
+
+function sanitizePrototypeScreens(
+  rawScreens: unknown,
+  lockedIds?: ReadonlySet<string>,
+): ReadonlyArray<PrototypeScreenValue> {
+  if (!Array.isArray(rawScreens)) return [];
+  const seenIds = new Set<string>();
+  const screens: Array<PrototypeScreenValue> = [];
+  for (let idx = 0; idx < rawScreens.length && screens.length < 8; idx++) {
+    const item = rawScreens[idx];
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+    const attachmentId = typeof rec.attachmentId === "string" ? rec.attachmentId.trim() : "";
+    if (attachmentId === "" || attachmentId.length > 256) continue;
+    const rawId = typeof rec.id === "string" ? rec.id.trim() : "";
+    const baseId = rawId.replace(/[^a-zA-Z0-9_-]+/g, "-") || `screen-${idx + 1}`;
+    const id = seenIds.has(baseId) ? `${baseId}-${idx + 1}` : baseId;
+    seenIds.add(id);
+    const title =
+      typeof rec.title === "string" && rec.title.trim() !== ""
+        ? truncateTextSafely(rec.title.trim(), 80)
+        : `界面 ${idx + 1}`;
+    const summary =
+      typeof rec.summary === "string" && rec.summary.trim() !== ""
+        ? truncateTextSafely(rec.summary.trim(), 240)
+        : "";
+    const renderTitle =
+      typeof rec.renderTitle === "string" && rec.renderTitle.trim() !== ""
+        ? truncateTextSafely(rec.renderTitle.trim(), 160)
+        : `[Prototype:${id}] ${title}`;
+    const rawHeight = typeof rec.height === "number" && Number.isFinite(rec.height) ? rec.height : 640;
+    const height = Math.max(160, Math.min(2000, Math.round(rawHeight)));
+    screens.push({
+      id,
+      title,
+      summary,
+      attachmentId,
+      renderTitle,
+      height,
+      ...(lockedIds?.has(id) ? { locked: true } : {}),
+    });
+  }
+  return screens;
+}
+
+function parsePrototypeConfirmReason(rawReason: unknown): {
+  readonly lockedScreenIds: ReadonlyArray<string>;
+  readonly note: string;
+  readonly feedbackLines: ReadonlyArray<string>;
+} {
+  const text = typeof rawReason === "string" ? rawReason.trim() : "";
+  if (text === "") {
+    return { lockedScreenIds: [], note: "", feedbackLines: [] };
+  }
+  if (text.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const lockedScreenIds = Array.isArray(parsed.lockedScreenIds)
+          ? parsed.lockedScreenIds
+              .filter((id: unknown): id is string => typeof id === "string" && id.trim() !== "")
+              .map((id: string) => id.trim())
+          : [];
+        const feedbackLines = Array.isArray(parsed.feedbackLines)
+          ? parsed.feedbackLines
+              .filter((line: unknown): line is string => typeof line === "string" && line.trim() !== "")
+              .map((line: string) => line.trim())
+          : [];
+        const note =
+          typeof parsed.note === "string"
+            ? parsed.note.trim()
+            : typeof parsed.feedbackText === "string"
+              ? parsed.feedbackText.trim()
+              : "";
+        return { lockedScreenIds, note, feedbackLines };
+      }
+    } catch {
+      // Fallback to plain text
+    }
+  }
+  return { lockedScreenIds: [], note: text, feedbackLines: [text] };
+}
+
+function formatLockedPrototypeContract(
+  screens: ReadonlyArray<PrototypeScreenValue>,
+  userNote: string,
+  threadId: string | null,
+): string {
+  if (screens.length === 0) return "";
+  const lines = screens.map(
+    (s, idx) =>
+      `${idx + 1}. [${s.id}] ${s.title}${s.summary ? ` — ${s.summary}` : ""} (attachmentId=${s.attachmentId}, renderTitle="${s.renderTitle}")`,
+  );
+  return [
+    "【已锁定界面设计图合同（用户已逐页拍板，必须严格对齐，禁止擅自改布局或删减控件）】",
+    ...lines,
+    threadId ? `设计图产出线程：${threadId}` : "",
+    userNote ? `用户拍板补充说明：${userNote}` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function resolveConfirmedTier(
@@ -3246,6 +3403,9 @@ function buildExecutionPlan(params: {
   readonly floorTier: StewardTierValue;
   readonly userDowngraded: boolean;
   readonly skipAlignConfirm: boolean;
+  readonly prototypePolicy?: StewardPrototypePolicyValue | undefined;
+  readonly prototypeRequired?: boolean | undefined;
+  readonly prototypeSkipped?: boolean | undefined;
   readonly formalVerifySignal: boolean;
   readonly reviewers: ReadonlyArray<ReviewerSeat>;
   readonly baseRef: string;
@@ -3258,6 +3418,11 @@ function buildExecutionPlan(params: {
   readonly auditMode?: StewardAuditModeValue | undefined;
 }): ExecutionPlanValue {
   const tier = params.effectiveTier;
+  const prototypeFields = {
+    ...(params.prototypePolicy !== undefined ? { prototypePolicy: params.prototypePolicy } : {}),
+    ...(params.prototypeRequired !== undefined ? { prototypeRequired: params.prototypeRequired } : {}),
+    ...(params.prototypeSkipped !== undefined ? { prototypeSkipped: params.prototypeSkipped } : {}),
+  };
   if (tier === "small") {
     return {
       requestedTier: params.requestedTier,
@@ -3265,6 +3430,7 @@ function buildExecutionPlan(params: {
       floorTier: params.floorTier,
       userDowngraded: params.userDowngraded,
       skipAlignConfirm: params.skipAlignConfirm,
+      ...prototypeFields,
       designSkipped: true,
       decisionGateRequired: false,
       activeReviewerIds: [],
@@ -3287,6 +3453,7 @@ function buildExecutionPlan(params: {
       floorTier: params.floorTier,
       userDowngraded: params.userDowngraded,
       skipAlignConfirm: params.skipAlignConfirm,
+      ...prototypeFields,
       designSkipped: false,
       decisionGateRequired: Boolean(params.decisionGateRequired),
       activeReviewerIds: params.reviewers.slice(0, 1).map((r) => r.id),
@@ -3308,6 +3475,7 @@ function buildExecutionPlan(params: {
     floorTier: params.floorTier,
     userDowngraded: params.userDowngraded,
     skipAlignConfirm: params.skipAlignConfirm,
+    ...prototypeFields,
     designSkipped: false,
     decisionGateRequired: true,
     activeReviewerIds: params.reviewers.map((r) => r.id),
@@ -3328,11 +3496,15 @@ function isPhase2Satisfied(
   plan: ExecutionPlanValue,
   state: {
     readonly alignConfirmed: boolean;
+    readonly prototypeApproved?: boolean | undefined;
     readonly decisionApproved: boolean;
     readonly designCompletedWithoutGate: boolean;
   },
 ): boolean {
   if (!state.alignConfirmed) return false;
+  if (plan.prototypeRequired === true && state.prototypeApproved !== true) {
+    return false;
+  }
   if (plan.designSkipped) {
     return true;
   }
@@ -4128,6 +4300,12 @@ function normalizePayloadV2(payload: any) {
     ? (rawReqTier as StewardRequestedTierValue)
     : "auto";
   const skipAlignConfirm = Boolean(payload?.skipAlignConfirm);
+  const hasExplicitPrototypePolicy =
+    typeof payload?.prototypePolicy === "string" &&
+    VALID_PROTOTYPE_POLICIES.has(payload.prototypePolicy.trim());
+  const prototypePolicy: StewardPrototypePolicyValue = hasExplicitPrototypePolicy
+    ? (payload.prototypePolicy.trim() as StewardPrototypePolicyValue)
+    : "auto";
   const teamProfiles = sanitizeSeatPromptProfiles(payload?.team?.seatPromptProfiles);
   const topProfiles = sanitizeSeatPromptProfiles(payload?.seatPromptProfiles);
   const seatPromptProfiles: Readonly<Record<string, StewardPromptProfileValue>> = {
@@ -4142,6 +4320,8 @@ function normalizePayloadV2(payload: any) {
     ...base,
     requestedTier,
     skipAlignConfirm,
+    prototypePolicy,
+    hasExplicitPrototypePolicy,
     seatPromptProfiles,
     promptInjectScope,
   };
@@ -4169,6 +4349,7 @@ function normalizePayloadV3(payload: any) {
 
 const StewardTierSchema = Schema.Literals(["small", "medium", "large"]);
 const StewardRequestedTierSchema = Schema.Literals(["auto", "small", "medium", "large"]);
+const StewardPrototypePolicySchema = Schema.Literals(["auto", "required", "skip"]);
 const StewardPromptProfileSchema = Schema.Literals([
   "auto",
   "frontier",
@@ -4193,6 +4374,7 @@ const PayloadV2Schema = Schema.Struct({
   drainSeconds: Schema.optional(Schema.Number),
   requestedTier: Schema.optional(StewardRequestedTierSchema),
   skipAlignConfirm: Schema.optional(Schema.Boolean),
+  prototypePolicy: Schema.optional(StewardPrototypePolicySchema),
   seatPromptProfiles: Schema.optional(Schema.Record(Schema.String, StewardPromptProfileSchema)),
   promptInjectScope: Schema.optional(StewardPromptInjectScopeSchema),
   attachedThreads: Schema.optional(
@@ -4234,6 +4416,7 @@ const PayloadV3Schema = Schema.Struct({
   drainSeconds: Schema.optional(Schema.Number),
   requestedTier: Schema.optional(StewardRequestedTierSchema),
   skipAlignConfirm: Schema.optional(Schema.Boolean),
+  prototypePolicy: Schema.optional(StewardPrototypePolicySchema),
   fastMode: Schema.optional(Schema.Boolean),
   candidates: Schema.optional(Schema.Array(ModelSpecSchema)),
   seatPromptProfiles: Schema.optional(Schema.Record(Schema.String, StewardPromptProfileSchema)),
@@ -4297,6 +4480,9 @@ const ExecutionPlanSchema = Schema.Struct({
   floorTier: StewardTierSchema,
   userDowngraded: Schema.optional(Schema.Boolean),
   skipAlignConfirm: Schema.Boolean,
+  prototypePolicy: Schema.optional(StewardPrototypePolicySchema),
+  prototypeRequired: Schema.optional(Schema.Boolean),
+  prototypeSkipped: Schema.optional(Schema.Boolean),
   designSkipped: Schema.Boolean,
   decisionGateRequired: Schema.Boolean,
   activeReviewerIds: Schema.Array(Schema.String),
@@ -4325,6 +4511,22 @@ const AlignBriefOutputV2Schema = Schema.Struct({
   verifyPlan: Schema.Array(Schema.String),
   planRationale: Schema.String,
   scopeSignals: ScopeSignalsSchema,
+  needsPrototype: Schema.optional(Schema.Boolean),
+  prototypeScreensHint: Schema.optional(Schema.Array(Schema.String)),
+});
+
+const PrototypeScreenOutputSchema = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  summary: Schema.optional(Schema.String),
+  attachmentId: Schema.String,
+  renderTitle: Schema.String,
+  height: Schema.Number,
+});
+
+const PrototypeDraftOutputSchema = Schema.Struct({
+  summary: Schema.String,
+  screens: Schema.Array(PrototypeScreenOutputSchema),
 });
 
 const MediumDesignOptionSchema = Schema.Struct({
@@ -6334,6 +6536,9 @@ function createChiefStewardWorkflow(
         floorTier: "small",
         userDowngraded: false,
         skipAlignConfirm: false,
+        prototypePolicy: config.prototypePolicy,
+        prototypeRequired: config.prototypePolicy === "required",
+        prototypeSkipped: config.prototypePolicy === "skip",
         formalVerifySignal: false,
         reviewers: config.team.reviewers,
         baseRef: resolvedBaseRef,
@@ -6401,6 +6606,8 @@ function createChiefStewardWorkflow(
           "   - touchesBillingOrMigration：是否涉及计费、账务或数据库迁移",
           "   - touchesPublicContract：是否涉及 packages/contracts 或公共协议/API 契约",
           "   - summary：一句话范围摸底说明（人话）",
+          "11. needsPrototype：若本次任务涉及新增或重构前端页面、弹窗、抽屉、交互流程或明显可见布局改动，必须设为 true（先出可交互设计图给用户逐页锁定）；纯后端接口、脚本、数据库迁移或不可见逻辑修复设为 false。",
+          "12. prototypeScreensHint：当 needsPrototype 为 true 时，列出 1-5 个需要出设计图的关键界面名称（例如：留痕列表页、报文详情抽屉、失败补推确认弹窗）。",
         ].join("\n");
 
         const briefOutcome = (yield* runAgentWithRecover({
@@ -6438,8 +6645,27 @@ function createChiefStewardWorkflow(
         const formalVerifySignal = Boolean(
           alignBrief!.formalVerify || scopeSignals.touchesConcurrencyOrStateMachine,
         );
+        const alignGoalList = Array.isArray(alignBrief!.goalPoints)
+          ? alignBrief!.goalPoints.map(String)
+          : [];
+        const prototypeScreensHint = Array.isArray(alignBrief!.prototypeScreensHint)
+          ? alignBrief!.prototypeScreensHint
+              .map((s: unknown) => String(s ?? "").trim())
+              .filter((s: string) => s !== "")
+              .slice(0, 6)
+          : [];
+        const recommendedPrototypeRequired = resolvePrototypeRequired({
+          policy: config.prototypePolicy,
+          hasExplicitPolicy: config.hasExplicitPrototypePolicy,
+          alignNeedsPrototype: alignBrief!.needsPrototype,
+          requirement: config.requirement,
+          goalPoints: alignGoalList,
+        });
         const canSkipAlign =
-          config.skipAlignConfirm && floorTier === "small" && recommendedTier === "small";
+          config.skipAlignConfirm &&
+          floorTier === "small" &&
+          recommendedTier === "small" &&
+          !recommendedPrototypeRequired;
         const skipAlignOverridden = config.skipAlignConfirm && !canSkipAlign;
 
         executionPlan = buildExecutionPlan({
@@ -6448,6 +6674,9 @@ function createChiefStewardWorkflow(
           floorTier,
           userDowngraded: false,
           skipAlignConfirm: canSkipAlign,
+          prototypePolicy: config.prototypePolicy,
+          prototypeRequired: recommendedPrototypeRequired,
+          prototypeSkipped: !recommendedPrototypeRequired,
           formalVerifySignal,
           reviewers: config.team.reviewers,
           baseRef: resolvedBaseRef,
@@ -6553,6 +6782,9 @@ function createChiefStewardWorkflow(
             scopeSignals,
             baseRef: resolvedBaseRef,
             startFromOrigin: config.startFromOrigin,
+            prototypePolicy: config.prototypePolicy,
+            recommendedPrototypeRequired,
+            ...(prototypeScreensHint.length > 0 ? { prototypeScreensHint } : {}),
             ...(skipAlignOverridden ? { skipAlignOverridden: true } : {}),
           },
         });
@@ -6582,12 +6814,19 @@ function createChiefStewardWorkflow(
             pendingInterjections.push({ text: parsedConfirm.userText, author: "user" });
           }
           const resolvedTier = resolveConfirmedTier(recommendedTier, floorTier, parsedConfirm);
+          const confirmedPrototypeRequired =
+            parsedConfirm.overridePrototypeRequired !== undefined
+              ? parsedConfirm.overridePrototypeRequired
+              : recommendedPrototypeRequired;
           executionPlan = buildExecutionPlan({
             requestedTier: config.requestedTier,
             effectiveTier: resolvedTier.effectiveTier,
             floorTier,
             userDowngraded: resolvedTier.userDowngraded,
             skipAlignConfirm: false,
+            prototypePolicy: config.prototypePolicy,
+            prototypeRequired: confirmedPrototypeRequired,
+            prototypeSkipped: !confirmedPrototypeRequired,
             formalVerifySignal,
             reviewers: config.team.reviewers,
             baseRef: resolvedBaseRef,
@@ -6638,8 +6877,265 @@ function createChiefStewardWorkflow(
         return yield* T3.stop("未能完成需求对齐确认，任务停止。");
       }
 
+      const alignGoalPoints: ReadonlyArray<string> = Array.isArray(alignBrief.goalPoints)
+        ? alignBrief.goalPoints.map(String)
+        : [];
+      const alignAssumptions: ReadonlyArray<string> = Array.isArray(alignBrief.assumptions)
+        ? alignBrief.assumptions.map(String)
+        : [];
+      const alignOutOfScope: ReadonlyArray<string> = Array.isArray(alignBrief.outOfScope)
+        ? alignBrief.outOfScope.map(String)
+        : [];
+
       // ======================================================================
-      // Phase 2: Tier-Driven Architecture Design & Decision Gate
+      // Phase 2a: Independent UI Prototype Alignment Gate (Lock Before Arch/Build)
+      // ======================================================================
+      let prototypeApproved = false;
+      let protoRev = 1;
+      let lockedPrototypeScreens: ReadonlyArray<PrototypeScreenValue> = [];
+      let lockedPrototypeUserNote = "";
+      let prototypeThreadId: string | null = null;
+      const prototypeRevisions: Array<PrototypeRevisionValue> = [];
+      const prototypeFeedbackHistory: Array<string> = [];
+      let preservedLockedIds = new Set<string>();
+
+      if (executionPlan.prototypeRequired === true) {
+        const screensHintList: ReadonlyArray<string> = Array.isArray(alignBrief.prototypeScreensHint)
+          ? alignBrief.prototypeScreensHint
+              .map((s: unknown) => String(s ?? "").trim())
+              .filter((s: string) => s !== "")
+              .slice(0, 6)
+          : [];
+
+        while (!prototypeApproved && protoRev <= MAX_PROTOTYPE_REV) {
+          const rev = protoRev;
+          const interjectBlock = formatInterjectionBriefBlock();
+          const prevRevision = prototypeRevisions.at(-1) ?? null;
+
+          const protoOutcome = (yield* runAgentWithRecover({
+            baseStepName: `prototype/draft/${rev}`,
+            stage: "交互设计图出图",
+            seatRole: "steward",
+            initialModel: stewardModel,
+            initialThread: stewardThread,
+            validateResult: (value: any) => {
+              const checked = sanitizePrototypeScreens(value?.screens);
+              if (checked.length === 0) {
+                return "必须至少通过 html_render 工具发布 1 个有效交互设计图，并将返回的 attachmentId、renderTitle、height 写入 screens 数组。";
+              }
+              return null;
+            },
+            buildOptions: ({ activeModel, activeThread }) => {
+              const lockedScreensNote =
+                prevRevision !== null && preservedLockedIds.size > 0
+                  ? [
+                      "以下页面用户已锁定，若无针对它们的修改批注，请原样保留其 id 与 attachmentId（或保持视觉一致）：",
+                      ...prevRevision.screens
+                        .filter((s) => preservedLockedIds.has(s.id))
+                        .map(
+                          (s) =>
+                            `- [${s.id}] ${s.title} (attachmentId=${s.attachmentId}, renderTitle="${s.renderTitle}", height=${s.height})`,
+                        ),
+                    ].join("\n")
+                  : "";
+              const feedbackBlock =
+                prototypeFeedbackHistory.length > 0
+                  ? `用户针对上一版设计图的批注与修改意见（请逐条落实，不可遗漏）：\n${prototypeFeedbackHistory.map((item, idx) => `${idx + 1}. ${item}`).join("\n")}`
+                  : "";
+              const brief = [
+                `你是「研发大总管（Chief Steward）」，现在处于第 2 步「对齐设计图（第 ${rev} 版）」。`,
+                "硬性纪律：只读查看项目现有页面样式与组件风格，严禁修改任何业务源码！你的唯一产出是让用户能直接点击、批注、逐页锁定的可交互 HTML 设计图。",
+                `对齐目标：${String(alignBrief!.summary ?? "")}`,
+                alignGoalPoints.length > 0 ? `目标要点：\n${alignGoalPoints.map((g, i) => `${i + 1}. ${g}`).join("\n")}` : "",
+                alignAssumptions.length > 0 ? `默认前提：${alignAssumptions.join("；")}` : "",
+                alignOutOfScope.length > 0 ? `不做范围：${alignOutOfScope.join("；")}` : "",
+                screensHintList.length > 0
+                  ? `建议覆盖的关键页面/状态（1-5 个）：${screensHintList.join("、")}`
+                  : "请根据功能需要拆出 1-5 个关键界面/状态（例如主列表页、详情抽屉、确认弹窗）。",
+                lockedScreensNote,
+                feedbackBlock,
+                interjectBlock,
+                [
+                  "出图与工具调用规范：",
+                  "1. 为每个需要展示或更新的页面编写一份自包含单屏 HTML（使用主题 CSS 变量 --background/--card/--foreground/--muted/--border/--primary/--warning/--success/--info/--radius/--font-sans，禁止硬编码背景色，禁止在 html/body 上用 vh 或 height:100%）。",
+                  "2. 每个页面先调用 `html_preview` 检查视觉与高度，再调用 `html_render` 发布（标题格式 `[Prototype:<screen-id>] <主题>: <页面名称>`）。",
+                  "3. 把每个页面由 `html_render` 返回的真实 `attachmentId`、`title`（写入 `renderTitle`）和 `height` 原样填入输出 `screens` 数组，严禁编造 attachmentId。",
+                  "4. 若某页面用户已锁定且未提出改动意见，可直接复用其上轮 `attachmentId`、`renderTitle`、`height`。",
+                ].join("\n"),
+              ]
+                .filter(Boolean)
+                .join("\n\n");
+
+              return activeThread !== undefined
+                ? {
+                    thread: activeThread,
+                    brief,
+                    timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
+                    returns: PrototypeDraftOutputSchema,
+                  }
+                : {
+                    project: config.project,
+                    title: `大总管 · 设计图对齐 R${rev}`,
+                    brief,
+                    ...(activeModel !== undefined ? { model: activeModel } : {}),
+                    workspace: { type: "root" },
+                    timeout: resolveV2AgentTimeout(config, executionPlan.effectiveTier, "design"),
+                    returns: PrototypeDraftOutputSchema,
+                  };
+            },
+          })) as any;
+
+          stewardThread = protoOutcome.thread;
+          stewardModel = protoOutcome.model;
+          prototypeThreadId = stewardThread?.threadId ?? prototypeThreadId;
+          const protoVal = protoOutcome.value;
+          const screens = sanitizePrototypeScreens(protoVal.screens, preservedLockedIds);
+          const screenIdSet = new Set(screens.map((s) => s.id));
+          const activeLockedIds = [...preservedLockedIds].filter((id) => screenIdSet.has(id));
+          preservedLockedIds = new Set(activeLockedIds);
+
+          const revEntry: PrototypeRevisionValue = {
+            revision: rev,
+            summary: String(protoVal.summary ?? `第 ${rev} 版交互设计图已生成，共 ${screens.length} 个界面。`),
+            screens,
+            ...(prototypeFeedbackHistory.length > 0
+              ? { feedbackApplied: [...prototypeFeedbackHistory] }
+              : {}),
+            createdAtIso: new Date().toISOString(),
+          };
+          prototypeRevisions.push(revEntry);
+
+          const protoViewBase = {
+            revision: rev,
+            maxRevisions: MAX_PROTOTYPE_REV,
+            summary: revEntry.summary,
+            screens,
+            revisions: [...prototypeRevisions],
+            lockedScreenIds: activeLockedIds,
+            approved: false,
+            threadId: prototypeThreadId,
+          };
+
+          yield* writeViewChunks(
+            "prototype",
+            protoViewBase,
+            prototypeThreadId ? [prototypeThreadId] : [],
+          );
+
+          const protoChoices =
+            rev < MAX_PROTOTYPE_REV
+              ? [
+                  { value: "approve", description: "已逐页锁定全部设计图，放行进入后续阶段" },
+                  { value: "revise_prototype", description: "按图上批注微调重画设计图", requireReason: true },
+                  { value: "cancel", description: "取消本次任务" },
+                ]
+              : [
+                  { value: "approve", description: "已逐页锁定全部设计图，放行进入后续阶段" },
+                  { value: "cancel", description: "取消本次任务" },
+                ];
+
+          const protoAsk = yield* T3.ask(guardStepName(`prototype/confirm/${rev}`), {
+            title: `交互设计图对齐确认（R${rev}，共 ${screens.length} 页）`,
+            kind: "prototype",
+            choices: protoChoices,
+            timeout: DEFAULT_GATE_TIMEOUT,
+            data: {
+              revision: rev,
+              maxRevisions: MAX_PROTOTYPE_REV,
+              summary: revEntry.summary,
+              screens,
+              lockedScreenIds: activeLockedIds,
+              threadId: prototypeThreadId,
+            },
+          });
+
+          yield* drainInterjections(`prototype/confirm/${rev}`);
+
+          if (Option.isNone(protoAsk)) {
+            return yield* T3.stop("设计图确认等待超时。");
+          }
+          const protoChoice = String(protoAsk.value.choice ?? "");
+          const parsedProtoReason = parsePrototypeConfirmReason(protoAsk.value.reason);
+
+          if (protoChoice === "cancel") {
+            return yield* T3.stop("用户在设计图对齐阶段中止了任务。");
+          }
+          if (protoChoice === "revise_prototype" && rev < MAX_PROTOTYPE_REV) {
+            preservedLockedIds = new Set(
+              parsedProtoReason.lockedScreenIds.filter((id) => screenIdSet.has(id)),
+            );
+            const feedbackItem = [
+              ...parsedProtoReason.feedbackLines,
+              ...(parsedProtoReason.note && !parsedProtoReason.feedbackLines.includes(parsedProtoReason.note)
+                ? [parsedProtoReason.note]
+                : []),
+            ]
+              .join("\n")
+              .trim();
+            if (feedbackItem !== "") {
+              prototypeFeedbackHistory.push(feedbackItem);
+            }
+            protoRev += 1;
+            continue;
+          }
+          if (protoChoice === "approve") {
+            const finalLockedIds =
+              parsedProtoReason.lockedScreenIds.length > 0
+                ? parsedProtoReason.lockedScreenIds.filter((id) => screenIdSet.has(id))
+                : screens.map((s) => s.id);
+            const lockedSet = new Set(finalLockedIds);
+            lockedPrototypeScreens = screens.map((s) => ({
+              ...s,
+              locked: lockedSet.has(s.id) || true,
+            }));
+            lockedPrototypeUserNote = parsedProtoReason.note;
+            prototypeApproved = true;
+
+            yield* writeViewChunks(
+              "prototype",
+              {
+                ...protoViewBase,
+                screens: lockedPrototypeScreens,
+                lockedScreenIds: lockedPrototypeScreens.map((s) => s.id),
+                approved: true,
+                lockedAtIso: new Date().toISOString(),
+                ...(lockedPrototypeUserNote ? { userNote: lockedPrototypeUserNote } : {}),
+              },
+              prototypeThreadId ? [prototypeThreadId] : [],
+            );
+            break;
+          }
+          return yield* T3.stop(`设计图确认收到未知选项：${protoChoice}`);
+        }
+
+        if (!prototypeApproved) {
+          return yield* T3.stop("未完成设计图锁定确认，禁止进入架构设计与开发阶段。");
+        }
+      } else {
+        yield* writeViewChunks(
+          "prototype",
+          {
+            revision: 1,
+            maxRevisions: MAX_PROTOTYPE_REV,
+            summary: "本次任务未启用交互设计图门禁，已自动跳过。",
+            screens: [],
+            lockedScreenIds: [],
+            approved: false,
+            skipped: true,
+            threadId: null,
+          },
+          [],
+        );
+      }
+
+      const lockedPrototypeContractBlock = formatLockedPrototypeContract(
+        lockedPrototypeScreens,
+        lockedPrototypeUserNote,
+        prototypeThreadId,
+      );
+
+      // ======================================================================
+      // Phase 2b: Tier-Driven Architecture Design & Decision Gate
       // ======================================================================
       let decisionApproved = false;
       let designCompletedWithoutGate = false;
@@ -6651,16 +7147,6 @@ function createChiefStewardWorkflow(
       let interceptedRisksCount = 0;
       let designThreadIds: Array<string> = [];
       let ceChecklist: Array<{ readonly id: string; readonly title: string; readonly mitigation: string }> = [];
-
-      const alignGoalPoints: ReadonlyArray<string> = Array.isArray(alignBrief.goalPoints)
-        ? alignBrief.goalPoints.map(String)
-        : [];
-      const alignAssumptions: ReadonlyArray<string> = Array.isArray(alignBrief.assumptions)
-        ? alignBrief.assumptions.map(String)
-        : [];
-      const alignOutOfScope: ReadonlyArray<string> = Array.isArray(alignBrief.outOfScope)
-        ? alignBrief.outOfScope.map(String)
-        : [];
 
       if (executionPlan.effectiveTier === "small") {
         // small tier skips Phase 2 completely (designSkipped: true, never faking decisionApproved)
@@ -6722,6 +7208,7 @@ function createChiefStewardWorkflow(
                 `目标要点：${alignGoalPoints.join("；")}`,
                 `关键前提：${alignAssumptions.join("；")}`,
                 `不做的范围：${alignOutOfScope.join("；")}`,
+                lockedPrototypeContractBlock,
                 interjectBlock,
                 "注意：仅当确实存在需要产品/业务方拍板的产品行为分叉时才设 needsBusinessDecision=true 并给出 2-3 个纯人话选项（decisionOptions）；否则设 needsBusinessDecision=false 直接流转开发。",
               ]
@@ -6929,6 +7416,7 @@ function createChiefStewardWorkflow(
                     `对齐目标：${alignBrief!.summary}`,
                     `目标要点：${alignGoalPoints.join("；")}`,
                     `不做的范围：${alignOutOfScope.join("；")}`,
+                    lockedPrototypeContractBlock,
                     disciplineBlock,
                     interjectBlock,
                   ]
@@ -7116,6 +7604,7 @@ function createChiefStewardWorkflow(
                 "红线：headline、crossReviewBullet、formalVerifyBullet、highlights、decisionPrompt、decisionOptions 绝对禁止出现命令行、JSON、文件名、内部 API 名或技术黑话！",
                 "只有 implementationBrief 是给下一阶段编码模型看的完整技术任务书。",
                 `各席位方案与评审：${JSON.stringify({ proposalsSummary, crossReviews })}`,
+                lockedPrototypeContractBlock,
                 executionPlan.formalVerify
                   ? `数学验真结论：converged=${tlaConverged}, states=${tlaStatesChecked}, counterexamples=${JSON.stringify(revCounterexamples)}, summary=${tlaSummary}`
                   : "本任务未启用数学状态机验真。",
@@ -7263,11 +7752,18 @@ function createChiefStewardWorkflow(
       if (
         !isPhase2Satisfied(executionPlan, {
           alignConfirmed,
+          prototypeApproved,
           decisionApproved,
           designCompletedWithoutGate,
         })
       ) {
-        return yield* T3.stop("未完成需求确认或设计前置门禁，禁止进入编码阶段。");
+        return yield* T3.stop("未完成需求确认、设计图锁定或架构前置门禁，禁止进入编码阶段。");
+      }
+
+      if (lockedPrototypeContractBlock !== "" && !implementationBrief.includes("【已锁定界面设计图合同")) {
+        implementationBrief = [implementationBrief, lockedPrototypeContractBlock]
+          .filter(Boolean)
+          .join("\n\n");
       }
 
       // ======================================================================
@@ -7938,6 +8434,9 @@ function createChiefStewardWorkflow(
                   floorTier: executionPlan.floorTier,
                   userDowngraded: executionPlan.userDowngraded,
                   skipAlignConfirm: executionPlan.skipAlignConfirm,
+                  prototypePolicy: executionPlan.prototypePolicy,
+                  prototypeRequired: executionPlan.prototypeRequired,
+                  prototypeSkipped: executionPlan.prototypeSkipped,
                   formalVerifySignal: executionPlan.formalVerify,
                   reviewers: config.team.reviewers,
                   baseRef: resolvedBaseRef,
@@ -7963,6 +8462,9 @@ function createChiefStewardWorkflow(
                   floorTier: executionPlan.floorTier,
                   userDowngraded: executionPlan.userDowngraded,
                   skipAlignConfirm: executionPlan.skipAlignConfirm,
+                  prototypePolicy: executionPlan.prototypePolicy,
+                  prototypeRequired: executionPlan.prototypeRequired,
+                  prototypeSkipped: executionPlan.prototypeSkipped,
                   formalVerifySignal: executionPlan.formalVerify,
                   reviewers: config.team.reviewers,
                   baseRef: resolvedBaseRef,
@@ -9560,6 +10062,7 @@ function createChiefStewardWorkflow(
         uiScreenshots,
         uiVisualCheckStatus,
         uiScreenshotUnavailableReason: assembled.uiScreenshotUnavailableReason ?? null,
+        ...(lockedPrototypeScreens.length > 0 ? { lockedPrototypes: [...lockedPrototypeScreens] } : {}),
         coderThreadId: coderThread?.threadId ?? null,
         auditorThreadId: auditorThread?.threadId ?? null,
       };
@@ -9686,6 +10189,7 @@ function createChiefStewardWorkflow(
           if (
             !isPhase2Satisfied(executionPlan, {
               alignConfirmed,
+              prototypeApproved,
               decisionApproved,
               designCompletedWithoutGate,
             })

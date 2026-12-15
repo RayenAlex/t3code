@@ -357,6 +357,12 @@ export function formatStewardStepDisplay(
       case "align_brief":
         title = copy.stewardStepAlignBrief;
         break;
+      case "prototype_draft":
+        title = copy.stewardStepPrototypeDraft;
+        break;
+      case "prototype_confirm":
+        title = copy.stewardStepPrototypeConfirm;
+        break;
       case "design_proposal":
         title = copy.stewardStepDesignProposal;
         break;

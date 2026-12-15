@@ -18,6 +18,7 @@ import {
   FileCode2,
   GitBranch,
   Info,
+  Lock,
   MessageSquarePlus,
   RotateCcw,
   X,
@@ -26,6 +27,7 @@ import {
 import { useState } from "react";
 
 import { useAssetUrlState } from "../../../assets/assetUrls";
+import { HtmlRenderFrame } from "../../../components/chat/HtmlRenderFrame";
 import { Badge } from "../../../components/ui/badge";
 import { Button } from "../../../components/ui/button";
 import { Textarea } from "../../../components/ui/textarea";
@@ -43,6 +45,7 @@ import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
 import type {
   StewardDeliveredFile,
+  StewardPrototypeScreen,
   StewardReportViewPayload,
   StewardUiScreenshot,
   StewardUiVisualCheckStatus,
@@ -57,6 +60,7 @@ export interface StewardReportPaneProps {
   readonly projectWorkspaceRoot?: string | null | undefined;
   readonly fallbackThreadId?: ThreadId | null | undefined;
   readonly reportView: StewardReportViewPayload | null;
+  readonly lockedPrototypes?: ReadonlyArray<StewardPrototypeScreen> | undefined;
   readonly activeGate: StewardActiveGate | null;
   readonly latestFailure?: StewardFailureDiagnostic | null | undefined;
   readonly onOpenThread?: ((target: StewardThreadOpenTarget) => void) | undefined;
@@ -250,6 +254,7 @@ export function StewardReportPane({
   projectWorkspaceRoot,
   fallbackThreadId,
   reportView,
+  lockedPrototypes,
   activeGate,
   latestFailure,
   onOpenThread,
@@ -277,6 +282,8 @@ export function StewardReportPane({
   const [reworkComposerOpen, setReworkComposerOpen] = useState(false);
   const [reworkReason, setReworkReason] = useState("");
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const [selectedLockedProtoId, setSelectedLockedProtoId] = useState<string | null>(null);
+  const [showLockedProtoPreview, setShowLockedProtoPreview] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -290,6 +297,8 @@ export function StewardReportPane({
     setReworkComposerOpen(false);
     setReworkReason("");
     setLightboxIndex(null);
+    setSelectedLockedProtoId(null);
+    setShowLockedProtoPreview(false);
     setHandoffBusy(false);
     setBusy(false);
     setError(null);
@@ -528,6 +537,15 @@ export function StewardReportPane({
   const keyedAdvisoryNotes = keyDeduplicatedList(advisoryNotes);
   const keyedResidualRisks = keyDeduplicatedList(reportView?.residualRisks ?? []);
 
+  const effectiveLockedPrototypes =
+    lockedPrototypes && lockedPrototypes.length > 0
+      ? lockedPrototypes
+      : (reportView?.lockedPrototypes ?? []);
+  const activeLockedProto =
+    effectiveLockedPrototypes.find((p) => p.id === selectedLockedProtoId) ??
+    effectiveLockedPrototypes[0] ??
+    null;
+
   const uiPageFiles =
     reportView?.uiPageFiles && reportView.uiPageFiles.length > 0
       ? reportView.uiPageFiles
@@ -716,6 +734,77 @@ export function StewardReportPane({
               </div>
             ))}
           </div>
+
+          {effectiveLockedPrototypes.length > 0 && (
+            <div
+              data-steward-report-locked-prototypes=""
+              className="flex flex-col gap-3 rounded-xl border border-success/35 bg-success/6 p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Lock className="size-4 shrink-0 text-success-foreground" />
+                  <span className="text-sm font-semibold text-foreground">
+                    {copy.stewardReportLockedProtoTitle}
+                  </span>
+                  <Badge size="sm" variant="success">
+                    {copy.stewardReportLockedProtoCount.replace(
+                      "{count}",
+                      String(effectiveLockedPrototypes.length),
+                    )}
+                  </Badge>
+                </div>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  data-steward-report-toggle-proto=""
+                  onClick={() => setShowLockedProtoPreview((prev) => !prev)}
+                >
+                  {showLockedProtoPreview
+                    ? copy.stewardReportLockedProtoHideBtn
+                    : copy.stewardReportLockedProtoShowBtn}
+                </Button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {effectiveLockedPrototypes.map((screen, idx) => {
+                  const selected = activeLockedProto?.id === screen.id;
+                  return (
+                    <Button
+                      key={screen.id}
+                      type="button"
+                      size="xs"
+                      variant={selected && showLockedProtoPreview ? "default" : "outline"}
+                      onClick={() => {
+                        setSelectedLockedProtoId(screen.id);
+                        setShowLockedProtoPreview(true);
+                      }}
+                    >
+                      {`${idx + 1}. ${screen.title}`}
+                    </Button>
+                  );
+                })}
+              </div>
+
+              {showLockedProtoPreview && environmentId !== null && activeLockedProto !== null && (
+                <div className="overflow-hidden rounded-lg border border-border bg-card p-2">
+                  <HtmlRenderFrame
+                    environmentId={environmentId}
+                    htmlRender={{
+                      attachmentId: activeLockedProto.attachmentId,
+                      title: activeLockedProto.renderTitle,
+                      height: activeLockedProto.height,
+                    }}
+                    threadRef={
+                      screenshotThreadId !== null
+                        ? { environmentId, threadId: screenshotThreadId }
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
+            </div>
+          )}
 
           {uiVisualCheckStatus === "verified_browser" && uiScreenshots.length > 0 && (
             <div

@@ -64,6 +64,7 @@ import {
   type StewardAlignViewPayload,
   type StewardAttachedFile,
   type StewardAttachedThread,
+  type StewardPrototypePolicy,
   type StewardRequestedTier,
   type StewardRunPhase,
   type StewardScopeSignals,
@@ -96,6 +97,8 @@ export interface StewardAlignPaneProps {
   readonly onSelectProjectRoot: (root: string) => void;
   readonly selectedTier?: StewardRequestedTier | undefined;
   readonly onSelectTier?: ((tier: StewardRequestedTier) => void) | undefined;
+  readonly selectedPrototypePolicy?: StewardPrototypePolicy | undefined;
+  readonly onSelectPrototypePolicy?: ((policy: StewardPrototypePolicy) => void) | undefined;
   readonly teamConfig: StewardTeamConfig;
   readonly onOpenTeamConfig: () => void;
   readonly composingNew: boolean;
@@ -115,6 +118,7 @@ const TIER_RANK: Readonly<Record<StewardTier, number>> = {
 
 const REQUESTED_TIERS: ReadonlyArray<StewardRequestedTier> = ["auto", "small", "medium", "large"];
 const CONCRETE_TIERS: ReadonlyArray<StewardTier> = ["small", "medium", "large"];
+const PROTOTYPE_POLICIES: ReadonlyArray<StewardPrototypePolicy> = ["auto", "required", "skip"];
 const MAX_DEFAULT_CANDIDATES = 4;
 
 function normalizeCandidateSpec(spec: ModelSpec): ModelSpec {
@@ -234,6 +238,20 @@ function tierShortLabel(tier: StewardTier, copy: ReturnType<typeof useDockCopy>)
   }
 }
 
+function prototypePolicyLabel(
+  policy: StewardPrototypePolicy,
+  copy: ReturnType<typeof useDockCopy>,
+): string {
+  switch (policy) {
+    case "auto":
+      return copy.stewardProtoPolicyAuto;
+    case "required":
+      return copy.stewardProtoPolicyRequired;
+    case "skip":
+      return copy.stewardProtoPolicySkip;
+  }
+}
+
 function requestedTierLabel(
   tier: StewardRequestedTier,
   copy: ReturnType<typeof useDockCopy>,
@@ -328,6 +346,8 @@ export function StewardAlignPane({
   onSelectProjectRoot,
   selectedTier,
   onSelectTier,
+  selectedPrototypePolicy,
+  onSelectPrototypePolicy,
   teamConfig,
   onOpenTeamConfig,
   composingNew,
@@ -361,6 +381,8 @@ export function StewardAlignPane({
 
   const [requirement, setRequirement] = useState("");
   const [internalTier, setInternalTier] = useState<StewardRequestedTier>("auto");
+  const [internalPrototypePolicy, setInternalPrototypePolicy] =
+    useState<StewardPrototypePolicy>("auto");
   const [fastMode, setFastMode] = useState(false);
   const [customCandidates, setCustomCandidates] = useState<ReadonlyArray<ModelSpec> | null>(null);
   const [draftCandidate, setDraftCandidate] = useState<ModelSpec | undefined>(undefined);
@@ -385,6 +407,7 @@ export function StewardAlignPane({
       : "none";
   const [trackedAlignGateKey, setTrackedAlignGateKey] = useState(alignGateKey);
   const [overrideTier, setOverrideTier] = useState<StewardTier | null>(null);
+  const [overridePrototypeRequired, setOverridePrototypeRequired] = useState<boolean | null>(null);
   const [confirmDowngrade, setConfirmDowngrade] = useState(false);
   const [reviseOpen, setReviseOpen] = useState(false);
   const [reviseReason, setReviseReason] = useState("");
@@ -401,6 +424,7 @@ export function StewardAlignPane({
   if (trackedAlignGateKey !== alignGateKey) {
     setTrackedAlignGateKey(alignGateKey);
     setOverrideTier(null);
+    setOverridePrototypeRequired(null);
     setConfirmDowngrade(false);
     setReviseOpen(false);
     setReviseReason("");
@@ -415,6 +439,11 @@ export function StewardAlignPane({
       setSkipAlignConfirm(false);
     }
     onSelectTier?.(next);
+  };
+  const prototypePolicy = selectedPrototypePolicy ?? internalPrototypePolicy;
+  const setPrototypePolicy = (next: StewardPrototypePolicy) => {
+    setInternalPrototypePolicy(next);
+    onSelectPrototypePolicy?.(next);
   };
 
   const selectedProject =
@@ -534,6 +563,7 @@ export function StewardAlignPane({
           requirement: requirement.trim(),
           project: selectedProject.workspaceRoot,
           requestedTier,
+          prototypePolicy,
           fastMode,
           ...(serializedCandidates.length > 0 ? { candidates: serializedCandidates } : {}),
           ...(safeBaseRef !== null ? { baseRef: safeBaseRef } : {}),
@@ -732,6 +762,40 @@ export function StewardAlignPane({
               <p className="pl-6 text-xs text-muted-foreground">{copy.stewardSkipAlignFloorHint}</p>
             </div>
           )}
+
+          <div
+            data-steward-prototype-policy-section=""
+            className="flex flex-col gap-2 rounded-lg border border-border bg-muted/25 px-3.5 py-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-foreground">
+                {copy.stewardProtoPolicyLabel}
+              </span>
+              <div
+                data-steward-prototype-policy-selector=""
+                className="inline-flex flex-wrap gap-1 rounded-md border border-border bg-background p-0.5"
+              >
+                {PROTOTYPE_POLICIES.map((policy) => {
+                  const selected = prototypePolicy === policy;
+                  return (
+                    <Button
+                      key={policy}
+                      type="button"
+                      size="xs"
+                      variant={selected ? "default" : "ghost"}
+                      aria-pressed={selected}
+                      data-steward-prototype-policy-option={policy}
+                      disabled={starting}
+                      onClick={() => setPrototypePolicy(policy)}
+                    >
+                      {prototypePolicyLabel(policy, copy)}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+            <p className="text-xs text-muted-foreground">{copy.stewardProtoPolicyHint}</p>
+          </div>
 
           <div
             data-steward-fast-mode-section=""
@@ -1169,6 +1233,16 @@ export function StewardAlignPane({
   const willSkipDesign =
     chosenTier === "small" ||
     (chosenTier === null && alignView?.executionPlan?.designSkipped === true);
+  const recommendedPrototypeRequired =
+    gateData?.recommendedPrototypeRequired ??
+    alignView?.executionPlan?.prototypeRequired ??
+    alignView?.plan.executionPlan?.prototypeRequired ??
+    false;
+  const prototypeScreensHint = gateData?.prototypeScreensHint ?? [];
+  const chosenPrototypeRequired = overridePrototypeRequired ?? recommendedPrototypeRequired;
+  const isPrototypeOverridden =
+    overridePrototypeRequired !== null &&
+    overridePrototypeRequired !== recommendedPrototypeRequired;
 
   const handleAlignDecision = async (choice: "confirm" | "revise" | "cancel") => {
     if (gateBusy || environmentId === null || activeGate?.kind !== "align" || !canAnswer) {
@@ -1185,10 +1259,13 @@ export function StewardAlignPane({
     const reasonPayload =
       choice === "revise"
         ? reviseReason.trim()
-        : choice === "confirm" && isTierOverridden && overrideTier !== null
+        : choice === "confirm" && (isTierOverridden || isPrototypeOverridden)
           ? JSON.stringify({
-              overrideTier,
-              ...(isBelowFloor ? { confirmDowngrade: true } : {}),
+              ...(isTierOverridden && overrideTier !== null ? { overrideTier } : {}),
+              ...(isTierOverridden && isBelowFloor ? { confirmDowngrade: true } : {}),
+              ...(isPrototypeOverridden
+                ? { overridePrototypeRequired: chosenPrototypeRequired }
+                : {}),
             })
           : undefined;
 
@@ -1376,6 +1453,68 @@ export function StewardAlignPane({
             </div>
           )}
 
+          {(activeGate?.kind === "align" ||
+            alignView?.executionPlan?.prototypeRequired === true) && (
+            <div
+              data-steward-align-prototype-gate=""
+              className="flex flex-col gap-2 rounded-lg border border-info/35 bg-info/6 px-3.5 py-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-xs font-semibold text-foreground">
+                    {copy.stewardAlignProtoGateTitle}
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {chosenPrototypeRequired
+                      ? copy.stewardAlignProtoGateEnabledHint
+                      : copy.stewardAlignProtoGateSkippedHint}
+                  </span>
+                </div>
+                {activeGate?.kind === "align" ? (
+                  <div className="inline-flex gap-1 rounded-md border border-border bg-card p-0.5">
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={chosenPrototypeRequired ? "default" : "ghost"}
+                      data-steward-align-proto-toggle="required"
+                      disabled={gateBusy}
+                      onClick={() => setOverridePrototypeRequired(true)}
+                    >
+                      {copy.stewardProtoPolicyRequired}
+                    </Button>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant={!chosenPrototypeRequired ? "default" : "ghost"}
+                      data-steward-align-proto-toggle="skip"
+                      disabled={gateBusy}
+                      onClick={() => setOverridePrototypeRequired(false)}
+                    >
+                      {copy.stewardProtoPolicySkip}
+                    </Button>
+                  </div>
+                ) : (
+                  <Badge size="sm" variant="info">
+                    {copy.stewardProtoPolicyRequired}
+                  </Badge>
+                )}
+              </div>
+
+              {chosenPrototypeRequired && prototypeScreensHint.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-2xs text-muted-foreground">
+                    {copy.stewardAlignProtoScreensHintLabel}
+                  </span>
+                  {prototypeScreensHint.map((screenName) => (
+                    <Badge key={screenName} size="sm" variant="secondary">
+                      {screenName}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {activeGate?.kind === "align" && (
             <div className="flex flex-col gap-3 border-t border-border pt-3.5">
               {!canAnswer && (
@@ -1455,9 +1594,11 @@ export function StewardAlignPane({
                 >
                   {gateBusy
                     ? copy.stewardSubmittingGate
-                    : willSkipDesign
-                      ? copy.stewardAlignConfirmStartBuildBtn
-                      : copy.stewardAlignConfirmBtn}
+                    : chosenPrototypeRequired
+                      ? copy.stewardAlignConfirmStartProtoBtn
+                      : willSkipDesign
+                        ? copy.stewardAlignConfirmStartBuildBtn
+                        : copy.stewardAlignConfirmBtn}
                 </Button>
               </div>
             </div>

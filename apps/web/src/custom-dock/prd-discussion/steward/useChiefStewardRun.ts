@@ -22,6 +22,8 @@ import {
   decodeStewardDesignViewOption,
   decodeStewardEscalationQuestionOption,
   decodeStewardPlanOption,
+  decodeStewardPrototypeQuestionOption,
+  decodeStewardPrototypeViewOption,
   decodeStewardRecoverQuestionOption,
   decodeStewardReportViewOption,
   decodeStewardRunResultOption,
@@ -37,6 +39,8 @@ import {
   type StewardEscalationQuestionData,
   type StewardExecutionPlan,
   type StewardJourneyStage,
+  type StewardPrototypeQuestionData,
+  type StewardPrototypeViewPayload,
   type StewardRecoverQuestionData,
   type StewardReportViewPayload,
   type StewardReviewerSeat,
@@ -65,6 +69,11 @@ export type StewardActiveGate =
       readonly kind: "align";
       readonly question: WorkflowQuestion;
       readonly data: StewardAlignQuestionData | null;
+    }
+  | {
+      readonly kind: "prototype";
+      readonly question: WorkflowQuestion;
+      readonly data: StewardPrototypeQuestionData | null;
     }
   | {
       readonly kind: "decision";
@@ -112,12 +121,14 @@ export interface ParsedChiefStewardRun {
   readonly currentJourneyStage: StewardJourneyStage;
   readonly plan: StewardDynamicPlan | null;
   readonly align: StewardAlignViewPayload | null;
+  readonly prototype: StewardPrototypeViewPayload | null;
   readonly design: StewardDesignViewPayload | null;
   readonly build: StewardBuildViewPayload | null;
   readonly report: StewardReportViewPayload | null;
   readonly result: StewardRunResult | null;
   readonly executionPlan: StewardExecutionPlan | null;
   readonly effectiveTier: StewardTier;
+  readonly prototypeSkipped: boolean;
   readonly designSkipped: boolean;
   readonly baseRef: string | null;
   readonly baseCommitSha: string | null;
@@ -157,6 +168,14 @@ function classifyGateQuestion(question: WorkflowQuestion): StewardActiveGate {
     const decoded = decodeStewardAlignQuestionOption(reqData);
     return {
       kind: "align",
+      question,
+      data: Option.isSome(decoded) ? decoded.value : null,
+    };
+  }
+  if (kindRaw === "prototype" || question.name.startsWith("prototype/confirm/")) {
+    const decoded = decodeStewardPrototypeQuestionOption(reqData);
+    return {
+      kind: "prototype",
       question,
       data: Option.isSome(decoded) ? decoded.value : null,
     };
@@ -218,11 +237,13 @@ function parseStepEndMs(
 function derivePhase(params: {
   readonly run: WorkflowRun;
   readonly align: StewardAlignViewPayload | null;
+  readonly prototype: StewardPrototypeViewPayload | null;
   readonly design: StewardDesignViewPayload | null;
   readonly build: StewardBuildViewPayload | null;
   readonly report: StewardReportViewPayload | null;
   readonly activeGate: StewardActiveGate | null;
   readonly steps: ReadonlyArray<WorkflowStep>;
+  readonly prototypeSkipped: boolean;
   readonly designSkipped: boolean;
 }): StewardRunPhase {
   if (params.run.status === "completed") return "done";
@@ -242,15 +263,32 @@ function derivePhase(params: {
   ) {
     return "build";
   }
+  if (
+    params.activeGate?.kind === "decision" ||
+    (params.design !== null && params.design.skipped !== true) ||
+    params.steps.some((step) => step.name.startsWith("design/"))
+  ) {
+    return "design";
+  }
+  if (!params.prototypeSkipped) {
+    if (
+      params.activeGate?.kind === "prototype" ||
+      (params.prototype !== null && params.prototype.approved !== true) ||
+      params.steps.some((step) => step.name.startsWith("prototype/"))
+    ) {
+      if (params.prototype?.approved === true) {
+        return params.designSkipped ? "build" : "design";
+      }
+      return "prototype";
+    }
+    if (params.align?.confirmed === true) {
+      return "prototype";
+    }
+  }
   if (params.designSkipped) {
     return params.align?.confirmed === true || params.design?.skipped === true ? "build" : "align";
   }
-  if (
-    params.activeGate?.kind === "decision" ||
-    params.design !== null ||
-    params.align?.confirmed === true ||
-    params.steps.some((step) => step.name.startsWith("design/"))
-  ) {
+  if (params.design !== null || params.align?.confirmed === true) {
     return "design";
   }
   return "align";
@@ -305,6 +343,10 @@ function parseChiefStewardRunDetail(input: {
 
   const plan = decodeStewardView(reassembled.stages.plan?.data, decodeStewardPlanOption);
   const align = decodeStewardView(reassembled.stages.align?.data, decodeStewardAlignViewOption);
+  const prototype = decodeStewardView(
+    reassembled.stages.prototype?.data,
+    decodeStewardPrototypeViewOption,
+  );
   const design = decodeStewardView(reassembled.stages.design?.data, decodeStewardDesignViewOption);
   const build = decodeStewardView(reassembled.stages.build?.data, decodeStewardBuildViewOption);
   const report = decodeStewardView(reassembled.stages.report?.data, decodeStewardReportViewOption);
@@ -333,6 +375,17 @@ function parseChiefStewardRunDetail(input: {
   const activeQuestion = questions[0] ?? null;
   const activeGate = activeQuestion !== null ? classifyGateQuestion(activeQuestion) : null;
 
+  const hasPrototypeSteps = steps.some((step) => step.name.startsWith("prototype/"));
+  const prototypeSkipped =
+    prototype?.skipped === true ||
+    (executionPlan?.prototypeSkipped === true &&
+      activeGate?.kind !== "prototype" &&
+      !hasPrototypeSteps) ||
+    (prototype === null &&
+      executionPlan?.prototypeRequired !== true &&
+      activeGate?.kind !== "prototype" &&
+      !hasPrototypeSteps);
+
   const baseRef =
     report?.baseRef ??
     build?.baseRef ??
@@ -356,11 +409,13 @@ function parseChiefStewardRunDetail(input: {
   const phase = derivePhase({
     run: input.run,
     align,
+    prototype,
     design,
     build,
     report,
     activeGate,
     steps,
+    prototypeSkipped,
     designSkipped,
   });
 
@@ -421,6 +476,7 @@ function parseChiefStewardRunDetail(input: {
     steps,
     (name) =>
       name.startsWith("align/brief/") ||
+      name.startsWith("prototype/draft/") ||
       name.startsWith("development-review/") ||
       name.startsWith("design/tla/") ||
       name.startsWith("design/synthesis/"),
@@ -584,6 +640,7 @@ function parseChiefStewardRunDetail(input: {
     fallbackThreadIds: [
       ...Object.values(reassembled.stages).flatMap((stage) => stage?.sourceThreadIds ?? []),
       align?.threadId,
+      prototype?.threadId,
       ...(design?.threadIds ?? []),
       ...(build?.steps.map((entry) => entry.threadId) ?? []),
       report?.coderThreadId,
@@ -641,12 +698,14 @@ function parseChiefStewardRunDetail(input: {
     currentJourneyStage: phaseToJourneyStage(phase),
     plan,
     align,
+    prototype,
     design,
     build,
     report,
     result,
     executionPlan,
     effectiveTier,
+    prototypeSkipped,
     designSkipped,
     baseRef,
     baseCommitSha,

@@ -51,6 +51,7 @@ import {
   type StewardBuildViewPayload,
   type StewardDecisionOption,
   type StewardDesignViewPayload,
+  type StewardPrototypeViewPayload,
   type StewardReportViewPayload,
   type StewardViewStage,
 } from "../steward/stewardSchemas";
@@ -1007,6 +1008,7 @@ describe("Chief Steward Workbench", () => {
           requirement: REQUIREMENT,
           project: PROJECT_ROOT,
           requestedTier: "large",
+          prototypePolicy: "auto",
           fastMode: false,
           candidates: [gemini],
           team: {
@@ -2489,6 +2491,7 @@ describe("Chief Steward Workbench", () => {
         requirement: "Fast mode with heterogeneous backup",
         project: PROJECT_ROOT,
         requestedTier: "auto",
+        prototypePolicy: "auto",
         fastMode: true,
         candidates: [{ instanceId: "inst-2", model: "gemini-4-neon" }],
         team: {
@@ -2512,6 +2515,7 @@ describe("Chief Steward Workbench", () => {
         requirement: "Standard mode without backup pool",
         project: PROJECT_ROOT,
         requestedTier: "auto",
+        prototypePolicy: "auto",
         fastMode: false,
         team: {
           coder: { instanceId: "inst-1", model: "gpt-6.2-sol" },
@@ -3529,5 +3533,167 @@ describe("Chief Steward Workbench", () => {
       enCopy.prdInstallNewerVersionError.replace("{file}", CHIEF_STEWARD_BUNDLE.filename),
     );
     expect(inputsOf("saveDefinition")).toHaveLength(1);
+  });
+
+  it("gates coding behind the 5-step interactive prototype alignment stage with per-screen locking and annotations", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const screens = [
+      {
+        id: "list",
+        title: "留痕列表页",
+        summary: "按渠道、方向、状态筛选接口收发记录，失败推送支持人工补推。",
+        attachmentId: "att-proto-list-r1",
+        renderTitle: "[Prototype:list] 接口留痕: 留痕列表页",
+        height: 480,
+      },
+      {
+        id: "detail",
+        title: "报文详情抽屉",
+        summary: "展示脱敏后的请求/响应报文与历次补推轨迹。",
+        attachmentId: "att-proto-detail-r1",
+        renderTitle: "[Prototype:detail] 接口留痕: 报文详情抽屉",
+        height: 440,
+      },
+    ] as const;
+
+    const protoView: StewardPrototypeViewPayload = {
+      revision: 1,
+      maxRevisions: 4,
+      summary: "已生成 2 个核心页面原型，请逐页批注并锁定后再进入架构评审。",
+      screens: [...screens],
+      revisions: [
+        {
+          revision: 1,
+          summary: "R1 初稿",
+          screens: [...screens],
+        },
+      ],
+      lockedScreenIds: [],
+      approved: false,
+      threadId: STEWARD_THREAD,
+    };
+
+    const alignPayload: StewardAlignViewPayload = {
+      round: 1,
+      requirement: REQUIREMENT,
+      project: PROJECT_ROOT,
+      confirmed: true,
+      summary: "新建统一接口收发留痕管理界面",
+      goalPoints: ["留痕列表页", "报文详情抽屉"],
+      assumptions: [],
+      outOfScope: [],
+      plan: {
+        crossReview: true,
+        formalVerify: false,
+        verifyPlan: [],
+        rationale: "大需求先对齐设计图",
+        executionPlan: {
+          requestedTier: "large",
+          effectiveTier: "large",
+          floorTier: "large",
+          skipAlignConfirm: false,
+          prototypePolicy: "required",
+          prototypeRequired: true,
+          prototypeSkipped: false,
+          designSkipped: false,
+          decisionGateRequired: true,
+          activeReviewerIds: ["arch-a", "arch-b"],
+          crossReview: true,
+          formalVerify: false,
+          maxAuditCycles: 3,
+          escalated: false,
+        },
+      },
+      threadId: STEWARD_THREAD,
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      steps: [
+        ...viewSteps("align", 1, alignPayload, [STEWARD_THREAD]),
+        ...viewSteps("prototype", 1, protoView, [STEWARD_THREAD]),
+      ],
+      questions: [
+        question(
+          "prototype/confirm/1",
+          "prototype",
+          "交互设计图对齐确认（R1，共 2 页）",
+          ["approve", "revise_prototype", "cancel"],
+          {
+            revision: 1,
+            maxRevisions: 4,
+            summary: protoView.summary,
+            screens: [...screens],
+            lockedScreenIds: [],
+            threadId: STEWARD_THREAD,
+          },
+        ),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+    const wb = () => must(screen.container.querySelector("[data-steward-workbench]"));
+
+    const journeySteps = Array.from(wb().querySelectorAll("[data-steward-journey-step]")).map(
+      (el) => el.getAttribute("data-steward-journey-step"),
+    );
+    expect(journeySteps).toEqual(["align", "prototype", "design", "build", "report"]);
+    await expect.element(must(wb().querySelector("[data-steward-prototype-pane]"))).toBeVisible();
+
+    const approveBtn = () =>
+      must(wb().querySelector<HTMLButtonElement>("[data-steward-proto-approve]"));
+    const reviseBtn = () =>
+      must(wb().querySelector<HTMLButtonElement>("[data-steward-proto-revise]"));
+    const lockPageBtn = () =>
+      must(wb().querySelector<HTMLButtonElement>("[data-steward-proto-lock-page]"));
+    const lockAllBtn = () =>
+      must(wb().querySelector<HTMLButtonElement>("[data-steward-proto-lock-all]"));
+
+    expect(approveBtn().disabled).toBe(true);
+    expect(reviseBtn().disabled).toBe(true);
+
+    await userEvent.click(lockPageBtn());
+    expect(lockPageBtn().getAttribute("data-locked")).toBe("true");
+    await expect
+      .element(must(wb().querySelector("[data-steward-proto-locked-banner]")))
+      .toBeVisible();
+
+    const quickInput = must(
+      wb().querySelector<HTMLInputElement>("[data-steward-proto-quick-note-input]"),
+    );
+    await userEvent.fill(quickInput, "补推按钮需要二次确认弹窗");
+    await userEvent.click(
+      must(wb().querySelector<HTMLButtonElement>("[data-steward-proto-quick-note-submit]")),
+    );
+    expect(lockPageBtn().getAttribute("data-locked")).toBe("false");
+    expect(reviseBtn().disabled).toBe(false);
+    expect(approveBtn().disabled).toBe(true);
+
+    await userEvent.click(reviseBtn());
+    expect(inputsOf("answer")).toHaveLength(1);
+    expect(inputsOf("answer")[0]?.choice).toBe("revise_prototype");
+    expect(String(inputsOf("answer")[0]?.reason ?? "")).toContain("补推按钮需要二次确认弹窗");
+
+    const deleteNoteBtn = must(
+      wb().querySelector<HTMLButtonElement>(`button[aria-label="${enCopy.protoDeleteAnnotation}"]`),
+    );
+    await userEvent.click(deleteNoteBtn);
+    await userEvent.click(lockAllBtn());
+    expect(approveBtn().disabled).toBe(false);
+
+    await userEvent.click(approveBtn());
+    expect(inputsOf("answer")).toHaveLength(2);
+    expect(inputsOf("answer")[1]?.choice).toBe("approve");
+    expect(JSON.parse(String(inputsOf("answer")[1]?.reason))).toEqual({
+      lockedScreenIds: ["list", "detail"],
+    });
   });
 });

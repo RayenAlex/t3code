@@ -7,11 +7,21 @@ export const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
 export const CHIEF_STEWARD_LATEST_VERSION = 3;
 export const CHIEF_STEWARD_TEAM_CONFIG_KEY = "chief-steward/team-config/default";
 
-export const StewardViewStage = Schema.Literals(["plan", "align", "design", "build", "report"]);
+export const StewardViewStage = Schema.Literals([
+  "plan",
+  "align",
+  "prototype",
+  "design",
+  "build",
+  "report",
+]);
 export type StewardViewStage = typeof StewardViewStage.Type;
 
-export type StewardJourneyStage = "align" | "design" | "build" | "report";
+export type StewardJourneyStage = "align" | "prototype" | "design" | "build" | "report";
 export type StewardRunPhase = StewardJourneyStage | "done" | "cancelled";
+
+export const StewardPrototypePolicy = Schema.Literals(["auto", "required", "skip"]);
+export type StewardPrototypePolicy = typeof StewardPrototypePolicy.Type;
 
 export const StewardTier = Schema.Literals(["small", "medium", "large"]);
 export type StewardTier = typeof StewardTier.Type;
@@ -58,6 +68,9 @@ export const StewardExecutionPlan = Schema.Struct({
   floorTier: StewardTier,
   userDowngraded: Schema.optional(Schema.Boolean),
   skipAlignConfirm: Schema.Boolean,
+  prototypePolicy: Schema.optional(StewardPrototypePolicy),
+  prototypeRequired: Schema.optional(Schema.Boolean),
+  prototypeSkipped: Schema.optional(Schema.Boolean),
   designSkipped: Schema.Boolean,
   decisionGateRequired: Schema.Boolean,
   activeReviewerIds: Schema.Array(Schema.String),
@@ -159,6 +172,41 @@ export const StewardDecisionOption = Schema.Struct({
   description: Schema.String,
 });
 export type StewardDecisionOption = typeof StewardDecisionOption.Type;
+
+export const StewardPrototypeScreen = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  summary: Schema.optional(Schema.String),
+  attachmentId: Schema.String,
+  renderTitle: Schema.String,
+  height: Schema.Number,
+  locked: Schema.optional(Schema.Boolean),
+});
+export type StewardPrototypeScreen = typeof StewardPrototypeScreen.Type;
+
+export const StewardPrototypeRevision = Schema.Struct({
+  revision: Schema.Number,
+  summary: Schema.String,
+  screens: Schema.Array(StewardPrototypeScreen),
+  feedbackApplied: Schema.optional(Schema.Array(Schema.String)),
+  createdAtIso: Schema.optional(Schema.String),
+});
+export type StewardPrototypeRevision = typeof StewardPrototypeRevision.Type;
+
+export const StewardPrototypeViewPayload = Schema.Struct({
+  revision: Schema.Number,
+  maxRevisions: Schema.Number,
+  summary: Schema.String,
+  screens: Schema.Array(StewardPrototypeScreen),
+  revisions: Schema.optional(Schema.Array(StewardPrototypeRevision)),
+  lockedScreenIds: Schema.Array(Schema.String),
+  approved: Schema.Boolean,
+  skipped: Schema.optional(Schema.Boolean),
+  threadId: Schema.NullOr(Schema.String),
+  lockedAtIso: Schema.optional(Schema.String),
+  userNote: Schema.optional(Schema.String),
+});
+export type StewardPrototypeViewPayload = typeof StewardPrototypeViewPayload.Type;
 
 export const StewardDesignHighlight = Schema.Struct({
   title: Schema.String,
@@ -284,6 +332,7 @@ export const StewardReportViewPayload = Schema.Struct({
   uiScreenshots: Schema.optional(Schema.Array(StewardUiScreenshot)),
   uiVisualCheckStatus: Schema.optional(StewardUiVisualCheckStatus),
   uiScreenshotUnavailableReason: Schema.optional(Schema.NullOr(Schema.String)),
+  lockedPrototypes: Schema.optional(Schema.Array(StewardPrototypeScreen)),
   coderThreadId: Schema.optional(Schema.NullOr(Schema.String)),
   auditorThreadId: Schema.optional(Schema.NullOr(Schema.String)),
 });
@@ -315,8 +364,21 @@ export const StewardAlignQuestionData = Schema.Struct({
   baseRef: Schema.optional(Schema.String),
   startFromOrigin: Schema.optional(Schema.Boolean),
   skipAlignOverridden: Schema.optional(Schema.Boolean),
+  prototypePolicy: Schema.optional(StewardPrototypePolicy),
+  recommendedPrototypeRequired: Schema.optional(Schema.Boolean),
+  prototypeScreensHint: Schema.optional(Schema.Array(Schema.String)),
 });
 export type StewardAlignQuestionData = typeof StewardAlignQuestionData.Type;
+
+export const StewardPrototypeQuestionData = Schema.Struct({
+  revision: Schema.Number,
+  maxRevisions: Schema.Number,
+  summary: Schema.String,
+  screens: Schema.Array(StewardPrototypeScreen),
+  lockedScreenIds: Schema.optional(Schema.Array(Schema.String)),
+  threadId: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type StewardPrototypeQuestionData = typeof StewardPrototypeQuestionData.Type;
 
 export const StewardDecisionQuestionData = Schema.Struct({
   revision: Schema.Number,
@@ -357,6 +419,7 @@ export const StewardSignoffQuestionData = Schema.Struct({
   uiScreenshots: Schema.optional(Schema.Array(StewardUiScreenshot)),
   uiVisualCheckStatus: Schema.optional(StewardUiVisualCheckStatus),
   uiScreenshotUnavailableReason: Schema.optional(Schema.NullOr(Schema.String)),
+  lockedPrototypes: Schema.optional(Schema.Array(StewardPrototypeScreen)),
   coderThreadId: Schema.optional(Schema.NullOr(Schema.String)),
   auditorThreadId: Schema.optional(Schema.NullOr(Schema.String)),
 });
@@ -412,12 +475,18 @@ export type StewardRunResult = typeof StewardRunResult.Type;
 export const decodeStewardTeamConfigOption = Schema.decodeUnknownOption(StewardTeamConfig);
 export const decodeStewardPlanOption = Schema.decodeUnknownOption(StewardDynamicPlan);
 export const decodeStewardAlignViewOption = Schema.decodeUnknownOption(StewardAlignViewPayload);
+export const decodeStewardPrototypeViewOption = Schema.decodeUnknownOption(
+  StewardPrototypeViewPayload,
+);
 export const decodeStewardDesignViewOption = Schema.decodeUnknownOption(StewardDesignViewPayload);
 export const decodeStewardBuildViewOption = Schema.decodeUnknownOption(StewardBuildViewPayload);
 export const decodeStewardReportViewOption = Schema.decodeUnknownOption(StewardReportViewPayload);
 export const decodeStewardViewChunkOption = Schema.decodeUnknownOption(StewardViewChunk);
 export const decodeStewardAlignQuestionOption =
   Schema.decodeUnknownOption(StewardAlignQuestionData);
+export const decodeStewardPrototypeQuestionOption = Schema.decodeUnknownOption(
+  StewardPrototypeQuestionData,
+);
 export const decodeStewardDecisionQuestionOption = Schema.decodeUnknownOption(
   StewardDecisionQuestionData,
 );
