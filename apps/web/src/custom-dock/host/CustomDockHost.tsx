@@ -1,13 +1,15 @@
 import { Popover } from "@base-ui/react/popover";
 import { Tabs } from "@base-ui/react/tabs";
 import { toServerClock } from "@t3tools/client-runtime/clock";
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
-import type {
-  ScopedThreadRef,
-  ServerProvider,
-  UsageLimitSourceSnapshots,
+import {
+  EnvironmentId,
+  ThreadId,
+  type ScopedThreadRef,
+  type ServerProvider,
+  type UsageLimitSourceSnapshots,
 } from "@t3tools/contracts";
 import {
   Activity,
@@ -24,6 +26,8 @@ import { useStore } from "zustand";
 
 import { useComposerDraftStore } from "../../composerDraftStore";
 import { RenderErrorBoundary } from "../../components/RenderErrorBoundary";
+import { activeWorkflowPaneTab } from "../../components/workflows/workflowPane.logic";
+import type { WorkflowsSearch } from "../../components/workflows/WorkflowsPage";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { useNowMinute } from "../../hooks/useNowMinute";
@@ -31,7 +35,11 @@ import { observeResize } from "../../lib/observeResize";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type { AppRouter } from "../../router";
 import { useProject, useQuietThreadShell, useServerConfigs } from "../../state/entities";
-import { useEnvironmentProviders } from "../../state/environments";
+import {
+  useConnectedEnvironmentIds,
+  useEnvironmentProviders,
+  usePrimaryEnvironmentId,
+} from "../../state/environments";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadDetails } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -90,13 +98,59 @@ const PRD_DISCUSSION = "prd-discussion";
 const DRAWER = "t3-custom-dock-drawer";
 const COMPOSER_STACK = '[data-chat-composer-stack="true"]';
 
+type DockRouteMatch =
+  | { readonly surface: "thread"; readonly scope: ScopedThreadRef }
+  | {
+      readonly surface: "workflow";
+      readonly threadId: ThreadId;
+      readonly env: EnvironmentId | null;
+    };
+
+function resolveWorkflowRouteMatch(
+  routeId: string | undefined,
+  search: unknown,
+): Extract<DockRouteMatch, { readonly surface: "workflow" }> | null {
+  if (routeId !== "/_chat/workflows" || typeof search !== "object" || search === null) return null;
+  const workflowSearch = search as WorkflowsSearch;
+  if (
+    workflowSearch.definitions === true ||
+    workflowSearch.file !== undefined ||
+    workflowSearch.run === undefined
+  ) {
+    return null;
+  }
+  const tab = activeWorkflowPaneTab(workflowSearch);
+  if (tab === null || !("thread" in tab)) return null;
+  const env = tab.env ?? workflowSearch.env;
+  return {
+    surface: "workflow",
+    threadId: ThreadId.make(tab.thread),
+    env: env ? EnvironmentId.make(env) : null,
+  };
+}
+
+function sameDockRouteMatch(a: DockRouteMatch | null, b: DockRouteMatch | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a.surface !== b.surface) return false;
+  if (a.surface === "thread" && b.surface === "thread") {
+    return a.scope.environmentId === b.scope.environmentId && a.scope.threadId === b.scope.threadId;
+  }
+  if (a.surface === "workflow" && b.surface === "workflow") {
+    return a.threadId === b.threadId && a.env === b.env;
+  }
+  return false;
+}
+
 function threadRoute(router: AppRouter) {
-  let current: ScopedThreadRef | null = null;
+  let current: DockRouteMatch | null = null;
   return {
     read() {
-      const next = resolveThreadRouteRef(router.state.matches.at(-1)?.params ?? {});
-      if (current?.threadId !== next?.threadId || current?.environmentId !== next?.environmentId)
-        current = next;
+      const match = router.state.matches.at(-1);
+      const direct = resolveThreadRouteRef(match?.params ?? {});
+      const next: DockRouteMatch | null = direct
+        ? { surface: "thread", scope: direct }
+        : resolveWorkflowRouteMatch(match?.routeId, match?.search);
+      if (!sameDockRouteMatch(current, next)) current = next;
       return current;
     },
     subscribe(notify: () => void) {
@@ -868,13 +922,25 @@ function DockThread({
 
 function DockHostView({ router }: { readonly router: AppRouter }) {
   const [route] = useState(() => threadRoute(router));
-  const scope = useSyncExternalStore(route.subscribe, route.read, noRef);
+  const routeMatch = useSyncExternalStore(route.subscribe, route.read, noRef);
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const scope =
+    routeMatch === null
+      ? null
+      : routeMatch.surface === "thread"
+        ? routeMatch.scope
+        : (() => {
+            const environmentId =
+              routeMatch.env ?? primaryEnvironmentId ?? connectedEnvironmentIds[0] ?? null;
+            return environmentId ? scopeThreadRef(environmentId, routeMatch.threadId) : null;
+          })();
   const drawer = useStore(dockPreferences, (state) => state.drawerOpen);
   const composer = useStore(dockPreferences, (state) => state.composerBarEnabled);
   const collapsed = useStore(dockPreferences, (state) =>
     scope ? state.collapsedByThreadKey[threadKey(scope)] === true : false,
   );
-  const rightRail = useRightRailGeometry(scope !== null);
+  const rightRail = useRightRailGeometry(scope !== null, routeMatch?.surface === "workflow");
   const observeThread =
     scope !== null && (drawer || (composer && !collapsed) || rightRail !== null);
   return (

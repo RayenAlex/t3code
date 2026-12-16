@@ -1,6 +1,6 @@
 import { expect, it } from "vite-plus/test";
 
-import { computeRightRailGeometry } from "./RightRailTaskSlot";
+import { computeCanvasRightRailGeometry, computeRightRailGeometry } from "./RightRailTaskSlot";
 
 function element(metrics: {
   readonly offsetTop?: number;
@@ -54,4 +54,30 @@ it("falls back to null when vertical room or card width is too small", () => {
   expect(
     computeRightRailGeometry(narrowCard, element({ clientWidth: 1200, clientHeight: 900 })),
   ).toBeNull();
+});
+
+it("places the workflow right rail in the canvas right gutter when details card is absent", () => {
+  const canvas = {
+    clientHeight: 820,
+    getBoundingClientRect: () => ({ left: 220, right: 1620 }),
+  } as unknown as HTMLElement;
+  const composer = {
+    getBoundingClientRect: () => ({ left: 536, right: 1304 }),
+  } as unknown as HTMLElement;
+  expect(computeCanvasRightRailGeometry(canvas, composer)).toEqual({
+    container: canvas,
+    right: 16,
+    top: 16,
+    width: 280,
+    maxHeight: 788,
+  });
+
+  const narrowCanvas = {
+    clientHeight: 820,
+    getBoundingClientRect: () => ({ left: 220, right: 1120 }),
+  } as unknown as HTMLElement;
+  const wideComposer = {
+    getBoundingClientRect: () => ({ left: 260, right: 980 }),
+  } as unknown as HTMLElement;
+  expect(computeCanvasRightRailGeometry(narrowCanvas, wideComposer)).toBeNull();
 });

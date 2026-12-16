@@ -4,11 +4,17 @@ import {
   NodeId,
   PlanId,
   RunId,
+  WS_METHODS,
   type OrchestrationV2PlanArtifact,
+  type WorkflowRun,
+  type WorkflowRunDetail,
+  type WorkflowRunsSnapshot,
 } from "@t3tools/contracts";
-import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
+import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 import { StrictMode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -17,6 +23,8 @@ import "~/components/ChatView";
 import stylesheet from "~/index.css?inline";
 
 import {
+  answerRpc,
+  emitEnvironmentSettings,
   emitThreadEvent,
   ENVIRONMENT_ID,
   installFakeEnvironment,
@@ -318,4 +326,120 @@ it("keeps right-rail surfaces mounted across bar collapse and drawer toggles whi
   await act(() => dockPreferences.getState().setDrawerOpen(true));
   await expect.element(drawer.getByText(/Idle update 5/)).toBeVisible();
   expect(deriveSpy).toHaveBeenCalled();
+});
+
+it("shows task coordination in the workflow thread pane on wide and narrow viewports and clears it on back", async () => {
+  using _style = installStyles();
+  await page.viewport(1920, 960);
+  const preferences = dockPreferences.getState();
+  const prevDrawer = preferences.drawerOpen;
+  const prevComposer = preferences.composerBarEnabled;
+  using _restore = {
+    [Symbol.dispose]: () => {
+      preferences.setDrawerOpen(prevDrawer);
+      preferences.setComposerBarEnabled(prevComposer);
+    },
+  };
+  preferences.setDrawerOpen(false);
+  preferences.setComposerBarEnabled(true);
+
+  const thread = threadWithHistory("workflow-task-rail", 1);
+  const active = { ...thread.runs[0]!, status: "running" as const, completedAt: null };
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(DateTime.toEpochMillis(active.requestedAt));
+  const workflowRun: WorkflowRun = {
+    runId: "wf-run-1",
+    workflow: "chief-steward",
+    version: 2,
+    title: "Audit counterexamples",
+    status: "running",
+    detail: null,
+    result: null,
+    pauses: 0,
+    retired: false,
+    resumesAt: null,
+    parentRunId: null,
+    parentStep: null,
+    startedAt: "2026-12-16T00:00:00.000Z",
+    updatedAt: "2026-12-16T00:01:00.000Z",
+    endedAt: null,
+  };
+  const liveSnapshot: WorkflowRunsSnapshot = {
+    workflows: [{ name: "chief-steward", version: 2, triggers: [] }],
+    runs: [workflowRun],
+    questions: [],
+  };
+  const runDetail: WorkflowRunDetail = {
+    run: workflowRun,
+    steps: [
+      {
+        name: "build/ce tests/5",
+        kind: "agent",
+        status: "running",
+        attempts: 1,
+        detail: null,
+        threadId: thread.id,
+        environmentId: null,
+        result: null,
+        said: null,
+        startedAt: "2026-12-16T00:00:00.000Z",
+        endedAt: null,
+      },
+    ],
+    references: [],
+  };
+  using _liveRpc = answerRpc(WS_METHODS.workflowsSubscribe, () => Stream.succeed(liveSnapshot));
+  using _runRpc = answerRpc(WS_METHODS.workflowsGet, () => Effect.succeed(runDetail));
+  using _environment = installFakeEnvironment([{ ...thread, runs: [active] }]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  await act(() => emitEnvironmentSettings({ ...DEFAULT_SERVER_SETTINGS, workflowsEnabled: true }));
+
+  const paneParam = encodeURIComponent(JSON.stringify([{ thread: thread.id }]));
+  const router = getRouter(
+    createMemoryHistory({
+      initialEntries: [`/workflows?env=${ENVIRONMENT_ID}&run=wf-run-1&pane=${paneParam}`],
+    }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+
+  await expect
+    .element(screen.getByText("Answer 0 for workflow-task-rail.", { exact: false }))
+    .toBeVisible();
+
+  const plan: OrchestrationV2PlanArtifact = {
+    id: PlanId.make("workflow-task-plan"),
+    threadId: thread.id,
+    runId: active.id,
+    nodeId: NodeId.make("workflow-task-node"),
+    kind: "todo_list",
+    status: "active",
+    steps: [
+      { id: "ce-1", text: "Audit counterexample coverage", status: "completed" },
+      { id: "ce-2", text: "Harden zero-sleep assertions", status: "running" },
+    ],
+  };
+  await act(() => emitThreadEvent(thread.id, { type: "plan.updated", payload: plan }));
+
+  const rightCollapse = page.getByRole("button", { name: "Collapse task coordination" });
+  await expect.element(rightCollapse, { timeout: 3000 }).toBeVisible();
+  const rightCard = document.querySelector('[data-custom-dock-right-tasks="inline"]');
+  expect(rightCard).not.toBeNull();
+  await expect.element(page.getByRole("progressbar", { name: "1/2" })).toBeVisible();
+  await expect.element(page.getByText(/Harden zero-sleep assertions/).first()).toBeVisible();
+
+  await page.viewport(1280, 960);
+  const taskTrigger = page.getByRole("button", { name: "Open task coordination" });
+  await expect.element(taskTrigger, { timeout: 3000 }).toBeVisible();
+  await taskTrigger.click();
+  const popover = page.getByRole("dialog", { name: "Task coordination" });
+  await expect.element(popover.getByText("1/2", { exact: true })).toBeVisible();
+  await expect.element(popover.getByText(/Harden zero-sleep assertions/)).toBeVisible();
+
+  await page.viewport(1920, 960);
+  await page.getByRole("button", { name: /Back to run/ }).click();
+  await expect.element(rightCollapse).not.toBeInTheDocument();
+  expect(document.querySelector('[data-custom-dock-right-tasks="inline"]')).toBeNull();
 });
