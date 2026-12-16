@@ -1,4 +1,9 @@
-import type { EnvironmentId, WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
+import {
+  AuthFilesystemReadScope,
+  type EnvironmentId,
+  type WorkflowQuestion,
+  type WorkflowRun,
+} from "@t3tools/contracts";
 
 import { useWorkflowEnvironmentIds } from "../../../components/workflows/useWorkflowEnvironmentIds";
 import {
@@ -8,11 +13,13 @@ import {
 } from "../../../state/environments";
 import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
+import { useEnvironmentScope } from "../../../state/session";
 import { PRD_DISCUSSION_WORKFLOW_NAME } from "../schemas";
 import {
   CHIEF_STEWARD_LATEST_VERSION,
   CHIEF_STEWARD_WORKFLOW_NAME,
 } from "../steward/stewardSchemas";
+import { CHIEF_STEWARD_BUNDLE, workflowInstallStatus } from "../workflow/bundledWorkflow";
 
 export interface DiscussionEnvironmentState {
   readonly environments: ReadonlyArray<EnvironmentPresentation>;
@@ -27,6 +34,7 @@ export interface DiscussionEnvironmentState {
   readonly stewardInstalledVersion: number | null;
   readonly stewardCurrentInstalled: boolean;
   readonly stewardHasNewerVersion: boolean;
+  readonly stewardHasNewerTemplateRevision: boolean;
   readonly stewardNeedsUpgrade: boolean;
   readonly stewardRuns: ReadonlyArray<WorkflowRun>;
   readonly stewardOpenQuestions: ReadonlyArray<WorkflowQuestion>;
@@ -71,6 +79,12 @@ export function useDiscussionEnvironment(
       ? serverEnvironment.workflowsLive({ environmentId: activeEnvironmentId, input: {} })
       : null,
   );
+  const canReadDefinitions = useEnvironmentScope(activeEnvironmentId, AuthFilesystemReadScope);
+  const definitionQuery = useEnvironmentQuery(
+    workflowsEnabled && activeEnvironmentId !== null && canReadDefinitions
+      ? serverEnvironment.workflowDefinition({ environmentId: activeEnvironmentId, input: {} })
+      : null,
+  );
 
   const snapshot = live.data;
   const prdVersions = (snapshot?.workflows ?? [])
@@ -102,10 +116,16 @@ export function useDiscussionEnvironment(
   const stewardInstalledVersion = stewardVersions.length > 0 ? Math.max(...stewardVersions) : null;
   const stewardInstalled = stewardVersions.length > 0;
   const stewardCurrentInstalled = stewardVersions.includes(CHIEF_STEWARD_LATEST_VERSION);
-  const stewardHasNewerVersion =
+  const stewardInstall = workflowInstallStatus(definitionQuery.data, CHIEF_STEWARD_BUNDLE);
+  const stewardHasNewerMajor =
     stewardInstalledVersion !== null && stewardInstalledVersion > CHIEF_STEWARD_LATEST_VERSION;
+  const stewardHasNewerTemplateRevision =
+    !stewardHasNewerMajor && stewardInstall.sourceStatus === "newer";
+  const stewardHasNewerVersion = stewardHasNewerMajor || stewardHasNewerTemplateRevision;
   const stewardNeedsUpgrade =
-    stewardInstalled && !stewardCurrentInstalled && !stewardHasNewerVersion;
+    stewardInstalled &&
+    !stewardHasNewerVersion &&
+    (!stewardCurrentInstalled || stewardInstall.revisionOutdated);
   const stewardRuns = (snapshot?.runs ?? []).filter(
     (run) => run.workflow === CHIEF_STEWARD_WORKFLOW_NAME,
   );
@@ -127,6 +147,7 @@ export function useDiscussionEnvironment(
     stewardInstalledVersion,
     stewardCurrentInstalled,
     stewardHasNewerVersion,
+    stewardHasNewerTemplateRevision,
     stewardNeedsUpgrade,
     stewardRuns,
     stewardOpenQuestions,

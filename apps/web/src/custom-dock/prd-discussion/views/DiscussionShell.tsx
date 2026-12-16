@@ -373,6 +373,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                     ? "warning"
                     : mode === "steward" &&
                         (env.stewardNeedsUpgrade ||
+                          env.stewardHasNewerTemplateRevision ||
                           (env.stewardHasNewerVersion && !env.stewardCurrentInstalled))
                       ? "warning"
                       : modeInstalled
@@ -385,7 +386,8 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
                   : mode === "steward"
                     ? env.stewardNeedsUpgrade
                       ? copy.stewardHeaderBadgeUpgrade
-                      : env.stewardHasNewerVersion && !env.stewardCurrentInstalled
+                      : env.stewardHasNewerTemplateRevision ||
+                          (env.stewardHasNewerVersion && !env.stewardCurrentInstalled)
                         ? copy.stewardHeaderBadgeClientOutdated
                         : env.stewardInstalled
                           ? copy.stewardHeaderBadgeReady
@@ -547,6 +549,7 @@ export function DiscussionShell({ router }: { readonly router: AppRouter }) {
               stewardInstalled={env.stewardInstalled}
               stewardInstalledVersion={env.stewardInstalledVersion}
               stewardCurrentInstalled={env.stewardCurrentInstalled}
+              stewardHasNewerTemplateRevision={env.stewardHasNewerTemplateRevision}
               stewardNeedsUpgrade={env.stewardNeedsUpgrade}
               runs={env.stewardRuns}
               openQuestions={env.stewardOpenQuestions}

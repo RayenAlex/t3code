@@ -5,6 +5,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { type EnvironmentId, ThreadId } from "@t3tools/contracts";
 import {
+  AlertTriangle,
+  ArrowUpRight,
   CheckCircle2,
   Columns2,
   Lock,
@@ -132,6 +134,8 @@ function StewardPrototypeStudioInner({
   const copy = useDockCopy();
   const isRunStopped = runPhase === "cancelled";
   const isRunEnded = isRunStopped || runPhase === "done";
+  const hasMovedPastPrototype =
+    runPhase === "design" || runPhase === "build" || runPhase === "report" || runPhase === "done";
   const canAnswer = useAtomValue(
     serverEnvironment.answerWorkflowQuestion.permissionAtom(environmentId),
   );
@@ -368,6 +372,45 @@ function StewardPrototypeStudioInner({
           <p className="text-sm leading-relaxed text-muted-foreground">
             {copy.stewardProtoSkippedDesc}
           </p>
+        </div>
+      ) : displayedScreens.length === 0 && !isRunStopped && hasMovedPastPrototype ? (
+        <div
+          role="status"
+          data-steward-prototype-bypassed=""
+          className="flex flex-col gap-3 rounded-xl border border-warning/40 bg-warning/8 p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-base font-semibold text-foreground">
+              <AlertTriangle className="size-4 shrink-0 text-warning-foreground" />
+              <span>{copy.stewardProtoBypassedTitle}</span>
+            </div>
+            <Badge variant="warning">{copy.stewardProtoBypassedBadge}</Badge>
+          </div>
+          <p className="text-sm leading-relaxed text-muted-foreground">
+            {copy.stewardProtoBypassedDesc}
+          </p>
+          {environmentId !== null &&
+            activeStewardMember?.threadId !== null &&
+            activeStewardMember?.threadId !== undefined &&
+            onOpenThread !== undefined && (
+              <div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() =>
+                    onOpenThread({
+                      environmentId,
+                      threadId: activeStewardMember.threadId!,
+                      ...(runId !== null ? { runId } : {}),
+                    })
+                  }
+                >
+                  <ArrowUpRight className="size-3.5" />
+                  {copy.stewardLiveOpenThread}
+                </Button>
+              </div>
+            )}
         </div>
       ) : displayedScreens.length === 0 ? (
         <div

@@ -190,6 +190,7 @@ function PrdDiscussionPanel() {
                   !env.workflowsEnabled
                     ? "warning"
                     : env.stewardNeedsUpgrade ||
+                        env.stewardHasNewerTemplateRevision ||
                         (env.stewardHasNewerVersion && !env.stewardCurrentInstalled)
                       ? "warning"
                       : env.stewardInstalled
@@ -201,7 +202,8 @@ function PrdDiscussionPanel() {
                   ? copy.prdWorkflowsOffBadge
                   : env.stewardNeedsUpgrade
                     ? copy.stewardHeaderBadgeUpgrade
-                    : env.stewardHasNewerVersion && !env.stewardCurrentInstalled
+                    : env.stewardHasNewerTemplateRevision ||
+                        (env.stewardHasNewerVersion && !env.stewardCurrentInstalled)
                       ? copy.stewardHeaderBadgeClientOutdated
                       : env.stewardInstalled
                         ? copy.stewardHeaderBadgeReady

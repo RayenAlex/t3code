@@ -186,6 +186,25 @@ it.effect("steward updates preserve newer versions and edits made after inspecti
       assert.isTrue((yield* definitions.save(name, updated, expected)).changed);
       assert.isFalse((yield* definitions.save(name, current, expected)).changed);
       assert.equal(yield* fileSystem.readFileString(at(name)), updated);
+
+      const revTwo = `const CHIEF_STEWARD_TEMPLATE_REVISION = 2;\n${updated}`;
+      const revOne = `const CHIEF_STEWARD_TEMPLATE_REVISION = 1;\n${updated}`;
+      const revThree = `const CHIEF_STEWARD_TEMPLATE_REVISION = 3;\n${updated}`;
+      const updatedSha = bytesToHex(sha256(new TextEncoder().encode(updated)));
+      assert.isTrue((yield* definitions.save(name, revTwo, updatedSha)).changed);
+      const revTwoSha = bytesToHex(sha256(new TextEncoder().encode(revTwo)));
+
+      const legacyDowngrade = yield* definitions.save(name, updated, revTwoSha);
+      assert.isFalse(legacyDowngrade.changed);
+      assert.include(legacyDowngrade.problems[0]?.message ?? "", "revision 2 -> 0");
+
+      const revDowngrade = yield* definitions.save(name, revOne, revTwoSha);
+      assert.isFalse(revDowngrade.changed);
+      assert.include(revDowngrade.problems[0]?.message ?? "", "revision 2 -> 1");
+      assert.equal(yield* fileSystem.readFileString(at(name)), revTwo);
+
+      assert.isTrue((yield* definitions.save(name, revThree, revTwoSha)).changed);
+      assert.equal(yield* fileSystem.readFileString(at(name)), revThree);
     }).pipe(Effect.provide(runtime), Effect.scoped);
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

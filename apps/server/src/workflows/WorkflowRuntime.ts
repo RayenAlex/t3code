@@ -55,6 +55,13 @@ const LIST_RETRY = "30 seconds";
 // A leading dot is how a file is kept out: a draft being checked, an editor's swap file.
 // One name in the folder, never a path: the name is also the key a save and a removal go by.
 const DEFINITION_FILE = /^[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)$/;
+const CHIEF_STEWARD_TEMPLATE_REVISION = /\bCHIEF_STEWARD_TEMPLATE_REVISION\s*=\s*(\d+)\b/;
+const chiefStewardTemplateRevision = (source: string): number => {
+  const match = CHIEF_STEWARD_TEMPLATE_REVISION.exec(source);
+  if (match === null) return 0;
+  const parsed = Number.parseInt(match[1] ?? "0", 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+};
 const NAMING =
   "Name the file with letters, digits, dashes, underscores and dots, ending in .ts: for example release.ts.";
 
@@ -861,16 +868,49 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     }
     const problems = yield* wouldBreak((files) => files.set(name, definitions));
     if (problems.length > 0) return refusal(problems);
+    const currentFile = yield* fileSystem.readFile(file).pipe(
+      Effect.map((contents) => ({
+        sha256: bytesToHex(sha256(contents)),
+        source: new TextDecoder().decode(contents),
+      })),
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeed(null),
+      ),
+      Effect.result,
+    );
+    const previousChiefVersions = previous
+      .filter((definition) => definition.name === "chief-steward")
+      .map((definition) => definition.version);
+    const incomingChiefVersions = definitions
+      .filter((definition) => definition.name === "chief-steward")
+      .map((definition) => definition.version);
+    if (
+      previousChiefVersions.length > 0 &&
+      incomingChiefVersions.length > 0 &&
+      currentFile._tag === "Success" &&
+      currentFile.success !== null
+    ) {
+      const previousMax = Math.max(...previousChiefVersions);
+      const incomingMax = Math.max(...incomingChiefVersions);
+      if (incomingMax === previousMax) {
+        const previousRevision = chiefStewardTemplateRevision(currentFile.success.source);
+        const incomingRevision = chiefStewardTemplateRevision(source);
+        if (incomingRevision < previousRevision) {
+          return refusal([
+            {
+              file: name,
+              message: `Cannot downgrade chief-steward@${previousMax} (revision ${previousRevision} -> ${incomingRevision}). Update your client first.`,
+            },
+          ]);
+        }
+      }
+    }
     if (expectedSourceSha256 !== undefined) {
-      const current = yield* fileSystem.readFile(file).pipe(
-        Effect.map((contents) => bytesToHex(sha256(contents))),
-        Effect.catchIf(
-          (error) => error.reason._tag === "NotFound",
-          () => Effect.succeed(null),
-        ),
-        Effect.result,
-      );
-      if (current._tag === "Failure" || current.success !== expectedSourceSha256) {
+      if (
+        currentFile._tag === "Failure" ||
+        (currentFile.success?.sha256 ?? null) !== expectedSourceSha256
+      ) {
         return refusal([
           {
             file: name,

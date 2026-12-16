@@ -25,6 +25,8 @@ import {
 import { cn } from "../../../lib/utils";
 import { useDockCopy } from "../../host/panelContext";
 import type { PrdWorkflowStoreClient } from "../roles/roleLibraryStore";
+import { WorkflowInstallerCard } from "../views/WorkflowInstallerCard";
+import { CHIEF_STEWARD_BUNDLE } from "../workflow/bundledWorkflow";
 import { StewardAlignPane, type StewardProjectOption } from "./StewardAlignPane";
 import { StewardBuildPane } from "./StewardBuildPane";
 import { StewardDesignPane } from "./StewardDesignPane";
@@ -58,6 +60,7 @@ export interface StewardWorkbenchViewProps {
   readonly stewardInstalled: boolean;
   readonly stewardInstalledVersion: number | null;
   readonly stewardCurrentInstalled: boolean;
+  readonly stewardHasNewerTemplateRevision?: boolean | undefined;
   readonly stewardNeedsUpgrade: boolean;
   readonly runs: ReadonlyArray<WorkflowRun>;
   readonly openQuestions: ReadonlyArray<WorkflowQuestion>;
@@ -133,6 +136,7 @@ export function StewardWorkbenchView({
   stewardInstalled,
   stewardInstalledVersion,
   stewardCurrentInstalled,
+  stewardHasNewerTemplateRevision = false,
   stewardNeedsUpgrade,
   runs,
   openQuestions,
@@ -468,6 +472,25 @@ export function StewardWorkbenchView({
 
       <div className="min-h-0 flex-1 overflow-y-auto scrollbar-gutter-both p-5">
         <div className="mx-auto flex max-w-5xl flex-col gap-4">
+          {!isComposing &&
+            environmentId !== null &&
+            workflowsEnabled &&
+            (stewardNeedsUpgrade || stewardHasNewerTemplateRevision) && (
+              <div
+                data-steward-active-run-installer-banner=""
+                className="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning/8 px-4 py-3 text-sm"
+              >
+                <WorkflowInstallerCard
+                  environmentId={environmentId}
+                  workflowsEnabled={workflowsEnabled}
+                  installed={stewardInstalled}
+                  installedVersion={stewardInstalledVersion}
+                  target={CHIEF_STEWARD_BUNDLE}
+                  compact
+                />
+              </div>
+            )}
+
           {showStatusBanner && (
             <section
               role="status"

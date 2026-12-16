@@ -91,6 +91,15 @@ export const CHIEF_STEWARD_BUNDLE: BundledWorkflowSpec = {
   source: CHIEF_STEWARD_WORKFLOW_SOURCE,
 };
 
+const TEMPLATE_REVISION_RE = /\bCHIEF_STEWARD_TEMPLATE_REVISION\s*=\s*(\d+)\b/;
+
+export function workflowTemplateRevision(source: string): number {
+  const match = TEMPLATE_REVISION_RE.exec(source);
+  if (match === null) return 0;
+  const parsed = Number.parseInt(match[1] ?? "0", 10);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+}
+
 export function workflowSourceHash(source: string): string {
   return bytesToHex(sha256(new TextEncoder().encode(source)));
 }
@@ -116,15 +125,36 @@ export function workflowInstallStatus(
     target.id,
   );
   const latest = highestWorkflowVersion(target.targetVersions, target.id);
+  const installedRevision = file === undefined ? null : workflowTemplateRevision(file.source);
+  const bundledRevision = workflowTemplateRevision(target.source);
+  const sameVersionNewerRevision =
+    installedVersion !== null &&
+    latest !== null &&
+    installedVersion === latest &&
+    installedRevision !== null &&
+    installedRevision > bundledRevision;
+  const revisionOutdated =
+    installedVersion !== null &&
+    latest !== null &&
+    installedVersion === latest &&
+    installedRevision !== null &&
+    installedRevision < bundledRevision;
   const sourceStatus: "newer" | "unknown" | "current" | "different" =
-    installedVersion !== null && latest !== null && installedVersion > latest
+    (installedVersion !== null && latest !== null && installedVersion > latest) ||
+    sameVersionNewerRevision
       ? "newer"
       : file === undefined
         ? "unknown"
         : workflowSourceHash(file.source) === workflowSourceHash(target.source)
           ? "current"
           : "different";
-  return { installedVersion, sourceStatus } as const;
+  return {
+    installedVersion,
+    installedRevision,
+    bundledRevision,
+    revisionOutdated,
+    sourceStatus,
+  } as const;
 }
 
 export type WorkflowInstallInspection =

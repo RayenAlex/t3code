@@ -3535,6 +3535,138 @@ describe("Chief Steward Workbench", () => {
     expect(inputsOf("saveDefinition")).toHaveLength(1);
   });
 
+  it("flags same-version template revision drift during active runs and shows bypassed prototype state", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const legacyV3Source = CHIEF_STEWARD_WORKFLOW_SOURCE.replace(
+      /const CHIEF_STEWARD_TEMPLATE_REVISION = \d+;\n?/,
+      "",
+    );
+    const alignView: StewardAlignViewPayload = {
+      round: 1,
+      requirement: REQUIREMENT,
+      project: PROJECT_ROOT,
+      confirmed: true,
+      summary: "接口留痕管理页面",
+      goalPoints: ["统一留底页面"],
+      assumptions: [],
+      outOfScope: [],
+      plan: {
+        crossReview: true,
+        formalVerify: false,
+        verifyPlan: [],
+        rationale: "大需求先对齐设计图",
+        executionPlan: {
+          requestedTier: "large",
+          effectiveTier: "large",
+          floorTier: "large",
+          skipAlignConfirm: false,
+          prototypePolicy: "required",
+          prototypeRequired: true,
+          prototypeSkipped: false,
+          designSkipped: false,
+          decisionGateRequired: true,
+          activeReviewerIds: ["arch-a", "arch-b"],
+          crossReview: true,
+          formalVerify: false,
+          maxAuditCycles: 3,
+          escalated: false,
+        },
+      },
+      threadId: STEWARD_THREAD,
+    };
+    const run = makeRun("waiting", { detail: "decision/1" });
+    setScene({
+      run,
+      steps: [
+        ...viewSteps("align", 1, alignView, [STEWARD_THREAD]),
+        agentStep("prototype/draft/1", "running", STEWARD_THREAD),
+        agentStep("design/proposal/1/arch-a", "completed", STEWARD_THREAD),
+      ],
+      questions: [
+        question("decision/1", "decision", "架构拍板", ["opt-a"], {
+          kind: "decision",
+          summary: "架构拍板",
+          options: [],
+        }),
+      ],
+    });
+    hoisted.definitionFiles = {
+      ...emptyDefinitions(),
+      revision: 4,
+      files: [
+        {
+          name: CHIEF_STEWARD_BUNDLE.filename,
+          source: legacyV3Source,
+          workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
+          problems: [],
+        },
+      ],
+    };
+    appAtomRegistry.set(definitionTick, appAtomRegistry.get(definitionTick) + 1);
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: run.runId,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const header = () => must(shell().querySelector(":scope > header"));
+    expect(textOf(header())).toContain(enCopy.stewardHeaderBadgeUpgrade);
+    expect(textOf(header())).not.toContain(enCopy.stewardHeaderBadgeReady);
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-active-run-installer-banner]")))
+      .toBeVisible();
+
+    await userEvent.click(
+      must(
+        screen.container.querySelector<HTMLButtonElement>(
+          '[data-steward-journey-step="prototype"]',
+        ),
+      ),
+    );
+    await expect
+      .element(must(screen.container.querySelector("[data-steward-prototype-bypassed]")))
+      .toBeVisible();
+    expect(textOf(screen.container.querySelector("[data-steward-prototype-pane]"))).not.toContain(
+      enCopy.stewardProtoInProgressKicker,
+    );
+
+    const newerRevSource = CHIEF_STEWARD_WORKFLOW_SOURCE.replace(
+      /const CHIEF_STEWARD_TEMPLATE_REVISION = \d+;/,
+      "const CHIEF_STEWARD_TEMPLATE_REVISION = 99;",
+    );
+    hoisted.definitionFiles = {
+      ...emptyDefinitions(),
+      revision: 5,
+      files: [
+        {
+          name: CHIEF_STEWARD_BUNDLE.filename,
+          source: newerRevSource,
+          workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
+          problems: [],
+        },
+      ],
+    };
+    appAtomRegistry.set(definitionTick, appAtomRegistry.get(definitionTick) + 1);
+    await refresh();
+
+    expect(textOf(header())).toContain(enCopy.stewardHeaderBadgeClientOutdated);
+    expect(
+      must(
+        screen.container.querySelector<HTMLButtonElement>(
+          "[data-steward-active-run-installer-banner] [data-prd-install-workflow]",
+        ),
+      ).disabled,
+    ).toBe(true);
+  });
+
   it("gates coding behind the 5-step interactive prototype alignment stage with per-screen locking and annotations", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();

@@ -183,6 +183,7 @@ const WORKFLOW_NAME = "chief-steward";
 const WORKFLOW_VERSION = 1;
 const WORKFLOW_VERSION_V2 = 2;
 const WORKFLOW_VERSION_V3 = 3;
+const CHIEF_STEWARD_TEMPLATE_REVISION = 2;
 const INTERJECT_CHANNEL_PREFIX = "chief-steward:interject:";
 const VIEW_CHUNK_MAX_JSON_CHARS = 6_500;
 
