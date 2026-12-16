@@ -340,6 +340,44 @@ it.live(
     ),
 );
 
+it.live(
+  "reports a clear not-a-repository error when provisioning a worktree in a plain folder",
+  () =>
+    withGitRepo("launch-non-git-worktree-", ({ tmp }) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const plain = (yield* Path.Path).join(tmp, "plain-project");
+        yield* fs.makeDirectory(plain);
+        const fixture = makeLaunchFixture({ workspaceRoot: plain });
+        yield* Effect.gen(function* () {
+          const launches = yield* ThreadLaunch.ThreadLaunchService;
+          const launched = yield* launches.launch(
+            launchInput({
+              command: "command:launch:non-git-worktree",
+              thread: "thread:non-git-worktree",
+              message: "Run in worktree",
+              workspace: { type: "worktree", baseRef: "HEAD" },
+            }),
+          );
+          const settled = yield* preparationSettled(launched.threadId);
+          assert.equal(settled.runs[0]?.status, "failed");
+          const prepError = settled.turnItems.find(
+            (item) => item.type === "error" && item.title === "Workspace preparation failed",
+          );
+          assert.isDefined(prepError);
+          assert.equal(prepError!.type, "error");
+          if (prepError!.type === "error") {
+            assert.include(prepError!.failure.message, "is not a Git repository");
+            assert.notInclude(
+              prepError!.failure.message,
+              "Failed to resolve the VCS driver for this Git command",
+            );
+          }
+        }).pipe(Effect.provide(fixture.layer));
+      }),
+    ),
+);
+
 it.live("an agent's launch never starts work above the modes it asks for", () =>
   withGitRepo("launch-mode-ceiling-", ({ repo }) => {
     const fixture = makeLaunchFixture({ workspaceRoot: repo });

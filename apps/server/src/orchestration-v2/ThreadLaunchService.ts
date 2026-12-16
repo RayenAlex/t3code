@@ -812,6 +812,26 @@ const make = Effect.gen(function* () {
             uncapped: input.initialMessage?.scheduledTaskId !== undefined,
           })
           .pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+        if (taskPlan === null) {
+          const repositoryRoot = yield* git
+            .repositoryRoot(project.workspaceRoot)
+            .pipe(Effect.orElseSucceed(() => undefined));
+          if (repositoryRoot === null) {
+            const unusable = yield* checkpointStore
+              .isGitRepository(project.workspaceRoot)
+              .pipe(Effect.flip, Effect.option);
+            const attributes = {
+              projectId: project.id,
+              projectTitle: project.title,
+              workspaceRoot: project.workspaceRoot,
+            };
+            return yield* Effect.fail(
+              Option.isSome(unusable)
+                ? new ThreadLaunchRepositoryUnusableError({ ...attributes, cause: unusable.value })
+                : new ThreadLaunchNotRepositoryError(attributes),
+            ).pipe(Effect.mapError(mapError(input, "provision-worktree", threadId)));
+          }
+        }
         // A plain project folder has no branch of its own to fetch or start from.
         const projectIsRepository = taskPlan === null || taskPlan.projectIsRepository;
         if (runId !== null) {

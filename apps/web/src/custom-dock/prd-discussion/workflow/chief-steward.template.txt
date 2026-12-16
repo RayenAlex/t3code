@@ -3986,13 +3986,21 @@ function runGitInDir(cwd: string, args: ReadonlyArray<string>): string | null {
 function resolveBaseGitContextOnDisk(
   projectPath: string,
   requestedBaseRef: string,
-): { readonly baseRef: string; readonly initialBaseCommitSha: string | null } {
+): {
+  readonly baseRef: string;
+  readonly initialBaseCommitSha: string | null;
+  readonly isGitRepository?: boolean;
+} {
   const injected = (globalThis as unknown as {
     readonly __chiefStewardV2GitMock?: {
       readonly resolveBaseRef?: (
         project: string,
         baseRef: string,
-      ) => { readonly baseRef: string; readonly initialBaseCommitSha: string | null };
+      ) => {
+        readonly baseRef: string;
+        readonly initialBaseCommitSha: string | null;
+        readonly isGitRepository?: boolean;
+      };
     };
   }).__chiefStewardV2GitMock;
   if (injected && typeof injected.resolveBaseRef === "function") {
@@ -4000,6 +4008,17 @@ function resolveBaseGitContextOnDisk(
   }
 
   let baseRef = requestedBaseRef.trim() || DEFAULT_BASE_REF;
+  const fsMod = getNodeBuiltin("node:fs");
+  if (fsMod && typeof fsMod.existsSync === "function" && fsMod.existsSync(projectPath)) {
+    const insideWorkTree = runGitInDir(projectPath, ["rev-parse", "--is-inside-work-tree"]);
+    if (insideWorkTree?.trim() !== "true") {
+      return {
+        baseRef,
+        initialBaseCommitSha: null,
+        isGitRepository: false,
+      };
+    }
+  }
   if (baseRef === "HEAD") {
     const sym = runGitInDir(projectPath, ["symbolic-ref", "--short", "HEAD"]);
     const trimmedSym = sym ? sym.trim() : "";
@@ -4013,6 +4032,7 @@ function resolveBaseGitContextOnDisk(
   return {
     baseRef,
     initialBaseCommitSha: isValidGitSha(sha) ? sha : null,
+    isGitRepository: true,
   };
 }
 
@@ -5215,6 +5235,11 @@ function createChiefStewardWorkflow(
           Effect.sync(() => {
             const startedAtMs = Date.now();
             const gitBase = resolveBaseGitContextOnDisk(config.project, config.baseRef);
+            if (gitBase.isGitRepository === false) {
+              throw new Error(
+                `项目目录「${config.project}」不是 Git 仓库，无法为大总管创建隔离 worktree 分支。请先在该目录执行 git init 并提交初始 commit 后重试。`,
+              );
+            }
             return {
               startedAtMs,
               startedAtIso: new Date(startedAtMs).toISOString(),
