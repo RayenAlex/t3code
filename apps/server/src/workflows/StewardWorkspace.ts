@@ -179,16 +179,28 @@ const listRegisteredWorktrees = Effect.fn("StewardWorkspace.listRegisteredWorktr
   cwd: string,
 ) {
   const pathService = yield* Path.Path;
-  const listed = yield* runGit({
+  const framed = yield* runGit({
     cwd,
     args: ["worktree", "list", "--porcelain", "-z"],
     readOnly: true,
   });
+  // Pre-2.36 Git rejects `worktree list -z` with usage exit 129; retry line-framed porcelain output.
+  const usedPlainFallback = framed.code === 129;
+  const listed = usedPlainFallback
+    ? yield* runGit({
+        cwd,
+        args: ["worktree", "list", "--porcelain"],
+        readOnly: true,
+      })
+    : framed;
   if (listed.code !== 0 || listed.stdoutTruncated) {
     return yield* failClosed(`Git worktree isolation is unavailable for ${cwd}.`);
   }
+  const stdout = usedPlainFallback
+    ? listed.stdout.replaceAll("\r\n", "\n").replaceAll("\n", "\0")
+    : listed.stdout;
   const records: Array<WorktreeRecord> = [];
-  for (const record of listed.stdout.split("\0\0")) {
+  for (const record of stdout.split("\0\0")) {
     const [header, ...fields] = record.split("\0");
     if (!header?.startsWith("worktree ")) continue;
     const worktreePath = header.slice("worktree ".length);
@@ -447,7 +459,7 @@ const isPathAbandonedCore = Effect.fn("StewardWorkspace.isPathAbandonedCore")(fu
   return false;
 });
 
-const verifyStewardWorkspaceCore = Effect.fn("StewardWorkspace.verifyStewardWorkspaceCore")(
+export const verifyStewardWorkspaceCore = Effect.fn("StewardWorkspace.verifyStewardWorkspaceCore")(
   function* (
     input: VerifyStewardWorkspaceInput,
   ): Effect.fn.Return<

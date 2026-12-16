@@ -18,6 +18,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -35,6 +36,7 @@ import {
   forkStewardWorkspace,
   readStewardSnapshot,
   verifyStewardWorkspace,
+  verifyStewardWorkspaceCore,
 } from "./StewardWorkspace.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import { WorkflowAgents } from "./WorkflowAgents.ts";
@@ -428,6 +430,111 @@ it.live(
           verifyStewardWorkspace({ projectRoot: repoA, worktreePath: wtA }),
         );
         assert.match(detachedErr.reason, /detached HEAD/);
+      }),
+    ).pipe(Effect.provide(testLayer)),
+);
+
+it.live(
+  "verifyStewardWorkspaceCore falls back to line-framed worktree list when pre-2.36 Git exits 129 on -z",
+  () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const realRunner = yield* ProcessRunner.ProcessRunner;
+        const repo = path.join(tmp, "repo");
+        const sha = yield* initRepo(repo);
+        const realRepo = yield* fs.realPath(repo);
+        const wt = path.join(tmp, "worktrees", "repo", "wt-old-git");
+        yield* fs.makeDirectory(path.dirname(wt), { recursive: true });
+        yield* git(repo, ["worktree", "add", "-b", "chief-steward/old-git", wt, sha]);
+
+        const listCalls: Array<ReadonlyArray<string>> = [];
+        const pre236Runner = Layer.succeed(
+          ProcessRunner.ProcessRunner,
+          ProcessRunner.ProcessRunner.of({
+            run: (input) => {
+              const worktreeIdx = input.args.indexOf("worktree");
+              if (
+                input.command === "git" &&
+                worktreeIdx >= 0 &&
+                input.args[worktreeIdx + 1] === "list"
+              ) {
+                listCalls.push(input.args.slice(worktreeIdx));
+                if (input.args.includes("-z")) {
+                  return Effect.succeed({
+                    stdout: "",
+                    stderr: "error: unknown switch `z'\n",
+                    code: ChildProcessSpawner.ExitCode(129),
+                    timedOut: false,
+                    stdoutTruncated: false,
+                    stderrTruncated: false,
+                    stdoutInvalidUtf8: false,
+                    stderrInvalidUtf8: false,
+                  });
+                }
+              }
+              return realRunner.run(input);
+            },
+          }),
+        );
+
+        const verified = yield* verifyStewardWorkspaceCore({
+          projectRoot: repo,
+          worktreePath: wt,
+          expectedBranch: "chief-steward/old-git",
+          requireClean: true,
+        }).pipe(Effect.provide(pre236Runner));
+
+        assert.strictEqual(verified.sha, sha);
+        assert.strictEqual(verified.clean, true);
+        assert.strictEqual(verified.branch, "chief-steward/old-git");
+        assert.strictEqual(verified.projectRoot, realRepo);
+        assert.strictEqual(yield* fs.realPath(verified.worktreePath), yield* fs.realPath(wt));
+        assert.deepStrictEqual(listCalls, [
+          ["worktree", "list", "--porcelain", "-z"],
+          ["worktree", "list", "--porcelain"],
+          ["worktree", "list", "--porcelain", "-z"],
+          ["worktree", "list", "--porcelain"],
+        ]);
+
+        const nonUsageCalls: Array<ReadonlyArray<string>> = [];
+        const failingRunner = Layer.succeed(
+          ProcessRunner.ProcessRunner,
+          ProcessRunner.ProcessRunner.of({
+            run: (input) => {
+              const worktreeIdx = input.args.indexOf("worktree");
+              if (
+                input.command === "git" &&
+                worktreeIdx >= 0 &&
+                input.args[worktreeIdx + 1] === "list"
+              ) {
+                nonUsageCalls.push(input.args.slice(worktreeIdx));
+                return Effect.succeed({
+                  stdout: "",
+                  stderr: "fatal: not a git repository\n",
+                  code: ChildProcessSpawner.ExitCode(128),
+                  timedOut: false,
+                  stdoutTruncated: false,
+                  stderrTruncated: false,
+                  stdoutInvalidUtf8: false,
+                  stderrInvalidUtf8: false,
+                });
+              }
+              return realRunner.run(input);
+            },
+          }),
+        );
+
+        const err = yield* Effect.flip(
+          verifyStewardWorkspaceCore({
+            projectRoot: repo,
+            worktreePath: wt,
+            expectedBranch: "chief-steward/old-git",
+          }).pipe(Effect.provide(failingRunner)),
+        );
+        assert.match(err.reason, /Git worktree isolation is unavailable/);
+        assert.deepStrictEqual(nonUsageCalls, [["worktree", "list", "--porcelain", "-z"]]);
       }),
     ).pipe(Effect.provide(testLayer)),
 );
