@@ -3884,7 +3884,7 @@ export const layerWsRpc = (
             });
           }
           if (input.workflow === CHIEF_STEWARD_WORKFLOW_NAME) {
-            if (input.version !== undefined && ![1, 2, 3].includes(input.version)) {
+            if (input.version !== undefined && ![1, 2, 3, 4].includes(input.version)) {
               return yield* new WorkflowRequestError({ message: "Unsupported steward version." });
             }
             if (!currentSession.scopes.includes(AuthSourceControlWriteScope)) {
