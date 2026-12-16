@@ -3,6 +3,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import { type AssetResource, type EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { useLocale } from "gt-react";
 import {
@@ -47,6 +48,7 @@ import type {
   StewardDeliveredFile,
   StewardPrototypeScreen,
   StewardReportViewPayload,
+  StewardSliceStatus,
   StewardUiScreenshot,
   StewardUiVisualCheckStatus,
 } from "./stewardSchemas";
@@ -92,6 +94,29 @@ const REPORT_MICRO_COPY = {
     catConfig: "config",
   },
 } as const;
+
+function reportSliceStatusLabel(
+  status: StewardSliceStatus,
+  copy: ReturnType<typeof useDockCopy>,
+): {
+  readonly label: string;
+  readonly variant: "success" | "info" | "secondary" | "error" | "warning";
+} {
+  switch (status) {
+    case "completed":
+      return { label: copy.stewardBuildSliceStatusCompleted, variant: "success" };
+    case "waived":
+      return { label: copy.stewardBuildSliceStatusWaived, variant: "warning" };
+    case "running":
+      return { label: copy.stewardBuildSliceStatusRunning, variant: "info" };
+    case "pending":
+      return { label: copy.stewardBuildSliceStatusPending, variant: "secondary" };
+    case "failed":
+      return { label: copy.stewardBuildSliceStatusFailed, variant: "error" };
+    case "rolled_back":
+      return { label: copy.stewardBuildSliceStatusRolledBack, variant: "warning" };
+  }
+}
 
 function extractFailure(result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
@@ -274,7 +299,12 @@ export function StewardReportPane({
   });
 
   const scopeKey = `${activeGate?.question.runId ?? runId ?? "none"}:${reportView?.branch ?? "none"}`;
+  const signoffQuestionKey =
+    activeGate?.kind === "signoff"
+      ? `${activeGate.question.runId}:${activeGate.question.name}`
+      : "none";
   const [trackedScopeKey, setTrackedScopeKey] = useState(scopeKey);
+  const [trackedSignoffQuestionKey, setTrackedSignoffQuestionKey] = useState(signoffQuestionKey);
   const [showFiles, setShowFiles] = useState(false);
   const [fileFilter, setFileFilter] = useState<FileFilterKind>("all");
   const [expandedFilePath, setExpandedFilePath] = useState<string | null>(null);
@@ -290,6 +320,7 @@ export function StewardReportPane({
 
   if (trackedScopeKey !== scopeKey) {
     setTrackedScopeKey(scopeKey);
+    setTrackedSignoffQuestionKey(signoffQuestionKey);
     setShowFiles(false);
     setFileFilter("all");
     setExpandedFilePath(null);
@@ -301,6 +332,11 @@ export function StewardReportPane({
     setShowLockedProtoPreview(false);
     setHandoffBusy(false);
     setBusy(false);
+    setError(null);
+  } else if (trackedSignoffQuestionKey !== signoffQuestionKey) {
+    setTrackedSignoffQuestionKey(signoffQuestionKey);
+    setReworkComposerOpen(false);
+    setReworkReason("");
     setError(null);
   }
 
@@ -487,6 +523,32 @@ export function StewardReportPane({
       ? parseUnifiedDiffLines(patchSource.diff)
       : [];
 
+  const signoffQuestionView =
+    activeGate?.kind === "signoff" ? readWorkflowQuestion(activeGate.question) : null;
+  const signoffChoicesByValue = new Map(
+    (signoffQuestionView?.choices ?? []).map((choice) => [choice.value, choice] as const),
+  );
+  const allowsSignoffChoice = (
+    choice:
+      | "accept_pr"
+      | "accept_local"
+      | "cancel"
+      | "confirm_deliver"
+      | "abort"
+      | "request_rework",
+  ): boolean => signoffChoicesByValue.has(choice);
+  const reworkRequiresReason = signoffChoicesByValue.get("request_rework")?.requireReason === true;
+
+  const lateInterjections =
+    activeGate?.kind === "signoff" ? (activeGate.data?.lateInterjections ?? []) : [];
+  const isLateSignoff =
+    activeGate?.kind === "signoff" &&
+    (lateInterjections.length > 0 ||
+      activeGate.question.name.includes("/late-check") ||
+      ((signoffChoicesByValue.has("confirm_deliver") || signoffChoicesByValue.has("abort")) &&
+        !signoffChoicesByValue.has("accept_pr") &&
+        !signoffChoicesByValue.has("accept_local")));
+
   const handleSignoff = async (
     choice:
       | "accept_pr"
@@ -497,18 +559,31 @@ export function StewardReportPane({
       | "request_rework",
     reason?: string,
   ) => {
-    if (busy || environmentId === null || activeGate?.kind !== "signoff" || !canAnswer) return;
+    const choiceMeta = signoffChoicesByValue.get(choice);
+    if (
+      busy ||
+      environmentId === null ||
+      activeGate?.kind !== "signoff" ||
+      !canAnswer ||
+      choiceMeta === undefined
+    ) {
+      return;
+    }
+    const trimmedReason = reason?.trim() ?? "";
+    if (choiceMeta.requireReason && trimmedReason === "") {
+      setError(copy.stewardReportReworkReasonRequired);
+      return;
+    }
     setBusy(true);
     setError(null);
     onSignoffSubmittingChange?.(true);
-    const trimmedReason = reason?.trim();
     const result = await answerQuestion({
       environmentId,
       input: {
         runId: activeGate.question.runId,
         name: activeGate.question.name,
         choice,
-        ...(trimmedReason ? { reason: trimmedReason } : {}),
+        ...(trimmedReason !== "" ? { reason: trimmedReason } : {}),
       },
     });
     setBusy(false);
@@ -524,8 +599,6 @@ export function StewardReportPane({
     }
   };
 
-  const lateInterjections =
-    activeGate?.kind === "signoff" ? (activeGate.data?.lateInterjections ?? []) : [];
   const keyedLateInterjections = keyDeduplicatedList(lateInterjections);
 
   const advisoryNotes =
@@ -536,6 +609,21 @@ export function StewardReportPane({
         : [];
   const keyedAdvisoryNotes = keyDeduplicatedList(advisoryNotes);
   const keyedResidualRisks = keyDeduplicatedList(reportView?.residualRisks ?? []);
+  const reportSlices =
+    reportView?.slices && reportView.slices.length > 0
+      ? reportView.slices
+      : activeGate?.kind === "signoff"
+        ? (activeGate.data?.slices ?? [])
+        : [];
+  const isPartialDelivery =
+    reportView?.partialDelivery === true ||
+    (activeGate?.kind === "signoff" && activeGate.data?.partialDelivery === true);
+  const waivedFindings =
+    reportView?.waivedFindings && reportView.waivedFindings.length > 0
+      ? reportView.waivedFindings
+      : activeGate?.kind === "signoff"
+        ? (activeGate.data?.waivedFindings ?? [])
+        : [];
 
   const effectiveLockedPrototypes =
     lockedPrototypes && lockedPrototypes.length > 0
@@ -677,6 +765,11 @@ export function StewardReportPane({
               {reportView.delivered ? copy.stewardReportDeliveredKicker : copy.stewardReportKicker}
             </span>
             <div className="flex flex-wrap items-center gap-2">
+              {isPartialDelivery && (
+                <Badge variant="warning" data-steward-partial-delivery-badge="">
+                  {copy.stewardReportPartialBadge}
+                </Badge>
+              )}
               {uiVisualCheckStatus === "verified_browser" && (
                 <Badge variant="info" data-steward-ui-visual-badge="verified">
                   {copy.stewardReportUiVerifiedBadge}
@@ -709,6 +802,55 @@ export function StewardReportPane({
               </Badge>
             </div>
           </div>
+
+          {isPartialDelivery && (
+            <div
+              role="status"
+              data-steward-partial-delivery-banner=""
+              className="flex flex-col gap-2.5 rounded-xl border border-warning/45 bg-warning/10 p-4"
+            >
+              <div className="flex items-center gap-2 text-sm font-semibold text-warning-foreground">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>{copy.stewardReportPartialTitle}</span>
+              </div>
+              <p className="text-xs leading-relaxed text-foreground">
+                {copy.stewardReportPartialDesc}
+              </p>
+              {reportSlices.length > 0 && (
+                <div className="flex flex-col gap-1.5">
+                  {reportSlices.map((slice) => {
+                    const statusInfo = reportSliceStatusLabel(slice.status, copy);
+                    const sha = (slice.checkpointSha ?? slice.commitSha)?.slice(0, 7) ?? null;
+                    return (
+                      <div
+                        key={slice.id}
+                        data-steward-report-slice={slice.id}
+                        data-slice-status={slice.status}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <Badge size="sm" variant="outline">
+                            <span className="font-mono">{slice.id}</span>
+                          </Badge>
+                          <span className="font-medium text-foreground">{slice.title}</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {sha !== null && (
+                            <Badge size="sm" variant="outline">
+                              <span className="font-mono">{sha}</span>
+                            </Badge>
+                          )}
+                          <Badge size="sm" variant={statusInfo.variant}>
+                            {statusInfo.label}
+                          </Badge>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {reportView.trustCards.map((card) => (
@@ -915,19 +1057,26 @@ export function StewardReportPane({
                     {copy.stewardReportVisualMissingBadge}
                   </Badge>
                 </div>
-                {activeGate?.kind === "signoff" && lateInterjections.length === 0 && (
-                  <Button
-                    type="button"
-                    size="xs"
-                    variant="outline"
-                    data-steward-visual-recapture=""
-                    disabled={!canAnswer || busy}
-                    onClick={() => void handleSignoff("request_rework")}
-                  >
-                    <RotateCcw className="size-3.5" />
-                    {copy.stewardReportVisualRecaptureBtn}
-                  </Button>
-                )}
+                {activeGate?.kind === "signoff" &&
+                  !isLateSignoff &&
+                  allowsSignoffChoice("request_rework") && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      data-steward-visual-recapture=""
+                      disabled={!canAnswer || busy}
+                      onClick={() =>
+                        void handleSignoff(
+                          "request_rework",
+                          copy.stewardReportVisualRecaptureReason,
+                        )
+                      }
+                    >
+                      <RotateCcw className="size-3.5" />
+                      {copy.stewardReportVisualRecaptureBtn}
+                    </Button>
+                  )}
               </div>
 
               <p className="text-xs leading-relaxed text-foreground">
@@ -959,25 +1108,88 @@ export function StewardReportPane({
             </div>
           )}
 
-          {keyedResidualRisks.length > 0 && (
+          {(keyedResidualRisks.length > 0 || waivedFindings.length > 0) && (
             <div
               data-steward-residual-risks=""
-              className="flex flex-col gap-2 rounded-xl border border-warning/40 bg-warning/8 p-3.5 text-sm"
+              className="flex flex-col gap-2.5 rounded-xl border border-warning/40 bg-warning/8 p-3.5 text-sm"
             >
               <div className="flex items-center gap-1.5 font-semibold text-warning-foreground">
                 <AlertTriangle className="size-4 shrink-0" />
                 <span>
                   {copy.stewardReportResidualRisksTitle.replace(
                     "{count}",
-                    String(keyedResidualRisks.length),
+                    String(keyedResidualRisks.length + waivedFindings.length),
                   )}
                 </span>
               </div>
-              <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground">
-                {keyedResidualRisks.map((item) => (
-                  <li key={item.key}>{item.text}</li>
-                ))}
-              </ul>
+              {keyedResidualRisks.length > 0 && (
+                <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground">
+                  {keyedResidualRisks.map((item) => (
+                    <li key={item.key}>{item.text}</li>
+                  ))}
+                </ul>
+              )}
+              {waivedFindings.length > 0 && (
+                <div
+                  data-steward-waived-findings=""
+                  className="flex flex-col gap-1.5 border-t border-warning/30 pt-2.5"
+                >
+                  <span className="text-xs font-semibold text-warning-foreground">
+                    {copy.stewardReportWaivedTitle.replace(
+                      "{count}",
+                      String(waivedFindings.length),
+                    )}
+                  </span>
+                  <div className="flex flex-col gap-1.5">
+                    {waivedFindings.map((entry) => {
+                      const findingId = "finding" in entry ? entry.finding.id : entry.id;
+                      const findingSliceId =
+                        "finding" in entry
+                          ? (entry.waivedInSliceId ?? entry.finding.sliceId)
+                          : entry.sliceId;
+                      const findingContractId =
+                        "finding" in entry ? entry.finding.contractId : entry.contractId;
+                      const findingSummary =
+                        "finding" in entry ? entry.finding.summary : entry.summary;
+                      const reasonText = (
+                        "finding" in entry
+                          ? entry.waiverReason
+                          : (entry.waiveReason ?? entry.waiverReason ?? entry.reason ?? "")
+                      ).trim();
+                      return (
+                        <div
+                          key={findingId}
+                          data-steward-waived-finding={findingId}
+                          className="flex flex-col gap-1 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge size="sm" variant="outline">
+                              <span className="font-mono">{findingId}</span>
+                            </Badge>
+                            {findingSliceId && (
+                              <Badge size="sm" variant="secondary">
+                                <span className="font-mono">{findingSliceId}</span>
+                              </Badge>
+                            )}
+                            {findingContractId && (
+                              <Badge size="sm" variant="outline">
+                                <span className="font-mono">{findingContractId}</span>
+                              </Badge>
+                            )}
+                            <span className="font-medium text-foreground">{findingSummary}</span>
+                          </div>
+                          <p className="text-2xs leading-relaxed text-muted-foreground">
+                            {copy.stewardReportWaivedReasonLabel.replace(
+                              "{reason}",
+                              reasonText !== "" ? reasonText : copy.stewardReportWaivedNoReason,
+                            )}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1295,43 +1507,65 @@ export function StewardReportPane({
 
           {error !== null && <div className="text-sm text-destructive">{error}</div>}
 
-          {reworkComposerOpen && activeGate?.kind === "signoff" && (
-            <div
-              data-steward-rework-composer=""
-              className="flex flex-col gap-2.5 rounded-xl border border-warning/40 bg-warning/8 p-3.5"
-            >
-              <Textarea
-                value={reworkReason}
-                onChange={(event) => setReworkReason(event.target.value)}
-                rows={3}
-                disabled={!canAnswer || busy}
-                placeholder={copy.stewardReportReworkPlaceholder}
-                data-steward-rework-input=""
-              />
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  onClick={() => setReworkComposerOpen(false)}
-                >
-                  {copy.cancel}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="default"
-                  data-steward-rework-submit=""
+          {reworkComposerOpen &&
+            activeGate?.kind === "signoff" &&
+            allowsSignoffChoice("request_rework") && (
+              <div
+                data-steward-rework-composer=""
+                className="flex flex-col gap-2.5 rounded-xl border border-warning/40 bg-warning/8 p-3.5"
+              >
+                <Textarea
+                  value={reworkReason}
+                  onChange={(event) => {
+                    setReworkReason(event.target.value);
+                    setError(null);
+                  }}
+                  rows={3}
                   disabled={!canAnswer || busy}
-                  onClick={() => void handleSignoff("request_rework", reworkReason)}
-                >
-                  <RotateCcw className="size-3.5" />
-                  {copy.stewardReportReworkSubmitBtn}
-                </Button>
+                  placeholder={
+                    reworkRequiresReason
+                      ? copy.stewardReportReworkPlaceholderRequired
+                      : copy.stewardReportReworkPlaceholder
+                  }
+                  data-steward-rework-input=""
+                />
+                {reworkRequiresReason && reworkReason.trim() === "" && (
+                  <p
+                    data-steward-rework-reason-required=""
+                    className="text-xs text-warning-foreground"
+                  >
+                    {copy.stewardReportReworkReasonRequired}
+                  </p>
+                )}
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      setReworkComposerOpen(false);
+                      setError(null);
+                    }}
+                  >
+                    {copy.cancel}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="default"
+                    data-steward-rework-submit=""
+                    disabled={
+                      !canAnswer || busy || (reworkRequiresReason && reworkReason.trim() === "")
+                    }
+                    onClick={() => void handleSignoff("request_rework", reworkReason)}
+                  >
+                    <RotateCcw className="size-3.5" />
+                    {copy.stewardReportReworkSubmitBtn}
+                  </Button>
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
           {(activeGate?.kind === "signoff" ||
             (onHandOffToChat !== undefined && effectiveRunId !== null)) && (
@@ -1362,89 +1596,120 @@ export function StewardReportPane({
 
               {activeGate?.kind === "signoff" && (
                 <div className="flex flex-wrap items-center justify-end gap-2">
-                  {lateInterjections.length > 0 ? (
+                  {isLateSignoff ? (
                     <>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={!canAnswer || busy}
-                        onClick={() => void handleSignoff("abort")}
-                      >
-                        {copy.stewardReportCancelBtn}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-steward-signoff-rework-late=""
-                        disabled={!canAnswer || busy}
-                        onClick={() => void handleSignoff("request_rework")}
-                      >
-                        <RotateCcw className="size-3.5" />
-                        {copy.stewardReportRequestReworkLateBtn}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="default"
-                        variant="default"
-                        disabled={!canAnswer || busy}
-                        onClick={() => void handleSignoff("confirm_deliver")}
-                      >
-                        {busy ? copy.stewardSubmittingGate : copy.stewardReportConfirmLateBtn}
-                      </Button>
+                      {allowsSignoffChoice("abort") && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-steward-signoff-abort=""
+                          disabled={!canAnswer || busy}
+                          onClick={() => void handleSignoff("abort")}
+                        >
+                          {copy.stewardReportCancelBtn}
+                        </Button>
+                      )}
+                      {allowsSignoffChoice("request_rework") && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-steward-signoff-rework-late=""
+                          disabled={!canAnswer || busy}
+                          onClick={() => {
+                            const next = !reworkComposerOpen;
+                            if (
+                              next &&
+                              reworkReason.trim() === "" &&
+                              lateInterjections.length > 0
+                            ) {
+                              setReworkReason(lateInterjections.join("\n"));
+                            }
+                            setReworkComposerOpen(next);
+                            setError(null);
+                          }}
+                        >
+                          <RotateCcw className="size-3.5" />
+                          {copy.stewardReportRequestReworkLateBtn}
+                        </Button>
+                      )}
+                      {allowsSignoffChoice("confirm_deliver") && (
+                        <Button
+                          type="button"
+                          size="default"
+                          variant="default"
+                          data-steward-signoff-confirm-late=""
+                          disabled={!canAnswer || busy}
+                          onClick={() => void handleSignoff("confirm_deliver")}
+                        >
+                          {busy ? copy.stewardSubmittingGate : copy.stewardReportConfirmLateBtn}
+                        </Button>
+                      )}
                     </>
                   ) : (
                     <>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="ghost"
-                        disabled={!canAnswer || busy}
-                        onClick={() => void handleSignoff("cancel")}
-                      >
-                        {copy.stewardReportCancelBtn}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-steward-signoff-rework=""
-                        disabled={!canAnswer || busy}
-                        onClick={() => setReworkComposerOpen((prev) => !prev)}
-                      >
-                        <RotateCcw className="size-3.5" />
-                        {copy.stewardReportRequestReworkBtn}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        data-steward-signoff-local=""
-                        disabled={!canAnswer || busy}
-                        onClick={() => void handleSignoff("accept_local")}
-                      >
-                        {copy.stewardReportKeepBranchLocalBtn}
-                      </Button>
-                      <Button
-                        type="button"
-                        size="default"
-                        variant="default"
-                        data-steward-signoff-accept=""
-                        disabled={!canAnswer || busy}
-                        onClick={() => void handleSignoff("accept_pr")}
-                      >
-                        {busy
-                          ? copy.stewardSubmittingGate
-                          : uiVisualCheckStatus === "missing_screenshots"
-                            ? copy.stewardReportAcceptWithMissingBtn.replace(
-                                "{branch}",
-                                reportView.branch,
-                              )
-                            : copy.stewardReportKeepBranchPrimaryBtn
-                                .replace("{branch}", reportView.branch)
-                                .replace("{base}", effectiveBaseRef ?? micro.baseFallback)}
-                      </Button>
+                      {allowsSignoffChoice("cancel") && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          data-steward-signoff-cancel=""
+                          disabled={!canAnswer || busy}
+                          onClick={() => void handleSignoff("cancel")}
+                        >
+                          {copy.stewardReportCancelBtn}
+                        </Button>
+                      )}
+                      {allowsSignoffChoice("request_rework") && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-steward-signoff-rework=""
+                          disabled={!canAnswer || busy}
+                          onClick={() => {
+                            setReworkComposerOpen((prev) => !prev);
+                            setError(null);
+                          }}
+                        >
+                          <RotateCcw className="size-3.5" />
+                          {copy.stewardReportRequestReworkBtn}
+                        </Button>
+                      )}
+                      {allowsSignoffChoice("accept_local") && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          data-steward-signoff-local=""
+                          disabled={!canAnswer || busy}
+                          onClick={() => void handleSignoff("accept_local")}
+                        >
+                          {copy.stewardReportKeepBranchLocalBtn}
+                        </Button>
+                      )}
+                      {allowsSignoffChoice("accept_pr") && (
+                        <Button
+                          type="button"
+                          size="default"
+                          variant="default"
+                          data-steward-signoff-accept=""
+                          disabled={!canAnswer || busy}
+                          onClick={() => void handleSignoff("accept_pr")}
+                        >
+                          {busy
+                            ? copy.stewardSubmittingGate
+                            : uiVisualCheckStatus === "missing_screenshots"
+                              ? copy.stewardReportAcceptWithMissingBtn.replace(
+                                  "{branch}",
+                                  reportView.branch,
+                                )
+                              : copy.stewardReportKeepBranchPrimaryBtn
+                                  .replace("{branch}", reportView.branch)
+                                  .replace("{base}", effectiveBaseRef ?? micro.baseFallback)}
+                        </Button>
+                      )}
                     </>
                   )}
                 </div>

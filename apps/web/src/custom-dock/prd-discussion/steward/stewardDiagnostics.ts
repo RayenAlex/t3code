@@ -12,7 +12,7 @@ import type { useGT } from "gt-react";
 import type { useDockCopy } from "../../host/panelContext";
 import { formatRecoveryFailureReason } from "../execution/recoveryFormatting";
 import { ModelSpec } from "../schemas";
-import { parseStewardStepName } from "./stewardSteps";
+import { isPreflightStepPath, parseStewardStepName } from "./stewardSteps";
 
 export type StewardFailureKind =
   | "timeout"
@@ -298,12 +298,18 @@ export function resolveSwitchedSeatModels(steps: ReadonlyArray<WorkflowStep>): {
     }
     const decoded = decodeModelSpecOption(rawJson);
     if (Option.isNone(decoded)) continue;
+    const failedParsed = parseStewardStepName(parsed.failedStepPath);
     if (
       record.choice === "switch_auditor" ||
+      failedParsed?.kind === "build_spec_audit" ||
       parsed.failedStepPath.startsWith("build/spec-audit/")
     ) {
       auditor = decoded.value;
-    } else if (parsed.failedStepPath.startsWith("build/")) {
+    } else if (
+      failedParsed?.kind !== "build_evidence_verify" &&
+      !isPreflightStepPath(parsed.failedStepPath) &&
+      parsed.failedStepPath.startsWith("build/")
+    ) {
       coder = decoded.value;
     }
   }
@@ -354,6 +360,9 @@ export function formatStewardStepDisplay(
   let title = copy.stewardStepGeneric;
   if (parsed !== null) {
     switch (parsed.kind) {
+      case "preflight_workspace":
+        title = copy.stewardStepPreflightWorkspace;
+        break;
       case "align_brief":
         title = copy.stewardStepAlignBrief;
         break;
@@ -384,6 +393,9 @@ export function formatStewardStepDisplay(
       case "build_runtime_verify":
         title = copy.stewardBuildStepVerifyTitle;
         break;
+      case "build_evidence_verify":
+        title = copy.stewardStepEvidenceVerify;
+        break;
       case "build_spec_audit":
         title = copy.stewardBuildStepAuditTitle;
         break;
@@ -393,8 +405,20 @@ export function formatStewardStepDisplay(
       case "report_deliver":
         title = copy.stewardStepReportDeliver;
         break;
+      case "recover":
+        if (isPreflightStepPath(parsed.failedStepPath)) {
+          title = copy.stewardStepPreflightRecover;
+        }
+        break;
       default:
         break;
+    }
+    if ("sliceId" in parsed && parsed.sliceId !== undefined) {
+      title = copy.stewardStepSlicePrefix
+        .replace("{slice}", parsed.sliceId)
+        .replace("{step}", title);
+    } else if ("integration" in parsed && parsed.integration === true) {
+      title = copy.stewardStepIntegrationPrefix.replace("{step}", title);
     }
   }
   return `${title} (${stepName})`;

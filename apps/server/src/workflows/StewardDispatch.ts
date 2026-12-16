@@ -12,6 +12,7 @@ import {
   encodeSteward,
   hold,
   invalid,
+  stewardRecoveryLimit,
   type DevelopmentTime,
   type Dispatch,
   type StewardState,
@@ -34,13 +35,120 @@ type Start = Parameters<Agents["start"]>[0];
 const MIN_FOLLOW_UP_MS = Duration.toMillis("1 minute");
 export const DEVELOPMENT_LIMIT_MS = Duration.toMillis("2 hours");
 export const DEVELOPMENT_LIMIT_REASON = "it was not done after 2h (STEWARD_DEVELOPMENT_LIMIT)";
+
+const STEWARD_BUILD_SCOPE = "(?:(?:slice\\/[a-zA-Z0-9-]+|integration)\\/)?";
+const STEWARD_DEVELOPMENT_PATTERN = new RegExp(
+  `^build\\/${STEWARD_BUILD_SCOPE}(?:(?:implement|implement-verify|ce-tests)\\/\\d+|runtime-verify\\/\\d+(?:\\/\\d+)?)(?:\\/part\\/[1-9]\\d*)?$`,
+);
+const STEWARD_READ_ONLY_VERIFY_PATTERN = new RegExp(
+  `^build\\/${STEWARD_BUILD_SCOPE}evidence-verify\\/\\d+(?:\\/retry\\/\\d+)?$`,
+);
+const STEWARD_AUDIT_PATTERN = new RegExp(
+  `^build\\/${STEWARD_BUILD_SCOPE}spec-audit\\/\\d+(?:\\/part\\/[1-9]\\d*)?(?:\\/retry\\/\\d+)?$`,
+);
+const STEWARD_RUNTIME_VERIFY_PATTERN = new RegExp(
+  `^build\\/${STEWARD_BUILD_SCOPE}runtime-verify\\/\\d+(?:\\/\\d+)?(?:\\/part\\/[1-9]\\d*)?(?:\\/retry\\/\\d+)?$`,
+);
+const STEWARD_RUNTIME_FIX_PATTERN = new RegExp(
+  `^build\\/${STEWARD_BUILD_SCOPE}runtime-verify\\/\\d+\\/[1-9]\\d*$`,
+);
+const STEWARD_LOGICAL_RUNTIME_VERIFY_PATTERN = new RegExp(
+  `^(build\\/${STEWARD_BUILD_SCOPE}runtime-verify\\/\\d+)\\/\\d+$`,
+);
+
+export interface StewardStepClassification {
+  readonly audit: boolean;
+  readonly readOnlyVerify: boolean;
+  readonly writer: boolean;
+  readonly review: boolean;
+  readonly preflight: boolean;
+  readonly runtimeVerify: boolean;
+  readonly needsWorkspace: boolean;
+  readonly development: string | undefined;
+}
+
 export const developmentStep = (step: string) => {
   const logical = step.replace(/\/retry\/\d+$/, "");
-  return /^build\/(?:(?:implement|implement-verify|ce-tests)\/\d+|runtime-verify\/\d+\/\d+)(?:\/part\/[1-9]\d*)?$/.test(
-    logical,
-  )
-    ? logical
-    : undefined;
+  return STEWARD_DEVELOPMENT_PATTERN.test(logical) ? logical : undefined;
+};
+
+export const classifyStewardStep = (step: string): StewardStepClassification => {
+  const preflight = step.startsWith("preflight/");
+  const readOnlyVerify = STEWARD_READ_ONLY_VERIFY_PATTERN.test(step);
+  const audit =
+    !readOnlyVerify && (STEWARD_AUDIT_PATTERN.test(step) || step.startsWith("build/spec-audit/"));
+  const writer = !audit && !readOnlyVerify && step.startsWith("build/");
+  const review = step.startsWith("development-review/");
+  const runtimeVerify =
+    writer &&
+    (STEWARD_RUNTIME_VERIFY_PATTERN.test(step) || step.startsWith("build/runtime-verify/"));
+  const development = writer ? developmentStep(step) : undefined;
+  return {
+    audit,
+    readOnlyVerify,
+    writer,
+    review,
+    preflight,
+    runtimeVerify,
+    needsWorkspace: writer || audit || review || readOnlyVerify,
+    development,
+  };
+};
+
+const isJsonRecord = (value: Schema.Json): value is Record<string, Schema.Json> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+const UNIDENTIFIED_SAFETY_FINDING_ID = "<unidentified-safety-finding>";
+
+const isNonEmptyString = (value: Schema.Json | undefined): boolean =>
+  typeof value === "string" && value.trim().length > 0;
+
+const isSafetyFindingRecord = (
+  item: Record<string, Schema.Json>,
+  knownSafetyIds?: ReadonlySet<string>,
+): boolean =>
+  item.category === "safety_data" ||
+  item.safetyProtected === true ||
+  (knownSafetyIds !== undefined &&
+    typeof item.id === "string" &&
+    knownSafetyIds.has(item.id.trim()));
+
+const isClosedWithProof = (item: Record<string, Schema.Json>): boolean =>
+  isNonEmptyString(item.id) &&
+  typeof item.id === "string" &&
+  item.id.trim() !== UNIDENTIFIED_SAFETY_FINDING_ID &&
+  item.status === "closed" &&
+  isNonEmptyString(item.summary) &&
+  isNonEmptyString(item.evidence);
+
+const hasOpenSafetyFinding = (
+  findings: ReadonlyArray<Schema.Json>,
+  knownSafetyIds?: ReadonlySet<string>,
+): boolean =>
+  findings.some(
+    (item) =>
+      !isJsonRecord(item) ||
+      (isSafetyFindingRecord(item, knownSafetyIds) && !isClosedWithProof(item)),
+  );
+
+const hasNoBlockingFindings = (
+  output: Record<string, Schema.Json>,
+  knownSafetyIds?: ReadonlySet<string>,
+): boolean => {
+  if (Array.isArray(output.blockingFindings)) {
+    if (output.blockingFindings.length > 0) return false;
+    if (!Array.isArray(output.findings)) return true;
+  } else if (!Array.isArray(output.findings)) {
+    return false;
+  }
+  if (hasOpenSafetyFinding(output.findings, knownSafetyIds)) return false;
+  return output.findings.every(
+    (item) =>
+      isJsonRecord(item) &&
+      item.status !== "waived" &&
+      item.status !== "deferred" &&
+      (item.severity === "non_blocking" || isClosedWithProof(item)),
+  );
 };
 
 export const reviewDevelopment = Effect.fn("Steward.reviewDevelopment")(function* (
@@ -203,7 +311,7 @@ const recoverWorkspaceFromOwnedThreads = Effect.fn("Steward.recoverWorkspace")(f
   for (const [key, entry] of Object.entries(state.dispatches)) {
     if (entry.finished || extraConfirmed.has(entry)) continue;
     if (key === options?.ignoreEmptyDispatchKey && entry.turn === undefined) continue;
-    if (entry.writer || entry.audit) return Option.none();
+    if (entry.writer || entry.audit || entry.readOnlyVerify) return Option.none();
   }
 
   const candidates = new Map<
@@ -248,9 +356,10 @@ const recoverWorkspaceFromOwnedThreads = Effect.fn("Steward.recoverWorkspace")(f
 export function chargeRecovery(state: StewardState, step: string) {
   const logical = step
     .replace(/\/retry\/\d+$/, "")
-    .replace(/^(build\/runtime-verify\/\d+)\/\d+$/, "$1");
+    .replace(STEWARD_LOGICAL_RUNTIME_VERIFY_PATTERN, "$1");
   const used = state.retries[logical] ?? 0;
-  if (state.spent >= 10 || used >= 2 || state.stalled >= 3) {
+  const limit = stewardRecoveryLimit(state, step);
+  if (state.spent >= limit || used >= 2 || state.stalled >= 3) {
     hold(state, state.stalled >= 3 ? "Replanning required" : "Recovery budget exhausted");
     return false;
   }
@@ -270,11 +379,14 @@ export const settleStewardStop = Effect.fn("Steward.settleStop")(function* (
   const pending = activeTurns(state);
   const stopped = yield* Effect.forEach(
     pending,
-    ({ turn, writer, audit, review }) =>
+    ({ turn, writer, audit, review, readOnlyVerify }) =>
       turn === undefined
         ? Effect.succeed(false)
         : agents
-            .interrupt(turn, { once: true, requireThreadIdle: writer || audit || review === true })
+            .interrupt(turn, {
+              once: true,
+              requireThreadIdle: writer || audit || review === true || readOnlyVerify === true,
+            })
             .pipe(Effect.timeout("15 seconds"), Effect.isSuccess),
     { concurrency: 4 },
   );
@@ -347,6 +459,7 @@ export const settleStewardStop = Effect.fn("Steward.settleStop")(function* (
         current.workspace = { ...old, ...replacement.value };
         delete current.tested;
         delete current.audited;
+        delete current.auditCandidate;
       } else if (
         !current.workspace &&
         Option.isSome(recovered) &&
@@ -379,11 +492,17 @@ export const startSteward = Effect.fn("Steward.start")(function* (
   if (!config || !agents.stewardContext || input.environment) {
     return yield* invalid("No authoritative local steward context");
   }
-  const audit = step.startsWith("build/spec-audit/");
-  const writer = !audit && step.startsWith("build/");
-  const development = developmentStep(step);
-  const review = step.startsWith("development-review/");
-  const needsWorkspace = writer || audit || review;
+  const stepInfo = classifyStewardStep(step);
+  const {
+    audit,
+    readOnlyVerify,
+    writer,
+    review,
+    preflight,
+    runtimeVerify,
+    needsWorkspace,
+    development,
+  } = stepInfo;
   const context = yield* agents.stewardContext(config.project, input.thread).pipe(
     Effect.timeout("10 seconds"),
     Effect.mapError((error) => invalid(error.message)),
@@ -396,7 +515,8 @@ export const startSteward = Effect.fn("Steward.start")(function* (
     return yield* invalid("Unowned steward thread");
   }
   const recovery =
-    !!followUp || /\/retry\/[1-9]\d*$|^build\/runtime-verify\/\d+\/[1-9]\d*$/.test(step);
+    !preflight &&
+    (!!followUp || /\/retry\/[1-9]\d*$/.test(step) || STEWARD_RUNTIME_FIX_PATTERN.test(step));
   return yield* store.steward.exclusive(
     runId,
     Effect.gen(function* () {
@@ -505,7 +625,9 @@ export const startSteward = Effect.fn("Steward.start")(function* (
       } else {
         if (
           needsWorkspace &&
-          activeTurns(initialState).some((entry) => entry.writer || entry.audit || entry.review)
+          activeTurns(initialState).some(
+            (entry) => entry.writer || entry.audit || entry.review || entry.readOnlyVerify,
+          )
         ) {
           return yield* invalid("Workspace already in use");
         }
@@ -515,12 +637,13 @@ export const startSteward = Effect.fn("Steward.start")(function* (
             (entry) =>
               entry.turn?.threadId === input.thread &&
               entry.writer === writer &&
-              entry.audit === audit,
+              entry.audit === audit &&
+              Boolean(entry.readOnlyVerify) === readOnlyVerify,
           )
         ) {
           return yield* invalid("Unowned steward thread");
         }
-        if (writer && initialState.mode === "verify" && !step.startsWith("build/runtime-verify/")) {
+        if (writer && initialState.mode === "verify" && !runtimeVerify) {
           return yield* invalid("Manual handback permits verification only");
         }
       }
@@ -570,6 +693,7 @@ export const startSteward = Effect.fn("Steward.start")(function* (
           } else if (
             audit ||
             review ||
+            readOnlyVerify ||
             development?.includes("/part/") ||
             input.thread !== undefined ||
             input.launch?.workspace?.type !== "worktree"
@@ -621,7 +745,9 @@ export const startSteward = Effect.fn("Steward.start")(function* (
           }
           if (
             needsWorkspace &&
-            activeTurns(state).some((entry) => entry.writer || entry.audit || entry.review)
+            activeTurns(state).some(
+              (entry) => entry.writer || entry.audit || entry.review || entry.readOnlyVerify,
+            )
           ) {
             return yield* invalid("Workspace already in use");
           }
@@ -631,12 +757,13 @@ export const startSteward = Effect.fn("Steward.start")(function* (
               (entry) =>
                 entry.turn?.threadId === input.thread &&
                 entry.writer === writer &&
-                entry.audit === audit,
+                entry.audit === audit &&
+                Boolean(entry.readOnlyVerify) === readOnlyVerify,
             )
           ) {
             return yield* invalid("Unowned steward thread");
           }
-          if (writer && state.mode === "verify" && !step.startsWith("build/runtime-verify/")) {
+          if (writer && state.mode === "verify" && !runtimeVerify) {
             return yield* invalid("Manual handback permits verification only");
           }
           if (
@@ -644,6 +771,7 @@ export const startSteward = Effect.fn("Steward.start")(function* (
             ((!state.workspace &&
               (audit ||
                 review ||
+                readOnlyVerify ||
                 input.thread !== undefined ||
                 input.launch?.workspace?.type !== "worktree")) ||
               (state.workspace && state.abandoned.includes(state.workspace.worktreePath)))
@@ -733,11 +861,14 @@ export const startSteward = Effect.fn("Steward.start")(function* (
             if (!state.writers.includes(selected.identity)) state.writers.push(selected.identity);
             delete state.tested;
             delete state.audited;
+            delete state.auditCandidate;
             delete state.consent;
             delete state.consentFor;
           }
           if (audit) {
             state.degraded = selected.degraded;
+            delete state.audited;
+            delete state.auditCandidate;
             delete state.consent;
             delete state.consentFor;
           }
@@ -755,6 +886,7 @@ export const startSteward = Effect.fn("Steward.start")(function* (
             model: selected.model,
             writer,
             audit,
+            ...(readOnlyVerify ? { readOnlyVerify: true } : {}),
             ...(review ? { review: true } : {}),
             ...(requestedBranch ? { branch: requestedBranch } : {}),
           };
@@ -807,7 +939,7 @@ export const startSteward = Effect.fn("Steward.start")(function* (
           thread: sameThread ? input.thread : undefined,
           launch: sameThread
             ? undefined
-            : audit || review || (writer && state.mode === "verify")
+            : audit || review || readOnlyVerify || (writer && state.mode === "verify")
               ? { ...launch, interactionMode: "plan" }
               : launch,
         })
@@ -904,7 +1036,7 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
           ? (result.output as Record<string, Schema.Json>)
           : undefined;
       let verifiedSnapshot: Option.Option<VerifiedStewardWorkspace> = Option.none();
-      if ((entry.writer || entry.audit) && result.ending === "completed") {
+      if ((entry.writer || entry.audit || entry.readOnlyVerify) && result.ending === "completed") {
         if (state.workspace) {
           const turnMatches =
             turn.worktreePath === undefined ||
@@ -962,6 +1094,10 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
       const needsStop = yield* store.steward.change(runId, (current) =>
         Effect.gen(function* () {
           if (current.epoch !== entry.epoch) return yield* invalid("Stale agent completion");
+          if (entry.audit) {
+            delete current.audited;
+            delete current.auditCandidate;
+          }
           const failed =
             result.ending !== "completed" ||
             output === undefined ||
@@ -983,7 +1119,7 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
           if (
             result.ending !== "completed" ||
             (owesOutput &&
-              (entry.writer || entry.audit || entry.review) &&
+              (entry.writer || entry.audit || entry.review || entry.readOnlyVerify) &&
               result.output === undefined)
           ) {
             current.epoch++;
@@ -1031,7 +1167,10 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
               outputPathMatches &&
               (output.branch === undefined || output.branch === current.workspace.branch)
             ) {
-              if (!hadWorkspace || current.workspace.cleanSha !== sha) current.stalled = 0;
+              if (!hadWorkspace || current.workspace.cleanSha !== sha) {
+                current.stalled = 0;
+                delete current.openSafetyFindingIds;
+              }
               current.workspace.cleanSha = sha;
               if (
                 output.passed === true &&
@@ -1042,14 +1181,105 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
               }
             }
             if (
-              entry.audit &&
-              output.reviewedCommitSha === sha &&
-              current.tested === sha &&
-              output.verdict === "approved" &&
-              Array.isArray(output.blockingFindings) &&
-              !output.blockingFindings.length
-            )
-              current.audited = sha;
+              entry.readOnlyVerify &&
+              output.passed === true &&
+              (output.commitSha === undefined || output.commitSha === sha) &&
+              (output.verifiedCommitSha === undefined || output.verifiedCommitSha === sha) &&
+              (output.workingTreeClean === undefined || output.workingTreeClean === true) &&
+              outputPathMatches &&
+              (output.branch === undefined || output.branch === current.workspace.branch)
+            ) {
+              if (current.workspace.cleanSha !== sha) current.stalled = 0;
+              current.workspace.cleanSha = sha;
+              current.tested = sha;
+            }
+            if (entry.audit && output.reviewedCommitSha === sha && current.tested === sha) {
+              const knownSafetyIds = new Set(current.knownSafetyFindingIds ?? []);
+              const openSafetyIds = new Set(current.openSafetyFindingIds ?? []);
+              const openedSafetyIdsThisRound = new Set<string>();
+              const closedSafetyIdsThisRound = new Set<string>();
+              if (Array.isArray(output.findings)) {
+                // Pass 1: discover all safety finding IDs in this round before resolving open/closed conflicts.
+                for (const item of output.findings) {
+                  if (!isJsonRecord(item)) continue;
+                  const id = typeof item.id === "string" ? item.id.trim() : "";
+                  if (
+                    isSafetyFindingRecord(item, knownSafetyIds) &&
+                    id !== "" &&
+                    id !== UNIDENTIFIED_SAFETY_FINDING_ID
+                  ) {
+                    knownSafetyIds.add(id);
+                  }
+                }
+                // Pass 2: evaluate every entry against the complete safety ID set (order-independent).
+                for (const item of output.findings) {
+                  if (!isJsonRecord(item)) {
+                    openedSafetyIdsThisRound.add(UNIDENTIFIED_SAFETY_FINDING_ID);
+                    continue;
+                  }
+                  const id = typeof item.id === "string" ? item.id.trim() : "";
+                  const isSafety = isSafetyFindingRecord(item, knownSafetyIds);
+                  if (!isSafety) continue;
+                  if (id === "" || id === UNIDENTIFIED_SAFETY_FINDING_ID) {
+                    openedSafetyIdsThisRound.add(UNIDENTIFIED_SAFETY_FINDING_ID);
+                    continue;
+                  }
+                  if (isClosedWithProof(item)) {
+                    closedSafetyIdsThisRound.add(id);
+                  } else {
+                    openedSafetyIdsThisRound.add(id);
+                  }
+                }
+              }
+              // Same-round conflicting open/closed entries for the same ID always resolve to open.
+              for (const id of closedSafetyIdsThisRound) {
+                if (!openedSafetyIdsThisRound.has(id)) {
+                  openSafetyIds.delete(id);
+                }
+              }
+              for (const id of openedSafetyIdsThisRound) {
+                openSafetyIds.add(id);
+              }
+              if (knownSafetyIds.size > 0) {
+                current.knownSafetyFindingIds = [...knownSafetyIds];
+              }
+              if (openSafetyIds.size > 0) {
+                current.openSafetyFindingIds = [...openSafetyIds];
+              } else {
+                delete current.openSafetyFindingIds;
+              }
+              const closedIds = Array.isArray(output.closedFindingIds)
+                ? output.closedFindingIds
+                    .map((id) => (typeof id === "string" ? id.trim() : ""))
+                    .filter(Boolean)
+                : [];
+              const hasUnprovedSafetyClose = closedIds.some(
+                (id) =>
+                  knownSafetyIds.has(id) &&
+                  (openedSafetyIdsThisRound.has(id) || !closedSafetyIdsThisRound.has(id)),
+              );
+              const anyOpenSafety =
+                openSafetyIds.size > 0 ||
+                hasUnprovedSafetyClose ||
+                (Array.isArray(output.findings) &&
+                  hasOpenSafetyFinding(output.findings, knownSafetyIds));
+              if (
+                output.verdict === "approved" &&
+                !anyOpenSafety &&
+                hasNoBlockingFindings(output, knownSafetyIds)
+              ) {
+                current.audited = sha;
+              } else if (
+                !Array.isArray(output.blockingFindings) &&
+                Array.isArray(output.findings) &&
+                (output.verdict === "approved" || output.verdict === "blocked")
+              ) {
+                current.auditCandidate = {
+                  sha,
+                  hasOpenSafety: anyOpenSafety,
+                };
+              }
+            }
           }
           return undefined;
         }),

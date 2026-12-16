@@ -29,11 +29,13 @@ import StewardMigration from "../persistence/Migrations/141_StewardControl.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import {
+  classifyStewardStep,
   developmentStep,
   finishSteward,
   settleStewardStop,
   startSteward,
 } from "./StewardDispatch.ts";
+import { isSteward } from "./StewardStore.ts";
 import { sealSteward } from "./steward.ts";
 import { WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import { settleTurn } from "./workflowAgent.ts";
@@ -2424,3 +2426,1490 @@ it("cuts a long detail between grapheme clusters", () => {
   assert.strictEqual(WorkflowStore.detailCut(`${"a".repeat(1999)}\u1000\u102b`), "a".repeat(1999));
   assert.strictEqual(WorkflowStore.detailCut("a".repeat(2001)), "a".repeat(2000));
 });
+
+it.live(
+  "chief-steward@4 supports slice chains, readOnlyVerify without polluting writers, rollback re-verification, and preflight isolation",
+  () =>
+    Effect.gen(function* () {
+      assert.isFalse(isSteward({ workflow: "chief-steward", version: 2 }));
+      assert.isTrue(isSteward({ workflow: "chief-steward", version: 3 }));
+      assert.isTrue(isSteward({ workflow: "chief-steward", version: 4 }));
+      assert.isFalse(isSteward({ workflow: "prd-discussion", version: 4 }));
+
+      assert.deepStrictEqual(classifyStewardStep("preflight/workspace"), {
+        audit: false,
+        readOnlyVerify: false,
+        writer: false,
+        review: false,
+        preflight: true,
+        runtimeVerify: false,
+        needsWorkspace: false,
+        development: undefined,
+      });
+      assert.deepStrictEqual(classifyStewardStep("build/slice/s1/evidence-verify/1/retry/1"), {
+        audit: false,
+        readOnlyVerify: true,
+        writer: false,
+        review: false,
+        preflight: false,
+        runtimeVerify: false,
+        needsWorkspace: true,
+        development: undefined,
+      });
+      assert.deepStrictEqual(classifyStewardStep("build/integration/spec-audit/1/retry/1"), {
+        audit: true,
+        readOnlyVerify: false,
+        writer: false,
+        review: false,
+        preflight: false,
+        runtimeVerify: false,
+        needsWorkspace: true,
+        development: undefined,
+      });
+      assert.strictEqual(
+        developmentStep("build/slice/s1/implement/1/part/2/retry/1"),
+        "build/slice/s1/implement/1/part/2",
+      );
+      assert.strictEqual(developmentStep("build/slice/s2/ce-tests/1"), "build/slice/s2/ce-tests/1");
+      assert.strictEqual(
+        developmentStep("build/slice/auth-flow/runtime-verify/1/0/part/1/retry/1"),
+        "build/slice/auth-flow/runtime-verify/1/0/part/1",
+      );
+      assert.strictEqual(
+        developmentStep("build/integration/runtime-verify/1/0"),
+        "build/integration/runtime-verify/1/0",
+      );
+      assert.isUndefined(developmentStep("build/slice/s1/evidence-verify/1"));
+      assert.isUndefined(developmentStep("build/integration/spec-audit/1"));
+      assert.isUndefined(developmentStep("preflight/workspace"));
+
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const home = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "steward-v4-" }));
+      const project = path.join(home, "repo");
+      const wt = path.join(home, "wt-v4");
+      const branch = "chief-steward/v4";
+      yield* fs.makeDirectory(project);
+      const git = Effect.fnUntraced(function* (cwd: string, ...args: string[]) {
+        const result = yield* runner.run({
+          cwd,
+          command: "git",
+          args: ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.trim();
+      });
+      yield* git(project, "init", "-b", "main");
+      yield* git(project, "commit", "--allow-empty", "-m", "base");
+      const baseSha = yield* git(project, "rev-parse", "HEAD");
+      yield* git(project, "worktree", "add", "-b", branch, wt, baseSha);
+
+      const coderModel = { instanceId: "codex", model: "gpt-6.3-astra" };
+      const auditModel = { instanceId: "claude", model: "claude-opus-5-5" };
+      const providers = [
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: "1",
+          status: "ready" as const,
+          auth: { status: "authenticated" as const },
+          checkedAt: "2026-12-16T00:00:00.000Z",
+          models: [
+            { slug: coderModel.model, name: coderModel.model, isCustom: false, capabilities: null },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: ProviderInstanceId.make("claude"),
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          version: "1",
+          status: "ready" as const,
+          auth: { status: "authenticated" as const },
+          checkedAt: "2026-12-16T00:00:00.000Z",
+          models: [
+            { slug: auditModel.model, name: auditModel.model, isCustom: false, capabilities: null },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+
+      yield* withStore(
+        Effect.gen(function* () {
+          const store = yield* WorkflowStore.WorkflowStore;
+          const { steward } = store;
+          const runId = "steward-v4-run";
+          const workflow = "chief-steward";
+          yield* store.runStarted({
+            runId,
+            workflow,
+            version: 4,
+            engineTag: "chief-steward@4",
+            idempotencyKey: runId,
+            input: { project, candidates: [coderModel, auditModel] },
+          });
+
+          const starts: Array<Parameters<WorkflowAgents["Service"]["start"]>[0]> = [];
+          const agents: WorkflowAgents["Service"] = {
+            stewardContext: () =>
+              Effect.succeed({
+                projectRoot: project,
+                fallback: coderModel,
+                providers,
+              }),
+            start: (input) =>
+              Effect.sync(() => {
+                starts.push(input);
+                const strategy = input.launch?.workspace;
+                const worktreePath =
+                  strategy?.type === "existing_worktree"
+                    ? strategy.worktreePath
+                    : strategy?.type === "worktree"
+                      ? wt
+                      : undefined;
+                return { threadId: input.key, turnId: input.key, worktreePath };
+              }),
+            result: () => Effect.never,
+            interrupt: () => Effect.succeed("stopped"),
+          };
+
+          const dispatch = (
+            step: string,
+            model = coderModel,
+            workspace:
+              | { type: "worktree"; baseRef: string; branch?: string }
+              | { type: "existing_worktree"; worktreePath: string; branch?: string }
+              | undefined = { type: "worktree", baseRef: baseSha, branch },
+          ) =>
+            startSteward(
+              store,
+              agents,
+              {
+                key: step,
+                origin: { runId, workflow, step },
+                project,
+                title: step,
+                prompt: step,
+                outputSchema: undefined,
+                model,
+                environment: undefined,
+                thread: undefined,
+                launch: workspace ? { workspace } : undefined,
+              },
+              undefined,
+              45 * 60_000,
+            );
+
+          const preflight = yield* dispatch("preflight/workspace", coderModel, undefined);
+          assert.strictEqual(starts.at(-1)?.launch?.interactionMode, "plan");
+          yield* finishSteward(store, agents, runId, preflight.turnId, preflight, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { ready: true },
+          });
+          const preflightRetry = yield* dispatch(
+            "preflight/workspace/retry/1",
+            coderModel,
+            undefined,
+          );
+          yield* finishSteward(store, agents, runId, preflightRetry.turnId, preflightRetry, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { ready: true },
+          });
+          const afterPreflight = yield* steward.read(runId);
+          assert.strictEqual(afterPreflight.spent, 0);
+          assert.deepStrictEqual(afterPreflight.retries, {});
+          assert.deepStrictEqual(afterPreflight.writers, []);
+          assert.isUndefined(afterPreflight.development);
+          assert.isUndefined(afterPreflight.workspace);
+
+          assert.strictEqual(
+            (yield* Effect.flip(dispatch("build/slice/s1/evidence-verify/1", auditModel))).message,
+            "Refusing an unverified workspace",
+          );
+
+          const s1Impl = yield* dispatch("build/slice/s1/implement/1", coderModel);
+          yield* fs.writeFileString(path.join(wt, "slice1.txt"), "s1").pipe(Effect.orDie);
+          yield* git(wt, "add", "slice1.txt");
+          yield* git(wt, "commit", "-m", "slice 1");
+          const sha1 = yield* git(wt, "rev-parse", "HEAD");
+          yield* finishSteward(store, agents, runId, s1Impl.turnId, s1Impl, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { commitSha: sha1, workingTreeClean: true, branch, worktreePath: wt },
+          });
+
+          const s1Verify = yield* dispatch("build/slice/s1/runtime-verify/1/0", coderModel, {
+            type: "existing_worktree",
+            worktreePath: wt,
+            branch,
+          });
+          yield* finishSteward(store, agents, runId, s1Verify.turnId, s1Verify, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              commitSha: sha1,
+              workingTreeClean: true,
+              branch,
+              worktreePath: wt,
+              passed: true,
+              scenarioChecks: [{ label: "slice-1", passed: true }],
+            },
+          });
+          assert.strictEqual((yield* steward.read(runId)).tested, sha1);
+
+          const evidenceTurn = yield* dispatch("build/slice/s1/evidence-verify/1", auditModel, {
+            type: "existing_worktree",
+            worktreePath: wt,
+            branch,
+          });
+          assert.strictEqual(starts.at(-1)?.launch?.interactionMode, "plan");
+          assert.strictEqual(starts.at(-1)?.launch?.workspace?.type, "existing_worktree");
+          assert.strictEqual(
+            (yield* Effect.flip(
+              dispatch("build/slice/s1/spec-audit/1", auditModel, {
+                type: "existing_worktree",
+                worktreePath: wt,
+                branch,
+              }),
+            )).message,
+            "Workspace already in use",
+          );
+          const duringEvidence = yield* steward.read(runId);
+          assert.deepStrictEqual(duringEvidence.writers, [coderModel.model]);
+          assert.strictEqual(duringEvidence.tested, sha1);
+          assert.isTrue(
+            duringEvidence.dispatches["build/slice/s1/evidence-verify/1"]?.readOnlyVerify,
+          );
+          yield* finishSteward(store, agents, runId, evidenceTurn.turnId, evidenceTurn, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { passed: true, commitSha: sha1, workingTreeClean: true },
+          });
+          const afterEvidence = yield* steward.read(runId);
+          assert.deepStrictEqual(afterEvidence.writers, [coderModel.model]);
+          assert.strictEqual(afterEvidence.tested, sha1);
+          assert.strictEqual(afterEvidence.workspace?.cleanSha, sha1);
+
+          const paused = yield* steward.receive(
+            {
+              runId,
+              messageId: "pause-verify",
+              control: { action: "pause", epoch: afterEvidence.epoch },
+              value: null,
+            },
+            "device",
+          );
+          const verifyMode = yield* steward.receive(
+            {
+              runId,
+              messageId: "return-verify",
+              control: { action: "return_verify", epoch: paused.state.epoch },
+              value: null,
+            },
+            "device",
+          );
+          assert.strictEqual(verifyMode.state.mode, "verify");
+          assert.strictEqual(
+            (yield* Effect.flip(dispatch("build/slice/s1/implement/2", coderModel))).message,
+            "Manual handback permits verification only",
+          );
+          const evidenceInVerifyMode = yield* dispatch(
+            "build/slice/s1/evidence-verify/2",
+            auditModel,
+            { type: "existing_worktree", worktreePath: wt, branch },
+          );
+          assert.strictEqual(starts.at(-1)?.launch?.interactionMode, "plan");
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            evidenceInVerifyMode.turnId,
+            evidenceInVerifyMode,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: { passed: true, commitSha: sha1 },
+            },
+          );
+          assert.strictEqual((yield* steward.read(runId)).tested, sha1);
+
+          const pauseAgain = yield* steward.receive(
+            {
+              runId,
+              messageId: "pause-continue",
+              control: { action: "pause", epoch: (yield* steward.read(runId)).epoch },
+              value: null,
+            },
+            "device",
+          );
+          yield* steward.receive(
+            {
+              runId,
+              messageId: "return-continue",
+              control: { action: "return_continue", epoch: pauseAgain.state.epoch },
+              value: null,
+            },
+            "device",
+          );
+
+          const s2Impl = yield* dispatch("build/slice/s2/implement/1", coderModel, {
+            type: "existing_worktree",
+            worktreePath: wt,
+            branch,
+          });
+          yield* fs.writeFileString(path.join(wt, "slice2.txt"), "bad").pipe(Effect.orDie);
+          yield* git(wt, "add", "slice2.txt");
+          yield* git(wt, "commit", "-m", "bad regression");
+          const sha2 = yield* git(wt, "rev-parse", "HEAD");
+          yield* finishSteward(store, agents, runId, s2Impl.turnId, s2Impl, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { commitSha: sha2, workingTreeClean: true, branch, worktreePath: wt },
+          });
+          const afterS2 = yield* steward.read(runId);
+          assert.isDefined(afterS2.development?.["build/slice/s1/implement/1"]);
+          assert.isDefined(afterS2.development?.["build/slice/s2/implement/1"]);
+          assert.strictEqual(afterS2.workspace?.cleanSha, sha2);
+          assert.isUndefined(afterS2.tested);
+
+          yield* git(wt, "reset", "--hard", sha1);
+          yield* fs.writeFileString(path.join(wt, "dirty.tmp"), "dirty").pipe(Effect.orDie);
+          const dirtyEvidence = yield* dispatch("build/integration/evidence-verify/1", auditModel, {
+            type: "existing_worktree",
+            worktreePath: wt,
+            branch,
+          });
+          yield* finishSteward(store, agents, runId, dirtyEvidence.turnId, dirtyEvidence, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { passed: true, commitSha: sha1 },
+          });
+          assert.isUndefined((yield* steward.read(runId)).tested);
+          assert.strictEqual((yield* steward.read(runId)).workspace?.cleanSha, sha2);
+
+          yield* fs.remove(path.join(wt, "dirty.tmp")).pipe(Effect.orDie);
+          const failedEvidence = yield* dispatch(
+            "build/integration/evidence-verify/2",
+            auditModel,
+            {
+              type: "existing_worktree",
+              worktreePath: wt,
+              branch,
+            },
+          );
+          yield* finishSteward(store, agents, runId, failedEvidence.turnId, failedEvidence, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { passed: false, commitSha: sha1 },
+          });
+          assert.isUndefined((yield* steward.read(runId)).tested);
+
+          const cleanEvidence = yield* dispatch("build/integration/evidence-verify/3", auditModel, {
+            type: "existing_worktree",
+            worktreePath: wt,
+            branch,
+          });
+          yield* finishSteward(store, agents, runId, cleanEvidence.turnId, cleanEvidence, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: { passed: true, commitSha: sha1 },
+          });
+          const afterRollbackVerify = yield* steward.read(runId);
+          assert.strictEqual(afterRollbackVerify.workspace?.cleanSha, sha1);
+          assert.strictEqual(afterRollbackVerify.tested, sha1);
+          assert.deepStrictEqual(afterRollbackVerify.writers, [coderModel.model]);
+
+          const nonSafetyAudit = yield* dispatch("build/integration/spec-audit/1", auditModel, {
+            type: "existing_worktree",
+            worktreePath: wt,
+            branch,
+          });
+          yield* finishSteward(store, agents, runId, nonSafetyAudit.turnId, nonSafetyAudit, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              reviewedCommitSha: sha1,
+              verdict: "blocked",
+              findings: [
+                { id: "F-1", category: "contract_violation", severity: "blocker", status: "open" },
+              ],
+            },
+          });
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: false,
+          });
+          assert.include(
+            (yield* Effect.flip(
+              sealSteward(store, runId, {
+                op: "seal",
+                sha: sha1,
+                runtimeSha: sha1,
+                auditSha: sha1,
+                worktreePath: wt,
+              }),
+            )).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const safetyBlockedAudit = yield* dispatch("build/integration/spec-audit/2", auditModel, {
+            type: "existing_worktree",
+            worktreePath: wt,
+            branch,
+          });
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            safetyBlockedAudit.turnId,
+            safetyBlockedAudit,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "blocked",
+                findings: [
+                  { id: "F-SEC", category: "safety_data", severity: "blocker", status: "open" },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          assert.include(
+            (yield* Effect.flip(
+              sealSteward(store, runId, {
+                op: "seal",
+                sha: sha1,
+                runtimeSha: sha1,
+                auditSha: sha1,
+                worktreePath: wt,
+                hostResolvedNonSafety: true,
+              }),
+            )).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const approvedAudit = yield* dispatch("build/integration/spec-audit/3", auditModel, {
+            type: "existing_worktree",
+            worktreePath: wt,
+            branch,
+          });
+          yield* finishSteward(store, agents, runId, approvedAudit.turnId, approvedAudit, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              reviewedCommitSha: sha1,
+              verdict: "approved",
+              findings: [
+                {
+                  id: "F-SEC",
+                  category: "safety_data",
+                  severity: "blocker",
+                  status: "closed",
+                  summary: "Safety check fixed",
+                  evidence: "Verified by security test",
+                },
+                {
+                  id: "F-1",
+                  severity: "blocker",
+                  status: "closed",
+                  summary: "Contract mismatch fixed",
+                  evidence: "Verified in integration test",
+                },
+              ],
+            },
+          });
+          assert.strictEqual((yield* steward.read(runId)).audited, sha1);
+
+          assert.isTrue(
+            yield* sealSteward(store, runId, {
+              op: "seal",
+              sha: sha1,
+              runtimeSha: sha1,
+              auditSha: sha1,
+              worktreePath: wt,
+            }),
+          );
+          const final = yield* steward.read(runId);
+          assert.strictEqual(final.phase, "delivered");
+          assert.strictEqual(final.sealed, sha1);
+        }),
+      );
+    }).pipe(
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+      Effect.scoped,
+    ),
+);
+
+it.live(
+  "chief-steward@4 rejects model waived/deferred findings, clears stale audit state on re-audit, and gates hostResolvedNonSafety sealing",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const home = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "steward-v4-audit-" }),
+      );
+      const project = path.join(home, "repo");
+      const wt = path.join(home, "wt-v4-audit");
+      const branch = "chief-steward/v4-audit";
+      yield* fs.makeDirectory(project);
+      const git = Effect.fnUntraced(function* (cwd: string, ...args: string[]) {
+        const result = yield* runner.run({
+          cwd,
+          command: "git",
+          args: ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
+        });
+        assert.strictEqual(result.code, 0, result.stderr);
+        return result.stdout.trim();
+      });
+      yield* git(project, "init", "-b", "main");
+      yield* git(project, "commit", "--allow-empty", "-m", "base");
+      const baseSha = yield* git(project, "rev-parse", "HEAD");
+      yield* git(project, "worktree", "add", "-b", branch, wt, baseSha);
+
+      const coderModel = { instanceId: "codex", model: "gpt-6.3-astra" };
+      const auditModel = { instanceId: "claude", model: "claude-opus-5-5" };
+      const providers = [
+        {
+          instanceId: ProviderInstanceId.make("codex"),
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          installed: true,
+          version: "1",
+          status: "ready" as const,
+          auth: { status: "authenticated" as const },
+          checkedAt: "2026-12-16T00:00:00.000Z",
+          models: [
+            { slug: coderModel.model, name: coderModel.model, isCustom: false, capabilities: null },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+        {
+          instanceId: ProviderInstanceId.make("claude"),
+          driver: ProviderDriverKind.make("claudeAgent"),
+          enabled: true,
+          installed: true,
+          version: "1",
+          status: "ready" as const,
+          auth: { status: "authenticated" as const },
+          checkedAt: "2026-12-16T00:00:00.000Z",
+          models: [
+            { slug: auditModel.model, name: auditModel.model, isCustom: false, capabilities: null },
+          ],
+          slashCommands: [],
+          skills: [],
+        },
+      ];
+
+      yield* withStore(
+        Effect.gen(function* () {
+          const store = yield* WorkflowStore.WorkflowStore;
+          const { steward } = store;
+          const runId = "steward-v4-audit-security";
+          const workflow = "chief-steward";
+          yield* store.runStarted({
+            runId,
+            workflow,
+            version: 4,
+            engineTag: "chief-steward@4",
+            idempotencyKey: runId,
+            input: { project, candidates: [coderModel, auditModel] },
+          });
+
+          const agents: WorkflowAgents["Service"] = {
+            stewardContext: () =>
+              Effect.succeed({
+                projectRoot: project,
+                fallback: coderModel,
+                providers,
+              }),
+            start: (input) =>
+              Effect.sync(() => {
+                const strategy = input.launch?.workspace;
+                const worktreePath =
+                  strategy?.type === "existing_worktree"
+                    ? strategy.worktreePath
+                    : strategy?.type === "worktree"
+                      ? wt
+                      : undefined;
+                return { threadId: input.key, turnId: input.key, worktreePath };
+              }),
+            result: () => Effect.never,
+            interrupt: () => Effect.succeed("stopped"),
+          };
+
+          const dispatch = (
+            step: string,
+            model = coderModel,
+            workspace:
+              | { type: "worktree"; baseRef: string; branch?: string }
+              | { type: "existing_worktree"; worktreePath: string; branch?: string } = {
+              type: "existing_worktree",
+              worktreePath: wt,
+              branch,
+            },
+          ) =>
+            startSteward(
+              store,
+              agents,
+              {
+                key: step,
+                origin: { runId, workflow, step },
+                project,
+                title: step,
+                prompt: step,
+                outputSchema: undefined,
+                model,
+                environment: undefined,
+                thread: undefined,
+                launch: { workspace },
+              },
+              undefined,
+              45 * 60_000,
+            );
+
+          const implTurn = yield* dispatch("build/slice/s1/implement/1", coderModel, {
+            type: "worktree",
+            baseRef: baseSha,
+            branch,
+          });
+          yield* fs.writeFileString(path.join(wt, "feature.txt"), "v1\n").pipe(Effect.orDie);
+          yield* git(wt, "add", "feature.txt");
+          yield* git(wt, "commit", "-m", "feature v1");
+          const sha1 = yield* git(wt, "rev-parse", "HEAD");
+          yield* finishSteward(store, agents, runId, implTurn.turnId, implTurn, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              commitSha: sha1,
+              workingTreeClean: true,
+              branch,
+              worktreePath: wt,
+              passed: true,
+              scenarioChecks: [{ label: "unit", passed: true }],
+            },
+          });
+          assert.strictEqual((yield* steward.read(runId)).tested, sha1);
+
+          const sealAttempt = (hostResolvedNonSafety?: boolean) =>
+            sealSteward(store, runId, {
+              op: "seal",
+              sha: sha1,
+              runtimeSha: sha1,
+              auditSha: sha1,
+              worktreePath: wt,
+              ...(hostResolvedNonSafety ? { hostResolvedNonSafety } : {}),
+            });
+
+          const waivedSafetyCases: ReadonlyArray<{
+            readonly step: string;
+            readonly verdict: "approved" | "blocked";
+            readonly findings: ReadonlyArray<Schema.Json>;
+          }> = [
+            {
+              step: "build/integration/spec-audit/1",
+              verdict: "approved",
+              findings: [
+                { id: "F-SEC-W1", category: "safety_data", severity: "blocker", status: "waived" },
+              ],
+            },
+            {
+              step: "build/integration/spec-audit/2",
+              verdict: "approved",
+              findings: [
+                {
+                  id: "F-SEC-D1",
+                  category: "safety_data",
+                  severity: "blocker",
+                  status: "deferred",
+                },
+              ],
+            },
+            {
+              step: "build/integration/spec-audit/3",
+              verdict: "blocked",
+              findings: [
+                { id: "F-SEC-W2", category: "safety_data", severity: "blocker", status: "waived" },
+              ],
+            },
+            {
+              step: "build/integration/spec-audit/4",
+              verdict: "blocked",
+              findings: [
+                {
+                  id: "F-SEC-D2",
+                  category: "safety_data",
+                  severity: "blocker",
+                  status: "deferred",
+                },
+              ],
+            },
+            {
+              step: "build/integration/spec-audit/5",
+              verdict: "approved",
+              findings: [{ id: "F-SEC-M", category: "safety_data", severity: "blocker" }],
+            },
+          ];
+
+          for (const testCase of waivedSafetyCases) {
+            const turn = yield* dispatch(testCase.step, auditModel);
+            yield* finishSteward(store, agents, runId, turn.turnId, turn, {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: testCase.verdict,
+                findings: [...testCase.findings],
+              },
+            });
+            const after = yield* steward.read(runId);
+            assert.isUndefined(after.audited);
+            assert.deepStrictEqual(after.auditCandidate, { sha: sha1, hasOpenSafety: true });
+            assert.include(
+              (yield* Effect.flip(sealAttempt())).message,
+              "Missing matching test, audit or Git evidence",
+            );
+            assert.include(
+              (yield* Effect.flip(sealAttempt(true))).message,
+              "Missing matching test, audit or Git evidence",
+            );
+          }
+
+          const modelSelfWaivedNonSafety = yield* dispatch(
+            "build/integration/spec-audit/6",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            modelSelfWaivedNonSafety.turnId,
+            modelSelfWaivedNonSafety,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [
+                  {
+                    id: "F-NS-W",
+                    category: "contract_violation",
+                    severity: "blocker",
+                    status: "waived",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.include(
+            (yield* Effect.flip(sealAttempt())).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const modelSelfDeferredNonBlocking = yield* dispatch(
+            "build/integration/spec-audit/7",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            modelSelfDeferredNonBlocking.turnId,
+            modelSelfDeferredNonBlocking,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [
+                  {
+                    id: "F-ADV-D",
+                    category: "advisory",
+                    severity: "non_blocking",
+                    status: "deferred",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.include(
+            (yield* Effect.flip(sealAttempt())).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const unclosedNonBlockingSafety = yield* dispatch(
+            "build/integration/spec-audit/8",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            unclosedNonBlockingSafety.turnId,
+            unclosedNonBlockingSafety,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [
+                  {
+                    id: "F-SEC-NB",
+                    category: "safety_data",
+                    severity: "non_blocking",
+                    status: "open",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+
+          yield* steward.change(runId, (state) =>
+            Effect.sync(() => {
+              delete state.openSafetyFindingIds;
+            }),
+          );
+          const approvedTurn = yield* dispatch("build/integration/spec-audit/9", auditModel);
+          yield* finishSteward(store, agents, runId, approvedTurn.turnId, approvedTurn, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              reviewedCommitSha: sha1,
+              verdict: "approved",
+              findings: [
+                {
+                  id: "F-1",
+                  category: "safety_data",
+                  severity: "blocker",
+                  status: "closed",
+                  summary: "Auth guard enforced",
+                  evidence: "Verified by auth negative test",
+                },
+              ],
+            },
+          });
+          assert.strictEqual((yield* steward.read(runId)).audited, sha1);
+          assert.isUndefined((yield* steward.read(runId)).auditCandidate);
+
+          const reauditSafetyTurn = yield* dispatch("build/integration/spec-audit/10", auditModel);
+          const duringReauditSafety = yield* steward.read(runId);
+          assert.isUndefined(duringReauditSafety.audited);
+          assert.isUndefined(duringReauditSafety.auditCandidate);
+          yield* finishSteward(store, agents, runId, reauditSafetyTurn.turnId, reauditSafetyTurn, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              reviewedCommitSha: sha1,
+              verdict: "blocked",
+              findings: [
+                { id: "F-SEC-RE", category: "safety_data", severity: "blocker", status: "open" },
+              ],
+            },
+          });
+          const afterReauditSafety = yield* steward.read(runId);
+          assert.isUndefined(afterReauditSafety.audited);
+          assert.deepStrictEqual(afterReauditSafety.auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          assert.include(
+            (yield* Effect.flip(sealAttempt())).message,
+            "Missing matching test, audit or Git evidence",
+          );
+          assert.include(
+            (yield* Effect.flip(sealAttempt(true))).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          // Omitting the still-open safety finding F-SEC-RE on the same SHA must keep hasOpenSafety=true.
+          const omittedSafetyTurn = yield* dispatch("build/integration/spec-audit/11", auditModel);
+          yield* finishSteward(store, agents, runId, omittedSafetyTurn.turnId, omittedSafetyTurn, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              reviewedCommitSha: sha1,
+              verdict: "blocked",
+              findings: [
+                {
+                  id: "F-NS-1",
+                  category: "contract_violation",
+                  severity: "blocker",
+                  status: "open",
+                },
+              ],
+            },
+          });
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+
+          // Closing F-SEC-RE with non-empty summary + evidence leaves only the non-safety blocker open.
+          const nonSafetyBlockedTurn = yield* dispatch(
+            "build/integration/spec-audit/110",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            nonSafetyBlockedTurn.turnId,
+            nonSafetyBlockedTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "blocked",
+                findings: [
+                  {
+                    id: "F-SEC-RE",
+                    category: "safety_data",
+                    severity: "blocker",
+                    status: "closed",
+                    summary: "Verified safe in re-audit",
+                    evidence: "security check passed",
+                  },
+                  {
+                    id: "F-NS-1",
+                    category: "contract_violation",
+                    severity: "blocker",
+                    status: "open",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: false,
+          });
+
+          const insufficientTurn = yield* dispatch("build/integration/spec-audit/12", auditModel);
+          const duringInsufficient = yield* steward.read(runId);
+          assert.isUndefined(duringInsufficient.audited);
+          assert.isUndefined(duringInsufficient.auditCandidate);
+          yield* finishSteward(store, agents, runId, insufficientTurn.turnId, insufficientTurn, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              reviewedCommitSha: sha1,
+              verdict: "insufficient_evidence",
+              findings: [],
+            },
+          });
+          const afterInsufficient = yield* steward.read(runId);
+          assert.isUndefined(afterInsufficient.audited);
+          assert.isUndefined(afterInsufficient.auditCandidate);
+          assert.include(
+            (yield* Effect.flip(sealAttempt(true))).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const stoppedAuditTurn = yield* dispatch("build/integration/spec-audit/13", auditModel);
+          yield* steward.change(runId, (state) =>
+            Effect.sync(() => {
+              state.audited = sha1;
+              state.auditCandidate = { sha: sha1, hasOpenSafety: false };
+            }),
+          );
+          yield* finishSteward(store, agents, runId, stoppedAuditTurn.turnId, stoppedAuditTurn, {
+            ending: "stopped",
+            detail: "timeout",
+            reply: "",
+          });
+          const afterStoppedAudit = yield* steward.read(runId);
+          assert.isUndefined(afterStoppedAudit.audited);
+          assert.isUndefined(afterStoppedAudit.auditCandidate);
+          assert.include(
+            (yield* Effect.flip(sealAttempt(true))).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const emptyClosedSafetyTurn = yield* dispatch(
+            "build/integration/spec-audit/14",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            emptyClosedSafetyTurn.turnId,
+            emptyClosedSafetyTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [
+                  {
+                    id: "F-SEC-EMPTY",
+                    category: "safety_data",
+                    severity: "blocker",
+                    status: "closed",
+                    summary: "",
+                    evidence: "",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          assert.include(
+            (yield* Effect.flip(sealAttempt(true))).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const nonBlockingSafetyTurn = yield* dispatch(
+            "build/integration/spec-audit/15",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            nonBlockingSafetyTurn.turnId,
+            nonBlockingSafetyTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [
+                  {
+                    id: "F-SEC-NB",
+                    category: "safety_data",
+                    severity: "non_blocking",
+                    status: "open",
+                    summary: "Security contract gap",
+                    evidence: "Missing token check",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          assert.include(
+            (yield* Effect.flip(sealAttempt(true))).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const historicalSafetyOpenTurn = yield* dispatch(
+            "build/integration/spec-audit/16",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            historicalSafetyOpenTurn.turnId,
+            historicalSafetyOpenTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "blocked",
+                findings: [
+                  {
+                    id: "F-SEC-HIST",
+                    category: "safety_data",
+                    severity: "blocker",
+                    status: "open",
+                    summary: "Tenant check missing",
+                    evidence: "Bypassable endpoint",
+                  },
+                ],
+              },
+            },
+          );
+          assert.include((yield* steward.read(runId)).knownSafetyFindingIds ?? [], "F-SEC-HIST");
+
+          const disguisedSafetyCloseTurn = yield* dispatch(
+            "build/integration/spec-audit/17",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            disguisedSafetyCloseTurn.turnId,
+            disguisedSafetyCloseTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [
+                  {
+                    id: "F-SEC-HIST",
+                    category: "advisory",
+                    severity: "non_blocking",
+                    status: "closed",
+                    summary: "",
+                    evidence: "",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          assert.include(
+            (yield* Effect.flip(sealAttempt(true))).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          const closedIdsOnlySafetyTurn = yield* dispatch(
+            "build/integration/spec-audit/18",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            closedIdsOnlySafetyTurn.turnId,
+            closedIdsOnlySafetyTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                summary: "All historical safety issues look good now",
+                findings: [],
+                closedFindingIds: ["F-SEC-HIST"],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          assert.include(
+            (yield* Effect.flip(sealAttempt(true))).message,
+            "Missing matching test, audit or Git evidence",
+          );
+
+          // Blank-id safety finding must persist open state across subsequent empty approved audits on the same SHA.
+          yield* steward.change(runId, (state) =>
+            Effect.sync(() => {
+              delete state.openSafetyFindingIds;
+            }),
+          );
+          const blankIdSafetyTurn = yield* dispatch("build/integration/spec-audit/180", auditModel);
+          yield* finishSteward(store, agents, runId, blankIdSafetyTurn.turnId, blankIdSafetyTurn, {
+            ending: "completed",
+            detail: "",
+            reply: "",
+            output: {
+              reviewedCommitSha: sha1,
+              verdict: "blocked",
+              findings: [
+                {
+                  id: "   ",
+                  category: "safety_data",
+                  severity: "blocker",
+                  status: "open",
+                },
+              ],
+            },
+          });
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          const afterBlankIdEmptyApproved = yield* dispatch(
+            "build/integration/spec-audit/181",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            afterBlankIdEmptyApproved.turnId,
+            afterBlankIdEmptyApproved,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+
+          // Same-round conflicting open + closed-with-proof for the same safety ID must remain open across rounds.
+          yield* steward.change(runId, (state) =>
+            Effect.sync(() => {
+              delete state.openSafetyFindingIds;
+            }),
+          );
+          const conflictingDupSafetyTurn = yield* dispatch(
+            "build/integration/spec-audit/182",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            conflictingDupSafetyTurn.turnId,
+            conflictingDupSafetyTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "blocked",
+                findings: [
+                  {
+                    id: "F-SEC-DUP",
+                    category: "safety_data",
+                    severity: "blocker",
+                    status: "open",
+                  },
+                  {
+                    id: "F-SEC-DUP",
+                    category: "safety_data",
+                    severity: "blocker",
+                    status: "closed",
+                    summary: "Attempted same-round override",
+                    evidence: "conflicting entry",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          const afterDupOmittedApproved = yield* dispatch(
+            "build/integration/spec-audit/183",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            afterDupOmittedApproved.turnId,
+            afterDupOmittedApproved,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+
+          // Order-independent safety conflict: non-safety open entry before safety closed entry for a brand-new ID.
+          yield* steward.change(runId, (state) =>
+            Effect.sync(() => {
+              delete state.openSafetyFindingIds;
+            }),
+          );
+          const mixedOrderSafetyTurn = yield* dispatch(
+            "build/integration/spec-audit/184",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            mixedOrderSafetyTurn.turnId,
+            mixedOrderSafetyTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "blocked",
+                findings: [
+                  {
+                    id: "F-SEC-MIXED",
+                    category: "contract_violation",
+                    severity: "blocker",
+                    status: "open",
+                  },
+                  {
+                    id: "F-SEC-MIXED",
+                    category: "safety_data",
+                    severity: "blocker",
+                    status: "closed",
+                    summary: "Attempted cross-category override",
+                    evidence: "conflicting entry",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+          const afterMixedOrderEmptyApproved = yield* dispatch(
+            "build/integration/spec-audit/185",
+            auditModel,
+          );
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            afterMixedOrderEmptyApproved.turnId,
+            afterMixedOrderEmptyApproved,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "approved",
+                findings: [],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: true,
+          });
+
+          yield* steward.change(runId, (state) =>
+            Effect.sync(() => {
+              delete state.openSafetyFindingIds;
+            }),
+          );
+          const hostResolvableTurn = yield* dispatch("build/integration/spec-audit/19", auditModel);
+          yield* finishSteward(
+            store,
+            agents,
+            runId,
+            hostResolvableTurn.turnId,
+            hostResolvableTurn,
+            {
+              ending: "completed",
+              detail: "",
+              reply: "",
+              output: {
+                reviewedCommitSha: sha1,
+                verdict: "blocked",
+                findings: [
+                  {
+                    id: "F-NS-FINAL",
+                    category: "contract_violation",
+                    severity: "blocker",
+                    status: "open",
+                  },
+                ],
+              },
+            },
+          );
+          assert.isUndefined((yield* steward.read(runId)).audited);
+          assert.deepStrictEqual((yield* steward.read(runId)).auditCandidate, {
+            sha: sha1,
+            hasOpenSafety: false,
+          });
+          assert.include(
+            (yield* Effect.flip(sealAttempt())).message,
+            "Missing matching test, audit or Git evidence",
+          );
+          assert.isTrue(yield* sealAttempt(true));
+          const final = yield* steward.read(runId);
+          assert.strictEqual(final.phase, "delivered");
+          assert.strictEqual(final.sealed, sha1);
+        }),
+      );
+    }).pipe(
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+      Effect.scoped,
+    ),
+);

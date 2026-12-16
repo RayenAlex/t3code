@@ -46,6 +46,12 @@ import {
 import {
   CHIEF_STEWARD_TEAM_CONFIG_KEY,
   CHIEF_STEWARD_WORKFLOW_NAME,
+  decodeStewardBuildViewOption,
+  decodeStewardEscalationQuestionOption,
+  decodeStewardRecoverQuestionOption,
+  decodeStewardReportViewOption,
+  decodeStewardRunResultOption,
+  decodeStewardSignoffQuestionOption,
   type StewardAlignViewPayload,
   type StewardBuildStepEntry,
   type StewardBuildViewPayload,
@@ -532,6 +538,11 @@ function question(
   title: string,
   choices: ReadonlyArray<string>,
   data: unknown,
+  choiceDetails?: ReadonlyArray<{
+    readonly value: string;
+    readonly description?: string;
+    readonly requireReason?: boolean;
+  }>,
 ): WorkflowQuestion {
   return {
     runId: STEWARD_RUN_ID,
@@ -539,7 +550,12 @@ function question(
     kind,
     askedAt: T0,
     thread: null,
-    request: { title, choices, data } as unknown as WorkflowQuestion["request"],
+    request: {
+      title,
+      choices,
+      ...(choiceDetails !== undefined ? { choiceDetails } : {}),
+      data,
+    } as unknown as WorkflowQuestion["request"],
   };
 }
 
@@ -663,6 +679,7 @@ function resetTestEnv(): Disposable {
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
+      { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
     ],
     runs: [],
     questions: [],
@@ -802,7 +819,10 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(screen.container.querySelector('[data-prd-install-status="installed"]'))).toBe(
       enCopy.prdInstallSuccess
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
-        .replace("{versions}", "chief-steward@1, chief-steward@2, chief-steward@3"),
+        .replace(
+          "{versions}",
+          "chief-steward@1, chief-steward@2, chief-steward@3, chief-steward@4",
+        ),
     );
 
     hoisted.snapshot = {
@@ -811,6 +831,7 @@ describe("Chief Steward Workbench", () => {
         ...hoisted.snapshot.workflows,
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
       ],
     };
     await refresh();
@@ -824,7 +845,7 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         ...hoisted.snapshot.workflows,
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
       ],
     };
     await refresh();
@@ -1002,7 +1023,7 @@ describe("Chief Steward Workbench", () => {
     expect(inputsOf("start")).toEqual([
       {
         workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-        version: 3,
+        version: 4,
         idempotencyKey: expect.any(String),
         input: {
           requirement: REQUIREMENT,
@@ -2429,7 +2450,7 @@ describe("Chief Steward Workbench", () => {
     expect(draftState?.prompt).toContain("chief-steward/9a27e00a25b4");
   });
 
-  it("launches chief-steward@3 with explicit fastMode and optional heterogeneous backup candidates", async () => {
+  it("launches chief-steward@4 with explicit fastMode and optional heterogeneous backup candidates", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();
     hoisted.projects = [
@@ -2485,7 +2506,7 @@ describe("Chief Steward Workbench", () => {
     await expect.element(goalInput()).toHaveValue("");
     expect(inputsOf("start")[0]).toEqual({
       workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-      version: 3,
+      version: 4,
       idempotencyKey: expect.any(String),
       input: {
         requirement: "Fast mode with heterogeneous backup",
@@ -2509,7 +2530,7 @@ describe("Chief Steward Workbench", () => {
     await expect.element(goalInput()).toHaveValue("");
     expect(inputsOf("start")[1]).toEqual({
       workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-      version: 3,
+      version: 4,
       idempotencyKey: expect.any(String),
       input: {
         requirement: "Standard mode without backup pool",
@@ -3277,10 +3298,10 @@ describe("Chief Steward Workbench", () => {
     expect(screen.container.querySelector("[data-steward-failure-diagnostic]")).toBeNull();
   });
 
-  it("keeps compact update entry when installed, hits diff confirm inside fullscreen shell for v3 same-version updates, and rejects v4 downgrades", async () => {
+  it("keeps compact update entry when installed, hits diff confirm inside fullscreen shell for v4 same-version updates, and rejects v5 downgrades", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();
-    const oldV3Source = `${CHIEF_STEWARD_WORKFLOW_SOURCE}\n// older-v3-template-marker\n`;
+    const oldV4Source = `${CHIEF_STEWARD_WORKFLOW_SOURCE}\n// older-v4-template-marker\n`;
     hoisted.projects = [
       {
         id: PROJECT_ID,
@@ -3295,7 +3316,7 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: oldV3Source,
+          source: oldV4Source,
           workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
           problems: [],
         },
@@ -3325,10 +3346,10 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
       .toBeVisible();
     expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
-      enCopy.prdInstallVersionInstalled.replace("{version}", "v3"),
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v4"),
     );
     expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
-      enCopy.prdInstallVersionBundled.replace("{version}", "v3"),
+      enCopy.prdInstallVersionBundled.replace("{version}", "v4"),
     );
     await expect
       .element(must(screen.container.querySelector("[data-prd-same-version-update]")))
@@ -3349,9 +3370,9 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(diffDialog())).toContain(
       enCopy.prdDiffSubtitle
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
-        .replace("{version}", "v3"),
+        .replace("{version}", "v4"),
     );
-    expect(textOf(diffDialog())).toContain("older-v3-template-marker");
+    expect(textOf(diffDialog())).toContain("older-v4-template-marker");
 
     const confirmBtn = must(
       diffDialog().querySelector<HTMLButtonElement>("[data-prd-diff-confirm]"),
@@ -3373,7 +3394,7 @@ describe("Chief Steward Workbench", () => {
       {
         name: CHIEF_STEWARD_BUNDLE.filename,
         source: CHIEF_STEWARD_WORKFLOW_SOURCE,
-        expectedSourceSha256: workflowSourceHash(oldV3Source),
+        expectedSourceSha256: workflowSourceHash(oldV4Source),
       },
     ]);
     expect(screen.container.querySelector("[data-prd-same-version-update]")).toBeNull();
@@ -3399,7 +3420,7 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
@@ -3408,8 +3429,8 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// future chief-steward@4 definition\n",
-          workflows: ["chief-steward@4"],
+          source: "// future chief-steward@5 definition\n",
+          workflows: ["chief-steward@5"],
           problems: [],
         },
       ],
@@ -3425,10 +3446,10 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector("[data-steward-client-outdated-badge]")))
       .toBeVisible();
     expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
-      enCopy.prdInstallVersionInstalled.replace("{version}", "v4"),
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v5"),
     );
     expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
-      enCopy.prdInstallVersionBundled.replace("{version}", "v3"),
+      enCopy.prdInstallVersionBundled.replace("{version}", "v4"),
     );
     await expect
       .element(must(screen.container.querySelector("[data-prd-newer-version-badge]")))
@@ -3456,6 +3477,7 @@ describe("Chief Steward Workbench", () => {
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
@@ -3464,8 +3486,14 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// future chief-steward@4 alongside v3\n",
-          workflows: ["chief-steward@1", "chief-steward@2", "chief-steward@3", "chief-steward@4"],
+          source: "// future chief-steward@5 alongside v4\n",
+          workflows: [
+            "chief-steward@1",
+            "chief-steward@2",
+            "chief-steward@3",
+            "chief-steward@4",
+            "chief-steward@5",
+          ],
           problems: [],
         },
       ],
@@ -3491,6 +3519,7 @@ describe("Chief Steward Workbench", () => {
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
@@ -3499,7 +3528,7 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: oldV3Source,
+          source: oldV4Source,
           workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
           problems: [],
         },
@@ -3517,8 +3546,8 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// upgraded concurrently to v4\n",
-          workflows: ["chief-steward@4"],
+          source: "// upgraded concurrently to v5\n",
+          workflows: ["chief-steward@5"],
           problems: [],
         },
       ],
@@ -3826,6 +3855,2074 @@ describe("Chief Steward Workbench", () => {
     expect(inputsOf("answer")[1]?.choice).toBe("approve");
     expect(JSON.parse(String(inputsOf("answer")[1]?.reason))).toEqual({
       lockedScreenIds: ["list", "detail"],
+    });
+  });
+
+  it("renders v4 design slices/contracts, build slice chain checkpoints, auditPhase badge, evidence-verify step, and structured findings", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const v4Contracts = [
+      {
+        id: "C1",
+        goalIndex: 0,
+        behavior: "Tenant isolation enforces workspace boundary before writes",
+        verifyMethod: "ce_test" as const,
+        evidenceSpec: "Counterexample test passes with cross-tenant probe denied",
+        criticality: "safety_data" as const,
+      },
+      {
+        id: "C2",
+        goalIndex: 1,
+        behavior: "Multi-tag sidebar filter updates thread list deterministically",
+        verifyMethod: "runtime_e2e" as const,
+        evidenceSpec: "Browser test asserts filtered rows match active tags",
+        criticality: "core_behavior" as const,
+      },
+    ];
+
+    const designView: StewardDesignViewPayload = {
+      revision: 1,
+      crossReviewDone: true,
+      formalVerifyDone: true,
+      interceptedRisksCount: 2,
+      zeroCodeTouched: true,
+      headline: "Compiled into 2 vertical slices with locked contracts",
+      highlights: [{ title: "Slice isolation", detail: "Sequential checkpoints on one branch" }],
+      decisionQuestion: {
+        prompt: "Approve the 2-slice delivery plan?",
+        rationale: "Each slice closes independently with verified checkpoints.",
+        options: [
+          {
+            id: "opt-slices",
+            title: "Incremental slice chain (S1 -> S2)",
+            recommended: true,
+            description: "Deliver safety boundary first, then UI filter slice.",
+          },
+        ],
+      },
+      selectedOptionId: null,
+      approved: false,
+      threadIds: [STEWARD_THREAD],
+      contracts: v4Contracts,
+      slices: [
+        {
+          id: "S1",
+          title: "Tag storage & tenant guard",
+          goal: "Persist multi-tags with strict workspace boundary enforcement.",
+          contractIds: ["C1"],
+          dependsOn: [],
+          requiresTlaCe: true,
+          requiresHeteroAudit: true,
+          exitCriteria: ["C1 counterexample test green"],
+        },
+        {
+          id: "S2",
+          title: "Sidebar multi-tag filter UI",
+          goal: "Render tag pills and filter active conversation rows.",
+          contractIds: ["C2"],
+          dependsOn: ["S1"],
+          requiresTlaCe: false,
+          requiresHeteroAudit: true,
+        },
+      ],
+      globalInvariants: ["No cross-tenant tag leakage across environments"],
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "decision/1" }),
+      steps: [...viewSteps("design", 1, designView, [STEWARD_THREAD])],
+      questions: [
+        question("decision/1", "decision", "Approve slice plan", ["approve", "cancel"], {
+          revision: 1,
+          maxRevisions: 2,
+          prompt: designView.decisionQuestion.prompt,
+          rationale: designView.decisionQuestion.rationale,
+          options: designView.decisionQuestion.options,
+        }),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const wb = () => must(screen.container.querySelector("[data-steward-workbench]"));
+    const planToggle = must(
+      wb().querySelector<HTMLButtonElement>("[data-steward-design-plan-toggle]"),
+    );
+    expect(textOf(planToggle)).toContain(enCopy.stewardDesignV4SliceCount.replace("{count}", "2"));
+    expect(textOf(planToggle)).toContain(
+      enCopy.stewardDesignV4ContractCount.replace("{count}", "2"),
+    );
+    await userEvent.click(planToggle);
+
+    expect(textOf(must(wb().querySelector('[data-steward-design-slice="S1"]')))).toContain(
+      "Tag storage & tenant guard",
+    );
+    expect(textOf(must(wb().querySelector('[data-steward-design-slice="S2"]')))).toContain("S1");
+    expect(textOf(must(wb().querySelector('[data-steward-design-contract="C1"]')))).toContain(
+      enCopy.stewardContractCriticalitySafety,
+    );
+    expect(textOf(must(wb().querySelector("[data-steward-design-v4-plan]")))).toContain(
+      "No cross-tenant tag leakage across environments",
+    );
+
+    const v4BuildView: StewardBuildViewPayload = {
+      cycle: 1,
+      fixRound: 1,
+      worktreePath: "/tmp/wt-v4",
+      branch: "chief-steward/v4-slices",
+      commitSha: "abcdef1234567890",
+      workingTreeClean: true,
+      hasCounterexamples: true,
+      actualWriters: ["inst-1\0gpt-6.2-sol"],
+      ceTestsPassedSha: "1122334455667788",
+      runtimePassedSha: "abcdef1234567890",
+      auditPassedSha: null,
+      activeSliceId: "S2",
+      auditPhase: "recheck",
+      contracts: v4Contracts,
+      slices: [
+        {
+          id: "S1",
+          title: "Tag storage & tenant guard",
+          goal: "Persist multi-tags safely",
+          contractIds: ["C1"],
+          dependsOn: [],
+          status: "completed",
+          commitSha: "1122334455667788",
+          checkpointSha: "1122334455667788",
+          auditRounds: 1,
+          openFindingsCount: 0,
+        },
+        {
+          id: "S2",
+          title: "Sidebar multi-tag filter UI",
+          goal: "Filter threads by tags",
+          contractIds: ["C2"],
+          dependsOn: ["S1"],
+          status: "running",
+          commitSha: "abcdef1234567890",
+          checkpointSha: null,
+          auditRounds: 2,
+          openFindingsCount: 2,
+        },
+      ],
+      findings: [
+        {
+          id: "F-S2-01",
+          sliceId: "S2",
+          contractId: "C1",
+          category: "safety_data",
+          severity: "blocker",
+          summary: "Filter query misses workspaceId scope guard",
+          evidence: "TagFilter.tsx:42 queries global thread index without environment check",
+          closeCondition: "Scope query by environmentId and add regression test",
+          status: "open",
+          openedInRound: 1,
+          origin: "initial_audit",
+        },
+        {
+          id: "F-S2-02",
+          sliceId: "S2",
+          contractId: "C2",
+          category: "missing_evidence",
+          severity: "blocker",
+          summary: "Missing browser test output for multi-tag clear action",
+          evidence: "No test execution log attached for clear-all button",
+          closeCondition: "Attach passing browser test log for clearing active tags",
+          status: "open",
+          openedInRound: 2,
+          origin: "regression",
+        },
+        {
+          id: "F-S1-01",
+          sliceId: "S1",
+          contractId: "C1",
+          category: "contract_violation",
+          severity: "blocker",
+          summary: "Duplicate tag insert threw unhandled constraint error",
+          evidence: "TagStore.test.ts:18",
+          closeCondition: "Deduplicate tag ids before insert",
+          status: "closed",
+          openedInRound: 1,
+          closedInRound: 2,
+          origin: "initial_audit",
+        },
+      ],
+      steps: [
+        {
+          key: "implement",
+          status: "completed",
+          summary: "Implemented S2 filter bar",
+          threadId: CODER_THREAD,
+        },
+        {
+          key: "evidence_verify",
+          status: "running",
+          summary: "Collecting missing browser test evidence without modifying code",
+          threadId: STEWARD_THREAD,
+        },
+        {
+          key: "spec_audit",
+          status: "rework",
+          summary: "Rechecking F-S2-01 and F-S2-02",
+          threadId: AUDITOR_THREAD,
+        },
+      ],
+    };
+
+    setScene({
+      run: makeRun("running", { version: 4 }),
+      steps: [
+        ...viewSteps("design", 1, { ...designView, approved: true }, [STEWARD_THREAD]),
+        agentStep("build/slice/S2/implement/1", "completed", CODER_THREAD),
+        agentStep("build/slice/S2/evidence-verify/1", "running", STEWARD_THREAD),
+        agentStep("build/slice/S2/spec-audit/2", "completed", AUDITOR_THREAD),
+        ...viewSteps("build", 1, v4BuildView, [CODER_THREAD, AUDITOR_THREAD]),
+      ],
+    });
+    await refresh();
+
+    await expect
+      .element(must(wb().querySelector('[data-steward-build-audit-phase="recheck"]')))
+      .toBeVisible();
+    expect(textOf(must(wb().querySelector('[data-steward-build-audit-phase="recheck"]')))).toBe(
+      enCopy.stewardBuildAuditPhaseRecheck,
+    );
+    expect(textOf(must(wb().querySelector('[data-steward-slice-checkpoint="S1"]')))).toContain(
+      "1122334",
+    );
+    expect(textOf(must(wb().querySelector('[data-steward-slice-open-findings="S2"]')))).toContain(
+      enCopy.stewardBuildSliceOpenFindings.replace("{count}", "2"),
+    );
+    expect(wb().querySelector('[data-steward-build-card="evidence_verify"]')).not.toBeNull();
+
+    const safetyFinding = must(wb().querySelector('[data-steward-finding-id="F-S2-01"]'));
+    expect(safetyFinding.getAttribute("data-finding-category")).toBe("safety_data");
+    expect(textOf(safetyFinding)).toContain(enCopy.stewardFindingCategorySafetyData);
+    expect(
+      textOf(must(wb().querySelector('[data-steward-finding-close-condition="F-S2-01"]'))),
+    ).toContain("Scope query by environmentId");
+    expect(
+      must(wb().querySelector('[data-steward-finding-id="F-S1-01"]')).getAttribute(
+        "data-finding-status",
+      ),
+    ).toBe("closed");
+  });
+
+  it("handles v4 preflight recovery, slice recovery exits (deliver_completed_slices & waive_non_safety), and blocks waiving safety_data findings", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "recover/preflight/1" }),
+      steps: [
+        {
+          name: "preflight/workspace",
+          kind: "step",
+          status: "failed",
+          attempts: 1,
+          threadId: null,
+          environmentId: null,
+          result: null,
+          said: null,
+          startedAt: T0,
+          endedAt: T1,
+          detail: "Target project directory is not a Git repository",
+        },
+      ],
+      questions: [
+        question(
+          "recover/preflight/1",
+          "recover",
+          "Workspace preflight failed",
+          ["retry_preflight", "abort"],
+          {
+            recoverStep: "recover/preflight/1",
+            failedStepPath: "preflight/workspace",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "preflight",
+            seatRole: null,
+            failureReason: "Target project directory is not a Git repository",
+            failedThreadId: null,
+            failedEnvironment: null,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+            recoverMode: "preflight_failed",
+          },
+        ),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const wb = () => must(screen.container.querySelector("[data-steward-workbench]"));
+    const preflightCard = must(wb().querySelector('[data-steward-recover-mode="preflight"]'));
+    expect(textOf(preflightCard)).toContain(enCopy.stewardStepPreflightWorkspace);
+    expect(preflightCard.querySelector('[data-steward-recover-choice="switch_model"]')).toBeNull();
+    expect(preflightCard.querySelector('[data-steward-recover-choice="retry_same"]')).toBeNull();
+    expect(
+      preflightCard.querySelector('[data-steward-recover-choice="deliver_completed_slices"]'),
+    ).toBeNull();
+
+    await userEvent.click(
+      must(
+        preflightCard.querySelector<HTMLButtonElement>(
+          '[data-steward-recover-choice="retry_preflight"]',
+        ),
+      ),
+    );
+    expect(inputsOf("answer")).toEqual([
+      {
+        runId: STEWARD_RUN_ID,
+        name: "recover/preflight/1",
+        choice: "retry_preflight",
+      },
+    ]);
+
+    const nonSafetyFinding = {
+      id: "F-S3-01",
+      sliceId: "S3",
+      contractId: "C3",
+      category: "contract_violation" as const,
+      severity: "blocker" as const,
+      summary: "Empty-state animation spacing deviates by 4px",
+      evidence: "EmptyState.tsx:22",
+      closeCondition: "Align vertical gap to 12px",
+      status: "open" as const,
+      openedInRound: 1,
+      origin: "initial_audit" as const,
+    };
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "recover/build/slice/S3/rework-limit/1" }),
+      steps: [agentStep("build/slice/S3/spec-audit/2", "completed", AUDITOR_THREAD)],
+      questions: [
+        question(
+          "recover/build/slice/S3/rework-limit/1",
+          "recover",
+          "Slice S3 exhausted local audit budget",
+          ["retry_same", "deliver_completed_slices", "waive_non_safety", "abort"],
+          {
+            recoverStep: "recover/build/slice/S3/rework-limit/1",
+            failedStepPath: "build/slice/S3/spec-audit/2",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "build",
+            seatRole: "coder",
+            failureReason: "Slice S3 still has 1 open non-safety finding after 2 recheck rounds",
+            failedThreadId: AUDITOR_THREAD,
+            failedEnvironment: ENVIRONMENT_ID,
+            currentModel: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: true,
+            recoverMode: "rework_exhausted",
+            completedSlices: [
+              { id: "S1", title: "Storage guard", checkpointSha: "112233445566" },
+              { sliceId: "S2", commitSha: "778899aabbcc", verifiedContracts: ["C2"] },
+            ],
+            openFindings: [nonSafetyFinding],
+            canDeliverCompletedSlices: true,
+            canWaiveNonSafety: true,
+            activeSliceId: "S3",
+          },
+        ),
+      ],
+    });
+    await refresh();
+
+    const completedBox = must(wb().querySelector("[data-steward-recover-completed-slices]"));
+    expect(textOf(completedBox)).toContain("S1");
+    expect(textOf(completedBox)).toContain("1122334");
+    expect(textOf(completedBox)).toContain("S2");
+    expect(textOf(completedBox)).toContain("778899a");
+    expect(textOf(must(wb().querySelector('[data-steward-recover-finding="F-S3-01"]')))).toContain(
+      "Align vertical gap to 12px",
+    );
+
+    await userEvent.click(
+      must(
+        wb().querySelector<HTMLButtonElement>('[data-steward-recover-choice="waive_non_safety"]'),
+      ),
+    );
+    await expect
+      .element(must(wb().querySelector("[data-steward-recover-waive-composer]")))
+      .toBeVisible();
+    await userEvent.click(
+      must(wb().querySelector<HTMLButtonElement>("[data-steward-recover-waive-submit]")),
+    );
+    expect(textOf(wb())).toContain(enCopy.stewardRecoverWaiveReasonRequired);
+    expect(inputsOf("answer")).toHaveLength(1);
+
+    await userEvent.fill(
+      must(wb().querySelector<HTMLTextAreaElement>("[data-steward-recover-waive-input]")),
+      "Cosmetic 4px spacing tracked in follow-up polish PR",
+    );
+    await userEvent.click(
+      must(wb().querySelector<HTMLButtonElement>("[data-steward-recover-waive-submit]")),
+    );
+    expect(inputsOf("answer")[1]).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "recover/build/slice/S3/rework-limit/1",
+      choice: "waive_non_safety",
+      reason: "Cosmetic 4px spacing tracked in follow-up polish PR",
+    });
+
+    await userEvent.click(
+      must(
+        wb().querySelector<HTMLButtonElement>(
+          '[data-steward-recover-choice="deliver_completed_slices"]',
+        ),
+      ),
+    );
+    expect(inputsOf("answer")[2]).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "recover/build/slice/S3/rework-limit/1",
+      choice: "deliver_completed_slices",
+    });
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "recover/build/slice/S3/rework-limit/2" }),
+      steps: [agentStep("build/slice/S3/spec-audit/2", "completed", AUDITOR_THREAD)],
+      questions: [
+        question(
+          "recover/build/slice/S3/rework-limit/2",
+          "recover",
+          "Safety finding blocks waiver",
+          ["deliver_completed_slices", "waive_non_safety", "abort"],
+          {
+            recoverStep: "recover/build/slice/S3/rework-limit/2",
+            failedStepPath: "build/slice/S3/spec-audit/2",
+            attemptCount: 2,
+            maxRecover: 6,
+            stage: "build",
+            seatRole: "coder",
+            failureReason: "Open safety_data finding cannot be waived",
+            failedThreadId: AUDITOR_THREAD,
+            failedEnvironment: ENVIRONMENT_ID,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: true,
+            recoverMode: "rework_exhausted",
+            openFindings: [
+              {
+                ...nonSafetyFinding,
+                id: "F-S3-99",
+                category: "safety_data",
+                summary: "Missing authorization check on bulk delete",
+              },
+            ],
+            canDeliverCompletedSlices: true,
+            canWaiveNonSafety: true,
+          },
+        ),
+      ],
+    });
+    await refresh();
+
+    expect(wb().querySelector('[data-steward-recover-choice="waive_non_safety"]')).toBeNull();
+    await expect
+      .element(must(wb().querySelector("[data-steward-recover-waive-safety-blocked]")))
+      .toBeVisible();
+  });
+
+  it("renders v4 partial slice delivery banner and manually waived findings in report pane", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const partialReport: StewardReportViewPayload = {
+      cycle: 1,
+      allPassed: true,
+      delivered: false,
+      deliveredSha: "778899aabbccddeeff00112233445566778899aa",
+      commitSha: "778899aabbccddeeff00112233445566778899aa",
+      worktreePath: "/tmp/wt-v4-partial",
+      branch: "chief-steward/v4-partial",
+      filesChangedCount: 5,
+      interceptedCount: 2,
+      trustCards: [
+        {
+          key: "slices",
+          label: "Accepted slices",
+          statusLabel: "2/3 accepted",
+          detail: "S1 and S2 verified and sealed; S3 rolled back.",
+          passed: true,
+        },
+      ],
+      highlights: ["Delivered S1 storage guard and S2 multi-tag sidebar filter"],
+      changedFiles: ["apps/web/src/tags/TagStore.ts"],
+      residualRisks: ["Slice S3 export button deferred to a follow-up task"],
+      signoffChoice: null,
+      partialDelivery: true,
+      slices: [
+        {
+          id: "S1",
+          title: "Storage guard",
+          goal: "Persist multi-tags",
+          contractIds: ["C1"],
+          dependsOn: [],
+          status: "completed",
+          commitSha: "112233445566",
+          checkpointSha: "112233445566",
+          auditRounds: 1,
+          openFindingsCount: 0,
+        },
+        {
+          id: "S2",
+          title: "Tag filter UI",
+          goal: "Filter threads",
+          contractIds: ["C2"],
+          dependsOn: ["S1"],
+          status: "completed",
+          commitSha: "778899aabbcc",
+          checkpointSha: "778899aabbcc",
+          auditRounds: 2,
+          openFindingsCount: 0,
+        },
+        {
+          id: "S3",
+          title: "CSV export",
+          goal: "Export tagged sessions",
+          contractIds: ["C3"],
+          dependsOn: ["S2"],
+          status: "rolled_back",
+          commitSha: null,
+          checkpointSha: null,
+          auditRounds: 2,
+          openFindingsCount: 1,
+        },
+      ],
+      waivedFindings: [
+        {
+          finding: {
+            id: "F-S2-04",
+            sliceId: "S2",
+            contractId: "C2",
+            category: "contract_violation",
+            severity: "non_blocking",
+            summary: "Tooltip text clips at 320px narrow viewport",
+            evidence: "TagBar.tsx:88",
+            closeCondition: "Allow tooltip wrapping below 360px",
+            status: "waived",
+            openedInRound: 1,
+            origin: "initial_audit",
+          },
+          waiverReason: "Desktop-first release; responsive polish tracked separately",
+          waivedInSliceId: "S2",
+        },
+      ],
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/1" }),
+      steps: [...viewSteps("report", 1, partialReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question("signoff/1", "signoff", "Partial delivery sign-off", ["accept_pr", "cancel"], {
+          cycle: 1,
+          branch: partialReport.branch,
+          commitSha: partialReport.commitSha,
+          partialDelivery: true,
+        }),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const wb = () => must(screen.container.querySelector("[data-steward-workbench]"));
+    await expect
+      .element(must(wb().querySelector("[data-steward-partial-delivery-badge]")))
+      .toBeVisible();
+    const banner = must(wb().querySelector("[data-steward-partial-delivery-banner]"));
+    expect(textOf(banner)).toContain(enCopy.stewardReportPartialTitle);
+    expect(textOf(must(banner.querySelector('[data-steward-report-slice="S1"]')))).toContain(
+      "1122334",
+    );
+    expect(textOf(must(banner.querySelector('[data-steward-report-slice="S2"]')))).toContain(
+      "778899a",
+    );
+    expect(
+      must(banner.querySelector('[data-steward-report-slice="S3"]')).getAttribute(
+        "data-slice-status",
+      ),
+    ).toBe("rolled_back");
+
+    const waivedSection = must(wb().querySelector("[data-steward-waived-findings]"));
+    const waivedItem = must(waivedSection.querySelector('[data-steward-waived-finding="F-S2-04"]'));
+    expect(textOf(waivedItem)).toContain("Tooltip text clips at 320px narrow viewport");
+    expect(textOf(waivedItem)).toContain(
+      "Desktop-first release; responsive polish tracked separately",
+    );
+  });
+
+  it("gates signoff and late-check action buttons strictly by question.choices", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const baseReport: StewardReportViewPayload = {
+      cycle: 1,
+      allPassed: false,
+      delivered: false,
+      deliveredSha: null,
+      commitSha: COMMIT_SHA,
+      worktreePath: "/tmp/wt-signoff-choices",
+      branch: "chief-steward/v4-choices",
+      filesChangedCount: 2,
+      interceptedCount: 1,
+      trustCards: [
+        { key: "audit", label: "Audit", statusLabel: "Passed", detail: "ok", passed: true },
+      ],
+      highlights: ["Completed slice delivery"],
+      changedFiles: ["apps/web/src/components/Panel.tsx"],
+      residualRisks: [],
+      signoffChoice: null,
+      uiPageFiles: ["apps/web/src/components/Panel.tsx"],
+      uiScreenshots: [],
+      uiVisualCheckStatus: "missing_screenshots",
+      uiScreenshotUnavailableReason: "headless preview unavailable",
+      coderThreadId: CODER_THREAD,
+      auditorThreadId: AUDITOR_THREAD,
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/1" }),
+      steps: [...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question(
+          "signoff/1",
+          "signoff",
+          "v4 signoff without request_rework",
+          ["accept_pr", "accept_local", "cancel"],
+          {
+            cycle: 1,
+            branch: baseReport.branch,
+            commitSha: COMMIT_SHA,
+            uiPageFiles: baseReport.uiPageFiles,
+            uiVisualCheckStatus: "missing_screenshots",
+          },
+        ),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const reportPane = () => must(screen.container.querySelector("[data-steward-report-pane]"));
+    expect(reportPane().querySelector("[data-steward-signoff-rework]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-visual-recapture]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-accept]")).not.toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-local]")).not.toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-cancel]")).not.toBeNull();
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/2" }),
+      steps: [...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question("signoff/2", "signoff", "Restricted choices signoff", ["accept_pr", "cancel"], {
+          cycle: 1,
+          branch: baseReport.branch,
+          commitSha: COMMIT_SHA,
+        }),
+      ],
+    });
+    await refresh();
+    expect(reportPane().querySelector("[data-steward-signoff-local]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-rework]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-accept]")).not.toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-cancel]")).not.toBeNull();
+
+    setScene({
+      run: makeRun("waiting", { version: 3, detail: "signoff/3" }),
+      steps: [...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question(
+          "signoff/3",
+          "signoff",
+          "v3 signoff with request_rework",
+          ["accept_pr", "accept_local", "request_rework", "cancel"],
+          {
+            cycle: 1,
+            branch: baseReport.branch,
+            commitSha: COMMIT_SHA,
+            uiPageFiles: baseReport.uiPageFiles,
+            uiVisualCheckStatus: "missing_screenshots",
+          },
+        ),
+      ],
+    });
+    await refresh();
+    expect(reportPane().querySelector("[data-steward-signoff-rework]")).not.toBeNull();
+    expect(reportPane().querySelector("[data-steward-visual-recapture]")).not.toBeNull();
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/1/late-check" }),
+      steps: [...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question(
+          "signoff/1/late-check",
+          "signoff",
+          "v4 late check without rework",
+          ["confirm_deliver", "abort"],
+          { cycle: 1, lateInterjections: ["Follow-up note before delivery"] },
+        ),
+      ],
+    });
+    await refresh();
+    expect(reportPane().querySelector("[data-steward-signoff-rework-late]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-confirm-late]")).not.toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-abort]")).not.toBeNull();
+
+    setScene({
+      run: makeRun("waiting", { version: 3, detail: "signoff/3/late-check" }),
+      steps: [...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question(
+          "signoff/3/late-check",
+          "signoff",
+          "v3 late check with rework",
+          ["confirm_deliver", "request_rework", "abort"],
+          { cycle: 1, lateInterjections: ["Please also tweak padding"] },
+        ),
+      ],
+    });
+    await refresh();
+    const lateReworkBtn = must(
+      reportPane().querySelector<HTMLButtonElement>("[data-steward-signoff-rework-late]"),
+    );
+    await userEvent.click(lateReworkBtn);
+    expect(inputsOf("answer")).toEqual([]);
+    const lateReworkInput = must(
+      reportPane().querySelector<HTMLTextAreaElement>("[data-steward-rework-input]"),
+    );
+    expect(lateReworkInput.value).toBe("Please also tweak padding");
+    await userEvent.click(
+      must(reportPane().querySelector<HTMLButtonElement>("[data-steward-rework-submit]")),
+    );
+    expect(inputsOf("answer")).toEqual([
+      {
+        runId: STEWARD_RUN_ID,
+        name: "signoff/3/late-check",
+        choice: "request_rework",
+        reason: "Please also tweak padding",
+      },
+    ]);
+  });
+
+  it("supports retry_evidence_verify recovery gate, respects choice gating, and hard-blocks waiving safetyProtected findings", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const missingEvidenceFinding = {
+      id: "F-S2-EV1",
+      sliceId: "S2",
+      contractId: "C2",
+      category: "missing_evidence" as const,
+      severity: "blocker" as const,
+      summary: "Missing passing browser assertion output for tag filter",
+      evidence: "No screenshot or browser log attached",
+      closeCondition: "Provide passing browser test log for C2",
+      status: "open" as const,
+      openedInRound: 1,
+      origin: "initial_audit" as const,
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "recover/build/slice/S2/evidence-limit/1" }),
+      steps: [agentStep("build/slice/S2/evidence-verify/2", "completed", CODER_THREAD)],
+      questions: [
+        question(
+          "recover/build/slice/S2/evidence-limit/1",
+          "recover",
+          "Read-only evidence verification budget exhausted",
+          ["retry_evidence_verify", "switch_auditor", "abort"],
+          {
+            recoverStep: "recover/build/slice/S2/evidence-limit/1",
+            failedStepPath: "build/slice/S2/evidence-verify/2",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "Slice S2 evidence verification",
+            seatRole: "coder",
+            failureReason: "Read-only evidence verification budget exhausted for C2",
+            failedThreadId: CODER_THREAD,
+            failedEnvironment: ENVIRONMENT_ID,
+            currentModel: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+            auditorModel: { instanceId: "inst-2", model: "gemini-4-neon" },
+            forbidModelKeys: [],
+            forbidAuditorModelKeys: ["inst-1\0gpt-6.2-sol"],
+            canSkip: false,
+            canRollback: false,
+            recoverMode: "evidence_exhausted",
+            openFindings: [missingEvidenceFinding],
+            canDeliverCompletedSlices: true,
+            canWaiveNonSafety: true,
+            activeSliceId: "S2",
+            branch: "chief-steward/v4-ev",
+            commitSha: COMMIT_SHA,
+          },
+        ),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const card = () => must(screen.container.querySelector("[data-steward-recover-card]"));
+    expect(card().getAttribute("data-steward-recover-mode")).toBe("evidence_exhausted");
+    const retryEvidenceBtn = must(
+      card().querySelector<HTMLButtonElement>(
+        '[data-steward-recover-choice="retry_evidence_verify"]',
+      ),
+    );
+    expect(textOf(retryEvidenceBtn)).toBe(enCopy.stewardRecoverRetryEvidenceBtn);
+    expect(card().querySelector('[data-steward-recover-choice="switch_auditor"]')).not.toBeNull();
+    expect(card().querySelector('[data-steward-recover-choice="switch_model"]')).toBeNull();
+    expect(card().querySelector('[data-steward-recover-choice="waive_non_safety"]')).toBeNull();
+    expect(
+      card().querySelector('[data-steward-recover-choice="deliver_completed_slices"]'),
+    ).toBeNull();
+
+    await userEvent.click(retryEvidenceBtn);
+    expect(inputsOf("answer")).toEqual([
+      {
+        runId: STEWARD_RUN_ID,
+        name: "recover/build/slice/S2/evidence-limit/1",
+        choice: "retry_evidence_verify",
+      },
+    ]);
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "recover/build/slice/S2/evidence-limit/2" }),
+      steps: [agentStep("build/slice/S2/evidence-verify/3", "completed", CODER_THREAD)],
+      questions: [
+        question(
+          "recover/build/slice/S2/evidence-limit/2",
+          "recover",
+          "Safety-protected contract blocks waiver",
+          ["retry_evidence_verify", "waive_non_safety", "deliver_completed_slices", "abort"],
+          {
+            recoverStep: "recover/build/slice/S2/evidence-limit/2",
+            failedStepPath: "build/slice/S2/evidence-verify/3",
+            attemptCount: 2,
+            maxRecover: 6,
+            stage: "Slice S2 evidence verification",
+            seatRole: "coder",
+            failureReason: "Safety-protected contract violation remains open",
+            failedThreadId: CODER_THREAD,
+            failedEnvironment: ENVIRONMENT_ID,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: true,
+            recoverMode: "evidence_exhausted",
+            openFindings: [
+              {
+                ...missingEvidenceFinding,
+                id: "F-S2-SAFE-PROT",
+                category: "contract_violation" as const,
+                safetyProtected: true,
+                summary: "Contract C1 boundary check lacks proof under safety protection",
+              },
+            ],
+            canDeliverCompletedSlices: true,
+            canWaiveNonSafety: true,
+            activeSliceId: "S2",
+          },
+        ),
+      ],
+    });
+    await refresh();
+
+    expect(card().querySelector('[data-steward-recover-choice="waive_non_safety"]')).toBeNull();
+    await expect
+      .element(must(card().querySelector("[data-steward-recover-waive-safety-blocked]")))
+      .toBeVisible();
+    expect(
+      card().querySelector('[data-steward-recover-choice="deliver_completed_slices"]'),
+    ).not.toBeNull();
+    expect(
+      card().querySelector('[data-steward-recover-choice="retry_evidence_verify"]'),
+    ).not.toBeNull();
+  });
+
+  it("scopes live build step threads by activeSliceId/integration and marks build_evidence_verify active in roster and build pane", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const s1CoderThread = ThreadId.make("thread-s1-coder");
+    const s1VerifyThread = ThreadId.make("thread-s1-verify");
+    const s1AuditThread = ThreadId.make("thread-s1-audit");
+    const s2CoderThread = ThreadId.make("thread-s2-coder");
+    const s2EvidenceThread = ThreadId.make("thread-s2-evidence");
+    const intEvidenceThread = ThreadId.make("thread-int-evidence");
+
+    const s2StartingBuild: StewardBuildViewPayload = {
+      cycle: 2,
+      fixRound: 0,
+      worktreePath: "/tmp/wt-v4-scope",
+      branch: "chief-steward/v4-scope",
+      commitSha: COMMIT_SHA,
+      workingTreeClean: false,
+      hasCounterexamples: false,
+      actualWriters: ["inst-1\0gpt-6.2-sol"],
+      ceTestsPassedSha: null,
+      runtimePassedSha: null,
+      auditPassedSha: null,
+      activeSliceId: "S2",
+      auditPhase: "initial",
+      slices: [
+        {
+          id: "S1",
+          title: "Storage guard",
+          goal: "Persist safely",
+          contractIds: ["C1"],
+          dependsOn: [],
+          status: "completed",
+          commitSha: "112233445566",
+          checkpointSha: "112233445566",
+        },
+        {
+          id: "S2",
+          title: "Filter UI",
+          goal: "Render filter pills",
+          contractIds: ["C2"],
+          dependsOn: ["S1"],
+          status: "running",
+          commitSha: null,
+          checkpointSha: null,
+        },
+      ],
+      steps: [
+        {
+          key: "implement",
+          status: "running",
+          summary: "Implementing S2 filter UI",
+          threadId: s2CoderThread,
+        },
+        {
+          key: "runtime_verify",
+          status: "pending",
+          summary: "Waiting for S2 implementation",
+          threadId: null,
+        },
+        {
+          key: "spec_audit",
+          status: "pending",
+          summary: "Waiting for S2 verification",
+          threadId: null,
+        },
+      ],
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("running", { version: 4 }),
+      steps: [
+        agentStep("build/slice/S1/implement/1", "completed", s1CoderThread),
+        agentStep("build/slice/S1/runtime-verify/1/0", "completed", s1VerifyThread),
+        agentStep("build/slice/S1/spec-audit/1", "completed", s1AuditThread),
+        agentStep("build/slice/S2/implement/1", "running", s2CoderThread),
+        ...viewSteps("build", 1, s2StartingBuild, [s2CoderThread]),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const buildPane = () => must(screen.container.querySelector("[data-steward-build-pane]"));
+    const buildCardBtn = (key: string) =>
+      must(
+        buildPane().querySelector<HTMLButtonElement>(`[data-steward-build-card="${key}"] > button`),
+      );
+
+    expect(
+      must(buildPane().querySelector("[data-steward-live-panel]")).getAttribute(
+        "data-steward-live-panel",
+      ),
+    ).toBe(s2CoderThread);
+    expect(buildCardBtn("runtime_verify").disabled).toBe(true);
+    expect(buildCardBtn("spec_audit").disabled).toBe(true);
+
+    await userEvent.click(
+      must(screen.container.querySelector<HTMLButtonElement>("[data-steward-team-drawer-btn]")),
+    );
+    const auditorRosterCard = () =>
+      must(
+        roster(screen.container).querySelector<HTMLElement>('[data-steward-roster-card="auditor"]'),
+      );
+    expect(textOf(auditorRosterCard())).toContain(enCopy.stewardRosterStatusQueued);
+    expect(
+      must(auditorRosterCard().querySelector<HTMLButtonElement>(":scope > button")).disabled,
+    ).toBe(true);
+
+    const s2EvidenceBuild: StewardBuildViewPayload = {
+      ...s2StartingBuild,
+      auditPhase: "recheck",
+      steps: [
+        {
+          key: "implement",
+          status: "completed",
+          summary: "Implemented S2 filter UI",
+          threadId: s2CoderThread,
+        },
+        {
+          key: "runtime_verify",
+          status: "completed",
+          summary: "S2 runtime checks passed",
+          threadId: s2CoderThread,
+        },
+        {
+          key: "spec_audit",
+          status: "rework",
+          summary: "Waiting for read-only evidence verification",
+          threadId: AUDITOR_THREAD,
+        },
+      ],
+    };
+    setScene({
+      run: makeRun("running", { version: 4 }),
+      steps: [
+        agentStep("build/slice/S1/implement/1", "completed", s1CoderThread),
+        agentStep("build/slice/S1/runtime-verify/1/0", "completed", s1VerifyThread),
+        agentStep("build/slice/S1/spec-audit/1", "completed", s1AuditThread),
+        agentStep("build/slice/S2/implement/1", "completed", s2CoderThread),
+        agentStep("build/slice/S2/spec-audit/1", "completed", AUDITOR_THREAD),
+        agentStep("build/slice/S2/evidence-verify/1", "running", s2EvidenceThread),
+        ...viewSteps("build", 2, s2EvidenceBuild, [s2CoderThread, AUDITOR_THREAD]),
+      ],
+    });
+    await refresh();
+
+    const evidenceCard = must(
+      buildPane().querySelector<HTMLElement>('[data-steward-build-card="evidence_verify"]'),
+    );
+    expect(evidenceCard.getAttribute("data-status")).toBe("running");
+    expect(
+      must(evidenceCard.querySelector("[data-steward-live-panel]")).getAttribute(
+        "data-steward-live-panel",
+      ),
+    ).toBe(s2EvidenceThread);
+
+    const coderRosterCard = must(
+      roster(screen.container).querySelector<HTMLElement>('[data-steward-roster-card="coder"]'),
+    );
+    expect(textOf(coderRosterCard)).toContain(enCopy.stewardRosterStatusRunning);
+    await userEvent.click(
+      must(coderRosterCard.querySelector<HTMLButtonElement>(":scope > button")),
+    );
+    expect(
+      must(coderRosterCard.querySelector("[data-steward-live-panel]")).getAttribute(
+        "data-steward-live-panel",
+      ),
+    ).toBe(s2EvidenceThread);
+
+    const integrationBuild: StewardBuildViewPayload = {
+      ...s2EvidenceBuild,
+      activeSliceId: "integration",
+      auditPhase: "integration",
+      steps: [
+        {
+          key: "evidence_verify",
+          status: "running",
+          summary: "Running integration read-only evidence alignment",
+          threadId: intEvidenceThread,
+        },
+        {
+          key: "spec_audit",
+          status: "pending",
+          summary: "Waiting for integration evidence alignment",
+          threadId: null,
+        },
+      ],
+    };
+    setScene({
+      run: makeRun("running", { version: 4 }),
+      steps: [
+        agentStep("build/slice/S1/spec-audit/1", "completed", s1AuditThread),
+        agentStep("build/slice/S2/spec-audit/1", "completed", AUDITOR_THREAD),
+        agentStep("build/integration/evidence-verify/1", "running", intEvidenceThread),
+        ...viewSteps("build", 3, integrationBuild, [intEvidenceThread]),
+      ],
+    });
+    await refresh();
+
+    expect(buildCardBtn("spec_audit").disabled).toBe(true);
+    expect(
+      must(
+        buildPane().querySelector(
+          '[data-steward-build-card="evidence_verify"] [data-steward-live-panel]',
+        ),
+      ).getAttribute("data-steward-live-panel"),
+    ).toBe(intEvidenceThread);
+  });
+
+  it("preserves all v4 optional fields in stewardSchemas decoders while keeping legacy payloads compatible", () => {
+    const buildDecoded = decodeStewardBuildViewOption({
+      cycle: 1,
+      fixRound: 0,
+      worktreePath: "/tmp/wt-v4-schema",
+      branch: "chief-steward/v4-schema",
+      commitSha: COMMIT_SHA,
+      workingTreeClean: true,
+      hasCounterexamples: false,
+      actualWriters: ["inst-1\0gpt-6.2-sol"],
+      ceTestsPassedSha: null,
+      runtimePassedSha: COMMIT_SHA,
+      auditPassedSha: null,
+      steps: [],
+      slices: [
+        {
+          id: "S1",
+          title: "Slice 1",
+          goal: "Core slice",
+          contractIds: ["C1", "C2"],
+          dependsOn: [],
+          status: "waived",
+          commitSha: COMMIT_SHA,
+          verifiedContracts: ["C1"],
+          waivedContracts: ["C2"],
+        },
+      ],
+      findings: [
+        {
+          id: "F-1",
+          sliceId: "S1",
+          contractId: "C1",
+          category: "contract_violation",
+          severity: "blocker",
+          summary: "Safety protected violation",
+          evidence: "src/auth.ts:10",
+          closeCondition: "Add guard",
+          status: "open",
+          openedInRound: 1,
+          origin: "initial_audit",
+          safetyProtected: true,
+        },
+      ],
+      checkpoints: [
+        {
+          sliceId: "S1",
+          title: "Slice 1",
+          commitSha: COMMIT_SHA,
+          verifiedContracts: ["C1"],
+          waivedContracts: ["C2"],
+          waivedFindingIds: ["F-2"],
+        },
+      ],
+      evidenceRecords: [
+        {
+          contractId: "C1",
+          sliceId: "S1",
+          sha: COMMIT_SHA,
+          method: "runtime_e2e",
+          passed: true,
+          summary: "Browser check passed",
+          artifactRefs: ["/tmp/shot.png"],
+          touchedPrefixes: ["apps/web/"],
+        },
+      ],
+    });
+    expect(Option.isSome(buildDecoded)).toBe(true);
+    if (Option.isSome(buildDecoded)) {
+      expect(buildDecoded.value.slices?.[0]?.waivedContracts).toEqual(["C2"]);
+      expect(buildDecoded.value.findings?.[0]?.safetyProtected).toBe(true);
+      expect(buildDecoded.value.checkpoints).toEqual([
+        {
+          sliceId: "S1",
+          title: "Slice 1",
+          commitSha: COMMIT_SHA,
+          verifiedContracts: ["C1"],
+          waivedContracts: ["C2"],
+          waivedFindingIds: ["F-2"],
+        },
+      ]);
+      expect(buildDecoded.value.evidenceRecords?.[0]).toEqual({
+        contractId: "C1",
+        sliceId: "S1",
+        sha: COMMIT_SHA,
+        method: "runtime_e2e",
+        passed: true,
+        summary: "Browser check passed",
+        artifactRefs: ["/tmp/shot.png"],
+        touchedPrefixes: ["apps/web/"],
+      });
+    }
+
+    const reportDecoded = decodeStewardReportViewOption({
+      cycle: 1,
+      allPassed: true,
+      delivered: false,
+      deliveredSha: null,
+      worktreePath: "/tmp/wt-v4-schema",
+      branch: "chief-steward/v4-schema",
+      filesChangedCount: 3,
+      interceptedCount: 1,
+      trustCards: [],
+      highlights: [],
+      changedFiles: [],
+      residualRisks: [],
+      signoffChoice: null,
+      completedSlices: [
+        {
+          sliceId: "S1",
+          title: "Slice 1",
+          commitSha: COMMIT_SHA,
+          verifiedContracts: ["C1"],
+          waivedContracts: [],
+        },
+      ],
+      undeliveredSlices: [{ id: "S2", title: "Slice 2", goal: "Follow-up slice" }],
+      contracts: [
+        {
+          id: "C1",
+          goalIndex: 0,
+          behavior: "Boundary guard",
+          verifyMethod: "unit",
+          evidenceSpec: "Unit test passes",
+          criticality: "safety_data",
+        },
+      ],
+      evidenceRecords: [
+        {
+          contractId: "C1",
+          sliceId: "S1",
+          sha: COMMIT_SHA,
+          method: "unit",
+          passed: true,
+          summary: "Unit guard verified",
+          artifactRefs: ["/tmp/unit.log"],
+          touchedPrefixes: ["apps/web/"],
+        },
+      ],
+      waivedContracts: ["C2"],
+    });
+    expect(Option.isSome(reportDecoded)).toBe(true);
+    if (Option.isSome(reportDecoded)) {
+      expect(reportDecoded.value.completedSlices).toHaveLength(1);
+      expect(reportDecoded.value.undeliveredSlices).toEqual([
+        { id: "S2", title: "Slice 2", goal: "Follow-up slice" },
+      ]);
+      expect(reportDecoded.value.contracts?.[0]?.id).toBe("C1");
+      expect(reportDecoded.value.evidenceRecords?.[0]?.contractId).toBe("C1");
+      expect(reportDecoded.value.waivedContracts).toEqual(["C2"]);
+    }
+
+    const escalationDecoded = decodeStewardEscalationQuestionOption({
+      reason: "Touched auth middleware",
+      triggerKind: "sensitive_path",
+      fromTier: "small",
+      toTier: "medium",
+      filesChangedCount: 4,
+      prodLinesChanged: 120,
+      sensitivePaths: ["apps/server/src/auth.ts"],
+      hasDependencyChange: false,
+      baseCommitSha: COMMIT_SHA,
+      currentCommitSha: COMMIT_SHA,
+      canShrink: false,
+      shrinkAttempts: 2,
+      maxShrinkAttempts: 2,
+      shrinkRetriesUsed: 2,
+      maxShrinkRetries: 2,
+      body: "Escalation body",
+    });
+    expect(Option.isSome(escalationDecoded)).toBe(true);
+    if (Option.isSome(escalationDecoded)) {
+      expect(escalationDecoded.value.canShrink).toBe(false);
+      expect(escalationDecoded.value.shrinkAttempts).toBe(2);
+      expect(escalationDecoded.value.maxShrinkAttempts).toBe(2);
+      expect(escalationDecoded.value.shrinkRetriesUsed).toBe(2);
+      expect(escalationDecoded.value.maxShrinkRetries).toBe(2);
+      expect(escalationDecoded.value.body).toBe("Escalation body");
+    }
+
+    const legacyEscalation = decodeStewardEscalationQuestionOption({
+      reason: "Legacy size check",
+      triggerKind: "size",
+      fromTier: "small",
+      toTier: "medium",
+      filesChangedCount: 7,
+      prodLinesChanged: 210,
+      sensitivePaths: [],
+      hasDependencyChange: false,
+      baseCommitSha: null,
+      currentCommitSha: null,
+    });
+    expect(Option.isSome(legacyEscalation)).toBe(true);
+
+    const signoffDecoded = decodeStewardSignoffQuestionOption({
+      cycle: 1,
+      completedSlices: [
+        { sliceId: "S1", commitSha: COMMIT_SHA, verifiedContracts: ["C1"], title: "Slice 1" },
+      ],
+      waivedContracts: ["C2"],
+      waivedFindingIds: ["F-2"],
+      body: "Sign-off markdown summary",
+    });
+    expect(Option.isSome(signoffDecoded)).toBe(true);
+    if (Option.isSome(signoffDecoded)) {
+      expect(signoffDecoded.value.completedSlices).toHaveLength(1);
+      expect(signoffDecoded.value.waivedContracts).toEqual(["C2"]);
+      expect(signoffDecoded.value.waivedFindingIds).toEqual(["F-2"]);
+      expect(signoffDecoded.value.body).toBe("Sign-off markdown summary");
+    }
+
+    const recoverDecoded = decodeStewardRecoverQuestionOption({
+      recoverStep: "recover/build/slice/S1/reset-blocked/rollback/1",
+      failedStepPath: "build/slice/S1/reset-blocked/rollback",
+      attemptCount: 1,
+      maxRecover: 6,
+      stage: "Slice S1 · reset blocked",
+      seatRole: "coder",
+      failureReason: "Worktree has uncommitted local edits",
+      failedThreadId: null,
+      failedEnvironment: null,
+      currentModel: null,
+      forbidModelKeys: [],
+      canSkip: false,
+      canRollback: false,
+      bestSafeSha: COMMIT_SHA,
+      targetSha: "fedcba98765432100123456789abcdef01234567",
+      preflightCode: "not_git_repo",
+      remediation: "Initialize git repository first",
+      project: PROJECT_ROOT,
+      baseRef: "main",
+      body: "Preflight details",
+    });
+    expect(Option.isSome(recoverDecoded)).toBe(true);
+    if (Option.isSome(recoverDecoded)) {
+      expect(recoverDecoded.value.bestSafeSha).toBe(COMMIT_SHA);
+      expect(recoverDecoded.value.targetSha).toBe("fedcba98765432100123456789abcdef01234567");
+      expect(recoverDecoded.value.preflightCode).toBe("not_git_repo");
+      expect(recoverDecoded.value.remediation).toBe("Initialize git repository first");
+      expect(recoverDecoded.value.project).toBe(PROJECT_ROOT);
+      expect(recoverDecoded.value.baseRef).toBe("main");
+      expect(recoverDecoded.value.body).toBe("Preflight details");
+    }
+
+    const runResultDecoded = decodeStewardRunResultOption({
+      version: 4,
+      runId: STEWARD_RUN_ID,
+      project: PROJECT_ROOT,
+      requirement: REQUIREMENT,
+      worktreePath: "/tmp/wt-v4-result",
+      branch: "chief-steward/v4-result",
+      deliveredSha: COMMIT_SHA,
+      signoffChoice: "accept_pr",
+      actualWriters: ["inst-1\0gpt-6.2-sol"],
+      auditorModelKey: "inst-2\0gemini-4-neon",
+      cycle: 2,
+      waivedContracts: ["C2"],
+      waivedFindingIds: ["F-2"],
+    });
+    expect(Option.isSome(runResultDecoded)).toBe(true);
+    if (Option.isSome(runResultDecoded)) {
+      expect(runResultDecoded.value.waivedContracts).toEqual(["C2"]);
+    }
+
+    const legacySignoff = decodeStewardSignoffQuestionOption({ cycle: 1 });
+    expect(Option.isSome(legacySignoff)).toBe(true);
+  });
+
+  it("supports reset-blocked recovery choices (retry_reset / continue_without_reset) and displays targetSha", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const targetSha = "fedcba98765432100123456789abcdef01234567";
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", {
+        version: 4,
+        detail: "recover/build/slice/S2/reset-blocked/rollback/1",
+      }),
+      steps: [agentStep("build/slice/S2/implement/1", "completed", CODER_THREAD)],
+      questions: [
+        question(
+          "recover/build/slice/S2/reset-blocked/rollback/1",
+          "recover",
+          "Safe rollback blocked by dirty worktree",
+          ["retry_reset", "continue_without_reset", "abort"],
+          {
+            recoverStep: "recover/build/slice/S2/reset-blocked/rollback/1",
+            failedStepPath: "build/slice/S2/reset-blocked/rollback",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "Slice S2 · reset blocked",
+            seatRole: "coder",
+            failureReason: "Detected untracked or modified user edits in worktree",
+            failedThreadId: CODER_THREAD,
+            failedEnvironment: ENVIRONMENT_ID,
+            currentModel: { instanceId: "inst-1", model: "gpt-6.2-sol" },
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+            recoverMode: "reset_blocked",
+            activeSliceId: "S2",
+            targetSha,
+            branch: "chief-steward/v4-reset",
+            worktreePath: "/tmp/wt-reset",
+            commitSha: COMMIT_SHA,
+          },
+        ),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const card = () => must(screen.container.querySelector("[data-steward-recover-card]"));
+    expect(card().getAttribute("data-steward-recover-mode")).toBe("reset_blocked");
+    const targetBadge = must(card().querySelector("[data-steward-recover-target-sha]"));
+    expect(targetBadge.getAttribute("data-steward-recover-target-sha")).toBe(targetSha);
+    expect(textOf(targetBadge)).toContain(targetSha.slice(0, 8));
+
+    const retryResetBtn = must(
+      card().querySelector<HTMLButtonElement>('[data-steward-recover-choice="retry_reset"]'),
+    );
+    const continueBtn = must(
+      card().querySelector<HTMLButtonElement>(
+        '[data-steward-recover-choice="continue_without_reset"]',
+      ),
+    );
+    expect(textOf(retryResetBtn)).toBe(enCopy.stewardRecoverRetryResetBtn);
+    expect(textOf(continueBtn)).toBe(enCopy.stewardRecoverContinueWithoutResetBtn);
+
+    await userEvent.click(retryResetBtn);
+    await userEvent.click(continueBtn);
+    expect(inputsOf("answer")).toEqual([
+      {
+        runId: STEWARD_RUN_ID,
+        name: "recover/build/slice/S2/reset-blocked/rollback/1",
+        choice: "retry_reset",
+      },
+      {
+        runId: STEWARD_RUN_ID,
+        name: "recover/build/slice/S2/reset-blocked/rollback/1",
+        choice: "continue_without_reset",
+      },
+    ]);
+
+    setScene({
+      run: makeRun("waiting", {
+        version: 4,
+        detail: "recover/build/slice/S2/reset-blocked/rollback/2",
+      }),
+      steps: [agentStep("build/slice/S2/implement/1", "completed", CODER_THREAD)],
+      questions: [
+        question(
+          "recover/build/slice/S2/reset-blocked/rollback/2",
+          "recover",
+          "Safe rollback blocked (continue disallowed)",
+          ["retry_reset", "abort"],
+          {
+            recoverStep: "recover/build/slice/S2/reset-blocked/rollback/2",
+            failedStepPath: "build/slice/S2/reset-blocked/rollback",
+            attemptCount: 2,
+            maxRecover: 6,
+            stage: "Slice S2 · reset blocked",
+            seatRole: "coder",
+            failureReason: "Must clean worktree before rolling back",
+            failedThreadId: null,
+            failedEnvironment: null,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+            recoverMode: "reset_blocked",
+            targetSha,
+          },
+        ),
+      ],
+    });
+    await refresh();
+    expect(card().querySelector('[data-steward-recover-choice="retry_reset"]')).not.toBeNull();
+    expect(
+      card().querySelector('[data-steward-recover-choice="continue_without_reset"]'),
+    ).toBeNull();
+  });
+
+  it("enforces requireReason on signoff & late-check rework, prefills visual recapture reason, and fails closed on empty choices", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const baseReport: StewardReportViewPayload = {
+      cycle: 1,
+      allPassed: false,
+      delivered: false,
+      deliveredSha: null,
+      commitSha: COMMIT_SHA,
+      worktreePath: "/tmp/wt-v4-signoff-reason",
+      branch: "chief-steward/v4-reason",
+      filesChangedCount: 1,
+      interceptedCount: 1,
+      trustCards: [
+        { key: "audit", label: "Audit", statusLabel: "Passed", detail: "ok", passed: true },
+      ],
+      highlights: ["Ready for sign-off"],
+      changedFiles: ["apps/web/src/components/Panel.tsx"],
+      residualRisks: [],
+      signoffChoice: null,
+      uiPageFiles: ["apps/web/src/components/Panel.tsx"],
+      uiScreenshots: [],
+      uiVisualCheckStatus: "missing_screenshots",
+      uiScreenshotUnavailableReason: "browser not run",
+      coderThreadId: CODER_THREAD,
+      auditorThreadId: AUDITOR_THREAD,
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/1" }),
+      steps: [...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question("signoff/1", "signoff", "Empty choices fail closed", [], {
+          cycle: 1,
+          branch: baseReport.branch,
+          commitSha: COMMIT_SHA,
+          uiVisualCheckStatus: "missing_screenshots",
+        }),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const reportPane = () => must(screen.container.querySelector("[data-steward-report-pane]"));
+    expect(reportPane().querySelector("[data-steward-signoff-accept]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-local]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-rework]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-cancel]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-visual-recapture]")).toBeNull();
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/2" }),
+      steps: [...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question(
+          "signoff/2",
+          "signoff",
+          "v4 signoff with required rework reason",
+          ["accept_pr", "accept_local", "request_rework", "cancel"],
+          {
+            cycle: 1,
+            branch: baseReport.branch,
+            commitSha: COMMIT_SHA,
+            uiPageFiles: baseReport.uiPageFiles,
+            uiVisualCheckStatus: "missing_screenshots",
+          },
+          [{ value: "request_rework", description: "Request rework", requireReason: true }],
+        ),
+      ],
+    });
+    await refresh();
+
+    await userEvent.click(
+      must(reportPane().querySelector<HTMLButtonElement>("[data-steward-visual-recapture]")),
+    );
+    expect(inputsOf("answer")).toEqual([
+      {
+        runId: STEWARD_RUN_ID,
+        name: "signoff/2",
+        choice: "request_rework",
+        reason: enCopy.stewardReportVisualRecaptureReason,
+      },
+    ]);
+
+    await userEvent.click(
+      must(reportPane().querySelector<HTMLButtonElement>("[data-steward-signoff-rework]")),
+    );
+    const submitReworkBtn = () =>
+      must(reportPane().querySelector<HTMLButtonElement>("[data-steward-rework-submit]"));
+    expect(submitReworkBtn().disabled).toBe(true);
+    await expect
+      .element(must(reportPane().querySelector("[data-steward-rework-reason-required]")))
+      .toBeVisible();
+
+    const reworkInput = must(
+      reportPane().querySelector<HTMLTextAreaElement>("[data-steward-rework-input]"),
+    );
+    await userEvent.fill(reworkInput, "   ");
+    expect(submitReworkBtn().disabled).toBe(true);
+    await userEvent.fill(reworkInput, "Fix table header alignment on mobile");
+    expect(submitReworkBtn().disabled).toBe(false);
+    await userEvent.click(submitReworkBtn());
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "signoff/2",
+      choice: "request_rework",
+      reason: "Fix table header alignment on mobile",
+    });
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/2/late-check" }),
+      steps: [...viewSteps("report", 1, baseReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question(
+          "signoff/2/late-check",
+          "signoff",
+          "v4 late check requiring reason",
+          ["confirm_deliver", "request_rework", "abort"],
+          {
+            cycle: 1,
+            lateInterjections: ["Update empty state copy", "Verify dark theme contrast"],
+          },
+          [{ value: "request_rework", description: "Rework with notes", requireReason: true }],
+        ),
+      ],
+    });
+    await refresh();
+
+    const countBeforeLate = inputsOf("answer").length;
+    await userEvent.click(
+      must(reportPane().querySelector<HTMLButtonElement>("[data-steward-signoff-rework-late]")),
+    );
+    expect(inputsOf("answer")).toHaveLength(countBeforeLate);
+
+    const lateInput = must(
+      reportPane().querySelector<HTMLTextAreaElement>("[data-steward-rework-input]"),
+    );
+    expect(lateInput.value).toBe("Update empty state copy\nVerify dark theme contrast");
+    expect(submitReworkBtn().disabled).toBe(false);
+
+    await userEvent.clear(lateInput);
+    expect(submitReworkBtn().disabled).toBe(true);
+    await expect
+      .element(must(reportPane().querySelector("[data-steward-rework-reason-required]")))
+      .toBeVisible();
+
+    await userEvent.fill(lateInput, "Address both late interjections before sealing");
+    expect(submitReworkBtn().disabled).toBe(false);
+    await userEvent.click(submitReworkBtn());
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "signoff/2/late-check",
+      choice: "request_rework",
+      reason: "Address both late interjections before sealing",
+    });
+  });
+
+  it("gates StewardEscalationCard shrink button strictly by question choices and data.canShrink", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const baseEscData = {
+      reason: "Changed 9 files across multiple modules",
+      triggerKind: "size" as const,
+      fromTier: "small" as const,
+      toTier: "medium" as const,
+      filesChangedCount: 9,
+      prodLinesChanged: 240,
+      sensitivePaths: ["apps/server/src/auth.ts"],
+      hasDependencyChange: false,
+      baseCommitSha: COMMIT_SHA,
+      currentCommitSha: COMMIT_SHA,
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "escalation/confirm/c1" }),
+      steps: [agentStep("build/slice/S1/implement/1", "completed", CODER_THREAD)],
+      questions: [
+        question(
+          "escalation/confirm/c1",
+          "escalation",
+          "Escalation with shrink available",
+          ["proceed", "shrink", "abort"],
+          { ...baseEscData, canShrink: true, shrinkAttempts: 0, maxShrinkAttempts: 2 },
+        ),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    const escCard = () => must(screen.container.querySelector("[data-steward-escalation-card]"));
+    const shrinkBtn = must(
+      escCard().querySelector<HTMLButtonElement>("[data-steward-escalation-shrink]"),
+    );
+    await userEvent.click(shrinkBtn);
+    expect(inputsOf("answer")).toEqual([
+      {
+        runId: STEWARD_RUN_ID,
+        name: "escalation/confirm/c1",
+        choice: "shrink",
+      },
+    ]);
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "escalation/confirm/c3" }),
+      steps: [agentStep("build/slice/S1/implement/3", "completed", CODER_THREAD)],
+      questions: [
+        question(
+          "escalation/confirm/c3",
+          "escalation",
+          "Escalation after max shrink attempts",
+          ["proceed", "abort"],
+          { ...baseEscData, canShrink: false, shrinkAttempts: 2, maxShrinkAttempts: 2 },
+        ),
+      ],
+    });
+    await refresh();
+
+    expect(escCard().querySelector("[data-steward-escalation-shrink]")).toBeNull();
+    expect(escCard().querySelector("[data-steward-escalation-proceed]")).not.toBeNull();
+    expect(escCard().querySelector("[data-steward-escalation-abort]")).not.toBeNull();
+
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "escalation/confirm/c4" }),
+      steps: [agentStep("build/slice/S1/implement/4", "completed", CODER_THREAD)],
+      questions: [
+        question(
+          "escalation/confirm/c4",
+          "escalation",
+          "Escalation with data.canShrink=false guard",
+          ["proceed", "shrink", "abort"],
+          { ...baseEscData, canShrink: false, shrinkAttempts: 2, maxShrinkAttempts: 2 },
+        ),
+      ],
+    });
+    await refresh();
+    expect(escCard().querySelector("[data-steward-escalation-shrink]")).toBeNull();
+  });
+
+  it("switches workbench back from stale report to build phase when signoff rework resumes integration build", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const oldBuild: StewardBuildViewPayload = {
+      cycle: 1,
+      fixRound: 0,
+      worktreePath: "/tmp/wt-rework-phase",
+      branch: "chief-steward/v4-rework-phase",
+      commitSha: COMMIT_SHA,
+      workingTreeClean: true,
+      hasCounterexamples: false,
+      actualWriters: ["inst-1\0gpt-6.2-sol"],
+      ceTestsPassedSha: null,
+      runtimePassedSha: COMMIT_SHA,
+      auditPassedSha: COMMIT_SHA,
+      activeSliceId: "S1",
+      auditPhase: "initial",
+      steps: [
+        {
+          key: "implement",
+          status: "completed",
+          summary: "Initial implementation done",
+          threadId: CODER_THREAD,
+        },
+        {
+          key: "spec_audit",
+          status: "completed",
+          summary: "Initial audit approved",
+          threadId: AUDITOR_THREAD,
+        },
+      ],
+    };
+    const oldReport: StewardReportViewPayload = {
+      cycle: 1,
+      allPassed: true,
+      delivered: false,
+      deliveredSha: null,
+      commitSha: COMMIT_SHA,
+      worktreePath: "/tmp/wt-rework-phase",
+      branch: "chief-steward/v4-rework-phase",
+      filesChangedCount: 2,
+      interceptedCount: 1,
+      trustCards: [
+        { key: "audit", label: "Audit", statusLabel: "Passed", detail: "ok", passed: true },
+      ],
+      highlights: ["Initial delivery report"],
+      changedFiles: ["apps/web/src/App.tsx"],
+      residualRisks: [],
+      signoffChoice: null,
+      coderThreadId: CODER_THREAD,
+      auditorThreadId: AUDITOR_THREAD,
+    };
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/1" }),
+      steps: [
+        agentStep("build/slice/S1/implement/1", "completed", CODER_THREAD),
+        agentStep("build/slice/S1/spec-audit/1", "completed", AUDITOR_THREAD),
+        ...viewSteps("build", 1, oldBuild, [CODER_THREAD, AUDITOR_THREAD]),
+        resultStep("report/assemble/1", { cycle: 1 }),
+        ...viewSteps("report", 1, oldReport, [CODER_THREAD, AUDITOR_THREAD]),
+      ],
+      questions: [
+        question(
+          "signoff/1",
+          "signoff",
+          "Initial sign-off",
+          ["accept_pr", "request_rework", "cancel"],
+          { cycle: 1, branch: oldReport.branch, commitSha: COMMIT_SHA },
+          [{ value: "request_rework", requireReason: true }],
+        ),
+      ],
+    });
+
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+    openDiscussionShell({
+      mode: "steward",
+      environmentId: ENVIRONMENT_ID,
+      stewardRunId: STEWARD_RUN_ID,
+    });
+    await shellShows(enCopy.stewardTitle);
+
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusReport);
+    expect(screen.container.querySelector("[data-steward-report-pane]")).not.toBeNull();
+
+    setScene({
+      run: makeRun("running", { version: 4, detail: "agent build/integration/implement/1" }),
+      steps: [
+        agentStep("build/slice/S1/implement/1", "completed", CODER_THREAD),
+        agentStep("build/slice/S1/spec-audit/1", "completed", AUDITOR_THREAD),
+        ...viewSteps("build", 1, oldBuild, [CODER_THREAD, AUDITOR_THREAD]),
+        resultStep("report/assemble/1", { cycle: 1 }),
+        ...viewSteps("report", 1, oldReport, [CODER_THREAD, AUDITOR_THREAD]),
+        resultStep("signoff/1", { choice: "request_rework", reason: "Polish mobile layout" }),
+        agentStep("build/integration/implement/1", "running", CODER_THREAD),
+      ],
+      questions: [],
+    });
+    await refresh();
+
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusBuild);
+    expect(screen.container.querySelector("[data-steward-build-pane]")).not.toBeNull();
+    expect(screen.container.querySelector("[data-steward-report-pane]")).toBeNull();
+
+    const reworkBuild: StewardBuildViewPayload = {
+      ...oldBuild,
+      cycle: 2,
+      activeSliceId: "integration",
+      auditPhase: "integration",
+      auditPassedSha: null,
+      steps: [
+        {
+          key: "implement",
+          status: "completed",
+          summary: "Applied sign-off rework changes",
+          threadId: CODER_THREAD,
+        },
+        {
+          key: "spec_audit",
+          status: "pending",
+          summary: "Waiting for integration re-audit",
+          threadId: null,
+        },
+      ],
+    };
+    setScene({
+      run: makeRun("running", { version: 4 }),
+      steps: [
+        agentStep("build/slice/S1/implement/1", "completed", CODER_THREAD),
+        ...viewSteps("build", 1, oldBuild, [CODER_THREAD, AUDITOR_THREAD]),
+        resultStep("report/assemble/1", { cycle: 1 }),
+        ...viewSteps("report", 1, oldReport, [CODER_THREAD, AUDITOR_THREAD]),
+        resultStep("signoff/1", { choice: "request_rework", reason: "Polish mobile layout" }),
+        agentStep("build/integration/implement/1", "completed", CODER_THREAD),
+        ...viewSteps("build", 2, reworkBuild, [CODER_THREAD]),
+      ],
+      questions: [],
+    });
+    await refresh();
+
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusBuild);
+    expect(screen.container.querySelector("[data-steward-build-pane]")).not.toBeNull();
+
+    setScene({
+      run: makeRun("waiting", {
+        version: 4,
+        detail: "recover/build/integration/reset-blocked/rollback/1",
+      }),
+      steps: [
+        ...viewSteps("report", 1, oldReport, [CODER_THREAD, AUDITOR_THREAD]),
+        resultStep("signoff/1", { choice: "request_rework", reason: "Polish mobile layout" }),
+        agentStep("build/integration/implement/1", "completed", CODER_THREAD),
+        ...viewSteps("build", 2, reworkBuild, [CODER_THREAD]),
+      ],
+      questions: [
+        question(
+          "recover/build/integration/reset-blocked/rollback/1",
+          "recover",
+          "Integration rollback blocked",
+          ["retry_reset", "abort"],
+          {
+            recoverStep: "recover/build/integration/reset-blocked/rollback/1",
+            failedStepPath: "build/integration/reset-blocked/rollback",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "Integration · reset blocked",
+            seatRole: "coder",
+            failureReason: "Worktree has local edits",
+            failedThreadId: CODER_THREAD,
+            failedEnvironment: ENVIRONMENT_ID,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+            recoverMode: "reset_blocked",
+            targetSha: COMMIT_SHA,
+          },
+        ),
+      ],
+    });
+    await refresh();
+
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusBuild);
+    expect(screen.container.querySelector("[data-steward-build-pane]")).not.toBeNull();
+    expect(
+      screen.container.querySelector('[data-steward-recover-choice="retry_reset"]'),
+    ).not.toBeNull();
+
+    const updatedReport: StewardReportViewPayload = {
+      ...oldReport,
+      cycle: 2,
+      highlights: ["Updated delivery report after rework"],
+    };
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "signoff/2" }),
+      steps: [
+        ...viewSteps("report", 1, oldReport, [CODER_THREAD, AUDITOR_THREAD]),
+        resultStep("signoff/1", { choice: "request_rework", reason: "Polish mobile layout" }),
+        agentStep("build/integration/implement/1", "completed", CODER_THREAD),
+        ...viewSteps("build", 2, reworkBuild, [CODER_THREAD]),
+        agentStep("build/integration/spec-audit/1", "completed", AUDITOR_THREAD),
+        resultStep("report/assemble/2", { cycle: 2 }),
+        ...viewSteps("report", 2, updatedReport, [CODER_THREAD, AUDITOR_THREAD]),
+      ],
+      questions: [
+        question(
+          "signoff/2",
+          "signoff",
+          "Updated sign-off",
+          ["accept_pr", "request_rework", "cancel"],
+          { cycle: 2, branch: updatedReport.branch, commitSha: COMMIT_SHA },
+          [{ value: "request_rework", requireReason: true }],
+        ),
+      ],
+    });
+    await refresh();
+
+    expect(statusPill(screen.container)).toBe(enCopy.stewardStatusReport);
+    expect(screen.container.querySelector("[data-steward-report-pane]")).not.toBeNull();
+    expect(textOf(screen.container.querySelector("[data-steward-report-pane]"))).toContain(
+      "Updated delivery report after rework",
+    );
+
+    // P1-E: Git scope check failure recover card renders retry_check & reimplement buttons and submits correctly
+    setScene({
+      run: makeRun("waiting", { version: 4, detail: "recover/build/escalation-check/1" }),
+      steps: [...viewSteps("build", 3, reworkBuild, [CODER_THREAD])],
+      questions: [
+        question(
+          "recover/build/escalation-check/1",
+          "recover",
+          "Git diff scope inspection failed",
+          ["retry_check", "reimplement", "abort"],
+          {
+            recoverStep: "recover/build/escalation-check/1",
+            failedStepPath: "build/escalation-check/1",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "Git scope inspection",
+            seatRole: "coder",
+            failureReason: "Failed to read git diff numstat",
+            failedThreadId: null,
+            failedEnvironment: null,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+          },
+        ),
+      ],
+    });
+    await refresh();
+
+    const retryCheckBtn = screen.container.querySelector(
+      '[data-steward-recover-choice="retry_check"]',
+    ) as HTMLButtonElement | null;
+    const reimplementBtn = screen.container.querySelector(
+      '[data-steward-recover-choice="reimplement"]',
+    ) as HTMLButtonElement | null;
+    expect(retryCheckBtn).not.toBeNull();
+    expect(reimplementBtn).not.toBeNull();
+    await userEvent.click(must(retryCheckBtn));
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "recover/build/escalation-check/1",
+      choice: "retry_check",
+    });
+    await userEvent.click(must(reimplementBtn));
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "recover/build/escalation-check/1",
+      choice: "reimplement",
     });
   });
 });

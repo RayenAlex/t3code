@@ -29,6 +29,7 @@ import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_Workflow
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/133_WorkflowRunResultPreviews.ts";
 import StewardMigration from "../persistence/Migrations/141_StewardControl.ts";
 import { chargeRecovery } from "./StewardDispatch.ts";
+import { statusOf } from "./StewardStore.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
@@ -953,4 +954,76 @@ it.effect(
         assert.equal(freed.result, "go on");
       }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "chief-steward@4 runs startup recovery without v3 registered and scales slice recovery budgets independently",
+  () =>
+    Effect.gen(function* () {
+      const { fileSystem, at, runtime, database } = yield* setup();
+      yield* fileSystem.writeFileString(
+        at("chief-v4.ts"),
+        hold.replace('"hold"', '"chief-steward"').replace("version: 1", "version: 4"),
+      );
+      const runId = yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const { runId } = yield* workflows.start(
+          "chief-steward",
+          {},
+          { idempotencyKey: "v4-restart", version: 4 },
+        );
+        yield* workflows.waitFor(runId, (row) => row.status === "waiting");
+        return runId;
+      }).pipe(Effect.provide(runtime), Effect.scoped);
+
+      yield* Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        yield* store.steward.change(runId, (state) =>
+          Effect.sync(() => {
+            assert.strictEqual(statusOf(state).limit, 10);
+            for (const slice of ["s1", "s2", "s3", "s4"] as const) {
+              assert.isTrue(chargeRecovery(state, `build/slice/${slice}/implement/1/retry/1`));
+              assert.isTrue(chargeRecovery(state, `build/slice/${slice}/implement/1/retry/2`));
+              assert.isTrue(
+                chargeRecovery(state, `build/slice/${slice}/runtime-verify/1/1/retry/1`),
+              );
+              assert.isTrue(
+                chargeRecovery(state, `build/slice/${slice}/runtime-verify/1/2/retry/1`),
+              );
+            }
+            assert.strictEqual(state.spent, 16);
+            assert.strictEqual(state.retries["build/slice/s1/runtime-verify/1"], 2);
+            assert.strictEqual(state.retries["build/slice/s2/runtime-verify/1"], 2);
+            assert.strictEqual(statusOf(state).limit, 16);
+            assert.isFalse(chargeRecovery(state, "build/slice/s1/runtime-verify/1/3/retry/1"));
+            assert.strictEqual(state.phase, "awaiting_human");
+            state.phase = "signing";
+          }),
+        );
+      }).pipe(Effect.provide(WorkflowStore.layer.pipe(Layer.provide(database))), Effect.scoped);
+
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const detail = yield* workflows.get(runId);
+        assert.strictEqual(detail.run.version, 4);
+        assert.strictEqual(detail.steward?.spent, 16);
+        assert.strictEqual(detail.steward?.limit, 16);
+        assert.strictEqual(detail.steward?.phase, "awaiting_human");
+        const resumed = yield* workflows.stewardSignal(
+          {
+            runId,
+            messageId: "resume-v4",
+            value: null,
+            control: { action: "return_continue", epoch: detail.steward!.epoch },
+          },
+          "device",
+        );
+        assert.strictEqual(resumed.delivery, "delivered");
+        assert.strictEqual(resumed.steward?.phase, "running");
+      }).pipe(Effect.provide(runtime), Effect.scoped);
+    }).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    ),
 );

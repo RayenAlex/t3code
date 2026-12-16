@@ -1168,7 +1168,7 @@ export function isStewardControlSupported(
     run !== null &&
     run !== undefined &&
     run.workflow === CHIEF_STEWARD_WORKFLOW_NAME &&
-    run.version === 3
+    run.version >= 3
   );
 }
 

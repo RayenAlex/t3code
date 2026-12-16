@@ -4693,7 +4693,7 @@ export const layerWsRpc = (
               Effect.mapError(toWorkflowRequestError),
               Effect.flatMap((detail) => {
                 const workflowName = detail.run.workflow;
-                if (workflowName === CHIEF_STEWARD_WORKFLOW_NAME && detail.run.version === 3) {
+                if (workflowName === CHIEF_STEWARD_WORKFLOW_NAME && detail.run.version >= 3) {
                   return workflows
                     .stewardSignal({ ...input, runId, messageId }, currentSessionId)
                     .pipe(Effect.mapError(toWorkflowRequestError));
@@ -4701,7 +4701,7 @@ export const layerWsRpc = (
                 if (input.control !== undefined) {
                   return Effect.fail(
                     new WorkflowRequestError({
-                      message: "Steward controls require chief-steward@3.",
+                      message: "Steward controls require chief-steward@3+.",
                     }),
                   );
                 }

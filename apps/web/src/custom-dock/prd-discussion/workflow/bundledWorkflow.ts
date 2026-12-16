@@ -80,6 +80,7 @@ const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = [
   "chief-steward@1",
   "chief-steward@2",
   "chief-steward@3",
+  "chief-steward@4",
 ];
 export const CHIEF_STEWARD_WORKFLOW_SOURCE = buildChiefStewardWorkflowSource(
   chiefStewardWorkflowTemplate,

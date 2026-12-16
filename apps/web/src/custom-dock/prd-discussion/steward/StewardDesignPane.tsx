@@ -5,7 +5,7 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId } from "@t3tools/contracts";
 import { useLocale } from "gt-react";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
 
 import { Badge } from "../../../components/ui/badge";
@@ -18,7 +18,12 @@ import { useDockCopy } from "../../host/panelContext";
 import type { StewardFailureDiagnostic } from "./stewardDiagnostics";
 import { StewardLivePanel, type StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
-import type { StewardDesignViewPayload, StewardRunPhase } from "./stewardSchemas";
+import type {
+  StewardContractCriticality,
+  StewardContractVerifyMethod,
+  StewardDesignViewPayload,
+  StewardRunPhase,
+} from "./stewardSchemas";
 import type { StewardActiveGate, StewardRosterMemberState } from "./useChiefStewardRun";
 
 export interface StewardDesignPaneProps {
@@ -37,6 +42,51 @@ const SKIPPED_DESIGN_DESC = {
   zh: "当前任务档位已跳过架构设计与方案拍板阶段，直接进入隔离分支编码与验证。",
   en: "Architecture design and decision gating were skipped for this tier; proceeding directly to isolated coding and verification.",
 } as const;
+
+function contractCriticalityLabel(
+  criticality: StewardContractCriticality,
+  copy: ReturnType<typeof useDockCopy>,
+): string {
+  switch (criticality) {
+    case "safety_data":
+      return copy.stewardContractCriticalitySafety;
+    case "core_behavior":
+      return copy.stewardContractCriticalityCore;
+    case "secondary":
+      return copy.stewardContractCriticalitySecondary;
+  }
+}
+
+function contractCriticalityVariant(
+  criticality: StewardContractCriticality,
+): "destructive" | "info" | "secondary" {
+  switch (criticality) {
+    case "safety_data":
+      return "destructive";
+    case "core_behavior":
+      return "info";
+    case "secondary":
+      return "secondary";
+  }
+}
+
+function contractVerifyMethodLabel(
+  method: StewardContractVerifyMethod,
+  copy: ReturnType<typeof useDockCopy>,
+): string {
+  switch (method) {
+    case "unit":
+      return copy.stewardContractVerifyUnit;
+    case "integration":
+      return copy.stewardContractVerifyIntegration;
+    case "ce_test":
+      return copy.stewardContractVerifyCe;
+    case "runtime_e2e":
+      return copy.stewardContractVerifyRuntimeE2e;
+    case "static_diff":
+      return copy.stewardContractVerifyStaticDiff;
+  }
+}
 
 function extractFailure(result: {
   readonly cause: Parameters<typeof squashAtomCommandFailure>[0]["cause"];
@@ -99,6 +149,7 @@ export function StewardDesignPane({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [liveExpanded, setLiveExpanded] = useState(true);
+  const [v4PlanOpen, setV4PlanOpen] = useState(false);
 
   if (trackedGateKey !== gateKey) {
     setTrackedGateKey(gateKey);
@@ -107,7 +158,23 @@ export function StewardDesignPane({
     setReviseOpen(false);
     setBusy(false);
     setError(null);
+    setV4PlanOpen(false);
   }
+
+  const designSlices =
+    designView?.slices ??
+    (activeGate?.kind === "decision" ? activeGate.data?.slices : undefined) ??
+    [];
+  const designContracts =
+    designView?.contracts ??
+    (activeGate?.kind === "decision" ? activeGate.data?.contracts : undefined) ??
+    [];
+  const globalInvariants =
+    designView?.globalInvariants ??
+    (activeGate?.kind === "decision" ? activeGate.data?.globalInvariants : undefined) ??
+    [];
+  const hasV4PlanDetails =
+    designSlices.length > 0 || designContracts.length > 0 || globalInvariants.length > 0;
 
   const handleDecision = async (choice: "approve" | "revise_design" | "cancel") => {
     if (busy || environmentId === null || activeGate?.kind !== "decision" || !canAnswer) return;
@@ -320,6 +387,181 @@ export function StewardDesignPane({
                       </button>
                     );
                   })}
+                </div>
+              )}
+
+              {hasV4PlanDetails && (
+                <div
+                  data-steward-design-v4-plan=""
+                  className="overflow-hidden rounded-xl border border-border bg-card"
+                >
+                  <button
+                    type="button"
+                    aria-expanded={v4PlanOpen}
+                    data-steward-design-plan-toggle=""
+                    onClick={() => setV4PlanOpen((prev) => !prev)}
+                    className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2.5 text-left text-xs hover:bg-muted/40"
+                  >
+                    <div className="flex min-w-0 items-center gap-2">
+                      {v4PlanOpen ? (
+                        <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+                      ) : (
+                        <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className="font-semibold text-foreground">
+                        {copy.stewardDesignV4PlanToggle}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      {designSlices.length > 0 && (
+                        <Badge size="sm" variant="info">
+                          {copy.stewardDesignV4SliceCount.replace(
+                            "{count}",
+                            String(designSlices.length),
+                          )}
+                        </Badge>
+                      )}
+                      {designContracts.length > 0 && (
+                        <Badge size="sm" variant="secondary">
+                          {copy.stewardDesignV4ContractCount.replace(
+                            "{count}",
+                            String(designContracts.length),
+                          )}
+                        </Badge>
+                      )}
+                    </div>
+                  </button>
+
+                  {v4PlanOpen && (
+                    <div className="flex flex-col gap-3.5 border-t border-border bg-background/60 p-3.5">
+                      {designSlices.length > 0 && (
+                        <div className="flex flex-col gap-2">
+                          <span className="text-xs font-semibold text-muted-foreground">
+                            {copy.stewardDesignV4SlicesHeading}
+                          </span>
+                          <div className="flex flex-col gap-2">
+                            {designSlices.map((slice) => (
+                              <div
+                                key={slice.id}
+                                data-steward-design-slice={slice.id}
+                                className="flex flex-col gap-1.5 rounded-lg border border-border bg-card p-3 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <Badge size="sm" variant="outline">
+                                      <span className="font-mono">{slice.id}</span>
+                                    </Badge>
+                                    <span className="font-semibold text-foreground">
+                                      {slice.title}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {slice.requiresTlaCe === true && (
+                                      <Badge size="sm" variant="warning">
+                                        {copy.stewardDesignV4SliceTlaCe}
+                                      </Badge>
+                                    )}
+                                    {slice.requiresHeteroAudit === true && (
+                                      <Badge size="sm" variant="info">
+                                        {copy.stewardDesignV4SliceHeteroAudit}
+                                      </Badge>
+                                    )}
+                                  </div>
+                                </div>
+                                <p className="leading-relaxed text-muted-foreground">
+                                  {slice.goal}
+                                </p>
+                                <div className="flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
+                                  {slice.contractIds.length > 0 && (
+                                    <span className="font-mono">
+                                      {copy.stewardDesignV4SliceContracts.replace(
+                                        "{ids}",
+                                        slice.contractIds.join(", "),
+                                      )}
+                                    </span>
+                                  )}
+                                  {slice.dependsOn.length > 0 && (
+                                    <span className="font-mono">
+                                      {copy.stewardDesignV4SliceDependsOn.replace(
+                                        "{ids}",
+                                        slice.dependsOn.join(", "),
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
+                                {slice.exitCriteria && slice.exitCriteria.length > 0 && (
+                                  <ul className="list-disc space-y-0.5 pl-4 text-2xs text-muted-foreground">
+                                    {slice.exitCriteria.map((criterion) => (
+                                      <li key={criterion}>{criterion}</li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {designContracts.length > 0 && (
+                        <div className="flex flex-col gap-2">
+                          <span className="text-xs font-semibold text-muted-foreground">
+                            {copy.stewardDesignV4ContractsHeading}
+                          </span>
+                          <div className="flex flex-col gap-2">
+                            {designContracts.map((contract) => (
+                              <div
+                                key={contract.id}
+                                data-steward-design-contract={contract.id}
+                                className={cn(
+                                  "flex flex-col gap-1 rounded-lg border p-3 text-xs",
+                                  contract.criticality === "safety_data"
+                                    ? "border-destructive/40 bg-destructive/5"
+                                    : "border-border bg-card",
+                                )}
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge size="sm" variant="outline">
+                                    <span className="font-mono">{contract.id}</span>
+                                  </Badge>
+                                  <Badge
+                                    size="sm"
+                                    variant={contractCriticalityVariant(contract.criticality)}
+                                  >
+                                    {contractCriticalityLabel(contract.criticality, copy)}
+                                  </Badge>
+                                  <Badge size="sm" variant="secondary">
+                                    {contractVerifyMethodLabel(contract.verifyMethod, copy)}
+                                  </Badge>
+                                </div>
+                                <p className="leading-relaxed text-foreground">
+                                  {contract.behavior}
+                                </p>
+                                <p className="text-2xs leading-relaxed text-muted-foreground">
+                                  {copy.stewardContractEvidenceLabel.replace(
+                                    "{spec}",
+                                    contract.evidenceSpec,
+                                  )}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {globalInvariants.length > 0 && (
+                        <div className="flex flex-col gap-1.5">
+                          <span className="text-xs font-semibold text-muted-foreground">
+                            {copy.stewardDesignV4InvariantsHeading}
+                          </span>
+                          <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground">
+                            {globalInvariants.map((inv) => (
+                              <li key={inv}>{inv}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
 

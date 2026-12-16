@@ -11,7 +11,7 @@ import type { AgentModel, AgentTurn } from "./WorkflowAgents.ts";
 import { WorkflowInputError } from "./Workflows.ts";
 
 export const isSteward = (run: { workflow: string; version: number | bigint }) =>
-  run.workflow === "chief-steward" && Number(run.version) === 3;
+  run.workflow === "chief-steward" && Number(run.version) >= 3;
 
 export const invalid = (problem: string) => new WorkflowInputError({ problem });
 
@@ -24,11 +24,18 @@ export type Dispatch = {
   identity: string;
   writer: boolean;
   audit: boolean;
+  readOnlyVerify?: boolean;
   review?: boolean;
   branch?: string;
   turn?: AgentTurn;
   finished?: boolean;
 };
+
+export interface StewardSliceCheckpoint {
+  sliceId: string;
+  sha: string;
+  verifiedContracts: string[];
+}
 
 export interface DevelopmentTime {
   startedAt: number;
@@ -47,8 +54,10 @@ export interface StewardState {
   target?: "paused" | "takeover";
   reason?: string;
   spent: number;
+  recoveryLimit?: number;
   retries: Record<string, number>;
   development?: Record<string, DevelopmentTime>;
+  checkpoints?: StewardSliceCheckpoint[];
   launchFailures?: Array<{ step: string; attempt: number; at: number; reason: string }>;
   stalled: number;
   degraded: boolean;
@@ -61,6 +70,9 @@ export interface StewardState {
   workspace?: { worktreePath: string; branch: string; projectRoot: string; cleanSha: string };
   tested?: string;
   audited?: string;
+  auditCandidate?: { sha: string; hasOpenSafety: boolean };
+  knownSafetyFindingIds?: string[];
+  openSafetyFindingIds?: string[];
   sealed?: string;
 }
 
@@ -80,11 +92,53 @@ const initial = (): StewardState => ({
   abandoned: [],
 });
 
+const STEWARD_RECOVERY_LIMIT = 10;
+const STEWARD_SLICE_RECOVERY_BUDGET = 4;
+const STEWARD_MAX_RECOVERY_LIMIT = 24;
+
+const v4ScopeOf = (step: string): string | undefined => {
+  const match = /^build\/(slice\/[a-zA-Z0-9-]+|integration)\//.exec(step);
+  return match?.[1]?.toLowerCase();
+};
+
+export const stewardRecoveryLimit = (state: StewardState, step?: string): number => {
+  const scopes = new Set<string>();
+  for (const key of Object.keys(state.retries)) {
+    const scope = v4ScopeOf(key);
+    if (scope) scopes.add(scope);
+  }
+  if (state.development) {
+    for (const key of Object.keys(state.development)) {
+      const scope = v4ScopeOf(key);
+      if (scope) scopes.add(scope);
+    }
+  }
+  if (state.checkpoints) {
+    for (const checkpoint of state.checkpoints) {
+      if (checkpoint.sliceId) scopes.add(`slice/${checkpoint.sliceId.toLowerCase()}`);
+    }
+  }
+  if (step) {
+    const scope = v4ScopeOf(step);
+    if (scope) scopes.add(scope);
+  }
+  const dynamic = Math.max(
+    STEWARD_RECOVERY_LIMIT,
+    Math.min(STEWARD_MAX_RECOVERY_LIMIT, scopes.size * STEWARD_SLICE_RECOVERY_BUDGET),
+  );
+  return state.recoveryLimit === undefined || !Number.isFinite(state.recoveryLimit)
+    ? dynamic
+    : Math.max(
+        STEWARD_RECOVERY_LIMIT,
+        Math.min(STEWARD_MAX_RECOVERY_LIMIT, Math.trunc(state.recoveryLimit)),
+      );
+};
+
 export const statusOf = (state: StewardState): StewardStatus => ({
   epoch: state.epoch,
   phase: state.phase,
   spent: state.spent,
-  limit: 10,
+  limit: stewardRecoveryLimit(state),
   lastConsumedSeq: state.lastConsumedSeq,
   maxReceivedSeq: state.maxReceivedSeq,
   degraded: state.degraded,
@@ -141,6 +195,7 @@ const applyControl = (
       state.phase = activeTurns(state).length ? "stopping" : state.target;
       delete state.consent;
       delete state.audited;
+      delete state.auditCandidate;
       if (!state.consentFor) delete state.tested;
       break;
     case "return_continue":
@@ -205,11 +260,11 @@ export function makeStewardStore(sql: SqlClient.SqlClient, changes: PubSub.PubSu
         Effect.gen(function* () {
           yield* sql`INSERT OR IGNORE INTO workflow_steward (run_id, state_json)
       SELECT run_id, ${encodeSteward(initial())} FROM workflow_runs
-      WHERE run_id = ${runId} AND workflow = 'chief-steward' AND version = 3 AND ended_at IS NULL`;
+      WHERE run_id = ${runId} AND workflow = 'chief-steward' AND version >= 3 AND ended_at IS NULL`;
           const [row] = yield* sql<{ revision: number; epoch: number; state_json: string }>`
       SELECT revision, epoch, state_json FROM workflow_steward JOIN workflow_runs USING(run_id)
-      WHERE run_id = ${runId} AND ended_at IS NULL AND workflow = 'chief-steward' AND version = 3`;
-          if (!row) return yield* invalid("No active chief-steward@3 run");
+      WHERE run_id = ${runId} AND ended_at IS NULL AND workflow = 'chief-steward' AND version >= 3`;
+          if (!row) return yield* invalid("No active chief-steward@3+ run");
           const state = decodeSteward(row.state_json) as StewardState;
           const value = yield* update(state);
           const updated = yield* sql`UPDATE workflow_steward SET revision = revision + 1,

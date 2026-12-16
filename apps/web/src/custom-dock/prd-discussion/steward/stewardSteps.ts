@@ -24,6 +24,10 @@ const STEWARD_BOUNDS = {
 
 export const STEWARD_INIT_STEP = "run/init";
 
+export function isPreflightStepPath(stepPath: string): boolean {
+  return stepPath === "preflight" || stepPath.startsWith("preflight/");
+}
+
 export function formatAlignBriefStep(round: number, retryAttempt?: number): string {
   const base = `align/brief/${round}`;
   return retryAttempt !== undefined && retryAttempt > 0 ? `${base}/retry/${retryAttempt}` : base;
@@ -150,6 +154,7 @@ export function formatDrainStep(checkpointId: string, k: number): string {
 
 export type ParsedStewardStep =
   | { readonly kind: "init" }
+  | { readonly kind: "preflight_workspace"; readonly retryAttempt: number }
   | { readonly kind: "align_brief"; readonly round: number; readonly retryAttempt: number }
   | { readonly kind: "align_confirm"; readonly round: number }
   | { readonly kind: "prototype_draft"; readonly rev: number; readonly retryAttempt: number }
@@ -179,15 +184,41 @@ export type ParsedStewardStep =
       readonly detail: string;
       readonly cycle: number | null;
     }
-  | { readonly kind: "build_implement"; readonly cycle: number; readonly retryAttempt: number }
-  | { readonly kind: "build_ce_tests"; readonly cycle: number; readonly retryAttempt: number }
+  | {
+      readonly kind: "build_implement";
+      readonly cycle: number;
+      readonly retryAttempt: number;
+      readonly sliceId?: string;
+      readonly integration?: true;
+    }
+  | {
+      readonly kind: "build_ce_tests";
+      readonly cycle: number;
+      readonly retryAttempt: number;
+      readonly sliceId?: string;
+    }
   | {
       readonly kind: "build_runtime_verify";
       readonly cycle: number;
       readonly fixRound: number;
       readonly retryAttempt: number;
+      readonly sliceId?: string;
+      readonly integration?: true;
     }
-  | { readonly kind: "build_spec_audit"; readonly cycle: number; readonly retryAttempt: number }
+  | {
+      readonly kind: "build_evidence_verify";
+      readonly cycle: number;
+      readonly retryAttempt: number;
+      readonly sliceId?: string;
+      readonly integration?: true;
+    }
+  | {
+      readonly kind: "build_spec_audit";
+      readonly cycle: number;
+      readonly retryAttempt: number;
+      readonly sliceId?: string;
+      readonly integration?: true;
+    }
   | { readonly kind: "report_assemble"; readonly cycle: number }
   | { readonly kind: "signoff"; readonly cycle: number }
   | { readonly kind: "report_deliver"; readonly cycle: number }
@@ -200,6 +231,7 @@ export type ParsedStewardStep =
     }
   | { readonly kind: "drain"; readonly checkpointId: string; readonly k: number };
 
+const PREFLIGHT_WORKSPACE_RE = /^preflight\/workspace(?:\/\d+)?(?:\/retry\/(\d+))?$/;
 const ALIGN_BRIEF_RE = /^align\/brief\/(\d+)(?:\/retry\/(\d+))?$/;
 const ALIGN_CONFIRM_RE = /^align\/confirm\/(\d+)$/;
 const PROTOTYPE_DRAFT_RE = /^prototype\/draft\/(\d+)(?:\/retry\/(\d+))?$/;
@@ -216,7 +248,27 @@ const BUILD_IMPLEMENT_VERIFY_RE =
 const BUILD_CE_TESTS_RE = /^build\/ce-tests\/(\d+)(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
 const BUILD_RUNTIME_VERIFY_RE =
   /^build\/runtime-verify\/(\d+)\/(\d+)(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_EVIDENCE_VERIFY_RE =
+  /^build\/evidence-verify(?:\/(\d+))?(?:\/\d+)?(?:\/retry\/(\d+))?$/;
 const BUILD_SPEC_AUDIT_RE = /^build\/spec-audit\/(\d+)(?:\/retry\/(\d+))?$/;
+const BUILD_SLICE_IMPLEMENT_RE =
+  /^build\/slice\/([a-zA-Z0-9_-]+)\/(?:implement|implement-verify)(?:\/(\d+))?(?:\/\d+)?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_SLICE_CE_TESTS_RE =
+  /^build\/slice\/([a-zA-Z0-9_-]+)\/ce-tests(?:\/(\d+))?(?:\/\d+)?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_SLICE_RUNTIME_VERIFY_RE =
+  /^build\/slice\/([a-zA-Z0-9_-]+)\/runtime-verify(?:\/(\d+))?(?:\/(\d+))?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_SLICE_EVIDENCE_VERIFY_RE =
+  /^build\/slice\/([a-zA-Z0-9_-]+)\/evidence-verify(?:\/(\d+))?(?:\/\d+)?(?:\/retry\/(\d+))?$/;
+const BUILD_SLICE_SPEC_AUDIT_RE =
+  /^build\/slice\/([a-zA-Z0-9_-]+)\/spec-audit(?:\/(\d+))?(?:\/\d+)?(?:\/retry\/(\d+))?$/;
+const BUILD_INTEGRATION_IMPLEMENT_RE =
+  /^build\/integration\/(?:implement|implement-verify)(?:\/(\d+))?(?:\/\d+)?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_INTEGRATION_RUNTIME_VERIFY_RE =
+  /^build\/integration\/runtime-verify(?:\/(\d+))?(?:\/(\d+))?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_INTEGRATION_EVIDENCE_VERIFY_RE =
+  /^build\/integration\/evidence-verify(?:\/(\d+))?(?:\/\d+)?(?:\/retry\/(\d+))?$/;
+const BUILD_INTEGRATION_SPEC_AUDIT_RE =
+  /^build\/integration\/spec-audit(?:\/(\d+))?(?:\/\d+)?(?:\/retry\/(\d+))?$/;
 const REPORT_ASSEMBLE_RE = /^report\/assemble\/(\d+)$/;
 const SIGNOFF_RE = /^signoff\/(\d+)(?:\/late-check(?:\/\d+)?)?$/;
 const REPORT_DELIVER_RE = /^report\/deliver\/(\d+)$/;
@@ -231,7 +283,15 @@ function parseOptionalInt(raw: string | undefined, fallback = 0): number {
 export function parseStewardStepName(name: string): ParsedStewardStep | null {
   if (name === STEWARD_INIT_STEP) return { kind: "init" };
 
-  let match = VIEW_CHUNK_RE.exec(name);
+  let match = PREFLIGHT_WORKSPACE_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "preflight_workspace",
+      retryAttempt: parseOptionalInt(match[1]),
+    };
+  }
+
+  match = VIEW_CHUNK_RE.exec(name);
   if (match !== null) {
     return {
       kind: "view_chunk",
@@ -376,11 +436,112 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
+  match = BUILD_EVIDENCE_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_evidence_verify",
+      cycle: parseOptionalInt(match[1], 1),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
   match = BUILD_SPEC_AUDIT_RE.exec(name);
   if (match !== null) {
     return {
       kind: "build_spec_audit",
       cycle: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = BUILD_SLICE_IMPLEMENT_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_implement",
+      sliceId: match[1]!,
+      cycle: parseOptionalInt(match[2], 1),
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = BUILD_SLICE_CE_TESTS_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_ce_tests",
+      sliceId: match[1]!,
+      cycle: parseOptionalInt(match[2], 1),
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = BUILD_SLICE_RUNTIME_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_runtime_verify",
+      sliceId: match[1]!,
+      cycle: parseOptionalInt(match[2], 1),
+      fixRound: parseOptionalInt(match[3], 0),
+      retryAttempt: parseOptionalInt(match[4]),
+    };
+  }
+
+  match = BUILD_SLICE_EVIDENCE_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_evidence_verify",
+      sliceId: match[1]!,
+      cycle: parseOptionalInt(match[2], 1),
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = BUILD_SLICE_SPEC_AUDIT_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_spec_audit",
+      sliceId: match[1]!,
+      cycle: parseOptionalInt(match[2], 1),
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = BUILD_INTEGRATION_IMPLEMENT_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_implement",
+      integration: true,
+      cycle: parseOptionalInt(match[1], 1),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = BUILD_INTEGRATION_RUNTIME_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_runtime_verify",
+      integration: true,
+      cycle: parseOptionalInt(match[1], 1),
+      fixRound: parseOptionalInt(match[2], 0),
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
+  match = BUILD_INTEGRATION_EVIDENCE_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_evidence_verify",
+      integration: true,
+      cycle: parseOptionalInt(match[1], 1),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = BUILD_INTEGRATION_SPEC_AUDIT_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_spec_audit",
+      integration: true,
+      cycle: parseOptionalInt(match[1], 1),
       retryAttempt: parseOptionalInt(match[2]),
     };
   }

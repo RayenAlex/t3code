@@ -13,6 +13,7 @@ type Seal = {
   runtimeSha: string;
   auditSha: string;
   worktreePath: string;
+  hostResolvedNonSafety?: boolean;
 };
 
 const Receipt = Schema.Struct({
@@ -43,7 +44,10 @@ function canSeal(state: StewardState, request: Seal) {
     !state.abandoned.includes(request.worktreePath) &&
     state.workspace.cleanSha === request.sha &&
     state.tested === request.sha &&
-    state.audited === request.sha &&
+    (state.audited === request.sha ||
+      (request.hostResolvedNonSafety === true &&
+        state.auditCandidate?.sha === request.sha &&
+        state.auditCandidate.hasOpenSafety === false)) &&
     request.runtimeSha === request.sha &&
     request.auditSha === request.sha &&
     state.lastConsumedSeq === state.maxReceivedSeq
@@ -104,7 +108,7 @@ export const steward = Effect.fn("workflow.steward")(function* (
 ): Effect.fn.Return<typeof Receipt.Type, StepFailed, InRun> {
   const run = yield* claim(name);
   if (!isSteward(run))
-    return yield* Effect.die(invalid("Steward controls require chief-steward@3"));
+    return yield* Effect.die(invalid("Steward controls require chief-steward@3+"));
   const { store, runId } = run;
   const sealed =
     request.op === "seal" &&

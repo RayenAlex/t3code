@@ -1661,7 +1661,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       Effect.forkScoped,
     );
   // Definition-dependent work needs loaded workflows. Pending stops only need the store.
-  if (byTag.has("chief-steward@3")) {
+  if (
+    registered.some(([definition]) =>
+      isSteward({ workflow: definition.name, version: definition.version }),
+    )
+  ) {
     for (const status of ["running", "waiting", "paused"] as const) {
       for (const row of yield* store.everyRun(status)) {
         if (!isSteward(row)) continue;

@@ -3,6 +3,7 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
 import type { EnvironmentId, WorkflowQuestion } from "@t3tools/contracts";
 import { AlertTriangle, Package, ShieldAlert, XCircle } from "lucide-react";
 import { useRef, useState } from "react";
@@ -72,11 +73,19 @@ export function StewardEscalationCard({
     setError(null);
   }
 
+  const choices = new Set(readWorkflowQuestion(question).choices.map((choice) => choice.value));
+  const canProceed = choices.has("proceed");
+  const canShrink = choices.has("shrink") && data?.canShrink !== false;
+  const canAbort = choices.has("abort");
+
   const fromLabel = tierShortLabel(data?.fromTier ?? "small", copy);
   const toLabel = tierShortLabel(data?.toTier ?? "medium", copy);
 
   const submitChoice = async (choice: "proceed" | "shrink" | "abort") => {
     if (submittingRef.current || submitting || !canAnswer) return;
+    if (choice === "proceed" && !canProceed) return;
+    if (choice === "shrink" && !canShrink) return;
+    if (choice === "abort" && !canAbort) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError(null);
@@ -166,41 +175,47 @@ export function StewardEscalationCard({
       )}
 
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-        <Button
-          type="button"
-          size="sm"
-          variant="destructive-outline"
-          data-steward-escalation-abort=""
-          disabled={!canAnswer || submitting}
-          onClick={() => void submitChoice("abort")}
-        >
-          <XCircle className="size-3.5" />
-          {copy.stewardEscalationAbortBtn}
-        </Button>
+        {canAbort && (
+          <Button
+            type="button"
+            size="sm"
+            variant="destructive-outline"
+            data-steward-escalation-abort=""
+            disabled={!canAnswer || submitting}
+            onClick={() => void submitChoice("abort")}
+          >
+            <XCircle className="size-3.5" />
+            {copy.stewardEscalationAbortBtn}
+          </Button>
+        )}
 
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          data-steward-escalation-shrink=""
-          disabled={!canAnswer || submitting}
-          onClick={() => void submitChoice("shrink")}
-        >
-          {copy.stewardEscalationShrinkBtn}
-        </Button>
+        {canShrink && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-steward-escalation-shrink=""
+            disabled={!canAnswer || submitting}
+            onClick={() => void submitChoice("shrink")}
+          >
+            {copy.stewardEscalationShrinkBtn}
+          </Button>
+        )}
 
-        <Button
-          type="button"
-          size="default"
-          variant="default"
-          data-steward-escalation-proceed=""
-          disabled={!canAnswer || submitting}
-          onClick={() => void submitChoice("proceed")}
-        >
-          {submitting
-            ? copy.stewardSubmittingGate
-            : copy.stewardEscalationProceedBtn.replace("{to}", toLabel)}
-        </Button>
+        {canProceed && (
+          <Button
+            type="button"
+            size="default"
+            variant="default"
+            data-steward-escalation-proceed=""
+            disabled={!canAnswer || submitting}
+            onClick={() => void submitChoice("proceed")}
+          >
+            {submitting
+              ? copy.stewardSubmittingGate
+              : copy.stewardEscalationProceedBtn.replace("{to}", toLabel)}
+          </Button>
+        )}
       </div>
     </section>
   );

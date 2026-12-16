@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { ModelSpec } from "../schemas";
 
 export const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
-export const CHIEF_STEWARD_LATEST_VERSION = 3;
+export const CHIEF_STEWARD_LATEST_VERSION = 4;
 export const CHIEF_STEWARD_TEAM_CONFIG_KEY = "chief-steward/team-config/default";
 
 export const StewardViewStage = Schema.Literals([
@@ -50,6 +50,184 @@ export type StewardAuditVerdict = typeof StewardAuditVerdict.Type;
 
 export const StewardAuditMode = Schema.Literals(["heterogeneous", "self_degraded"]);
 export type StewardAuditMode = typeof StewardAuditMode.Type;
+
+export const StewardContractVerifyMethod = Schema.Literals([
+  "unit",
+  "integration",
+  "ce_test",
+  "runtime_e2e",
+  "static_diff",
+]);
+export type StewardContractVerifyMethod = typeof StewardContractVerifyMethod.Type;
+
+export const StewardContractCriticality = Schema.Literals([
+  "safety_data",
+  "core_behavior",
+  "secondary",
+]);
+export type StewardContractCriticality = typeof StewardContractCriticality.Type;
+
+export const StewardContractItem = Schema.Struct({
+  id: Schema.String,
+  goalIndex: Schema.Number,
+  behavior: Schema.String,
+  verifyMethod: StewardContractVerifyMethod,
+  evidenceSpec: Schema.String,
+  criticality: StewardContractCriticality,
+});
+export type StewardContractItem = typeof StewardContractItem.Type;
+
+export const StewardDesignSliceSpec = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  goal: Schema.String,
+  contractIds: Schema.Array(Schema.String),
+  dependsOn: Schema.Array(Schema.String),
+  requiresTlaCe: Schema.optional(Schema.Boolean),
+  requiresHeteroAudit: Schema.optional(Schema.Boolean),
+  exitCriteria: Schema.optional(Schema.Array(Schema.String)),
+});
+export type StewardDesignSliceSpec = typeof StewardDesignSliceSpec.Type;
+
+export const StewardSliceStatus = Schema.Literals([
+  "pending",
+  "running",
+  "completed",
+  "waived",
+  "failed",
+  "rolled_back",
+]);
+export type StewardSliceStatus = typeof StewardSliceStatus.Type;
+
+export const StewardSliceProgress = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  goal: Schema.String,
+  contractIds: Schema.Array(Schema.String),
+  dependsOn: Schema.Array(Schema.String),
+  status: StewardSliceStatus,
+  commitSha: Schema.NullOr(Schema.String),
+  checkpointSha: Schema.optional(Schema.NullOr(Schema.String)),
+  auditRounds: Schema.optional(Schema.Number),
+  openFindingsCount: Schema.optional(Schema.Number),
+  round: Schema.optional(Schema.Number),
+  verifiedContracts: Schema.optional(Schema.Array(Schema.String)),
+  waivedContracts: Schema.optional(Schema.Array(Schema.String)),
+});
+export type StewardSliceProgress = typeof StewardSliceProgress.Type;
+
+export const StewardFindingCategory = Schema.Literals([
+  "contract_violation",
+  "safety_data",
+  "regression",
+  "missing_evidence",
+  "advisory",
+]);
+export type StewardFindingCategory = typeof StewardFindingCategory.Type;
+
+export const StewardFindingSeverity = Schema.Literals(["blocker", "non_blocking"]);
+export type StewardFindingSeverity = typeof StewardFindingSeverity.Type;
+
+export const StewardFindingStatus = Schema.Literals(["open", "closed", "waived", "deferred"]);
+export type StewardFindingStatus = typeof StewardFindingStatus.Type;
+
+export const StewardFindingOrigin = Schema.Literals([
+  "initial_audit",
+  "regression",
+  "missed_critical",
+]);
+export type StewardFindingOrigin = typeof StewardFindingOrigin.Type;
+
+export const StewardFindingView = Schema.Struct({
+  id: Schema.String,
+  sliceId: Schema.String,
+  contractId: Schema.NullOr(Schema.String),
+  category: StewardFindingCategory,
+  severity: StewardFindingSeverity,
+  summary: Schema.String,
+  evidence: Schema.String,
+  closeCondition: Schema.String,
+  status: StewardFindingStatus,
+  openedInRound: Schema.Number,
+  closedInRound: Schema.optional(Schema.NullOr(Schema.Number)),
+  origin: StewardFindingOrigin,
+  safetyProtected: Schema.optional(Schema.Boolean),
+  waiveReason: Schema.optional(Schema.NullOr(Schema.String)),
+  reason: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type StewardFindingView = typeof StewardFindingView.Type;
+
+export const StewardWaivedFindingEntry = Schema.Struct({
+  finding: StewardFindingView,
+  waiverReason: Schema.String,
+  waivedInSliceId: Schema.optional(Schema.String),
+});
+export type StewardWaivedFindingEntry = typeof StewardWaivedFindingEntry.Type;
+
+export const StewardWaivedFindingView = Schema.Union([
+  StewardWaivedFindingEntry,
+  Schema.Struct({
+    id: Schema.String,
+    sliceId: Schema.optional(Schema.String),
+    contractId: Schema.optional(Schema.NullOr(Schema.String)),
+    category: Schema.optional(StewardFindingCategory),
+    severity: Schema.optional(StewardFindingSeverity),
+    summary: Schema.String,
+    evidence: Schema.optional(Schema.String),
+    closeCondition: Schema.optional(Schema.String),
+    status: Schema.optional(StewardFindingStatus),
+    openedInRound: Schema.optional(Schema.Number),
+    closedInRound: Schema.optional(Schema.NullOr(Schema.Number)),
+    origin: Schema.optional(StewardFindingOrigin),
+    safetyProtected: Schema.optional(Schema.Boolean),
+    waiveReason: Schema.optional(Schema.NullOr(Schema.String)),
+    waiverReason: Schema.optional(Schema.NullOr(Schema.String)),
+    reason: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+]);
+export type StewardWaivedFindingView = typeof StewardWaivedFindingView.Type;
+
+export const StewardAuditPhase = Schema.Literals(["initial", "recheck", "integration"]);
+export type StewardAuditPhase = typeof StewardAuditPhase.Type;
+
+export const StewardSliceCheckpoint = Schema.Struct({
+  sliceId: Schema.String,
+  commitSha: Schema.NullOr(Schema.String),
+  title: Schema.optional(Schema.String),
+  verifiedContracts: Schema.optional(Schema.Array(Schema.String)),
+  waivedContracts: Schema.optional(Schema.Array(Schema.String)),
+  waivedFindingIds: Schema.optional(Schema.Array(Schema.String)),
+});
+export type StewardSliceCheckpoint = typeof StewardSliceCheckpoint.Type;
+
+export const StewardCompletedSliceRef = Schema.Union([
+  Schema.Struct({
+    id: Schema.String,
+    title: Schema.String,
+    checkpointSha: Schema.NullOr(Schema.String),
+  }),
+  StewardSliceCheckpoint,
+]);
+export type StewardCompletedSliceRef = typeof StewardCompletedSliceRef.Type;
+
+export const StewardUndeliveredSliceRef = Schema.Struct({
+  id: Schema.String,
+  title: Schema.String,
+  goal: Schema.optional(Schema.String),
+});
+export type StewardUndeliveredSliceRef = typeof StewardUndeliveredSliceRef.Type;
+
+export const StewardEvidenceRecord = Schema.Struct({
+  contractId: Schema.String,
+  sliceId: Schema.String,
+  sha: Schema.String,
+  method: StewardContractVerifyMethod,
+  passed: Schema.Boolean,
+  summary: Schema.String,
+  artifactRefs: Schema.optional(Schema.Array(Schema.String)),
+  touchedPrefixes: Schema.optional(Schema.Array(Schema.String)),
+});
+export type StewardEvidenceRecord = typeof StewardEvidenceRecord.Type;
 
 export const StewardScopeSignals = Schema.Struct({
   estimatedFiles: Schema.Number,
@@ -233,6 +411,9 @@ export const StewardDesignViewPayload = Schema.Struct({
   approved: Schema.Boolean,
   threadIds: Schema.Array(Schema.String),
   skipped: Schema.optional(Schema.Boolean),
+  contracts: Schema.optional(Schema.Array(StewardContractItem)),
+  slices: Schema.optional(Schema.Array(StewardDesignSliceSpec)),
+  globalInvariants: Schema.optional(Schema.Array(Schema.String)),
 });
 export type StewardDesignViewPayload = typeof StewardDesignViewPayload.Type;
 
@@ -244,7 +425,13 @@ export const StewardBuildSubStep = Schema.Struct({
 export type StewardBuildSubStep = typeof StewardBuildSubStep.Type;
 
 export const StewardBuildStepEntry = Schema.Struct({
-  key: Schema.Literals(["implement", "ce_tests", "runtime_verify", "spec_audit"]),
+  key: Schema.Literals([
+    "implement",
+    "ce_tests",
+    "runtime_verify",
+    "evidence_verify",
+    "spec_audit",
+  ]),
   status: Schema.Literals(["pending", "running", "completed", "failed", "skipped", "rework"]),
   summary: Schema.String,
   threadId: Schema.NullOr(Schema.String),
@@ -275,6 +462,13 @@ export const StewardBuildViewPayload = Schema.Struct({
   auditVerdict: Schema.optional(Schema.NullOr(StewardAuditVerdict)),
   auditMode: Schema.optional(StewardAuditMode),
   advisoryNotes: Schema.optional(Schema.Array(Schema.String)),
+  slices: Schema.optional(Schema.Array(StewardSliceProgress)),
+  activeSliceId: Schema.optional(Schema.NullOr(Schema.String)),
+  findings: Schema.optional(Schema.Array(StewardFindingView)),
+  auditPhase: Schema.optional(Schema.NullOr(StewardAuditPhase)),
+  contracts: Schema.optional(Schema.Array(StewardContractItem)),
+  checkpoints: Schema.optional(Schema.Array(StewardCompletedSliceRef)),
+  evidenceRecords: Schema.optional(Schema.Array(StewardEvidenceRecord)),
 });
 export type StewardBuildViewPayload = typeof StewardBuildViewPayload.Type;
 
@@ -295,6 +489,7 @@ export const StewardUiScreenshot = Schema.Struct({
   viewport: Schema.optional(Schema.String),
   source: Schema.optional(Schema.Literals(["builtin_browser", "fallback"])),
   threadId: Schema.optional(Schema.NullOr(Schema.String)),
+  commitSha: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type StewardUiScreenshot = typeof StewardUiScreenshot.Type;
 
@@ -335,6 +530,14 @@ export const StewardReportViewPayload = Schema.Struct({
   lockedPrototypes: Schema.optional(Schema.Array(StewardPrototypeScreen)),
   coderThreadId: Schema.optional(Schema.NullOr(Schema.String)),
   auditorThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+  slices: Schema.optional(Schema.Array(StewardSliceProgress)),
+  waivedFindings: Schema.optional(Schema.Array(StewardWaivedFindingView)),
+  partialDelivery: Schema.optional(Schema.Boolean),
+  completedSlices: Schema.optional(Schema.Array(StewardCompletedSliceRef)),
+  undeliveredSlices: Schema.optional(Schema.Array(StewardUndeliveredSliceRef)),
+  contracts: Schema.optional(Schema.Array(StewardContractItem)),
+  evidenceRecords: Schema.optional(Schema.Array(StewardEvidenceRecord)),
+  waivedContracts: Schema.optional(Schema.Array(Schema.String)),
 });
 export type StewardReportViewPayload = typeof StewardReportViewPayload.Type;
 
@@ -386,6 +589,9 @@ export const StewardDecisionQuestionData = Schema.Struct({
   prompt: Schema.String,
   rationale: Schema.String,
   options: Schema.Array(StewardDecisionOption),
+  contracts: Schema.optional(Schema.Array(StewardContractItem)),
+  slices: Schema.optional(Schema.Array(StewardDesignSliceSpec)),
+  globalInvariants: Schema.optional(Schema.Array(Schema.String)),
 });
 export type StewardDecisionQuestionData = typeof StewardDecisionQuestionData.Type;
 
@@ -400,6 +606,12 @@ export const StewardEscalationQuestionData = Schema.Struct({
   hasDependencyChange: Schema.Boolean,
   baseCommitSha: Schema.NullOr(Schema.String),
   currentCommitSha: Schema.NullOr(Schema.String),
+  canShrink: Schema.optional(Schema.Boolean),
+  shrinkAttempts: Schema.optional(Schema.Number),
+  maxShrinkAttempts: Schema.optional(Schema.Number),
+  shrinkRetriesUsed: Schema.optional(Schema.Number),
+  maxShrinkRetries: Schema.optional(Schema.Number),
+  body: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type StewardEscalationQuestionData = typeof StewardEscalationQuestionData.Type;
 
@@ -422,6 +634,13 @@ export const StewardSignoffQuestionData = Schema.Struct({
   lockedPrototypes: Schema.optional(Schema.Array(StewardPrototypeScreen)),
   coderThreadId: Schema.optional(Schema.NullOr(Schema.String)),
   auditorThreadId: Schema.optional(Schema.NullOr(Schema.String)),
+  slices: Schema.optional(Schema.Array(StewardSliceProgress)),
+  waivedFindings: Schema.optional(Schema.Array(StewardWaivedFindingView)),
+  partialDelivery: Schema.optional(Schema.Boolean),
+  completedSlices: Schema.optional(Schema.Array(StewardCompletedSliceRef)),
+  waivedContracts: Schema.optional(Schema.Array(Schema.String)),
+  waivedFindingIds: Schema.optional(Schema.Array(Schema.String)),
+  body: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type StewardSignoffQuestionData = typeof StewardSignoffQuestionData.Type;
 
@@ -440,7 +659,7 @@ export const StewardRecoverQuestionData = Schema.Struct({
   canSkip: Schema.Boolean,
   canRollback: Schema.Boolean,
   previousError: Schema.optional(Schema.String),
-  recoverMode: Schema.optional(Schema.Literals(["step_failure", "rework_exhausted"])),
+  recoverMode: Schema.optional(Schema.String),
   blockingFindings: Schema.optional(Schema.Array(Schema.String)),
   canAddCycle: Schema.optional(Schema.Boolean),
   canSwitchAuditor: Schema.optional(Schema.Boolean),
@@ -450,6 +669,18 @@ export const StewardRecoverQuestionData = Schema.Struct({
   branch: Schema.optional(Schema.NullOr(Schema.String)),
   worktreePath: Schema.optional(Schema.NullOr(Schema.String)),
   commitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  completedSlices: Schema.optional(Schema.Array(StewardCompletedSliceRef)),
+  openFindings: Schema.optional(Schema.Array(StewardFindingView)),
+  canDeliverCompletedSlices: Schema.optional(Schema.Boolean),
+  canWaiveNonSafety: Schema.optional(Schema.Boolean),
+  activeSliceId: Schema.optional(Schema.NullOr(Schema.String)),
+  bestSafeSha: Schema.optional(Schema.NullOr(Schema.String)),
+  targetSha: Schema.optional(Schema.NullOr(Schema.String)),
+  preflightCode: Schema.optional(Schema.NullOr(Schema.String)),
+  remediation: Schema.optional(Schema.NullOr(Schema.String)),
+  project: Schema.optional(Schema.NullOr(Schema.String)),
+  baseRef: Schema.optional(Schema.NullOr(Schema.String)),
+  body: Schema.optional(Schema.NullOr(Schema.String)),
 });
 export type StewardRecoverQuestionData = typeof StewardRecoverQuestionData.Type;
 
@@ -469,6 +700,10 @@ export const StewardRunResult = Schema.Struct({
   baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
   effectiveTier: Schema.optional(StewardTier),
   auditMode: Schema.optional(StewardAuditMode),
+  partialDelivery: Schema.optional(Schema.Boolean),
+  completedSlices: Schema.optional(Schema.Array(StewardCompletedSliceRef)),
+  waivedContracts: Schema.optional(Schema.Array(Schema.String)),
+  waivedFindingIds: Schema.optional(Schema.Array(Schema.String)),
 });
 export type StewardRunResult = typeof StewardRunResult.Type;
 

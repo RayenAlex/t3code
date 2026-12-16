@@ -251,11 +251,81 @@ function derivePhase(params: {
     return "cancelled";
   }
 
-  if (params.activeGate?.kind === "signoff" || params.report !== null) {
+  const recoverName = params.activeGate?.kind === "recover" ? params.activeGate.question.name : "";
+  const isReportRecover =
+    recoverName.startsWith("recover/report/") || recoverName.startsWith("recover/signoff/");
+  const isBuildRecover =
+    params.activeGate?.kind === "recover" &&
+    (recoverName.startsWith("recover/build/") ||
+      (params.activeGate.data !== null &&
+        params.activeGate.data.failedStepPath.startsWith("build/")));
+  const isNonReportRecover =
+    params.activeGate?.kind === "recover" &&
+    !isReportRecover &&
+    !recoverName.startsWith("recover/preflight") &&
+    !recoverName.startsWith("recover/align/") &&
+    !recoverName.startsWith("recover/prototype/") &&
+    !recoverName.startsWith("recover/design/");
+
+  if (params.activeGate?.kind === "signoff" || isReportRecover) {
+    return "report";
+  }
+
+  if (params.activeGate?.kind === "escalation" || isBuildRecover) {
+    return "build";
+  }
+
+  let lastReportStepIdx = -1;
+  let lastBuildStepIdx = -1;
+  let hasRunningBuildStep = false;
+  let lastSignoffRequestedRework = false;
+  for (let i = 0; i < params.steps.length; i += 1) {
+    const step = params.steps[i]!;
+    if (
+      step.name.startsWith("view/report/") ||
+      step.name.startsWith("report/") ||
+      step.name.startsWith("signoff/")
+    ) {
+      lastReportStepIdx = i;
+      if (step.name.startsWith("signoff/") && !step.name.includes("/drain/")) {
+        const answerChoice =
+          step.status === "completed" && typeof step.result === "object" && step.result !== null
+            ? (step.result as { readonly choice?: unknown }).choice
+            : undefined;
+        lastSignoffRequestedRework = answerChoice === "request_rework";
+      } else if (!step.name.includes("/drain/")) {
+        lastSignoffRequestedRework = false;
+      }
+    }
+    if (
+      step.name.startsWith("build/") ||
+      step.name.startsWith("view/build/") ||
+      step.name.startsWith("escalation/") ||
+      step.name.startsWith("recover/build/")
+    ) {
+      lastBuildStepIdx = i;
+      if (
+        step.status === "running" &&
+        (step.name.startsWith("build/") || step.name.startsWith("escalation/"))
+      ) {
+        hasRunningBuildStep = true;
+      }
+    }
+  }
+
+  const hasBuildActivityAfterReport =
+    hasRunningBuildStep ||
+    isNonReportRecover ||
+    lastSignoffRequestedRework ||
+    (lastBuildStepIdx >= 0 && lastBuildStepIdx > lastReportStepIdx);
+
+  if (params.report !== null && hasBuildActivityAfterReport) {
+    return "build";
+  }
+  if (params.report !== null) {
     return "report";
   }
   if (
-    params.activeGate?.kind === "escalation" ||
     params.build !== null ||
     params.steps.some(
       (step) => step.name.startsWith("build/") || step.name.startsWith("escalation/"),
@@ -265,6 +335,7 @@ function derivePhase(params: {
   }
   if (
     params.activeGate?.kind === "decision" ||
+    recoverName.startsWith("recover/design/") ||
     (params.design !== null && params.design.skipped !== true) ||
     params.steps.some((step) => step.name.startsWith("design/"))
   ) {
@@ -273,6 +344,7 @@ function derivePhase(params: {
   if (!params.prototypeSkipped) {
     if (
       params.activeGate?.kind === "prototype" ||
+      recoverName.startsWith("recover/prototype/") ||
       (params.prototype !== null && params.prototype.approved !== true) ||
       params.steps.some((step) => step.name.startsWith("prototype/"))
     ) {
@@ -300,20 +372,62 @@ function phaseToJourneyStage(phase: StewardRunPhase): StewardJourneyStage {
   return phase;
 }
 
+type ActiveBuildScope =
+  | { readonly kind: "slice"; readonly sliceId: string }
+  | { readonly kind: "integration" }
+  | null;
+
+function resolveActiveBuildScope(build: StewardBuildViewPayload | null): ActiveBuildScope {
+  const rawSliceId = typeof build?.activeSliceId === "string" ? build.activeSliceId.trim() : "";
+  if (rawSliceId !== "") {
+    return rawSliceId.toLowerCase() === "integration"
+      ? { kind: "integration" }
+      : { kind: "slice", sliceId: rawSliceId };
+  }
+  if (build?.auditPhase === "integration") {
+    return { kind: "integration" };
+  }
+  return null;
+}
+
+function stepMatchesBuildScope(
+  parsed: ReturnType<typeof parseStewardStepName>,
+  scope: ActiveBuildScope,
+): boolean {
+  if (parsed === null || scope === null) return true;
+  if (scope.kind === "integration") {
+    return "integration" in parsed && parsed.integration === true;
+  }
+  return (
+    "sliceId" in parsed &&
+    typeof parsed.sliceId === "string" &&
+    parsed.sliceId.toLowerCase() === scope.sliceId.toLowerCase()
+  );
+}
+
 function findLatestStepForKinds(
   steps: ReadonlyArray<WorkflowStep>,
   predicate: (name: string) => boolean,
+  preferRunning = false,
 ): WorkflowStep | null {
+  let latestRunning: WorkflowStep | null = null;
   let latest: WorkflowStep | null = null;
   for (const step of steps) {
-    if (predicate(step.name)) latest = step;
+    if (!predicate(step.name)) continue;
+    latest = step;
+    if (step.status === "running") latestRunning = step;
   }
-  return latest;
+  return preferRunning && latestRunning !== null ? latestRunning : latest;
 }
 
-function resolveBuildStepMatch(stepKey: StewardBuildStepEntry["key"], stepName: string): boolean {
+function resolveBuildStepMatch(
+  stepKey: StewardBuildStepEntry["key"],
+  stepName: string,
+  scope: ActiveBuildScope,
+): boolean {
   const parsed = parseStewardStepName(stepName);
   if (parsed === null) return false;
+  if (!stepMatchesBuildScope(parsed, scope)) return false;
   switch (stepKey) {
     case "implement":
       return parsed.kind === "build_implement";
@@ -321,6 +435,8 @@ function resolveBuildStepMatch(stepKey: StewardBuildStepEntry["key"], stepName: 
       return parsed.kind === "build_ce_tests";
     case "runtime_verify":
       return parsed.kind === "build_runtime_verify";
+    case "evidence_verify":
+      return parsed.kind === "build_evidence_verify";
     case "spec_audit":
       return parsed.kind === "build_spec_audit";
   }
@@ -444,8 +560,21 @@ function parseChiefStewardRunDetail(input: {
     }
   >();
 
-  for (const key of ["implement", "ce_tests", "runtime_verify", "spec_audit"] as const) {
-    const matched = findLatestStepForKinds(steps, (name) => resolveBuildStepMatch(key, name));
+  const preferRunningStep = !runEnded && !runPaused;
+  const activeBuildScope = resolveActiveBuildScope(build);
+
+  for (const key of [
+    "implement",
+    "ce_tests",
+    "runtime_verify",
+    "evidence_verify",
+    "spec_audit",
+  ] as const) {
+    const matched = findLatestStepForKinds(
+      steps,
+      (name) => resolveBuildStepMatch(key, name, activeBuildScope),
+      preferRunningStep,
+    );
     const viewEntry = build?.steps.find((s) => s.key === key);
     const rawThreadId = matched !== null ? matched.threadId : (viewEntry?.threadId ?? null);
     const envId = matched?.environmentId
@@ -475,6 +604,7 @@ function parseChiefStewardRunDetail(input: {
   const stewardStep = findLatestStepForKinds(
     steps,
     (name) =>
+      name.startsWith("preflight/") ||
       name.startsWith("align/brief/") ||
       name.startsWith("prototype/draft/") ||
       name.startsWith("development-review/") ||
@@ -483,17 +613,47 @@ function parseChiefStewardRunDetail(input: {
   );
   const stewardRunning = stewardStep?.status === "running" && !runEnded && !runPaused;
 
-  const coderStep = findLatestStepForKinds(steps, (name) => {
+  const isCoderStepName = (name: string): boolean => {
     const parsedStep = parseStewardStepName(name);
     return (
       parsedStep?.kind === "build_implement" ||
       parsedStep?.kind === "build_ce_tests" ||
-      parsedStep?.kind === "build_runtime_verify"
+      parsedStep?.kind === "build_runtime_verify" ||
+      parsedStep?.kind === "build_evidence_verify"
     );
-  });
+  };
+  const runningCoderStep = preferRunningStep
+    ? findLatestStepForKinds(steps, isCoderStepName, true)
+    : null;
+  const coderStep =
+    runningCoderStep?.status === "running"
+      ? runningCoderStep
+      : phase === "build" && activeBuildScope !== null
+        ? findLatestStepForKinds(
+            steps,
+            (name) =>
+              isCoderStepName(name) &&
+              stepMatchesBuildScope(parseStewardStepName(name), activeBuildScope),
+          )
+        : findLatestStepForKinds(steps, isCoderStepName);
   const coderRunning = coderStep?.status === "running" && !runEnded && !runPaused;
 
-  const auditorStep = findLatestStepForKinds(steps, (name) => name.startsWith("build/spec-audit/"));
+  const isAuditorStepName = (name: string): boolean =>
+    parseStewardStepName(name)?.kind === "build_spec_audit";
+  const runningAuditorStep = preferRunningStep
+    ? findLatestStepForKinds(steps, isAuditorStepName, true)
+    : null;
+  const auditorStep =
+    runningAuditorStep?.status === "running"
+      ? runningAuditorStep
+      : phase === "build" && activeBuildScope !== null
+        ? findLatestStepForKinds(
+            steps,
+            (name) =>
+              isAuditorStepName(name) &&
+              stepMatchesBuildScope(parseStewardStepName(name), activeBuildScope),
+          )
+        : findLatestStepForKinds(steps, isAuditorStepName);
   const auditorRunning = auditorStep?.status === "running" && !runEnded && !runPaused;
 
   const roster: Array<StewardRosterMemberState> = [
@@ -597,19 +757,23 @@ function parseChiefStewardRunDetail(input: {
       seatId: "auditor",
       modelLabel: formatModelShortLabel(effectiveAuditorModel, copy.stewardConfigModelPlaceholder),
       status:
-        phase === "report" || phase === "done" || build?.auditPassedSha
+        phase === "report" || phase === "done"
           ? "done"
           : auditorRunning
             ? "running"
-            : auditorStep?.status === "failed"
-              ? "failed"
-              : "queued",
+            : build?.auditPassedSha
+              ? "done"
+              : auditorStep?.status === "failed"
+                ? "failed"
+                : "queued",
       doing:
-        phase === "report" || phase === "done" || build?.auditPassedSha
+        phase === "report" || phase === "done"
           ? copy.stewardRosterDoingAuditorDone
           : auditorRunning
             ? copy.stewardRosterDoingAuditorRunning
-            : copy.stewardRosterDoingAuditorQueued,
+            : build?.auditPassedSha
+              ? copy.stewardRosterDoingAuditorDone
+              : copy.stewardRosterDoingAuditorQueued,
       threadId: parseOptionalThreadId(auditorStep?.threadId),
       environmentId: auditorStep?.environmentId
         ? EnvironmentId.make(auditorStep.environmentId)
