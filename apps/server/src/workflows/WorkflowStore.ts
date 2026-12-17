@@ -58,6 +58,7 @@ export interface RunSummaryRow {
   readonly idempotency_key: string;
   readonly version: number | bigint;
   readonly engine_tag: string;
+  readonly definition_digest: string | null;
   readonly title: string;
   /** The run's tags, as a JSON list of text. */
   readonly tags_json: string;
@@ -294,6 +295,7 @@ export class WorkflowStore extends Context.Service<
       readonly workflow: string;
       readonly version: number;
       readonly engineTag: string;
+      readonly definitionDigest?: string | null | undefined;
       readonly idempotencyKey: string;
       readonly input: Schema.Json;
       readonly parent?: RunParent | undefined;
@@ -680,7 +682,7 @@ export const make = Effect.gen(function* () {
           SELECT run_id FROM workflow_run_references
           WHERE ${sql.in("kind", touchedKinds)} AND kind = ${subject.kind} AND key = ${subject.key}
         ))`;
-  const runColumns = sql`run_id, workflow, idempotency_key, version, engine_tag, title, status, detail, parent_run_id, parent_wait, pauses, held, tags_json, subject_json, started_at, updated_at, ended_at`;
+  const runColumns = sql`run_id, workflow, idempotency_key, version, engine_tag, definition_digest, title, status, detail, parent_run_id, parent_wait, pauses, held, tags_json, subject_json, started_at, updated_at, ended_at`;
   const summaryColumns = sql`${runColumns}, result_json`;
   const previewColumns = sql`${runColumns}, COALESCE(
     (SELECT preview_json FROM workflow_run_result_previews WHERE run_id = workflow_runs.run_id),
@@ -902,6 +904,8 @@ export const make = Effect.gen(function* () {
     return given;
   });
 
+  const steward = makeStewardStore(sql, changes);
+
   return WorkflowStore.of({
     placeAsked: Effect.fn("WorkflowStore.placeAsked")(function* (place) {
       const asked = yield* sql
@@ -989,16 +993,17 @@ export const make = Effect.gen(function* () {
       FROM workflow_pool_places WHERE state = 'back'
     `.pipe(Effect.orDie),
     changes,
-    steward: makeStewardStore(sql, changes),
+    steward,
     runStarted: Effect.fn("WorkflowStore.runStarted")(function* (run) {
       const at = yield* now;
       // A start under a key that already has its run changes nothing, and tells nobody.
       const inserted = yield* sql`
           INSERT INTO workflow_runs (
-            run_id, workflow, version, engine_tag, idempotency_key, title, status, input_json,
+            run_id, workflow, version, engine_tag, definition_digest, idempotency_key, title, status, input_json,
             parent_run_id, parent_wait, started_at, updated_at
           ) VALUES (
             ${run.runId}, ${run.workflow}, ${run.version}, ${run.engineTag},
+            ${run.definitionDigest ?? null},
             ${run.idempotencyKey}, ${`${run.workflow} ${run.idempotencyKey}`}, 'running',
             ${jsonText(run.input)}, ${run.parent?.runId ?? null}, ${run.parent?.wait ?? null},
             ${at}, ${at}
@@ -1020,6 +1025,9 @@ export const make = Effect.gen(function* () {
           WHERE run_id = ${runId} AND ended_at IS NULL AND status != 'paused'
         `,
       );
+      if (status === "waiting" && !(typeof detail === "string" && detail.startsWith("agent "))) {
+        yield* steward.pauseClocks(runId);
+      }
     }),
     runResumed: Effect.fn("WorkflowStore.runResumed")(function* (runId) {
       const at = yield* now;
@@ -1071,6 +1079,7 @@ export const make = Effect.gen(function* () {
         .pipe(Effect.orDie);
       yield* PubSub.publish(changes, runId);
       if (paused.length > 0) {
+        yield* steward.pauseClocks(runId);
         yield* tell(runId, `${runId}:${at}`, at, { type: "workflow.run_paused", reason });
       }
     }),

@@ -52,6 +52,7 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/133_WorkflowRunResultPreviews.ts";
 import StewardControlMigration from "../persistence/Migrations/141_StewardControl.ts";
+import WorkflowRunDefinitionDigestMigration from "../persistence/Migrations/154_WorkflowRunDefinitionDigest.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
 import {
@@ -1097,6 +1098,7 @@ const harness = Effect.fnUntraced(function* (
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(StewardControlMigration),
+      Effect.andThen(WorkflowRunDefinitionDigestMigration),
     ),
     database,
   );

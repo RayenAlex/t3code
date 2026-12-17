@@ -36,7 +36,12 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
-import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
+import {
+  engineTag,
+  text,
+  WORKFLOW_VERSION_DRIFT_CODE,
+  type WorkflowDefinition,
+} from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
@@ -308,15 +313,33 @@ const definitionProblems = (
   readonly clash: boolean;
 }> => {
   const where = new Map<string, Array<string>>();
+  const nextDigest = new Map<string, string>();
   for (const file of files) {
     for (const definition of file.definitions) {
-      where.set(engineTag(definition), [...(where.get(engineTag(definition)) ?? []), file.name]);
+      const tag = engineTag(definition);
+      where.set(tag, [...(where.get(tag) ?? []), file.name]);
+      nextDigest.set(tag, definition.digest);
+    }
+  }
+  const beforeDigest = new Map<string, string>();
+  for (const definitions of before.values()) {
+    for (const definition of definitions) {
+      beforeDigest.set(engineTag(definition), definition.digest);
     }
   }
   const waiting = new Map<string, number>();
+  const drifted = new Map<string, number>();
   for (const run of unfinished) {
     const tag = engineTag({ name: run.workflow, version: run.version });
-    if (!where.has(tag)) waiting.set(tag, (waiting.get(tag) ?? 0) + 1);
+    if (!where.has(tag)) {
+      waiting.set(tag, (waiting.get(tag) ?? 0) + 1);
+    } else if (
+      beforeDigest.has(tag) &&
+      nextDigest.get(tag) !== undefined &&
+      beforeDigest.get(tag) !== nextDigest.get(tag)
+    ) {
+      drifted.set(tag, (drifted.get(tag) ?? 0) + 1);
+    }
   }
   return [
     ...[...where]
@@ -337,6 +360,13 @@ const definitionProblems = (
           definitions.some((definition) => engineTag(definition) === tag),
         )
         .map(([name]) => name),
+      clash: false,
+    })),
+    ...[...drifted].map(([tag, runs]) => ({
+      problem: {
+        message: `${WORKFLOW_VERSION_DRIFT_CODE}: ${tag} changed while ${runs} of its runs ${runs === 1 ? "has" : "have"} not ended. Keep ${tag} unchanged and register a new version instead.`,
+      },
+      files: [...new Set(where.get(tag) ?? [])],
       clash: false,
     })),
   ];

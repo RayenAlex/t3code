@@ -7,11 +7,14 @@ import type * as Schema from "effect/Schema";
 
 import { selectStewardModel, selectStewardRelay } from "./StewardModels.ts";
 import {
+  activeDevelopmentElapsedMs,
   activeTurns,
   decodeSteward,
+  developmentRemainingCapMs,
   encodeSteward,
   hold,
   invalid,
+  pauseDevelopmentClock,
   stewardRecoveryLimit,
   type DevelopmentTime,
   type Dispatch,
@@ -36,7 +39,9 @@ const MIN_FOLLOW_UP_MS = Duration.toMillis("1 minute");
 export const DEVELOPMENT_LIMIT_MS = Duration.toMillis("2 hours");
 export const DEVELOPMENT_LIMIT_REASON = "it was not done after 2h (STEWARD_DEVELOPMENT_LIMIT)";
 
-const STEWARD_BUILD_SCOPE = "(?:(?:slice\\/[a-zA-Z0-9-]+|integration)\\/)?";
+const STEWARD_BUILD_SCOPE = "(?:(?:slice\\/[a-zA-Z0-9_-]+|integration)\\/)?";
+const ENVIRONMENT_LAUNCH_FAILURE_RE =
+  /not a git repository|worktree|failed to resolve the vcs driver|refusing an unverified workspace|environment_failure/i;
 const STEWARD_DEVELOPMENT_PATTERN = new RegExp(
   `^build\\/${STEWARD_BUILD_SCOPE}(?:(?:implement|implement-verify|ce-tests)\\/\\d+|runtime-verify\\/\\d+(?:\\/\\d+)?)(?:\\/part\\/[1-9]\\d*)?$`,
 );
@@ -160,14 +165,15 @@ export const reviewDevelopment = Effect.fn("Steward.reviewDevelopment")(function
   timing: DevelopmentTime,
 ) {
   const now = yield* Clock.currentTimeMillis;
-  const cap = timing.startedAt + DEVELOPMENT_LIMIT_MS;
-  if (!timing.adaptive || !agents.stewardProgress || now >= cap) return undefined;
+  const remainingCap = developmentRemainingCapMs(timing, now, DEVELOPMENT_LIMIT_MS);
+  if (!timing.adaptive || !agents.stewardProgress || remainingCap <= 0) return undefined;
+  const cap = now + remainingCap;
   const since = Math.max(
-    timing.reviewedAt ?? timing.startedAt,
+    timing.reviewedAt ?? timing.activeStartedAt ?? timing.startedAt,
     now - Duration.toMillis("10 minutes"),
   );
   const reason = yield* agents.stewardProgress(turn, runId, since).pipe(
-    Effect.timeout(Duration.millis(Math.min(5_000, cap - now))),
+    Effect.timeout(Duration.millis(Math.min(5_000, remainingCap))),
     Effect.orElseSucceed(() => undefined),
   );
   if (!reason || (reason === "background" && timing.lastReason === "background")) return undefined;
@@ -458,6 +464,7 @@ export const settleStewardStop = Effect.fn("Steward.settleStop")(function* (
         }
         current.workspace = { ...old, ...replacement.value };
         delete current.tested;
+        delete current.hostVerified;
         delete current.audited;
         delete current.auditCandidate;
       } else if (
@@ -488,6 +495,10 @@ export const startSteward = Effect.fn("Steward.start")(function* (
   timeoutMs?: number,
 ) {
   const { runId, step } = input.origin;
+  const runRow = yield* store.run(runId);
+  if (runRow === undefined || runRow.status === "cancelled" || runRow.ended_at !== null) {
+    return yield* invalid("Run is no longer active");
+  }
   const config = yield* readStewardConfig(store, runId);
   if (!config || !agents.stewardContext || input.environment) {
     return yield* invalid("No authoritative local steward context");
@@ -525,7 +536,10 @@ export const startSteward = Effect.fn("Steward.start")(function* (
         return yield* invalid(`Steward is ${initialState.phase}`);
       }
       const previous = followUp && initialState.dispatches[followUp.previousKey];
-      const timing = development ? initialState.development?.[development] : undefined;
+      let timing = development ? initialState.development?.[development] : undefined;
+      if (followUp && development && timing?.pausedAt !== undefined) {
+        timing = yield* store.steward.resumeClock(runId, development);
+      }
       const followDeadline = timing?.deadline ?? followUp?.deadline;
       if (followUp?.kind === "remind") {
         if (
@@ -722,6 +736,11 @@ export const startSteward = Effect.fn("Steward.start")(function* (
         }
         return yield* invalid("Insufficient time for model recovery");
       }
+      const logicalRetryKey = step
+        .replace(/\/retry\/\d+$/, "")
+        .replace(STEWARD_LOGICAL_RUNTIME_VERIFY_PATTERN, "$1");
+      let chargedRecoveryHere = false;
+      let priorDevelopmentTiming: DevelopmentTime | undefined;
       const reserved = yield* store.steward.change(runId, (state) =>
         Effect.gen(function* () {
           if (state.phase !== "running") return yield* invalid(`Steward is ${state.phase}`);
@@ -844,22 +863,31 @@ export const startSteward = Effect.fn("Steward.start")(function* (
           ) {
             return yield* invalid("Missing verified snapshot or independent audit");
           }
-          if (recovery && !chargeRecovery(state, step)) return undefined;
+          if (recovery) {
+            if (!chargeRecovery(state, step)) return undefined;
+            chargedRecoveryHere = true;
+          }
           if (development && !followUp) {
             const now = yield* Clock.currentTimeMillis;
-            const startedAt = timing ? timing.startedAt : now;
-            const cap = startedAt + DEVELOPMENT_LIMIT_MS;
-            if (now >= cap) return yield* invalid(DEVELOPMENT_LIMIT_REASON);
+            const existingTiming = state.development?.[development];
+            priorDevelopmentTiming = existingTiming ? { ...existingTiming } : undefined;
+            const startedAt = existingTiming ? existingTiming.startedAt : now;
+            const elapsed = existingTiming ? activeDevelopmentElapsedMs(existingTiming, now) : 0;
+            const remainingCap = Math.max(0, DEVELOPMENT_LIMIT_MS - elapsed);
+            if (remainingCap <= 0) return yield* invalid(DEVELOPMENT_LIMIT_REASON);
             state.development ??= {};
             state.development[development] = {
               startedAt,
-              deadline: Math.min(now + (timeoutMs ?? DEVELOPMENT_LIMIT_MS), cap),
+              deadline: now + Math.min(timeoutMs ?? remainingCap, remainingCap),
               adaptive: !config.explicitTimeout && timeoutMs !== undefined,
+              activeElapsedMs: elapsed,
+              activeStartedAt: now,
             };
           }
           if (writer) {
             if (!state.writers.includes(selected.identity)) state.writers.push(selected.identity);
             delete state.tested;
+            delete state.hostVerified;
             delete state.audited;
             delete state.auditCandidate;
             delete state.consent;
@@ -888,6 +916,7 @@ export const startSteward = Effect.fn("Steward.start")(function* (
             audit,
             ...(readOnlyVerify ? { readOnlyVerify: true } : {}),
             ...(review ? { review: true } : {}),
+            ...(development ? { development } : {}),
             ...(requestedBranch ? { branch: requestedBranch } : {}),
           };
           return state.dispatches[input.key];
@@ -946,8 +975,30 @@ export const startSteward = Effect.fn("Steward.start")(function* (
         .pipe(Effect.timeout(launchTimeout), Effect.result);
       if (launched._tag === "Failure") {
         const reason = launched.failure.message;
+        const isEnvLaunchError = ENVIRONMENT_LAUNCH_FAILURE_RE.test(reason);
         yield* store.steward.change(runId, (current) =>
-          Effect.sync(() => {
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            if (isEnvLaunchError) {
+              if (current.dispatches[input.key]?.turn === undefined) {
+                delete current.dispatches[input.key];
+              }
+              if (chargedRecoveryHere) {
+                current.spent = Math.max(0, current.spent - 1);
+                const prevRetries = current.retries[logicalRetryKey] ?? 0;
+                if (prevRetries <= 1) delete current.retries[logicalRetryKey];
+                else current.retries[logicalRetryKey] = prevRetries - 1;
+              }
+              if (development) {
+                if (priorDevelopmentTiming) {
+                  current.development ??= {};
+                  current.development[development] = { ...priorDevelopmentTiming };
+                  pauseDevelopmentClock(current.development[development]!, now);
+                } else if (current.development?.[development]) {
+                  delete current.development[development];
+                }
+              }
+            }
             hold(current, `Launch outcome unknown: ${reason}`);
           }),
         );
@@ -1094,6 +1145,10 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
       const needsStop = yield* store.steward.change(runId, (current) =>
         Effect.gen(function* () {
           if (current.epoch !== entry.epoch) return yield* invalid("Stale agent completion");
+          const finishedAt = yield* Clock.currentTimeMillis;
+          if (entry.development && current.development?.[entry.development]) {
+            pauseDevelopmentClock(current.development[entry.development]!, finishedAt);
+          }
           if (entry.audit) {
             delete current.audited;
             delete current.auditCandidate;
@@ -1170,6 +1225,7 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
               if (!hadWorkspace || current.workspace.cleanSha !== sha) {
                 current.stalled = 0;
                 delete current.openSafetyFindingIds;
+                delete current.hostVerified;
               }
               current.workspace.cleanSha = sha;
               if (

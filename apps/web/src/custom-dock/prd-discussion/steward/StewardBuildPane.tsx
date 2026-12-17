@@ -5,7 +5,11 @@ import { useState } from "react";
 import { Badge } from "../../../components/ui/badge";
 import { cn } from "../../../lib/utils";
 import { useDockCopy } from "../../host/panelContext";
-import type { StewardFailureDiagnostic } from "./stewardDiagnostics";
+import {
+  stewardFailureClassBadgeVariant,
+  stewardFailureClassLabel,
+  type StewardFailureDiagnostic,
+} from "./stewardDiagnostics";
 import { StewardEscalationCard } from "./StewardEscalationCard";
 import { StewardLivePanel, type StewardThreadOpenTarget } from "./StewardLivePanel";
 import { StewardRecoverCard } from "./StewardRecoverCard";
@@ -16,6 +20,7 @@ import type {
   StewardFindingCategory,
   StewardFindingStatus,
   StewardFindingView,
+  StewardObligationStatus,
   StewardRunPhase,
   StewardSliceStatus,
   StewardTier,
@@ -170,6 +175,31 @@ function doesStepNameMatchBuildScope(
   );
 }
 
+function obligationStatusMeta(
+  status: StewardObligationStatus,
+  copy: ReturnType<typeof useDockCopy>,
+): {
+  readonly label: string;
+  readonly variant: "success" | "info" | "secondary" | "error" | "warning" | "destructive";
+} {
+  switch (status) {
+    case "passed":
+      return { label: copy.stewardObligationStatusPassed, variant: "success" };
+    case "pending":
+      return { label: copy.stewardObligationStatusPending, variant: "info" };
+    case "deferred":
+      return { label: copy.stewardObligationStatusDeferred, variant: "secondary" };
+    case "failed_product":
+      return { label: copy.stewardObligationStatusFailedProduct, variant: "error" };
+    case "missing_evidence":
+      return { label: copy.stewardObligationStatusMissingEvidence, variant: "warning" };
+    case "env_unavailable":
+      return { label: copy.stewardObligationStatusEnvUnavailable, variant: "destructive" };
+    case "stale":
+      return { label: copy.stewardObligationStatusStale, variant: "warning" };
+  }
+}
+
 function stepMetadata(
   key: StewardBuildStepEntry["key"],
   index: number,
@@ -191,6 +221,12 @@ function stepMetadata(
         idxLabel: String(index + 1),
         title: copy.stewardBuildStepCeTitle,
         defaultDesc: copy.stewardBuildStepCeDesc,
+      };
+    case "host_verify":
+      return {
+        idxLabel: String(index + 1),
+        title: copy.stewardBuildStepHostVerifyTitle,
+        defaultDesc: copy.stewardBuildStepHostVerifyDesc,
       };
     case "runtime_verify":
       return {
@@ -358,6 +394,8 @@ export function StewardBuildPane({
   ).length;
   const auditPhase = buildView?.auditPhase ?? null;
   const auditBadge = auditPhase !== null ? auditPhaseMeta(auditPhase, copy) : null;
+  const obligations = buildView?.obligations ?? [];
+  const activeFailureCategory = buildView?.failureClass ?? null;
   const findings = buildView?.findings ?? [];
   const sortedFindings = [...findings].sort((a, b) => findingSortRank(a) - findingSortRank(b));
   const openFindingsCount = findings.filter((f) => f.status === "open").length;
@@ -503,6 +541,15 @@ export function StewardBuildPane({
                 data-steward-build-audit-phase={auditPhase}
               >
                 {auditBadge.label}
+              </Badge>
+            )}
+            {activeFailureCategory !== null && (
+              <Badge
+                size="sm"
+                variant={stewardFailureClassBadgeVariant(activeFailureCategory)}
+                data-steward-build-failure-code={activeFailureCategory}
+              >
+                {stewardFailureClassLabel(activeFailureCategory, copy)}
               </Badge>
             )}
           </div>
@@ -808,6 +855,107 @@ export function StewardBuildPane({
                       </span>
                       {finding.closeCondition}
                     </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {obligations.length > 0 && (
+        <div
+          data-steward-build-obligations=""
+          className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-sm font-semibold text-foreground">
+              {copy.stewardBuildObligationsTitle}
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  "passed",
+                  "pending",
+                  "deferred",
+                  "failed_product",
+                  "missing_evidence",
+                  "env_unavailable",
+                  "stale",
+                ] as const
+              ).map((statusKey) => {
+                const count = obligations.filter((o) => o.status === statusKey).length;
+                if (count === 0) return null;
+                const meta = obligationStatusMeta(statusKey, copy);
+                return (
+                  <Badge
+                    key={statusKey}
+                    size="sm"
+                    variant={meta.variant}
+                    data-steward-obligation-count={statusKey}
+                  >
+                    {meta.label} · {count}
+                  </Badge>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {obligations.map((obl) => {
+              const statusMeta = obligationStatusMeta(obl.status, copy);
+              const shortSha = obl.latestCommitSha ? obl.latestCommitSha.slice(0, 8) : null;
+              return (
+                <div
+                  key={obl.obligationId}
+                  data-steward-obligation-id={obl.obligationId}
+                  data-obligation-status={obl.status}
+                  className={cn(
+                    "flex flex-col gap-1.5 rounded-lg border p-3 text-xs",
+                    obl.status === "failed_product" || obl.status === "env_unavailable"
+                      ? "border-destructive/45 bg-destructive/6"
+                      : obl.status === "passed"
+                        ? "border-success/35 bg-success/5"
+                        : obl.status === "missing_evidence" || obl.status === "stale"
+                          ? "border-warning/40 bg-warning/6"
+                          : "border-border bg-background",
+                  )}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge size="sm" variant="outline">
+                        <span className="font-mono">{obl.obligationId}</span>
+                      </Badge>
+                      <Badge size="sm" variant="secondary">
+                        <span className="font-mono">{obl.ownerSliceId}</span>
+                      </Badge>
+                      {obl.safetyProtected && (
+                        <Badge size="sm" variant="destructive">
+                          {copy.stewardObligationSafetyBadge}
+                        </Badge>
+                      )}
+                      <Badge size="sm" variant={statusMeta.variant}>
+                        {statusMeta.label}
+                      </Badge>
+                      {shortSha !== null && (
+                        <Badge
+                          size="sm"
+                          variant={obl.latestWorktreeClean === false ? "warning" : "outline"}
+                          data-obligation-sha={obl.latestCommitSha}
+                        >
+                          <span className="font-mono">
+                            {(obl.latestWorktreeClean === false
+                              ? copy.stewardObligationShaDirty
+                              : copy.stewardObligationShaBound
+                            ).replace("{sha}", shortSha)}
+                          </span>
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                  <p className="font-medium leading-relaxed text-foreground">{obl.description}</p>
+                  {obl.latestSummary && obl.latestSummary.trim() !== "" && (
+                    <p className="leading-relaxed text-muted-foreground">{obl.latestSummary}</p>
                   )}
                 </div>
               );

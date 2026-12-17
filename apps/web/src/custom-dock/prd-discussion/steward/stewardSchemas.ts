@@ -4,8 +4,58 @@ import * as Schema from "effect/Schema";
 import { ModelSpec } from "../schemas";
 
 export const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
-export const CHIEF_STEWARD_LATEST_VERSION = 4;
+export const CHIEF_STEWARD_LATEST_VERSION = 5;
 export const CHIEF_STEWARD_TEAM_CONFIG_KEY = "chief-steward/team-config/default";
+
+export const StewardFailureClass = Schema.Literals([
+  "PRODUCT_VIOLATION",
+  "MISSING_OR_INVALID_EVIDENCE",
+  "STAGE_PRECONDITION_UNMET",
+  "ENVIRONMENT_FAILURE",
+  "PROTOCOL_SCHEMA_ERROR",
+  "CONFIRMED_REGRESSION",
+  "WORKFLOW_VERSION_DRIFT",
+  "USER_CONTROL_INTERRUPT",
+]);
+export type StewardFailureClass = typeof StewardFailureClass.Type;
+
+export const StewardObligationStatus = Schema.Literals([
+  "deferred",
+  "pending",
+  "passed",
+  "failed_product",
+  "missing_evidence",
+  "env_unavailable",
+  "stale",
+]);
+export type StewardObligationStatus = typeof StewardObligationStatus.Type;
+
+export const StewardObligationView = Schema.Struct({
+  obligationId: Schema.String,
+  source: Schema.Literals(["contract", "tla_ce", "audit_counterexample", "baseline_regression"]),
+  invariantId: Schema.optional(Schema.String),
+  safetyProtected: Schema.Boolean,
+  ownerSliceId: Schema.String,
+  earliestStage: Schema.Literals(["slice", "integration"]),
+  mustReverifyAtIntegration: Schema.Boolean,
+  method: Schema.Literals([
+    "host_command",
+    "reproducible_test",
+    "independent_audit",
+    "human_signoff",
+  ]),
+  description: Schema.String,
+  status: StewardObligationStatus,
+  latestEvidenceId: Schema.optional(Schema.String),
+  latestCommitSha: Schema.optional(Schema.String),
+  latestWorktreeClean: Schema.optional(Schema.Boolean),
+  latestProducer: Schema.optional(
+    Schema.Literals(["host_runner", "independent_auditor", "tla_tlc", "tla_reasoning", "human"]),
+  ),
+  latestSummary: Schema.optional(Schema.String),
+  latestExitCode: Schema.optional(Schema.Number),
+});
+export type StewardObligationView = typeof StewardObligationView.Type;
 
 export const StewardViewStage = Schema.Literals([
   "plan",
@@ -428,6 +478,7 @@ export const StewardBuildStepEntry = Schema.Struct({
   key: Schema.Literals([
     "implement",
     "ce_tests",
+    "host_verify",
     "runtime_verify",
     "evidence_verify",
     "spec_audit",
@@ -469,6 +520,8 @@ export const StewardBuildViewPayload = Schema.Struct({
   contracts: Schema.optional(Schema.Array(StewardContractItem)),
   checkpoints: Schema.optional(Schema.Array(StewardCompletedSliceRef)),
   evidenceRecords: Schema.optional(Schema.Array(StewardEvidenceRecord)),
+  obligations: Schema.optional(Schema.Array(StewardObligationView)),
+  failureClass: Schema.optional(Schema.NullOr(StewardFailureClass)),
 });
 export type StewardBuildViewPayload = typeof StewardBuildViewPayload.Type;
 
@@ -538,6 +591,7 @@ export const StewardReportViewPayload = Schema.Struct({
   contracts: Schema.optional(Schema.Array(StewardContractItem)),
   evidenceRecords: Schema.optional(Schema.Array(StewardEvidenceRecord)),
   waivedContracts: Schema.optional(Schema.Array(Schema.String)),
+  obligations: Schema.optional(Schema.Array(StewardObligationView)),
 });
 export type StewardReportViewPayload = typeof StewardReportViewPayload.Type;
 
@@ -681,6 +735,9 @@ export const StewardRecoverQuestionData = Schema.Struct({
   project: Schema.optional(Schema.NullOr(Schema.String)),
   baseRef: Schema.optional(Schema.NullOr(Schema.String)),
   body: Schema.optional(Schema.NullOr(Schema.String)),
+  failureClass: Schema.optional(Schema.NullOr(StewardFailureClass)),
+  allowedActions: Schema.optional(Schema.Array(Schema.String)),
+  obligations: Schema.optional(Schema.Array(StewardObligationView)),
 });
 export type StewardRecoverQuestionData = typeof StewardRecoverQuestionData.Type;
 

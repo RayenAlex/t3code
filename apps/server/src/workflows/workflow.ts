@@ -1,5 +1,7 @@
 // The author-facing primitives. A workflow body is replayed after a restart, so anything that
 // touches the world goes through `step`; these are all a body may use.
+import { sha256 } from "@noble/hashes/sha2";
+import { bytesToHex } from "@noble/hashes/utils";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -38,6 +40,7 @@ import {
   WorkflowForge,
 } from "./WorkflowForge.ts";
 import { subjectSet } from "./runReferences.ts";
+import { hold, isSteward } from "./StewardStore.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
 
@@ -204,13 +207,17 @@ export const journaled = <A, I, E>(
 ) => {
   const codec = Schema.toCodecJson(returns);
   const encodable = Schema.encodeEffect(codec);
-  // A wake can preempt the run while a failed step is still finishing, and the engine then
-  // replays the paused run and runs the step again. Only a resume, which unpauses first, may.
-  const unlessPaused = Effect.flatMap(run.store.run(run.runId), (row) =>
-    row?.status === "paused"
-      ? Effect.fail(new StepFailed({ step: name, reason: "The run is paused." }))
-      : Effect.void,
-  );
+  // A wake can preempt the run while a failed step is still finishing, or after cancel ended it.
+  // Only an active, unpaused run may execute a journaled step.
+  const unlessPausedOrEnded = Effect.flatMap(run.store.run(run.runId), (row) => {
+    if (row === undefined || row.status === "cancelled" || row.ended_at !== null) {
+      return Effect.interrupt;
+    }
+    if (row.status === "paused") {
+      return Effect.fail(new StepFailed({ step: name, reason: "The run is paused." }));
+    }
+    return Effect.void;
+  });
   return Activity.make({
     name: action,
     success: returns,
@@ -232,7 +239,7 @@ export const journaled = <A, I, E>(
           Effect.andThen(run.store.runPaused(run.runId, error.message, held), run.placesFreed),
         ),
       ),
-      (attempt) => Effect.andThen(unlessPaused, attempt),
+      (attempt) => Effect.andThen(unlessPausedOrEnded, attempt),
     ),
   });
 };
@@ -889,6 +896,7 @@ export interface WorkflowDefinition<P = never, A = unknown> {
   readonly "~types"?: { readonly payload: (payload: P) => void; readonly returns: A };
   readonly name: string;
   readonly version: number;
+  readonly digest: string;
   readonly payload: Schema.Codec<unknown, unknown>;
   readonly returns: Schema.Codec<unknown, unknown>;
   /** How long a paused run rests before it is resumed by itself, per pause in a row. */
@@ -1009,6 +1017,7 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     readonly payload: Schema.Codec<P, PI>;
     readonly returns?: Schema.Codec<A, AI>;
     readonly resumeAfter?: ReadonlyArray<Duration.Input>;
+    readonly implementationDigest?: string;
     /** What starts a run by itself. Each must give what `payload` takes. */
     readonly triggers?: ReadonlyArray<Trigger<P>>;
     /**
@@ -1036,6 +1045,7 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
     "payload",
     "returns",
     "resumeAfter",
+    "implementationDigest",
     "triggers",
     "asks",
     "concurrency",
@@ -1061,28 +1071,82 @@ export const workflow = <P, PI, A = void, AI = void, EndError = never>(
   return definitionOf(name, options, body);
 };
 
+export const WORKFLOW_VERSION_DRIFT_CODE = "WORKFLOW_VERSION_DRIFT";
+
+export const computeDefinitionDigest = (definition: {
+  readonly implementationDigest?: string | undefined;
+  readonly name: string;
+  readonly version: number;
+  readonly body: Function;
+  readonly onEnd: Function | undefined;
+  readonly concurrency: number | undefined;
+  readonly asks: AskKinds;
+  readonly resumeAfter: ReadonlyArray<Duration.Input>;
+}): string => {
+  const payload = JSON.stringify({
+    name: definition.name,
+    version: definition.version,
+    body: definition.body.toString(),
+    onEnd: definition.onEnd?.toString() ?? null,
+    concurrency: definition.concurrency ?? null,
+    asks: Object.entries(definition.asks).toSorted(([a], [b]) => a.localeCompare(b)),
+    resumeAfter: definition.resumeAfter.map((item) => String(item)),
+    implementationDigest: definition.implementationDigest,
+  });
+  return bytesToHex(sha256(new TextEncoder().encode(payload)));
+};
+
+export const definitionDriftReason = (
+  run: { readonly engine_tag: string; readonly definition_digest: string | null },
+  definition: Pick<WorkflowDefinition, "digest"> | undefined,
+): string | undefined => {
+  if (
+    definition === undefined ||
+    run.definition_digest === null ||
+    run.definition_digest === definition.digest
+  ) {
+    return undefined;
+  }
+  return `${WORKFLOW_VERSION_DRIFT_CODE}: ${run.engine_tag} definition changed while run was active (${run.definition_digest.slice(0, 12)} -> ${definition.digest.slice(0, 12)}). Restore the original workflow version or cancel and restart on a new version.`;
+};
+
 const definitionOf = <P, PI, A, AI, EndError>(
   name: string,
   options: Parameters<typeof workflow<P, PI, A, AI, EndError>>[1],
   body: Parameters<typeof workflow<P, PI, A, AI, EndError>>[2],
-): WorkflowDefinition<P, A> => ({
-  name,
-  version: options.version,
-  // Erased here, once: the registry holds workflows of every payload and result type.
-  payload: options.payload as Schema.Codec<unknown, unknown>,
-  // Without a schema the result is whatever JSON the body returned: dropping it would be a
-  // surprise, and a value that is not JSON pauses the run with the reason.
-  returns: (options.returns ?? ANY_JSON) as Schema.Codec<unknown, unknown>,
-  resumeAfter: options.resumeAfter ?? DEFAULT_RESUME_AFTER,
-  triggers: options.triggers ?? [],
-  asks: checkAskKinds(name, options.asks),
-  concurrency: options.concurrency,
-  onEnd:
-    options.onEnd === undefined
-      ? undefined
-      : (payload, end) => options.onEnd!(payload, end).pipe(Effect.asVoid, Effect.mapError(text)),
-  body,
-});
+): WorkflowDefinition<P, A> => {
+  const resumeAfter = options.resumeAfter ?? DEFAULT_RESUME_AFTER;
+  const asks = checkAskKinds(name, options.asks);
+  const digest = computeDefinitionDigest({
+    implementationDigest: options.implementationDigest,
+    name,
+    version: options.version,
+    body,
+    onEnd: options.onEnd,
+    concurrency: options.concurrency,
+    asks,
+    resumeAfter,
+  });
+  return {
+    name,
+    version: options.version,
+    digest,
+    // Erased here, once: the registry holds workflows of every payload and result type.
+    payload: options.payload as Schema.Codec<unknown, unknown>,
+    // Without a schema the result is whatever JSON the body returned: dropping it would be a
+    // surprise, and a value that is not JSON pauses the run with the reason.
+    returns: (options.returns ?? ANY_JSON) as Schema.Codec<unknown, unknown>,
+    resumeAfter,
+    triggers: options.triggers ?? [],
+    asks,
+    concurrency: options.concurrency,
+    onEnd:
+      options.onEnd === undefined
+        ? undefined
+        : (payload, end) => options.onEnd!(payload, end).pipe(Effect.asVoid, Effect.mapError(text)),
+    body,
+  };
+};
 
 export const engineTag = (definition: Pick<WorkflowDefinition, "name" | "version">) =>
   `${definition.name}@${definition.version}`;
@@ -1121,13 +1185,28 @@ export const layerDefinition = (definition: WorkflowDefinition, engine: EngineWo
           workflow: definition.name,
           version: definition.version,
           engineTag: engineTag(definition),
+          definitionDigest: definition.digest,
           idempotencyKey: payload.idempotencyKey,
           input: payload.input,
         }),
       });
       const currentRun = yield* store.run(runId);
-      if (currentRun === undefined || currentRun.status === "cancelled") {
+      if (
+        currentRun === undefined ||
+        currentRun.status === "cancelled" ||
+        currentRun.ended_at !== null
+      ) {
         return { outcome: "stopped" as const, value: null };
+      }
+      const drift = definitionDriftReason(currentRun, definition);
+      if (drift !== undefined) {
+        yield* store.runPaused(runId, drift, true);
+        if (isSteward(currentRun)) {
+          yield* store.steward
+            .change(runId, (state) => Effect.sync(() => hold(state, drift)))
+            .pipe(Effect.ignore);
+        }
+        return yield* new StepFailed({ step: "run/drift", reason: drift });
       }
       const input = (yield* Effect.orDie(decodePayload(payload.input))) as never;
       const body = definition.body(input, { id: runId });

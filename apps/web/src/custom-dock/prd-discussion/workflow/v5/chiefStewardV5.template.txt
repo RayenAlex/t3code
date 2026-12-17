@@ -1,0 +1,2162 @@
+// Standalone chief-steward@5 orchestrator body.
+// Embedded inside the __chiefStewardV5Module IIFE by bundledWorkflow.ts alongside v5/kernel.ts and v5/hostVerifier.ts.
+
+const V5_WORKFLOW_NAME = "chief-steward";
+const V5_WORKFLOW_VERSION = 5;
+const V5_VIEW_CHUNK_SIZE = 5_500;
+const V5_MAX_ALIGN_ROUNDS = 2;
+const V5_MAX_SLICE_FIX_CYCLES = 3;
+const V5_MAX_INTEGRATION_CYCLES = 3;
+const V5_MAX_RECOVER_PER_STEP = 6;
+
+const V5ModelOptionSchema = Schema.Struct({
+  id: Schema.String,
+  value: Schema.Union([Schema.String, Schema.Boolean]),
+});
+
+const V5ModelSpecSchema = Schema.Struct({
+  instanceId: Schema.String,
+  model: Schema.String,
+  options: Schema.optional(Schema.Array(V5ModelOptionSchema)),
+});
+
+const V5TeamConfigSchema = Schema.Struct({
+  steward: Schema.optional(V5ModelSpecSchema),
+  coder: Schema.optional(V5ModelSpecSchema),
+  auditor: Schema.optional(V5ModelSpecSchema),
+  reviewers: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        id: Schema.String,
+        label: Schema.optional(Schema.String),
+        model: Schema.optional(V5ModelSpecSchema),
+      }),
+    ),
+  ),
+  seatPromptProfiles: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  promptInjectScope: Schema.optional(Schema.String),
+});
+
+const V5LockedBaselineCommandSchema = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  command: Schema.String,
+  cwdRelative: Schema.optional(Schema.String),
+  timeoutMs: Schema.Number,
+});
+
+const V5PayloadSchema = Schema.Struct({
+  requirement: Schema.String,
+  project: Schema.String,
+  requestedTier: Schema.optional(Schema.Literals(["auto", "small", "medium", "large"])),
+  prototypePolicy: Schema.optional(Schema.Literals(["auto", "required", "skip"])),
+  fastMode: Schema.optional(Schema.Boolean),
+  skipAlignConfirm: Schema.optional(Schema.Boolean),
+  baseRef: Schema.optional(Schema.String),
+  startFromOrigin: Schema.optional(Schema.Boolean),
+  candidates: Schema.optional(Schema.Array(V5ModelSpecSchema)),
+  team: Schema.optional(V5TeamConfigSchema),
+  attachedThreads: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        threadId: Schema.String,
+        environmentId: Schema.optional(Schema.String),
+        title: Schema.String,
+      }),
+    ),
+  ),
+  attachedFiles: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        kind: Schema.String,
+        summary: Schema.optional(Schema.String),
+      }),
+    ),
+  ),
+  lockedBaselineCommands: Schema.optional(Schema.Array(V5LockedBaselineCommandSchema)),
+  agentTimeout: Schema.optional(Schema.String),
+});
+
+const V5AlignBriefOutputSchema = Schema.Struct({
+  summary: Schema.String,
+  goalPoints: Schema.Array(Schema.String),
+  assumptions: Schema.Array(Schema.String),
+  outOfScope: Schema.Array(Schema.String),
+  invariants: Schema.Array(
+    Schema.Struct({
+      invariantId: Schema.String,
+      severity: Schema.Literals(["safety", "functional"]),
+      statement: Schema.String,
+      scopeHint: Schema.String,
+    }),
+  ),
+  scopeSignals: Schema.Struct({
+    estimatedFiles: Schema.Number,
+    crossModule: Schema.Boolean,
+    touchesAuthOrSecurity: Schema.Boolean,
+    touchesConcurrencyOrStateMachine: Schema.Boolean,
+    touchesBillingOrMigration: Schema.Boolean,
+    touchesPublicContract: Schema.Boolean,
+    summary: Schema.optional(Schema.String),
+  }),
+  lockedBaselineCommands: Schema.optional(Schema.Array(V5LockedBaselineCommandSchema)),
+  needsPrototype: Schema.optional(Schema.Boolean),
+  rationale: Schema.String,
+});
+
+const V5PrimaryPlanOutputSchema = Schema.Struct({
+  headline: Schema.String,
+  highlights: Schema.Array(
+    Schema.Struct({
+      title: Schema.String,
+      detail: Schema.String,
+    }),
+  ),
+  slices: Schema.Array(
+    Schema.Struct({
+      sliceId: Schema.String,
+      title: Schema.String,
+      goal: Schema.String,
+      dependsOn: Schema.Array(Schema.String),
+      allowedPaths: Schema.Array(Schema.String),
+      risk: Schema.Struct({
+        touchesSecurity: Schema.Boolean,
+        touchesPersistence: Schema.Boolean,
+        touchesConcurrency: Schema.Boolean,
+        touchesPublicApi: Schema.Boolean,
+      }),
+      requiresInitialAudit: Schema.Boolean,
+    }),
+  ),
+  obligations: Schema.Array(
+    Schema.Struct({
+      obligationId: Schema.String,
+      source: Schema.Literals(["contract", "tla_ce", "audit_counterexample", "baseline_regression"]),
+      invariantId: Schema.optional(Schema.String),
+      safetyProtected: Schema.Boolean,
+      ownerSliceId: Schema.String,
+      earliestStage: Schema.Literals(["slice", "integration"]),
+      mustReverifyAtIntegration: Schema.Boolean,
+      method: Schema.Literals([
+        "host_command",
+        "reproducible_test",
+        "independent_audit",
+        "human_signoff",
+      ]),
+      commandSpec: Schema.optional(
+        Schema.Struct({
+          command: Schema.String,
+          cwdRelative: Schema.optional(Schema.String),
+          testFile: Schema.optional(Schema.String),
+          timeoutMs: Schema.Number,
+        }),
+      ),
+      description: Schema.String,
+    }),
+  ),
+  lockedBaselineCommands: Schema.optional(Schema.Array(V5LockedBaselineCommandSchema)),
+  tlaScope: Schema.optional(Schema.String),
+});
+
+const V5TargetedChallengeOutputSchema = Schema.Struct({
+  tlcExecuted: Schema.Boolean,
+  distinctStates: Schema.optional(Schema.Number),
+  generatedStates: Schema.optional(Schema.Number),
+  summary: Schema.String,
+  counterexamples: Schema.Array(
+    Schema.Struct({
+      obligationId: Schema.String,
+      invariantId: Schema.optional(Schema.String),
+      safetyProtected: Schema.Boolean,
+      ownerSliceId: Schema.String,
+      earliestStage: Schema.Literals(["slice", "integration"]),
+      description: Schema.String,
+      reproTestPath: Schema.optional(Schema.String),
+      command: Schema.optional(Schema.String),
+    }),
+  ),
+});
+
+const V5SliceImplementOutputSchema = Schema.Struct({
+  commitSha: Schema.String,
+  workingTreeClean: Schema.Boolean,
+  branch: Schema.optional(Schema.String),
+  worktreePath: Schema.optional(Schema.String),
+  summary: Schema.String,
+  additionalTestFiles: Schema.optional(Schema.Array(Schema.String)),
+  changedFiles: Schema.optional(Schema.Array(Schema.String)),
+  scopeExpanded: Schema.optional(Schema.Boolean),
+});
+
+const V5AuditFindingSchema = Schema.Struct({
+  id: Schema.String,
+  invariantId: Schema.optional(Schema.String),
+  category: Schema.Literals([
+    "safety_data",
+    "contract_violation",
+    "regression",
+    "missing_evidence",
+    "advisory",
+  ]),
+  severity: Schema.Literals(["blocker", "non_blocking"]),
+  status: Schema.Literals(["open", "closed"]),
+  safetyProtected: Schema.optional(Schema.Boolean),
+  summary: Schema.String,
+  evidence: Schema.String,
+  reproTestPath: Schema.optional(Schema.String),
+  command: Schema.optional(Schema.String),
+});
+
+const V5AuditOutputSchema = Schema.Struct({
+  reviewedCommitSha: Schema.String,
+  workingTreeClean: Schema.Boolean,
+  confirmedObligationIds: Schema.Array(Schema.String),
+  failedObligationIds: Schema.Array(Schema.String),
+  verdict: Schema.Literals(["approved", "blocked", "insufficient_evidence"]),
+  summary: Schema.String,
+  findings: Schema.Array(V5AuditFindingSchema),
+  blockingFindings: Schema.optional(Schema.Array(Schema.String)),
+  missingEvidenceObligationIds: Schema.optional(Schema.Array(Schema.String)),
+});
+
+const V5EvidenceSupplementOutputSchema = Schema.Struct({
+  verifiedCommitSha: Schema.String,
+  passed: Schema.Boolean,
+  workingTreeClean: Schema.optional(Schema.Boolean),
+  summary: Schema.String,
+  confirmedObligationIds: Schema.Array(Schema.String),
+  failedObligationIds: Schema.Array(Schema.String),
+});
+
+const V5ViewChunkSchema = Schema.Struct({
+  stage: Schema.Literals(["plan", "align", "prototype", "design", "build", "report"]),
+  rev: Schema.Number,
+  chunkIndex: Schema.Number,
+  totalChunks: Schema.Number,
+  encoding: Schema.Literals(["json-slice"]),
+  slice: Schema.String,
+  sourceThreadIds: Schema.Array(Schema.String),
+});
+
+const V5ResultSchema = Schema.Struct({
+  version: Schema.Number,
+  runId: Schema.String,
+  project: Schema.String,
+  requirement: Schema.String,
+  worktreePath: Schema.String,
+  branch: Schema.String,
+  deliveredSha: Schema.String,
+  signoffChoice: Schema.String,
+  actualWriters: Schema.Array(Schema.String),
+  auditorModelKey: Schema.String,
+  cycle: Schema.Number,
+  baseRef: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
+  effectiveTier: Schema.optional(Schema.Literals(["small", "medium", "large"])),
+});
+
+const V5PreflightStepSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  failureClass: Schema.optional(Schema.String),
+  code: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+  remediation: Schema.optional(Schema.String),
+  projectRoot: Schema.optional(Schema.String),
+  branch: Schema.optional(Schema.String),
+  baseCommitSha: Schema.optional(Schema.String),
+});
+
+const V5HostVerifyStepSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  failureClass: Schema.optional(Schema.String),
+  reason: Schema.optional(Schema.String),
+  snapshot: Schema.Struct({
+    ok: Schema.Boolean,
+    sha: Schema.optional(Schema.String),
+    branch: Schema.optional(Schema.String),
+    clean: Schema.optional(Schema.Boolean),
+    error: Schema.optional(Schema.String),
+  }),
+  runs: Schema.Array(
+    Schema.Struct({
+      checkId: Schema.String,
+      obligationId: Schema.optional(Schema.String),
+      label: Schema.String,
+      command: Schema.String,
+      exitCode: Schema.Number,
+      timedOut: Schema.Boolean,
+      stdoutDigest: Schema.String,
+      summary: Schema.String,
+      testFile: Schema.optional(Schema.String),
+    }),
+  ),
+  evidence: Schema.Array(
+    Schema.Struct({
+      evidenceId: Schema.String,
+      obligationId: Schema.String,
+      commitSha: Schema.String,
+      worktreeClean: Schema.Boolean,
+      producer: Schema.Literals([
+        "host_runner",
+        "independent_auditor",
+        "tla_tlc",
+        "tla_reasoning",
+        "human",
+      ]),
+      verdict: Schema.Literals(["pass", "fail", "inconclusive"]),
+      summary: Schema.String,
+      command: Schema.optional(Schema.String),
+      exitCode: Schema.optional(Schema.Number),
+      outputDigest: Schema.optional(Schema.String),
+      reproTestPath: Schema.optional(Schema.String),
+      createdAt: Schema.Number,
+    }),
+  ),
+  rejectedTestFiles: Schema.Array(
+    Schema.Struct({
+      path: Schema.String,
+      reason: Schema.String,
+    }),
+  ),
+});
+
+const V5CompileStepSchema = Schema.Struct({
+  ok: Schema.Boolean,
+  failureClass: Schema.optional(Schema.String),
+  errors: Schema.optional(Schema.Array(Schema.String)),
+  orderedSliceIds: Schema.optional(Schema.Array(Schema.String)),
+});
+
+function v5ModelKey(model: { readonly instanceId: string; readonly model: string } | undefined): string {
+  if (!model) return "__default__";
+  return `${model.instanceId.trim()}\0${model.model.trim()}`;
+}
+
+function v5ModelLabel(model: { readonly model: string } | undefined): string | null {
+  return model?.model?.trim() ? model.model.trim() : null;
+}
+
+function v5ParseModelFromReason(
+  reason: string | undefined,
+): { readonly instanceId: string; readonly model: string } | undefined {
+  if (!reason || reason.trim() === "") return undefined;
+  try {
+    const parsed = JSON.parse(reason) as { instanceId?: unknown; model?: unknown };
+    if (typeof parsed.instanceId === "string" && typeof parsed.model === "string") {
+      return { instanceId: parsed.instanceId, model: parsed.model };
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+function v5IsEnvironmentErrorText(reason: string): boolean {
+  return /not a git repository|worktree|unverified workspace|failed to resolve the vcs driver|environment_failure|enoent|enotdir|workspace quarantined/i.test(
+    reason,
+  );
+}
+
+function v5ProjectObligationsForView(
+  obligations: readonly VerificationObligation[],
+  evidenceLedger: readonly VerificationEvidence[],
+) {
+  const byId = new Map(evidenceLedger.map((ev) => [ev.evidenceId, ev] as const));
+  return obligations.map((obl) => {
+    const ev = obl.latestEvidenceId ? byId.get(obl.latestEvidenceId) : undefined;
+    return {
+      obligationId: obl.obligationId,
+      source: obl.source,
+      ...(obl.invariantId !== undefined ? { invariantId: obl.invariantId } : {}),
+      safetyProtected: obl.safetyProtected,
+      ownerSliceId: obl.ownerSliceId,
+      earliestStage: obl.earliestStage,
+      mustReverifyAtIntegration: obl.mustReverifyAtIntegration,
+      method: obl.method,
+      description: obl.description,
+      status: obl.status,
+      ...(obl.latestEvidenceId !== undefined ? { latestEvidenceId: obl.latestEvidenceId } : {}),
+      ...(ev !== undefined
+        ? {
+            latestCommitSha: ev.commitSha,
+            latestWorktreeClean: ev.worktreeClean,
+            latestProducer: ev.producer,
+            latestSummary: ev.summary,
+            ...(ev.exitCode !== undefined ? { latestExitCode: ev.exitCode } : {}),
+          }
+        : {}),
+    };
+  });
+}
+
+function v5EmitView(
+  revs: Record<string, number>,
+  stage: "plan" | "align" | "prototype" | "design" | "build" | "report",
+  payload: unknown,
+  sourceThreadIds: readonly string[],
+) {
+  const rev = (revs[stage] ?? 0) + 1;
+  revs[stage] = rev;
+  const serialized = JSON.stringify(payload);
+  const slices: string[] = [];
+  for (let offset = 0; offset < serialized.length; offset += V5_VIEW_CHUNK_SIZE) {
+    slices.push(serialized.slice(offset, offset + V5_VIEW_CHUNK_SIZE));
+  }
+  if (slices.length === 0) slices.push("{}");
+  const totalChunks = slices.length;
+  return Effect.gen(function* () {
+    for (let idx = 0; idx < totalChunks; idx += 1) {
+      const chunk = {
+        stage,
+        rev,
+        chunkIndex: idx,
+        totalChunks,
+        encoding: "json-slice" as const,
+        slice: slices[idx]!,
+        sourceThreadIds: [...sourceThreadIds],
+      };
+      yield* T3.step(`view/${stage}/r${rev}/chunk/${idx}`, { returns: V5ViewChunkSchema }, Effect.succeed(chunk));
+    }
+  });
+}
+
+const chiefStewardV5 = T3.workflow(
+  V5_WORKFLOW_NAME,
+  {
+    version: V5_WORKFLOW_VERSION,
+    implementationDigest,
+    payload: V5PayloadSchema,
+    returns: V5ResultSchema,
+    resumeAfter: [],
+    asks: {
+      align: "需求与不变量冻结确认",
+      prototype: "原型确认",
+      decision: "架构切片与验证计划确认",
+      signoff: "最终成果签收",
+      recover: "异常恢复与环境修复",
+    },
+  },
+  (payload: any, run: { readonly id: string }) =>
+    Effect.gen(function* () {
+      const viewRevs: Record<string, number> = {};
+      const recoverCounts: Record<string, number> = {};
+      const nextRecoverStep = (failedStepPath: string) => {
+        const clean = failedStepPath.replace(/^\/+|\/+$/g, "") || "step";
+        const k = (recoverCounts[clean] ?? 0) + 1;
+        recoverCounts[clean] = k;
+        return { name: `recover/${clean}/${k}`, attemptCount: k };
+      };
+
+      const project = String(payload.project ?? "").trim();
+      const requirement = String(payload.requirement ?? "").trim();
+      const requestedTier = payload.requestedTier ?? "auto";
+      const baseRefInput = typeof payload.baseRef === "string" ? payload.baseRef.trim() : "";
+      const startFromOrigin = payload.startFromOrigin === true;
+      const agentTimeout = typeof payload.agentTimeout === "string" ? payload.agentTimeout : "45 minutes";
+      let stewardModel = payload.team?.steward;
+      let coderModel = payload.team?.coder;
+      let auditorModel = payload.team?.auditor;
+      const primaryReviewerModel = payload.team?.reviewers?.[0]?.model ?? auditorModel ?? stewardModel;
+
+      let lockedBaselineCommands: LockedBaselineCommand[] = Array.isArray(
+        payload.lockedBaselineCommands,
+      )
+        ? [...payload.lockedBaselineCommands]
+        : [];
+      const recordedTime = (name: string) =>
+        T3.step(`timestamp/${name}`, {returns: Schema.Number}, Effect.sync(() => Date.now()));
+      const runPreflight = (attempt: number) => T3.step(
+        `preflight/workspace/${attempt}`, {returns: V5PreflightStepSchema},
+        Effect.promise((signal) => runHostPreflightCheckOnDisk(project, baseRefInput || undefined, signal)),
+      );
+      let handedBackSha: string | undefined;
+      const recover = (name: string, options: any) => Effect.gen(function* () {
+        const data = options.data;
+        const actions = options.choices.filter((choice: string) =>
+          !["retry_reset", "continue_without_reset"].includes(choice) &&
+          (choice !== "switch_auditor" || data.seatRole === "auditor") &&
+          (choice !== "retry_evidence_verify" || (data.seatRole === "auditor" && data.canSupplement === true)) &&
+          (choice !== "human_takeover" || !!data.worktreePath));
+        const answer = yield* T3.ask(name, {...options, choices: actions, data: {...data, allowedActions: actions}});
+        if (Option.isNone(answer) || !actions.includes(answer.value.choice) || answer.value.choice === "abort") {
+          return yield* T3.stop(`USER_CONTROL_INTERRUPT: ${name}`);
+        }
+        const choice = answer.value.choice;
+        if (choice === "human_takeover") {
+          const handoff = yield* T3.steward(`${name}/handoff`, {op:"takeover"});
+          if (!handoff.worktreePath) return yield* T3.stop("Missing worktree after takeover");
+          const disk = yield* T3.step(`${name}/returned`, {returns: V5HostVerifyStepSchema.fields.snapshot},
+            Effect.promise((signal) => readHostGitSnapshotOnDisk(handoff.worktreePath, signal)));
+          if (!disk.clean || !disk.sha) return yield* T3.stop("Missing clean worktree after takeover");
+          handedBackSha = disk.sha;
+          return Option.some({choice:"retry_check"});
+        }
+        if (choice === "retry_preflight") {
+          const check = yield* runPreflight(++preflightAttempt);
+          if (!check.ok) return yield* T3.stop(check.reason ?? "ENVIRONMENT_FAILURE");
+        }
+        if (choice === "switch_model" || choice === "switch_auditor") {
+          const model = v5ParseModelFromReason(answer.value.reason);
+          if (!model) return yield* T3.stop("PROTOCOL_SCHEMA_ERROR: invalid model");
+          if (choice === "switch_auditor") auditorModel = model;
+          else coderModel = model;
+        }
+        return answer;
+      });
+
+      yield* T3.title(`大总管 v5: ${requirement.slice(0, 72)}`);
+      yield* T3.tags(["chief-steward", "v5"]);
+
+      // Step 0: Deterministic host preflight BEFORE any planning/alignment LLM call (R01).
+      let preflightAttempt = 0;
+      let baseCommitSha = "";
+      let resolvedBaseRef = baseRefInput || "HEAD";
+      while (true) {
+        const check = yield* runPreflight(preflightAttempt);
+        if (check.ok && check.baseCommitSha) {
+          baseCommitSha = check.baseCommitSha;
+          resolvedBaseRef = baseRefInput || check.branch || "HEAD";
+          break;
+        }
+        preflightAttempt += 1;
+        if (preflightAttempt > V5_MAX_RECOVER_PER_STEP) return yield* T3.stop("ENVIRONMENT_FAILURE: preflight exhausted");
+        const route = routeFailure({
+          failureClass: "ENVIRONMENT_FAILURE",
+          reason: check.reason ?? "Host Git/worktree preflight failed.",
+        });
+        const rec = nextRecoverStep("preflight/workspace");
+        const answer = yield* T3.ask(rec.name, {
+          title: `前置环境预检未通过 (${check.code ?? "ENVIRONMENT_FAILURE"})`,
+          kind: "recover",
+          choices: [...route.allowedRecoveryChoices],
+          data: {
+            recoverStep: rec.name,
+            failedStepPath: "preflight/workspace",
+            attemptCount: rec.attemptCount,
+            maxRecover: V5_MAX_RECOVER_PER_STEP,
+            stage: "preflight",
+            seatRole: null,
+            failureReason: check.reason ?? route.summary,
+            failureClass: route.failureClass,
+            allowedActions: [...route.allowedRecoveryChoices],
+            failedThreadId: null,
+            failedEnvironment: null,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+            recoverMode: "preflight",
+            preflightCode: check.code ?? "ENVIRONMENT_FAILURE",
+            remediation: check.remediation ?? "",
+            project,
+            baseRef: resolvedBaseRef,
+          },
+        });
+        const choice = Option.isSome(answer) ? answer.value.choice : "abort";
+        if (choice !== "retry_preflight") {
+          return yield* T3.stop(`USER_CONTROL_INTERRUPT: preflight ${choice}`);
+        }
+      }
+
+      // Step 1: Requirement Alignment & Frozen RequirementContract
+      let contract: RequirementContract | undefined;
+      let alignOutput: any;
+      let alignRevisionNote = "";
+      let alignThreadId: string | null = null;
+      let decisionGateRequired = false;
+      let prototypeRequired = false;
+      let lockedPrototypes = [];
+      let effectiveTier: "small" | "medium" | "large" =
+        requestedTier === "auto" ? "medium" : requestedTier;
+
+      for (let round = 1; round <= V5_MAX_ALIGN_ROUNDS; round += 1) {
+        const alignBrief = [
+          "You are Chief Steward v5 performing concise requirement alignment.",
+          `Project: ${project}`,
+          `Requirement: ${requirement}`,
+          alignRevisionNote ? `User revision note: ${alignRevisionNote}` : "",
+          `Output business/safety invariants, non-goals, scope signals, needsPrototype, and baseline checks chosen only from ${JSON.stringify([...trustedChecks.keys()])}.`,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const alignAttempt = yield* T3.agent.try(`align/brief/${round}`, {
+          brief: alignBrief,
+          returns: V5AlignBriefOutputSchema,
+          model: stewardModel,
+          project,
+          timeout: agentTimeout,
+        });
+        if (alignAttempt.outcome === "failed") {
+          const fc: FailureClass = v5IsEnvironmentErrorText(alignAttempt.reason)
+            ? "ENVIRONMENT_FAILURE"
+            : "PROTOCOL_SCHEMA_ERROR";
+          const route = routeFailure({ failureClass: fc, reason: alignAttempt.reason, schemaRetriesUsed: round });
+          const rec = nextRecoverStep(`align/brief/${round}`);
+          const answer = yield* recover(rec.name, {
+            title: "需求对齐阶段需要人工确认",
+            kind: "recover",
+            choices: [...route.allowedRecoveryChoices],
+            data: {
+              recoverStep: rec.name,
+              failedStepPath: `align/brief/${round}`,
+              attemptCount: rec.attemptCount,
+              maxRecover: V5_MAX_RECOVER_PER_STEP,
+              stage: "align",
+              seatRole: "steward",
+              failureReason: alignAttempt.reason,
+              failureClass: route.failureClass,
+              allowedActions: [...route.allowedRecoveryChoices],
+              failedThreadId: alignAttempt.thread?.threadId ?? null,
+              failedEnvironment: alignAttempt.thread?.environment ?? null,
+              currentModel: stewardModel ?? null,
+              forbidModelKeys: [],
+              canSkip: false,
+              canRollback: false,
+            },
+          });
+          if (Option.isNone(answer) || answer.value.choice === "abort") {
+            return yield* T3.stop("USER_CONTROL_INTERRUPT: aborted during alignment");
+          }
+          continue;
+        }
+
+        alignOutput = alignAttempt.value;
+        alignThreadId = alignAttempt.thread.threadId;
+        const sig = alignOutput.scopeSignals;
+        const hasHighRisk =
+          sig.touchesAuthOrSecurity || sig.touchesConcurrencyOrStateMachine || sig.touchesBillingOrMigration;
+        effectiveTier =
+          requestedTier !== "auto"
+            ? requestedTier
+            : hasHighRisk || sig.crossModule || sig.estimatedFiles >= 8
+              ? "large"
+              : sig.estimatedFiles >= 3
+                ? "medium"
+                : "small";
+
+        if (lockedBaselineCommands.length === 0 && Array.isArray(alignOutput.lockedBaselineCommands)) {
+          lockedBaselineCommands = [...alignOutput.lockedBaselineCommands];
+        }
+        const prototypePolicy = payload.prototypePolicy ?? "auto";
+        prototypeRequired = prototypePolicy === "required" || (prototypePolicy === "auto" && alignOutput.needsPrototype === true);
+        decisionGateRequired = hasHighRisk || effectiveTier === "large";
+        const rawInvariants = alignOutput.invariants.length ? alignOutput.invariants : [{
+          invariantId: "INV-FUNC-01", severity: "functional", statement: alignOutput.summary || requirement,
+          scopeHint: "Primary user goal",
+        }];
+        const frozenGoal = [alignOutput.summary || requirement, ...alignOutput.goalPoints].join("\n");
+        const goalsForReview = [...alignOutput.goalPoints, ...rawInvariants.map((inv: any) =>
+          `${inv.invariantId} [${inv.severity}] ${inv.statement} (${inv.scopeHint})`)];
+
+        const executionPlan = {
+          requestedTier,
+          effectiveTier,
+          floorTier: hasHighRisk ? "large" : effectiveTier,
+          skipAlignConfirm: payload.skipAlignConfirm === true && effectiveTier === "small" && !hasHighRisk,
+          prototypePolicy,
+          prototypeRequired,
+          prototypeSkipped: !prototypeRequired,
+          designSkipped: false,
+          decisionGateRequired: hasHighRisk || effectiveTier === "large",
+          activeReviewerIds: hasHighRisk ? ["primary"] : [],
+          crossReview: false,
+          formalVerify: hasHighRisk,
+          maxAuditCycles: V5_MAX_SLICE_FIX_CYCLES,
+          escalated: false,
+          baseRef: resolvedBaseRef,
+          baseCommitSha,
+          startFromOrigin,
+        };
+
+        const dynamicPlan = {
+          round,
+          crossReview: false,
+          formalVerify: hasHighRisk,
+          verifyPlan: lockedBaselineCommands.map((c) => c.command),
+          rationale: alignOutput.rationale,
+          executionPlan,
+          scopeSignals: sig,
+        };
+
+        yield* v5EmitView(viewRevs, "plan", dynamicPlan, alignThreadId ? [alignThreadId] : []);
+        yield* v5EmitView(
+          viewRevs,
+          "align",
+          {
+            round,
+            requirement,
+            project,
+            confirmed: executionPlan.skipAlignConfirm,
+            summary: alignOutput.summary,
+            goalPoints: goalsForReview,
+            assumptions: alignOutput.assumptions,
+            outOfScope: alignOutput.outOfScope,
+            plan: dynamicPlan,
+            threadId: alignThreadId,
+            executionPlan,
+            scopeSignals: sig,
+            baseRef: resolvedBaseRef,
+            startFromOrigin,
+          },
+          alignThreadId ? [alignThreadId] : [],
+        );
+
+        let frozenBy: "user" | "inherited_session" = "inherited_session";
+        if (!executionPlan.skipAlignConfirm) {
+          const confirm = yield* T3.ask(`align/confirm/${round}`, {
+            title: "请确认需求范围与冻结不变量",
+            kind: "align",
+            choices: ["confirm", ...(round < V5_MAX_ALIGN_ROUNDS ? ["revise"] : []), "cancel", "abort"],
+            data: {
+              round,
+              maxRounds: V5_MAX_ALIGN_ROUNDS,
+              summary: alignOutput.summary,
+              goalPoints: goalsForReview,
+              prototypePolicy,
+              recommendedPrototypeRequired: prototypeRequired,
+              body: [frozenGoal, ...goalsForReview, "非目标", ...alignOutput.outOfScope].join("\n"),
+              assumptions: alignOutput.assumptions,
+              outOfScope: alignOutput.outOfScope,
+              planRationale: alignOutput.rationale,
+              requestedTier,
+              recommendedTier: effectiveTier,
+              floorTier: executionPlan.floorTier,
+              scopeSignals: sig,
+              baseRef: resolvedBaseRef,
+              startFromOrigin,
+            },
+          });
+          if (Option.isNone(confirm) || ["cancel", "abort"].includes(confirm.value.choice)) {
+            return yield* T3.stop("USER_CONTROL_INTERRUPT: user aborted alignment confirmation");
+          }
+          if (confirm.value.choice === "revise" && round < V5_MAX_ALIGN_ROUNDS) {
+            alignRevisionNote = confirm.value.reason ?? "";
+            continue;
+          }
+          if (confirm.value.choice !== "confirm") return yield* T3.stop("Alignment not confirmed");
+          const override = parseAlignConfirmAnswer(confirm.value);
+          prototypeRequired = override.overridePrototypeRequired ?? prototypeRequired;
+          decisionGateRequired ||= override.overrideTier === "large";
+          frozenBy = "user";
+        }
+
+        contract = {
+          contractVersion: 1,
+          goal: frozenGoal,
+          nonGoals: [...alignOutput.outOfScope],
+          invariants: rawInvariants.map((inv: any) => ({
+            invariantId: inv.invariantId,
+            severity: inv.severity,
+            statement: inv.statement,
+            scopeHint: inv.scopeHint,
+            frozen: true as const,
+          })),
+          frozenAt: yield* recordedTime(`freeze/${round}`),
+          frozenBy,
+        };
+        break;
+      }
+
+      if (!contract) {
+        return yield* T3.stop("Failed to freeze RequirementContract.");
+      }
+
+      // Step 2 & Step 3: 1 Primary Plan + Risk-triggered targeted challenge/TLA+ + Static Compiler
+      if (prototypeRequired) {
+        const draft = yield* T3.agent.try("prototype/draft/1", {
+          brief: `Render interactive HTML prototypes using html_render and return each attachment without editing code. ${JSON.stringify(contract)}`,
+          returns: PrototypeDraftOutputSchema, model: stewardModel, project, timeout: agentTimeout,
+        });
+        if (draft.outcome !== "done" || !draft.value.screens.length) return yield* T3.stop("Missing required prototype");
+        const data = {...draft.value, revision: 1, maxRevisions: 1, lockedScreenIds: [], threadId: draft.thread.threadId};
+        yield* v5EmitView(viewRevs, "prototype", {...data, approved: false}, [draft.thread.threadId]);
+        const approval = yield* T3.ask("prototype/confirm/1", {kind:"prototype", title:"确认交互原型", choices:["approve","cancel"], data});
+        if (Option.isNone(approval) || approval.value.choice !== "approve") return yield* T3.stop("Prototype not approved");
+        lockedPrototypes = data.screens;
+        yield* v5EmitView(viewRevs, "prototype", {...data, approved: true, lockedScreenIds: data.screens.map((screen) => screen.id)}, [draft.thread.threadId]);
+      }
+      let compiledSlices: readonly DeliverySlice[] = [];
+      let orderedSliceIds: readonly string[] = [];
+      let obligations: readonly VerificationObligation[] = [];
+      let evidenceLedger: readonly VerificationEvidence[] = [];
+      let designThreadIds: string[] = [];
+      let planFeedback = "";
+
+      for (let planRev = 1; planRev <= 2; planRev += 1) {
+        const planPrompt = [
+          "You are Chief Steward v5 producing ONE primary delivery plan with DAG slices and explicit verification obligations.",
+          `Frozen goal: ${contract.goal}`,
+          `Frozen invariants: ${JSON.stringify(contract.invariants)}`,
+          `Project: ${project}`,
+          planFeedback ? `Previous static compiler or user feedback to fix: ${planFeedback}` : "",
+          "Every slice must declare risk profile (touchesSecurity/touchesPersistence/touchesConcurrency/touchesPublicApi) and acyclic dependsOn.",
+          "Every obligation MUST bind to an explicit ownerSliceId (slice id or 'integration') and earliestStage ('slice' | 'integration').",
+          `Allowed baseline checks: ${[...trustedChecks.keys()].join(", ")}. Every reproducible_test requires commandSpec.testFile. No human_signoff obligations.`,
+          `Excluded: ${JSON.stringify(contract.nonGoals)}. Approved prototypes: ${JSON.stringify(lockedPrototypes)}`,
+        ]
+          .filter(Boolean)
+          .join("\n\n");
+
+        const planAttempt = yield* T3.agent.try(`design/proposal/${planRev}/primary`, {
+          brief: planPrompt,
+          returns: V5PrimaryPlanOutputSchema,
+          model: stewardModel,
+          project,
+          timeout: agentTimeout,
+        });
+        if (planAttempt.outcome === "failed") {
+          const fc: FailureClass = v5IsEnvironmentErrorText(planAttempt.reason)
+            ? "ENVIRONMENT_FAILURE"
+            : "PROTOCOL_SCHEMA_ERROR";
+          const route = routeFailure({ failureClass: fc, reason: planAttempt.reason, schemaRetriesUsed: planRev });
+          const rec = nextRecoverStep(`design/proposal/${planRev}/primary`);
+          const ans = yield* recover(rec.name, {
+            title: "规划步骤失败",
+            kind: "recover",
+            choices: [...route.allowedRecoveryChoices],
+            data: {
+              recoverStep: rec.name,
+              failedStepPath: `design/proposal/${planRev}/primary`,
+              attemptCount: rec.attemptCount,
+              maxRecover: V5_MAX_RECOVER_PER_STEP,
+              stage: "design",
+              seatRole: "steward",
+              failureReason: planAttempt.reason,
+              failureClass: route.failureClass,
+              allowedActions: [...route.allowedRecoveryChoices],
+              failedThreadId: planAttempt.thread?.threadId ?? null,
+              failedEnvironment: planAttempt.thread?.environment ?? null,
+              currentModel: stewardModel ?? null,
+              forbidModelKeys: [],
+              canSkip: false,
+              canRollback: false,
+            },
+          });
+          if (Option.isNone(ans) || ans.value.choice === "abort") {
+            return yield* T3.stop("USER_CONTROL_INTERRUPT: user aborted planning");
+          }
+          continue;
+        }
+
+        const primaryPlan = planAttempt.value;
+        designThreadIds = [planAttempt.thread.threadId];
+        if (!payload.lockedBaselineCommands?.length && Array.isArray(primaryPlan.lockedBaselineCommands) && primaryPlan.lockedBaselineCommands.length > 0) {
+          lockedBaselineCommands = [...primaryPlan.lockedBaselineCommands];
+        }
+
+        const candidateSlices: DeliverySlice[] = primaryPlan.slices.map((s: any) => ({
+          sliceId: s.sliceId,
+          title: s.title,
+          goal: s.goal,
+          dependsOn: [...s.dependsOn],
+          allowedPaths: [...s.allowedPaths],
+          risk: s.risk,
+          requiresInitialAudit: deriveRequiresInitialAudit(s),
+        }));
+
+        const candidateObligations: VerificationObligation[] = primaryPlan.obligations.map((o: any) => ({
+          obligationId: o.obligationId,
+          source: o.source,
+          ...(o.invariantId !== undefined ? { invariantId: o.invariantId } : {}),
+          safetyProtected: o.safetyProtected,
+          ownerSliceId: o.ownerSliceId,
+          earliestStage: o.earliestStage,
+          mustReverifyAtIntegration: o.mustReverifyAtIntegration,
+          method: o.method,
+          ...(o.commandSpec !== undefined ? { commandSpec: o.commandSpec } : {}),
+          description: o.description,
+          status: "deferred" as const,
+        }));
+
+        // User Decision #1: Risk-triggered targeted counterexample challenge & TLA+ ONLY when warranted.
+        const riskCheck = requiresPlanningChallengeOrTla(
+          {
+            touchesIrreversibleMigration: alignOutput?.scopeSignals?.touchesBillingOrMigration,
+            touchesPersistence: alignOutput?.scopeSignals?.touchesBillingOrMigration,
+            touchesConcurrency: alignOutput?.scopeSignals?.touchesConcurrencyOrStateMachine,
+            touchesSecurity: alignOutput?.scopeSignals?.touchesAuthOrSecurity,
+          },
+          candidateSlices,
+        );
+        let formalDone = false;
+        let statesChecked: number | undefined;
+        let challengeCounterexamples = 0;
+
+        if (riskCheck.needed) {
+          const challengeBrief = [
+            "You are a targeted counterexample challenger & formal verifier for Chief Steward v5.",
+            `Triggered risk boundaries: ${riskCheck.reasons.join(", ")}`,
+            `Frozen invariants: ${JSON.stringify(contract.invariants)}`,
+            `Slices: ${JSON.stringify(candidateSlices)}`,
+            "Run TLC if available (set tlcExecuted=true ONLY with genuine distinctStates > 0); otherwise explicitly set tlcExecuted=false for reasoning-only analysis.",
+            "Bind every counterexample CE to its exact ownerSliceId, earliestStage ('slice' | 'integration') and a project-relative reproTestPath.",
+          ].join("\n\n");
+
+          const challengeAttempt = yield* T3.agent.try(`design/tla/${planRev}/1`, {
+            brief: challengeBrief,
+            returns: V5TargetedChallengeOutputSchema,
+            model: primaryReviewerModel,
+            project,
+            timeout: agentTimeout,
+          });
+          if (challengeAttempt.outcome === "failed") {
+            if (planRev >= 2) return yield* T3.stop(challengeAttempt.reason);
+            const failedStepPath = `design/tla/${planRev}/1`;
+            const rec = nextRecoverStep(failedStepPath);
+            yield* recover(rec.name, {kind:"recover", title:"定向挑战失败", choices:["retry_same","abort"],
+              data:{recoverStep: rec.name, failedStepPath, attemptCount: rec.attemptCount, maxRecover: 1,
+                stage:"design", seatRole:"auditor", failureReason:challengeAttempt.reason, failedThreadId:null,
+                failedEnvironment:null,currentModel:primaryReviewerModel ?? null,forbidModelKeys:[],canSkip:false,canRollback:false}});
+            continue;
+          }
+          if (challengeAttempt.outcome === "done") {
+            designThreadIds.push(challengeAttempt.thread.threadId);
+            formalDone = true;
+            const tlaMeta = normalizeTlaEvidenceProducer({
+              tlcExecuted: challengeAttempt.value.tlcExecuted,
+              distinctStates: challengeAttempt.value.distinctStates,
+              generatedStates: challengeAttempt.value.generatedStates,
+            });
+            statesChecked = tlaMeta.tlcStats?.distinctStates;
+            challengeCounterexamples = challengeAttempt.value.counterexamples.length;
+            for (const ce of challengeAttempt.value.counterexamples) {
+              candidateObligations.push({
+                obligationId: ce.obligationId,
+                source: "tla_ce",
+                ...(ce.invariantId !== undefined ? { invariantId: ce.invariantId } : {}),
+                safetyProtected: ce.safetyProtected,
+                ownerSliceId: ce.ownerSliceId,
+                earliestStage: ce.earliestStage,
+                mustReverifyAtIntegration: true,
+                method: "reproducible_test",
+                ...(ce.reproTestPath || ce.command
+                  ? {
+                      commandSpec: {
+                        command: ce.command ?? "",
+                        ...(ce.reproTestPath ? { testFile: ce.reproTestPath } : {}),
+                        timeoutMs: 120_000,
+                      },
+                    }
+                  : {}),
+                description: `[${tlaMeta.producer}] ${ce.description}`,
+                status: "deferred",
+              });
+            }
+          }
+        }
+
+        const compiledResult = compileVerificationPlan({
+          lockedBaselineCommands,
+          contract,
+          slices: candidateSlices,
+          obligations: candidateObligations,
+        });
+        yield* T3.step(
+          `design/compile/${planRev}`,
+          { returns: V5CompileStepSchema },
+          Effect.succeed(
+            compiledResult.ok
+              ? { ok: true, orderedSliceIds: [...compiledResult.orderedSliceIds] }
+              : {
+                  ok: false,
+                  failureClass: compiledResult.failureClass,
+                  errors: [...compiledResult.errors],
+                },
+          ),
+        );
+
+        if (!compiledResult.ok) {
+          planFeedback = compiledResult.errors.join("; ");
+          if (planRev < 2) continue;
+          const route = routeFailure({
+            failureClass: compiledResult.failureClass,
+            reason: planFeedback,
+            hasCycleUnresolved: true,
+          });
+          const rec = nextRecoverStep(`design/compile/${planRev}`);
+          const ans = yield* T3.ask(rec.name, {
+            title: "验证计划静态编译未通过",
+            kind: "recover",
+            choices: ["abort"],
+            data: {
+              recoverStep: rec.name,
+              failedStepPath: `design/compile/${planRev}`,
+              attemptCount: rec.attemptCount,
+              maxRecover: V5_MAX_RECOVER_PER_STEP,
+              stage: "design",
+              seatRole: "steward",
+              failureReason: planFeedback,
+              failureClass: route.failureClass,
+              allowedActions: ["abort"],
+              failedThreadId: designThreadIds[0] ?? null,
+              failedEnvironment: null,
+              currentModel: stewardModel ?? null,
+              forbidModelKeys: [],
+              canSkip: false,
+              canRollback: false,
+            },
+          });
+          if (Option.isNone(ans) || ans.value.choice === "abort") {
+            return yield* T3.stop("USER_CONTROL_INTERRUPT: aborted after static plan compilation failure");
+          }
+          return yield* T3.stop(`STAGE_PRECONDITION_UNMET: ${planFeedback}`);
+        }
+
+        compiledSlices = compiledResult.slices;
+        orderedSliceIds = compiledResult.orderedSliceIds;
+        obligations = compiledResult.obligations;
+        if (decisionGateRequired || riskCheck.needed) {
+          const decision = yield* T3.ask(`decision/${planRev}`, {
+            kind: "decision", title: "确认切片交付计划与验证义务",
+            choices: ["approve", ...(planRev < 2 ? [{value:"revise_design", requireReason:true}] : []), "cancel"],
+            data: {revision: planRev, maxRevisions: 2, prompt: primaryPlan.headline,
+              rationale: obligations.map((item) => item.description).join("\n"),
+              options: [{id:"primary", title:primaryPlan.headline, recommended:true,
+                description:compiledSlices.map((slice) => slice.goal).join("\n")}],
+              globalInvariants: contract.invariants.map((item) => item.statement)},
+          });
+          if (Option.isSome(decision) && decision.value.choice === "revise_design" && planRev < 2) {
+            planFeedback = decision.value.reason;
+            compiledSlices = [];
+            continue;
+          }
+          if (Option.isNone(decision) || decision.value.choice !== "approve") return yield* T3.stop("Design not approved");
+        }
+
+        yield* v5EmitView(
+          viewRevs,
+          "design",
+          {
+            revision: planRev,
+            crossReviewDone: false,
+            formalVerifyDone: formalDone,
+            ...(formalDone ? { formalConverged: true } : {}),
+            ...(statesChecked !== undefined ? { statesChecked } : {}),
+            interceptedRisksCount: challengeCounterexamples,
+            zeroCodeTouched: true,
+            headline: primaryPlan.headline,
+            highlights: primaryPlan.highlights,
+            decisionQuestion: {
+              prompt: "确认切片交付计划与锁定校验命令？",
+              rationale: `共 ${compiledSlices.length} 个切片，${obligations.length} 条验证义务。`,
+              options: [
+                {
+                  id: "primary",
+                  title: primaryPlan.headline,
+                  recommended: true,
+                  description: `Slices: ${orderedSliceIds.join(" -> ")}`,
+                },
+              ],
+            },
+            selectedOptionId: "primary",
+            approved: true,
+            threadIds: designThreadIds,
+            slices: compiledSlices.map((s) => ({
+              id: s.sliceId,
+              title: s.title,
+              goal: s.goal,
+              contractIds: obligations
+                .filter((o) => o.ownerSliceId === s.sliceId)
+                .map((o) => o.obligationId),
+              dependsOn: [...s.dependsOn],
+              requiresHeteroAudit: s.requiresInitialAudit,
+            })),
+            globalInvariants: contract.invariants.map((i) => `${i.invariantId}: ${i.statement}`),
+          },
+          designThreadIds,
+        );
+        break;
+      }
+
+      if (!compiledSlices.length) return yield* T3.stop("Planning exhausted");
+      const branchName = `chief-steward/v5-${run.id.replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 24)}`;
+      let worktreePath = "";
+      let currentSha = baseCommitSha;
+      let verifiedSha: string | null = null;
+      let previousBestSha: string | null = null;
+      let latestFailureClass: FailureClass | null = null;
+      const actualWriters = new Set<string>();
+      const sliceStatusMap = new Map<
+        string,
+        { status: "pending" | "running" | "completed" | "failed"; commitSha: string | null; checkpointSha: string | null }
+      >(compiledSlices.map((s) => [s.sliceId, { status: "pending", commitSha: null, checkpointSha: null }]));
+      const sliceCheckpoints: Array<{ sliceId: string; commitSha: string; title: string }> = [];
+      let coderThread: { readonly threadId: string; readonly environment?: string } | undefined;
+      let lastAuditorThreadId: string | null = null;
+
+      const emitBuildView = (
+        activeSliceId: string | null,
+        cycle: number,
+        stepsView: Array<{
+          key: "implement" | "host_verify" | "evidence_verify" | "spec_audit";
+          status: "pending" | "running" | "completed" | "failed" | "skipped" | "rework";
+          summary: string;
+          threadId: string | null;
+          modelLabel?: string | null;
+        }>,
+        auditPhase: "initial" | "recheck" | "integration" | null,
+      ) =>
+        v5EmitView(
+          viewRevs,
+          "build",
+          {
+            cycle,
+            fixRound: Math.max(0, cycle - 1),
+            worktreePath: worktreePath || null,
+            branch: branchName,
+            commitSha: currentSha || null,
+            workingTreeClean: verifiedSha === currentSha,
+            hasCounterexamples: obligations.some((o) => o.source === "tla_ce" || o.source === "audit_counterexample"),
+            actualWriters: [...actualWriters],
+            ceTestsPassedSha: null,
+            runtimePassedSha: verifiedSha === currentSha ? verifiedSha : null,
+            auditPassedSha: null,
+            steps: stepsView,
+            baseRef: resolvedBaseRef,
+            baseCommitSha,
+            activeSliceId,
+            auditPhase,
+            failureClass: latestFailureClass,
+            obligations: v5ProjectObligationsForView(obligations, evidenceLedger),
+            slices: compiledSlices.map((s) => {
+              const st = sliceStatusMap.get(s.sliceId)!;
+              return {
+                id: s.sliceId,
+                title: s.title,
+                goal: s.goal,
+                contractIds: obligations
+                  .filter((o) => o.ownerSliceId === s.sliceId)
+                  .map((o) => o.obligationId),
+                dependsOn: [...s.dependsOn],
+                status: st.status,
+                commitSha: st.commitSha,
+                checkpointSha: st.checkpointSha,
+              };
+            }),
+            checkpoints: sliceCheckpoints,
+          },
+          [coderThread?.threadId, lastAuditorThreadId].filter((id): id is string => Boolean(id)),
+        );
+
+      for (const slice of compiledSlices) {
+        obligations = activateSliceObligations(obligations, slice.sliceId, evidenceLedger, currentSha);
+        sliceStatusMap.set(slice.sliceId, { status: "running", commitSha: currentSha, checkpointSha: null });
+        let sliceInitialAuditDone = false;
+        let sliceCycle = 0;
+        let readOnlyRetry;
+        let evidenceRetries = 0;
+        let coderAttempts = 0;
+        let retrySupplement = false;
+
+        while (true) {
+          sliceCycle += 1;
+          if (readOnlyRetry ? ++evidenceRetries > V5_MAX_RECOVER_PER_STEP : ++coderAttempts > V5_MAX_SLICE_FIX_CYCLES + 1) {
+            return yield* T3.stop(`Recovery exhausted for ${slice.sliceId}`);
+          }
+          verifiedSha = null;
+          const remainingFixObls = pendingFixObligations(obligations, slice.sliceId);
+          const pendingSliceObls = obligations.filter(
+            (o) => o.ownerSliceId === slice.sliceId && (o.status === "pending" || o.status === "failed_product"),
+          );
+
+          yield* emitBuildView(
+            slice.sliceId,
+            sliceCycle,
+            [
+              {
+                key: "implement",
+                status: readOnlyRetry ? "completed" : sliceCycle > 1 ? "rework" : "running",
+                summary:
+                  remainingFixObls.length > 0
+                    ? `Targeted fix for ${remainingFixObls.map((o) => o.obligationId).join(", ")}`
+                    : slice.goal,
+                threadId: coderThread?.threadId ?? null,
+                modelLabel: v5ModelLabel(coderModel),
+              },
+              { key: "host_verify", status: "pending", summary: "Host deterministic verification", threadId: null },
+              {
+                key: "spec_audit",
+                status: slice.requiresInitialAudit && !sliceInitialAuditDone ? "pending" : "skipped",
+                summary: "Risk-triggered first independent audit",
+                threadId: null,
+                modelLabel: v5ModelLabel(auditorModel),
+              },
+            ],
+            null,
+          );
+
+          const coderBrief = [
+            `Slice ${slice.sliceId}: ${slice.title}`,
+            `Approved prototypes: ${JSON.stringify(lockedPrototypes)}`,
+            `Goal: ${slice.goal}`,
+            `Allowed paths: ${slice.allowedPaths.join(", ") || "(repository scope)"}`,
+            `Frozen invariants (immutable): ${JSON.stringify(contract.invariants)}`,
+            remainingFixObls.length > 0
+              ? `TARGETED FIX ONLY — fix ONLY these failed obligations (do not re-do already passed obligations): ${JSON.stringify(remainingFixObls)}`
+              : `Active obligations for this slice: ${JSON.stringify(pendingSliceObls)}`,
+            "Commit cleanly on the isolated worktree branch and return commitSha, workingTreeClean=true, and any additionalTestFiles relative paths for the host verifier.",
+          ].join("\n\n");
+
+          const implStepName = `build/slice/${slice.sliceId}/implement/${sliceCycle}`;
+          const implAttempt = readOnlyRetry ?? (yield* T3.agent.try(implStepName, {
+            brief: coderBrief,
+            returns: V5SliceImplementOutputSchema,
+            model: coderModel,
+            project,
+            timeout: agentTimeout,
+            ...(worktreePath === ""
+              ? {
+                  workspace: {
+                    type: "worktree" as const,
+                    baseRef: resolvedBaseRef,
+                    branch: branchName,
+                    startFromOrigin,
+                  },
+                }
+              : {}),
+          }));
+          readOnlyRetry = undefined;
+
+          if (implAttempt.outcome === "failed") {
+            const isEnv = v5IsEnvironmentErrorText(implAttempt.reason);
+            const fc: FailureClass = isEnv ? "ENVIRONMENT_FAILURE" : "PRODUCT_VIOLATION";
+            latestFailureClass = fc;
+            if (isEnv) {
+              obligations = markObligationsEnvUnavailable(obligations, slice.sliceId);
+            }
+            const route = routeFailure({
+              failureClass: fc,
+              reason: implAttempt.reason,
+              coderAttemptsExhausted: sliceCycle >= V5_MAX_SLICE_FIX_CYCLES,
+            });
+            const rec = nextRecoverStep(implStepName);
+            const ans = yield* recover(rec.name, {
+              title: isEnv ? "工作区环境异常，请先修复环境" : `切片 ${slice.sliceId} 编码失败`,
+              kind: "recover",
+              choices: [...route.allowedRecoveryChoices],
+              data: {
+                recoverStep: rec.name,
+                failedStepPath: implStepName,
+                attemptCount: rec.attemptCount,
+                maxRecover: V5_MAX_RECOVER_PER_STEP,
+                stage: "build",
+                seatRole: isEnv ? null : "coder",
+                failureReason: implAttempt.reason,
+                failureClass: route.failureClass,
+                allowedActions: [...route.allowedRecoveryChoices],
+                failedThreadId: implAttempt.thread?.threadId ?? null,
+                failedEnvironment: implAttempt.thread?.environment ?? null,
+                currentModel: isEnv ? null : (coderModel ?? null),
+                forbidModelKeys: [],
+                canSkip: false,
+                canRollback: false,
+                ...(isEnv ? { recoverMode: "preflight" } : {}),
+                activeSliceId: slice.sliceId,
+                branch: branchName,
+                worktreePath: worktreePath || null,
+                commitSha: currentSha || null,
+                obligations: v5ProjectObligationsForView(obligations, evidenceLedger),
+              },
+            });
+            const choice = Option.isSome(ans) ? ans.value.choice : "abort";
+            if (choice === "abort") {
+              return yield* T3.stop(`USER_CONTROL_INTERRUPT: user aborted slice ${slice.sliceId}`);
+            }
+            if (choice === "retry_preflight") {
+              obligations = recoverObligationsFromEnvUnavailable(obligations, slice.sliceId);
+              latestFailureClass = null;
+              continue;
+            }
+            if (choice === "retry_check" && handedBackSha) {
+              readOnlyRetry = {outcome:"done",thread:coderThread,value:{commitSha:handedBackSha,summary:"Human takeover"}};
+              handedBackSha = undefined;
+              continue;
+            }
+            continue;
+          }
+
+          coderThread = implAttempt.thread;
+          actualWriters.add(v5ModelKey(coderModel));
+          const workspace = yield* T3.steward(`steward/slice/${slice.sliceId}/workspace/${sliceCycle}`, {op:"checkpoint"});
+          if (!workspace.worktreePath || (worktreePath && worktreePath !== workspace.worktreePath)) {
+            return yield* T3.stop("Missing or changed steward worktree");
+          }
+          worktreePath = workspace.worktreePath;
+          const newSha = implAttempt.value.commitSha.trim().toLowerCase();
+          if (!/^[a-f0-9]{40,64}$/.test(newSha)) return yield* T3.stop("Invalid implementation SHA");
+          if (currentSha && currentSha !== newSha) {
+            obligations = invalidateStaleObligationsForNewCommit({
+              obligations,
+              evidenceLedger,
+              newSha,
+              affectedSliceIds: [slice.sliceId],
+            });
+          }
+          currentSha = newSha;
+          sliceStatusMap.set(slice.sliceId, { status: "running", commitSha: currentSha, checkpointSha: null });
+
+          // Host deterministic verification (ZERO LLM)
+          const sliceDeterministicObls = obligations.filter(
+            (o) =>
+              o.ownerSliceId === slice.sliceId &&
+              o.earliestStage === "slice" &&
+              (o.method === "host_command" || o.method === "reproducible_test"),
+          );
+          const hostVerifyStepName = `build/slice/${slice.sliceId}/host-verify/${sliceCycle}`;
+          const hostVerifyRes = (yield* T3.step(
+            hostVerifyStepName,
+            { returns: V5HostVerifyStepSchema },
+            Effect.promise((signal) =>
+              runHostVerificationOnDisk({
+                worktreePath,
+                expectedSha: currentSha,
+                lockedBaselineCommands,
+                additionalTestFiles: implAttempt.value.additionalTestFiles ?? [],
+                obligations: sliceDeterministicObls,
+              }, signal),
+            ),
+          )) as HostVerifyExecutionResult;
+
+          if (hostVerifyRes.evidence.length > 0) {
+            const applied = applyEvidenceToObligations({
+              obligations,
+              evidenceLedger,
+              incoming: hostVerifyRes.evidence,
+              targetSha: hostVerifyRes.snapshot.sha ?? currentSha,
+            });
+            obligations = applied.obligations;
+            evidenceLedger = applied.evidenceLedger;
+          }
+
+          if (!hostVerifyRes.ok) {
+            const rollbackEval = evaluateControlledRollback({
+              trigger: "regression_check",
+              currentSha,
+              prevSha: previousBestSha,
+              obligations,
+              evidenceLedger,
+              archivedCurrentShaRef: null,
+              prevWorktreeClean: true,
+            });
+            const fc: FailureClass =
+              rollbackEval.failureClass ??
+              hostVerifyRes.failureClass ??
+              "PRODUCT_VIOLATION";
+            latestFailureClass = fc;
+
+            if (fc === "CONFIRMED_REGRESSION" && worktreePath) {
+              yield* T3.step(
+                `build/slice/${slice.sliceId}/archive/${sliceCycle}`,
+                { returns: Schema.Struct({ ok: Schema.Boolean, refName: Schema.optional(Schema.String) }) },
+                Effect.promise((signal) =>
+                  archiveCommitRefOnDisk({
+                    worktreePath,
+                    runId: run.id,
+                    stepLabel: `${slice.sliceId}-c${sliceCycle}`,
+                    commitSha: currentSha,
+                  }, signal),
+                ),
+              );
+            }
+
+            if (fc === "ENVIRONMENT_FAILURE" || fc === "MISSING_OR_INVALID_EVIDENCE" || coderAttempts >= V5_MAX_SLICE_FIX_CYCLES) {
+              const route = routeFailure({
+                failureClass: fc,
+                reason: hostVerifyRes.reason,
+                coderAttemptsExhausted: sliceCycle >= V5_MAX_SLICE_FIX_CYCLES,
+                regressionFixFailed: fc === "CONFIRMED_REGRESSION" && sliceCycle >= V5_MAX_SLICE_FIX_CYCLES,
+              });
+              const rec = nextRecoverStep(hostVerifyStepName);
+              const ans = yield* recover(rec.name, {
+                title: `切片 ${slice.sliceId} 宿主验证未通过 (${fc})`,
+                kind: "recover",
+                choices: [...route.allowedRecoveryChoices],
+                data: {
+                  recoverStep: rec.name,
+                  failedStepPath: hostVerifyStepName,
+                  attemptCount: rec.attemptCount,
+                  maxRecover: V5_MAX_RECOVER_PER_STEP,
+                  stage: "build",
+                  seatRole: fc === "ENVIRONMENT_FAILURE" ? null : "coder",
+                  failureReason: hostVerifyRes.reason ?? route.summary,
+                  failureClass: route.failureClass,
+                  allowedActions: [...route.allowedRecoveryChoices],
+                  failedThreadId: coderThread?.threadId ?? null,
+                  failedEnvironment: coderThread?.environment ?? null,
+                  currentModel: fc === "ENVIRONMENT_FAILURE" ? null : (coderModel ?? null),
+                  forbidModelKeys: [],
+                  canSkip: false,
+                  canRollback: route.allowsAutoRollback,
+                  activeSliceId: slice.sliceId,
+                  branch: branchName,
+                  worktreePath: worktreePath || null,
+                  commitSha: currentSha,
+                  bestSafeSha: previousBestSha,
+                  obligations: v5ProjectObligationsForView(obligations, evidenceLedger),
+                },
+              });
+              const choice = Option.isSome(ans) ? ans.value.choice : "abort";
+              if (choice === "retry_check" || choice === "retry_preflight") {
+                readOnlyRetry = handedBackSha ? {...implAttempt,value:{...implAttempt.value,commitSha:handedBackSha}} : implAttempt;
+                handedBackSha = undefined;
+              }
+              if (choice === "abort") {
+                return yield* T3.stop(`USER_CONTROL_INTERRUPT: user aborted after host verify in ${slice.sliceId}`);
+              }
+            }
+            continue;
+          }
+
+          // Deterministic host checks passed -> record on server via op: "recordHostVerify"
+          verifiedSha = hostVerifyRes.snapshot.sha;
+          {
+            yield* T3.steward(`steward/slice/${slice.sliceId}/host-verify/${sliceCycle}`, {
+              op: "recordHostVerify",
+              sha: currentSha,
+              worktreePath,
+              obligationsVerified: true,
+              verifiedObligationIds: sliceDeterministicObls.map((o) => o.obligationId),
+              openSafetyObligationIds: openSafetyObligations(
+                obligations.filter((o) => o.ownerSliceId === slice.sliceId),
+              ).map((o) => o.obligationId),
+            });
+          }
+          previousBestSha = currentSha;
+          latestFailureClass = null;
+
+          // Pillar 4: Risk-triggered FIRST independent audit (or if scope expanded)
+          const auditIds = obligations.filter((item) => item.ownerSliceId === slice.sliceId &&
+            item.earliestStage === "slice" && item.method === "independent_audit").map((item) => item.obligationId);
+          const needsAudit = auditIds.length > 0 ||
+            (slice.requiresInitialAudit && !sliceInitialAuditDone) ||
+            implAttempt.value.scopeExpanded === true;
+
+          if (needsAudit) {
+            const auditStepName = `build/slice/${slice.sliceId}/spec-audit/${sliceCycle}`;
+            const auditBrief = [
+              `Independent read-only security & invariant audit for slice ${slice.sliceId} at commit ${currentSha}.`,
+              `Frozen invariants: ${JSON.stringify(contract.invariants)}`,
+              `Slice goal: ${slice.goal}`,
+              `Confirm each audit obligation and provide reproTestPath for every blocker: ${JSON.stringify(obligations.filter((item) => auditIds.includes(item.obligationId)))}`,
+              "Find concrete reproducible counterexamples or invariant violations (even if routine tests are green). Never waive safety invariants.",
+            ].join("\n\n");
+
+            const auditAttempt = retrySupplement ? {outcome:"done", thread:{threadId:lastAuditorThreadId},
+              value:{verdict:"insufficient_evidence",missingEvidenceObligationIds:auditIds}} : yield* T3.agent.try(auditStepName, {
+              brief: auditBrief,
+              returns: V5AuditOutputSchema,
+              model: auditorModel,
+              project,
+              timeout: agentTimeout,
+            });
+
+            if (auditAttempt.outcome === "failed") {
+              const fc: FailureClass = v5IsEnvironmentErrorText(auditAttempt.reason)
+                ? "ENVIRONMENT_FAILURE"
+                : "MISSING_OR_INVALID_EVIDENCE";
+              latestFailureClass = fc;
+              const route = routeFailure({
+                failureClass: fc,
+                reason: auditAttempt.reason,
+                evidenceRetriesUsed: 1,
+              });
+              const rec = nextRecoverStep(auditStepName);
+              const ans = yield* recover(rec.name, {
+                title: `高风险切片 ${slice.sliceId} 首次独立审计未完成`,
+                kind: "recover",
+                choices: [...route.allowedRecoveryChoices],
+                data: {
+                  recoverStep: rec.name,
+                  failedStepPath: auditStepName,
+                  attemptCount: rec.attemptCount,
+                  maxRecover: V5_MAX_RECOVER_PER_STEP,
+                  stage: "build",
+                  seatRole: fc === "ENVIRONMENT_FAILURE" ? null : "auditor",
+                  failureReason: auditAttempt.reason,
+                  canSupplement: auditIds.length > 0,
+                  failureClass: route.failureClass,
+                  allowedActions: [...route.allowedRecoveryChoices],
+                  failedThreadId: auditAttempt.thread?.threadId ?? null,
+                  failedEnvironment: auditAttempt.thread?.environment ?? null,
+                  currentModel: fc === "ENVIRONMENT_FAILURE" ? null : (auditorModel ?? null),
+                  forbidModelKeys: [...actualWriters],
+                  canSkip: false,
+                  canRollback: false,
+                  activeSliceId: slice.sliceId,
+                  commitSha: currentSha,
+                  obligations: v5ProjectObligationsForView(obligations, evidenceLedger),
+                },
+              });
+              const choice = Option.isSome(ans) ? ans.value.choice : "abort";
+              if (choice === "abort") {
+                return yield* T3.stop(`USER_CONTROL_INTERRUPT: user aborted audit in ${slice.sliceId}`);
+              }
+              readOnlyRetry = implAttempt;
+              retrySupplement = choice === "retry_evidence_verify" && auditIds.length > 0;
+              continue;
+            }
+
+            if (auditAttempt.outcome === "done") {
+              lastAuditorThreadId = auditAttempt.thread.threadId;
+              const auditOut = auditAttempt.value;
+              const auditTime = yield* recordedTime(auditStepName);
+              const supplementTargets = [...new Set([...auditIds, ...(auditOut.missingEvidenceObligationIds ?? [])])];
+              retrySupplement = false;
+
+              if (
+                auditOut.verdict === "insufficient_evidence" ||
+                auditOut.reviewedCommitSha !== currentSha || auditOut.workingTreeClean !== true ||
+                (auditOut.verdict === "approved" && (auditOut.failedObligationIds.length ||
+                  auditOut.blockingFindings?.length || auditOut.missingEvidenceObligationIds?.length ||
+                  !auditIds.every((id) => auditOut.confirmedObligationIds.includes(id))))
+              ) {
+                if (auditOut.failedObligationIds?.length || auditOut.blockingFindings?.length ||
+                    !supplementTargets.length || supplementTargets.some((id) => !auditIds.includes(id)) ||
+                    auditOut.findings?.some((item) => item.status === "open" && item.severity === "blocker")) {
+                  readOnlyRetry = implAttempt;
+                  continue;
+                }
+                // R04: Missing/stale evidence -> 1 read-only evidence supplement, ZERO code rework!
+                latestFailureClass = "MISSING_OR_INVALID_EVIDENCE";
+                const suppStepName = `build/slice/${slice.sliceId}/evidence-verify/${sliceCycle}`;
+                const suppAttempt = yield* T3.agent.try(suppStepName, {
+                  brief: `Read-only evidence verification at commit ${currentSha} for obligations: ${JSON.stringify(supplementTargets)}. Do NOT modify files.`,
+                  returns: V5EvidenceSupplementOutputSchema,
+                  model: auditorModel,
+                  project,
+                  timeout: agentTimeout,
+                });
+                if (
+                  suppAttempt.outcome === "done" &&
+                  suppAttempt.value.passed &&
+                  suppAttempt.value.verifiedCommitSha === currentSha &&
+                  suppAttempt.value.workingTreeClean === true && !suppAttempt.value.failedObligationIds.length &&
+                  supplementTargets.every((id) => suppAttempt.value.confirmedObligationIds.includes(id)) &&
+                  suppAttempt.value.confirmedObligationIds.every((id) => supplementTargets.includes(id))
+                ) {
+                  const suppEv: VerificationEvidence[] = suppAttempt.value.confirmedObligationIds.map(
+                    (id: string, idx: number) => ({
+                      evidenceId: `ev:supp:${id}:${currentSha.slice(0, 8)}:${sliceCycle}:${idx}`,
+                      obligationId: id,
+                      commitSha: currentSha,
+                      worktreeClean: suppAttempt.value.workingTreeClean !== false,
+                      producer: "independent_auditor" as const,
+                      verdict: "pass" as const,
+                      summary: suppAttempt.value.summary,
+                      createdAt: auditTime,
+                    }),
+                  );
+                  const applied = applyEvidenceToObligations({
+                    obligations,
+                    evidenceLedger,
+                    incoming: suppEv,
+                    targetSha: currentSha,
+                  });
+                  obligations = applied.obligations;
+                  evidenceLedger = applied.evidenceLedger;
+                  sliceInitialAuditDone = true;
+                  latestFailureClass = null;
+                } else {
+                  const route = routeFailure({
+                    failureClass: "MISSING_OR_INVALID_EVIDENCE",
+                    reason: "Read-only evidence supplement remained inconclusive.",
+                    evidenceRetriesUsed: 1,
+                  });
+                  const rec = nextRecoverStep(suppStepName);
+                  const ans = yield* recover(rec.name, {
+                    title: "只读补证仍无法确认，请人工处理",
+                    kind: "recover",
+                    choices: [...route.allowedRecoveryChoices],
+                    data: {
+                      recoverStep: rec.name,
+                      failedStepPath: suppStepName,
+                      attemptCount: rec.attemptCount,
+                      maxRecover: V5_MAX_RECOVER_PER_STEP,
+                      stage: "build",
+                      seatRole: "auditor",
+                      failureReason: route.summary,
+                      failureClass: route.failureClass,
+                      allowedActions: [...route.allowedRecoveryChoices],
+                      failedThreadId: lastAuditorThreadId,
+                      failedEnvironment: null,
+                      currentModel: auditorModel ?? null,
+                      forbidModelKeys: [],
+                      canSkip: false,
+                      canRollback: false,
+                      recoverMode: "evidence_exhausted",
+                      canSupplement: true,
+                      commitSha: currentSha,
+                    },
+                  });
+                  if (Option.isNone(ans) || ans.value.choice === "abort") {
+                    return yield* T3.stop("USER_CONTROL_INTERRUPT: user aborted during evidence verification");
+                  }
+                  readOnlyRetry = implAttempt;
+                  retrySupplement = ans.value.choice === "retry_evidence_verify";
+                  continue;
+                }
+              } else {
+                const openBlocking = auditOut.findings.filter(
+                  (f: any) =>
+                    f.status === "open" &&
+                    (f.severity === "blocker" || f.category === "safety_data" || f.safetyProtected === true),
+                );
+                if (openBlocking.length > 0 || auditOut.verdict === "blocked") {
+                  // R05 / R12: Register every audit counterexample as a permanent reproducible_test obligation!
+                  latestFailureClass = "PRODUCT_VIOLATION";
+                  for (const finding of openBlocking) {
+                    const oblId = `OBL-AUDIT-${slice.sliceId}-${finding.id}`;
+                    const evId = `ev:audit:${oblId}:${currentSha.slice(0, 8)}:${sliceCycle}`;
+                    evidenceLedger = [
+                      ...evidenceLedger,
+                      {
+                        evidenceId: evId,
+                        obligationId: oblId,
+                        commitSha: currentSha,
+                        worktreeClean: true,
+                        producer: "independent_auditor",
+                        verdict: "fail",
+                        summary: `${finding.summary} (${finding.evidence})`,
+                        ...(finding.reproTestPath ? { reproTestPath: finding.reproTestPath } : {}),
+                        ...(finding.command ? { command: finding.command } : {}),
+                        createdAt: auditTime,
+                      },
+                    ];
+                    const registered = registerCounterexampleObligation({
+                      contract,
+                      obligations,
+                      obligationId: oblId,
+                      ...(finding.invariantId !== undefined ? { invariantId: finding.invariantId } : {}),
+                      ownerSliceId: slice.sliceId,
+                      description: finding.summary,
+                      ...(finding.reproTestPath ? { reproTestPath: finding.reproTestPath } : {}),
+                      ...(finding.command ? { command: finding.command } : {}),
+                      safetyProtected:
+                        finding.category === "safety_data" || finding.safetyProtected === true,
+                      evidenceId: evId,
+                    });
+                    obligations = registered.obligations;
+                  }
+                  // Subsequent fix is verified deterministically by HostVerifier running the new reproducible_test!
+                  sliceInitialAuditDone = auditIds.length === 0;
+                  continue;
+                }
+
+                // Approved!
+                sliceInitialAuditDone = true;
+                const auditPassEv: VerificationEvidence = {
+                  evidenceId: `ev:audit-pass:${slice.sliceId}:${currentSha.slice(0, 8)}:${sliceCycle}`,
+                  obligationId: `AUDIT-SLICE-${slice.sliceId}`,
+                  commitSha: currentSha,
+                  worktreeClean: true,
+                  producer: "independent_auditor",
+                  verdict: "pass",
+                  summary: auditOut.summary,
+                  createdAt: auditTime,
+                };
+                evidenceLedger = [...evidenceLedger, auditPassEv];
+                const sliceAuditObls = obligations.filter(
+                  (o) => o.ownerSliceId === slice.sliceId && o.method === "independent_audit",
+                );
+                if (sliceAuditObls.length > 0) {
+                  const applied = applyEvidenceToObligations({
+                    obligations,
+                    evidenceLedger,
+                    incoming: sliceAuditObls.map((o) => ({
+                      ...auditPassEv,
+                      evidenceId: `${auditPassEv.evidenceId}:${o.obligationId}`,
+                      obligationId: o.obligationId,
+                    })),
+                    targetSha: currentSha,
+                  });
+                  obligations = applied.obligations;
+                  evidenceLedger = applied.evidenceLedger;
+                }
+              }
+            }
+          }
+
+          const readyCheck = sliceReadyToCheckpoint({
+            obligations,
+            evidenceLedger,
+            sliceId: slice.sliceId,
+            currentSha,
+          });
+          if (readyCheck.ready) {
+            sliceStatusMap.set(slice.sliceId, {
+              status: "completed",
+              commitSha: currentSha,
+              checkpointSha: currentSha,
+            });
+            sliceCheckpoints.push({
+              sliceId: slice.sliceId,
+              commitSha: currentSha,
+              title: slice.title,
+            });
+            yield* emitBuildView(
+              slice.sliceId,
+              sliceCycle,
+              [
+                {
+                  key: "implement",
+                  status: "completed",
+                  summary: implAttempt.value.summary,
+                  threadId: coderThread?.threadId ?? null,
+                  modelLabel: v5ModelLabel(coderModel),
+                },
+                {
+                  key: "host_verify",
+                  status: "completed",
+                  summary: `Host verified at ${currentSha.slice(0, 8)}`,
+                  threadId: null,
+                },
+                {
+                  key: "spec_audit",
+                  status: slice.requiresInitialAudit ? "completed" : "skipped",
+                  summary: slice.requiresInitialAudit
+                    ? "First independent audit completed"
+                    : "Low-risk slice; audited at integration",
+                  threadId: lastAuditorThreadId,
+                  modelLabel: v5ModelLabel(auditorModel),
+                },
+              ],
+              slice.requiresInitialAudit ? "initial" : null,
+            );
+            break;
+          }
+          const blocked = obligations.filter((item) => readyCheck.blockingObligationIds.includes(item.obligationId));
+          if (blocked.some((item) => item.method === "human_signoff")) return yield* T3.stop("Manual approval required");
+          if (blocked.every((item) => item.status !== "failed_product")) {
+            readOnlyRetry = implAttempt;
+            sliceInitialAuditDone = false;
+          }
+        }
+      }
+
+      // Step 5 & Step 6: Final Integration Host Full Verify + Final Independent Audit (R08, R09)
+      let integrationCycle = 0;
+      let finalSignoffChoice = "";
+      if (!worktreePath) return yield* T3.stop("Missing steward worktree");
+      while (true) {
+        integrationCycle += 1;
+        if (integrationCycle > V5_MAX_INTEGRATION_CYCLES + V5_MAX_RECOVER_PER_STEP) return yield* T3.stop("Integration recovery exhausted");
+        if (!/^[a-f0-9]{40,64}$/.test(currentSha)) return yield* T3.stop("Invalid integration SHA");
+        obligations = activateSliceObligations(obligations, "integration", evidenceLedger, currentSha);
+        const integrationDeterministicObls = obligations.filter(
+          (o) =>
+            (o.method === "host_command" || o.method === "reproducible_test"),
+        );
+
+        const intHostStep = `build/integration/host-verify/${integrationCycle}`;
+        const workspace = yield* T3.steward(`steward/integration/workspace/${integrationCycle}`, {op:"checkpoint"});
+        if (workspace.worktreePath !== worktreePath) return yield* T3.stop("Missing or changed integration worktree");
+        const intHostRes = (yield* T3.step(
+          intHostStep,
+          { returns: V5HostVerifyStepSchema },
+          Effect.promise((signal) =>
+            runHostVerificationOnDisk({
+              worktreePath,
+              expectedSha: currentSha,
+              lockedBaselineCommands,
+              obligations: integrationDeterministicObls,
+            }, signal),
+          ),
+        )) as HostVerifyExecutionResult;
+
+        if (intHostRes.evidence.length > 0) {
+          const applied = applyEvidenceToObligations({
+            obligations,
+            evidenceLedger,
+            incoming: intHostRes.evidence,
+            targetSha: intHostRes.snapshot.sha ?? currentSha,
+          });
+          obligations = applied.obligations;
+          evidenceLedger = applied.evidenceLedger;
+        }
+
+        if (!intHostRes.ok) {
+          latestFailureClass = intHostRes.failureClass ?? "PRODUCT_VIOLATION";
+          const fixObls = pendingFixObligations(obligations);
+          if (integrationCycle >= V5_MAX_INTEGRATION_CYCLES || latestFailureClass !== "PRODUCT_VIOLATION") {
+            const route = routeFailure({
+              failureClass: latestFailureClass,
+              reason: intHostRes.reason,
+              coderAttemptsExhausted: true,
+            });
+            const rec = nextRecoverStep(intHostStep);
+            const ans = yield* recover(rec.name, {
+              title: "最终集成宿主全验未通过",
+              kind: "recover",
+              choices: [...route.allowedRecoveryChoices],
+              data: {
+                recoverStep: rec.name,
+                failedStepPath: intHostStep,
+                attemptCount: rec.attemptCount,
+                maxRecover: V5_MAX_RECOVER_PER_STEP,
+                stage: "build",
+                seatRole: "coder",
+                failureReason: intHostRes.reason ?? route.summary,
+                failureClass: route.failureClass,
+                allowedActions: [...route.allowedRecoveryChoices],
+                failedThreadId: coderThread?.threadId ?? null,
+                failedEnvironment: coderThread?.environment ?? null,
+                currentModel: coderModel ?? null,
+                forbidModelKeys: [],
+                canSkip: false,
+                canRollback: false,
+                activeSliceId: "integration",
+                worktreePath,
+                commitSha: currentSha,
+                obligations: v5ProjectObligationsForView(obligations, evidenceLedger),
+              },
+            });
+            if (Option.isNone(ans) || ans.value.choice === "abort") {
+              return yield* T3.stop("USER_CONTROL_INTERRUPT: user aborted integration verification");
+            }
+            if (["retry_check", "retry_preflight"].includes(ans.value.choice)) {
+              if (handedBackSha) {
+                currentSha = handedBackSha;
+                handedBackSha = undefined;
+                obligations = invalidateStaleObligationsForNewCommit({obligations,evidenceLedger,newSha:currentSha});
+              }
+              continue;
+            }
+          }
+          const fixAttempt = yield* T3.agent.try(`build/integration/implement/${integrationCycle}`, {
+            brief: `Targeted integration fix for failed obligations: ${JSON.stringify(fixObls)}`,
+            returns: V5SliceImplementOutputSchema,
+            model: coderModel,
+            project,
+            timeout: agentTimeout,
+          });
+          if (fixAttempt.outcome === "done") {
+            coderThread = fixAttempt.thread;
+            actualWriters.add(v5ModelKey(coderModel));
+            currentSha = fixAttempt.value.commitSha.trim().toLowerCase();
+            obligations = invalidateStaleObligationsForNewCommit({
+              obligations,
+              evidenceLedger,
+              newSha: currentSha,
+            });
+          }
+          continue;
+        }
+
+        {
+          yield* T3.steward(`steward/integration/host-verify/${integrationCycle}`, {
+            op: "recordHostVerify",
+            sha: currentSha,
+            worktreePath,
+            obligationsVerified: false,
+            verifiedObligationIds: obligations
+              .filter((o) => o.status === "passed")
+              .map((o) => o.obligationId),
+            openSafetyObligationIds: openSafetyObligations(obligations).map((o) => o.obligationId),
+          });
+        }
+
+        // Step 6: Final Integration Independent Audit
+        const intAuditStep = `build/integration/spec-audit/${integrationCycle}`;
+        const intAuditAttempt = yield* T3.agent.try(intAuditStep, {
+          brief: [
+            `Final integration independent audit at commit ${currentSha}.`,
+            `Frozen invariants: ${JSON.stringify(contract.invariants)}`,
+            `Obligations summary: ${JSON.stringify(v5ProjectObligationsForView(obligations, evidenceLedger))}`,
+            "Verify global invariants, cross-slice security boundaries, and proof completeness. Confirm every obligation ID, list failed IDs separately, and supply a relative reproTestPath for each blocker.",
+          ].join("\n\n"),
+          returns: V5AuditOutputSchema,
+          model: auditorModel,
+          project,
+          timeout: agentTimeout,
+        });
+
+        if (intAuditAttempt.outcome === "failed") {
+          return yield* T3.stop(`Integration audit failed: ${intAuditAttempt.reason}`);
+        }
+        lastAuditorThreadId = intAuditAttempt.thread.threadId;
+        const intAuditOut = intAuditAttempt.value;
+        const intAuditTime = yield* recordedTime(intAuditStep);
+        if (intAuditOut.reviewedCommitSha !== currentSha || intAuditOut.workingTreeClean !== true ||
+            intAuditOut.verdict === "insufficient_evidence" ||
+            (intAuditOut.verdict === "approved" && (intAuditOut.failedObligationIds.length ||
+              intAuditOut.missingEvidenceObligationIds?.length || intAuditOut.blockingFindings?.length ||
+              !obligations.every((item) =>
+                intAuditOut.confirmedObligationIds.includes(item.obligationId))))) {
+          latestFailureClass = "MISSING_OR_INVALID_EVIDENCE";
+          continue;
+        }
+        const intBlocking = intAuditOut.findings.filter(
+          (f: any) =>
+            f.status === "open" &&
+            (f.severity === "blocker" || f.category === "safety_data" || f.safetyProtected === true),
+        );
+        if (intBlocking.length > 0 || intAuditOut.verdict !== "approved") {
+          for (const finding of intBlocking) {
+            const oblId = `OBL-INT-${finding.id}`;
+            const evId = `ev:int-audit:${oblId}:${currentSha.slice(0, 8)}:${integrationCycle}`;
+            evidenceLedger = [
+              ...evidenceLedger,
+              {
+                evidenceId: evId,
+                obligationId: oblId,
+                commitSha: currentSha,
+                worktreeClean: true,
+                producer: "independent_auditor",
+                verdict: "fail",
+                summary: `${finding.summary} (${finding.evidence})`,
+                ...(finding.reproTestPath ? { reproTestPath: finding.reproTestPath } : {}),
+                ...(finding.command ? { command: finding.command } : {}),
+                createdAt: intAuditTime,
+              },
+            ];
+            const registered = registerCounterexampleObligation({
+              contract,
+              obligations,
+              obligationId: oblId,
+              ...(finding.invariantId !== undefined ? { invariantId: finding.invariantId } : {}),
+              ownerSliceId: "integration",
+              description: finding.summary,
+              ...(finding.reproTestPath ? { reproTestPath: finding.reproTestPath } : {}),
+              ...(finding.command ? { command: finding.command } : {}),
+              safetyProtected:
+                finding.category === "safety_data" || finding.safetyProtected === true,
+              evidenceId: evId,
+            });
+            obligations = registered.obligations;
+          }
+          const fixAttempt = yield* T3.agent.try(`build/integration/implement/${integrationCycle}`, {
+            brief: `Fix final integration audit counterexamples: ${JSON.stringify(pendingFixObligations(obligations))}`,
+            returns: V5SliceImplementOutputSchema,
+            model: coderModel,
+            project,
+            timeout: agentTimeout,
+          });
+          if (fixAttempt.outcome === "done") {
+            coderThread = fixAttempt.thread;
+            actualWriters.add(v5ModelKey(coderModel));
+            currentSha = fixAttempt.value.commitSha.trim().toLowerCase();
+            obligations = invalidateStaleObligationsForNewCommit({
+              obligations,
+              evidenceLedger,
+              newSha: currentSha,
+            });
+          }
+          continue;
+        }
+
+        const finalAuditPassEv: VerificationEvidence = {
+          evidenceId: `ev:final-audit:${currentSha.slice(0, 8)}:${integrationCycle}`,
+          obligationId: "INTEGRATION-INDEPENDENT-AUDIT",
+          commitSha: currentSha,
+          worktreeClean: true,
+          producer: "independent_auditor",
+          verdict: "pass",
+          summary: intAuditOut.summary,
+          createdAt: intAuditTime,
+        };
+        evidenceLedger = [...evidenceLedger, finalAuditPassEv];
+        const remainingAuditObls = obligations.filter(
+          (o) => o.method === "independent_audit",
+        );
+        if (remainingAuditObls.length > 0) {
+          const applied = applyEvidenceToObligations({
+            obligations,
+            evidenceLedger,
+            incoming: remainingAuditObls.map((o) => ({
+              ...finalAuditPassEv,
+              evidenceId: `${finalAuditPassEv.evidenceId}:${o.obligationId}`,
+              obligationId: o.obligationId,
+            })),
+            targetSha: currentSha,
+          });
+          obligations = applied.obligations;
+          evidenceLedger = applied.evidenceLedger;
+        }
+
+        const sealFacts = canSealFromFacts({
+          obligations,
+          evidenceLedger,
+          finalSha: currentSha,
+          worktreeClean: true,
+        });
+        if (!sealFacts.ok) {
+          return yield* T3.stop(`Cannot seal final delivery: ${sealFacts.reasons.join("; ")}`);
+        }
+        yield* T3.steward(`steward/integration/verified/${integrationCycle}`, {
+          op:"recordHostVerify", sha:currentSha, worktreePath, obligationsVerified:sealFacts.ok,
+          verifiedObligationIds:obligations.map((item) => item.obligationId),
+          openSafetyObligationIds:openSafetyObligations(obligations).map((item) => item.obligationId),
+        });
+
+        // Step 7: Report + Human Signoff + Atomic Seal
+        const emitReport = (delivered: boolean) => v5EmitView(
+          viewRevs,
+          "report",
+          {
+            cycle: integrationCycle,
+            allPassed: true,
+            delivered,
+            deliveredSha: delivered ? currentSha : null,
+            commitSha: currentSha,
+            worktreePath: worktreePath || null,
+            branch: branchName,
+            filesChangedCount: 0,
+            interceptedCount: obligations.filter(
+              (o) => o.source === "tla_ce" || o.source === "audit_counterexample",
+            ).length,
+            trustCards: [
+              {
+                key: "host_verify",
+                label: "宿主确定性验证",
+                statusLabel: "已绑定最终 SHA",
+                detail: `commit ${currentSha.slice(0, 8)}`,
+                passed: true,
+              },
+              {
+                key: "independent_audit",
+                label: "集成独立终审",
+                statusLabel: "已通过",
+                detail: intAuditOut.summary,
+                passed: true,
+              },
+            ],
+            highlights: sliceCheckpoints.map((cp) => `${cp.sliceId}: ${cp.title} (${cp.commitSha.slice(0, 7)})`),
+            changedFiles: [],
+            residualRisks: [],
+            signoffChoice: delivered ? finalSignoffChoice : null,
+            baseRef: resolvedBaseRef,
+            baseCommitSha,
+            coderThreadId: coderThread?.threadId ?? null,
+            auditorThreadId: lastAuditorThreadId,
+            obligations: v5ProjectObligationsForView(obligations, evidenceLedger),
+            completedSlices: sliceCheckpoints,
+          },
+          [coderThread?.threadId, lastAuditorThreadId].filter((id): id is string => Boolean(id)),
+        );
+
+        yield* emitReport(false);
+        const signoff = yield* T3.ask(`signoff/${integrationCycle}`, {
+          title: `全部 ${obligations.length} 条验证义务已绑定最终提交 ${currentSha.slice(0, 8)}，请签收`,
+          kind: "signoff",
+          choices: ["accept_local", {value:"request_rework",requireReason:true}, "cancel"],
+          data: {
+            cycle: integrationCycle,
+            branch: branchName,
+            worktreePath: worktreePath || null,
+            commitSha: currentSha,
+            baseRef: resolvedBaseRef,
+            baseCommitSha,
+            coderThreadId: coderThread?.threadId ?? null,
+            auditorThreadId: lastAuditorThreadId,
+            completedSlices: sliceCheckpoints,
+          },
+        });
+        const signoffChoice = Option.isSome(signoff) ? signoff.value.choice : "abort";
+        if (!["accept_local", "request_rework"].includes(signoffChoice)) {
+          return yield* T3.stop("USER_CONTROL_INTERRUPT: user aborted at signoff");
+        }
+        if (signoffChoice === "request_rework") {
+          const reworkReason = Option.isSome(signoff) ? signoff.value.reason ?? "" : "";
+          const reworkAttempt = yield* T3.agent.try(`build/integration/implement/${integrationCycle}`, {
+            brief: `User requested rework at signoff: ${reworkReason}`,
+            returns: V5SliceImplementOutputSchema,
+            model: coderModel,
+            project,
+            timeout: agentTimeout,
+          });
+          if (reworkAttempt.outcome === "failed") return yield* T3.stop(reworkAttempt.reason);
+          if (reworkAttempt.outcome === "done") {
+            coderThread = reworkAttempt.thread;
+            currentSha = reworkAttempt.value.commitSha.trim().toLowerCase();
+            obligations = invalidateStaleObligationsForNewCommit({
+              obligations,
+              evidenceLedger,
+              newSha: currentSha,
+            });
+          }
+          continue;
+        }
+
+        const receipt = yield* T3.steward(`report/deliver/${integrationCycle}`, {
+            op: "seal",
+            sha: currentSha,
+            runtimeSha: currentSha,
+            auditSha: currentSha,
+            worktreePath,
+            requireHostVerify: true,
+            obligationsSha: currentSha,
+            allObligationsPassed: sealFacts.ok,
+          });
+        if (receipt.sealed !== true || receipt.sealedSha !== currentSha) {
+          if (receipt.sealed || !receipt.messages?.length) return yield* T3.stop("Missing matching atomic seal");
+          const late = yield* T3.agent.try(`build/integration/implement/${integrationCycle}`, {
+            brief:`Process late user messages before resubmission: ${JSON.stringify(receipt.messages)}`,
+            returns:V5SliceImplementOutputSchema, model:coderModel, project, timeout:agentTimeout,
+          });
+          if (late.outcome !== "done") return yield* T3.stop(late.reason);
+          coderThread = late.thread;
+          currentSha = late.value.commitSha.trim().toLowerCase();
+          obligations = invalidateStaleObligationsForNewCommit({obligations,evidenceLedger,newSha:currentSha});
+          continue;
+        }
+        finalSignoffChoice = signoffChoice;
+        yield* emitReport(true);
+        break;
+      }
+
+      return {
+        version: V5_WORKFLOW_VERSION,
+        runId: run.id,
+        project,
+        requirement,
+        worktreePath,
+        branch: branchName,
+        deliveredSha: currentSha,
+        signoffChoice: finalSignoffChoice,
+        actualWriters: [...actualWriters],
+        auditorModelKey: v5ModelKey(auditorModel),
+        cycle: integrationCycle,
+        baseRef: resolvedBaseRef,
+        baseCommitSha,
+        effectiveTier,
+      };
+    }),
+);
+
+const __chiefStewardV5Internal = {
+  V5_WORKFLOW_VERSION,
+  schemas: {
+    V5PayloadSchema,
+    V5AlignBriefOutputSchema,
+    V5PrimaryPlanOutputSchema,
+    V5TargetedChallengeOutputSchema,
+    V5SliceImplementOutputSchema,
+    V5AuditOutputSchema,
+    V5EvidenceSupplementOutputSchema,
+    V5ViewChunkSchema,
+    V5ResultSchema,
+    V5PreflightStepSchema,
+    V5HostVerifyStepSchema,
+    V5CompileStepSchema,
+  },
+  compileVerificationPlan,
+  activateSliceObligations,
+  applyEvidenceToObligations,
+  invalidateStaleObligationsForNewCommit,
+  registerCounterexampleObligation,
+  routeFailure,
+  evaluateControlledRollback,
+  sliceReadyToCheckpoint,
+  openSafetyObligations,
+  canSealFromFacts,
+  requiresPlanningChallengeOrTla,
+  normalizeTlaEvidenceProducer,
+  buildHostVerifyCommandPlan,
+  validateAdditionalTestFilePath,
+  runHostPreflightCheckOnDisk,
+  runHostVerificationOnDisk,
+  readHostGitSnapshotOnDisk,
+  archiveCommitRefOnDisk,
+};

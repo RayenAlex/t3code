@@ -3884,8 +3884,25 @@ export const layerWsRpc = (
             });
           }
           if (input.workflow === CHIEF_STEWARD_WORKFLOW_NAME) {
-            if (input.version !== undefined && ![1, 2, 3, 4].includes(input.version)) {
-              return yield* new WorkflowRequestError({ message: "Unsupported steward version." });
+            if (input.version !== undefined) {
+              const validInt = Number.isSafeInteger(input.version) && input.version >= 1;
+              const definitionFiles = yield* workflowDefinitions.read.pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              const registeredStewardTags = new Set(
+                (definitionFiles?.files.flatMap((file) => file.workflows) ?? []).filter((tag) =>
+                  tag.startsWith(`${CHIEF_STEWARD_WORKFLOW_NAME}@`),
+                ),
+              );
+              const targetTag = `${CHIEF_STEWARD_WORKFLOW_NAME}@${input.version}`;
+              const allowedVersion =
+                validInt &&
+                (registeredStewardTags.size > 0
+                  ? registeredStewardTags.has(targetTag)
+                  : [1, 2, 3, 4, 5].includes(input.version));
+              if (!allowedVersion) {
+                return yield* new WorkflowRequestError({ message: "Unsupported steward version." });
+              }
             }
             if (!currentSession.scopes.includes(AuthSourceControlWriteScope)) {
               return yield* rpcAuthorizationError(AuthSourceControlWriteScope);

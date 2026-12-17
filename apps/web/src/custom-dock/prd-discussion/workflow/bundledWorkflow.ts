@@ -7,6 +7,9 @@ import domesticExploratoryPromptMd from "../steward/prompts/domestic-exploratory
 import frontierPromptMd from "../steward/prompts/frontier.md?raw";
 import chiefStewardWorkflowTemplate from "./chief-steward.template.txt?raw";
 import prdDiscussionWorkflowTemplate from "./prd-discussion.template.txt?raw";
+import chiefStewardV5HostVerifierRaw from "./v5/hostVerifier.ts?raw";
+import chiefStewardV5KernelRaw from "./v5/kernel.ts?raw";
+import chiefStewardV5OrchestratorTemplate from "./v5/chiefStewardV5.template.txt?raw";
 
 export interface BundledWorkflowSpec {
   readonly id: string;
@@ -63,7 +66,38 @@ function replaceTemplatePlaceholderOnce(
   return source.replace(placeholder, () => replacement);
 }
 
-function buildChiefStewardWorkflowSource(template: string): string {
+function stripModuleSyntaxForInlineBundle(rawTs: string): string {
+  return rawTs
+    .replace(/\r\n/g, "\n")
+    .replace(/^\s*import\s+type\s+\{[\s\S]*?\}\s+from\s+["'][^"']+["'];?\s*$/gm, "")
+    .replace(/^\s*import\s+\{[\s\S]*?\}\s+from\s+["'][^"']+["'];?\s*$/gm, "")
+    .replace(/^\s*import\s+[^;\n]+from\s+["'][^"']+["'];?\s*$/gm, "")
+    .replace(/^export\s+(?=(?:async|const|let|var|function|type|interface|class)\b)/gm, "")
+    .trim();
+}
+
+function buildChiefStewardV5Section(kernel: string): string {
+  const kernelBody = stripModuleSyntaxForInlineBundle(kernel);
+  const verifierBody = stripModuleSyntaxForInlineBundle(chiefStewardV5HostVerifierRaw);
+  const orchestratorBody = chiefStewardV5OrchestratorTemplate.replace(/\r\n/g, "\n").trim();
+  return [
+    "// --- chief-steward@5 (isolated module; v1-v4 above remain frozen) ---",
+    "const __chiefStewardV5Module = (() => {",
+    `const implementationDigest = "${workflowSourceHash(kernel + chiefStewardV5HostVerifierRaw + chiefStewardV5OrchestratorTemplate)}";`,
+    kernelBody,
+    verifierBody,
+    orchestratorBody,
+    "  return { chiefStewardV5, __chiefStewardV5Internal };",
+    "})();",
+    "const chiefStewardV5 = __chiefStewardV5Module.chiefStewardV5;",
+    "export const __chiefStewardV5Internal = __chiefStewardV5Module.__chiefStewardV5Internal;",
+  ].join("\n\n");
+}
+
+export function buildChiefStewardWorkflowSource(
+  template: string,
+  kernel = chiefStewardV5KernelRaw,
+): string {
   let built = template;
   for (const [placeholder, rawMarkdown] of PROMPT_PACK_PLACEHOLDERS) {
     built = replaceTemplatePlaceholderOnce(
@@ -72,6 +106,16 @@ function buildChiefStewardWorkflowSource(template: string): string {
       serializeMarkdownAsMultilineArrayExpr(rawMarkdown),
     );
   }
+  built = replaceTemplatePlaceholderOnce(
+    built,
+    "const CHIEF_STEWARD_TEMPLATE_REVISION = 4;",
+    "const CHIEF_STEWARD_TEMPLATE_REVISION = 5;",
+  );
+  built = replaceTemplatePlaceholderOnce(
+    built,
+    "export default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4];",
+    `${buildChiefStewardV5Section(kernel)}\n\nexport default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4, chiefStewardV5];`,
+  );
   return built;
 }
 
@@ -81,6 +125,7 @@ const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = [
   "chief-steward@2",
   "chief-steward@3",
   "chief-steward@4",
+  "chief-steward@5",
 ];
 export const CHIEF_STEWARD_WORKFLOW_SOURCE = buildChiefStewardWorkflowSource(
   chiefStewardWorkflowTemplate,

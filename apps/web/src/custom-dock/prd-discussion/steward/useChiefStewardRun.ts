@@ -433,6 +433,8 @@ function resolveBuildStepMatch(
       return parsed.kind === "build_implement";
     case "ce_tests":
       return parsed.kind === "build_ce_tests";
+    case "host_verify":
+      return parsed.kind === "build_host_verify";
     case "runtime_verify":
       return parsed.kind === "build_runtime_verify";
     case "evidence_verify":
@@ -566,6 +568,7 @@ function parseChiefStewardRunDetail(input: {
   for (const key of [
     "implement",
     "ce_tests",
+    "host_verify",
     "runtime_verify",
     "evidence_verify",
     "spec_audit",

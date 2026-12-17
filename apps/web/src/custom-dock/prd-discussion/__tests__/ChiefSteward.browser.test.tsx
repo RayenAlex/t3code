@@ -680,6 +680,7 @@ function resetTestEnv(): Disposable {
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
+      { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
     ],
     runs: [],
     questions: [],
@@ -821,7 +822,7 @@ describe("Chief Steward Workbench", () => {
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
         .replace(
           "{versions}",
-          "chief-steward@1, chief-steward@2, chief-steward@3, chief-steward@4",
+          "chief-steward@1, chief-steward@2, chief-steward@3, chief-steward@4, chief-steward@5",
         ),
     );
 
@@ -832,6 +833,7 @@ describe("Chief Steward Workbench", () => {
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
       ],
     };
     await refresh();
@@ -845,7 +847,7 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         ...hoisted.snapshot.workflows,
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
       ],
     };
     await refresh();
@@ -1023,7 +1025,7 @@ describe("Chief Steward Workbench", () => {
     expect(inputsOf("start")).toEqual([
       {
         workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-        version: 4,
+        version: 5,
         idempotencyKey: expect.any(String),
         input: {
           requirement: REQUIREMENT,
@@ -1764,6 +1766,41 @@ describe("Chief Steward Workbench", () => {
     });
 
     setScene({
+      run: makeRun("waiting", { version: 5 }),
+      steps: [...assembled, ...reportSteps(reportView(false), 1)],
+      questions: [
+        question(
+          "signoff/2",
+          "signoff",
+          "请签收",
+          ["accept_local", "request_rework", "cancel"],
+          {
+            cycle: 2,
+            branch,
+            worktreePath: "/tmp/steward-v5",
+            commitSha: COMMIT_SHA,
+            baseRef: "main",
+            baseCommitSha: COMMIT_SHA,
+            coderThreadId: null,
+            auditorThreadId: null,
+            completedSlices: [{ sliceId: "S1", title: "Core", commitSha: COMMIT_SHA }],
+          },
+          [{ value: "request_rework", requireReason: true }],
+        ),
+      ],
+    });
+    await refresh();
+    expect(reportPane().querySelector("[data-steward-signoff-confirm-late]")).toBeNull();
+    expect(reportPane().querySelector("[data-steward-signoff-cancel]")).not.toBeNull();
+    expect(buttonWithText(reportPane(), enCopy.stewardReportRequestReworkBtn)).toBeTruthy();
+    await userEvent.click(must(reportPane().querySelector("[data-steward-signoff-local]")));
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "signoff/2",
+      choice: "accept_local",
+    });
+
+    setScene({
       run: makeRun("completed", { endedAt: T1, updatedAt: T1 }),
       steps: [
         ...assembled,
@@ -2450,7 +2487,7 @@ describe("Chief Steward Workbench", () => {
     expect(draftState?.prompt).toContain("chief-steward/9a27e00a25b4");
   });
 
-  it("launches chief-steward@4 with explicit fastMode and optional heterogeneous backup candidates", async () => {
+  it("launches chief-steward@5 with explicit fastMode and optional heterogeneous backup candidates", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();
     hoisted.projects = [
@@ -2506,7 +2543,7 @@ describe("Chief Steward Workbench", () => {
     await expect.element(goalInput()).toHaveValue("");
     expect(inputsOf("start")[0]).toEqual({
       workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-      version: 4,
+      version: 5,
       idempotencyKey: expect.any(String),
       input: {
         requirement: "Fast mode with heterogeneous backup",
@@ -2530,7 +2567,7 @@ describe("Chief Steward Workbench", () => {
     await expect.element(goalInput()).toHaveValue("");
     expect(inputsOf("start")[1]).toEqual({
       workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-      version: 4,
+      version: 5,
       idempotencyKey: expect.any(String),
       input: {
         requirement: "Standard mode without backup pool",
@@ -3298,10 +3335,10 @@ describe("Chief Steward Workbench", () => {
     expect(screen.container.querySelector("[data-steward-failure-diagnostic]")).toBeNull();
   });
 
-  it("keeps compact update entry when installed, hits diff confirm inside fullscreen shell for v4 same-version updates, and rejects v5 downgrades", async () => {
+  it("keeps compact update entry when installed, hits diff confirm inside fullscreen shell for v5 same-version updates, and rejects v6 downgrades", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();
-    const oldV4Source = `${CHIEF_STEWARD_WORKFLOW_SOURCE}\n// older-v4-template-marker\n`;
+    const oldV5Source = `${CHIEF_STEWARD_WORKFLOW_SOURCE}\n// older-v5-template-marker\n`;
     hoisted.projects = [
       {
         id: PROJECT_ID,
@@ -3316,7 +3353,7 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: oldV4Source,
+          source: oldV5Source,
           workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
           problems: [],
         },
@@ -3346,10 +3383,10 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
       .toBeVisible();
     expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
-      enCopy.prdInstallVersionInstalled.replace("{version}", "v4"),
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v5"),
     );
     expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
-      enCopy.prdInstallVersionBundled.replace("{version}", "v4"),
+      enCopy.prdInstallVersionBundled.replace("{version}", "v5"),
     );
     await expect
       .element(must(screen.container.querySelector("[data-prd-same-version-update]")))
@@ -3370,9 +3407,9 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(diffDialog())).toContain(
       enCopy.prdDiffSubtitle
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
-        .replace("{version}", "v4"),
+        .replace("{version}", "v5"),
     );
-    expect(textOf(diffDialog())).toContain("older-v4-template-marker");
+    expect(textOf(diffDialog())).toContain("older-v5-template-marker");
 
     const confirmBtn = must(
       diffDialog().querySelector<HTMLButtonElement>("[data-prd-diff-confirm]"),
@@ -3394,7 +3431,7 @@ describe("Chief Steward Workbench", () => {
       {
         name: CHIEF_STEWARD_BUNDLE.filename,
         source: CHIEF_STEWARD_WORKFLOW_SOURCE,
-        expectedSourceSha256: workflowSourceHash(oldV4Source),
+        expectedSourceSha256: workflowSourceHash(oldV5Source),
       },
     ]);
     expect(screen.container.querySelector("[data-prd-same-version-update]")).toBeNull();
@@ -3420,7 +3457,7 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
@@ -3429,8 +3466,8 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// future chief-steward@5 definition\n",
-          workflows: ["chief-steward@5"],
+          source: "// future chief-steward@6 definition\n",
+          workflows: ["chief-steward@6"],
           problems: [],
         },
       ],
@@ -3446,10 +3483,10 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector("[data-steward-client-outdated-badge]")))
       .toBeVisible();
     expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
-      enCopy.prdInstallVersionInstalled.replace("{version}", "v5"),
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v6"),
     );
     expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
-      enCopy.prdInstallVersionBundled.replace("{version}", "v4"),
+      enCopy.prdInstallVersionBundled.replace("{version}", "v5"),
     );
     await expect
       .element(must(screen.container.querySelector("[data-prd-newer-version-badge]")))
@@ -3478,6 +3515,7 @@ describe("Chief Steward Workbench", () => {
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
@@ -3486,13 +3524,14 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// future chief-steward@5 alongside v4\n",
+          source: "// future chief-steward@6 alongside v5\n",
           workflows: [
             "chief-steward@1",
             "chief-steward@2",
             "chief-steward@3",
             "chief-steward@4",
             "chief-steward@5",
+            "chief-steward@6",
           ],
           problems: [],
         },
@@ -3520,6 +3559,7 @@ describe("Chief Steward Workbench", () => {
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
@@ -3528,7 +3568,7 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: oldV4Source,
+          source: oldV5Source,
           workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
           problems: [],
         },
@@ -3546,8 +3586,8 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// upgraded concurrently to v5\n",
-          workflows: ["chief-steward@5"],
+          source: "// upgraded concurrently to v6\n",
+          workflows: ["chief-steward@6"],
           problems: [],
         },
       ],
@@ -5923,6 +5963,281 @@ describe("Chief Steward Workbench", () => {
       runId: STEWARD_RUN_ID,
       name: "recover/build/escalation-check/1",
       choice: "reimplement",
+    });
+  });
+
+  it("renders v5 7-state verification obligations with SHA binding and gates recover actions by FailureClass", async () => {
+    using _env = resetTestEnv();
+    await using _viewport = await desktop();
+
+    const v5Build: StewardBuildViewPayload = {
+      cycle: 1,
+      fixRound: 0,
+      worktreePath: `${PROJECT_ROOT}/.wt-v5`,
+      branch: "chief-steward/v5-obligations",
+      commitSha: COMMIT_SHA,
+      workingTreeClean: true,
+      hasCounterexamples: true,
+      actualWriters: ["gpt-6.2-sol"],
+      ceTestsPassedSha: null,
+      runtimePassedSha: null,
+      auditPassedSha: null,
+      activeSliceId: "S1",
+      failureClass: "ENVIRONMENT_FAILURE",
+      steps: [
+        {
+          key: "implement",
+          status: "completed",
+          summary: "Implemented S1 changes",
+          threadId: CODER_THREAD,
+        },
+        {
+          key: "host_verify",
+          status: "failed",
+          summary: "Host worktree disappeared during verification",
+          threadId: null,
+        },
+      ],
+      obligations: [
+        {
+          obligationId: "OBL-PASS",
+          source: "contract",
+          safetyProtected: true,
+          ownerSliceId: "S1",
+          earliestStage: "slice",
+          mustReverifyAtIntegration: true,
+          method: "host_command",
+          status: "passed",
+          description: "Passed safety invariant",
+          latestCommitSha: COMMIT_SHA,
+          latestWorktreeClean: true,
+        },
+        {
+          obligationId: "OBL-PEND",
+          source: "contract",
+          safetyProtected: false,
+          ownerSliceId: "S1",
+          earliestStage: "slice",
+          mustReverifyAtIntegration: false,
+          method: "reproducible_test",
+          status: "pending",
+          description: "Pending S1 check",
+        },
+        {
+          obligationId: "OBL-DEF",
+          source: "tla_ce",
+          safetyProtected: true,
+          ownerSliceId: "S3",
+          earliestStage: "slice",
+          mustReverifyAtIntegration: true,
+          method: "reproducible_test",
+          status: "deferred",
+          description: "Deferred S3 counterexample",
+        },
+        {
+          obligationId: "OBL-FAIL",
+          source: "audit_counterexample",
+          safetyProtected: true,
+          ownerSliceId: "S1",
+          earliestStage: "slice",
+          mustReverifyAtIntegration: true,
+          method: "reproducible_test",
+          status: "failed_product",
+          description: "Failed product check",
+          latestCommitSha: COMMIT_SHA,
+          latestWorktreeClean: true,
+        },
+        {
+          obligationId: "OBL-MISS",
+          source: "contract",
+          safetyProtected: true,
+          ownerSliceId: "S1",
+          earliestStage: "slice",
+          mustReverifyAtIntegration: true,
+          method: "independent_audit",
+          status: "missing_evidence",
+          description: "Missing audit proof",
+        },
+        {
+          obligationId: "OBL-ENV",
+          source: "baseline_regression",
+          safetyProtected: false,
+          ownerSliceId: "S1",
+          earliestStage: "slice",
+          mustReverifyAtIntegration: true,
+          method: "host_command",
+          status: "env_unavailable",
+          description: "Host preflight unavailable",
+        },
+        {
+          obligationId: "OBL-STALE",
+          source: "contract",
+          safetyProtected: false,
+          ownerSliceId: "S1",
+          earliestStage: "slice",
+          mustReverifyAtIntegration: true,
+          method: "host_command",
+          status: "stale",
+          description: "Stale previous SHA evidence",
+          latestCommitSha: "deadbeef1234567890abcdef1234567890abcdef",
+          latestWorktreeClean: false,
+        },
+      ],
+    };
+
+    setScene({
+      run: makeRun("waiting", { version: 5, detail: "recover/preflight/workspace/1" }),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a", "arch-b"] }),
+        ...viewSteps("build", 1, v5Build, [CODER_THREAD]),
+      ],
+      questions: [
+        question(
+          "recover/preflight/workspace/1",
+          "recover",
+          "Workspace preflight failed",
+          ["retry_preflight", "switch_model", "reimplement", "retry_same", "abort"],
+          {
+            recoverStep: "recover/preflight/workspace/1",
+            failedStepPath: "preflight/workspace/1",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "preflight",
+            seatRole: "coder",
+            failureReason: "Project path is not a Git repository",
+            failureClass: "ENVIRONMENT_FAILURE",
+            failedThreadId: null,
+            failedEnvironment: null,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+          },
+        ),
+      ],
+    });
+
+    const router = { navigate: vi.fn() } as unknown as ShellRouter;
+    await using screen = await render(shellElement(router));
+    const refresh = () => screen.rerender(shellElement(router));
+
+    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID, runId: STEWARD_RUN_ID });
+    await shellShows(enCopy.stewardTitle);
+
+    expect(
+      screen.container.querySelector('[data-steward-build-failure-code="ENVIRONMENT_FAILURE"]'),
+    ).not.toBeNull();
+    const obligationsRoot = must(
+      screen.container.querySelector("[data-steward-build-obligations]"),
+    );
+    for (const status of [
+      "passed",
+      "pending",
+      "deferred",
+      "failed_product",
+      "missing_evidence",
+      "env_unavailable",
+      "stale",
+    ] as const) {
+      expect(
+        obligationsRoot.querySelector(`[data-obligation-status="${status}"]`),
+        `missing obligation status ${status}`,
+      ).not.toBeNull();
+    }
+    expect(
+      textOf(obligationsRoot.querySelector(`[data-obligation-sha="${COMMIT_SHA}"]`)),
+    ).toContain(COMMIT_SHA.slice(0, 8));
+
+    expect(
+      screen.container.querySelector('[data-steward-failure-class-badge="ENVIRONMENT_FAILURE"]'),
+    ).not.toBeNull();
+    expect(
+      screen.container.querySelector('[data-steward-recover-choice="switch_model"]'),
+    ).toBeNull();
+    expect(
+      screen.container.querySelector('[data-steward-recover-choice="reimplement"]'),
+    ).toBeNull();
+    expect(screen.container.querySelector('[data-steward-recover-choice="retry_same"]')).toBeNull();
+
+    const retryPreflightBtn = must(
+      screen.container.querySelector<HTMLButtonElement>(
+        '[data-steward-recover-choice="retry_preflight"]',
+      ),
+    );
+    const abortBtn = must(
+      screen.container.querySelector<HTMLButtonElement>('[data-steward-recover-choice="abort"]'),
+    );
+    await userEvent.click(retryPreflightBtn);
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "recover/preflight/workspace/1",
+      choice: "retry_preflight",
+    });
+    await userEvent.click(abortBtn);
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "recover/preflight/workspace/1",
+      choice: "abort",
+    });
+
+    setScene({
+      run: makeRun("waiting", { version: 5, detail: "recover/build/evidence/1" }),
+      steps: [
+        resultStep("run/init", { reviewerIds: ["arch-a", "arch-b"] }),
+        ...viewSteps("build", 2, { ...v5Build, failureClass: "MISSING_OR_INVALID_EVIDENCE" }, [
+          CODER_THREAD,
+        ]),
+      ],
+      questions: [
+        question(
+          "recover/build/evidence/1",
+          "recover",
+          "Audit omitted required proof for 3 obligations",
+          ["retry_evidence_verify", "switch_model", "reimplement", "retry_same", "abort"],
+          {
+            recoverStep: "recover/build/evidence/1",
+            failedStepPath: "build/slice/S1/spec-audit/1",
+            attemptCount: 1,
+            maxRecover: 6,
+            stage: "Evidence verification",
+            seatRole: "auditor",
+            failureReason: "Missing read-only proof for 3 safety obligations",
+            failureClass: "MISSING_OR_INVALID_EVIDENCE",
+            failedThreadId: AUDITOR_THREAD,
+            failedEnvironment: null,
+            currentModel: null,
+            forbidModelKeys: [],
+            canSkip: false,
+            canRollback: false,
+          },
+        ),
+      ],
+    });
+    await refresh();
+
+    expect(
+      screen.container.querySelector(
+        '[data-steward-failure-class-badge="MISSING_OR_INVALID_EVIDENCE"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      screen.container.querySelector('[data-steward-recover-choice="switch_model"]'),
+    ).toBeNull();
+    expect(
+      screen.container.querySelector('[data-steward-recover-choice="reimplement"]'),
+    ).toBeNull();
+    expect(screen.container.querySelector('[data-steward-recover-choice="retry_same"]')).toBeNull();
+
+    const retryEvidenceBtn = must(
+      screen.container.querySelector<HTMLButtonElement>(
+        '[data-steward-recover-choice="retry_evidence_verify"]',
+      ),
+    );
+    await userEvent.click(retryEvidenceBtn);
+    expect(inputsOf("answer").at(-1)).toEqual({
+      runId: STEWARD_RUN_ID,
+      name: "recover/build/evidence/1",
+      choice: "retry_evidence_verify",
     });
   });
 });

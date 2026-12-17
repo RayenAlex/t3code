@@ -26,6 +26,7 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/133_WorkflowRunResultPreviews.ts";
 import StewardMigration from "../persistence/Migrations/141_StewardControl.ts";
+import WorkflowRunDefinitionDigestMigration from "../persistence/Migrations/154_WorkflowRunDefinitionDigest.ts";
 import * as MilestoneHub from "../milestones/MilestoneHub.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import {
@@ -35,8 +36,12 @@ import {
   settleStewardStop,
   startSteward,
 } from "./StewardDispatch.ts";
-import { isSteward } from "./StewardStore.ts";
-import { sealSteward } from "./steward.ts";
+import {
+  activeDevelopmentElapsedMs,
+  developmentRemainingCapMs,
+  isSteward,
+} from "./StewardStore.ts";
+import { canSeal, recordHostVerifySteward, sealSteward } from "./steward.ts";
 import { WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
 import { settleTurn } from "./workflowAgent.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -66,6 +71,7 @@ const withStore = <A, E>(
         Effect.andThen(WorkflowRunTagIndexMigration),
         Effect.andThen(WorkflowRunResultPreviewsMigration),
         Effect.andThen(StewardMigration),
+        Effect.andThen(WorkflowRunDefinitionDigestMigration),
       ),
     );
     return yield* Effect.provide(
@@ -3906,6 +3912,416 @@ it.live(
           const final = yield* steward.read(runId);
           assert.strictEqual(final.phase, "delivered");
           assert.strictEqual(final.sealed, sha1);
+        }),
+      );
+    }).pipe(
+      Effect.provide(ProcessRunner.layer.pipe(Layer.provideMerge(NodeServices.layer))),
+      Effect.scoped,
+    ),
+);
+
+it.effect(
+  "R02: development stopwatch pauses across human waits and worktree launch failures consume zero budget or clock",
+  () =>
+    withStore(
+      Effect.gen(function* () {
+        const store = yield* WorkflowStore.WorkflowStore;
+        const runId = "r02-stopwatch-env";
+        const workflow = "chief-steward";
+        const project = "/srv/demo-r02";
+        const baseStep = "build/slice/s1/implement/1";
+        const coderModel = { instanceId: "inst-1", model: "gpt-6.3-astra" };
+        const providers = [
+          {
+            instanceId: ProviderInstanceId.make("inst-1"),
+            driver: ProviderDriverKind.make("codex"),
+            enabled: true,
+            installed: true,
+            version: null,
+            status: "ready" as const,
+            auth: { status: "authenticated" as const },
+            checkedAt: "2026-01-01T00:00:00.000Z",
+            models: [{ slug: "gpt-6.3-astra", name: "Astra", isCustom: false, capabilities: null }],
+            slashCommands: [],
+            skills: [],
+          },
+        ];
+        const minute = 60_000;
+
+        yield* store.runStarted({
+          runId,
+          workflow,
+          version: 5,
+          engineTag: "chief-steward@5",
+          idempotencyKey: runId,
+          input: { project },
+        });
+
+        let failMode: "none" | "worktree" = "none";
+        let launches = 0;
+        const agents: WorkflowAgents["Service"] = {
+          stewardContext: () =>
+            Effect.succeed({
+              projectRoot: project,
+              fallback: coderModel,
+              providers,
+            }),
+          start: () => {
+            if (failMode === "worktree") {
+              return Effect.fail(
+                new WorkflowAgentError({
+                  reason: "Failed to create worktree: fatal: not a git repository",
+                }),
+              );
+            }
+            launches += 1;
+            return Effect.succeed({
+              threadId: `thread-${launches}`,
+              turnId: `turn-${launches}`,
+            });
+          },
+          result: () => Effect.never,
+          interrupt: () => Effect.succeed("ended"),
+        };
+
+        const firstTurn = yield* startSteward(
+          store,
+          agents,
+          {
+            key: `${runId}/${baseStep}/0`,
+            origin: { runId, workflow, step: baseStep },
+            project,
+            title: "s1 implement",
+            prompt: "implement s1",
+            outputSchema: undefined,
+            model: coderModel,
+            environment: undefined,
+            thread: undefined,
+            launch: { workspace: { type: "worktree", baseRef: "HEAD" } },
+          },
+          undefined,
+          45 * minute,
+        );
+        assert.strictEqual(launches, 1);
+
+        // 30 minutes of active coding
+        yield* TestClock.adjust("30 minutes");
+
+        // Enter non-agent waiting state (pauses active development stopwatch)
+        yield* store.runStatus(runId, "waiting", "recover/build/1");
+        yield* store.steward.change(runId, (state) =>
+          Effect.sync(() => {
+            const d = state.dispatches[`${runId}/${baseStep}/0`];
+            if (d) d.finished = true;
+            state.phase = "awaiting_human";
+          }),
+        );
+
+        // Simulate 302 minutes (> 2h hard cap!) waiting on a human / environment fix
+        yield* TestClock.adjust("302 minutes");
+        const nowAfterWait = yield* Clock.currentTimeMillis;
+        const pausedState = yield* store.steward.read(runId);
+        const pausedClock = pausedState.development![baseStep]!;
+        assert.isUndefined(pausedClock.activeStartedAt);
+        assert.strictEqual(activeDevelopmentElapsedMs(pausedClock, nowAfterWait), 30 * minute);
+        assert.strictEqual(
+          developmentRemainingCapMs(pausedClock, nowAfterWait, 120 * minute),
+          90 * minute,
+        );
+
+        // Resume and hit a worktree environment launch failure on retry
+        yield* store.steward.change(runId, (state) =>
+          Effect.sync(() => {
+            state.phase = "running";
+          }),
+        );
+        const settled = yield* settleTurn(
+          {
+            agent: {
+              step: baseStep,
+              turn: firstTurn,
+              startedAt: pausedClock.startedAt,
+              timeoutMs: 45 * minute,
+              development: baseStep,
+              owesOutput: false,
+              onFailure: "return",
+            },
+          },
+          { store, runId },
+        ).pipe(
+          Effect.provideService(WorkflowAgents, {
+            ...agents,
+            result: () => Effect.succeed({ ending: "completed", detail: "", reply: "resumed" }),
+            interrupt: () => Effect.die("The paused interval must not interrupt this turn"),
+          }),
+        );
+        assert.deepStrictEqual(settled, {
+          result: { ending: "completed", detail: "", reply: "resumed" },
+        });
+        const resumedClock = (yield* store.steward.read(runId)).development?.[baseStep];
+        assert.strictEqual(resumedClock?.deadline, nowAfterWait + 15 * minute);
+        assert.strictEqual(resumedClock?.activeStartedAt, nowAfterWait);
+        failMode = "worktree";
+        const envErr = yield* Effect.flip(
+          startSteward(
+            store,
+            agents,
+            {
+              key: `${runId}/${baseStep}/retry/1/0`,
+              origin: { runId, workflow, step: `${baseStep}/retry/1` },
+              project,
+              title: "s1 retry env fail",
+              prompt: "retry s1",
+              outputSchema: undefined,
+              model: coderModel,
+              environment: undefined,
+              thread: undefined,
+              launch: { workspace: { type: "worktree", baseRef: "HEAD" } },
+            },
+            undefined,
+            45 * minute,
+          ),
+        );
+        assert.include(envErr.message, "Failed to create worktree");
+
+        const afterEnvFail = yield* store.steward.read(runId);
+        assert.strictEqual(afterEnvFail.spent, 0);
+        assert.deepStrictEqual(afterEnvFail.retries, {});
+        assert.strictEqual(afterEnvFail.phase, "awaiting_human");
+        assert.isUndefined(afterEnvFail.development![baseStep]!.activeStartedAt);
+        assert.strictEqual(
+          activeDevelopmentElapsedMs(afterEnvFail.development![baseStep]!, nowAfterWait),
+          30 * minute,
+        );
+
+        // Fix environment and resume: must NOT trip STEWARD_DEVELOPMENT_LIMIT despite 332m wall-clock
+        yield* store.steward.change(runId, (state) =>
+          Effect.sync(() => {
+            state.phase = "running";
+          }),
+        );
+        failMode = "none";
+        const recoveredTurn = yield* startSteward(
+          store,
+          agents,
+          {
+            key: `${runId}/${baseStep}/retry/2/0`,
+            origin: { runId, workflow, step: `${baseStep}/retry/2` },
+            project,
+            title: "s1 retry recovered",
+            prompt: "retry s1 after env fix",
+            outputSchema: undefined,
+            model: coderModel,
+            environment: undefined,
+            thread: undefined,
+            launch: { workspace: { type: "worktree", baseRef: "HEAD" } },
+          },
+          undefined,
+          45 * minute,
+        );
+        assert.strictEqual(recoveredTurn.threadId, "thread-2");
+        assert.strictEqual(launches, 2);
+        assert.strictEqual(firstTurn.threadId, "thread-1");
+        const resumedState = yield* store.steward.read(runId);
+        assert.strictEqual(resumedState.spent, 1);
+        assert.strictEqual(resumedState.development![baseStep]!.activeStartedAt, nowAfterWait);
+        assert.strictEqual(
+          developmentRemainingCapMs(
+            resumedState.development![baseStep]!,
+            nowAfterWait,
+            120 * minute,
+          ),
+          90 * minute,
+        );
+      }),
+    ),
+);
+
+it.live(
+  "R09: recordHostVerify verifies real clean Git SHA on disk and canSeal rejects stale SHA or open safety obligations",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-steward-r09-" });
+      const project = path.join(home, "repo");
+      const wt = path.join(home, "wt-v5");
+      const branch = "chief-steward/v5-r09";
+      const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+        runner.run({ command: "git", args, cwd, timeout: "10 seconds" }).pipe(
+          Effect.map((r) => r.stdout.trim()),
+          Effect.orDie,
+        );
+
+      yield* fs.makeDirectory(project, { recursive: true });
+      yield* git(project, "init", "-b", "main");
+      yield* git(project, "config", "user.name", "T3 Test");
+      yield* git(project, "config", "user.email", "t3@example.com");
+      yield* fs.writeFileString(path.join(project, "app.ts"), "export const v = 0;\n");
+      yield* git(project, "add", ".");
+      yield* git(project, "commit", "-m", "init");
+      const baseSha = yield* git(project, "rev-parse", "HEAD");
+      yield* git(project, "worktree", "add", "-b", branch, wt, baseSha);
+
+      yield* fs.writeFileString(path.join(wt, "app.ts"), "export const v = 1;\n");
+      yield* git(wt, "add", ".");
+      yield* git(wt, "commit", "-m", "slice 1");
+      const sha1 = yield* git(wt, "rev-parse", "HEAD");
+
+      const realProjectRoot = yield* fs.realPath(project).pipe(Effect.orDie);
+      const realWt = yield* fs.realPath(wt).pipe(Effect.orDie);
+
+      yield* withStore(
+        Effect.gen(function* () {
+          const store = yield* WorkflowStore.WorkflowStore;
+          const runId = "r09-host-verify-seal";
+          yield* store.runStarted({
+            runId,
+            workflow: "chief-steward",
+            version: 5,
+            engineTag: "chief-steward@5",
+            idempotencyKey: runId,
+            input: { project: realProjectRoot },
+          });
+          yield* store.steward.change(runId, (state) =>
+            Effect.sync(() => {
+              state.workspace = {
+                worktreePath: realWt,
+                branch,
+                projectRoot: realProjectRoot,
+                cleanSha: sha1,
+              };
+            }),
+          );
+
+          // Dirty worktree must be rejected by recordHostVerifySteward
+          yield* fs.writeFileString(path.join(realWt, "dirty.txt"), "uncommitted\n");
+          const dirtyErr = yield* Effect.flip(
+            recordHostVerifySteward(store, runId, {
+              op: "recordHostVerify",
+              sha: sha1,
+              worktreePath: realWt,
+              obligationsVerified: true,
+              openSafetyObligationIds: [],
+            }),
+          );
+          assert.include(
+            dirtyErr.message,
+            "Host verification Git snapshot mismatch or dirty worktree",
+          );
+          yield* fs.remove(path.join(realWt, "dirty.txt"));
+
+          // Wrong SHA must be rejected
+          const wrongShaErr = yield* Effect.flip(
+            recordHostVerifySteward(store, runId, {
+              op: "recordHostVerify",
+              sha: baseSha,
+              worktreePath: realWt,
+              obligationsVerified: true,
+              openSafetyObligationIds: [],
+            }),
+          );
+          assert.include(
+            wrongShaErr.message,
+            "Host verification Git snapshot mismatch or dirty worktree",
+          );
+
+          // Clean sha1 succeeds
+          const ok1 = yield* recordHostVerifySteward(store, runId, {
+            op: "recordHostVerify",
+            sha: sha1,
+            worktreePath: realWt,
+            obligationsVerified: true,
+            verifiedObligationIds: ["OBL-1"],
+            openSafetyObligationIds: [],
+          });
+          assert.isTrue(ok1);
+          const afterSha1 = yield* store.steward.read(runId);
+          assert.strictEqual(afterSha1.tested, sha1);
+          assert.strictEqual(afterSha1.hostVerified?.sha, sha1);
+
+          // Commit sha2: sha1 host verification is now stale and must NOT seal sha2
+          yield* fs.writeFileString(path.join(realWt, "app.ts"), "export const v = 2;\n");
+          yield* git(realWt, "add", ".");
+          yield* git(realWt, "commit", "-m", "final integration fix");
+          const sha2 = yield* git(realWt, "rev-parse", "HEAD");
+          assert.notStrictEqual(sha2, sha1);
+
+          yield* store.steward.change(runId, (state) =>
+            Effect.sync(() => {
+              state.workspace = {
+                worktreePath: realWt,
+                branch,
+                projectRoot: realProjectRoot,
+                cleanSha: sha2,
+              };
+              state.audited = sha2;
+              state.phase = "running";
+            }),
+          );
+          const staleSealReq = {
+            op: "seal" as const,
+            sha: sha2,
+            runtimeSha: sha2,
+            auditSha: sha2,
+            worktreePath: realWt,
+            requireHostVerify: true,
+            obligationsSha: sha2,
+            allObligationsPassed: true,
+          };
+          assert.isFalse(
+            canSeal({ ...(yield* store.steward.read(runId)), phase: "signing" }, staleSealReq),
+          );
+          const staleSealed = yield* Effect.flip(sealSteward(store, runId, staleSealReq));
+          assert.include(staleSealed.message, "Missing matching test, audit or Git evidence");
+
+          // Record host verification on sha2 with an open safety obligation -> canSeal MUST still block
+          yield* store.steward.change(runId, (state) =>
+            Effect.sync(() => {
+              state.phase = "running";
+            }),
+          );
+          yield* recordHostVerifySteward(store, runId, {
+            op: "recordHostVerify",
+            sha: sha2,
+            worktreePath: realWt,
+            obligationsVerified: true,
+            verifiedObligationIds: ["OBL-1"],
+            openSafetyObligationIds: ["OBL-SEC-1"],
+          });
+          yield* store.steward.change(runId, (state) =>
+            Effect.sync(() => {
+              state.audited = sha2;
+            }),
+          );
+          assert.isFalse(
+            canSeal({ ...(yield* store.steward.read(runId)), phase: "signing" }, staleSealReq),
+          );
+          const blockedSafety = yield* Effect.flip(sealSteward(store, runId, staleSealReq));
+          assert.include(blockedSafety.message, "Missing matching test, audit or Git evidence");
+
+          // Re-verify sha2 with zero open safety obligations -> atomic seal succeeds
+          yield* recordHostVerifySteward(store, runId, {
+            op: "recordHostVerify",
+            sha: sha2,
+            worktreePath: realWt,
+            obligationsVerified: true,
+            verifiedObligationIds: ["OBL-1", "OBL-SEC-1"],
+            openSafetyObligationIds: [],
+          });
+          yield* store.steward.change(runId, (state) =>
+            Effect.sync(() => {
+              state.audited = sha2;
+            }),
+          );
+          assert.isTrue(
+            canSeal({ ...(yield* store.steward.read(runId)), phase: "signing" }, staleSealReq),
+          );
+          assert.isTrue(yield* sealSteward(store, runId, staleSealReq));
+          const delivered = yield* store.steward.read(runId);
+          assert.strictEqual(delivered.phase, "delivered");
+          assert.strictEqual(delivered.sealed, sha2);
         }),
       );
     }).pipe(

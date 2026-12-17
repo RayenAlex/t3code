@@ -19,7 +19,11 @@ import {
   startSteward,
   type StewardFollowUp,
 } from "./StewardDispatch.ts";
-import { isSteward } from "./StewardStore.ts";
+import {
+  activeDevelopmentElapsedMs,
+  developmentRemainingCapMs,
+  isSteward,
+} from "./StewardStore.ts";
 import {
   claim,
   type InRun,
@@ -167,11 +171,13 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* (
       context && step
         ? (yield* context.store.steward.read(context.runId)).development?.[step]
         : undefined;
+    if (context && step && timing?.pausedAt !== undefined) {
+      timing = yield* context.store.steward.resumeClock(context.runId, step);
+    }
     if (startedAt === undefined || (watch.timeoutMs === undefined && !timing)) {
       return yield* resultOf(watch.quietMs);
     }
     let deadline = timing?.deadline ?? startedAt + (watch.timeoutMs ?? DEVELOPMENT_LIMIT_MS);
-    const cap = timing ? timing.startedAt + DEVELOPMENT_LIMIT_MS : undefined;
     const expiry = Effect.gen(function* () {
       while (true) {
         const left = deadline - (yield* Clock.currentTimeMillis);
@@ -200,8 +206,16 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* (
       );
       if (Option.isSome(result)) return result.value;
     }
-    const limit = Duration.millis(deadline - (timing?.startedAt ?? startedAt));
-    const reachedCap = cap !== undefined && (yield* Clock.currentTimeMillis) >= cap;
+    const nowAtTimeout = yield* Clock.currentTimeMillis;
+    const elapsedMs = timing
+      ? activeDevelopmentElapsedMs(timing, nowAtTimeout)
+      : Math.max(0, deadline - startedAt);
+    const limit = Duration.millis(
+      timing ? Math.min(DEVELOPMENT_LIMIT_MS, elapsedMs) : Math.max(0, deadline - startedAt),
+    );
+    const reachedCap =
+      timing !== undefined &&
+      developmentRemainingCapMs(timing, nowAtTimeout, DEVELOPMENT_LIMIT_MS) <= 0;
     let late = `it was not done after ${Duration.format(limit)}`;
     if (reachedCap) {
       late = DEVELOPMENT_LIMIT_REASON;

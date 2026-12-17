@@ -198,6 +198,13 @@ export type ParsedStewardStep =
       readonly sliceId?: string;
     }
   | {
+      readonly kind: "build_host_verify";
+      readonly cycle: number;
+      readonly retryAttempt: number;
+      readonly sliceId?: string;
+      readonly integration?: true;
+    }
+  | {
       readonly kind: "build_runtime_verify";
       readonly cycle: number;
       readonly fixRound: number;
@@ -246,6 +253,7 @@ const BUILD_IMPLEMENT_RE = /^build\/implement\/(\d+)(?:\/part\/[1-9]\d*)?(?:\/re
 const BUILD_IMPLEMENT_VERIFY_RE =
   /^build\/implement-verify\/(\d+)(?:\/(\d+))?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
 const BUILD_CE_TESTS_RE = /^build\/ce-tests\/(\d+)(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_HOST_VERIFY_RE = /^build\/host-verify\/(\d+)(?:\/retry\/(\d+))?$/;
 const BUILD_RUNTIME_VERIFY_RE =
   /^build\/runtime-verify\/(\d+)\/(\d+)(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
 const BUILD_EVIDENCE_VERIFY_RE =
@@ -255,6 +263,8 @@ const BUILD_SLICE_IMPLEMENT_RE =
   /^build\/slice\/([a-zA-Z0-9_-]+)\/(?:implement|implement-verify)(?:\/(\d+))?(?:\/\d+)?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
 const BUILD_SLICE_CE_TESTS_RE =
   /^build\/slice\/([a-zA-Z0-9_-]+)\/ce-tests(?:\/(\d+))?(?:\/\d+)?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_SLICE_HOST_VERIFY_RE =
+  /^build\/slice\/([a-zA-Z0-9_-]+)\/host-verify(?:\/(\d+))?(?:\/retry\/(\d+))?$/;
 const BUILD_SLICE_RUNTIME_VERIFY_RE =
   /^build\/slice\/([a-zA-Z0-9_-]+)\/runtime-verify(?:\/(\d+))?(?:\/(\d+))?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
 const BUILD_SLICE_EVIDENCE_VERIFY_RE =
@@ -263,6 +273,8 @@ const BUILD_SLICE_SPEC_AUDIT_RE =
   /^build\/slice\/([a-zA-Z0-9_-]+)\/spec-audit(?:\/(\d+))?(?:\/\d+)?(?:\/retry\/(\d+))?$/;
 const BUILD_INTEGRATION_IMPLEMENT_RE =
   /^build\/integration\/(?:implement|implement-verify)(?:\/(\d+))?(?:\/\d+)?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
+const BUILD_INTEGRATION_HOST_VERIFY_RE =
+  /^build\/integration\/host-verify(?:\/(\d+))?(?:\/retry\/(\d+))?$/;
 const BUILD_INTEGRATION_RUNTIME_VERIFY_RE =
   /^build\/integration\/runtime-verify(?:\/(\d+))?(?:\/(\d+))?(?:\/part\/[1-9]\d*)?(?:\/retry\/(\d+))?$/;
 const BUILD_INTEGRATION_EVIDENCE_VERIFY_RE =
@@ -426,6 +438,15 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
+  match = BUILD_HOST_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_host_verify",
+      cycle: Number.parseInt(match[1]!, 10),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
   match = BUILD_RUNTIME_VERIFY_RE.exec(name);
   if (match !== null) {
     return {
@@ -474,6 +495,16 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
+  match = BUILD_SLICE_HOST_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_host_verify",
+      sliceId: match[1]!,
+      cycle: parseOptionalInt(match[2], 1),
+      retryAttempt: parseOptionalInt(match[3]),
+    };
+  }
+
   match = BUILD_SLICE_RUNTIME_VERIFY_RE.exec(name);
   if (match !== null) {
     return {
@@ -509,6 +540,16 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
   if (match !== null) {
     return {
       kind: "build_implement",
+      integration: true,
+      cycle: parseOptionalInt(match[1], 1),
+      retryAttempt: parseOptionalInt(match[2]),
+    };
+  }
+
+  match = BUILD_INTEGRATION_HOST_VERIFY_RE.exec(name);
+  if (match !== null) {
+    return {
+      kind: "build_host_verify",
       integration: true,
       cycle: parseOptionalInt(match[1], 1),
       retryAttempt: parseOptionalInt(match[2]),

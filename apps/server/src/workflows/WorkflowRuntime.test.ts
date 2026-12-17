@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -17,6 +18,11 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import {
+  CHIEF_STEWARD_WORKFLOW_SOURCE,
+  buildChiefStewardWorkflowSource,
+} from "../../../web/src/custom-dock/prd-discussion/workflow/bundledWorkflow.ts";
+import { definitionDriftReason } from "./workflow.ts";
 
 import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
 import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
@@ -28,6 +34,7 @@ import WorkflowOpenedRunReceiptsMigration from "../persistence/Migrations/122_Wo
 import WorkflowRunTagIndexMigration from "../persistence/Migrations/123_WorkflowRunTagIndex.ts";
 import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/133_WorkflowRunResultPreviews.ts";
 import StewardMigration from "../persistence/Migrations/141_StewardControl.ts";
+import WorkflowRunDefinitionDigestMigration from "../persistence/Migrations/154_WorkflowRunDefinitionDigest.ts";
 import { chargeRecovery } from "./StewardDispatch.ts";
 import { statusOf } from "./StewardStore.ts";
 import { type AgentResult, WorkflowAgentError, WorkflowAgents } from "./WorkflowAgents.ts";
@@ -97,6 +104,7 @@ const setup = Effect.fn("setup")(function* (
       Effect.andThen(WorkflowRunTagIndexMigration),
       Effect.andThen(WorkflowRunResultPreviewsMigration),
       Effect.andThen(StewardMigration),
+      Effect.andThen(WorkflowRunDefinitionDigestMigration),
     ),
     database,
   );
@@ -1021,6 +1029,468 @@ it.effect(
         assert.strictEqual(resumed.delivery, "delivered");
         assert.strictEqual(resumed.steward?.phase, "running");
       }).pipe(Effect.provide(runtime), Effect.scoped);
+    }).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    ),
+);
+
+it.effect(
+  "R10: WORKFLOW_VERSION_DRIFT blocks mutating an active version on hot reload and cold restart replay while allowing additive v5 upgrades",
+  () =>
+    Effect.gen(function* () {
+      const { fileSystem, at, runtime, directory, database } = yield* setup();
+      const chiefV4 = `T3.workflow("chief-steward", { version: 4, payload: Schema.Struct({}), returns: Schema.String }, () =>
+  Effect.map(T3.wait("go", { returns: Schema.String }), (said) => Option.getOrElse(said, () => "v4")),
+);
+`;
+      const chiefV4Mutated = `T3.workflow("chief-steward", { version: 4, payload: Schema.Struct({}), returns: Schema.String }, () =>
+  Effect.andThen(
+    T3.step("injected-v4", { returns: Schema.String }, Effect.succeed("mutated")),
+    Effect.map(T3.wait("go", { returns: Schema.String }), (said) => Option.getOrElse(said, () => "v4-mutated")),
+  ),
+);
+`;
+      const chiefV4PlusV5 = `${chiefV4}
+T3.workflow("chief-steward", { version: 5, payload: Schema.Struct({}), returns: Schema.String }, () =>
+  Effect.succeed("v5-ready"),
+);
+`;
+      yield* fileSystem.writeFileString(at("chief.ts"), chiefV4);
+
+      const driftV1Original = `T3.workflow("drift", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
+  Effect.gen(function* () {
+    const first = yield* T3.step("first", { returns: Schema.String }, Effect.succeed("ok"));
+    const wake = yield* T3.wait("go", { returns: Schema.String });
+    return first + ":" + Option.getOrElse(wake, () => "none");
+  }),
+);
+`;
+      const driftV1Mutated = `T3.workflow("drift", { version: 1, payload: Schema.Struct({}), returns: Schema.String }, () =>
+  Effect.gen(function* () {
+    yield* T3.step(
+      "injected-earlier",
+      { returns: Schema.String },
+      Effect.sync(() => {
+        (globalThis as { __r10InjectedCalls?: number }).__r10InjectedCalls =
+          ((globalThis as { __r10InjectedCalls?: number }).__r10InjectedCalls ?? 0) + 1;
+        return "bad";
+      }),
+    );
+    const first = yield* T3.step("first", { returns: Schema.String }, Effect.succeed("ok"));
+    const wake = yield* T3.wait("go", { returns: Schema.String });
+    return first + ":" + Option.getOrElse(wake, () => "none");
+  }),
+);
+`;
+      yield* fileSystem.writeFileString(at("drift.ts"), driftV1Original);
+      (globalThis as { __r10InjectedCalls?: number }).__r10InjectedCalls = 0;
+
+      const driftRunId = yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+
+        // Part A: Live hot-reload blocks mutating active chief-steward@4, but allows adding chief-steward@5 alongside frozen v4
+        const v4Run = yield* workflows.start(
+          "chief-steward",
+          {},
+          { idempotencyKey: "r10-v4-live", version: 4 },
+        );
+        yield* workflows.waitFor(v4Run.runId, (row) => row.status === "waiting");
+
+        const rejected = yield* definitions.save("chief.ts", chiefV4Mutated);
+        assert.isFalse(rejected.changed);
+        assert.isTrue(
+          rejected.problems.some((problem) => problem.message.includes("WORKFLOW_VERSION_DRIFT")),
+        );
+
+        const upgraded = yield* definitions.save("chief.ts", chiefV4PlusV5);
+        assert.isTrue(upgraded.changed);
+        assert.deepStrictEqual(upgraded.problems, []);
+
+        const v5Run = yield* workflows.start(
+          "chief-steward",
+          {},
+          { idempotencyKey: "r10-v5-new", version: 5 },
+        );
+        const v5Done = yield* workflows.waitFor(v5Run.runId, (row) => row.status === "completed");
+        assert.strictEqual(v5Done.result, "v5-ready");
+
+        // Unblock and finish v4 run cleanly
+        yield* workflows.signal({ runId: v4Run.runId, wait: "go" }, "done-v4", { id: "r10-v4" });
+        const v4Done = yield* workflows.waitFor(v4Run.runId, (row) => row.status === "completed");
+        assert.strictEqual(v4Done.result, "done-v4");
+
+        // Start drift@1 and pause at wait("go") before cold restart
+        const driftRun = yield* workflows.start("drift", {}, { idempotencyKey: "r10-drift-1" });
+        yield* workflows.waitFor(driftRun.runId, (row) => row.status === "waiting");
+        return driftRun.runId;
+      }).pipe(Effect.provide(runtime), Effect.scoped);
+
+      // Part B: Mutate drift@1 on disk while server is down, then boot a fresh runtime on same DB
+      yield* fileSystem.writeFileString(at("drift.ts"), driftV1Mutated);
+      const rebooted = Layer.effectContext(
+        WorkflowRuntime.make(
+          Effect.succeed((defs) =>
+            WorkflowEngine.layer(defs).pipe(
+              Layer.provide(Layer.succeed(WorkflowAgents, unusedAgents)),
+              Layer.provide(database),
+              Layer.provide(NodeCrypto.layer),
+            ),
+          ),
+          directory,
+          Effect.succeed(true),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const resumeErr = yield* Effect.flip(workflows.resume(driftRunId));
+        assert.include(resumeErr.message, "WORKFLOW_VERSION_DRIFT");
+
+        const paused = yield* workflows.get(driftRunId);
+        assert.strictEqual(paused.run.status, "paused");
+        assert.include(paused.run.detail ?? "", "WORKFLOW_VERSION_DRIFT");
+
+        // Even signalling & sweeping must NEVER replay the mutated body or run injected-earlier
+        yield* workflows
+          .signal({ runId: driftRunId, wait: "go" }, "late-wake", { id: "r10-late" })
+          .pipe(Effect.ignore);
+        yield* workflows.sweep;
+
+        const afterSweep = yield* workflows.get(driftRunId);
+        assert.strictEqual(afterSweep.run.status, "paused");
+        assert.isFalse(afterSweep.steps.some((step) => step.name === "injected-earlier"));
+        assert.strictEqual((globalThis as { __r10InjectedCalls?: number }).__r10InjectedCalls, 0);
+      }).pipe(Effect.provide(rebooted), Effect.scoped);
+    }).pipe(
+      Effect.provide(NodeServices.layer),
+      Effect.scoped,
+      Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
+    ),
+);
+
+it.live(
+  "loads the frozen steward definitions and seals v5 only after late messages are handled",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "steward-runtime-" }),
+      );
+      const project = path.join(root, "repo");
+      const worktreePath = path.join(root, "isolated");
+      yield* fs.makeDirectory(project);
+      const git = (...args: string[]) =>
+        spawner
+          .string(
+            ChildProcess.make(
+              "git",
+              ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
+              { cwd: project },
+            ),
+          )
+          .pipe(
+            Effect.map((text) => text.trim()),
+            Effect.orDie,
+          );
+      yield* git("init", "-b", "main");
+      yield* fs.writeFileString(
+        path.join(project, "proof.test.mjs"),
+        "import assert from 'node:assert/strict'; assert.ok(true);",
+      );
+      yield* git("add", "proof.test.mjs");
+      const sha = yield* git("commit-tree", yield* git("write-tree"), "-m", "fixture");
+      yield* git("update-ref", "HEAD", sha);
+      const coder = { instanceId: "codex", model: "coder" };
+      const auditor = { instanceId: "claude", model: "auditor" };
+      const calls: string[] = [];
+      const { fileSystem, at, runtime } = yield* setup({
+        agents: {
+          stewardContext: () =>
+            Effect.succeed({
+              projectRoot: project,
+              fallback: coder,
+              providers: [coder, auditor].map((model) => ({
+                instanceId: ProviderInstanceId.make(model.instanceId),
+                driver: ProviderDriverKind.make(model === coder ? "codex" : "claudeAgent"),
+                enabled: true,
+                installed: true,
+                version: "1",
+                status: "ready" as const,
+                auth: { status: "authenticated" as const },
+                checkedAt: "2026-01-01T00:00:00.000Z",
+                models: [
+                  { slug: model.model, name: model.model, isCustom: false, capabilities: null },
+                ],
+                slashCommands: [],
+                skills: [],
+              })),
+            }),
+          start: (input) =>
+            Effect.gen(function* () {
+              calls.push(input.origin.step);
+              const strategy = input.launch?.workspace;
+              if (strategy?.type === "worktree")
+                yield* git("worktree", "add", "-b", strategy.branch!, worktreePath, sha);
+              return {
+                threadId: input.key,
+                turnId: input.origin.step,
+                ...(input.origin.step.startsWith("build/") ? { worktreePath } : {}),
+              };
+            }),
+          result: (turn) =>
+            Effect.sync((): AgentResult => {
+              const done = (output: NonNullable<AgentResult["output"]>): AgentResult => ({
+                ending: "completed",
+                detail: "",
+                reply: "",
+                output,
+              });
+              if (turn.turnId.startsWith("align/"))
+                return done({
+                  summary: "prove",
+                  goalPoints: ["prove"],
+                  assumptions: [],
+                  outOfScope: [],
+                  invariants: [],
+                  rationale: "small",
+                  scopeSignals: {
+                    estimatedFiles: 1,
+                    crossModule: false,
+                    touchesAuthOrSecurity: false,
+                    touchesConcurrencyOrStateMachine: false,
+                    touchesBillingOrMigration: false,
+                    touchesPublicContract: false,
+                  },
+                });
+              if (turn.turnId.startsWith("design/"))
+                return done({
+                  headline: "plan",
+                  highlights: [],
+                  slices: [
+                    {
+                      sliceId: "S1",
+                      title: "proof",
+                      goal: "prove",
+                      dependsOn: [],
+                      allowedPaths: [],
+                      risk: {
+                        touchesSecurity: false,
+                        touchesPersistence: false,
+                        touchesConcurrency: false,
+                        touchesPublicApi: false,
+                      },
+                      requiresInitialAudit: false,
+                    },
+                  ],
+                  obligations: [
+                    {
+                      obligationId: "test",
+                      source: "contract",
+                      safetyProtected: true,
+                      ownerSliceId: "S1",
+                      earliestStage: "slice",
+                      mustReverifyAtIntegration: true,
+                      method: "reproducible_test",
+                      commandSpec: { command: "", testFile: "proof.test.mjs", timeoutMs: 10000 },
+                      description: "proof",
+                    },
+                    {
+                      obligationId: "audit",
+                      source: "contract",
+                      safetyProtected: true,
+                      ownerSliceId: "integration",
+                      earliestStage: "integration",
+                      mustReverifyAtIntegration: true,
+                      method: "independent_audit",
+                      description: "audit",
+                    },
+                  ],
+                });
+              if (turn.turnId.includes("/spec-audit/"))
+                return done({
+                  reviewedCommitSha:
+                    turn.turnId === "build/integration/spec-audit/1" ? "0".repeat(40) : sha,
+                  workingTreeClean: true,
+                  verdict: "approved",
+                  summary: "checked",
+                  findings: [],
+                  confirmedObligationIds:
+                    turn.turnId === "build/integration/spec-audit/2" ? ["test"] : ["test", "audit"],
+                  failedObligationIds: [],
+                });
+              return done({ commitSha: sha, workingTreeClean: true, summary: "implemented" });
+            }),
+          interrupt: () => Effect.succeed("ended"),
+        },
+      });
+      const workflowDir = path.resolve(
+        import.meta.dirname,
+        "../../../web/src/custom-dock/prd-discussion/workflow",
+      );
+      const template = yield* fs.readFileString(
+        path.join(workflowDir, "chief-steward.template.txt"),
+      );
+      const kernel = yield* fs.readFileString(path.join(workflowDir, "v5/kernel.ts"));
+      const file = at("chief.ts");
+      const legacy =
+        CHIEF_STEWARD_WORKFLOW_SOURCE.split("// --- chief-steward@5")[0]!.replace(
+          "TEMPLATE_REVISION = 5",
+          "TEMPLATE_REVISION = 4",
+        ) + template.slice(template.lastIndexOf("export default"));
+      yield* fileSystem.writeFileString(file, legacy);
+      const before = yield* WorkflowRuntime.loadDefinitions(file, 101);
+      yield* fileSystem.writeFileString(
+        file,
+        buildChiefStewardWorkflowSource(
+          template,
+          kernel.replace(
+            "return slice.requiresInitialAudit",
+            "return true || slice.requiresInitialAudit",
+          ),
+        ),
+      );
+      const changed = yield* WorkflowRuntime.loadDefinitions(file, 102);
+      yield* fileSystem.writeFileString(file, CHIEF_STEWARD_WORKFLOW_SOURCE);
+      const current = yield* WorkflowRuntime.loadDefinitions(file, 103);
+      assert.deepStrictEqual(
+        current.map((item) => `${item.name}@${item.version}`),
+        [1, 2, 3, 4, 5].map((version) => `chief-steward@${version}`),
+      );
+      for (const definitions of [current, changed])
+        assert.deepStrictEqual(
+          definitions.slice(0, 4).map((item) => item.digest),
+          before.map((item) => item.digest),
+        );
+      assert.include(
+        definitionDriftReason(
+          { engine_tag: "chief-steward@5", definition_digest: current[4]!.digest },
+          changed[4],
+        ) ?? "",
+        "WORKFLOW_VERSION_DRIFT",
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* Workflows.Workflows;
+        const { runId } = yield* service.start(
+          "chief-steward",
+          {
+            project,
+            requirement: "proof",
+            skipAlignConfirm: true,
+            candidates: [coder, auditor],
+            team: { coder, auditor, steward: coder },
+          },
+          { version: 5, idempotencyKey: "proof" },
+        );
+        const wait = (name: string) =>
+          service.waitFor(
+            runId,
+            (row) =>
+              row.status === "paused" ||
+              row.endedAt !== null ||
+              row.detail === name ||
+              !!row.detail?.startsWith("recover/"),
+          );
+        for (const cycle of [3, 4]) {
+          const name = `signoff/${cycle}`;
+          const waiting = yield* wait(name);
+          assert.strictEqual(
+            waiting.detail,
+            name,
+            JSON.stringify((yield* service.get(runId)).questions),
+          );
+          if (cycle === 3)
+            yield* service.stewardSignal(
+              { runId, messageId: "late", value: { text: "recheck proof" } },
+              "device",
+            );
+          yield* service.answer(runId, name, { choice: "accept_local" });
+        }
+        const result = yield* wait("completed");
+        assert.strictEqual(result.status, "completed", result.detail ?? "");
+        assert.deepStrictEqual(
+          calls.filter((step) => step.startsWith("build/integration/implement/")),
+          ["build/integration/implement/3"],
+        );
+        assert.strictEqual((yield* service.get(runId)).steward?.phase, "delivered");
+        assert.strictEqual((yield* service.get(runId)).steward?.lastConsumedSeq, 1);
+      }).pipe(Effect.provide(runtime), Effect.scoped);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "R11: user abort preempts a waiting run with highest priority and never dispatches earlier or later agent steps",
+  () =>
+    Effect.gen(function* () {
+      const dispatchedAgents: Array<string> = [];
+      const { fileSystem, at, runtime, made } = yield* setup({
+        agents: {
+          start: (input) =>
+            Effect.sync(() => {
+              dispatchedAgents.push(input.origin.step);
+              return { threadId: "t-unexpected", turnId: input.key };
+            }),
+          result: () => Effect.succeed({ ending: "completed", detail: "", reply: "unexpected" }),
+          interrupt: () => Effect.succeed("ended" as const),
+        },
+      });
+      yield* fileSystem.writeFileString(
+        at("preempt.ts"),
+        `T3.workflow("chief-steward", { version: 5, implementationDigest: "before", payload: Schema.Struct({}), returns: Schema.String }, () =>
+  Effect.gen(function* () {
+    yield* T3.step("prepare", { returns: Schema.String }, Effect.succeed("prepared"));
+    const decision = yield* T3.ask("recover/build/1", {
+      title: "Recover build?",
+      choices: ["retry_same", "abort"],
+    });
+    if (Option.isNone(decision) || decision.value.choice === "abort") return "aborted";
+    yield* T3.agent("build/implement/1", { brief: "Should never start", project: "p" });
+    return "continued";
+  }),
+);
+`,
+      );
+
+      const started = yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const started = yield* workflows.start(
+          "chief-steward",
+          {},
+          { idempotencyKey: "r11-abort" },
+        );
+        yield* workflows.waitFor(started.runId, (row) => row.status === "waiting");
+        assert.deepStrictEqual(dispatchedAgents, []);
+        return started;
+      }).pipe(Effect.provide(runtime), Effect.scoped);
+
+      const original = yield* fileSystem.readFileString(at("preempt.ts"));
+      yield* fileSystem.writeFileString(at("preempt.ts"), original.replace('"before"', '"after"'));
+      yield* Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        const drift = yield* Effect.flip(workflows.resume(started.runId));
+        assert.include(drift.message, "WORKFLOW_VERSION_DRIFT");
+        yield* workflows.answer(started.runId, "other", { choice: "abort" });
+        assert.strictEqual((yield* workflows.get(started.runId)).run.status, "paused");
+        yield* workflows.answer(started.runId, "recover/build/1", { choice: "abort" });
+        const cancelled = yield* workflows.get(started.runId);
+        assert.strictEqual(cancelled.run.status, "cancelled");
+
+        // Late answer, resume, and sweep must all be no-ops / rejected and dispatch zero agents
+        yield* workflows
+          .answer(started.runId, "recover/build/1", { choice: "retry_same" })
+          .pipe(Effect.ignore);
+        yield* workflows.resume(started.runId).pipe(Effect.ignore);
+        yield* workflows.sweep;
+
+        const final = yield* workflows.get(started.runId);
+        assert.strictEqual(final.run.status, "cancelled");
+        assert.deepStrictEqual(dispatchedAgents, []);
+        assert.isFalse(final.steps.some((step) => step.name === "build/implement/1"));
+      }).pipe(Effect.provide(Layer.effectContext(made)), Effect.scoped);
     }).pipe(
       Effect.provide(NodeServices.layer),
       Effect.scoped,

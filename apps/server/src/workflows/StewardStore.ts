@@ -26,6 +26,7 @@ export type Dispatch = {
   audit: boolean;
   readOnlyVerify?: boolean;
   review?: boolean;
+  development?: string;
   branch?: string;
   turn?: AgentTurn;
   finished?: boolean;
@@ -37,13 +38,75 @@ export interface StewardSliceCheckpoint {
   verifiedContracts: string[];
 }
 
+export interface StewardHostVerified {
+  sha: string;
+  obligationsVerified: boolean;
+  verifiedObligationIds: string[];
+  openSafetyObligationIds: string[];
+}
+
 export interface DevelopmentTime {
   startedAt: number;
   deadline: number;
   adaptive: boolean;
   reviewedAt?: number;
   lastReason?: "progress" | "background";
+  activeElapsedMs?: number;
+  activeStartedAt?: number;
+  pausedAt?: number;
+  remainingMs?: number;
 }
+
+export const activeDevelopmentElapsedMs = (timing: DevelopmentTime, now: number): number => {
+  if (timing.activeElapsedMs !== undefined) {
+    if (timing.activeStartedAt !== undefined && timing.pausedAt === undefined) {
+      return timing.activeElapsedMs + Math.max(0, now - timing.activeStartedAt);
+    }
+    return timing.activeElapsedMs;
+  }
+  if (timing.pausedAt !== undefined) {
+    return Math.max(0, timing.pausedAt - timing.startedAt);
+  }
+  return Math.max(0, now - timing.startedAt);
+};
+
+export const developmentRemainingCapMs = (
+  timing: DevelopmentTime,
+  now: number,
+  limitMs: number,
+): number => Math.max(0, limitMs - activeDevelopmentElapsedMs(timing, now));
+
+export const pauseDevelopmentClock = (timing: DevelopmentTime, now: number): boolean => {
+  if (timing.pausedAt !== undefined) return false;
+  if (timing.activeStartedAt !== undefined) {
+    timing.activeElapsedMs =
+      (timing.activeElapsedMs ?? 0) + Math.max(0, now - timing.activeStartedAt);
+    delete timing.activeStartedAt;
+  } else if (timing.activeElapsedMs === undefined) {
+    timing.activeElapsedMs = Math.max(0, now - timing.startedAt);
+  }
+  timing.pausedAt = now;
+  timing.remainingMs = Math.max(0, timing.deadline - now);
+  return true;
+};
+
+export const resumeDevelopmentClock = (timing: DevelopmentTime, now: number) => {
+  if (timing.pausedAt === undefined) return;
+  timing.activeElapsedMs ??= activeDevelopmentElapsedMs(timing, now);
+  timing.deadline = now + (timing.remainingMs ?? Math.max(0, timing.deadline - timing.pausedAt));
+  timing.activeStartedAt = now;
+  delete timing.pausedAt;
+  delete timing.remainingMs;
+};
+
+export const pauseDevelopmentClocks = (state: StewardState, now: number): boolean => {
+  if (!state.development) return false;
+  let changed = false;
+  for (const timing of Object.values(state.development)) {
+    if (pauseDevelopmentClock(timing, now)) changed = true;
+  }
+  return changed;
+};
 
 export interface StewardState {
   epoch: number;
@@ -69,6 +132,7 @@ export interface StewardState {
   abandoned: string[];
   workspace?: { worktreePath: string; branch: string; projectRoot: string; cleanSha: string };
   tested?: string;
+  hostVerified?: StewardHostVerified;
   audited?: string;
   auditCandidate?: { sha: string; hasOpenSafety: boolean };
   knownSafetyFindingIds?: string[];
@@ -97,7 +161,7 @@ const STEWARD_SLICE_RECOVERY_BUDGET = 4;
 const STEWARD_MAX_RECOVERY_LIMIT = 24;
 
 const v4ScopeOf = (step: string): string | undefined => {
-  const match = /^build\/(slice\/[a-zA-Z0-9-]+|integration)\//.exec(step);
+  const match = /^build\/(slice\/[a-zA-Z0-9_-]+|integration)\//.exec(step);
   return match?.[1]?.toLowerCase();
 };
 
@@ -180,7 +244,7 @@ const interjection = Schema.Struct({
   ),
 });
 
-const applyControl = (
+export const applyControl = (
   state: StewardState,
   control: NonNullable<WorkflowInterjectSignalInput["control"]>,
 ) => {
@@ -266,7 +330,11 @@ export function makeStewardStore(sql: SqlClient.SqlClient, changes: PubSub.PubSu
       WHERE run_id = ${runId} AND ended_at IS NULL AND workflow = 'chief-steward' AND version >= 3`;
           if (!row) return yield* invalid("No active chief-steward@3+ run");
           const state = decodeSteward(row.state_json) as StewardState;
+          const now = yield* Clock.currentTimeMillis;
           const value = yield* update(state);
+          if (state.phase !== "running") {
+            pauseDevelopmentClocks(state, now);
+          }
           const updated = yield* sql`UPDATE workflow_steward SET revision = revision + 1,
       epoch = ${state.epoch}, phase = ${state.phase}, state_json = ${encodeSteward(state)},
       last_consumed_seq = ${state.lastConsumedSeq}, max_received_seq = ${state.maxReceivedSeq}
@@ -340,5 +408,37 @@ export function makeStewardStore(sql: SqlClient.SqlClient, changes: PubSub.PubSu
         state.launchFailures = failures.slice(-20);
       }),
     );
-  return { read, change, receive, drain, exclusive, recordLaunchFailure };
+  const pauseClocks = (runId: string) =>
+    sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const [row] = yield* sql<{ revision: number; epoch: number; state_json: string }>`
+            SELECT revision, epoch, state_json FROM workflow_steward JOIN workflow_runs USING(run_id)
+            WHERE run_id = ${runId} AND ended_at IS NULL AND workflow = 'chief-steward' AND version >= 3`;
+          if (!row) return false;
+          const state = decodeSteward(row.state_json) as StewardState;
+          const now = yield* Clock.currentTimeMillis;
+          if (!pauseDevelopmentClocks(state, now)) return false;
+          yield* sql`UPDATE workflow_steward SET revision = revision + 1,
+            state_json = ${encodeSteward(state)}
+            WHERE run_id = ${runId} AND revision = ${row.revision} AND epoch = ${row.epoch}`;
+          return true;
+        }),
+      )
+      .pipe(
+        Effect.catchTags({ SqlError: Effect.die }),
+        Effect.tap((changed) => (changed ? PubSub.publish(changes, runId) : Effect.void)),
+        Effect.asVoid,
+      );
+  const resumeClock = (runId: string, step: string) =>
+    change(runId, (state) =>
+      Effect.gen(function* () {
+        const timing = state.development?.[step];
+        if (timing && state.phase === "running") {
+          resumeDevelopmentClock(timing, yield* Clock.currentTimeMillis);
+        }
+        return timing;
+      }),
+    );
+  return { read, change, receive, drain, exclusive, recordLaunchFailure, pauseClocks, resumeClock };
 }

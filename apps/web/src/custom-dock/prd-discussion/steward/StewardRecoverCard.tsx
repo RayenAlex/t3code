@@ -29,8 +29,11 @@ import { SeatModelPicker } from "../modals/SeatModelPicker";
 import type { ModelSpec } from "../schemas";
 import {
   classifyStewardFailure,
+  detectStewardFailureClass,
   formatStewardFailureDetail,
   stewardFailureBadgeVariant,
+  stewardFailureClassBadgeVariant,
+  stewardFailureClassLabel,
   stewardFailureKindLabel,
   stripStewardRetrySuffix,
   type StewardFailureDiagnostic,
@@ -38,6 +41,7 @@ import {
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import type { StewardFindingCategory, StewardRecoverQuestionData } from "./stewardSchemas";
 import { isPreflightStepPath, toModelKey } from "./stewardSteps";
+import { allowedRecoveryChoicesForFailureClass } from "../workflow/v5/kernel";
 
 export interface StewardRecoverCardProps {
   readonly environmentId: EnvironmentId;
@@ -117,8 +121,23 @@ export function StewardRecoverCard({
     setWaiveReason("");
   }
 
-  const choices = new Set(readWorkflowQuestion(question).choices.map((choice) => choice.value));
+  const rawChoices = readWorkflowQuestion(question).choices.map((choice) => choice.value);
+  const failureClass = detectStewardFailureClass(data?.failureReason, data?.failureClass);
+  const failureClassAllowed =
+    failureClass !== null ? new Set(allowedRecoveryChoicesForFailureClass(failureClass)) : null;
+  const serverAllowed =
+    data?.allowedActions !== undefined && data.allowedActions.length > 0
+      ? new Set(data.allowedActions)
+      : null;
+  const choices = new Set(
+    rawChoices.filter(
+      (choice) =>
+        (failureClassAllowed === null || failureClassAllowed.has(choice)) &&
+        (serverAllowed === null || serverAllowed.has(choice)),
+    ),
+  );
   const isPreflightRecover =
+    failureClass === "ENVIRONMENT_FAILURE" ||
     choices.has("retry_preflight") ||
     question.name.startsWith("recover/preflight") ||
     (data !== null && isPreflightStepPath(data.failedStepPath)) ||
@@ -301,6 +320,7 @@ export function StewardRecoverCard({
                 : "step_failure"
       }
       data-steward-recover-failure-kind={failureKind !== "other" ? failureKind : undefined}
+      data-steward-recover-failure-class={failureClass ?? undefined}
       className="flex flex-col gap-3.5 rounded-xl border border-warning/45 bg-warning/8 p-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -309,6 +329,14 @@ export function StewardRecoverCard({
           <span>{copy.stewardRecoverHeading.replace("{stage}", stageLabel)}</span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {failureClass !== null && (
+            <Badge
+              variant={stewardFailureClassBadgeVariant(failureClass)}
+              data-steward-failure-class-badge={failureClass}
+            >
+              {stewardFailureClassLabel(failureClass, copy)}
+            </Badge>
+          )}
           {failureKind !== "other" && (
             <Badge
               variant={stewardFailureBadgeVariant(failureKind)}

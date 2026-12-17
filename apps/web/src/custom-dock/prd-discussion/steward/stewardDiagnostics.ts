@@ -12,6 +12,7 @@ import type { useGT } from "gt-react";
 import type { useDockCopy } from "../../host/panelContext";
 import { formatRecoveryFailureReason } from "../execution/recoveryFormatting";
 import { ModelSpec } from "../schemas";
+import type { StewardFailureClass } from "./stewardSchemas";
 import { isPreflightStepPath, parseStewardStepName } from "./stewardSteps";
 
 export type StewardFailureKind =
@@ -316,6 +317,73 @@ export function resolveSwitchedSeatModels(steps: ReadonlyArray<WorkflowStep>): {
   return { coder, auditor };
 }
 
+export function detectStewardFailureClass(
+  detail: string | null | undefined,
+  explicit?: StewardFailureClass | null | undefined,
+): StewardFailureClass | null {
+  if (explicit) return explicit;
+  const text = (detail ?? "").trim();
+  if (text === "") return null;
+  if (/WORKFLOW_VERSION_DRIFT/i.test(text)) return "WORKFLOW_VERSION_DRIFT";
+  if (/USER_CONTROL_INTERRUPT/i.test(text)) return "USER_CONTROL_INTERRUPT";
+  if (
+    /ENVIRONMENT_FAILURE|NOT_A_GIT_REPOSITORY|NO_VALID_BASELINE_COMMIT|WORKTREE_UNAVAILABLE/i.test(
+      text,
+    )
+  ) {
+    return "ENVIRONMENT_FAILURE";
+  }
+  if (/CONFIRMED_REGRESSION/i.test(text)) return "CONFIRMED_REGRESSION";
+  if (/STAGE_PRECONDITION_UNMET/i.test(text)) return "STAGE_PRECONDITION_UNMET";
+  if (/PROTOCOL_SCHEMA_ERROR/i.test(text)) return "PROTOCOL_SCHEMA_ERROR";
+  if (/MISSING_OR_INVALID_EVIDENCE/i.test(text)) return "MISSING_OR_INVALID_EVIDENCE";
+  if (/PRODUCT_VIOLATION/i.test(text)) return "PRODUCT_VIOLATION";
+  return null;
+}
+
+export function stewardFailureClassLabel(
+  failureClass: StewardFailureClass,
+  copy: ReturnType<typeof useDockCopy>,
+): string {
+  switch (failureClass) {
+    case "PRODUCT_VIOLATION":
+      return copy.stewardFailureClassProductViolation;
+    case "MISSING_OR_INVALID_EVIDENCE":
+      return copy.stewardFailureClassMissingEvidence;
+    case "STAGE_PRECONDITION_UNMET":
+      return copy.stewardFailureClassStagePrecondition;
+    case "ENVIRONMENT_FAILURE":
+      return copy.stewardFailureClassEnvironmentFailure;
+    case "PROTOCOL_SCHEMA_ERROR":
+      return copy.stewardFailureClassProtocolSchema;
+    case "CONFIRMED_REGRESSION":
+      return copy.stewardFailureClassConfirmedRegression;
+    case "WORKFLOW_VERSION_DRIFT":
+      return copy.stewardFailureClassVersionDrift;
+    case "USER_CONTROL_INTERRUPT":
+      return copy.stewardFailureClassUserInterrupt;
+  }
+}
+
+export function stewardFailureClassBadgeVariant(
+  failureClass: StewardFailureClass,
+): "destructive" | "error" | "warning" | "secondary" {
+  switch (failureClass) {
+    case "ENVIRONMENT_FAILURE":
+    case "WORKFLOW_VERSION_DRIFT":
+      return "destructive";
+    case "PRODUCT_VIOLATION":
+    case "CONFIRMED_REGRESSION":
+      return "error";
+    case "MISSING_OR_INVALID_EVIDENCE":
+    case "STAGE_PRECONDITION_UNMET":
+    case "PROTOCOL_SCHEMA_ERROR":
+      return "warning";
+    case "USER_CONTROL_INTERRUPT":
+      return "secondary";
+  }
+}
+
 export function stewardFailureKindLabel(
   kind: StewardFailureKind,
   copy: ReturnType<typeof useDockCopy>,
@@ -389,6 +457,9 @@ export function formatStewardStepDisplay(
         break;
       case "build_ce_tests":
         title = copy.stewardBuildStepCeTitle;
+        break;
+      case "build_host_verify":
+        title = copy.stewardBuildStepHostVerifyTitle;
         break;
       case "build_runtime_verify":
         title = copy.stewardBuildStepVerifyTitle;

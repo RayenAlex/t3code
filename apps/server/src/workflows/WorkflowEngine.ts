@@ -48,6 +48,7 @@ import { currentScheduleId } from "./triggers.ts";
 import { constantTimeEquals } from "../scheduledTasks/webhookVerification.ts";
 import {
   answerStamped,
+  definitionDriftReason,
   END_STEP,
   type EngineWorkflow,
   engineTag,
@@ -205,7 +206,10 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     version: Number(row.version),
     title: row.title,
     status: row.status,
-    detail: row.detail,
+    detail:
+      row.definition_digest === null && row.ended_at === null
+        ? [row.detail, "WORKFLOW_DEFINITION_UNBOUND"].filter(Boolean).join(" · ")
+        : row.detail,
     result: row.result_json === null ? null : WorkflowStore.jsonValue(row.result_json),
     pauses: Number(row.pauses),
     retired: row.ended_at === null && !byTag.has(row.engine_tag),
@@ -247,7 +251,26 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   // The engine would replay a paused run for the wake and run its failed step again unasked. The
   // claim keeps the value, and the resume sends it.
   const wake = Effect.fnUntraced(function* (wait: WorkflowStore.WaitRow, value: typeof Woke.Type) {
-    if (resuming.has(wait.run_id) || (yield* store.run(wait.run_id))?.status === "paused") return;
+    if (resuming.has(wait.run_id) || cancelling.has(wait.run_id)) return;
+    const row = yield* store.run(wait.run_id);
+    if (
+      row === undefined ||
+      row.ended_at !== null ||
+      row.status === "cancelled" ||
+      row.status === "paused"
+    ) {
+      return;
+    }
+    const drift = definitionDriftReason(row, definitionByTag.get(row.engine_tag));
+    if (drift !== undefined) {
+      yield* store.runPaused(row.run_id, drift, true);
+      if (isSteward(row)) {
+        yield* store.steward
+          .change(row.run_id, (state) => Effect.sync(() => hold(state, drift)))
+          .pipe(Effect.ignore);
+      }
+      return;
+    }
     // Resumed, but held back until it has its places again: the resume sends the wake.
     if (yield* store.placesReturning(wait.run_id)) return;
     yield* send(wait, value);
@@ -410,6 +433,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
         workflow: definition.name,
         version: definition.version,
         engineTag: engineTag(definition),
+        definitionDigest: definition.digest,
         idempotencyKey: options.idempotencyKey,
         input: payload.input,
         parent: options.parent,
@@ -807,7 +831,17 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     if (engine === undefined) {
       return yield* new WorkflowNotRegisteredError({ workflow: row.engine_tag });
     }
-    if (row.ended_at !== null) return;
+    if (row.ended_at !== null || row.status === "cancelled" || cancelling.has(runId)) return;
+    const drift = definitionDriftReason(row, definitionByTag.get(row.engine_tag));
+    if (drift !== undefined) {
+      yield* store.runPaused(runId, drift, true);
+      if (isSteward(row)) {
+        yield* store.steward
+          .change(runId, (state) => Effect.sync(() => hold(state, drift)))
+          .pipe(Effect.ignore);
+      }
+      return yield* new WorkflowInputError({ problem: drift });
+    }
     holdResuming(runId);
     const resumed = yield* Effect.gen(function* () {
       // Marked first: once the engine is resumed, the step may fail again and pause the run, and
@@ -881,9 +915,26 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 
   /** A run the engine holds as failed while its row says it goes on: paused, after all. */
   const reconcile = Effect.fn("WorkflowEngine.reconcile")(function* (row: WorkflowStore.RunRow) {
-    if (resuming.has(row.run_id)) return;
+    if (
+      resuming.has(row.run_id) ||
+      cancelling.has(row.run_id) ||
+      row.ended_at !== null ||
+      row.status === "cancelled"
+    ) {
+      return;
+    }
     const engine = byTag.get(row.engine_tag);
     if (engine === undefined) return;
+    const drift = definitionDriftReason(row, definitionByTag.get(row.engine_tag));
+    if (drift !== undefined) {
+      yield* store.runPaused(row.run_id, drift, true);
+      if (isSteward(row)) {
+        yield* store.steward
+          .change(row.run_id, (state) => Effect.sync(() => hold(state, drift)))
+          .pipe(Effect.ignore);
+      }
+      return;
+    }
     // Resumed already, and held back until it has its places again or its engine is resumed.
     if (yield* store.placesPending(row.run_id)) return;
     const result = yield* withEngine(engine.poll(row.run_id));
@@ -1492,9 +1543,26 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   });
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
     function* (runId, name, value, answeredBy) {
+      if (cancelling.has(runId)) return;
+      const runRow = yield* store.run(runId);
+      if (runRow === undefined || runRow.ended_at !== null || runRow.status === "cancelled") return;
       const wait = yield* store.waitAt({ runId, wait: name });
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return;
+      if (
+        isSteward(runRow) &&
+        typeof value === "object" &&
+        value !== null &&
+        "choice" in value &&
+        value.choice === "abort"
+      ) {
+        const request = WorkflowStore.jsonValue(wait.request_json) as Record<string, Schema.Json>;
+        if (Array.isArray(request.choices) && request.choices.includes("abort")) {
+          const problem = answerProblem(request, value);
+          if (problem) return yield* new WorkflowInputError({ problem });
+          return yield* cancelRun(runRow, "USER_CONTROL_INTERRUPT", true);
+        }
+      }
       // Named by this asking of the question, so every answer to it is one signal.
       yield* signalWait(
         { runId, wait: name },
