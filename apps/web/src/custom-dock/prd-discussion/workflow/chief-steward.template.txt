@@ -185,7 +185,7 @@ const WORKFLOW_VERSION = 1;
 const WORKFLOW_VERSION_V2 = 2;
 const WORKFLOW_VERSION_V3 = 3;
 const WORKFLOW_VERSION_V4 = 4;
-const CHIEF_STEWARD_TEMPLATE_REVISION = 3;
+const CHIEF_STEWARD_TEMPLATE_REVISION = 4;
 const INTERJECT_CHANNEL_PREFIX = "chief-steward:interject:";
 const VIEW_CHUNK_MAX_JSON_CHARS = 6_500;
 
@@ -5509,6 +5509,7 @@ const StewardFindingOriginSchema = Schema.Literals([
   "missed_critical",
 ]);
 
+const auditClosureRule = '关闭任何既有 finding 必须将 ID 填入 closedFindingIds，并在 findings[] 同时输出同 ID 的完整条目，保留原 category、severity、closeCondition 等必填字段，填写 status="closed"、非空 summary（明确验证通过的结论）和非空 evidence（对应文件、测试或命令实证）。safety_data / safetyProtected 安全项仅填 ID 或缺少上述核销证明，引擎将拒绝关闭。';
 const ModelAuditFindingInputSchema = Schema.Struct({
   id: Schema.String,
   sliceId: Schema.String,
@@ -5522,7 +5523,7 @@ const ModelAuditFindingInputSchema = Schema.Struct({
   openedInRound: Schema.Number,
   closedInRound: Schema.optional(Schema.Number),
   origin: StewardFindingOriginSchema,
-});
+}).annotate({ description: auditClosureRule });
 
 const StewardFindingSchema = Schema.Struct({
   id: Schema.String,
@@ -6539,6 +6540,7 @@ function evaluateAuditVerdictV4(params: {
   readonly openFindings: ReadonlyArray<StewardFindingValue>;
   readonly ledger: ReadonlyArray<StewardFindingValue>;
   readonly closedInThisRound: ReadonlyArray<string>;
+  readonly unprovedSafetyClosedIds: ReadonlyArray<string>;
   readonly deferredFindings: ReadonlyArray<StewardFindingValue>;
   readonly rejectedFormatFindings: ReadonlyArray<StewardFindingValue>;
   readonly advisoryNotes: ReadonlyArray<string>;
@@ -6672,8 +6674,9 @@ function evaluateAuditVerdictV4(params: {
   }
 
   const closedInThisRound: Array<string> = [];
+  const unprovedSafetyClosedIds: Array<string> = [];
   for (const [id, existing] of ledger.entries()) {
-    if (existing.status === "open" && closedIdSet.has(id) && !incomingOpenBlockerIds.has(id)) {
+    if (existing.status === "open" && closedIdSet.has(id)) {
       const existingSafetyHere =
         existing.category === "safety_data" ||
         existing.safetyProtected === true ||
@@ -6681,13 +6684,15 @@ function evaluateAuditVerdictV4(params: {
       const matchingIncoming = incomingById.get(id);
       const hasClosingProof = !existingSafetyHere
         ? true
-        : matchingIncoming !== undefined &&
+        : matchingIncoming?.status === "closed" &&
           String(matchingIncoming.summary ?? "").trim() !== "" &&
           String(matchingIncoming.evidence ?? "").trim() !== "";
       if (!hasClosingProof) {
+        unprovedSafetyClosedIds.push(id);
         incomingOpenBlockerIds.add(id);
         continue;
       }
+      if (incomingOpenBlockerIds.has(id)) continue;
       ledger.set(id, { ...existing, status: "closed", closedInRound: roundNum });
       closedInThisRound.push(id);
     }
@@ -6798,7 +6803,7 @@ function evaluateAuditVerdictV4(params: {
             ...(mergedSafety ? { safetyProtected: true } : {}),
             summary: summary || existing.summary,
             evidence: evidence || existing.evidence,
-            closeCondition: closeCondition || existing.closeCondition,
+            closeCondition: existing.closeCondition.trim() || closeCondition,
             status: "open",
           });
         }
@@ -7129,6 +7134,17 @@ function evaluateAuditVerdictV4(params: {
     });
   }
 
+  for (const id of unprovedSafetyClosedIds) {
+    const finding = ledger.get(id)!;
+    const incoming = incomingById.get(id);
+    if (incoming && incoming.status !== "closed") continue;
+    ledger.set(id, {
+      ...finding,
+      category: "missing_evidence",
+      safetyProtected: true,
+      summary: `终审官声明关闭 [${id}] 但缺少 findings[] 核销证明，已按底线拒绝关闭。`,
+    });
+  }
   let openFindings = [...ledger.values()].filter(
     (item) => item.status === "open" && item.severity === "blocker",
   );
@@ -7209,9 +7225,10 @@ function evaluateAuditVerdictV4(params: {
   const baseline = params.bestSafeBaseline ?? null;
   const isBetterThanBestSafe =
     baseline === null ||
-    score.safetyBlockers < baseline.safetyBlockers ||
-    (score.safetyBlockers === baseline.safetyBlockers &&
-      score.totalOpenBlockers < baseline.totalOpenBlockers);
+    (score.safetyBlockers <= baseline.safetyBlockers &&
+      (score.totalOpenBlockers < baseline.totalOpenBlockers ||
+        (score.totalOpenBlockers === baseline.totalOpenBlockers &&
+          openFindings.every((item) => baseline.openFindings.some((prev) => prev.id === item.id)))));
 
   const trustRegionRegressed =
     params.auditPhase === "recheck" &&
@@ -7232,6 +7249,7 @@ function evaluateAuditVerdictV4(params: {
       openFindings,
       ledger: [...ledger.values()],
       closedInThisRound,
+      unprovedSafetyClosedIds,
       deferredFindings,
       rejectedFormatFindings,
       advisoryNotes,
@@ -7251,6 +7269,7 @@ function evaluateAuditVerdictV4(params: {
       openFindings: [],
       ledger: [...ledger.values()],
       closedInThisRound,
+      unprovedSafetyClosedIds,
       deferredFindings,
       rejectedFormatFindings,
       advisoryNotes,
@@ -7270,6 +7289,7 @@ function evaluateAuditVerdictV4(params: {
       openFindings,
       ledger: [...ledger.values()],
       closedInThisRound,
+      unprovedSafetyClosedIds,
       deferredFindings,
       rejectedFormatFindings,
       advisoryNotes,
@@ -7290,6 +7310,7 @@ function evaluateAuditVerdictV4(params: {
     openFindings,
     ledger: [...ledger.values()],
     closedInThisRound,
+    unprovedSafetyClosedIds,
     deferredFindings,
     rejectedFormatFindings,
     advisoryNotes,
@@ -11713,6 +11734,10 @@ function createChiefStewardWorkflow(
           Effect.gen(function* () {
             let auditResultVal: Record<string, any> | null = null;
             let auditDecision: ReturnType<typeof evaluateAuditVerdictV4> | null = null;
+            let proofRequest: {
+              ids: ReadonlyArray<string>;
+              original: typeof BuildSpecAuditV4OutputSchema.Type;
+            } | null = null;
             let auditContinuation = "";
             let auditAttempts = MAX_RECOVER_PER_STEP;
 
@@ -11756,7 +11781,8 @@ function createChiefStewardWorkflow(
                       .join("\n")
                   : [
                       "【复审模式（auditPhase=recheck · 司法争点限定）】",
-                      `审查范围：① 核销下方 ${priorOpen.length} 条已有 open findings 是否满足各自 closeCondition（已满足的 ID 填入 closedFindingIds）；② 仅检查本轮增量 diff（${params.prevAuditSha ?? params.diffFromSha ?? resolvedBaseRef}..${currentCommitSha}）是否引入回归。`,
+                      `审查范围：① 核销下方 ${priorOpen.length} 条已有 open findings 是否满足各自 closeCondition；② 仅检查本轮增量 diff（${params.prevAuditSha ?? params.diffFromSha ?? resolvedBaseRef}..${currentCommitSha}）是否引入回归。`,
+                      "既有 open finding 初审的 closeCondition 是冻结验收标准。已满足原判据且增量 diff 未引入新回归时必须核销，严禁改写同一 ID 的 closeCondition 追加契约外极端场景。仍未满足时仅更新 evidence 说明残余缺口。",
                       "硬性禁止重启开放式全量探索！findings[].status 仅允许 \"open\" 或 \"closed\"（严禁自填 waived/deferred）；复审仅允许新增 origin=\"regression\" 或 origin=\"missed_critical\"（须为 safety_data 或绑定有效 contractId + 非空 evidence/closeCondition；任何 safety_data 或安全契约违约均强制阻断永不降级）。既有项全关闭且无合法回归时设 verdict=\"approved\"。",
                       priorOpen.length > 0
                         ? `本轮待核销的既有 open findings：\n${formatOpenFindingsBlock(priorOpen)}`
@@ -11802,17 +11828,18 @@ function createChiefStewardWorkflow(
                 coverageNote,
                 uiVisualAuditNote,
                 auditorDiscipline,
+                auditClosureRule,
                 `输出要求：reviewedCommitSha 必须精确等于 ${currentCommitSha}；按 BuildSpecAuditV4OutputSchema 返回结构化 findings、closedFindingIds、advisoryNotes、summary、auditHighlights。`,
               ]
                 .filter(Boolean)
                 .join("\n\n");
 
-              const auditAttempt = (yield* T3.agent.try(
+              let auditAttempt = (yield* T3.agent.try(
                 auditStepName,
                 auditorThread !== undefined
                   ? {
                       thread: auditorThread,
-                      brief: auditBrief,
+                      brief: proofRequest && attempt === 1 ? auditContinuation : auditBrief,
                       timeout: config.agentTimeout,
                       returns: BuildSpecAuditV4OutputSchema,
                     }
@@ -11866,6 +11893,26 @@ function createChiefStewardWorkflow(
                       diffNameOnlyFiles = diffStep.files;
                     }
 
+                    if (proofRequest && attempt === 1) {
+                      const { original, ids } = proofRequest;
+                      const correction: typeof BuildSpecAuditV4OutputSchema.Type = auditAttempt.value;
+                      auditAttempt = {
+                        ...auditAttempt,
+                        value: {
+                          ...original,
+                          findings: [
+                            ...original.findings.filter(
+                              (item) => item.status !== "closed" || !ids.includes(item.id.trim()),
+                            ),
+                            ...correction.findings.filter((item) =>
+                              ids.includes(item.id.trim()) ||
+                              item.status !== "closed" ||
+                              !params.priorFindings.some((prior) => prior.id === item.id.trim()),
+                            ),
+                          ],
+                        },
+                      };
+                    }
                     candidateDecision = evaluateAuditVerdictV4({
                       auditPhase: params.auditPhase,
                       round: params.auditRound,
@@ -11903,9 +11950,18 @@ function createChiefStewardWorkflow(
                 auditFailure === null &&
                 candidateDecision !== null
               ) {
-                auditorThread = auditAttempt.thread;
+                auditorThread = auditAttempt.thread ?? auditorThread;
                 auditorThreadDir = worktreePath;
-                auditResultVal = auditAttempt.value;
+                const ids = candidateDecision.unprovedSafetyClosedIds;
+                if (ids.length > 0 && attempt === 0 && auditorThread !== undefined) {
+                  proofRequest = { ids, original: auditAttempt.value };
+                  auditContinuation = `严格只读，严禁修改文件。仅补齐上次声明关闭的安全项 [${ids.join(", ")}] 的核销证明，不重审其他项。${auditClosureRule} 无法核实时保留 open。若本次无任何未关闭阻断项（含上次已保留的 open 项）则 verdict 填 "approved"，否则填 "blocked"。按 BuildSpecAuditV4OutputSchema 返回，reviewedCommitSha 必须精确等于 ${currentCommitSha}。`;
+                  auditAttempts += 1;
+                  continue;
+                }
+                auditResultVal = ids.length > 0
+                  ? { ...auditAttempt.value, summary: `终审官声明关闭 [${ids.join(", ")}] 但缺少 findings[] 核销证明，已按底线拒绝关闭。${auditAttempt.value.summary}` }
+                  : auditAttempt.value;
                 auditDecision = candidateDecision;
                 break;
               }
@@ -13022,7 +13078,7 @@ function createChiefStewardWorkflow(
             if (auditDecision.action === "evidence_only") {
               sliceLedger = auditDecision.ledger;
               sliceOpenFindings = auditDecision.openFindings;
-              if (auditDecision.isBetterThanBestSafe && currentCommitSha !== null) {
+              if (auditDecision.isBetterThanBestSafe && currentCommitSha !== null && runtimePassedSha === currentCommitSha) {
                 bestSafeBaseline = {
                   sha: currentCommitSha,
                   safetyBlockers: auditDecision.score.safetyBlockers,
@@ -13083,7 +13139,9 @@ function createChiefStewardWorkflow(
                 },
                 auditState: {
                   status: "rework",
-                  summary: "等待只读补证完成后直接复审，不改代码。",
+                  summary: auditDecision.unprovedSafetyClosedIds.length > 0
+                    ? latestAuditSummary
+                    : "等待只读补证完成后直接复审，不改代码。",
                   threadId: auditorThread?.threadId ?? null,
                   modelLabel: formatModelDisplay(auditorModel),
                 },
@@ -13167,7 +13225,7 @@ function createChiefStewardWorkflow(
             if (auditDecision.action !== "trust_region_rollback") {
               sliceLedger = auditDecision.ledger;
               sliceOpenFindings = auditDecision.openFindings;
-              if (auditDecision.isBetterThanBestSafe && currentCommitSha !== null) {
+              if (auditDecision.isBetterThanBestSafe && currentCommitSha !== null && runtimePassedSha === currentCommitSha) {
                 bestSafeBaseline = {
                   sha: currentCommitSha,
                   safetyBlockers: auditDecision.score.safetyBlockers,
@@ -13217,16 +13275,21 @@ function createChiefStewardWorkflow(
                 const limitStepName = guardStepName(
                   `recover/build/slice/${slice.id}/rework-limit/${auditSeq}/${limitAttempt}`,
                 );
+                const resetToBest = bestSafeBaseline !== null &&
+                  bestSafeBaseline.sha !== currentCommitSha &&
+                  (auditDecision.score.safetyBlockers > bestSafeBaseline.safetyBlockers ||
+                    auditDecision.score.totalOpenBlockers > bestSafeBaseline.totalOpenBlockers);
+                const repairSha = resetToBest ? bestSafeBaseline?.sha : currentCommitSha;
                 const limitChoices = [
                   ...(canAddCycle
                     ? [
                         {
                           value: "retry_same",
-                          description: `从最佳安全点 ${(bestSafeBaseline?.sha ?? currentCommitSha ?? "").slice(0, 8)} 原模型定向重攻单点`,
+                          description: `从 ${(repairSha ?? "").slice(0, 8)} 原模型定向重攻单点`,
                         },
                         {
                           value: "switch_model",
-                          description: "更换编码官并从最佳安全点定向重攻单点",
+                          description: `更换编码官并从 ${(repairSha ?? "").slice(0, 8)} 定向重攻单点`,
                           requireReason: true,
                         },
                         {
@@ -13415,7 +13478,7 @@ function createChiefStewardWorkflow(
                     continue;
                   }
                   let skipResetGuidance = "";
-                  if (bestSafeBaseline !== null && bestSafeBaseline.sha !== currentCommitSha) {
+                  if (resetToBest && bestSafeBaseline !== null) {
                     const targetBestSafeSha = bestSafeBaseline.sha;
                     const expectedResetWorktreePath = worktreePath!;
                     const expectedResetBranch = currentBranch;
@@ -13486,7 +13549,7 @@ function createChiefStewardWorkflow(
                     limitErrHint = parsed.err;
                     continue;
                   }
-                  if (bestSafeBaseline !== null && bestSafeBaseline.sha !== currentCommitSha) {
+                  if (resetToBest && bestSafeBaseline !== null) {
                     const targetBestSafeSha = bestSafeBaseline.sha;
                     const expectedResetWorktreePath = worktreePath!;
                     const expectedResetBranch = currentBranch;
@@ -13628,7 +13691,9 @@ function createChiefStewardWorkflow(
                 summary:
                   sliceResetExecuted
                     ? `检测到退化回归，已安全回退至 ${currentCommitSha?.slice(0, 12) ?? ""} 并切换局部修复策略。`
-                    : `切片 ${slice.id.toUpperCase()} 仍有 ${sliceOpenFindings.length} 项未关闭阻断，进入第 ${implRound + 1} 轮信赖域局部修复。`,
+                    : auditDecision.unprovedSafetyClosedIds.length > 0
+                      ? latestAuditSummary
+                      : `切片 ${slice.id.toUpperCase()} 仍有 ${sliceOpenFindings.length} 项未关闭阻断，进入第 ${implRound + 1} 轮信赖域局部修复。`,
                 threadId: auditorThread?.threadId ?? null,
                 modelLabel: formatModelDisplay(auditorModel),
               },
@@ -14284,7 +14349,7 @@ function createChiefStewardWorkflow(
                 if (intDecision.action === "evidence_only") {
                   intLedger = intDecision.ledger;
                   intOpenFindings = intDecision.openFindings;
-                  if (intDecision.isBetterThanBestSafe && currentCommitSha !== null) {
+                  if (intDecision.isBetterThanBestSafe && currentCommitSha !== null && runtimePassedSha === currentCommitSha) {
                     intBestSafe = {
                       sha: currentCommitSha,
                       safetyBlockers: intDecision.score.safetyBlockers,
@@ -14387,7 +14452,7 @@ function createChiefStewardWorkflow(
                 } else {
                   intLedger = intDecision.ledger;
                   intOpenFindings = intDecision.openFindings;
-                  if (intDecision.isBetterThanBestSafe && currentCommitSha !== null) {
+                  if (intDecision.isBetterThanBestSafe && currentCommitSha !== null && runtimePassedSha === currentCommitSha) {
                     intBestSafe = {
                       sha: currentCommitSha,
                       safetyBlockers: intDecision.score.safetyBlockers,

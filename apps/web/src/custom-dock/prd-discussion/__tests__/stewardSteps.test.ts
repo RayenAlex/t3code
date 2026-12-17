@@ -318,7 +318,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       "chief-steward@3",
       "chief-steward@4",
     ]);
-    expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(3);
+    expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(4);
     expect(PRD_DISCUSSION_BUNDLE.targetVersions).toEqual(["prd-discussion@1", "prd-discussion@2"]);
     const installed = {
       directory: "/workflows",
@@ -5349,7 +5349,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     }
 
     expect(internal.WORKFLOW_VERSION_V4).toBe(4);
-    expect(internal.CHIEF_STEWARD_TEMPLATE_REVISION).toBe(3);
+    expect(internal.CHIEF_STEWARD_TEMPLATE_REVISION).toBe(4);
 
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s1/implement/1")).toBe(true);
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s2/ce-tests/1")).toBe(true);
@@ -8863,7 +8863,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
             };
           }
           if (name === "build/integration/spec-audit/3") {
-            // Triggers trust_region_rollback back to SHA_2, exhausting MAX_INTEGRATION_REWORK_ROUNDS (3 > 2)!
             return {
               outcome: "done",
               thread: { threadId: "th-a" },
@@ -8893,22 +8892,21 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
             };
           }
           if (name === "build/integration/evidence-verify/1") {
-            // MUST execute on rolled-back SHA_2 BEFORE seal!
-            expect(currentHeadSha).toBe(SHA_2);
+            expect(currentHeadSha).toBe(SHA_3);
             return {
               outcome: "done",
               thread: { threadId: "th-ev" },
               value: {
-                commitSha: SHA_2,
+                commitSha: SHA_3,
                 workingTreeClean: true,
                 passed: true,
-                summary: "Re-aligned SHA_2 after rollback",
-                scenarioChecks: [{ label: "SHA_2 clean", passed: true }],
+                summary: "Re-aligned SHA_3 after rollback",
+                scenarioChecks: [{ label: "SHA_3 clean", passed: true }],
                 evidenceRecords: [
                   {
                     contractId: "C1",
                     sliceId: "integration",
-                    sha: SHA_2,
+                    sha: SHA_3,
                     method: "unit",
                     passed: true,
                     summary: "C1 green",
@@ -8920,14 +8918,14 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
             };
           }
           if (name === "build/integration/spec-audit/4") {
-            expect(currentHeadSha).toBe(SHA_2);
+            expect(currentHeadSha).toBe(SHA_3);
             return {
               outcome: "done",
               thread: { threadId: "th-a" },
               value: {
                 verdict: "approved",
-                reviewedCommitSha: SHA_2,
-                summary: "Re-aligned SHA_2 with C2 waived",
+                reviewedCommitSha: SHA_3,
+                summary: "Re-aligned SHA_3 with C2 waived",
                 findings: [],
                 closedFindingIds: [],
                 advisoryNotes: [],
@@ -8946,7 +8944,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
           throw new Error(`Unexpected agent in Regression C: ${name}`);
         },
       });
-      expect(resetCalls).toEqual([{ cwd: WT_PATH, sha: SHA_2 }]);
+      expect(resetCalls).toEqual([{ cwd: WT_PATH, sha: SHA_3 }]);
       const intAgentNames = intRealignRun.agentCalls.map((c) => c.name);
       expect(intAgentNames.slice(-2)).toEqual([
         "build/integration/evidence-verify/1",
@@ -8955,10 +8953,10 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       expect(intRealignRun.sealCalls).toEqual([
         {
           op: "seal",
-          sha: SHA_2,
+          sha: SHA_3,
           worktreePath: WT_PATH,
-          runtimeSha: SHA_2,
-          auditSha: SHA_2,
+          runtimeSha: SHA_3,
+          auditSha: SHA_3,
         },
       ]);
 
@@ -10785,7 +10783,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       }> = [];
       let reworkLimitCount = 0;
 
-      const manualResetRun = runV4({
+      const manualScenario: Parameters<typeof runV4>[0] = {
         runId: "v4manrst",
         payload: {
           requirement: "Manual retry_same and switch_model reset failures must enter reset-blocked",
@@ -10890,7 +10888,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
               value: {
                 verdict: "blocked",
                 reviewedCommitSha: currentHeadSha,
-                summary: "Still 1 blocker",
+                summary: "Persistent blocker and later regression",
                 findings: [
                   {
                     id: "F-PERSIST",
@@ -10905,6 +10903,23 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
                     openedInRound: 1,
                     origin: "initial_audit",
                   },
+                  ...(currentHeadSha === SHA_3
+                    ? [
+                        {
+                          id: "F-EXTRA",
+                          sliceId: "s1",
+                          contractId: "C1",
+                          category: "regression",
+                          severity: "blocker",
+                          summary: "New edge case",
+                          evidence: "src/slice1.ts:9",
+                          closeCondition: "Restore validation",
+                          status: "open",
+                          openedInRound: 3,
+                          origin: "regression",
+                        },
+                      ]
+                    : []),
                 ],
                 closedFindingIds: [],
                 advisoryNotes: [],
@@ -10921,7 +10936,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
                 reviewedCommitSha: SHA_5,
                 summary: "Fixed",
                 findings: [],
-                closedFindingIds: ["F-PERSIST"],
+                closedFindingIds: ["F-PERSIST", "F-EXTRA"],
                 advisoryNotes: [],
                 auditHighlights: [],
                 requirementCoverage: [
@@ -10937,20 +10952,182 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
           }
           throw new Error(`Unexpected agent in Subtest B: ${name}`);
         },
-      });
+      };
+      const manualResetRun = runV4(manualScenario);
       expect(manualResetBlockedAsks).toHaveLength(2);
       expect(manualResetBlockedAsks[0]!.name).toContain("retry-bestsafe-");
-      expect(manualResetBlockedAsks[0]!.targetSha).toBe(SHA_1);
+      expect(manualResetBlockedAsks[0]!.targetSha).toBe(SHA_2);
       expect(manualResetBlockedAsks[0]!.choices).toEqual([
         "retry_reset",
         "continue_without_reset",
         "abort",
       ]);
       expect(manualResetBlockedAsks[1]!.name).toContain("switch-bestsafe-");
-      expect(manualResetBlockedAsks[1]!.targetSha).toBe(SHA_1);
+      expect(manualResetBlockedAsks[1]!.targetSha).toBe(SHA_2);
       expect(manualResetBlockedAsks[1]!.body).toContain("工作区路径已变化");
       expect(resetCalls).toHaveLength(0);
       expect(manualResetRun.result.deliveredSha).toBe(SHA_5);
+
+      currentHeadSha = SHA_1;
+      const equalCountRun = runV4({
+        runId: manualScenario.runId,
+        payload: manualScenario.payload,
+        onAsk: (name, opts) => {
+          if (name.startsWith("signoff/")) return { choice: "accept_local" };
+          expect(name).toContain("rework-limit/");
+          expect(opts.data.bestSafeSha).toBe(SHA_2);
+          expect(opts.data.openFindings).toMatchObject([{ id: "F-EXTRA" }]);
+          return currentHeadSha === SHA_3
+            ? { choice: "retry_same" }
+            : { choice: "switch_model", reason: JSON.stringify(altCoderModel) };
+        },
+        onAgent: (name, opts) => {
+          const response = manualScenario.onAgent(name, opts);
+          if (name.endsWith("/spec-audit/3")) {
+            response.value.findings.shift();
+            response.value.closedFindingIds = ["F-PERSIST"];
+          }
+          if (name.endsWith("/spec-audit/4")) response.value.findings = [];
+          return response;
+        },
+      });
+      expect(equalCountRun.result.deliveredSha).toBe(SHA_5);
+      expect(resetCalls).toHaveLength(0);
+
+      for (const supplyProof of [true, false]) {
+        currentHeadSha = SHA_1;
+        const initial = ["01", "02", "03", "04"].map((suffix) => ({
+          id: `S1-R1-${suffix}`,
+          sliceId: "s1",
+          contractId: "C1",
+          category: "safety_data",
+          severity: "blocker",
+          summary: `Data check ${suffix}`,
+          evidence: "src/slice1.ts:5",
+          closeCondition: "Use AUTOINCREMENT and sync schema",
+          status: "open",
+          openedInRound: 1,
+          origin: "initial_audit",
+        }));
+        const remaining = {
+          ...initial[1]!,
+          evidence: "src/slice1.ts:19",
+          closeCondition: "Also validate stable_key",
+        };
+        const claimed = initial.filter((item) => item.id !== remaining.id);
+        const claimedIds = claimed.map((item) => item.id);
+        const proved = claimed.map((item) => ({
+          ...item,
+          status: "closed",
+          summary: "Verified",
+          evidence: "migration.test.ts passed",
+        }));
+        let prompts = 0;
+        const proofRun = runV4({
+          runId: manualScenario.runId,
+          payload: manualScenario.payload,
+          onAsk: (name, opts) => {
+            if (name.startsWith("signoff/")) return { choice: "accept_local" };
+            expect(name).toContain("rework-limit/");
+            expect(opts.data.bestSafeSha).toBe(currentHeadSha);
+            expect(opts.data.openFindings).toMatchObject([
+              {
+                id: remaining.id,
+                closeCondition: initial[1]!.closeCondition,
+                evidence: remaining.evidence,
+              },
+            ]);
+            prompts++;
+            return prompts === 1
+              ? { choice: "retry_same" }
+              : { choice: "switch_model", reason: JSON.stringify(altCoderModel) };
+          },
+          onAgent: (name, opts) => {
+            if (!name.startsWith("build/slice/s1/spec-audit/")) {
+              if (name.endsWith("/implement/3")) {
+                expect(opts.brief).toContain(remaining.id);
+                expect(opts.brief).toContain(initial[1]!.closeCondition);
+                expect(opts.brief).not.toContain("Also validate stable_key");
+                if (supplyProof) {
+                  for (const id of claimedIds) expect(opts.brief).not.toContain(id);
+                } else {
+                  expect(opts.brief).toContain("缺少 findings[] 核销证明");
+                }
+              }
+              if (name.endsWith("/implement/4")) expect(currentHeadSha).toBe(SHA_3);
+              if (name.endsWith("/implement/5")) expect(currentHeadSha).toBe(SHA_4);
+              return manualScenario.onAgent(name, opts);
+            }
+            const retry = name.endsWith("/retry/1");
+            expect(opts.brief).toContain("closedFindingIds");
+            expect(opts.brief).toContain("findings[]");
+            expect(opts.brief).toContain('status="closed"');
+            expect(opts.brief).toContain("非空 summary");
+            expect(opts.brief).toContain("非空 evidence");
+            if (retry) {
+              expect(name).toBe("build/slice/s1/spec-audit/2/retry/1");
+              expect(opts.thread.threadId).toBe("auditor");
+              expect(opts.brief).toContain("严格只读");
+              for (const id of claimedIds) expect(opts.brief).toContain(id);
+              expect(opts.brief).not.toContain(remaining.id);
+            } else if (currentHeadSha === SHA_1) {
+              expect(opts.interactionMode).toBe("plan");
+            } else {
+              expect(opts.brief).toContain("冻结验收标准");
+            }
+            const done = currentHeadSha === SHA_5;
+            const lateProof = currentHeadSha === SHA_3 && !supplyProof;
+            return {
+              outcome: "done",
+              thread: { threadId: "auditor" },
+              value: {
+                reviewedCommitSha: currentHeadSha,
+                verdict: done ? "approved" : "blocked",
+                summary: done ? "Verified" : "Data review",
+                findings: retry
+                  ? supplyProof
+                    ? proved
+                    : []
+                  : currentHeadSha === SHA_1
+                    ? initial
+                    : done
+                      ? [{ ...initial[1], status: "closed" }]
+                      : lateProof
+                        ? [...proved, remaining]
+                        : [remaining],
+                closedFindingIds: done
+                  ? [remaining.id]
+                  : currentHeadSha === SHA_2 || lateProof
+                    ? claimedIds
+                    : [],
+                advisoryNotes: [],
+                auditHighlights: [],
+                requirementCoverage: [
+                  {
+                    goalIndex: 0,
+                    status: "verified",
+                    evidenceFiles: ["src/slice1.ts"],
+                    note: "ok",
+                  },
+                ],
+              },
+            };
+          },
+        });
+        expect(
+          proofRun.steps.filter((name) => name.startsWith("build/slice/s1/spec-audit/")),
+        ).toEqual([
+          "build/slice/s1/spec-audit/1",
+          "build/slice/s1/spec-audit/2",
+          "build/slice/s1/spec-audit/2/retry/1",
+          "build/slice/s1/spec-audit/3",
+          "build/slice/s1/spec-audit/4",
+          "build/slice/s1/spec-audit/5",
+        ]);
+        expect(prompts).toBe(2);
+        expect(resetCalls).toHaveLength(0);
+        expect(proofRun.result.deliveredSha).toBe(SHA_5);
+      }
 
       // Subtest C (P0-B + P1-C diffFromSha + P1-F partial-delivery summary/files/advisory isolation)
       resetCalls.length = 0;
