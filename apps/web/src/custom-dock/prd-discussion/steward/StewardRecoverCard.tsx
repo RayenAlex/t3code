@@ -41,7 +41,7 @@ import {
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import type { StewardFindingCategory, StewardRecoverQuestionData } from "./stewardSchemas";
 import { isPreflightStepPath, toModelKey } from "./stewardSteps";
-import { allowedRecoveryChoicesForFailureClass } from "../workflow/v5/kernel";
+import { allowedRecoveryChoicesForFailureClass } from "../workflow/v6/kernel";
 
 export interface StewardRecoverCardProps {
   readonly environmentId: EnvironmentId;

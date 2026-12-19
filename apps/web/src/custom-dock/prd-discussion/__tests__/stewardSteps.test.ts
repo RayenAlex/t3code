@@ -318,8 +318,9 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       "chief-steward@3",
       "chief-steward@4",
       "chief-steward@5",
+      "chief-steward@6",
     ]);
-    expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(5);
+    expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(6);
     expect(PRD_DISCUSSION_BUNDLE.targetVersions).toEqual(["prd-discussion@1", "prd-discussion@2"]);
     const installed = {
       directory: "/workflows",
@@ -403,6 +404,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         readonly default: ReadonlyArray<{ readonly name: string; readonly version: number }>;
         readonly __chiefStewardInternal: Record<string, any>;
         readonly __chiefStewardV5Internal: Record<string, any>;
+        readonly __chiefStewardV6Internal: Record<string, any>;
       };
 
       expect(registeredWorkflows).toEqual([
@@ -411,6 +413,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         { name: "chief-steward", version: 3 },
         { name: "chief-steward", version: 4 },
         { name: "chief-steward", version: 5 },
+        { name: "chief-steward", version: 6 },
       ]);
       expect(evaluated.default.map((d) => `${d.name}@${d.version}`)).toEqual([
         "chief-steward@1",
@@ -418,6 +421,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         "chief-steward@3",
         "chief-steward@4",
         "chief-steward@5",
+        "chief-steward@6",
       ]);
 
       const internal = evaluated.__chiefStewardInternal;
@@ -433,6 +437,9 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         expect(() => Schema.toJsonSchemaDocument(schema as Schema.Top)).not.toThrow();
       }
       for (const schema of Object.values(evaluated.__chiefStewardV5Internal.schemas)) {
+        expect(() => Schema.toJsonSchemaDocument(schema as Schema.Top)).not.toThrow();
+      }
+      for (const schema of Object.values(evaluated.__chiefStewardV6Internal.schemas)) {
         expect(() => Schema.toJsonSchemaDocument(schema as Schema.Top)).not.toThrow();
       }
     } finally {
@@ -5356,7 +5363,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     }
 
     expect(internal.WORKFLOW_VERSION_V4).toBe(4);
-    expect(internal.CHIEF_STEWARD_TEMPLATE_REVISION).toBe(5);
+    expect(internal.CHIEF_STEWARD_TEMPLATE_REVISION).toBe(6);
 
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s1/implement/1")).toBe(true);
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s2/ce-tests/1")).toBe(true);

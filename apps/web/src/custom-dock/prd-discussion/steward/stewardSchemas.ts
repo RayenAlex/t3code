@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { ModelSpec } from "../schemas";
 
 export const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
-export const CHIEF_STEWARD_LATEST_VERSION = 5;
+export const CHIEF_STEWARD_LATEST_VERSION = 6;
 export const CHIEF_STEWARD_TEAM_CONFIG_KEY = "chief-steward/team-config/default";
 
 export const StewardFailureClass = Schema.Literals([

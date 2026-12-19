@@ -10,6 +10,9 @@ import prdDiscussionWorkflowTemplate from "./prd-discussion.template.txt?raw";
 import chiefStewardV5HostVerifierRaw from "./v5/hostVerifier.ts?raw";
 import chiefStewardV5KernelRaw from "./v5/kernel.ts?raw";
 import chiefStewardV5OrchestratorTemplate from "./v5/chiefStewardV5.template.txt?raw";
+import chiefStewardV6HostVerifierRaw from "./v6/hostVerifier.ts?raw";
+import chiefStewardV6KernelRaw from "./v6/kernel.ts?raw";
+import chiefStewardV6OrchestratorTemplate from "./v6/chiefStewardV6.template.txt?raw";
 
 export interface BundledWorkflowSpec {
   readonly id: string;
@@ -76,14 +79,14 @@ function stripModuleSyntaxForInlineBundle(rawTs: string): string {
     .trim();
 }
 
-function buildChiefStewardV5Section(kernel: string): string {
-  const kernelBody = stripModuleSyntaxForInlineBundle(kernel);
+function buildChiefStewardV5Section(): string {
+  const kernelBody = stripModuleSyntaxForInlineBundle(chiefStewardV5KernelRaw);
   const verifierBody = stripModuleSyntaxForInlineBundle(chiefStewardV5HostVerifierRaw);
   const orchestratorBody = chiefStewardV5OrchestratorTemplate.replace(/\r\n/g, "\n").trim();
   return [
     "// --- chief-steward@5 (isolated module; v1-v4 above remain frozen) ---",
     "const __chiefStewardV5Module = (() => {",
-    `const implementationDigest = "${workflowSourceHash(kernel + chiefStewardV5HostVerifierRaw + chiefStewardV5OrchestratorTemplate)}";`,
+    `const implementationDigest = "${workflowSourceHash(chiefStewardV5KernelRaw + chiefStewardV5HostVerifierRaw + chiefStewardV5OrchestratorTemplate)}";`,
     kernelBody,
     verifierBody,
     orchestratorBody,
@@ -94,9 +97,27 @@ function buildChiefStewardV5Section(kernel: string): string {
   ].join("\n\n");
 }
 
+function buildChiefStewardV6Section(kernel: string): string {
+  const kernelBody = stripModuleSyntaxForInlineBundle(kernel);
+  const verifierBody = stripModuleSyntaxForInlineBundle(chiefStewardV6HostVerifierRaw);
+  const orchestratorBody = chiefStewardV6OrchestratorTemplate.replace(/\r\n/g, "\n").trim();
+  return [
+    "// --- chief-steward@6 (isolated module; v1-v5 above remain frozen) ---",
+    "const __chiefStewardV6Module = (() => {",
+    `const implementationDigest = "${workflowSourceHash(kernel + chiefStewardV6HostVerifierRaw + chiefStewardV6OrchestratorTemplate)}";`,
+    kernelBody,
+    verifierBody,
+    orchestratorBody,
+    "  return { chiefStewardV6, __chiefStewardV6Internal };",
+    "})();",
+    "const chiefStewardV6 = __chiefStewardV6Module.chiefStewardV6;",
+    "export const __chiefStewardV6Internal = __chiefStewardV6Module.__chiefStewardV6Internal;",
+  ].join("\n\n");
+}
+
 export function buildChiefStewardWorkflowSource(
   template: string,
-  kernel = chiefStewardV5KernelRaw,
+  kernel = chiefStewardV6KernelRaw,
 ): string {
   let built = template;
   for (const [placeholder, rawMarkdown] of PROMPT_PACK_PLACEHOLDERS) {
@@ -109,12 +130,12 @@ export function buildChiefStewardWorkflowSource(
   built = replaceTemplatePlaceholderOnce(
     built,
     "const CHIEF_STEWARD_TEMPLATE_REVISION = 4;",
-    "const CHIEF_STEWARD_TEMPLATE_REVISION = 5;",
+    "const CHIEF_STEWARD_TEMPLATE_REVISION = 6;",
   );
   built = replaceTemplatePlaceholderOnce(
     built,
     "export default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4];",
-    `${buildChiefStewardV5Section(kernel)}\n\nexport default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4, chiefStewardV5];`,
+    `${buildChiefStewardV5Section()}\n\n${buildChiefStewardV6Section(kernel)}\n\nexport default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4, chiefStewardV5, chiefStewardV6];`,
   );
   return built;
 }
@@ -126,6 +147,7 @@ const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = [
   "chief-steward@3",
   "chief-steward@4",
   "chief-steward@5",
+  "chief-steward@6",
 ];
 export const CHIEF_STEWARD_WORKFLOW_SOURCE = buildChiefStewardWorkflowSource(
   chiefStewardWorkflowTemplate,

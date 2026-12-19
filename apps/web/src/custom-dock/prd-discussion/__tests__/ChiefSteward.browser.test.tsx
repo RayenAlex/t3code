@@ -681,6 +681,7 @@ function resetTestEnv(): Disposable {
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
+      { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
     ],
     runs: [],
     questions: [],
@@ -822,18 +823,19 @@ describe("Chief Steward Workbench", () => {
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
         .replace(
           "{versions}",
-          "chief-steward@1, chief-steward@2, chief-steward@3, chief-steward@4, chief-steward@5",
+          "chief-steward@1, chief-steward@2, chief-steward@3, chief-steward@4, chief-steward@5, chief-steward@6",
         ),
     );
 
     hoisted.snapshot = {
       ...hoisted.snapshot,
       workflows: [
-        ...hoisted.snapshot.workflows,
+        { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
       ],
     };
     await refresh();
@@ -847,7 +849,7 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         ...hoisted.snapshot.workflows,
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
       ],
     };
     await refresh();
@@ -1025,7 +1027,7 @@ describe("Chief Steward Workbench", () => {
     expect(inputsOf("start")).toEqual([
       {
         workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-        version: 5,
+        version: 6,
         idempotencyKey: expect.any(String),
         input: {
           requirement: REQUIREMENT,
@@ -2487,7 +2489,7 @@ describe("Chief Steward Workbench", () => {
     expect(draftState?.prompt).toContain("chief-steward/9a27e00a25b4");
   });
 
-  it("launches chief-steward@5 with explicit fastMode and optional heterogeneous backup candidates", async () => {
+  it("launches chief-steward@6 with explicit fastMode and optional heterogeneous backup candidates", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();
     hoisted.projects = [
@@ -2543,7 +2545,7 @@ describe("Chief Steward Workbench", () => {
     await expect.element(goalInput()).toHaveValue("");
     expect(inputsOf("start")[0]).toEqual({
       workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-      version: 5,
+      version: 6,
       idempotencyKey: expect.any(String),
       input: {
         requirement: "Fast mode with heterogeneous backup",
@@ -2567,7 +2569,7 @@ describe("Chief Steward Workbench", () => {
     await expect.element(goalInput()).toHaveValue("");
     expect(inputsOf("start")[1]).toEqual({
       workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-      version: 5,
+      version: 6,
       idempotencyKey: expect.any(String),
       input: {
         requirement: "Standard mode without backup pool",
@@ -2860,6 +2862,19 @@ describe("Chief Steward Workbench", () => {
           .replace("{pending}", "1"),
       );
     expect(signals().at(-1)!.control).toBeUndefined();
+
+    setScene({
+      run: makeRun("cancelled", { version: 3, endedAt: T1 }),
+      steps: buildSteps,
+      steward: statusOf("paused", 7, { lastConsumedSeq: 7, maxReceivedSeq: 8 }),
+    });
+    await refresh();
+    expect(controlBar().querySelector('[data-steward-control-phase="paused"]')).toBeNull();
+    expect(textOf(controlBar().querySelector('[data-steward-control-phase="cancelled"]'))).toBe(
+      enCopy.stewardStatusCancelled,
+    );
+    expect(controlBar().querySelector("[data-steward-control-action]")).toBeNull();
+    expect(controlBar().querySelector("[data-steward-control-worktree]")).toBeNull();
   });
 
   it("surfaces unverified-workspace diagnostics on paused/cancelled v3 runs, preserves started coder threads for handoff without binding unstarted retries, and respects v3 trusted worktree", async () => {
@@ -3335,10 +3350,10 @@ describe("Chief Steward Workbench", () => {
     expect(screen.container.querySelector("[data-steward-failure-diagnostic]")).toBeNull();
   });
 
-  it("keeps compact update entry when installed, hits diff confirm inside fullscreen shell for v5 same-version updates, and rejects v6 downgrades", async () => {
+  it("keeps compact update entry when installed, hits diff confirm inside fullscreen shell for v6 same-version updates, and rejects v7 downgrades", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();
-    const oldV5Source = `${CHIEF_STEWARD_WORKFLOW_SOURCE}\n// older-v5-template-marker\n`;
+    const oldV6Source = `${CHIEF_STEWARD_WORKFLOW_SOURCE}\n// older-v6-template-marker\n`;
     hoisted.projects = [
       {
         id: PROJECT_ID,
@@ -3353,7 +3368,7 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: oldV5Source,
+          source: oldV6Source,
           workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
           problems: [],
         },
@@ -3383,10 +3398,10 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
       .toBeVisible();
     expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
-      enCopy.prdInstallVersionInstalled.replace("{version}", "v5"),
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v6"),
     );
     expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
-      enCopy.prdInstallVersionBundled.replace("{version}", "v5"),
+      enCopy.prdInstallVersionBundled.replace("{version}", "v6"),
     );
     await expect
       .element(must(screen.container.querySelector("[data-prd-same-version-update]")))
@@ -3407,9 +3422,9 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(diffDialog())).toContain(
       enCopy.prdDiffSubtitle
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
-        .replace("{version}", "v5"),
+        .replace("{version}", "v6"),
     );
-    expect(textOf(diffDialog())).toContain("older-v5-template-marker");
+    expect(textOf(diffDialog())).toContain("older-v6-template-marker");
 
     const confirmBtn = must(
       diffDialog().querySelector<HTMLButtonElement>("[data-prd-diff-confirm]"),
@@ -3431,7 +3446,7 @@ describe("Chief Steward Workbench", () => {
       {
         name: CHIEF_STEWARD_BUNDLE.filename,
         source: CHIEF_STEWARD_WORKFLOW_SOURCE,
-        expectedSourceSha256: workflowSourceHash(oldV5Source),
+        expectedSourceSha256: workflowSourceHash(oldV6Source),
       },
     ]);
     expect(screen.container.querySelector("[data-prd-same-version-update]")).toBeNull();
@@ -3457,7 +3472,7 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 7, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
@@ -3466,8 +3481,8 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// future chief-steward@6 definition\n",
-          workflows: ["chief-steward@6"],
+          source: "// future chief-steward@7 definition\n",
+          workflows: ["chief-steward@7"],
           problems: [],
         },
       ],
@@ -3483,10 +3498,10 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector("[data-steward-client-outdated-badge]")))
       .toBeVisible();
     expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
-      enCopy.prdInstallVersionInstalled.replace("{version}", "v6"),
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v7"),
     );
     expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
-      enCopy.prdInstallVersionBundled.replace("{version}", "v5"),
+      enCopy.prdInstallVersionBundled.replace("{version}", "v6"),
     );
     await expect
       .element(must(screen.container.querySelector("[data-prd-newer-version-badge]")))
@@ -3516,6 +3531,7 @@ describe("Chief Steward Workbench", () => {
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 7, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
@@ -3524,7 +3540,7 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// future chief-steward@6 alongside v5\n",
+          source: "// future chief-steward@7 alongside v6\n",
           workflows: [
             "chief-steward@1",
             "chief-steward@2",
@@ -3532,6 +3548,7 @@ describe("Chief Steward Workbench", () => {
             "chief-steward@4",
             "chief-steward@5",
             "chief-steward@6",
+            "chief-steward@7",
           ],
           problems: [],
         },
@@ -3568,7 +3585,7 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: oldV5Source,
+          source: oldV6Source,
           workflows: [...CHIEF_STEWARD_BUNDLE.targetVersions],
           problems: [],
         },
@@ -3586,8 +3603,8 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// upgraded concurrently to v6\n",
-          workflows: ["chief-steward@6"],
+          source: "// upgraded concurrently to v7\n",
+          workflows: ["chief-steward@7"],
           problems: [],
         },
       ],

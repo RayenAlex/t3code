@@ -319,13 +319,30 @@ export function StewardTalkBar({
     setControlFeedback({ kind: result.value.delivery });
   };
 
+  const endedNonDelivered = runEnded && effectiveSteward?.phase !== "delivered";
   const phaseInfo =
-    effectiveSteward !== null ? stewardPhaseBadgeInfo(effectiveSteward.phase, copy) : null;
+    effectiveSteward !== null
+      ? endedNonDelivered
+        ? {
+            label: runStatus === "completed" ? copy.stewardStatusDone : copy.stewardStatusCancelled,
+            variant: (runStatus === "completed" ? "success" : "secondary") as
+              | "success"
+              | "secondary",
+          }
+        : stewardPhaseBadgeInfo(effectiveSteward.phase, copy)
+      : null;
+  const controlPhaseAttr =
+    effectiveSteward === null
+      ? undefined
+      : endedNonDelivered
+        ? (runStatus ?? "ended")
+        : effectiveSteward.phase;
   const receiptText = effectiveSteward !== null ? formatReceiptCopy(effectiveSteward, copy) : null;
   const controlReason = effectiveSteward?.reason?.trim() ?? "";
   const controlFailureKind = controlReason !== "" ? classifyStewardFailure(controlReason) : "other";
   const controlWorktreePath =
     effectiveSteward !== null &&
+    !runEnded &&
     (effectiveSteward.phase === "takeover" ||
       effectiveSteward.phase === "paused" ||
       effectiveSteward.phase === "awaiting_human")
@@ -348,7 +365,7 @@ export function StewardTalkBar({
             <Badge
               size="sm"
               variant={phaseInfo.variant}
-              data-steward-control-phase={effectiveSteward.phase}
+              data-steward-control-phase={controlPhaseAttr}
             >
               {phaseInfo.label}
             </Badge>
