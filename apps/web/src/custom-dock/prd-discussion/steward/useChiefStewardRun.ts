@@ -246,7 +246,15 @@ function derivePhase(params: {
   readonly prototypeSkipped: boolean;
   readonly designSkipped: boolean;
 }): StewardRunPhase {
-  if (params.run.status === "completed") return "done";
+  if (params.run.status === "completed") {
+    if (
+      params.report?.deliveryOutcome === "partial" ||
+      params.report?.deliveryOutcome === "blocked"
+    ) {
+      return "report";
+    }
+    return "done";
+  }
   if (params.run.status === "cancelled" || params.run.status === "stopped") {
     return "cancelled";
   }
@@ -667,8 +675,10 @@ function parseChiefStewardRunDetail(input: {
       seatId: "steward",
       modelLabel: formatModelShortLabel(effectiveTeam.steward, copy.stewardConfigModelPlaceholder),
       status:
-        phase === "done"
-          ? "done"
+        phase === "done" || (runEnded && phase === "report")
+          ? report?.deliveryOutcome === "blocked"
+            ? "failed"
+            : "done"
           : activeGate !== null
             ? "waiting_user"
             : stewardRunning
@@ -677,7 +687,7 @@ function parseChiefStewardRunDetail(input: {
                 ? "failed"
                 : "running",
       doing:
-        phase === "done"
+        phase === "done" || (runEnded && phase === "report")
           ? copy.stewardRosterDoingStewardDone
           : activeGate !== null
             ? copy.stewardRosterDoingStewardWaiting

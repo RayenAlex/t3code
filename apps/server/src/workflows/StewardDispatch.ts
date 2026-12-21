@@ -72,22 +72,29 @@ export interface StewardStepClassification {
   readonly development: string | undefined;
 }
 
+const STEWARD_STEP_ATTEMPT_SUFFIX_RE = /(?:\/(?:retry|superseded)\/\d+)+$/;
+const stripStewardStepAttemptSuffix = (step: string) =>
+  step.replace(STEWARD_STEP_ATTEMPT_SUFFIX_RE, "");
+
 export const developmentStep = (step: string) => {
-  const logical = step.replace(/\/retry\/\d+$/, "");
+  const logical = stripStewardStepAttemptSuffix(step);
   return STEWARD_DEVELOPMENT_PATTERN.test(logical) ? logical : undefined;
 };
 
 export const classifyStewardStep = (step: string): StewardStepClassification => {
-  const preflight = step.startsWith("preflight/");
-  const readOnlyVerify = STEWARD_READ_ONLY_VERIFY_PATTERN.test(step);
+  const normalized = stripStewardStepAttemptSuffix(step);
+  const preflight = normalized.startsWith("preflight/");
+  const readOnlyVerify = STEWARD_READ_ONLY_VERIFY_PATTERN.test(normalized);
   const audit =
-    !readOnlyVerify && (STEWARD_AUDIT_PATTERN.test(step) || step.startsWith("build/spec-audit/"));
-  const writer = !audit && !readOnlyVerify && step.startsWith("build/");
-  const review = step.startsWith("development-review/");
+    !readOnlyVerify &&
+    (STEWARD_AUDIT_PATTERN.test(normalized) || normalized.startsWith("build/spec-audit/"));
+  const writer = !audit && !readOnlyVerify && normalized.startsWith("build/");
+  const review = normalized.startsWith("development-review/");
   const runtimeVerify =
     writer &&
-    (STEWARD_RUNTIME_VERIFY_PATTERN.test(step) || step.startsWith("build/runtime-verify/"));
-  const development = writer ? developmentStep(step) : undefined;
+    (STEWARD_RUNTIME_VERIFY_PATTERN.test(normalized) ||
+      normalized.startsWith("build/runtime-verify/"));
+  const development = writer ? developmentStep(normalized) : undefined;
   return {
     audit,
     readOnlyVerify,
@@ -360,9 +367,10 @@ const recoverWorkspaceFromOwnedThreads = Effect.fn("Steward.recoverWorkspace")(f
 });
 
 export function chargeRecovery(state: StewardState, step: string) {
-  const logical = step
-    .replace(/\/retry\/\d+$/, "")
-    .replace(STEWARD_LOGICAL_RUNTIME_VERIFY_PATTERN, "$1");
+  const logical = stripStewardStepAttemptSuffix(step).replace(
+    STEWARD_LOGICAL_RUNTIME_VERIFY_PATTERN,
+    "$1",
+  );
   const used = state.retries[logical] ?? 0;
   const limit = stewardRecoveryLimit(state, step);
   if (state.spent >= limit || used >= 2 || state.stalled >= 3) {
@@ -736,9 +744,10 @@ export const startSteward = Effect.fn("Steward.start")(function* (
         }
         return yield* invalid("Insufficient time for model recovery");
       }
-      const logicalRetryKey = step
-        .replace(/\/retry\/\d+$/, "")
-        .replace(STEWARD_LOGICAL_RUNTIME_VERIFY_PATTERN, "$1");
+      const logicalRetryKey = stripStewardStepAttemptSuffix(step).replace(
+        STEWARD_LOGICAL_RUNTIME_VERIFY_PATTERN,
+        "$1",
+      );
       let chargedRecoveryHere = false;
       let priorDevelopmentTiming: DevelopmentTime | undefined;
       const reserved = yield* store.steward.change(runId, (state) =>

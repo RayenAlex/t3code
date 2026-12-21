@@ -148,6 +148,53 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       checkpointId: "signoff/1/final",
       k: 2,
     });
+    expect(parseStewardStepName("align/brief/1/superseded/1")).toEqual({
+      kind: "align_brief",
+      round: 1,
+      retryAttempt: 0,
+    });
+    expect(parseStewardStepName("build/implement/1/superseded/1")).toEqual({
+      kind: "build_implement",
+      cycle: 1,
+      retryAttempt: 0,
+    });
+    expect(parseStewardStepName("build/implement/1/retry/2/superseded/1")).toEqual({
+      kind: "build_implement",
+      cycle: 1,
+      retryAttempt: 2,
+    });
+    expect(parseStewardStepName("build/host-verify/1/superseded/1")).toEqual({
+      kind: "build_host_verify",
+      cycle: 1,
+      retryAttempt: 0,
+    });
+    expect(parseStewardStepName("build/evidence-verify/1/superseded/1")).toEqual({
+      kind: "build_evidence_verify",
+      cycle: 1,
+      retryAttempt: 0,
+    });
+    expect(parseStewardStepName("build/spec-audit/1/superseded/1")).toEqual({
+      kind: "build_spec_audit",
+      cycle: 1,
+      retryAttempt: 0,
+    });
+    expect(parseStewardStepName("build/integration/spec-audit/1/superseded/1")).toEqual({
+      kind: "build_spec_audit",
+      integration: true,
+      cycle: 1,
+      retryAttempt: 0,
+    });
+    expect(parseStewardStepName("build/slice/S1/spec-audit/1/superseded/1")).toEqual({
+      kind: "build_spec_audit",
+      sliceId: "S1",
+      cycle: 1,
+      retryAttempt: 0,
+    });
+    expect(parseStewardStepName("recover/build/implement/1/superseded/1/1")).toEqual({
+      kind: "recover",
+      failedStepPath: "build/implement/1/superseded/1",
+      k: 1,
+    });
 
     expect(() => formatRecoverStep("", 1)).toThrow();
     expect(() => formatRecoverStep("build/implement/1", 0)).toThrow();
@@ -319,8 +366,9 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       "chief-steward@4",
       "chief-steward@5",
       "chief-steward@6",
+      "chief-steward@7",
     ]);
-    expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(6);
+    expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(7);
     expect(PRD_DISCUSSION_BUNDLE.targetVersions).toEqual(["prd-discussion@1", "prd-discussion@2"]);
     const installed = {
       directory: "/workflows",
@@ -414,6 +462,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         { name: "chief-steward", version: 4 },
         { name: "chief-steward", version: 5 },
         { name: "chief-steward", version: 6 },
+        { name: "chief-steward", version: 7 },
       ]);
       expect(evaluated.default.map((d) => `${d.name}@${d.version}`)).toEqual([
         "chief-steward@1",
@@ -422,6 +471,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         "chief-steward@4",
         "chief-steward@5",
         "chief-steward@6",
+        "chief-steward@7",
       ]);
 
       const internal = evaluated.__chiefStewardInternal;
@@ -5363,7 +5413,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     }
 
     expect(internal.WORKFLOW_VERSION_V4).toBe(4);
-    expect(internal.CHIEF_STEWARD_TEMPLATE_REVISION).toBe(6);
+    expect(internal.CHIEF_STEWARD_TEMPLATE_REVISION).toBe(7);
 
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s1/implement/1")).toBe(true);
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s2/ce-tests/1")).toBe(true);

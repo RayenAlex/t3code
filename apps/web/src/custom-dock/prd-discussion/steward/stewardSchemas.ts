@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 import { ModelSpec } from "../schemas";
 
 export const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
-export const CHIEF_STEWARD_LATEST_VERSION = 6;
+export const CHIEF_STEWARD_LATEST_VERSION = 7;
 export const CHIEF_STEWARD_TEAM_CONFIG_KEY = "chief-steward/team-config/default";
 
 export const StewardFailureClass = Schema.Literals([
@@ -553,10 +553,20 @@ export const StewardUiVisualCheckStatus = Schema.Literals([
 ]);
 export type StewardUiVisualCheckStatus = typeof StewardUiVisualCheckStatus.Type;
 
+export const StewardDeliveryOutcome = Schema.Literals([
+  "verified",
+  "partial",
+  "blocked",
+  "delivered",
+]);
+export type StewardDeliveryOutcome = typeof StewardDeliveryOutcome.Type;
+
 export const StewardReportViewPayload = Schema.Struct({
   cycle: Schema.Number,
   allPassed: Schema.Boolean,
   delivered: Schema.Boolean,
+  deliveryOutcome: Schema.optional(StewardDeliveryOutcome),
+  summary: Schema.optional(Schema.String),
   deliveredSha: Schema.NullOr(Schema.String),
   commitSha: Schema.optional(Schema.NullOr(Schema.String)),
   worktreePath: Schema.NullOr(Schema.String),
@@ -757,6 +767,7 @@ export const StewardRunResult = Schema.Struct({
   baseCommitSha: Schema.optional(Schema.NullOr(Schema.String)),
   effectiveTier: Schema.optional(StewardTier),
   auditMode: Schema.optional(StewardAuditMode),
+  deliveryOutcome: Schema.optional(StewardDeliveryOutcome),
   partialDelivery: Schema.optional(Schema.Boolean),
   completedSlices: Schema.optional(Schema.Array(StewardCompletedSliceRef)),
   waivedContracts: Schema.optional(Schema.Array(Schema.String)),

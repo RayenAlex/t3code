@@ -682,6 +682,7 @@ function resetTestEnv(): Disposable {
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
+      { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 7, triggers: [] },
     ],
     runs: [],
     questions: [],
@@ -823,7 +824,7 @@ describe("Chief Steward Workbench", () => {
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
         .replace(
           "{versions}",
-          "chief-steward@1, chief-steward@2, chief-steward@3, chief-steward@4, chief-steward@5, chief-steward@6",
+          "chief-steward@1, chief-steward@2, chief-steward@3, chief-steward@4, chief-steward@5, chief-steward@6, chief-steward@7",
         ),
     );
 
@@ -836,6 +837,7 @@ describe("Chief Steward Workbench", () => {
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 4, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
       ],
     };
     await refresh();
@@ -849,7 +851,7 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         ...hoisted.snapshot.workflows,
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 7, triggers: [] },
       ],
     };
     await refresh();
@@ -1027,7 +1029,7 @@ describe("Chief Steward Workbench", () => {
     expect(inputsOf("start")).toEqual([
       {
         workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-        version: 6,
+        version: 7,
         idempotencyKey: expect.any(String),
         input: {
           requirement: REQUIREMENT,
@@ -2489,7 +2491,7 @@ describe("Chief Steward Workbench", () => {
     expect(draftState?.prompt).toContain("chief-steward/9a27e00a25b4");
   });
 
-  it("launches chief-steward@6 with explicit fastMode and optional heterogeneous backup candidates", async () => {
+  it("launches chief-steward@7 with explicit fastMode and optional heterogeneous backup candidates", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();
     hoisted.projects = [
@@ -2545,7 +2547,7 @@ describe("Chief Steward Workbench", () => {
     await expect.element(goalInput()).toHaveValue("");
     expect(inputsOf("start")[0]).toEqual({
       workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-      version: 6,
+      version: 7,
       idempotencyKey: expect.any(String),
       input: {
         requirement: "Fast mode with heterogeneous backup",
@@ -2569,7 +2571,7 @@ describe("Chief Steward Workbench", () => {
     await expect.element(goalInput()).toHaveValue("");
     expect(inputsOf("start")[1]).toEqual({
       workflow: CHIEF_STEWARD_WORKFLOW_NAME,
-      version: 6,
+      version: 7,
       idempotencyKey: expect.any(String),
       input: {
         requirement: "Standard mode without backup pool",
@@ -3398,10 +3400,10 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector("[data-steward-installer-compact]")))
       .toBeVisible();
     expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
-      enCopy.prdInstallVersionInstalled.replace("{version}", "v6"),
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v7"),
     );
     expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
-      enCopy.prdInstallVersionBundled.replace("{version}", "v6"),
+      enCopy.prdInstallVersionBundled.replace("{version}", "v7"),
     );
     await expect
       .element(must(screen.container.querySelector("[data-prd-same-version-update]")))
@@ -3422,7 +3424,7 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(diffDialog())).toContain(
       enCopy.prdDiffSubtitle
         .replace("{file}", CHIEF_STEWARD_BUNDLE.filename)
-        .replace("{version}", "v6"),
+        .replace("{version}", "v7"),
     );
     expect(textOf(diffDialog())).toContain("older-v6-template-marker");
 
@@ -3472,17 +3474,17 @@ describe("Chief Steward Workbench", () => {
       ...hoisted.snapshot,
       workflows: [
         { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
-        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 7, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 8, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
       ...emptyDefinitions(),
-      revision: 6,
+      revision: 7,
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// future chief-steward@7 definition\n",
-          workflows: ["chief-steward@7"],
+          source: "// future chief-steward@8 definition\n",
+          workflows: ["chief-steward@8"],
           problems: [],
         },
       ],
@@ -3498,10 +3500,10 @@ describe("Chief Steward Workbench", () => {
       .element(must(screen.container.querySelector("[data-steward-client-outdated-badge]")))
       .toBeVisible();
     expect(textOf(screen.container.querySelector("[data-prd-installed-version]"))).toBe(
-      enCopy.prdInstallVersionInstalled.replace("{version}", "v7"),
+      enCopy.prdInstallVersionInstalled.replace("{version}", "v8"),
     );
     expect(textOf(screen.container.querySelector("[data-prd-bundled-version]"))).toBe(
-      enCopy.prdInstallVersionBundled.replace("{version}", "v6"),
+      enCopy.prdInstallVersionBundled.replace("{version}", "v7"),
     );
     await expect
       .element(must(screen.container.querySelector("[data-prd-newer-version-badge]")))
@@ -3532,15 +3534,16 @@ describe("Chief Steward Workbench", () => {
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 5, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 6, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 7, triggers: [] },
+        { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 8, triggers: [] },
       ],
     };
     hoisted.definitionFiles = {
       ...emptyDefinitions(),
-      revision: 7,
+      revision: 8,
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// future chief-steward@7 alongside v6\n",
+          source: "// future chief-steward@8 alongside v7\n",
           workflows: [
             "chief-steward@1",
             "chief-steward@2",
@@ -3549,6 +3552,7 @@ describe("Chief Steward Workbench", () => {
             "chief-steward@5",
             "chief-steward@6",
             "chief-steward@7",
+            "chief-steward@8",
           ],
           problems: [],
         },
@@ -3603,8 +3607,8 @@ describe("Chief Steward Workbench", () => {
       files: [
         {
           name: CHIEF_STEWARD_BUNDLE.filename,
-          source: "// upgraded concurrently to v7\n",
-          workflows: ["chief-steward@7"],
+          source: "// upgraded concurrently to v8\n",
+          workflows: ["chief-steward@8"],
           problems: [],
         },
       ],
@@ -4537,6 +4541,37 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(waivedItem)).toContain(
       "Desktop-first release; responsive polish tracked separately",
     );
+    expect(textOf(wb())).toContain(enCopy.stewardReportPartialKicker);
+    expect(textOf(wb())).not.toContain(enCopy.stewardReportGreenPill);
+    expect(wb().querySelectorAll("[data-steward-partial-delivery-badge]")).toHaveLength(1);
+
+    const blockedReport: StewardReportViewPayload = {
+      ...partialReport,
+      partialDelivery: false,
+      deliveryOutcome: "blocked",
+      summary: "Critical safety invariant remains open.",
+      advisoryNotes: ["Resolve F-SAFE-1 before merging"],
+    };
+    setScene({
+      run: makeRun("completed", { version: 7, endedAt: T1, updatedAt: T1 }),
+      steps: [...viewSteps("report", 2, blockedReport, [CODER_THREAD, AUDITOR_THREAD])],
+    });
+    await screen.rerender(shellElement(router));
+    await expect.element(must(wb().querySelector("[data-steward-blocked-banner]"))).toBeVisible();
+    expect(statusPill(screen.container)).toBe(enCopy.stewardReportBlockedPill);
+    expect(textOf(must(wb().querySelector("[data-steward-blocked-badge]")))).toBe(
+      enCopy.stewardReportBlockedPill,
+    );
+    expect(textOf(must(wb().querySelector("[data-steward-blocked-banner]")))).toContain(
+      enCopy.stewardReportBlockedTitle,
+    );
+    expect(textOf(must(wb().querySelector("[data-steward-blocked-banner]")))).toContain(
+      "Critical safety invariant remains open.",
+    );
+    expect(textOf(must(wb().querySelector("[data-steward-blocked-banner]")))).toContain(
+      "Resolve F-SAFE-1 before merging",
+    );
+    expect(textOf(wb())).not.toContain(enCopy.stewardReportGreenPill);
   });
 
   it("gates signoff and late-check action buttons strictly by question.choices", async () => {

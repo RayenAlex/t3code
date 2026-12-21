@@ -3,6 +3,7 @@ set -eu
 discussion=apps/web/src/custom-dock/prd-discussion
 kernel="$discussion/workflow/v5/kernel.test.ts"
 kernel6="$discussion/workflow/v6/kernel.test.ts"
+kernel7="$discussion/workflow/v7/kernel.test.ts"
 steps="$discussion/__tests__/stewardSteps.test.ts"
 runtime=apps/server/src/workflows/WorkflowRuntime.test.ts
 set -- "$discussion/workflow" "$steps" "$runtime" \
@@ -15,10 +16,10 @@ if ! git diff --quiet -- "$@"; then
   echo "Steward checks need the staged workflow and test files to match the working tree." >&2
   exit 1
 fi
-for suite in "$kernel" "$kernel6" "$steps" "$runtime"; do
+for suite in "$kernel" "$kernel6" "$kernel7" "$steps" "$runtime"; do
   git ls-files --error-unmatch -- "$suite" >/dev/null
 done
 for variable in $(git rev-parse --local-env-vars); do
   unset "$variable"
 done
-vp test run "$kernel" "$kernel6" "$steps" "$runtime"
+vp test run "$kernel" "$kernel6" "$kernel7" "$steps" "$runtime"

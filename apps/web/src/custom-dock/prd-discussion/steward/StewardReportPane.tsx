@@ -618,6 +618,12 @@ export function StewardReportPane({
   const isPartialDelivery =
     reportView?.partialDelivery === true ||
     (activeGate?.kind === "signoff" && activeGate.data?.partialDelivery === true);
+  const deliveryOutcome = reportView?.deliveryOutcome;
+  const isDelivered =
+    reportView !== null && (reportView.delivered || deliveryOutcome === "delivered");
+  const isBlockedOutcome = reportView !== null && deliveryOutcome === "blocked";
+  const isPartialOutcome =
+    reportView !== null && (deliveryOutcome === "partial" || isPartialDelivery);
   const waivedFindings =
     reportView?.waivedFindings && reportView.waivedFindings.length > 0
       ? reportView.waivedFindings
@@ -701,7 +707,7 @@ export function StewardReportPane({
         environmentId,
         runId: effectiveRunId,
         title: runTitle ?? "",
-        status: runStatus ?? (reportView?.delivered ? "completed" : "waiting"),
+        status: runStatus ?? (isDelivered ? "completed" : "waiting"),
         projectWorkspaceRoot,
         branch: reportView?.branch ?? null,
         baseRef: effectiveBaseRef,
@@ -762,10 +768,16 @@ export function StewardReportPane({
         <div className="flex flex-col gap-4 rounded-xl border border-border bg-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-base font-semibold text-foreground">
-              {reportView.delivered ? copy.stewardReportDeliveredKicker : copy.stewardReportKicker}
+              {isDelivered
+                ? copy.stewardReportDeliveredKicker
+                : isBlockedOutcome
+                  ? copy.stewardReportBlockedKicker
+                  : isPartialOutcome
+                    ? copy.stewardReportPartialKicker
+                    : copy.stewardReportKicker}
             </span>
             <div className="flex flex-wrap items-center gap-2">
-              {isPartialDelivery && (
+              {isDelivered && isPartialOutcome && (
                 <Badge variant="warning" data-steward-partial-delivery-badge="">
                   {copy.stewardReportPartialBadge}
                 </Badge>
@@ -785,25 +797,48 @@ export function StewardReportPane({
                   {copy.stewardReportSelfDegradedBadge}
                 </Badge>
               )}
-              <Badge
-                variant={
-                  reportView.delivered
-                    ? "success"
-                    : uiVisualCheckStatus === "missing_screenshots"
-                      ? "warning"
-                      : "success"
-                }
-              >
-                {reportView.delivered
-                  ? copy.stewardReportDeliveredPill
-                  : uiVisualCheckStatus === "missing_screenshots"
-                    ? copy.stewardReportMissingPill
-                    : copy.stewardReportGreenPill}
-              </Badge>
+              {isDelivered ? (
+                <Badge variant="success">{copy.stewardReportDeliveredPill}</Badge>
+              ) : isBlockedOutcome ? (
+                <Badge variant="destructive" data-steward-blocked-badge="">
+                  {copy.stewardReportBlockedPill}
+                </Badge>
+              ) : isPartialOutcome ? (
+                <Badge variant="warning" data-steward-partial-delivery-badge="">
+                  {copy.stewardReportPartialBadge}
+                </Badge>
+              ) : uiVisualCheckStatus === "missing_screenshots" ? (
+                <Badge variant="warning">{copy.stewardReportMissingPill}</Badge>
+              ) : (
+                <Badge variant="success">{copy.stewardReportGreenPill}</Badge>
+              )}
             </div>
           </div>
 
-          {isPartialDelivery && (
+          {isBlockedOutcome && (
+            <div
+              role="alert"
+              data-steward-blocked-banner=""
+              className="flex flex-col gap-2 rounded-xl border border-destructive/40 bg-destructive/10 p-4"
+            >
+              <div className="flex items-center gap-2 text-sm font-semibold text-destructive">
+                <AlertTriangle className="size-4 shrink-0" />
+                <span>{copy.stewardReportBlockedTitle}</span>
+              </div>
+              {reportView.summary && reportView.summary.trim() !== "" && (
+                <p className="text-xs leading-relaxed text-foreground">{reportView.summary}</p>
+              )}
+              {keyedAdvisoryNotes.length > 0 && (
+                <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground">
+                  {keyedAdvisoryNotes.map((item) => (
+                    <li key={item.key}>{item.text}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+
+          {isPartialOutcome && (
             <div
               role="status"
               data-steward-partial-delivery-banner=""

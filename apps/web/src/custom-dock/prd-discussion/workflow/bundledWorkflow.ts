@@ -13,6 +13,9 @@ import chiefStewardV5OrchestratorTemplate from "./v5/chiefStewardV5.template.txt
 import chiefStewardV6HostVerifierRaw from "./v6/hostVerifier.ts?raw";
 import chiefStewardV6KernelRaw from "./v6/kernel.ts?raw";
 import chiefStewardV6OrchestratorTemplate from "./v6/chiefStewardV6.template.txt?raw";
+import chiefStewardV7HostVerifierRaw from "./v7/hostVerifier.ts?raw";
+import chiefStewardV7KernelRaw from "./v7/kernel.ts?raw";
+import chiefStewardV7OrchestratorTemplate from "./v7/chiefStewardV7.template.txt?raw";
 
 export interface BundledWorkflowSpec {
   readonly id: string;
@@ -115,6 +118,24 @@ function buildChiefStewardV6Section(kernel: string): string {
   ].join("\n\n");
 }
 
+function buildChiefStewardV7Section(): string {
+  const kernelBody = stripModuleSyntaxForInlineBundle(chiefStewardV7KernelRaw);
+  const verifierBody = stripModuleSyntaxForInlineBundle(chiefStewardV7HostVerifierRaw);
+  const orchestratorBody = chiefStewardV7OrchestratorTemplate.replace(/\r\n/g, "\n").trim();
+  return [
+    "// --- chief-steward@7 (isolated module; v1-v6 above remain frozen) ---",
+    "const __chiefStewardV7Module = (() => {",
+    `const implementationDigest = "${workflowSourceHash(chiefStewardV7KernelRaw + chiefStewardV7HostVerifierRaw + chiefStewardV7OrchestratorTemplate)}";`,
+    kernelBody,
+    verifierBody,
+    orchestratorBody,
+    "  return { chiefStewardV7, __chiefStewardV7Internal };",
+    "})();",
+    "const chiefStewardV7 = __chiefStewardV7Module.chiefStewardV7;",
+    "export const __chiefStewardV7Internal = __chiefStewardV7Module.__chiefStewardV7Internal;",
+  ].join("\n\n");
+}
+
 export function buildChiefStewardWorkflowSource(
   template: string,
   kernel = chiefStewardV6KernelRaw,
@@ -130,12 +151,12 @@ export function buildChiefStewardWorkflowSource(
   built = replaceTemplatePlaceholderOnce(
     built,
     "const CHIEF_STEWARD_TEMPLATE_REVISION = 4;",
-    "const CHIEF_STEWARD_TEMPLATE_REVISION = 6;",
+    "const CHIEF_STEWARD_TEMPLATE_REVISION = 7;",
   );
   built = replaceTemplatePlaceholderOnce(
     built,
     "export default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4];",
-    `${buildChiefStewardV5Section()}\n\n${buildChiefStewardV6Section(kernel)}\n\nexport default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4, chiefStewardV5, chiefStewardV6];`,
+    `${buildChiefStewardV5Section()}\n\n${buildChiefStewardV6Section(kernel)}\n\n${buildChiefStewardV7Section()}\n\nexport default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4, chiefStewardV5, chiefStewardV6, chiefStewardV7];`,
   );
   return built;
 }
@@ -148,6 +169,7 @@ const CHIEF_STEWARD_TARGET_VERSIONS: ReadonlyArray<string> = [
   "chief-steward@4",
   "chief-steward@5",
   "chief-steward@6",
+  "chief-steward@7",
 ];
 export const CHIEF_STEWARD_WORKFLOW_SOURCE = buildChiefStewardWorkflowSource(
   chiefStewardWorkflowTemplate,

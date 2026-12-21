@@ -1360,7 +1360,7 @@ it.live(
       const current = yield* WorkflowRuntime.loadDefinitions(file, 103);
       assert.deepStrictEqual(
         current.map((item) => `${item.name}@${item.version}`),
-        [1, 2, 3, 4, 5, 6].map((version) => `chief-steward@${version}`),
+        [1, 2, 3, 4, 5, 6, 7].map((version) => `chief-steward@${version}`),
       );
       for (const definitions of [current, changed])
         assert.deepStrictEqual(
@@ -1971,4 +1971,515 @@ it.effect(
       Effect.scoped,
       Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))),
     ),
+);
+
+it.live(
+  "chief-steward@7 upgrades cleanly over waiting v6, auto-repairs host failures without recovery prompts, drains interjections, and seals on approval",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "steward-v7-e2e-" }),
+      );
+      const project = path.join(root, "repo");
+      const worktreePath = path.join(root, "isolated-v7");
+      yield* fs.makeDirectory(project);
+      const gitIn = (cwd: string, ...args: string[]) =>
+        spawner
+          .string(
+            ChildProcess.make(
+              "git",
+              ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
+              { cwd },
+            ),
+          )
+          .pipe(
+            Effect.map((text) => text.trim()),
+            Effect.orDie,
+          );
+      yield* gitIn(project, "init", "-b", "main");
+      yield* fs.writeFileString(
+        path.join(project, "package.json"),
+        JSON.stringify({
+          name: "v7-fixture",
+          private: true,
+          scripts: { test: "node --test app.test.mjs" },
+        }),
+      );
+      yield* fs.writeFileString(
+        path.join(project, "app.test.mjs"),
+        `import test from "node:test";\nimport assert from "node:assert/strict";\ntest("baseline passes", () => { assert.equal(1, 1); });\n`,
+      );
+      yield* gitIn(project, "add", ".");
+      const baseSha = yield* gitIn(
+        project,
+        "commit-tree",
+        yield* gitIn(project, "write-tree"),
+        "-m",
+        "init",
+      );
+      yield* gitIn(project, "update-ref", "HEAD", baseSha);
+
+      const coder = { instanceId: "codex", model: "lead-coder" };
+      const auditor = { instanceId: "claude", model: "independent-auditor" };
+      const leadBriefs: Array<string> = [];
+      let leadTurn = 0;
+      let latestSha = baseSha;
+      let v7RunIdRef = "";
+      let lateInterjectSent = false;
+
+      const { fileSystem, at, runtime } = yield* setup({
+        agents: {
+          stewardContext: (_project, thread) =>
+            Effect.succeed({
+              projectRoot: project,
+              fallback: coder,
+              ...(thread ? { threadModel: coder } : {}),
+              providers: [coder, auditor].map((model) => ({
+                instanceId: ProviderInstanceId.make(model.instanceId),
+                driver: ProviderDriverKind.make(model === coder ? "codex" : "claudeAgent"),
+                enabled: true,
+                installed: true,
+                version: "1",
+                status: "ready" as const,
+                auth: { status: "authenticated" as const },
+                checkedAt: "2026-01-01T00:00:00.000Z",
+                models: [
+                  { slug: model.model, name: model.model, isCustom: false, capabilities: null },
+                ],
+                slashCommands: [],
+                skills: [],
+              })),
+            }),
+          start: (input) =>
+            Effect.gen(function* () {
+              const strategy = input.launch?.workspace;
+              if (strategy?.type === "worktree") {
+                yield* gitIn(
+                  project,
+                  "worktree",
+                  "add",
+                  "-b",
+                  strategy.branch!,
+                  worktreePath,
+                  baseSha,
+                );
+              }
+              if (input.origin.step.startsWith("build/implement/")) {
+                leadBriefs.push(input.prompt);
+              }
+              return {
+                threadId: input.thread ?? input.key,
+                turnId: input.origin.step,
+                ...(input.origin.step.startsWith("build/") ? { worktreePath } : {}),
+              };
+            }),
+          result: (turn) =>
+            Effect.gen(function* () {
+              const done = (output: NonNullable<AgentResult["output"]>): AgentResult => ({
+                ending: "completed",
+                detail: "",
+                reply: "",
+                output,
+              });
+              if (turn.turnId.startsWith("align/")) {
+                return done({
+                  summary: "Deliver autonomous feature",
+                  goalPoints: ["Keep app.test.mjs passing and honor user notes"],
+                  assumptions: [],
+                  outOfScope: [],
+                  invariants: [],
+                  rationale: "compact",
+                  scopeSignals: {
+                    estimatedFiles: 1,
+                    crossModule: false,
+                    touchesAuthOrSecurity: false,
+                    touchesConcurrencyOrStateMachine: false,
+                    touchesBillingOrMigration: false,
+                    touchesPublicContract: false,
+                  },
+                  goals: [
+                    {
+                      goalId: "GOAL-01",
+                      description: "Deliver target behavior with passing tests",
+                      safetyProtected: true,
+                      scope: "target_repository",
+                    },
+                    {
+                      goalId: "GOAL-HOST-BOUNDARY",
+                      description: "Host verification stays outside target repo",
+                      safetyProtected: false,
+                      scope: "host",
+                    },
+                  ],
+                });
+              }
+              if (turn.turnId.startsWith("build/implement/")) {
+                leadTurn += 1;
+                if (leadTurn === 1) {
+                  yield* fs
+                    .writeFileString(
+                      path.join(worktreePath, "app.test.mjs"),
+                      `import test from "node:test";\nimport assert from "node:assert/strict";\ntest("intentional failure first", () => { assert.equal(1, 2); });\n`,
+                    )
+                    .pipe(Effect.orDie);
+                } else {
+                  yield* fs
+                    .writeFileString(
+                      path.join(worktreePath, "app.test.mjs"),
+                      `import test from "node:test";\nimport assert from "node:assert/strict";\ntest("fixed behavior passes", () => { assert.equal(2, 2); });\n`,
+                    )
+                    .pipe(Effect.orDie);
+                }
+                yield* gitIn(worktreePath, "add", ".");
+                yield* gitIn(worktreePath, "commit", "-m", `lead turn ${leadTurn}`);
+                latestSha = yield* gitIn(worktreePath, "rev-parse", "HEAD");
+                return done({
+                  status: "ready_for_review",
+                  commitSha: latestSha,
+                  workingTreeClean: true,
+                  summary: `Completed lead turn ${leadTurn}`,
+                  remaining: [],
+                });
+              }
+              if (turn.turnId.startsWith("build/spec-audit/")) {
+                return done({
+                  verdict: "approved",
+                  reviewedCommitSha: latestSha,
+                  workingTreeClean: true,
+                  confirmedGoalIds: ["GOAL-01"],
+                  missingGoalIds: [],
+                  findings: [],
+                  summary: "All goals verified independently",
+                });
+              }
+              return done({});
+            }),
+          interrupt: () => Effect.succeed("ended" as const),
+        },
+      });
+
+      const frozenV6Source = `${CHIEF_STEWARD_WORKFLOW_SOURCE.split(
+        "// --- chief-steward@7",
+      )[0]!.replace(
+        /const CHIEF_STEWARD_TEMPLATE_REVISION = \d+;/,
+        "const CHIEF_STEWARD_TEMPLATE_REVISION = 6;",
+      )}export default [chiefStewardV1, chiefStewardV2, chiefStewardV3, chiefStewardV4, chiefStewardV5, chiefStewardV6];`;
+      yield* fileSystem.writeFileString(at("chief.ts"), frozenV6Source);
+
+      yield* Effect.gen(function* () {
+        const service = yield* Workflows.Workflows;
+        const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+        const { runId: v6RunId } = yield* service.start(
+          "chief-steward",
+          {
+            project,
+            requirement: "existing v6 run",
+            candidates: [coder, auditor],
+            team: { coder, auditor, steward: coder },
+          },
+          { version: 6, idempotencyKey: "v6-waiting-before-v7" },
+        );
+        const waitingV6 = yield* service.waitFor(
+          v6RunId,
+          (row) =>
+            row.detail === "align/confirm/1" ||
+            row.status === "paused" ||
+            row.endedAt !== null ||
+            !!row.detail?.startsWith("recover/"),
+        );
+        assert.strictEqual(waitingV6.status, "waiting");
+        assert.strictEqual(waitingV6.detail, "align/confirm/1");
+
+        const upgraded = yield* definitions.save("chief.ts", CHIEF_STEWARD_WORKFLOW_SOURCE);
+        assert.isTrue(upgraded.changed);
+        assert.deepStrictEqual(upgraded.problems, []);
+
+        const { runId: v7RunId } = yield* service.start(
+          "chief-steward",
+          {
+            project,
+            requirement: "Build autonomously without interrupting human",
+            skipAlignConfirm: true,
+            candidates: [coder, auditor],
+            team: { coder, auditor, steward: coder },
+          },
+          { version: 7, idempotencyKey: "v7-autonomous-e2e" },
+        );
+        v7RunIdRef = v7RunId;
+
+        const atSignoff = yield* service.waitFor(
+          v7RunId,
+          (row) => row.detail === "signoff/1" || row.status === "paused" || row.endedAt !== null,
+        );
+        assert.strictEqual(
+          atSignoff.detail,
+          "signoff/1",
+          JSON.stringify({
+            status: atSignoff.status,
+            detail: atSignoff.detail,
+            steps: (yield* service.get(v7RunId)).steps.map((s) => [s.name, s.status, s.detail]),
+          }),
+        );
+        assert.strictEqual(leadTurn, 2);
+
+        const detailBeforeSignoff = yield* service.get(v7RunId);
+        assert.isFalse(
+          detailBeforeSignoff.steps.some((step) => step.name.startsWith("recover/")),
+          "v7 must not open recovery prompts when host verification fails and auto-repairs",
+        );
+
+        if (!lateInterjectSent) {
+          lateInterjectSent = true;
+          yield* service.stewardSignal(
+            {
+              runId: v7RunIdRef,
+              messageId: "late-note-v7-1",
+              value: { text: "Please also confirm empty edge case" },
+            },
+            "device",
+          );
+        }
+        yield* service.answer(v7RunId, "signoff/1", { choice: "approve" });
+
+        const atSignoff2 = yield* service.waitFor(
+          v7RunId,
+          (row) => row.detail === "signoff/2" || row.status === "paused" || row.endedAt !== null,
+        );
+        assert.strictEqual(
+          atSignoff2.detail,
+          "signoff/2",
+          JSON.stringify({
+            status: atSignoff2.status,
+            detail: atSignoff2.detail,
+            steps: (yield* service.get(v7RunId)).steps.map((s) => [s.name, s.status, s.detail]),
+          }),
+        );
+        assert.strictEqual(leadTurn, 3);
+        assert.include(leadBriefs.at(-1) ?? "", "Please also confirm empty edge case");
+
+        yield* service.answer(v7RunId, "signoff/2", { choice: "approve" });
+        const finished = yield* service.waitFor(v7RunId, (row) => row.endedAt !== null);
+        assert.strictEqual(finished.status, "completed");
+        const parsedResult = finished.result as Record<string, unknown> | null;
+        assert.strictEqual(parsedResult?.version, 7);
+        assert.strictEqual(parsedResult?.deliveryOutcome, "delivered");
+        assert.strictEqual(parsedResult?.deliveredSha, latestSha);
+
+        yield* service.answer(v6RunId, "align/confirm/1", { choice: "cancel" });
+        yield* service.waitFor(v6RunId, (row) => row.endedAt !== null);
+      }).pipe(Effect.provide(runtime), Effect.scoped);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.live(
+  "chief-steward@7 delivers honest partial outcome without sealing when audit convergence stops",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const root = yield* fs.realPath(
+        yield* fs.makeTempDirectoryScoped({ prefix: "steward-v7-partial-" }),
+      );
+      const project = path.join(root, "repo");
+      const worktreePath = path.join(root, "isolated-v7-partial");
+      yield* fs.makeDirectory(project);
+      const gitIn = (cwd: string, ...args: string[]) =>
+        spawner
+          .string(
+            ChildProcess.make(
+              "git",
+              ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args],
+              { cwd },
+            ),
+          )
+          .pipe(
+            Effect.map((text) => text.trim()),
+            Effect.orDie,
+          );
+      yield* gitIn(project, "init", "-b", "main");
+      yield* fs.writeFileString(
+        path.join(project, "package.json"),
+        JSON.stringify({
+          name: "v7-partial-fixture",
+          private: true,
+          scripts: { test: "node --test app.test.mjs" },
+        }),
+      );
+      yield* fs.writeFileString(
+        path.join(project, "app.test.mjs"),
+        `import test from "node:test";\nimport assert from "node:assert/strict";\ntest("passes", () => { assert.equal(1, 1); });\n`,
+      );
+      yield* gitIn(project, "add", ".");
+      const baseSha = yield* gitIn(
+        project,
+        "commit-tree",
+        yield* gitIn(project, "write-tree"),
+        "-m",
+        "init",
+      );
+      yield* gitIn(project, "update-ref", "HEAD", baseSha);
+
+      const coder = { instanceId: "codex", model: "lead-coder" };
+      const auditor = { instanceId: "claude", model: "independent-auditor" };
+      let latestSha = baseSha;
+      let leadTurn = 0;
+
+      const { fileSystem, at, runtime } = yield* setup({
+        agents: {
+          stewardContext: (_project, thread) =>
+            Effect.succeed({
+              projectRoot: project,
+              fallback: coder,
+              ...(thread ? { threadModel: coder } : {}),
+              providers: [coder, auditor].map((model) => ({
+                instanceId: ProviderInstanceId.make(model.instanceId),
+                driver: ProviderDriverKind.make(model === coder ? "codex" : "claudeAgent"),
+                enabled: true,
+                installed: true,
+                version: "1",
+                status: "ready" as const,
+                auth: { status: "authenticated" as const },
+                checkedAt: "2026-01-01T00:00:00.000Z",
+                models: [
+                  { slug: model.model, name: model.model, isCustom: false, capabilities: null },
+                ],
+                slashCommands: [],
+                skills: [],
+              })),
+            }),
+          start: (input) =>
+            Effect.gen(function* () {
+              const strategy = input.launch?.workspace;
+              if (strategy?.type === "worktree") {
+                yield* gitIn(
+                  project,
+                  "worktree",
+                  "add",
+                  "-b",
+                  strategy.branch!,
+                  worktreePath,
+                  baseSha,
+                );
+              }
+              return {
+                threadId: input.thread ?? input.key,
+                turnId: input.origin.step,
+                ...(input.origin.step.startsWith("build/") ? { worktreePath } : {}),
+              };
+            }),
+          result: (turn) =>
+            Effect.gen(function* () {
+              const done = (output: NonNullable<AgentResult["output"]>): AgentResult => ({
+                ending: "completed",
+                detail: "",
+                reply: "",
+                output,
+              });
+              if (turn.turnId.startsWith("align/")) {
+                return done({
+                  summary: "Partial convergence test",
+                  goalPoints: ["Goal 1"],
+                  assumptions: [],
+                  outOfScope: [],
+                  goals: [
+                    {
+                      goalId: "GOAL-01",
+                      description: "Satisfy security requirement",
+                      safetyProtected: true,
+                      scope: "target_repository",
+                    },
+                  ],
+                });
+              }
+              if (turn.turnId.startsWith("build/implement/")) {
+                leadTurn += 1;
+                if (leadTurn === 1) {
+                  yield* fs
+                    .writeFileString(path.join(worktreePath, "note.txt"), `attempt ${leadTurn}\n`)
+                    .pipe(Effect.orDie);
+                  yield* gitIn(worktreePath, "add", ".");
+                  yield* gitIn(worktreePath, "commit", "-m", "initial attempt");
+                  latestSha = yield* gitIn(worktreePath, "rev-parse", "HEAD");
+                }
+                return done({
+                  status: "ready_for_review",
+                  commitSha: latestSha,
+                  workingTreeClean: true,
+                  summary: `Attempt ${leadTurn}`,
+                  remaining: [],
+                });
+              }
+              if (turn.turnId.startsWith("build/spec-audit/")) {
+                return done({
+                  verdict: "blocked",
+                  reviewedCommitSha: latestSha,
+                  workingTreeClean: true,
+                  confirmedGoalIds: [],
+                  missingGoalIds: ["GOAL-01"],
+                  findings: [
+                    {
+                      id: "SEC-REPEAT-1",
+                      severity: "blocker",
+                      category: "safety_data",
+                      goalId: "GOAL-01",
+                      summary: "Unresolved security defect",
+                      evidence: "Reproduced persistently",
+                      safetyProtected: true,
+                    },
+                  ],
+                  summary: "Still blocked by SEC-REPEAT-1",
+                });
+              }
+              return done({});
+            }),
+          interrupt: () => Effect.succeed("ended" as const),
+        },
+      });
+
+      yield* fileSystem.writeFileString(at("chief.ts"), CHIEF_STEWARD_WORKFLOW_SOURCE);
+      yield* Effect.gen(function* () {
+        const service = yield* Workflows.Workflows;
+        const { runId } = yield* service.start(
+          "chief-steward",
+          {
+            project,
+            requirement: "Test partial outcome",
+            skipAlignConfirm: true,
+            candidates: [coder, auditor],
+            team: { coder, auditor, steward: coder },
+          },
+          { version: 7, idempotencyKey: "v7-partial-outcome" },
+        );
+        const finished = yield* service.waitFor(
+          runId,
+          (row) => row.status === "paused" || row.endedAt !== null,
+        );
+        assert.strictEqual(
+          finished.status,
+          "completed",
+          JSON.stringify({
+            status: finished.status,
+            detail: finished.detail,
+            steps: (yield* service.get(runId)).steps.map((s) => [s.name, s.status, s.detail]),
+          }),
+        );
+        const parsedResult = finished.result as Record<string, unknown> | null;
+        assert.strictEqual(parsedResult?.deliveryOutcome, "partial");
+        assert.strictEqual(parsedResult?.partialDelivery, true);
+        assert.strictEqual(parsedResult?.deliveredSha, latestSha);
+        const detail = yield* service.get(runId);
+        assert.isFalse(
+          detail.steps.some((step) => step.name.startsWith("report/deliver/")),
+          "partial outcome must never call seal",
+        );
+        assert.isFalse(
+          detail.steps.some((step) => step.name.startsWith("recover/")),
+          "partial convergence must not interrupt human with recovery prompts",
+        );
+      }).pipe(Effect.provide(runtime), Effect.scoped);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

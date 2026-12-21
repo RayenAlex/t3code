@@ -2472,6 +2472,46 @@ it.live(
         needsWorkspace: true,
         development: undefined,
       });
+      for (const auditStep of [
+        "build/spec-audit/1/superseded/1",
+        "build/integration/spec-audit/1/superseded/1",
+        "build/slice/S1/spec-audit/1/superseded/1",
+      ]) {
+        assert.deepStrictEqual(classifyStewardStep(auditStep), {
+          audit: true,
+          readOnlyVerify: false,
+          writer: false,
+          review: false,
+          preflight: false,
+          runtimeVerify: false,
+          needsWorkspace: true,
+          development: undefined,
+        });
+      }
+      assert.deepStrictEqual(classifyStewardStep("build/evidence-verify/1/superseded/1"), {
+        audit: false,
+        readOnlyVerify: true,
+        writer: false,
+        review: false,
+        preflight: false,
+        runtimeVerify: false,
+        needsWorkspace: true,
+        development: undefined,
+      });
+      assert.deepStrictEqual(classifyStewardStep("build/implement/1/superseded/1"), {
+        audit: false,
+        readOnlyVerify: false,
+        writer: true,
+        review: false,
+        preflight: false,
+        runtimeVerify: false,
+        needsWorkspace: true,
+        development: "build/implement/1",
+      });
+      assert.strictEqual(
+        developmentStep("build/implement/1/retry/1/superseded/2"),
+        "build/implement/1",
+      );
       assert.strictEqual(
         developmentStep("build/slice/s1/implement/1/part/2/retry/1"),
         "build/slice/s1/implement/1/part/2",

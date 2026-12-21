@@ -287,6 +287,7 @@ const REPORT_DELIVER_RE = /^report\/deliver\/(\d+)$/;
 const RECOVER_RE = /^recover\/(.+)\/(\d+)$/;
 const VIEW_CHUNK_RE = /^view\/(plan|align|prototype|design|build|report)\/r(\d+)\/chunk\/(\d+)$/;
 const DRAIN_RE = /^(.+)\/drain\/(\d+)$/;
+const SUPERSEDED_SUFFIX_RE = /\/superseded\/\d+(?=\/(?:retry|superseded)\/\d+|$)/g;
 
 function parseOptionalInt(raw: string | undefined, fallback = 0): number {
   return raw === undefined ? fallback : Number.parseInt(raw, 10);
@@ -295,15 +296,7 @@ function parseOptionalInt(raw: string | undefined, fallback = 0): number {
 export function parseStewardStepName(name: string): ParsedStewardStep | null {
   if (name === STEWARD_INIT_STEP) return { kind: "init" };
 
-  let match = PREFLIGHT_WORKSPACE_RE.exec(name);
-  if (match !== null) {
-    return {
-      kind: "preflight_workspace",
-      retryAttempt: parseOptionalInt(match[1]),
-    };
-  }
-
-  match = VIEW_CHUNK_RE.exec(name);
+  let match = VIEW_CHUNK_RE.exec(name);
   if (match !== null) {
     return {
       kind: "view_chunk",
@@ -331,7 +324,17 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = ALIGN_BRIEF_RE.exec(name);
+  const normalized = name.replace(SUPERSEDED_SUFFIX_RE, "");
+
+  match = PREFLIGHT_WORKSPACE_RE.exec(normalized);
+  if (match !== null) {
+    return {
+      kind: "preflight_workspace",
+      retryAttempt: parseOptionalInt(match[1]),
+    };
+  }
+
+  match = ALIGN_BRIEF_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "align_brief",
@@ -340,12 +343,12 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = ALIGN_CONFIRM_RE.exec(name);
+  match = ALIGN_CONFIRM_RE.exec(normalized);
   if (match !== null) {
     return { kind: "align_confirm", round: Number.parseInt(match[1]!, 10) };
   }
 
-  match = PROTOTYPE_DRAFT_RE.exec(name);
+  match = PROTOTYPE_DRAFT_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "prototype_draft",
@@ -354,12 +357,12 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = PROTOTYPE_CONFIRM_RE.exec(name);
+  match = PROTOTYPE_CONFIRM_RE.exec(normalized);
   if (match !== null) {
     return { kind: "prototype_confirm", rev: Number.parseInt(match[1]!, 10) };
   }
 
-  match = DESIGN_PROPOSAL_RE.exec(name);
+  match = DESIGN_PROPOSAL_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "design_proposal",
@@ -369,7 +372,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = DESIGN_CROSS_REVIEW_RE.exec(name);
+  match = DESIGN_CROSS_REVIEW_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "design_cross_review",
@@ -379,7 +382,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = DESIGN_TLA_RE.exec(name);
+  match = DESIGN_TLA_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "design_tla",
@@ -389,7 +392,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = DESIGN_SYNTHESIS_RE.exec(name);
+  match = DESIGN_SYNTHESIS_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "design_synthesis",
@@ -398,12 +401,12 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = DECISION_RE.exec(name);
+  match = DECISION_RE.exec(normalized);
   if (match !== null) {
     return { kind: "decision", rev: Number.parseInt(match[1]!, 10) };
   }
 
-  match = ESCALATION_CONFIRM_RE.exec(name);
+  match = ESCALATION_CONFIRM_RE.exec(normalized);
   if (match !== null) {
     const detail = match[1]!;
     const firstSegment = detail.split("/")[0] ?? "";
@@ -411,7 +414,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     return { kind: "escalation_confirm", detail, cycle };
   }
 
-  match = BUILD_IMPLEMENT_RE.exec(name);
+  match = BUILD_IMPLEMENT_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_implement",
@@ -420,7 +423,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_IMPLEMENT_VERIFY_RE.exec(name);
+  match = BUILD_IMPLEMENT_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_implement",
@@ -429,7 +432,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_CE_TESTS_RE.exec(name);
+  match = BUILD_CE_TESTS_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_ce_tests",
@@ -438,7 +441,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_HOST_VERIFY_RE.exec(name);
+  match = BUILD_HOST_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_host_verify",
@@ -447,7 +450,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_RUNTIME_VERIFY_RE.exec(name);
+  match = BUILD_RUNTIME_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_runtime_verify",
@@ -457,7 +460,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_EVIDENCE_VERIFY_RE.exec(name);
+  match = BUILD_EVIDENCE_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_evidence_verify",
@@ -466,7 +469,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_SPEC_AUDIT_RE.exec(name);
+  match = BUILD_SPEC_AUDIT_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_spec_audit",
@@ -475,7 +478,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_SLICE_IMPLEMENT_RE.exec(name);
+  match = BUILD_SLICE_IMPLEMENT_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_implement",
@@ -485,7 +488,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_SLICE_CE_TESTS_RE.exec(name);
+  match = BUILD_SLICE_CE_TESTS_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_ce_tests",
@@ -495,7 +498,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_SLICE_HOST_VERIFY_RE.exec(name);
+  match = BUILD_SLICE_HOST_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_host_verify",
@@ -505,7 +508,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_SLICE_RUNTIME_VERIFY_RE.exec(name);
+  match = BUILD_SLICE_RUNTIME_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_runtime_verify",
@@ -516,7 +519,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_SLICE_EVIDENCE_VERIFY_RE.exec(name);
+  match = BUILD_SLICE_EVIDENCE_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_evidence_verify",
@@ -526,7 +529,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_SLICE_SPEC_AUDIT_RE.exec(name);
+  match = BUILD_SLICE_SPEC_AUDIT_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_spec_audit",
@@ -536,7 +539,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_INTEGRATION_IMPLEMENT_RE.exec(name);
+  match = BUILD_INTEGRATION_IMPLEMENT_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_implement",
@@ -546,7 +549,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_INTEGRATION_HOST_VERIFY_RE.exec(name);
+  match = BUILD_INTEGRATION_HOST_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_host_verify",
@@ -556,7 +559,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_INTEGRATION_RUNTIME_VERIFY_RE.exec(name);
+  match = BUILD_INTEGRATION_RUNTIME_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_runtime_verify",
@@ -567,7 +570,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_INTEGRATION_EVIDENCE_VERIFY_RE.exec(name);
+  match = BUILD_INTEGRATION_EVIDENCE_VERIFY_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_evidence_verify",
@@ -577,7 +580,7 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = BUILD_INTEGRATION_SPEC_AUDIT_RE.exec(name);
+  match = BUILD_INTEGRATION_SPEC_AUDIT_RE.exec(normalized);
   if (match !== null) {
     return {
       kind: "build_spec_audit",
@@ -587,17 +590,17 @@ export function parseStewardStepName(name: string): ParsedStewardStep | null {
     };
   }
 
-  match = REPORT_ASSEMBLE_RE.exec(name);
+  match = REPORT_ASSEMBLE_RE.exec(normalized);
   if (match !== null) {
     return { kind: "report_assemble", cycle: Number.parseInt(match[1]!, 10) };
   }
 
-  match = SIGNOFF_RE.exec(name);
+  match = SIGNOFF_RE.exec(normalized);
   if (match !== null) {
     return { kind: "signoff", cycle: Number.parseInt(match[1]!, 10) };
   }
 
-  match = REPORT_DELIVER_RE.exec(name);
+  match = REPORT_DELIVER_RE.exec(normalized);
   if (match !== null) {
     return { kind: "report_deliver", cycle: Number.parseInt(match[1]!, 10) };
   }

@@ -101,6 +101,7 @@ function statusPillInfo(
   phase: StewardRunPhase | null,
   runPaused: boolean,
   copy: ReturnType<typeof useDockCopy>,
+  deliveryOutcome?: "verified" | "partial" | "blocked" | "delivered" | null,
 ): {
   readonly label: string;
   readonly variant: "info" | "warning" | "success" | "secondary" | "error";
@@ -119,6 +120,12 @@ function statusPillInfo(
       return { label: copy.stewardStatusBuild, variant: "info" };
     case "report":
     case "done":
+      if (deliveryOutcome === "blocked") {
+        return { label: copy.stewardReportBlockedPill, variant: "error" };
+      }
+      if (deliveryOutcome === "partial") {
+        return { label: copy.stewardReportPartialBadge, variant: "warning" };
+      }
       return {
         label: phase === "done" ? copy.stewardStatusDone : copy.stewardStatusReport,
         variant: "success",
@@ -221,6 +228,7 @@ export function StewardWorkbenchView({
     isComposing ? null : (parsed?.phase ?? "align"),
     isPausedRun,
     copy,
+    isComposing ? null : (parsed?.report?.deliveryOutcome ?? null),
   );
   const currentPhase: StewardRunPhase = isComposing ? "align" : (parsed?.phase ?? "align");
   const activeStage: StewardJourneyStage = isComposing
