@@ -1052,7 +1052,16 @@ const make = Effect.gen(function* () {
             return yield* nonCompletedResult(run);
           }
           const ending = run.status === "failed" ? ("failed" as const) : ("stopped" as const);
-          return { ending, detail: run.status, reply: "" };
+          const records = yield* threads
+            .getThreadRecords(threadId, ["turnItems"], {
+              turnItemRunId: run.id,
+              turnItemTypes: ["error"],
+            })
+            .pipe(Effect.option);
+          const error = Option.getOrUndefined(records)?.turnItems.findLast(
+            (item) => item.type === "error",
+          )?.failure.message;
+          return { ending, detail: error ? `${run.status}: ${error}` : run.status, reply: "" };
         }
         const records = yield* threads
           .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"], {

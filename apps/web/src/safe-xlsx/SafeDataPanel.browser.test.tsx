@@ -529,6 +529,7 @@ it("routes .xlsx to SafeData vault, keeps .xlsx.txt ordinary, and enforces fail-
   function IntakeHarness() {
     const intake = useComposerAttachmentIntake({
       environmentId: envId,
+      indirectUploadRoute: null,
       safeData: { enabled: true, defaultTier: "L1", blockProtectedSpreadsheets: true },
       activeThreadId: ThreadId.make("thread-intake"),
       activePendingProgress: null,

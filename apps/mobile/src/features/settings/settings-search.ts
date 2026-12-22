@@ -31,6 +31,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`agent activity`,
   ],
   SettingsAppearance: [
+    msg("Color scheme"),
+    msg("Themes"),
     msg({ context: "settings search keyword" })`show usage consumed`,
     msg({ context: "settings search keyword" })`usage limits`,
     msg({ context: "settings search keyword" })`usage bars`,
@@ -108,6 +110,27 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`read aloud`,
     msg({ context: "settings search keyword" })`text to speech`,
     msg({ context: "settings search keyword" })`speech provider`,
+    msg("Read aloud"),
+    msg("Speech provider"),
+    msg({ context: "text-to-speech model setting" })`Model`,
+    msg({ context: "the speaker voice used to read text aloud" })`Voice`,
+    msg("Speed"),
+    msg("Background playback"),
+    msg("Skip code blocks"),
+    msg("Play preview"),
+    msg("Stop preview"),
+    msg("Local model"),
+    msg("Word timing"),
+    msg("Speech API key"),
+  ],
+  SettingsTools: [
+    "mcp",
+    msg({ context: "settings search keyword" })`MCP servers`,
+    msg({ context: "settings search keyword" })`sign in`,
+    msg({ context: "settings search keyword" })`sign out`,
+    "oauth",
+    msg({ context: "settings search keyword" })`gateway`,
+    msg({ context: "settings search keyword" })`connector`,
   ],
   SettingsScheduledTasks: [
     msg({ context: "settings search keyword" })`automations`,
@@ -150,6 +173,9 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`user memory`,
     msg({ context: "settings search keyword" })`memory`,
     msg({ context: "settings search keyword" })`preferences`,
+    msg({ context: "settings search keyword" })`suggest next prompt`,
+    msg({ context: "settings search keyword" })`tab complete`,
+    msg({ context: "settings search keyword" })`autocomplete`,
     msg({ context: "settings search keyword" })`auto-settle`,
     msg({ context: "settings search keyword" })`settle`,
     msg({ context: "settings search keyword" })`snooze`,
@@ -162,6 +188,8 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`queue`,
     msg({ context: "settings search keyword" })`steer`,
     msg({ context: "settings search keyword" })`while the agent is running`,
+    msg("Opening threads"),
+    msg("Open threads at your last message"),
     msg({ context: "settings search keyword" })`attachments`,
     msg({ context: "settings search keyword" })`resize image attachments`,
     msg({ context: "settings search keyword" })`image resizing`,
@@ -215,7 +243,6 @@ const SETTINGS_SEARCH_TERMS = {
     msg({ context: "settings search keyword" })`fast worktree checkout`,
     msg({ context: "settings search keyword" })`clone cache`,
     msg({ context: "settings search keyword" })`background compaction`,
-    msg({ context: "settings search keyword" })`agent feedback`,
   ],
   SettingsEnvironmentMaintenance: [
     msg({ context: "settings search keyword" })`updates`,
@@ -241,6 +268,7 @@ const termsById: ReadonlyMap<string, readonly (string | Msg)[]> = new Map(
 export interface SettingsSearchRow {
   readonly id: string;
   readonly label: string;
+  readonly terms?: readonly (string | Msg)[];
 }
 
 export interface SettingsSearchSection<Row extends SettingsSearchRow> {
@@ -269,6 +297,7 @@ export function filterSettingsSections<
               row.label,
               ...(section ? [section] : []),
               ...(termsById.get(row.id) ?? []).map((term) => resolve(term)),
+              ...(row.terms ?? []).map((term) => resolve(term)),
             ],
             options,
           ),

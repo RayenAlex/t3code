@@ -275,7 +275,7 @@ function makeTestLayers(
 
   const gitManager = GitManager.layer.pipe(
     Layer.provide(stores),
-    Layer.provide(Layer.mock(PullRequestService.PullRequestService)({})),
+    Layer.provide(Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false })),
     Layer.provide(
       Layer.succeed(ProjectSetupScriptRunner.ProjectSetupScriptRunner, {
         runForThread: () => Effect.succeed({ status: "no-script" as const }),

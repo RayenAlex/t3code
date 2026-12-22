@@ -990,6 +990,7 @@ function ModelRail() {
                       iconUrl={model.providerIconUrl}
                       displayName={model.providerLabel}
                       accentColor={model.providerBadge?.accentColor}
+                      badgeText={model.providerBadge.initials}
                       showBadge
                       surfaceClassName={selected ? "border-grouped-card" : "border-screen"}
                       size={24}
@@ -1277,7 +1278,7 @@ function ThreadSettingsModelsScreen() {
         hideBarWithBottomSearch
         hideBottomBorder
       />
-      <ScreenContent surface="screen">
+      <ScreenContent surface="screen" avoidsKeyboard>
         <ThreadSettingsMainContent
           topInset={Math.max(searchToolbarInset ? 12 : 0, overlap)}
           bottomInset={insets.bottom}

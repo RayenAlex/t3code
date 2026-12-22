@@ -935,11 +935,13 @@ describe("selectStewardRelay", () => {
       { instanceId: "codex-a", model: "gpt-6.3-astra" },
     );
 
+    const bundledOpus = BUNDLED_CLAUDE_MODELS.find((model) => model.aliases?.includes("opus"));
+    assert.isDefined(bundledOpus);
     assert.strictEqual(
       selectStewardRelay({
         providers,
         candidates: [
-          { instanceId: "claude-a", model: "claude-opus-5-5" },
+          { instanceId: "claude-a", model: bundledOpus.slug },
           { instanceId: "claude-next", model: "claude-opus-6-0" },
         ],
         writers: [],

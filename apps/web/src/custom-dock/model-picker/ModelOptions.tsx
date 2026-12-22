@@ -82,7 +82,7 @@ export function ModelTraitSummary(props: {
     },
     messages,
   );
-  const fast = display.speedLabel === "Fast" || display.speedLabel === "Ultrafast";
+  const fast = display.speedIcon !== null;
   const context =
     traits.contextWindowDescriptor && traits.currentLabel(traits.contextWindowDescriptor);
   if (!label && !fast && !display.ultracode && !context) return null;
@@ -95,7 +95,7 @@ export function ModelTraitSummary(props: {
           {label}
         </span>
       ) : null}
-      {fast && <FastBolt ultra={display.speedLabel === "Ultrafast"} />}
+      {fast && <FastBolt ultra={display.speedIcon === "ultrafast"} />}
       {display.ultracode && (
         <WorkflowIcon aria-hidden="true" data-composer-control-icon className="size-3" />
       )}

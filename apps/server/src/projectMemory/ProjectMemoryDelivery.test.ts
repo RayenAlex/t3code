@@ -43,6 +43,8 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as DelegateLaunches from "../orchestration-v2/DelegateLaunches.ts";
+import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -168,6 +170,7 @@ function makeDeliveryRuntimeLayer(options?: {
       Layer.mergeAll(
         McpAppModelContext.layerEmpty,
         PreviewAgentActivity.layer,
+        DelegateLaunches.layer.pipe(Layer.provide(ProviderInstanceRegistry.layerEmpty)),
         Layer.mock(CheckpointService.CheckpointServiceV2)({ captureBaseline: () => Effect.void }),
         Layer.mock(ProviderEventIngestor.ProviderEventIngestorV2)({
           ingestNormalized: () => Effect.succeed([]),
@@ -1279,6 +1282,28 @@ describe("ProjectMemoryDelivery", () => {
               )
             `;
             yield* sql`
+              INSERT OR REPLACE INTO orchestration_v2_projection_run_attempts (
+                attempt_id, thread_id, run_id, attempt_ordinal, root_node_id, provider,
+                provider_thread_id, provider_turn_id, status, payload_json
+              ) VALUES (
+                ${attemptToggle}, ${threadToggle}, ${runToggle}, 1, 'node:toggle', 'codex',
+                ${ptToggle}, ${ptTurnToggle}, 'running',
+                ${JSON.stringify({
+                  id: attemptToggle,
+                  runId: runToggle,
+                  attemptOrdinal: 1,
+                  rootNodeId: NodeId.make("node:toggle"),
+                  providerInstanceId: CODEX_INSTANCE,
+                  providerThreadId: ptToggle,
+                  providerTurnId: ptTurnToggle,
+                  reason: "initial",
+                  status: "running",
+                  startedAt: NOW,
+                  completedAt: null,
+                })}
+              )
+            `;
+            yield* sql`
               INSERT OR REPLACE INTO orchestration_v2_projection_provider_turns (
                 provider_turn_id, thread_id, provider_thread_id, node_id, run_attempt_id, ordinal, status, started_at, completed_at, payload_json
               )
@@ -1898,6 +1923,7 @@ describe("ProjectMemoryDelivery", () => {
           Layer.mergeAll(
             IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layer)),
             McpProviderSessions.layer,
+            ServerSettings.layerTest({}),
             ServerConfig.layerTest(process.cwd(), { prefix: "t3-pm-codex-" }).pipe(
               Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             ),
@@ -1935,6 +1961,7 @@ describe("ProjectMemoryDelivery", () => {
                 capturedSystemPrompt = input.options.systemPrompt;
                 return {
                   messages: Stream.fromQueue(sdkQueue),
+                  hasListeningServer: Effect.succeed(false),
                   offer: (msg) =>
                     Effect.sync(() => {
                       offeredMessages.push(msg);

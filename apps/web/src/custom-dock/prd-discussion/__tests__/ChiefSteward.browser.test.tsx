@@ -6151,7 +6151,6 @@ describe("Chief Steward Workbench", () => {
       "Updated delivery report after rework",
     );
 
-    // P1-E: Git scope check failure recover card renders retry_check & reimplement buttons and submits correctly
     setScene({
       run: makeRun("waiting", { version: 4, detail: "recover/build/escalation-check/1" }),
       steps: [...viewSteps("build", 3, reworkBuild, [CODER_THREAD])],

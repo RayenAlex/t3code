@@ -22,6 +22,8 @@ import {
   resolveEnvHttpProxy,
 } from "../outboundHttp.ts";
 import {
+  type AntigravityOAuthCredentialInput,
+  isAntigravityCredentialCurrent,
   makeAntigravityOAuthCredentialLoader,
   resolveActiveAntigravityCliTokenPath,
 } from "./antigravityCredentials.ts";
@@ -271,15 +273,16 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
     if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
+    const credentialInput: AntigravityOAuthCredentialInput = {
+      profileDirectory: input.profileDirectory,
+      authMethod: input.authMethod,
+      platform,
+      architecture,
+      ...(input.environment ? { environment: input.environment } : {}),
+      ...(input.readKeyringSecret ? { readKeyringSecret: input.readKeyringSecret } : {}),
+    };
     const credentialResult = yield* oauthCredentials
-      .resolve({
-        profileDirectory: input.profileDirectory,
-        authMethod: input.authMethod,
-        platform,
-        architecture,
-        ...(input.environment ? { environment: input.environment } : {}),
-        ...(input.readKeyringSecret ? { readKeyringSecret: input.readKeyringSecret } : {}),
-      })
+      .resolve(credentialInput)
       .pipe(
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, path),
@@ -429,6 +432,13 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
       : yield* fetchWindows("fetchAvailableModels", (response) =>
           decodeModels(response).pipe(Effect.map(modelWindows)),
         );
+    const current = yield* isAntigravityCredentialCurrent(credentialInput, credential).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
+    if (!current || generation !== startedGeneration) {
+      return makeUnavailableUsageLimits({ checkedAt, reason: "probeFailed" });
+    }
     if (windows.length === 0) {
       return makeUnavailableUsageLimits({
         checkedAt,

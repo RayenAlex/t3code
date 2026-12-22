@@ -663,7 +663,6 @@ describe("chief-steward@6 pure kernel, host verifier, and R01-R12 regressions", 
     expect(s1Ready.ready).toBe(true);
     expect(s1Ready.deferredCount).toBe(7);
 
-    // R08: Advance to S3 -> all 7 CE-03..09 auto-activate to pending
     const onS3 = activateSliceObligations(afterS1.obligations, "S3", afterS1.evidenceLedger, SHA_2);
     const s3Pending = onS3.filter((o) => o.ownerSliceId === "S3" && o.status === "pending");
     expect(s3Pending.map((o) => o.obligationId)).toEqual([
@@ -685,7 +684,6 @@ describe("chief-steward@6 pure kernel, host verifier, and R01-R12 regressions", 
     expect(s3Blocked.ready).toBe(false);
     expect(s3Blocked.blockingObligationIds).toHaveLength(7);
 
-    // Cyclic DAG must be statically rejected with STAGE_PRECONDITION_UNMET
     const cyclic = compileVerificationPlan({
       contract,
       slices: [
@@ -1054,7 +1052,6 @@ assert.equal(s.get(id).name, "alpha");
           runGit(repoDir, ["add", "."]);
           runGit(repoDir, ["commit", "-m", "initial baseline"]);
 
-          // Verify archiveCommitRefOnDisk and readHostGitSnapshotOnDisk work on real repo
           const initSnap = yield* Effect.promise(() => readHostGitSnapshotOnDisk(repoDir));
           expect(initSnap.ok).toBe(true);
           expect(initSnap.clean).toBe(true);
@@ -1101,7 +1098,6 @@ assert.equal(s.get(id).name, "alpha");
           expect(archived.ok).toBe(true);
           expect(archived.refName).toBe("refs/steward-archive/r12-run/s1-check");
 
-          // Load bundled chief-steward@6 via NodeModule.stripTypeScriptTypes
           const strippedJs = NodeModule.stripTypeScriptTypes(CHIEF_STEWARD_WORKFLOW_SOURCE, {
             mode: "strip",
           });
@@ -1244,7 +1240,6 @@ assert.equal(s.get(id).name, "alpha");
                 if (name.startsWith("build/slice/S1/implement/")) {
                   sliceImplCount += 1;
                   if (sliceImplCount === 1) {
-                    // Buggy first implementation: baseline tests pass, but identity reuse vulnerability exists!
                     nodeFS.writeFileSync(
                       nodePath.join(repoDir, "src", "store.mjs"),
                       `export function createStore() {
@@ -1271,7 +1266,6 @@ assert.equal(s.get(id).name, "alpha");
                       },
                     });
                   }
-                  // Targeted fix commit: fix bug AND add reproducible counterexample test!
                   nodeFS.writeFileSync(
                     nodePath.join(repoDir, "src", "store.mjs"),
                     `export function createStore() {
@@ -1343,7 +1337,6 @@ assert.equal(s.get(newId)?.name, "replacement");
                   });
                 }
                 if (name.startsWith("build/slice/S1/spec-audit/")) {
-                  // High-risk first independent audit catches identity reuse even though baseline test passed!
                   return Effect.succeed({
                     outcome: "done",
                     thread: { threadId: "thr-auditor-1" },
@@ -1462,7 +1455,6 @@ assert.equal(s.get(newId)?.name, "replacement");
 
             expect(result.version).toBe(6);
             expect(result.deliveredSha).toBe(sha2);
-            // Proves step 0 preflight ran before any LLM call
             expect(stepLog[0]).toBe("preflight/workspace/0");
             expect(stepLog).toContain("ask:decision/1");
             expect(agentCalls.filter((name) => name.includes("/evidence-verify/"))).toEqual([

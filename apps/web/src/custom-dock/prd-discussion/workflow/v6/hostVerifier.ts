@@ -418,9 +418,7 @@ function findNearestPackageDir(
       if (fs.statSync(pathMod.join(cursor, "package.json")).isFile()) {
         return cursor;
       }
-    } catch {
-      // continue walking up to root
-    }
+    } catch {}
     const parent = pathMod.dirname(cursor);
     if (parent === cursor) break;
     cursor = parent;

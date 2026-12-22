@@ -85,7 +85,9 @@ import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as McpAppRequests from "../mcpApps/McpAppRequests.ts";
 import * as McpSignIn from "../mcpApps/McpSignIn.ts";
 import * as OtlpEndpointCheck from "../observability/OtlpEndpointCheck.ts";
-import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapter.ts";
+import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAdapterSupport.ts";
+import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
+import * as HomeWidgets from "../homeWidgets.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as NativeChildWorkQuery from "../orchestration-v2/NativeChildWorkQuery.ts";
@@ -1208,6 +1210,8 @@ it.effect(
         Layer.mock(WorkspacePaths.WorkspacePaths)({}),
         Layer.mock(TraceDiagnostics.TraceDiagnostics)({}),
         Layer.mock(TriageService.TriageService)({}),
+        Layer.mock(CheckpointStore.CheckpointStore)({}),
+        Layer.mock(HomeWidgets.HomeWidgetService)({}),
         Layer.mock(AgyMonitorService.AgyMonitorService)({}),
         Layer.mock(TextGenerators.TextGenerators)({}),
         Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),
@@ -1266,7 +1270,7 @@ it.effect(
         Layer.mock(ProviderRegistry.ProviderRegistry)({}),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({}),
         Layer.mock(PullRequestReviewGuideService.PullRequestReviewGuideService)({}),
-        Layer.mock(PullRequestService.PullRequestService)({}),
+        Layer.mock(PullRequestService.PullRequestService)({ pollsChecks: () => false }),
         Layer.mock(IssueService.IssueService)({}),
         Layer.mock(ThreadIssueService.ThreadIssueService)({}),
         Layer.mock(IssueTrackerConnections.IssueTrackerConnections)({}),

@@ -2226,7 +2226,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       expect(badShots.valid).toHaveLength(1);
       expect(badShots.invalidReasons).toHaveLength(2);
 
-      // Invalid/truncated explicit commitSha must be rejected even when fallbackCommitSha is a valid 40-char SHA.
       const VALID_FALLBACK_SHA = "1111111111111111111111111111111111111111";
       const VALID_EXPLICIT_SHA = "2222222222222222222222222222222222222222";
       const shaValidationShots = uiInternal.verifyUiScreenshotsOnDisk(
@@ -5427,7 +5426,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     );
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s1/spec-audit/1")).toBe(false);
 
-    // 1. Initial audit: admits valid blockers, downgrades advisory to advisoryNotes
     const initialMixed = internal.evaluateAuditVerdictV4({
       auditPhase: "initial",
       round: 1,
@@ -5472,7 +5470,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     expect(initialMixed.openFindings.map((f: any) => f.id)).toEqual(["F-s1-01"]);
     expect(initialMixed.advisoryNotes).toContain("[F-s1-02] Consider renaming helper variable");
 
-    // 2. Initial audit with ONLY advisory findings -> host overrides blocked and approves
     const advisoryOnly = internal.evaluateAuditVerdictV4({
       auditPhase: "initial",
       round: 1,
@@ -5503,7 +5500,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     expect(advisoryOnly.effectiveVerdict).toBe("approved");
     expect(advisoryOnly.openFindings).toHaveLength(0);
 
-    // 3. Initial audit with missing evidence/closeCondition -> routes to evidence_only (not rework)
     const missingFormat = internal.evaluateAuditVerdictV4({
       auditPhase: "initial",
       round: 1,
@@ -5533,7 +5529,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     expect(missingFormat.action).toBe("evidence_only");
     expect(missingFormat.rejectedFormatFindings).toHaveLength(1);
 
-    // 4. Pure missing_evidence -> evidence_only
     const evidenceOnly = internal.evaluateAuditVerdictV4({
       auditPhase: "initial",
       round: 1,
@@ -5569,7 +5564,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       missingEvidenceBlockers: 1,
     });
 
-    // 5. Recheck scope restriction: closes F-s1-01, downgrades out-of-scope initial_audit & invalid contractId
     const recheckBlockedGoalpost = internal.evaluateAuditVerdictV4({
       auditPhase: "recheck",
       round: 2,
@@ -5624,7 +5618,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       "F-s1-bad-contract",
     ]);
 
-    // 6. Recheck trust-region rollback on new safety_data regression
     const safetyRollback = internal.evaluateAuditVerdictV4({
       auditPhase: "recheck",
       round: 2,
@@ -5663,7 +5656,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     expect(safetyRollback.rollbackTargetSha).toBe("aaaa1111bbbb2222cccc3333dddd4444eeee5555");
     expect(safetyRollback.restoredOpenFindings.map((f: any) => f.id)).toEqual(["F-s1-01"]);
 
-    // 7. Recheck trust-region rollback on open blocker net increase >= 2
     const netIncreaseRollback = internal.evaluateAuditVerdictV4({
       auditPhase: "recheck",
       round: 2,
@@ -5714,7 +5706,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     expect(netIncreaseRollback.action).toBe("trust_region_rollback");
     expect(netIncreaseRollback.score.totalOpenBlockers).toBe(3);
 
-    // 8. normalizeContractsAndSlicesV4: cycle breaking, >5 clamp, missing contract repair, <2 fallback
     const cyclicAndOverflow = internal.normalizeContractsAndSlicesV4({
       tier: "large",
       goalPoints: ["Goal A", "Goal B", "Goal C", "Goal D"],
@@ -6859,7 +6850,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
             safetyBanAsks.push({ name, data: opts.data, choices: opts.choices });
             safetyWaiveAttemptCount += 1;
             if (safetyWaiveAttemptCount === 1) {
-              // Force illegal waive_non_safety attempt -> must be rejected by workflow host!
               return { choice: "waive_non_safety", reason: "trying to bypass safety" };
             }
             return { choice: "abort" };
@@ -7490,12 +7480,10 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       };
       const internal = evaluated.__chiefStewardInternal;
 
-      // P1-3: v4 runtime fix bounds aligned to server chargeRecovery (2)
       expect(internal.MAX_SLICE_RUNTIME_FIX).toBe(2);
       expect(internal.MAX_INTEGRATION_RUNTIME_FIX).toBe(2);
       expect(internal.MAX_SMALL_SHRINK_RETRIES).toBe(2);
 
-      // P0-1: ModelAuditFindingInputSchema rejects model-emitted "waived" / "deferred"
       const decodeModelFinding = Schema.decodeUnknownOption(
         internal.schemas.ModelAuditFindingInputSchema,
       );
@@ -7541,7 +7529,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         },
       ];
 
-      // P0-1: Brand-new safety_data finding with status="waived" / "deferred" / "closed" MUST be forced open & blocked
       for (const forgedStatus of ["waived", "deferred", "closed"] as const) {
         const res = internal.evaluateAuditVerdictV4({
           auditPhase: "initial",
@@ -7574,7 +7561,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         });
       }
 
-      // P0-1: Prior open finding cannot be waived/deferred by model (even if also placed in closedFindingIds)
       const priorOpen = [
         {
           id: "F-OLD-01",
@@ -7614,7 +7600,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         expect(res.openFindings[0]!.status).toBe("open");
       }
 
-      // P1-4: Recheck new safety_data finding with origin="initial_audit" MUST block & auto-upgrade origin="missed_critical"
       const recheckSafetyInitialOrigin = internal.evaluateAuditVerdictV4({
         auditPhase: "recheck",
         round: 2,
@@ -7651,7 +7636,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         origin: "missed_critical",
       });
 
-      // P1-4: Merging same ID upgrades ordinary finding -> safety_data and NEVER downgrades safety_data back
       const upgraded = internal.evaluateAuditVerdictV4({
         auditPhase: "recheck",
         round: 2,
@@ -7702,7 +7686,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         safetyProtected: true,
       });
 
-      // P1-4: Missing-evidence safety finding routes to evidence_only while retaining safetyProtected=true (non-waivable)
       const missingEvSafety = internal.evaluateAuditVerdictV4({
         auditPhase: "initial",
         round: 1,
@@ -7739,7 +7722,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         internal.isFindingSafetyProtectedV4(missingEvSafety.openFindings[0], safetyContracts),
       ).toBe(true);
 
-      // P1-5: validateEvidenceRecordsV4 rejects empty / stale sha / failed / unknown contractId
       const validSha = "1111111111111111111111111111111111111111";
       expect(
         internal.validateEvidenceRecordsV4({
@@ -7821,7 +7803,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         }).ok,
       ).toBe(true);
 
-      // P0-3: safeResetWorktreeOnDisk rejects verify mode, dirty tree, manual HEAD drift, wrong branch, untrusted target, non-commit target
       const SHA_BASE = "1000000000000000000000000000000000000000";
       const SHA_CUR = "2000000000000000000000000000000000000000";
       const SHA_MANUAL = "3000000000000000000000000000000000000000";
@@ -8364,12 +8345,10 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
             expect(typeof opts.data.body).toBe("string");
             expect(Option.isSome(decodeStewardRecoverQuestionOption(opts.data))).toBe(true);
             if (resetBlockedSeen === 1) {
-              // First blocked by dirty tree -> switch to verify mode and retry to prove verify also blocks!
               worktreeDirty = false;
               stewardMode = "verify";
               return { choice: "retry_reset" };
             }
-            // Second blocked by verify mode -> restore continue mode and retry -> succeeds!
             stewardMode = "continue";
             return { choice: "retry_reset" };
           }
@@ -9316,7 +9295,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
           if (name === "build/slice/s1/implement/2") {
             expect(opts.brief).toContain("F-s1-ESC-1");
             currentHeadSha = SHA_2;
-            // Still touching sensitive path on round 2 -> must trigger escalation-check/2!
             return {
               outcome: "done",
               thread: { threadId: "th-c" },
@@ -9334,7 +9312,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
           if (name === "build/slice/s1/implement/3") {
             expect(opts.brief).toContain("F-s1-ESC-2");
             currentHeadSha = SHA_3;
-            // Converged to safe small diff on round 3 -> escalation-check/3 passes!
             diffFiles = [
               {
                 path: "src/slice1.ts",
@@ -9769,7 +9746,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
           throw new Error(`Unexpected agent in Regression G: ${name}`);
         },
       });
-      // Screenshot verification MUST be journaled in T3.step!
       expect(artifactIsoRun.steps.some((s) => s.startsWith("ui-check/screenshots/"))).toBe(true);
       const isoReport = reassembleStewardViewStages(artifactIsoRun.viewSteps).stages.report
         ?.data as any;
@@ -9852,7 +9828,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         },
       ];
 
-      // Counterexample 1 (P0-A): Brand-new safety_data + blocker + closed + empty summary/evidence/closeCondition MUST block as evidence_only (never approve)
       const emptyNamedSafety = internal.evaluateAuditVerdictV4({
         auditPhase: "initial",
         round: 1,
@@ -9926,7 +9901,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         safetyProtected: true,
       });
 
-      // Brand-new non-safety finding with status="closed" is also forced to "open"
       const newClosedNonSafety = internal.evaluateAuditVerdictV4({
         auditPhase: "initial",
         round: 1,
@@ -9960,7 +9934,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         status: "open",
       });
 
-      // Counterexample 2 (P0-A): Safety contract bound advisory + non_blocking + open MUST block (never downgrade/approve)
       const safetyAdvisoryComplete = internal.evaluateAuditVerdictV4({
         auditPhase: "initial",
         round: 1,
@@ -10065,7 +10038,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         safetyProtected: true,
       });
 
-      // Counterexample 3 (P0-B): Unscoped ordinary blocker on a slice containing safety contract S forbids waive & never waives S
       const unscopedFinding = {
         id: "F-UNSCOPED",
         sliceId: "s1",
@@ -10149,7 +10121,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         }),
       ).toEqual([0]);
 
-      // Counterexample 4 (P1-A): Same safety contract returning missing_evidence across 2 rounds stays evidence_only (never rework)
       const safetyEvRound1 = internal.evaluateAuditVerdictV4({
         auditPhase: "initial",
         round: 1,
@@ -10228,7 +10199,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         safetyProtected: true,
       });
 
-      // Counterexample 5 (P1-C): validateEvidenceRecordsV4 rejects wrong sliceId, empty summary, or missing required contract S
       expect(
         internal.validateEvidenceRecordsV4({
           evidenceRecords: [
@@ -10322,7 +10292,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       });
       expect(completeEvidence.ok).toBe(true);
 
-      // Counterexample 6 (P1-E pure): diskDiff.ok=false returns checkFailed=true and never looks clean
       const diffFailCheck = internal.evaluateSmallEscalationCheckV4({
         diskDiff: { ok: false, files: [] },
         skipAlignConfirm: true,
@@ -10334,7 +10303,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       expect(diffFailCheck.shouldEscalate).toBe(false);
       expect(diffFailCheck.reason).toContain("git diff");
 
-      // P0-C real git repo disk test: -uall catches untracked files even with status.showUntrackedFiles=no, and realpathSync rejects subdir mismatch
       const getBuiltin = (
         process as unknown as {
           readonly getBuiltinModule?: (id: string) => unknown;
@@ -10689,7 +10657,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         },
       });
 
-      // Subtest A (P1-E): small shrink recheck encountering git diff failure preserves F-s1-ESC-1 ledger & enters recovery confirm
       currentHeadSha = SHA_1;
       worktreeDirty = false;
       diffResult = {
@@ -10821,7 +10788,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       expect(shrinkFailRun.steps).toContain("build/escalation-check/2/retry/1");
       expect(shrinkFailRun.result.deliveredSha).toBe(SHA_2);
 
-      // Subtest B (P1-B + P0-C): Manual retry_same & switch_model reset failures enter reset-blocked gate (including checkpoint path drift)
       resetCalls.length = 0;
       currentHeadSha = SHA_1;
       worktreeDirty = false;
@@ -11193,7 +11159,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         expect(proofRun.result.deliveredSha).toBe(SHA_5);
       }
 
-      // Subtest C (P0-B + P1-C diffFromSha + P1-F partial-delivery summary/files/advisory isolation)
       resetCalls.length = 0;
       diffNameOnlyCalls.length = 0;
       currentHeadSha = SHA_1;
@@ -11434,7 +11399,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
             };
           }
           if (name === "build/slice/s2/spec-audit/1") {
-            // Attempting to cite S1's file src/slice1.ts on S2 audit MUST fail diffFromSha cross-check -> routes to evidence_only
             return {
               outcome: "done",
               thread: { threadId: "th-a" },
@@ -11625,7 +11589,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       });
       expect(s2CovCheckRejectedStaleS1File).toBe(true);
       expect(sawS3UnscopedSafetyBlock).toBe(true);
-      // S1 audit diffs from BASE_SHA, S2 audits diff from SHA_1 (S1 checkpoint), partial-delivery integration audit diffs from BASE_SHA
       expect(diffNameOnlyCalls[0]).toEqual({ baseSha: BASE_SHA, headSha: SHA_1 });
       expect(diffNameOnlyCalls[1]).toEqual({ baseSha: SHA_1, headSha: SHA_2 });
       expect(diffNameOnlyCalls[2]).toEqual({ baseSha: SHA_1, headSha: SHA_2 });
@@ -11638,7 +11601,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       expect(partReport.highlights.join("\n")).toContain("S2 summary kept");
       expect(partReport.highlights.join("\n")).not.toContain("S3 summary MUST be purged");
 
-      // Subtest D (P1-F final-SHA screenshots + P2-2 signoff rework emits view/build before integration implement)
       currentHeadSha = SHA_1;
       worktreeDirty = false;
       diffResult = {
@@ -11861,7 +11823,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         },
       });
 
-      // P2-2: view/build (activeSliceId="integration", implement="running") MUST be emitted after signoff/1 and before build/integration/implement/1
       const signoff1Idx = visualReworkRun.steps.indexOf("signoff/1");
       const intImpl1Idx = visualReworkRun.steps.indexOf("build/integration/implement/1");
       expect(signoff1Idx).toBeGreaterThan(-1);
@@ -11881,7 +11842,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         "running",
       );
 
-      // P1-F: SHA_1 had screenshot -> verified_browser; SHA_2 had NO fresh screenshot -> missing_screenshots; SHA_3 captured fresh screenshot -> verified_browser with commitSha=SHA_3
       expect(signoffVisualStates[0]!.status).toBe("verified_browser");
       expect(signoffVisualStates[0]!.shots).toMatchObject([
         { path: "/tmp/s1-ui.png", commitSha: SHA_1 },
@@ -11893,7 +11853,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
         { path: "/tmp/int-sha3-ui.png", commitSha: SHA_3 },
       ]);
 
-      // P0-A: Existing safety finding CANNOT be closed with empty summary/evidence even if category is rewritten to advisory/non_blocking
       const priorSafetyOpen = [
         {
           id: "F-SEC-PRIOR",
@@ -12044,7 +12003,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       expect(closedIdsOnlyEmptyFindings.openFindings).toHaveLength(1);
       expect(closedIdsOnlyEmptyFindings.openFindings[0]?.safetyProtected).toBe(true);
 
-      // P0-B: Waiving a normal blocker during integration when safety goal coverage is missing MUST trigger realign evidence-verify + spec-audit instead of sealing directly
       let intWaiveTriggeredRealignAudit = false;
       let intAuditRoundSubE = 0;
       currentHeadSha = SHA_1;

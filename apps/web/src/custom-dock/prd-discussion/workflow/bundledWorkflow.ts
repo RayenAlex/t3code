@@ -101,13 +101,17 @@ function buildChiefStewardV5Section(): string {
 }
 
 function buildChiefStewardV6Section(kernel: string): string {
+  const frozenVerifier = chiefStewardV6HostVerifierRaw.replace(
+    "    } catch {}\n    const parent = pathMod.dirname(cursor);",
+    "    } catch {\n      // continue walking up to root\n    }\n    const parent = pathMod.dirname(cursor);",
+  );
   const kernelBody = stripModuleSyntaxForInlineBundle(kernel);
-  const verifierBody = stripModuleSyntaxForInlineBundle(chiefStewardV6HostVerifierRaw);
+  const verifierBody = stripModuleSyntaxForInlineBundle(frozenVerifier);
   const orchestratorBody = chiefStewardV6OrchestratorTemplate.replace(/\r\n/g, "\n").trim();
   return [
     "// --- chief-steward@6 (isolated module; v1-v5 above remain frozen) ---",
     "const __chiefStewardV6Module = (() => {",
-    `const implementationDigest = "${workflowSourceHash(kernel + chiefStewardV6HostVerifierRaw + chiefStewardV6OrchestratorTemplate)}";`,
+    `const implementationDigest = "${workflowSourceHash(kernel + frozenVerifier + chiefStewardV6OrchestratorTemplate)}";`,
     kernelBody,
     verifierBody,
     orchestratorBody,

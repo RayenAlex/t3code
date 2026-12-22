@@ -2312,7 +2312,11 @@ it.effect(
       const ordinaryFailure = yield* Effect.flatMap(WorkflowAgents, (agents) =>
         agents.result({ threadId: parentThread, turnId: runParent }),
       ).pipe(Effect.provide(realFailHarness.layer));
-      assert.deepStrictEqual(ordinaryFailure, { ending: "failed", detail: "failed", reply: "" });
+      assert.deepStrictEqual(ordinaryFailure, {
+        ending: "failed",
+        detail: "failed: Service unavailable (503)",
+        reply: "",
+      });
 
       // 2) No root error item: assistant text, failed command, and child subagent error must NOT populate providerFailure.
       const nonRootHarness = makeHarness({

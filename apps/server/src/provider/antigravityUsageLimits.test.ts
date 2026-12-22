@@ -64,6 +64,7 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
     refreshToken?: string;
     userId?: string;
     userInfoAt?: number;
+    replaceTokenDuringRead?: boolean;
     missingToken?: boolean;
     authMethod?: "oauth-personal" | "oauth-business" | "gemini-api-key";
     keyringSecret?: string;
@@ -140,6 +141,11 @@ const fixture = Effect.fn("AntigravityUsageTest.fixture")(function* (
           : Response.json(options.models ?? { models: {} }),
       );
     }).pipe(
+      Effect.tap(() =>
+        request.url.endsWith("/userinfo") && options.replaceTokenDuringRead
+          ? writeToken("replacement").pipe(Effect.orDie)
+          : Effect.void,
+      ),
       Effect.tap(() =>
         request.url.endsWith("/userinfo") && options.userInfoAt !== undefined
           ? TestClock.setTime(options.userInfoAt)
@@ -594,6 +600,16 @@ describe("Antigravity subscription limits", () => {
       const limits = yield* probe;
       expect(limits.unavailable).toBeUndefined();
       expect(limits.windows).toHaveLength(4);
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+  );
+
+  it.effect("discards an in-flight reading when an email-less token is replaced", () =>
+    Effect.gen(function* () {
+      const { probe } = yield* fixture({ replaceTokenDuringRead: true });
+      const stale = yield* probe;
+      expect(stale.unavailable?.reason).toBe("probeFailed");
+      expect(stale.windows).toHaveLength(0);
+      expect((yield* probe).windows).toHaveLength(4);
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 

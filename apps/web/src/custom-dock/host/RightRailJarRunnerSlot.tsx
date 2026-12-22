@@ -1,4 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
+import { readRightPanelSheetLayout } from "~/hooks/useRightPanelSheetLayout";
+import { threadPopoutWindow } from "~/threadPopoutStore";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
@@ -471,6 +473,8 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
     const writeResult = await terminalActions.writeToTerminal(
       launched.terminalId,
       `${shellCommand}\r`,
+      () =>
+        setScopeError(copy.jarRunFailed.replace("{command}", `${module.name}: ${actions.label}`)),
     );
     if (!writeResult) return null;
     if (writeResult._tag === "Failure") {
@@ -536,12 +540,20 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
   }
 
   function openModuleTerminal(terminalId: string) {
-    revealThreadTerminal(scope, terminalId);
+    revealThreadTerminal(scope, terminalId, {
+      sheetLayout: readRightPanelSheetLayout(threadPopoutWindow(scope) ?? window),
+    });
+  }
+
+  function interruptTerminal(terminalId: string) {
+    return terminalActions.writeToTerminal(terminalId, "\u0003", () =>
+      setScopeError(copy.jarRunFailed.replace("{command}", `${terminalId}: Ctrl+C`)),
+    );
   }
 
   async function stopModuleRun(_moduleId: string, terminalId: string) {
-    revealThreadTerminal(scope, terminalId);
-    await terminalActions.writeToTerminal(terminalId, "\u0003");
+    openModuleTerminal(terminalId);
+    await interruptTerminal(terminalId);
   }
 
   async function stopAllRuns() {
@@ -554,11 +566,7 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
       ),
     ];
     if (runningTerminalIdList.length === 0) return;
-    await Promise.all(
-      runningTerminalIdList.map((terminalId) =>
-        terminalActions.writeToTerminal(terminalId, "\u0003"),
-      ),
-    );
+    await Promise.all(runningTerminalIdList.map(interruptTerminal));
   }
 
   return (

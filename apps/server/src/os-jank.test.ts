@@ -5,7 +5,12 @@ import { CommandAvailability, WindowsShellEnvironment } from "@t3tools/shared/sh
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
-import { fixPath, PosixShellProbeExecFile, refreshWindowsPath } from "./os-jank.ts";
+import {
+  fixPath,
+  PosixAccountShell,
+  PosixShellProbeExecFile,
+  refreshWindowsPath,
+} from "./os-jank.ts";
 
 it.effect("hydrates PATH when the desktop handoff is absent", () =>
   Effect.gen(function* () {
@@ -226,6 +231,46 @@ it.effect(
       assert.equal(explicitLower.https_proxy, "http://127.0.0.1:9000");
       assert.equal(explicitLower.HTTPS_PROXY, undefined);
     }),
+);
+
+// WSL launches the server without SHELL; terminals must still open the account's shell.
+it.effect("fills a missing SHELL from the account shell but keeps an explicit one", () =>
+  Effect.gen(function* () {
+    const missing: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+    const explicit: NodeJS.ProcessEnv = { SHELL: "/bin/bash", PATH: "/usr/bin" };
+    const probedShells: string[] = [];
+
+    for (const env of [missing, explicit]) {
+      yield* fixPath().pipe(
+        Effect.provideService(HostProcess.Platform, "linux"),
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.provideService(PosixAccountShell, () => "/bin/zsh"),
+        Effect.provideService(PosixShellProbeExecFile, (file) => {
+          probedShells.push(file);
+          return "__T3CODE_ENV_PATH_START__\n/opt/tools/bin\n__T3CODE_ENV_PATH_END__\n";
+        }),
+        Effect.provide(NodeServices.layer),
+      );
+    }
+
+    assert.equal(missing.SHELL, "/bin/zsh");
+    assert.equal(explicit.SHELL, "/bin/bash");
+    assert.deepEqual(probedShells, ["/bin/zsh", "/bin/bash"]);
+  }),
+);
+
+it.effect("leaves SHELL unset when the account shell is a disabled login", () =>
+  Effect.gen(function* () {
+    const env: NodeJS.ProcessEnv = { PATH: "/usr/bin" };
+    yield* fixPath({ shellEnvironmentPrepared: true }).pipe(
+      Effect.provideService(HostProcess.Platform, "linux"),
+      Effect.provideService(HostProcess.Environment, env),
+      Effect.provideService(PosixAccountShell, () => "/usr/sbin/nologin"),
+      Effect.provide(NodeServices.layer),
+    );
+
+    assert.equal(env.SHELL, undefined);
+  }),
 );
 
 it.effect("replaces a Path-spelled Windows PATH instead of adding a second key", () =>

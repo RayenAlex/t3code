@@ -287,6 +287,17 @@ const readStoredAntigravityCredential = Effect.fn(
   };
 });
 
+export const isAntigravityCredentialCurrent = Effect.fn("isAntigravityCredentialCurrent")(
+  function* (input: AntigravityOAuthCredentialInput, previous: ResolvedAntigravityOAuthCredential) {
+    const current = yield* readStoredAntigravityCredential(input);
+    return current.kind === "tokenFile"
+      ? previous.source === "tokenFile" && current.tokenFingerprint === previous.tokenFingerprint
+      : previous.source === "cliToken" &&
+          current.accessToken === previous.accessToken &&
+          current.refreshToken === previous.refreshToken;
+  },
+);
+
 export const validateAntigravityOAuthCredentials = Effect.fn("validateAntigravityOAuthCredentials")(
   function* (
     input: AntigravityOAuthCredentialInput,

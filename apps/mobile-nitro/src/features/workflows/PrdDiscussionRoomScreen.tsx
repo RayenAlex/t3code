@@ -15,7 +15,7 @@ import { Platform } from "nitro-ui-core";
 import { LiquidGlassView } from "nitro-ui-glass";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import {
-  createListDataSource,
+  ListDataSource,
   List,
   type ListRenderers,
   ScrollView,
@@ -37,6 +37,7 @@ import { KeyboardInset } from "../../ui/KeyboardInset.tsx";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useSafeArea } from "../../ui/safeArea.ts";
+import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useTheme } from "../../ui/theme.ts";
 import { PrdDiscussionAvatar } from "./PrdDiscussionAvatar.tsx";
 import {
@@ -163,7 +164,8 @@ function PrdDiscussionRoomBody(props: {
   const { environmentId, parsed } = props;
   const theme = useTheme();
   const m = useMessages();
-  const insets = useSafeArea("left", "right", "bottom");
+  const insets = useSafeArea("left", "right");
+  const bottomInset = useBottomInset();
   const navigation = useNavigation<StackNavigationProp<DetailRoutes>>();
   const threadTarget = useWorkflowThreadTarget(environmentId);
   const openThread = useOpenWorkflowThread();
@@ -185,10 +187,11 @@ function PrdDiscussionRoomBody(props: {
   const [sendingSignal, setSendingSignal] = useState(false);
   const [signalNotice, setSignalNotice] = useState<string | null>(null);
 
-  const [rows] = useState(() =>
-    createListDataSource<StreamRows>({
-      isContentEqualByType: { block: (left, right) => left.data.node === right.data.node },
-    }),
+  const [rows] = useState(
+    () =>
+      new ListDataSource<StreamRows>({
+        isContentEqualByType: { block: (left, right) => left.data.node === right.data.node },
+      }),
   );
 
   // Clear pending quote highlight timer on unmount.
@@ -1026,7 +1029,7 @@ function PrdDiscussionRoomBody(props: {
         position: "absolute",
         left: insets.left + 12,
         right: insets.right + 12,
-        bottom: insets.bottom + 8,
+        bottom: bottomInset + 8,
       }}
     >
       <LiquidGlassView

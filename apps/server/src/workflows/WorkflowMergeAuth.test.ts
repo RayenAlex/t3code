@@ -220,6 +220,7 @@ const withHarness = <A, E>(
         Layer.mergeAll(
           Layer.mock(IssueService.IssueService)({}),
           Layer.mock(PullRequestService.PullRequestService)({
+            pollsChecks: () => false,
             detail: () => Effect.sync(() => currentDetail),
             runAction: (input) =>
               Effect.sync(() => {
