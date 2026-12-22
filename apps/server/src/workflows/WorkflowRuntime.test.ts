@@ -2242,7 +2242,7 @@ it.live(
             "device",
           );
         }
-        yield* service.answer(v7RunId, "signoff/1", { choice: "approve" });
+        yield* service.answer(v7RunId, "signoff/1", { choice: "accept_local" });
 
         const atSignoff2 = yield* service.waitFor(
           v7RunId,
@@ -2260,7 +2260,7 @@ it.live(
         assert.strictEqual(leadTurn, 3);
         assert.include(leadBriefs.at(-1) ?? "", "Please also confirm empty edge case");
 
-        yield* service.answer(v7RunId, "signoff/2", { choice: "approve" });
+        yield* service.answer(v7RunId, "signoff/2", { choice: "accept_local" });
         const finished = yield* service.waitFor(v7RunId, (row) => row.endedAt !== null);
         assert.strictEqual(finished.status, "completed");
         const parsedResult = finished.result as Record<string, unknown> | null;
@@ -2454,6 +2454,20 @@ it.live(
           },
           { version: 7, idempotencyKey: "v7-partial-outcome" },
         );
+        const atCheckpoint = yield* service.waitFor(
+          runId,
+          (row) => row.detail === "signoff/1" || row.status === "paused" || row.endedAt !== null,
+        );
+        assert.strictEqual(
+          atCheckpoint.detail,
+          "signoff/1",
+          JSON.stringify({
+            status: atCheckpoint.status,
+            detail: atCheckpoint.detail,
+            steps: (yield* service.get(runId)).steps.map((s) => [s.name, s.status, s.detail]),
+          }),
+        );
+        yield* service.answer(runId, "signoff/1", { choice: "finish_partial" });
         const finished = yield* service.waitFor(
           runId,
           (row) => row.status === "paused" || row.endedAt !== null,
@@ -2469,9 +2483,17 @@ it.live(
         );
         const parsedResult = finished.result as Record<string, unknown> | null;
         assert.strictEqual(parsedResult?.deliveryOutcome, "partial");
-        assert.strictEqual(parsedResult?.partialDelivery, true);
-        assert.strictEqual(parsedResult?.deliveredSha, latestSha);
+        assert.strictEqual(parsedResult?.partialDelivery, false);
+        assert.strictEqual(parsedResult?.deliveredSha, "");
+        assert.strictEqual(parsedResult?.candidateSha, latestSha);
+        assert.strictEqual(parsedResult?.stopReason, "same_sha_stalled");
+        assert.strictEqual(parsedResult?.signoffChoice, "finish_partial");
         const detail = yield* service.get(runId);
+        assert.isAtLeast(
+          detail.steps.filter((step) => step.name.startsWith("build/spec-audit/")).length,
+          2,
+          "must complete at least 2 spec-audit cycles before same_sha_stalled",
+        );
         assert.isFalse(
           detail.steps.some((step) => step.name.startsWith("report/deliver/")),
           "partial outcome must never call seal",

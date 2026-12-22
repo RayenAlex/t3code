@@ -45,6 +45,8 @@ export interface StewardTalkBarProps {
   readonly runStatus: string | null;
   readonly runEndedAt: string | null;
   readonly stewardStatus?: StewardStatus | null | undefined;
+  readonly deliveryOutcome?: "verified" | "partial" | "blocked" | "delivered" | null | undefined;
+  readonly hasSlices?: boolean | undefined;
   readonly onRefreshDetail?: (() => void) | undefined;
   readonly lockedForSignoff?: boolean | undefined;
 }
@@ -152,6 +154,8 @@ export function StewardTalkBar({
   runStatus,
   runEndedAt,
   stewardStatus = null,
+  deliveryOutcome = null,
+  hasSlices = false,
   onRefreshDetail,
   lockedForSignoff = false,
 }: StewardTalkBarProps) {
@@ -323,12 +327,22 @@ export function StewardTalkBar({
   const phaseInfo =
     effectiveSteward !== null
       ? endedNonDelivered
-        ? {
-            label: runStatus === "completed" ? copy.stewardStatusDone : copy.stewardStatusCancelled,
-            variant: (runStatus === "completed" ? "success" : "secondary") as
-              | "success"
-              | "secondary",
-          }
+        ? deliveryOutcome === "blocked"
+          ? { label: copy.stewardReportBlockedPill, variant: "secondary" as const }
+          : deliveryOutcome === "partial"
+            ? {
+                label: hasSlices
+                  ? copy.stewardReportPartialBadge
+                  : copy.stewardReportCandidatePreservedBadge,
+                variant: "warning" as const,
+              }
+            : {
+                label:
+                  runStatus === "completed" ? copy.stewardStatusDone : copy.stewardStatusCancelled,
+                variant: (runStatus === "completed" ? "success" : "secondary") as
+                  | "success"
+                  | "secondary",
+              }
         : stewardPhaseBadgeInfo(effectiveSteward.phase, copy)
       : null;
   const controlPhaseAttr =

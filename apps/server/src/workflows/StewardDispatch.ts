@@ -46,7 +46,7 @@ const STEWARD_DEVELOPMENT_PATTERN = new RegExp(
   `^build\\/${STEWARD_BUILD_SCOPE}(?:(?:implement|implement-verify|ce-tests)\\/\\d+|runtime-verify\\/\\d+(?:\\/\\d+)?)(?:\\/part\\/[1-9]\\d*)?$`,
 );
 const STEWARD_READ_ONLY_VERIFY_PATTERN = new RegExp(
-  `^build\\/${STEWARD_BUILD_SCOPE}evidence-verify\\/\\d+(?:\\/retry\\/\\d+)?$`,
+  `^build\\/${STEWARD_BUILD_SCOPE}(?:evidence-verify|steward-triage)\\/\\d+(?:\\/retry\\/\\d+)?$`,
 );
 const STEWARD_AUDIT_PATTERN = new RegExp(
   `^build\\/${STEWARD_BUILD_SCOPE}spec-audit\\/\\d+(?:\\/part\\/[1-9]\\d*)?(?:\\/retry\\/\\d+)?$`,
@@ -64,6 +64,7 @@ const STEWARD_LOGICAL_RUNTIME_VERIFY_PATTERN = new RegExp(
 export interface StewardStepClassification {
   readonly audit: boolean;
   readonly readOnlyVerify: boolean;
+  readonly triage: boolean;
   readonly writer: boolean;
   readonly review: boolean;
   readonly preflight: boolean;
@@ -85,6 +86,7 @@ export const classifyStewardStep = (step: string): StewardStepClassification => 
   const normalized = stripStewardStepAttemptSuffix(step);
   const preflight = normalized.startsWith("preflight/");
   const readOnlyVerify = STEWARD_READ_ONLY_VERIFY_PATTERN.test(normalized);
+  const triage = readOnlyVerify && /(?:^|\/)steward-triage\/\d+$/.test(normalized);
   const audit =
     !readOnlyVerify &&
     (STEWARD_AUDIT_PATTERN.test(normalized) || normalized.startsWith("build/spec-audit/"));
@@ -98,6 +100,7 @@ export const classifyStewardStep = (step: string): StewardStepClassification => 
   return {
     audit,
     readOnlyVerify,
+    triage,
     writer,
     review,
     preflight,
@@ -118,12 +121,16 @@ const isNonEmptyString = (value: Schema.Json | undefined): boolean =>
 const isSafetyFindingRecord = (
   item: Record<string, Schema.Json>,
   knownSafetyIds?: ReadonlySet<string>,
+  safetyGoalIds?: ReadonlySet<string>,
 ): boolean =>
   item.category === "safety_data" ||
   item.safetyProtected === true ||
   (knownSafetyIds !== undefined &&
     typeof item.id === "string" &&
-    knownSafetyIds.has(item.id.trim()));
+    knownSafetyIds.has(item.id.trim())) ||
+  (safetyGoalIds !== undefined &&
+    typeof item.goalId === "string" &&
+    safetyGoalIds.has(item.goalId.trim()));
 
 const isClosedWithProof = (item: Record<string, Schema.Json>): boolean =>
   isNonEmptyString(item.id) &&
@@ -136,16 +143,18 @@ const isClosedWithProof = (item: Record<string, Schema.Json>): boolean =>
 const hasOpenSafetyFinding = (
   findings: ReadonlyArray<Schema.Json>,
   knownSafetyIds?: ReadonlySet<string>,
+  safetyGoalIds?: ReadonlySet<string>,
 ): boolean =>
   findings.some(
     (item) =>
       !isJsonRecord(item) ||
-      (isSafetyFindingRecord(item, knownSafetyIds) && !isClosedWithProof(item)),
+      (isSafetyFindingRecord(item, knownSafetyIds, safetyGoalIds) && !isClosedWithProof(item)),
   );
 
 const hasNoBlockingFindings = (
   output: Record<string, Schema.Json>,
   knownSafetyIds?: ReadonlySet<string>,
+  safetyGoalIds?: ReadonlySet<string>,
 ): boolean => {
   if (Array.isArray(output.blockingFindings)) {
     if (output.blockingFindings.length > 0) return false;
@@ -153,13 +162,13 @@ const hasNoBlockingFindings = (
   } else if (!Array.isArray(output.findings)) {
     return false;
   }
-  if (hasOpenSafetyFinding(output.findings, knownSafetyIds)) return false;
+  if (hasOpenSafetyFinding(output.findings, knownSafetyIds, safetyGoalIds)) return false;
   return output.findings.every(
     (item) =>
       isJsonRecord(item) &&
       item.status !== "waived" &&
       item.status !== "deferred" &&
-      (item.severity === "non_blocking" || isClosedWithProof(item)),
+      (item.severity === "non_blocking" || item.severity === "advisory" || isClosedWithProof(item)),
   );
 };
 
@@ -515,6 +524,7 @@ export const startSteward = Effect.fn("Steward.start")(function* (
   const {
     audit,
     readOnlyVerify,
+    triage,
     writer,
     review,
     preflight,
@@ -871,6 +881,9 @@ export const startSteward = Effect.fn("Steward.start")(function* (
             (!state.tested || (state.writers.includes(selected.identity) && !selected.degraded))
           ) {
             return yield* invalid("Missing verified snapshot or independent audit");
+          }
+          if (triage && state.writers.includes(selected.identity)) {
+            return yield* invalid("Arbitration requires an independent non-writer model");
           }
           if (recovery) {
             if (!chargeRecovery(state, step)) return undefined;
@@ -1260,6 +1273,13 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
             }
             if (entry.audit && output.reviewedCommitSha === sha && current.tested === sha) {
               const knownSafetyIds = new Set(current.knownSafetyFindingIds ?? []);
+              const safetyGoalIds = new Set(
+                current.hostVerified?.sha === sha
+                  ? (current.hostVerified.openSafetyObligationIds ?? [])
+                      .map((id) => id.trim())
+                      .filter(Boolean)
+                  : [],
+              );
               const openSafetyIds = new Set(current.openSafetyFindingIds ?? []);
               const openedSafetyIdsThisRound = new Set<string>();
               const closedSafetyIdsThisRound = new Set<string>();
@@ -1269,7 +1289,7 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
                   if (!isJsonRecord(item)) continue;
                   const id = typeof item.id === "string" ? item.id.trim() : "";
                   if (
-                    isSafetyFindingRecord(item, knownSafetyIds) &&
+                    isSafetyFindingRecord(item, knownSafetyIds, safetyGoalIds) &&
                     id !== "" &&
                     id !== UNIDENTIFIED_SAFETY_FINDING_ID
                   ) {
@@ -1283,7 +1303,7 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
                     continue;
                   }
                   const id = typeof item.id === "string" ? item.id.trim() : "";
-                  const isSafety = isSafetyFindingRecord(item, knownSafetyIds);
+                  const isSafety = isSafetyFindingRecord(item, knownSafetyIds, safetyGoalIds);
                   if (!isSafety) continue;
                   if (id === "" || id === UNIDENTIFIED_SAFETY_FINDING_ID) {
                     openedSafetyIdsThisRound.add(UNIDENTIFIED_SAFETY_FINDING_ID);
@@ -1327,11 +1347,11 @@ export const finishSteward = Effect.fn("Steward.finish")(function* (
                 openSafetyIds.size > 0 ||
                 hasUnprovedSafetyClose ||
                 (Array.isArray(output.findings) &&
-                  hasOpenSafetyFinding(output.findings, knownSafetyIds));
+                  hasOpenSafetyFinding(output.findings, knownSafetyIds, safetyGoalIds));
               if (
                 output.verdict === "approved" &&
                 !anyOpenSafety &&
-                hasNoBlockingFindings(output, knownSafetyIds)
+                hasNoBlockingFindings(output, knownSafetyIds, safetyGoalIds)
               ) {
                 current.audited = sha;
               } else if (

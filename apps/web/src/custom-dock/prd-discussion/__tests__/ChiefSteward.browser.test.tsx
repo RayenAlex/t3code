@@ -4572,6 +4572,191 @@ describe("Chief Steward Workbench", () => {
       "Resolve F-SAFE-1 before merging",
     );
     expect(textOf(wb())).not.toContain(enCopy.stewardReportGreenPill);
+
+    const v7PreservedReport: StewardReportViewPayload = {
+      ...partialReport,
+      partialDelivery: false,
+      deliveryOutcome: "partial",
+      slices: [],
+      waivedFindings: [],
+      summary: "Candidate commit 5317f7fc preserved (not sealed): 3 open blockers.",
+      residualRisks: ["[ISS-09] packages/shared/src/redaction.ts — x-api-key leak"],
+    };
+    setScene({
+      run: makeRun("waiting", { version: 7, detail: "signoff/1" }),
+      steps: [...viewSteps("report", 3, v7PreservedReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question(
+          "signoff/1",
+          "signoff",
+          "Candidate commit preserved; choose how to proceed",
+          ["continue_autonomy", "request_rework", "finish_partial", "abort"],
+          {
+            cycle: 3,
+            branch: v7PreservedReport.branch,
+            commitSha: v7PreservedReport.commitSha,
+            partialDelivery: false,
+          },
+          [
+            { value: "continue_autonomy", requireReason: false },
+            { value: "request_rework", requireReason: true },
+          ],
+        ),
+      ],
+    });
+    await screen.rerender(shellElement(router));
+    expect(statusPill(screen.container)).toBe(enCopy.stewardReportCandidatePreservedBadge);
+    const preservedBanner = must(wb().querySelector("[data-steward-partial-delivery-banner]"));
+    expect(textOf(preservedBanner)).toContain(enCopy.stewardReportCandidatePreservedTitle);
+    expect(textOf(preservedBanner)).not.toContain(enCopy.stewardReportPartialTitle);
+    const continueBtn = must(wb().querySelector("[data-steward-signoff-continue-autonomy]"));
+    await expect.element(continueBtn).toBeVisible();
+    await expect
+      .element(must(wb().querySelector("[data-steward-signoff-finish-partial]")))
+      .toBeVisible();
+
+    await userEvent.click(must(wb().querySelector("[data-steward-signoff-rework]")));
+    await userEvent.fill(
+      must(wb().querySelector("[data-steward-rework-input]")),
+      "stale cancelled draft",
+    );
+    const cancelDraftBtn = Array.from(
+      must(wb().querySelector("[data-steward-rework-composer]")).querySelectorAll("button"),
+    ).find((btn) => textOf(btn) === enCopy.cancel);
+    await userEvent.click(must(cancelDraftBtn ?? null));
+    hoisted.commands.length = 0;
+    await userEvent.click(continueBtn);
+    expect(hoisted.commands).toContainEqual({
+      kind: "answer",
+      input: {
+        runId: STEWARD_RUN_ID,
+        name: "signoff/1",
+        choice: "continue_autonomy",
+      },
+    });
+
+    setScene({
+      run: makeRun("running", { version: 7 }),
+      steps: [...viewSteps("report", 3, v7PreservedReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [],
+    });
+    await screen.rerender(shellElement(router));
+    expect(textOf(must(wb().querySelector("[data-steward-partial-delivery-banner]")))).toContain(
+      enCopy.stewardReportCandidatePreservedContinuingDesc,
+    );
+    expect(
+      textOf(must(wb().querySelector("[data-steward-partial-delivery-banner]"))),
+    ).not.toContain(enCopy.stewardReportCandidatePreservedCompletedDesc);
+
+    setScene({
+      run: makeRun("waiting", { version: 7, detail: "signoff/2" }),
+      steps: [...viewSteps("report", 4, v7PreservedReport, [CODER_THREAD, AUDITOR_THREAD])],
+      questions: [
+        question(
+          "signoff/2",
+          "signoff",
+          "Candidate commit preserved; choose how to proceed",
+          ["continue_autonomy", "request_rework", "finish_partial", "abort"],
+          {
+            cycle: 4,
+            branch: v7PreservedReport.branch,
+            commitSha: v7PreservedReport.commitSha,
+            partialDelivery: false,
+          },
+        ),
+      ],
+    });
+    await screen.rerender(shellElement(router));
+    hoisted.commands.length = 0;
+    await userEvent.click(must(wb().querySelector("[data-steward-signoff-finish-partial]")));
+    expect(hoisted.commands).toContainEqual({
+      kind: "answer",
+      input: {
+        runId: STEWARD_RUN_ID,
+        name: "signoff/2",
+        choice: "finish_partial",
+      },
+    });
+
+    setScene({
+      run: makeRun("running", { version: 7 }),
+      steps: [
+        ...viewSteps("report", 4, v7PreservedReport, [CODER_THREAD, AUDITOR_THREAD]),
+        ...viewSteps(
+          "build",
+          5,
+          {
+            cycle: 5,
+            fixRound: 1,
+            worktreePath: v7PreservedReport.worktreePath,
+            branch: v7PreservedReport.branch,
+            commitSha: v7PreservedReport.commitSha,
+            workingTreeClean: true,
+            hasCounterexamples: true,
+            actualWriters: ["codex:gpt-6.3-astra"],
+            ceTestsPassedSha: null,
+            runtimePassedSha: v7PreservedReport.commitSha,
+            auditPassedSha: null,
+            steps: [
+              {
+                key: "implement",
+                status: "running",
+                summary: "Lead resumed for queued user directive",
+                threadId: CODER_THREAD,
+              },
+            ],
+          },
+          [CODER_THREAD],
+        ),
+      ],
+      questions: [],
+      steward: {
+        phase: "running",
+        epoch: 1,
+        spent: 0,
+        limit: 10,
+        worktreePath: v7PreservedReport.worktreePath ?? "/worktrees/v7",
+        degraded: false,
+        lastConsumedSeq: 1,
+        maxReceivedSeq: 1,
+      },
+    });
+    await screen.rerender(shellElement(router));
+    const resumedTalkInput = must(
+      wb().querySelector<HTMLInputElement>("[data-steward-talk-input]"),
+    );
+    expect(resumedTalkInput.disabled).toBe(false);
+    expect(resumedTalkInput.placeholder).not.toBe(enCopy.stewardTalkLockedSubmitting);
+
+    setScene({
+      run: makeRun("completed", { version: 7, endedAt: T1, updatedAt: T1 }),
+      steps: [
+        ...viewSteps("report", 6, { ...v7PreservedReport, signoffChoice: "finish_partial" }, [
+          CODER_THREAD,
+          AUDITOR_THREAD,
+        ]),
+      ],
+      steward: {
+        phase: "running",
+        epoch: 1,
+        spent: 0,
+        limit: 10,
+        worktreePath: v7PreservedReport.worktreePath ?? "/worktrees/v7",
+        degraded: false,
+        lastConsumedSeq: 0,
+        maxReceivedSeq: 0,
+      },
+    });
+    await screen.rerender(shellElement(router));
+    expect(textOf(must(wb().querySelector("[data-steward-partial-delivery-banner]")))).toContain(
+      enCopy.stewardReportCandidatePreservedCompletedDesc,
+    );
+    expect(textOf(must(wb().querySelector("[data-steward-control-bar]")))).toContain(
+      enCopy.stewardReportCandidatePreservedBadge,
+    );
+    expect(textOf(must(wb().querySelector("[data-steward-control-bar]")))).not.toContain(
+      enCopy.stewardStatusDone,
+    );
   });
 
   it("gates signoff and late-check action buttons strictly by question.choices", async () => {

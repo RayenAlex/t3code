@@ -4,10 +4,14 @@
 const V7_WORKFLOW_NAME = "chief-steward";
 const V7_WORKFLOW_VERSION = 7;
 const V7_VIEW_CHUNK_SIZE = 5_500;
-const V7_MAX_LEAD_TURNS = 8;
-const V7_MAX_AUDIT_FIX_CYCLES = 3;
-const V7_MAX_HOST_FIX_RETRIES = 3;
+const V7_INITIAL_MAX_LEAD_TURNS = 16;
+const V7_INITIAL_MAX_AUDIT_CYCLES = 8;
+const V7_CONTINUATION_EXTRA_LEAD_TURNS = 8;
+const V7_CONTINUATION_EXTRA_AUDIT_CYCLES = 4;
+const V7_MAX_HOST_FIX_RETRIES = 4;
 const V7_MAX_PREFLIGHT_RETRIES = 1;
+const V7_MAX_STRATEGY_SWITCHES = 2;
+const V7_MAX_TRIAGE_CALLS = 2;
 const V7_DEFAULT_AGENT_TIMEOUT_MS = 20 * 60 * 1000;
 
 const V7ModelOptionSchema = Schema.Struct({
@@ -63,6 +67,16 @@ const V7AlignBriefOutputSchema = Schema.Struct({
     }),
   ),
 });
+const V7LeadAddressedIssueSchema = Schema.Struct({
+  issueKey: Schema.String,
+  fixSummary: Schema.String,
+  testEvidence: Schema.optional(Schema.String),
+});
+const V7LeadDisputeSchema = Schema.Struct({
+  issueKey: Schema.String,
+  reason: Schema.String,
+  evidence: Schema.String,
+});
 const V7LeadReceiptSchema = Schema.Struct({
   status: Schema.Literals(["continue", "ready_for_review", "ready", "blocked"]),
   commitSha: Schema.String,
@@ -76,6 +90,8 @@ const V7LeadReceiptSchema = Schema.Struct({
   remainingGoalIds: Schema.optional(Schema.Array(Schema.String)),
   changedFiles: Schema.optional(Schema.Array(Schema.String)),
   selfChecks: Schema.optional(Schema.Array(Schema.String)),
+  addressedIssues: Schema.optional(Schema.Array(V7LeadAddressedIssueSchema)),
+  issueDisputes: Schema.optional(Schema.Array(V7LeadDisputeSchema)),
   handoffNote: Schema.optional(Schema.String),
   blockerReason: Schema.optional(Schema.String),
 });
@@ -89,6 +105,17 @@ const V7AuditFindingSchema = Schema.Struct({
   summary: Schema.String,
   evidence: Schema.String,
 });
+const V7IssueClosureEvidenceSchema = Schema.Struct({
+  target: Schema.String,
+  check: Schema.String,
+  result: Schema.String,
+});
+const V7IssueResolutionSchema = Schema.Struct({
+  issueKey: Schema.String,
+  status: Schema.Literals(["closed", "still_open", "insufficient_evidence"]),
+  note: Schema.optional(Schema.String),
+  verificationEvidence: Schema.optional(V7IssueClosureEvidenceSchema),
+});
 const V7AuditOutputSchema = Schema.Struct({
   reviewedCommitSha: Schema.String,
   workingTreeClean: Schema.Boolean,
@@ -97,12 +124,23 @@ const V7AuditOutputSchema = Schema.Struct({
   confirmedGoalIds: Schema.Array(Schema.String),
   missingGoalIds: Schema.Array(Schema.String),
   findings: Schema.Array(V7AuditFindingSchema),
+  issueResolutions: Schema.optional(Schema.Array(V7IssueResolutionSchema)),
   advisoryNotes: Schema.optional(Schema.Array(Schema.String)),
+});
+const V7TriageDecisionSchema = Schema.Struct({
+  issueKey: Schema.String,
+  ruling: Schema.Literals(["uphold_blocker", "downgrade_to_advisory"]),
+  rationale: Schema.String,
+  fixGuidance: Schema.optional(Schema.String),
+});
+const V7TriageOutputSchema = Schema.Struct({
+  decisions: Schema.Array(V7TriageDecisionSchema),
+  summary: Schema.String,
 });
 const V7EvidenceSupplementOutputSchema = Schema.Struct({
   verifiedCommitSha: Schema.String,
   passed: Schema.Boolean,
-  workingTreeClean: Schema.optional(Schema.Boolean),
+  workingTreeClean: Schema.Boolean,
   summary: Schema.String,
   confirmedGoalIds: Schema.Array(Schema.String),
   failedGoalIds: Schema.Array(Schema.String),
@@ -124,6 +162,7 @@ const V7ResultSchema = Schema.Struct({
   worktreePath: Schema.String,
   branch: Schema.String,
   deliveredSha: Schema.String,
+  candidateSha: Schema.optional(Schema.String),
   signoffChoice: Schema.String,
   actualWriters: Schema.Array(Schema.String),
   auditorModelKey: Schema.String,
@@ -134,6 +173,8 @@ const V7ResultSchema = Schema.Struct({
   auditMode: Schema.optional(Schema.Literals(["heterogeneous", "self_degraded"])),
   deliveryOutcome: Schema.optional(Schema.Literals(["verified", "partial", "blocked", "delivered"])),
   partialDelivery: Schema.optional(Schema.Boolean),
+  stopReason: Schema.optional(Schema.String),
+  closedIssuesCount: Schema.optional(Schema.Number),
   summary: Schema.optional(Schema.String),
   remainingGoals: Schema.optional(Schema.Array(Schema.String)),
   openBlockers: Schema.optional(Schema.Array(Schema.String)),
@@ -228,6 +269,33 @@ function v7IsNonRetryablePreflight(code: string | undefined, reason: string | un
 function v7GoalLines(goals: readonly V7GoalItem[]): string {
   return goals.map((g) => `- ${g.goalId}${g.safetyProtected ? " [safety]" : ""}: ${g.description}`).join("\n");
 }
+function v7TruncateEvidence(text: string, maxChars = 1_200): string {
+  const clean = text.trim();
+  return clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 16)} ...(truncated)`;
+}
+function v7FormatOpenIssuesDossier(issues: readonly V7IssueLedgerItem[]): string {
+  if (issues.length === 0) return "";
+  return issues
+    .map((item) => [
+      `- [${item.issueKey}] (ref:${item.sourceFindingId} | ${item.category}${item.safetyProtected ? " | SAFETY" : ""} | attempts:${item.reworkAttempts})`,
+      `  Goal: ${item.goalId ?? "(general)"} | File: ${item.file ?? "(unspecified)"}`,
+      `  Summary: ${item.summary}`,
+      `  Evidence: ${v7TruncateEvidence(item.evidence)}`,
+    ].join("\n"))
+    .join("\n");
+}
+function v7FormatClosedIssuesSummary(ledger: readonly V7IssueLedgerItem[]): string {
+  const closed = ledger.filter((item) => item.status === "closed" || item.status === "waived");
+  if (closed.length === 0) return "";
+  return closed
+    .slice(-12)
+    .map((item) =>
+      item.status === "waived"
+        ? `- [${item.issueKey}] WAIVED (${item.file ?? "general"}): ${item.summary} — ${item.waiverReason ?? "arbitrated"}`
+        : `- [${item.issueKey}] CLOSED @ ${(item.closedAtSha ?? "").slice(0, 8)} (${item.file ?? "general"}): ${item.summary}`,
+    )
+    .join("\n");
+}
 function v7FormatAttachments(payload: V7Payload): string {
   const parts: string[] = [];
   if (payload.attachedThreads?.length) parts.push(`Attached threads: ${payload.attachedThreads.map((t) => `${t.title} (${t.threadId})`).join(", ")}`);
@@ -263,7 +331,7 @@ const chiefStewardV7 = T3.workflow(
     payload: V7PayloadSchema,
     returns: V7ResultSchema,
     resumeAfter: [],
-    asks: { align: "需求目标确认", recover: "前置环境预检重试", signoff: "最终成果签收" },
+    asks: { align: "需求目标确认", recover: "前置环境预检重试", signoff: "最终成果签收与续跑决策" },
   },
   (payload: V7Payload, run: { readonly id: string }) =>
     Effect.gen(function* () {
@@ -304,10 +372,8 @@ const chiefStewardV7 = T3.workflow(
           let activeWorkspace = options.workspace;
           const { project: _p, environment: _e, model: _m, title: _t, workspace: _w, runtimeMode: _r, interactionMode: _i, thread: _th, ...continueOpts } = options as Record<string, unknown>;
           const { workspace: _iw, thread: _it, ...newOpts } = options as Record<string, unknown>;
-          // Preserve readOnlyVerify classification in StewardDispatch via /retry/${k}.
-          const useRetrySuffix = baseStepName.includes("evidence-verify");
           while (true) {
-            const stepName = supersededRetry === 0 ? baseStepName : `${baseStepName}/${useRetrySuffix ? "retry" : "superseded"}/${supersededRetry}`;
+            const stepName = supersededRetry === 0 ? baseStepName : `${baseStepName}/superseded/${supersededRetry}`;
             const raw = (yield* T3.agent.try(stepName, activeThread !== undefined ? { ...continueOpts, thread: activeThread } : { ...newOpts, ...(activeWorkspace !== undefined ? { workspace: activeWorkspace } : {}) })) as {
               readonly outcome: "done" | "failed"; readonly value?: A; readonly thread?: V7AgentRef; readonly reason?: string; readonly superseded?: boolean;
             };
@@ -327,72 +393,144 @@ const chiefStewardV7 = T3.workflow(
           }
         });
 
-      const makeExecutionPlan = (baseRef: string, baseCommitSha: string | null, auditMode: "heterogeneous" | "self_degraded") => ({
-        requestedTier, effectiveTier, floorTier: effectiveTier, skipAlignConfirm: autoSkipAlign,
-        prototypePolicy: "skip" as const, prototypeRequired: false, prototypeSkipped: true, designSkipped: true,
-        decisionGateRequired: false, activeReviewerIds: [] as string[], crossReview: false, formalVerify: false,
-        maxAuditCycles: V7_MAX_AUDIT_FIX_CYCLES, escalated: false, auditMode, baseRef, baseCommitSha, startFromOrigin,
-      });
-
-      let leadTurn = 0, verifySeq = 0, auditCycle = 0, auditFixCycles = 0, hostFixRetries = 0, signoffRound = 0;
+      let maxLeadTurns = V7_INITIAL_MAX_LEAD_TURNS;
+      let maxAuditCycles = V7_INITIAL_MAX_AUDIT_CYCLES;
+      let leadTurn = 0, verifySeq = 0, auditCycle = 0, auditFixCycles = 0, hostFixRetries = 0, signoffRound = 0, triageSeq = 0;
       let leadThread: V7AgentRef | undefined;
       let lastLeadReceipt: typeof V7LeadReceiptSchema.Type | undefined;
       let lastAuditorThreadId: string | null = null;
       let lastAuditVerdict: "approved" | "blocked" | "insufficient_evidence" | null = null;
       let lastAuditSummary = "";
       let lastSupplementSummary = "";
-      let leadFeedback = "", currentSha = "", bestHostVerifiedSha = "", latestHostVerifiedSha = "", auditedApprovedSha = "", lastHostSummary = "";
+      let leadFeedback = "", currentSha = "", bestHostVerifiedSha = "", latestHostVerifiedSha = "", auditedApprovedSha = "", lastHostSummary = "", bestHostSummary = "";
       let auditMode: "heterogeneous" | "self_degraded" = "heterogeneous";
-      let convergence: V7ConvergenceState = { lastBlockingIds: [], repeatedBlockingRounds: 0 };
+      let convergence: V7ConvergenceState = {
+        lastBlockingIds: [],
+        repeatedBlockingRounds: 0,
+        auditCyclesCompleted: 0,
+        nextIssueSeq: 1,
+        issueLedger: [],
+        strategySwitchesUsed: 0,
+      };
       let baselineChecks: readonly V7BaselineCheck[] | null = null;
       let blockedModelSwitched = false, leadRecoveryTried = false, needLeadRun = true, skipHostVerifyOnce = false, supplementedSha = "";
       let lastSnap: typeof V7SnapshotStepSchema.Type | undefined;
-      let openBlockers: string[] = [];
-      let openBlockerFindings: V7AuditFinding[] = [];
+      let bestHostSnap: typeof V7SnapshotStepSchema.Type | undefined;
+      let operationalFailureNote: string | undefined;
+      let lastStopReason: string | undefined;
       let resolvedBaseRef = baseRefInput || "HEAD";
       let baseCommitSha = "";
       const advisoryNotes: string[] = [];
       const actualWriters = new Set<string>();
       const failedLeadModelKeys = new Set<string>();
       const failedAuditorModelKeys = new Set<string>();
+      const triagedPairs = new Set<string>();
+
+      const getOpenLedgerIssues = () => (convergence.issueLedger ?? []).filter((item) => item.status === "open");
+      const getOpenLedgerFindings = (): V7AuditFinding[] =>
+        getOpenLedgerIssues().map((item) => ({
+          id: item.sourceFindingId,
+          severity: item.severity,
+          category: item.category,
+          ...(item.goalId !== undefined ? { goalId: item.goalId } : {}),
+          ...(item.file !== undefined ? { file: item.file } : {}),
+          summary: item.summary,
+          evidence: item.evidence,
+          safetyProtected: item.safetyProtected,
+        }));
+      const getOpenRiskLines = () => {
+        const ledgerLines = getOpenLedgerIssues().map(
+          (item) => `[${item.issueKey}] ${item.file ? `${item.file} — ` : ""}${item.summary}`,
+        );
+        return operationalFailureNote ? [...ledgerLines, operationalFailureNote] : ledgerLines;
+      };
+
+      const makeExecutionPlan = (baseRef: string, baseSha: string | null, mode: "heterogeneous" | "self_degraded") => ({
+        requestedTier, effectiveTier, floorTier: effectiveTier, skipAlignConfirm: autoSkipAlign,
+        prototypePolicy: "skip" as const, prototypeRequired: false, prototypeSkipped: true, designSkipped: true,
+        decisionGateRequired: false, activeReviewerIds: [] as string[], crossReview: false, formalVerify: false,
+        maxAuditCycles, escalated: false, auditMode: mode, baseRef, baseCommitSha: baseSha, startFromOrigin,
+      });
 
       const emitBuild = (steps: readonly V7BuildStepView[], extra?: { readonly hasCounterexamples?: boolean; readonly auditPhase?: "initial" | "recheck" | "integration" | null }) =>
         v7EmitView(viewRevs, "build", {
           cycle: Math.max(1, auditCycle || leadTurn), fixRound: auditFixCycles, worktreePath: worktreePath || null, branch: branchName,
           commitSha: currentSha || null, workingTreeClean: latestHostVerifiedSha === currentSha && currentSha !== "",
-          hasCounterexamples: extra?.hasCounterexamples ?? openBlockers.length > 0, actualWriters: [...actualWriters],
+          hasCounterexamples: extra?.hasCounterexamples ?? getOpenLedgerIssues().length > 0, actualWriters: [...actualWriters],
           ceTestsPassedSha: null, runtimePassedSha: latestHostVerifiedSha || null, auditPassedSha: auditedApprovedSha || null,
           steps, baseRef: resolvedBaseRef, baseCommitSha, executionPlan: makeExecutionPlan(resolvedBaseRef, baseCommitSha || null, auditMode),
           auditVerdict: lastAuditVerdict, auditMode, advisoryNotes: [...advisoryNotes], ...(extra?.auditPhase ? { auditPhase: extra.auditPhase } : {}),
         }, [leadThread?.threadId, lastAuditorThreadId].filter((id): id is string => Boolean(id)));
 
-      const emitReport = (delivered: boolean, outcome: V7DeliveryOutcome | "delivered", summary: string, sha: string, remainingGoals: readonly string[], blockers: readonly string[], signoffChoice: string | null) =>
-        v7EmitView(viewRevs, "report", {
+      const emitReport = (
+        delivered: boolean,
+        outcome: V7DeliveryOutcome | "delivered",
+        summary: string,
+        sha: string,
+        remainingGoals: readonly string[],
+        blockers: readonly string[],
+        signoffChoice: string | null,
+      ) => {
+        const closedCount = (convergence.issueLedger ?? []).filter((i) => i.status === "closed").length;
+        const waivedCount = (convergence.issueLedger ?? []).filter((i) => i.status === "waived").length;
+        const openLedgerCount = getOpenLedgerIssues().length;
+        const isBoundToBestHost = sha !== "" && sha === bestHostVerifiedSha;
+        const boundSnap = isBoundToBestHost && bestHostSnap ? bestHostSnap : lastSnap;
+        const boundHostPassed = (latestHostVerifiedSha === sha || bestHostVerifiedSha === sha) && sha !== "";
+        const boundHostDetail = (isBoundToBestHost && bestHostSummary ? bestHostSummary : lastHostSummary) || "暂无宿主验证记录";
+        const latestObservedHeadSha = lastSnap?.headSha?.trim().toLowerCase() || currentSha;
+        const worktreeDrifted = Boolean(sha && latestObservedHeadSha && latestObservedHeadSha !== sha);
+        const worktreeDirtyWarning = Boolean(lastSnap && lastSnap.clean === false && sha && sha === bestHostVerifiedSha);
+        const highlights = [
+          ...(lastLeadReceipt ? [lastLeadReceipt.summary] : []),
+          ...(closedCount > 0 ? [`自主闭环已核销 ${closedCount} 项历史审计问题${waivedCount > 0 ? `（另 ${waivedCount} 项经仲裁降级为建议）` : ""}`] : []),
+        ];
+        return v7EmitView(viewRevs, "report", {
           cycle: Math.max(1, auditCycle || leadTurn), allPassed: outcome === "verified" || outcome === "delivered",
           delivered, deliveredSha: delivered ? sha : null, commitSha: sha || null, worktreePath: worktreePath || null, branch: branchName,
-          filesChangedCount: lastSnap?.changedFiles?.length ?? 0, interceptedCount: blockers.length,
+          filesChangedCount: boundSnap?.changedFiles?.length ?? 0,
+          interceptedCount: openLedgerCount,
           trustCards: [
-            { key: "host_verify", label: "宿主确定性验证", statusLabel: latestHostVerifiedSha === sha && sha !== "" ? "已通过" : "未完成", detail: lastHostSummary || "暂无宿主验证记录", passed: latestHostVerifiedSha === sha && sha !== "" },
+            { key: "host_verify", label: "宿主确定性验证", statusLabel: boundHostPassed ? "已通过" : "未完成", detail: boundHostDetail, passed: boundHostPassed },
             { key: "independent_audit", label: auditMode === "self_degraded" ? "审计（同模型降级）" : "异模型独立审计", statusLabel: auditedApprovedSha === sha && sha !== "" ? "已通过" : lastAuditVerdict ?? "未完成", detail: lastAuditSummary || summary, passed: auditedApprovedSha === sha && sha !== "" },
           ],
-          highlights: lastLeadReceipt ? [lastLeadReceipt.summary] : [], changedFiles: lastSnap?.changedFiles ?? [], residualRisks: [...blockers],
+          highlights, changedFiles: boundSnap?.changedFiles ?? [], residualRisks: [...blockers],
           signoffChoice, baseRef: resolvedBaseRef, baseCommitSha: baseCommitSha || null,
-          advisoryNotes: [...advisoryNotes, ...remainingGoals.map((g) => `未完成目标: ${g}`), ...blockers.map((b) => `遗留阻断: ${b}`)],
+          advisoryNotes: [
+            ...advisoryNotes,
+            ...(worktreeDrifted ? [`工作树当前 HEAD (${latestObservedHeadSha.slice(0, 8)}) 与候选提交 (${sha.slice(0, 8)}) 不同；最新工作树检查摘要: ${lastHostSummary.slice(0, 200)}`] : []),
+            ...(worktreeDirtyWarning ? [`工作树当前存在未提交变更，但候选提交 (${sha.slice(0, 8)}) 仍保留在提交历史中。`] : []),
+            ...remainingGoals.map((g) => `未确认目标: ${g}`),
+            ...(lastStopReason ? [`阶段暂停原因: ${lastStopReason}`] : []),
+          ],
           auditMode, auditVerdict: lastAuditVerdict, executionPlan: makeExecutionPlan(resolvedBaseRef, baseCommitSha || null, auditMode),
           coderThreadId: leadThread?.threadId ?? null, auditorThreadId: lastAuditorThreadId,
-          partialDelivery: outcome === "partial", deliveryOutcome: outcome, summary,
+          partialDelivery: false, deliveryOutcome: outcome, summary,
         }, [leadThread?.threadId, lastAuditorThreadId].filter((id): id is string => Boolean(id)));
+      };
 
-      const makeResult = (outcome: V7DeliveryOutcome | "delivered", sha: string, signoffChoice: string, summary: string, remainingGoals: readonly string[], blockers: readonly string[]) => ({
-        version: V7_WORKFLOW_VERSION, runId: run.id, project, requirement, worktreePath, branch: branchName, deliveredSha: sha, signoffChoice,
+      const makeResult = (
+        outcome: V7DeliveryOutcome | "delivered",
+        deliveredSha: string,
+        candidateSha: string,
+        signoffChoice: string,
+        summary: string,
+        remainingGoals: readonly string[],
+        blockers: readonly string[],
+      ) => ({
+        version: V7_WORKFLOW_VERSION, runId: run.id, project, requirement, worktreePath, branch: branchName,
+        deliveredSha, candidateSha, signoffChoice,
         actualWriters: [...actualWriters], auditorModelKey: v7ModelKey(auditorModel), cycle: Math.max(1, auditCycle || leadTurn),
         baseRef: resolvedBaseRef, baseCommitSha: baseCommitSha || null, effectiveTier, auditMode,
-        deliveryOutcome: outcome, partialDelivery: outcome === "partial", summary, remainingGoals: [...remainingGoals], openBlockers: [...blockers],
+        deliveryOutcome: outcome, partialDelivery: false,
+        ...(lastStopReason ? { stopReason: lastStopReason } : {}),
+        closedIssuesCount: (convergence.issueLedger ?? []).filter((i) => i.status === "closed").length,
+        summary, remainingGoals: [...remainingGoals], openBlockers: [...blockers],
       });
 
       const failBlocked = (summary: string, reason: string) => Effect.gen(function* () {
         yield* emitReport(false, "blocked", summary, baseCommitSha, [], [reason], "blocked");
-        return makeResult("blocked", baseCommitSha, "blocked", summary, [], [reason]);
+        return makeResult("blocked", "", baseCommitSha, "blocked", summary, [], [reason]);
       });
 
       yield* T3.title(`大总管 v7: ${requirement.slice(0, 72)}`);
@@ -428,7 +566,7 @@ const chiefStewardV7 = T3.workflow(
 
       const initialPlan = {
         round: 0, crossReview: false, formalVerify: false, verifyPlan: [] as string[],
-        rationale: "Autonomous Tech Lead + host verification + heterogeneous audit.",
+        rationale: "Autonomous Tech Lead + Issue Ledger + host verification + closure-first heterogeneous audit.",
         executionPlan: makeExecutionPlan(resolvedBaseRef, baseCommitSha, "heterogeneous"),
       };
       yield* v7EmitView(viewRevs, "plan", initialPlan, []);
@@ -484,38 +622,104 @@ const chiefStewardV7 = T3.workflow(
         yield* v7EmitView(viewRevs, "align", { ...alignView, confirmed: true }, alignThreadId ? [alignThreadId] : []);
       }
 
-      const finishHonestDelivery = () => Effect.gen(function* () {
+      const extendBudgetAndResume = (userGuidance: string | undefined, switchStrategy: boolean) => {
+        maxAuditCycles = Math.max(maxAuditCycles, auditCycle) + V7_CONTINUATION_EXTRA_AUDIT_CYCLES;
+        maxLeadTurns = Math.max(maxLeadTurns, leadTurn) + V7_CONTINUATION_EXTRA_LEAD_TURNS;
+        hostFixRetries = 0;
+        lastStopReason = undefined;
+        operationalFailureNote = undefined;
+        convergence = {
+          ...convergence,
+          repeatedBlockingRounds: 0,
+          strategySwitchesUsed: 0,
+        };
+        if (switchStrategy) {
+          const alt = v7PickAlternate(allCandidates, new Set([...failedLeadModelKeys, v7ModelKey(leadModel), v7ModelKey(auditorModel)]));
+          if (alt) leadModel = alt;
+          leadThread = undefined;
+        }
+        const guidanceTrimmed = userGuidance?.trim() ?? "";
+        leadFeedback = guidanceTrimmed
+          ? `User continuation directive:\n${guidanceTrimmed}`
+          : "User authorized autonomous continuation to resolve remaining open issues.";
+        goals = invalidateV7GoalsForNewCommit(goals);
+        auditedApprovedSha = "";
+        needLeadRun = true;
+        skipHostVerifyOnce = false;
+      };
+
+      const finishHonestDelivery = (stopReason?: string) => Effect.gen(function* () {
+        if (stopReason) lastStopReason = stopReason;
+        const openFindings = getOpenLedgerFindings();
         const delivery = computeV7DeliveryOutcome({
           goals,
           ...(latestHostVerifiedSha ? { latestHostVerifiedSha } : {}),
           ...(bestHostVerifiedSha ? { bestHostVerifiedSha } : {}),
           ...(auditedApprovedSha ? { auditedApprovedSha } : {}),
           ...(currentSha ? { currentSha } : {}),
-          openBlockers: openBlockerFindings,
+          openBlockers: openFindings,
         });
         const remainingGoals = delivery.outcome === "verified" ? [] : goals.filter((g) => g.status !== "verified").map((g) => `${g.goalId}: ${g.description}`);
-        const blockers = [...new Set(openBlockers)];
-        const chosenSha = delivery.deliveredSha || bestHostVerifiedSha || currentSha;
-        if (delivery.outcome === "partial" || delivery.outcome === "blocked") {
-          yield* emitReport(false, delivery.outcome, delivery.summary, chosenSha, remainingGoals, blockers, delivery.outcome);
-          return { done: true as const, result: makeResult(delivery.outcome, chosenSha, delivery.outcome, delivery.summary, remainingGoals, blockers) };
+        const blockers = [...new Set(getOpenRiskLines())];
+        const candidateSha = delivery.candidateSha || bestHostVerifiedSha || currentSha;
+
+        if (delivery.outcome === "blocked") {
+          yield* emitReport(false, "blocked", delivery.summary, candidateSha, remainingGoals, blockers, null);
+          return { done: true as const, result: makeResult("blocked", "", candidateSha, "blocked", delivery.summary, remainingGoals, blockers) };
         }
+
+        if (delivery.outcome === "partial") {
+          signoffRound += 1;
+          yield* emitReport(false, "partial", delivery.summary, candidateSha, remainingGoals, blockers, null);
+          const cont = yield* T3.ask(`signoff/${signoffRound}`, {
+            title: `候选提交 ${candidateSha.slice(0, 8)} 已保留（未封板），待决策继续攻坚或保留结束`,
+            kind: "signoff",
+            choices: [
+              { value: "continue_autonomy", requireReason: false },
+              { value: "request_rework", requireReason: true },
+              "finish_partial",
+              "abort",
+            ],
+            data: {
+              cycle: Math.max(1, auditCycle || leadTurn), branch: branchName, worktreePath: worktreePath || null,
+              commitSha: candidateSha, filesChangedCount: (candidateSha === bestHostVerifiedSha && bestHostSnap ? bestHostSnap : lastSnap)?.changedFiles?.length ?? 0,
+              interceptedCount: openFindings.length,
+              baseRef: resolvedBaseRef, baseCommitSha, advisoryNotes: [...advisoryNotes],
+              auditMode, coderThreadId: leadThread?.threadId ?? null, auditorThreadId: lastAuditorThreadId,
+              partialDelivery: false, body: delivery.summary,
+            },
+          });
+          if (Option.isNone(cont) || cont.value.choice === "abort") {
+            return yield* T3.stop("USER_CONTROL_INTERRUPT: user aborted at autonomous checkpoint");
+          }
+          if (cont.value.choice === "continue_autonomy" || cont.value.choice === "request_rework" || cont.value.choice === "rework") {
+            extendBudgetAndResume(cont.value.reason, cont.value.choice === "continue_autonomy");
+            return { done: false as const };
+          }
+          yield* drainMessages("before-finish-partial");
+          if (pendingInterjections.length > 0) {
+            extendBudgetAndResume("New user directive received before partial finish; handle the new interjection above.", false);
+            return { done: false as const };
+          }
+          yield* emitReport(false, "partial", delivery.summary, candidateSha, remainingGoals, blockers, "finish_partial");
+          return { done: true as const, result: makeResult("partial", "", candidateSha, "finish_partial", delivery.summary, remainingGoals, blockers) };
+        }
+
         signoffRound += 1;
         yield* emitReport(false, "verified", delivery.summary, currentSha, [], [], null);
         const signoff = yield* T3.ask(`signoff/${signoffRound}`, {
           title: `宿主验证与独立审计已通过 (${currentSha.slice(0, 8)})，请签收`, kind: "signoff",
-          choices: ["approve", { value: "rework", requireReason: true }, "abort"],
+          choices: ["accept_local", { value: "request_rework", requireReason: true }, "abort"],
           data: {
             cycle: Math.max(1, auditCycle || leadTurn), branch: branchName, worktreePath: worktreePath || null,
-            commitSha: currentSha, baseRef: resolvedBaseRef, baseCommitSha, advisoryNotes: [...advisoryNotes],
+            commitSha: currentSha, filesChangedCount: lastSnap?.changedFiles?.length ?? 0, interceptedCount: 0,
+            baseRef: resolvedBaseRef, baseCommitSha, advisoryNotes: [...advisoryNotes],
             auditMode, coderThreadId: leadThread?.threadId ?? null, auditorThreadId: lastAuditorThreadId, body: delivery.summary,
           },
         });
         if (Option.isNone(signoff) || signoff.value.choice === "abort") return yield* T3.stop("USER_CONTROL_INTERRUPT: user aborted at signoff");
-        if (signoff.value.choice === "rework") {
-          goals = invalidateV7GoalsForNewCommit(goals); auditedApprovedSha = "";
-          leadFeedback = `User requested rework at signoff: ${signoff.value.reason ?? ""}`.trim();
-          needLeadRun = true; skipHostVerifyOnce = false;
+        if (signoff.value.choice === "request_rework" || signoff.value.choice === "rework") {
+          extendBudgetAndResume(`User requested rework at signoff: ${signoff.value.reason ?? ""}`.trim(), false);
           return { done: false as const };
         }
         const sealed = yield* T3.steward(`report/deliver/${signoffRound}`, {
@@ -531,40 +735,54 @@ const chiefStewardV7 = T3.workflow(
           }
           return yield* T3.stop("Missing matching atomic seal");
         }
-        yield* emitReport(true, "delivered", delivery.summary, currentSha, [], [], "approve");
-        return { done: true as const, result: makeResult("delivered", currentSha, "approve", delivery.summary, [], []) };
+        const acceptedChoice = signoff.value.choice || "accept_local";
+        yield* emitReport(true, "delivered", delivery.summary, currentSha, [], [], acceptedChoice);
+        return { done: true as const, result: makeResult("delivered", currentSha, currentSha, acceptedChoice, delivery.summary, [], []) };
       });
 
-      // Step 2 + 3 + 4: Autonomous Lead -> Host Verify -> Heterogeneous Audit
+      // Step 2 + 3 + 4: Autonomous Progress-Driven Main Loop
       while (true) {
         if (needLeadRun) {
           yield* drainMessages("before-lead");
-          if (leadTurn >= V7_MAX_LEAD_TURNS) {
-            openBlockers = [...new Set([...openBlockers, `Reached max Lead turns (${V7_MAX_LEAD_TURNS})`])];
-            const out = yield* finishHonestDelivery();
+          if (leadTurn >= maxLeadTurns) {
+            operationalFailureNote = `Reached autonomous Lead turn checkpoint (${leadTurn}/${maxLeadTurns})`;
+            const out = yield* finishHonestDelivery("lead_budget_exhausted");
             if (out.done) return out.result;
             continue;
           }
           leadTurn += 1;
           const interjections = pendingInterjections.splice(0, pendingInterjections.length);
+          const openLedgerItems = (convergence.issueLedger ?? []).filter((i) => i.status === "open");
+          const openDossier = v7FormatOpenIssuesDossier(openLedgerItems);
           const leadBrief = [
             "You are the autonomous Tech Lead for chief-steward@7.",
             "Own task decomposition, implementation, debugging, local tests, and committing on your assigned worktree branch.",
             "IMPORTANT: Do NOT call delegate_task to ask other models to edit code; independent heterogeneous audit runs separately afterward.",
             "Before ending this turn, ensure the worktree is clean and committed (or keep clean HEAD if no code change is needed), then return V7LeadReceipt.",
+            openLedgerItems.length > 0
+              ? [
+                  "REWORK DISCIPLINE (mandatory when open audit issues exist):",
+                  "1. Reproduce each open issue's counterexample first and verify the fix closes it.",
+                  "2. Identify the underlying violated invariant and close the ENTIRE vulnerability or failure class across shared entrypoints and adjacent failure modes — do NOT patch only one example input.",
+                  "3. Return `addressedIssues` mapping each fixed `issueKey` to your fix summary and test evidence.",
+                  "4. Only if an open issue demands an out-of-spec or unreachable synthetic condition NOT required by the frozen requirement, list it in `issueDisputes` with concrete evidence for Steward arbitration.",
+                ].join("\n")
+              : "",
             `Project: ${project}\nBase ref: ${resolvedBaseRef} (${baseCommitSha})`,
             `Requirement:\n${requirement}`,
             `Target goals:\n${v7GoalLines(goals)}`,
             outOfScope.length ? `Out of scope:\n${outOfScope.map((o) => `- ${o}`).join("\n")}` : "",
             attachmentsText,
-            interjections.length ? `NEW USER INTERJECTIONS (handle immediately):\n${interjections.map((m) => `- ${m}`).join("\n")}` : "",
-            leadFeedback ? `Feedback to address:\n${leadFeedback}` : "",
+            interjections.length ? `NEW USER DIRECTIVES / INTERJECTIONS (handle immediately):\n${interjections.map((m) => `- ${m}`).join("\n")}` : "",
+            openDossier ? `OPEN AUDIT ISSUE LEDGER (with full file & evidence):\n${openDossier}` : "",
+            leadFeedback ? `Steward feedback & context:\n${leadFeedback}` : "",
             !leadThread && lastLeadReceipt ? `Previous Lead handoff (${lastLeadReceipt.status} @ ${lastLeadReceipt.commitSha}): ${lastLeadReceipt.summary}${lastLeadReceipt.handoffNote ? `\n${lastLeadReceipt.handoffNote}` : ""}` : "",
           ].filter(Boolean).join("\n\n");
-          yield* emitBuild([{ key: "implement", status: "running", summary: `Lead turn ${leadTurn}/${V7_MAX_LEAD_TURNS}`, threadId: leadThread?.threadId ?? null, modelLabel: v7ModelLabel(leadModel) }]);
+          yield* emitBuild([{ key: "implement", status: "running", summary: `Lead 回合 ${leadTurn}/${maxLeadTurns}`, threadId: leadThread?.threadId ?? null, modelLabel: v7ModelLabel(leadModel) }]);
           const ws = worktreePath
             ? { type: "existing_worktree", worktreePath, branch: branchName }
             : { type: "worktree", branch: branchName, ...(resolvedBaseRef ? { baseRef: resolvedBaseRef } : {}), ...(startFromOrigin ? { startFromOrigin: true } : {}) };
+          actualWriters.add(v7ModelKey(leadModel));
           const leadRes = yield* v7RunAgent<typeof V7LeadReceiptSchema.Type>(`build/implement/${leadTurn}`, {
             brief: leadBrief, returns: V7LeadReceiptSchema, model: leadModel, project, timeout: agentTimeout,
             ...(leadThread ? { thread: leadThread } : { workspace: ws }),
@@ -579,12 +797,12 @@ const chiefStewardV7 = T3.workflow(
               yield* emitBuild([{ key: "implement", status: "rework", summary: `Lead 接力恢复: ${leadRes.reason}`, threadId: null, modelLabel: v7ModelLabel(leadModel) }]);
               continue;
             }
-            openBlockers = [`Lead execution failed: ${leadRes.reason}`];
-            const out = yield* finishHonestDelivery();
+            operationalFailureNote = `Lead execution failed: ${leadRes.reason}`;
+            const out = yield* finishHonestDelivery("lead_execution_failed");
             if (out.done) return out.result;
             continue;
           }
-          leadThread = leadRes.thread; leadRecoveryTried = false; actualWriters.add(v7ModelKey(leadModel));
+          leadThread = leadRes.thread; leadRecoveryTried = false; operationalFailureNote = undefined; actualWriters.add(v7ModelKey(leadModel));
           const receipt = leadRes.value; lastLeadReceipt = receipt; leadFeedback = "";
           if (receipt.worktreePath?.trim()) worktreePath = receipt.worktreePath.trim();
           if (receipt.branch?.trim()) branchName = receipt.branch.trim();
@@ -598,8 +816,8 @@ const chiefStewardV7 = T3.workflow(
               leadFeedback = `Previous Lead reported blocked (${receipt.blockerReason ?? receipt.summary}). Try a different approach.`;
               continue;
             }
-            openBlockers = [receipt.blockerReason ?? receipt.summary];
-            const out = yield* finishHonestDelivery();
+            operationalFailureNote = receipt.blockerReason ?? receipt.summary;
+            const out = yield* finishHonestDelivery("lead_reported_blocked");
             if (out.done) return out.result;
             continue;
           }
@@ -611,7 +829,8 @@ const chiefStewardV7 = T3.workflow(
         }
 
         if (!skipHostVerifyOnce) {
-          if ((yield* drainMessages("before-host-verify")) > 0) { needLeadRun = true; continue; }
+          yield* drainMessages("before-host-verify");
+          if (pendingInterjections.length > 0) { needLeadRun = true; continue; }
           verifySeq += 1;
           if (!worktreePath) {
             const cp = yield* T3.steward(`steward/checkpoint/ws/${verifySeq}`, { op: "checkpoint" });
@@ -623,8 +842,8 @@ const chiefStewardV7 = T3.workflow(
           lastSnap = snap;
           if (snap.clean !== true || !snap.headSha) {
             if (hostFixRetries >= V7_MAX_HOST_FIX_RETRIES) {
-              openBlockers = [`Worktree dirty or snapshot missing HEAD at ${worktreePath}`];
-              const out = yield* finishHonestDelivery(); if (out.done) return out.result; continue;
+              operationalFailureNote = `Worktree dirty or snapshot missing HEAD at ${worktreePath}`;
+              const out = yield* finishHonestDelivery("worktree_dirty"); if (out.done) return out.result; continue;
             }
             hostFixRetries += 1; leadFeedback = "Worktree is not clean or HEAD is missing. Commit or clean all changes."; needLeadRun = true; continue;
           }
@@ -647,65 +866,204 @@ const chiefStewardV7 = T3.workflow(
               { key: "host_verify", status: "failed", summary: hostStep.compactSummary.slice(0, 240), threadId: null },
             ]);
             if (hostFixRetries >= V7_MAX_HOST_FIX_RETRIES) {
-              openBlockers = [`Host verification failed: ${hostStep.compactSummary}`];
-              const out = yield* finishHonestDelivery(); if (out.done) return out.result; continue;
+              operationalFailureNote = `Host verification failed: ${hostStep.compactSummary}`;
+              const out = yield* finishHonestDelivery("host_verify_failed"); if (out.done) return out.result; continue;
             }
             hostFixRetries += 1; leadFeedback = `Host verification failed at ${currentSha.slice(0, 8)}. Fix, re-run locally, commit cleanly:\n${hostStep.compactSummary}`; needLeadRun = true; continue;
           }
-          hostFixRetries = 0; bestHostVerifiedSha = currentSha; latestHostVerifiedSha = currentSha;
-          yield* T3.steward(`steward/host-verify/${verifySeq}`, { op: "recordHostVerify", sha: currentSha, worktreePath, obligationsVerified: false, verifiedObligationIds: [], openSafetyObligationIds: [] });
+          hostFixRetries = 0; operationalFailureNote = undefined; bestHostVerifiedSha = currentSha; latestHostVerifiedSha = currentSha; bestHostSnap = snap; bestHostSummary = hostStep.compactSummary;
+          yield* T3.steward(`steward/host-verify/${verifySeq}`, {
+            op: "recordHostVerify", sha: currentSha, worktreePath, obligationsVerified: false,
+            verifiedObligationIds: [], openSafetyObligationIds: goals.filter((g) => g.safetyProtected).map((g) => g.goalId),
+          });
+
+          const safetyGoalIdSet = new Set(goals.filter((g) => g.safetyProtected).map((g) => g.goalId.trim()));
+          const openNow = getOpenLedgerIssues();
+          const actionableDisputes = (lastLeadReceipt?.issueDisputes ?? []).filter((d) => {
+            const key = d.issueKey.trim().toUpperCase();
+            const issue = openNow.find((i) => i.issueKey.toUpperCase() === key);
+            if (!issue) return false;
+            if (issue.safetyProtected || issue.category === "safety_data") return false;
+            if (issue.goalId && safetyGoalIdSet.has(issue.goalId.trim())) return false;
+            return !triagedPairs.has(`${key}@${currentSha}`);
+          });
+          if (actionableDisputes.length > 0 && triageSeq < V7_MAX_TRIAGE_CALLS) {
+            const submittedKeys = [...new Set(actionableDisputes.map((d) => d.issueKey.trim().toUpperCase()))];
+            const canUseArbiter = (spec: V7ModelSpec | undefined): spec is V7ModelSpec =>
+              spec !== undefined && !actualWriters.has(v7ModelKey(spec)) && !failedAuditorModelKeys.has(v7ModelKey(spec));
+            const arbiterModel =
+              v7PickAlternate(allCandidates, new Set([...actualWriters, ...failedAuditorModelKeys])) ??
+              (canUseArbiter(stewardModel) ? stewardModel : canUseArbiter(auditorModel) ? auditorModel : undefined);
+            if (arbiterModel) {
+              triageSeq += 1;
+              const triageRes = yield* v7RunAgent<typeof V7TriageOutputSchema.Type>(`build/steward-triage/${triageSeq}`, {
+                brief: [
+                  "You are the Chief Steward Arbiter resolving disputed non-safety audit issues (read-only; do NOT modify files).",
+                  `Original requirement:\n${requirement}`,
+                  `Frozen target goals:\n${v7GoalLines(goals)}`,
+                  outOfScope.length ? `Out of scope:\n${outOfScope.map((o) => `- ${o}`).join("\n")}` : "",
+                  `Host verification PASSED at ${currentSha.slice(0, 8)}:\n${lastHostSummary}`,
+                  `Disputed open issues (ONLY decide on these exact issueKeys):\n${v7FormatOpenIssuesDossier(openNow.filter((i) => submittedKeys.includes(i.issueKey.toUpperCase())))}`,
+                  `Lead objections:\n${actionableDisputes.map((d) => `- [${d.issueKey}] ${d.reason}\n  Evidence: ${v7TruncateEvidence(d.evidence, 800)}`).join("\n")}`,
+                  "Ruling criteria: uphold_blocker for ANY reproducible bug or direct requirement violation. Only rule downgrade_to_advisory when the finding demands an out-of-spec or unreachable synthetic condition not required by the frozen requirement.",
+                ].filter(Boolean).join("\n\n"),
+                returns: V7TriageOutputSchema, model: arbiterModel, project, timeout: agentTimeout,
+              });
+              if (triageRes.outcome === "done") {
+                const rulingByKey = new Map<string, typeof V7TriageDecisionSchema.Type>();
+                for (const ruling of triageRes.value.decisions) {
+                  const key = ruling.issueKey.trim().toUpperCase();
+                  if (!submittedKeys.includes(key)) continue;
+                  const prev = rulingByKey.get(key);
+                  if (!prev || ruling.ruling === "uphold_blocker") rulingByKey.set(key, ruling);
+                }
+                const upheldGuidance: string[] = [];
+                for (const [key, ruling] of rulingByKey) {
+                  triagedPairs.add(`${key}@${currentSha}`);
+                  if (ruling.ruling === "downgrade_to_advisory" && ruling.rationale.trim() !== "") {
+                    const waived = waiveV7LedgerIssue({
+                      convergence,
+                      issueKey: key,
+                      waiverReason: ruling.rationale,
+                      goals,
+                      allowedIssueKeys: submittedKeys,
+                    });
+                    if (waived.waived) {
+                      convergence = waived.convergence;
+                      advisoryNotes.push(`[大总管仲裁降级 · ${key}]: ${ruling.rationale.trim()}`);
+                    }
+                  } else {
+                    const guidance = ruling.fixGuidance?.trim() || ruling.rationale.trim();
+                    if (guidance) upheldGuidance.push(`- [${key}] UPHELD: ${guidance}`);
+                  }
+                }
+                if (upheldGuidance.length > 0) {
+                  leadFeedback = `Steward arbitration upheld blocker(s) — fix these before re-audit:\n${upheldGuidance.join("\n")}`;
+                  needLeadRun = true; continue;
+                }
+              }
+            }
+          }
         }
         skipHostVerifyOnce = false;
 
-        if ((yield* drainMessages("before-audit")) > 0) { needLeadRun = true; continue; }
+        yield* drainMessages("before-audit");
+        if (pendingInterjections.length > 0) { needLeadRun = true; continue; }
         auditCycle += 1;
-        const preferredAuditor = payload.team?.auditor ?? auditorModel;
-        if (!preferredAuditor || actualWriters.has(v7ModelKey(preferredAuditor))) {
+        const canUseAuditor = (spec: V7ModelSpec | undefined): spec is V7ModelSpec =>
+          spec !== undefined && !actualWriters.has(v7ModelKey(spec)) && !failedAuditorModelKeys.has(v7ModelKey(spec));
+        if (canUseAuditor(auditorModel)) {
+          auditMode = "heterogeneous";
+        } else if (canUseAuditor(payload.team?.auditor)) {
+          auditorModel = payload.team.auditor;
+          auditMode = "heterogeneous";
+        } else {
           const hetero = v7PickAlternate(allCandidates, new Set([...actualWriters, ...failedAuditorModelKeys]));
-          auditorModel = hetero ?? preferredAuditor ?? leadModel;
-          auditMode = hetero ? "heterogeneous" : "self_degraded";
-        } else { auditorModel = preferredAuditor; auditMode = "heterogeneous"; }
+          if (hetero) {
+            auditorModel = hetero;
+            auditMode = "heterogeneous";
+          } else {
+            auditorModel = payload.team?.auditor ?? auditorModel ?? leadModel;
+            auditMode = "self_degraded";
+          }
+        }
+
+        const prevAuditSha = (convergence.lastAuditSha ?? "").trim();
+        const prevOpenIssues = (convergence.issueLedger ?? []).filter((i) => i.status === "open");
+        const isRecheck = prevAuditSha !== "" && prevOpenIssues.length > 0;
+        const closedSummary = v7FormatClosedIssuesSummary(convergence.issueLedger ?? []);
 
         yield* emitBuild([
           { key: "implement", status: "completed", summary: lastLeadReceipt?.summary ?? "已提交", threadId: leadThread?.threadId ?? null, modelLabel: v7ModelLabel(leadModel) },
           { key: "host_verify", status: "completed", summary: `通过 @ ${currentSha.slice(0, 8)}`, threadId: null },
-          { key: "spec_audit", status: "running", summary: `独立审计第 ${auditCycle} 轮`, threadId: null, modelLabel: v7ModelLabel(auditorModel) },
-        ], { auditPhase: auditFixCycles === 0 ? "initial" : "recheck" });
+          { key: "spec_audit", status: "running", summary: `${isRecheck ? "增量复审" : "独立审计"}第 ${auditCycle} 轮`, threadId: null, modelLabel: v7ModelLabel(auditorModel) },
+        ], { auditPhase: isRecheck ? "recheck" : "initial" });
 
         const auditRes = yield* v7RunAgent<typeof V7AuditOutputSchema.Type>(`build/spec-audit/${auditCycle}`, {
           brief: [
-            `Independent code audit for chief-steward@7 at commit ${currentSha}.`,
+            isRecheck
+              ? `Independent CLOSURE & DELTA RE-AUDIT (cycle ${auditCycle}) for chief-steward@7 at commit ${currentSha}.`
+              : `Independent initial code audit (cycle ${auditCycle}) for chief-steward@7 at commit ${currentSha}.`,
             `Original requirement:\n${requirement}`, `Frozen target goals:\n${v7GoalLines(goals)}`,
             outOfScope.length ? `Out of scope:\n${outOfScope.map((o) => `- ${o}`).join("\n")}` : "",
-            `Range: ${baseCommitSha}..${currentSha}`,
+            isRecheck
+              ? `Incremental delta since last audit: ${prevAuditSha}..${currentSha} (full baseline range: ${baseCommitSha}..${currentSha})`
+              : `Range: ${baseCommitSha}..${currentSha}`,
+            isRecheck ? `PREVIOUSLY OPEN ISSUES TO VERIFY CLOSURE:\n${v7FormatOpenIssuesDossier(prevOpenIssues)}` : "",
+            isRecheck && lastLeadReceipt?.addressedIssues?.length
+              ? `Lead reported fixes:\n${lastLeadReceipt.addressedIssues.map((a) => `- [${a.issueKey}] ${a.fixSummary}${a.testEvidence ? ` (Tests: ${a.testEvidence})` : ""}`).join("\n")}`
+              : "",
+            closedSummary ? `Previously closed / arbitrated issues (do NOT re-open unless regressed):\n${closedSummary}` : "",
             lastSnap?.changedFiles?.length ? `Changed files:\n${lastSnap.changedFiles.map((f) => `- ${f}`).join("\n")}` : "",
             lastSnap?.diffStat ? `Diff stat:\n${lastSnap.diffStat}` : "",
             lastSnap?.deletedTestFiles?.length ? `WARNING: Deleted or modified test files:\n${lastSnap.deletedTestFiles.map((f) => `- ${f}`).join("\n")}` : "",
             `Host verification summary:\n${lastHostSummary}`,
             lastSupplementSummary ? `Read-only evidence verification:\n${lastSupplementSummary}` : "",
-            "Read relevant code as needed. Report ONLY real security risks, missed requirements, or objective regressions as severity='blocker'; style suggestions go in severity='advisory' category='advisory' and advisoryNotes.",
-            "Return reviewedCommitSha matching the exact commit SHA above, workingTreeClean=true, confirmedGoalIds, missingGoalIds, and findings.",
+            isRecheck
+              ? [
+                  "RE-AUDIT CONTRACT:",
+                  "1. First verify every previously open ISS-* item and return `issueResolutions` with status='closed' | 'still_open' | 'insufficient_evidence'. For closing any [SAFETY] / safety-protected issue, you MUST provide structured `verificationEvidence: { target, check, result }` with concrete observed proof.",
+                  "2. Audit the incremental changes for regressions or incomplete fixes of the same vulnerability class.",
+                  "3. Only open a brand-new severity='blocker' finding for a PROVEN, REACHABLE security leak, data corruption, or direct requirement violation; do NOT invent unreachable synthetic fault models or move goalposts. Put non-blocking suggestions in severity='advisory' / advisoryNotes.",
+                ].join("\n")
+              : "Read relevant code as needed. Report ONLY real, reachable security risks, missed requirements, or objective regressions as severity='blocker'; style suggestions go in severity='advisory' category='advisory' and advisoryNotes.",
+            "Return reviewedCommitSha matching the exact commit SHA above, workingTreeClean=true, confirmedGoalIds, missingGoalIds, findings, and (on re-audit) issueResolutions.",
           ].filter(Boolean).join("\n\n"),
           returns: V7AuditOutputSchema, model: auditorModel, project, timeout: agentTimeout,
         });
         if (auditRes.outcome === "failed") {
           failedAuditorModelKeys.add(v7ModelKey(auditorModel));
           const alt = v7PickAlternate(allCandidates, new Set([...actualWriters, ...failedAuditorModelKeys]));
-          if (alt && auditCycle <= V7_MAX_AUDIT_FIX_CYCLES + 2) { auditorModel = alt; skipHostVerifyOnce = true; continue; }
-          openBlockers = [`Independent audit failed: ${auditRes.reason}`];
-          const out = yield* finishHonestDelivery(); if (out.done) return out.result; continue;
+          if (alt && auditCycle <= maxAuditCycles + 2) { auditorModel = alt; skipHostVerifyOnce = true; continue; }
+          operationalFailureNote = `Independent audit failed: ${auditRes.reason}`;
+          const out = yield* finishHonestDelivery("audit_execution_failed"); if (out.done) return out.result; continue;
         }
         lastAuditorThreadId = auditRes.thread.threadId;
         const auditOut = auditRes.value; lastAuditVerdict = auditOut.verdict; lastAuditSummary = auditOut.summary;
-        for (const note of [...(auditOut.advisoryNotes ?? []), ...auditOut.findings.filter((f) => f.severity === "advisory").map((f) => f.summary)]) {
+        const decision: V7AuditCycleDecision = evaluateV7AuditCycle({
+          goals, audit: auditOut, expectedSha: currentSha, convergence, maxStrategySwitches: V7_MAX_STRATEGY_SWITCHES,
+        });
+        const blockedExactSummaries = new Set<string>();
+        const blockedLongSummaries: string[] = [];
+        const blockedIdPatterns: RegExp[] = [];
+        const seenBlockedIds = new Set<string>();
+        for (const item of [...decision.blockers, ...decision.openIssues]) {
+          const summaryNorm = item.summary.trim().toLowerCase();
+          if (summaryNorm.length > 0) {
+            blockedExactSummaries.add(summaryNorm);
+            if (summaryNorm.length >= 6) blockedLongSummaries.push(summaryNorm);
+          }
+          const rawIds = [
+            "sourceFindingId" in item ? item.sourceFindingId : item.id,
+            ...("issueKey" in item ? [item.issueKey] : []),
+          ];
+          for (const rawId of rawIds) {
+            const idNorm = rawId.trim().toLowerCase();
+            if (idNorm.length >= 2 && !seenBlockedIds.has(idNorm)) {
+              seenBlockedIds.add(idNorm);
+              const escaped = idNorm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+              blockedIdPatterns.push(new RegExp(`(?:^|[^a-z0-9_-])${escaped}(?:$|[^a-z0-9_-])`));
+            }
+          }
+        }
+        const isDuplicatedBlockedNote = (rawNote: string) => {
+          const norm = rawNote.trim().toLowerCase();
+          if (norm === "") return true;
+          if (blockedExactSummaries.has(norm)) return true;
+          if (blockedLongSummaries.some((summary) => norm.includes(summary))) return true;
+          return blockedIdPatterns.some((pattern) => pattern.test(norm));
+        };
+        for (const note of [
+          ...(auditOut.advisoryNotes ?? []).filter((n) => !isDuplicatedBlockedNote(n)),
+          ...decision.advisories.map((f) => f.summary),
+        ]) {
           if (note.trim() && !advisoryNotes.includes(note.trim())) advisoryNotes.push(note.trim());
         }
-        const decision: V7AuditCycleDecision = evaluateV7AuditCycle({ goals, audit: auditOut, expectedSha: currentSha, convergence });
         convergence = decision.nextConvergence;
         goals = [...decision.updatedGoals];
 
         if (decision.outcome === "approved") {
-          auditedApprovedSha = currentSha; openBlockers = []; openBlockerFindings = [];
+          auditedApprovedSha = currentSha; operationalFailureNote = undefined; lastStopReason = undefined;
           yield* T3.steward(`steward/host-verify-final/${auditCycle}`, {
             op: "recordHostVerify", sha: currentSha, worktreePath, obligationsVerified: true,
             verifiedObligationIds: goals.map((g) => g.goalId), openSafetyObligationIds: [],
@@ -715,7 +1073,8 @@ const chiefStewardV7 = T3.workflow(
             { key: "host_verify", status: "completed", summary: `通过 @ ${currentSha.slice(0, 8)}`, threadId: null },
             { key: "spec_audit", status: "completed", summary: auditOut.summary, threadId: lastAuditorThreadId, modelLabel: v7ModelLabel(auditorModel) },
           ]);
-          if ((yield* drainMessages("before-signoff")) > 0) { auditedApprovedSha = ""; needLeadRun = true; continue; }
+          yield* drainMessages("before-signoff");
+          if (pendingInterjections.length > 0) { auditedApprovedSha = ""; needLeadRun = true; continue; }
           const out = yield* finishHonestDelivery(); if (out.done) return out.result; continue;
         }
         if (decision.outcome === "supplement" && supplementedSha !== currentSha) {
@@ -726,26 +1085,95 @@ const chiefStewardV7 = T3.workflow(
             { key: "evidence_verify", status: "running", summary: "只读补证", threadId: null },
           ]);
           const evRes = yield* v7RunAgent<typeof V7EvidenceSupplementOutputSchema.Type>(`build/evidence-verify/${auditCycle}`, {
-            brief: [`Read-only evidence verification at commit ${currentSha}. Do NOT modify files.`, `Target goals:\n${v7GoalLines(goals)}`, `Auditor note: ${auditOut.summary}`].join("\n\n"),
+            brief: [
+              `Read-only evidence verification at commit ${currentSha}. Do NOT modify files.`,
+              `Target goals:\n${v7GoalLines(goals)}`,
+              decision.openIssues.length ? `Open issues requiring closure check:\n${v7FormatOpenIssuesDossier(decision.openIssues)}` : "",
+              `Audit note: ${decision.reason} | ${auditOut.summary}`,
+              "Return verifiedCommitSha matching the exact commit SHA above, workingTreeClean=true, passed, confirmedGoalIds, failedGoalIds, and summary.",
+            ].filter(Boolean).join("\n\n"),
             returns: V7EvidenceSupplementOutputSchema, model: auditorModel, project, timeout: agentTimeout,
           });
-          if (evRes.outcome === "done") lastSupplementSummary = `${evRes.value.passed ? "PASSED" : "FAILED"}: ${evRes.value.summary}`;
-          skipHostVerifyOnce = true; continue;
+          let supplementPassed = false;
+          if (evRes.outcome === "done") {
+            const ev = evRes.value;
+            const shaMatches = ev.verifiedCommitSha.trim().toLowerCase() === currentSha;
+            const treeClean = ev.workingTreeClean === true;
+            supplementPassed = ev.passed === true && shaMatches && treeClean && ev.failedGoalIds.length === 0;
+            const detailFlags = [
+              !shaMatches ? `sha_mismatch(${ev.verifiedCommitSha.slice(0, 8)}!=${currentSha.slice(0, 8)})` : "",
+              !treeClean ? "dirty_tree" : "",
+              ev.failedGoalIds.length > 0 ? `failed_goals(${ev.failedGoalIds.join(",")})` : "",
+              !ev.passed ? "passed=false" : "",
+            ].filter(Boolean).join(", ");
+            lastSupplementSummary = `${supplementPassed ? "PASSED" : "FAILED"}${detailFlags ? ` [${detailFlags}]` : ""}: ${ev.summary}`;
+            if (!supplementPassed && ev.failedGoalIds.length > 0) {
+              const failedSet = new Set(ev.failedGoalIds.map((id) => id.trim()));
+              goals = goals.map((g) => (failedSet.has(g.goalId) ? { ...g, status: "unverified" } : g));
+            }
+          } else {
+            lastSupplementSummary = `FAILED [agent_failed]: ${evRes.reason}`;
+          }
+          if (supplementPassed) {
+            skipHostVerifyOnce = true; continue;
+          }
+          auditedApprovedSha = "";
+          if (auditCycle >= maxAuditCycles) {
+            operationalFailureNote = `Read-only evidence verification failed: ${lastSupplementSummary}`;
+            const out = yield* finishHonestDelivery("evidence_supplement_failed"); if (out.done) return out.result; continue;
+          }
+          auditFixCycles += 1;
+          goals = invalidateV7GoalsForNewCommit(goals);
+          leadFeedback = [
+            `Read-only evidence verification FAILED at ${currentSha.slice(0, 8)} — commit cannot be approved without resolving this:`,
+            lastSupplementSummary,
+            decision.openIssues.length ? `Open issues:\n${v7FormatOpenIssuesDossier(decision.openIssues)}` : "",
+          ].filter(Boolean).join("\n\n");
+          needLeadRun = true;
+          skipHostVerifyOnce = false;
+          continue;
         }
-        openBlockerFindings = [...decision.blockers];
-        const missingGoals = goals.filter((g) => g.status !== "verified").map((g) => g.goalId);
-        openBlockers = [
-          ...decision.blockers.map((b) => `${b.id}: ${b.summary}`),
-          ...missingGoals.map((id) => `Missing goal verification: ${id}`),
-        ];
-        if (decision.outcome === "stop_converged" || auditFixCycles >= V7_MAX_AUDIT_FIX_CYCLES) {
-          const out = yield* finishHonestDelivery(); if (out.done) return out.result; continue;
+
+        if (decision.outcome === "stop_converged" || auditCycle >= maxAuditCycles) {
+          const reason = decision.stopReason ?? (auditCycle >= maxAuditCycles ? "audit_budget_exhausted" : "no_progress_stalled");
+          const out = yield* finishHonestDelivery(reason); if (out.done) return out.result; continue;
         }
-        auditFixCycles += 1; goals = invalidateV7GoalsForNewCommit(goals); auditedApprovedSha = ""; lastSupplementSummary = "";
-        leadFeedback = [`Audit cycle ${auditCycle} requested rework at ${currentSha.slice(0, 8)}:`, auditOut.summary, ...openBlockers.map((b) => `- ${b}`)].join("\n");
+
+        auditFixCycles += 1;
+        goals = invalidateV7GoalsForNewCommit(goals);
+        auditedApprovedSha = "";
+        lastSupplementSummary = "";
+
+        if (decision.outcome === "switch_lead_strategy") {
+          // Autonomous self-correction before giving up: rotate Lead model (preserving Writer != Auditor when possible)
+          // or reset Lead thread with a clean root-cause dossier.
+          const altLead =
+            v7PickAlternate(allCandidates, new Set([...failedLeadModelKeys, v7ModelKey(leadModel), v7ModelKey(auditorModel)])) ??
+            v7PickAlternate(allCandidates, new Set([...failedLeadModelKeys, v7ModelKey(leadModel)]));
+          if (altLead) leadModel = altLead;
+          leadThread = undefined;
+          leadFeedback = [
+            `STEWARD STRATEGY PIVOT (audit cycle ${auditCycle} @ ${currentSha.slice(0, 8)}): Previous attempt did not close the open issue(s).`,
+            decision.reason,
+            `Audit summary: ${auditOut.summary}`,
+            "Inspect git log/diff and take a fresh, root-cause approach to close every open issue class completely.",
+          ].join("\n");
+          needLeadRun = true;
+          yield* emitBuild([
+            { key: "implement", status: "rework", summary: `自治策略切换攻坚 (${auditCycle}/${maxAuditCycles})`, threadId: null, modelLabel: v7ModelLabel(leadModel) },
+            { key: "host_verify", status: "completed", summary: `通过 @ ${currentSha.slice(0, 8)}`, threadId: null },
+            { key: "spec_audit", status: "failed", summary: auditOut.summary, threadId: lastAuditorThreadId, modelLabel: v7ModelLabel(auditorModel) },
+          ], { hasCounterexamples: true, auditPhase: "recheck" });
+          continue;
+        }
+
+        leadFeedback = [
+          `Audit cycle ${auditCycle} @ ${currentSha.slice(0, 8)} (${decision.closedThisRound.length} closed, ${decision.openIssues.length} open):`,
+          auditOut.summary,
+        ].join("\n");
         needLeadRun = true;
         yield* emitBuild([
-          { key: "implement", status: "rework", summary: `审计打回 (${auditFixCycles}/${V7_MAX_AUDIT_FIX_CYCLES})`, threadId: leadThread?.threadId ?? null, modelLabel: v7ModelLabel(leadModel) },
+          { key: "implement", status: "rework", summary: `审计退修 (${decision.closedThisRound.length} 已核销 · ${decision.openIssues.length} 待修)`, threadId: leadThread?.threadId ?? null, modelLabel: v7ModelLabel(leadModel) },
           { key: "host_verify", status: "completed", summary: `通过 @ ${currentSha.slice(0, 8)}`, threadId: null },
           { key: "spec_audit", status: "failed", summary: auditOut.summary, threadId: lastAuditorThreadId, modelLabel: v7ModelLabel(auditorModel) },
         ], { hasCounterexamples: true, auditPhase: "recheck" });
@@ -757,10 +1185,11 @@ const __chiefStewardV7Internal = {
   V7_WORKFLOW_VERSION,
   schemas: {
     V7PayloadSchema, V7AlignBriefOutputSchema, V7LeadReceiptSchema, V7AuditFindingSchema,
-    V7AuditOutputSchema, V7EvidenceSupplementOutputSchema, V7ViewChunkSchema, V7ResultSchema,
-    V7PreflightStepSchema, V7SnapshotStepSchema, V7HostVerifyStepSchema,
+    V7IssueResolutionSchema, V7AuditOutputSchema, V7TriageOutputSchema, V7EvidenceSupplementOutputSchema,
+    V7ViewChunkSchema, V7ResultSchema, V7PreflightStepSchema, V7SnapshotStepSchema, V7HostVerifyStepSchema,
   },
-  normalizeV7Goals, invalidateV7GoalsForNewCommit, evaluateV7AuditCycle, computeV7DeliveryOutcome,
+  computeV7FindingFingerprint, normalizeV7Goals, invalidateV7GoalsForNewCommit, waiveV7LedgerIssue,
+  evaluateV7AuditCycle, computeV7DeliveryOutcome,
   runV7PreflightOnDisk, readV7GitSnapshotOnDisk, discoverV7BaselineChecksOnDisk,
   runV7HostVerificationOnDisk, formatV7CompactHostSummary,
 };

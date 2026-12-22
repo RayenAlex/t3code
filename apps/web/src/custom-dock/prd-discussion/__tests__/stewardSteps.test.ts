@@ -368,7 +368,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       "chief-steward@6",
       "chief-steward@7",
     ]);
-    expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(7);
+    expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(8);
     expect(PRD_DISCUSSION_BUNDLE.targetVersions).toEqual(["prd-discussion@1", "prd-discussion@2"]);
     const installed = {
       directory: "/workflows",
@@ -5413,7 +5413,7 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
     }
 
     expect(internal.WORKFLOW_VERSION_V4).toBe(4);
-    expect(internal.CHIEF_STEWARD_TEMPLATE_REVISION).toBe(7);
+    expect(internal.CHIEF_STEWARD_TEMPLATE_REVISION).toBe(8);
 
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s1/implement/1")).toBe(true);
     expect(internal.isEligibleDevelopmentLimitStep("build/slice/s2/ce-tests/1")).toBe(true);

@@ -9,9 +9,11 @@ import {
 } from "./hostVerifier";
 import {
   computeV7DeliveryOutcome,
+  computeV7FindingFingerprint,
   evaluateV7AuditCycle,
   invalidateV7GoalsForNewCommit,
   normalizeV7Goals,
+  waiveV7LedgerIssue,
   type V7AuditFinding,
   type V7ConvergenceState,
   type V7GoalItem,
@@ -339,7 +341,7 @@ describe("v7 kernel: evaluateV7AuditCycle", () => {
     expect(dirtyOnNewSha.nextConvergence.evidenceSupplementSha).toBe(SHA_B);
   });
 
-  it("stops on second consecutive round with same SHA or unchanged blocking set, resets on progress", () => {
+  it("distinguishes same-ID new issues from real stalls, pivots Lead strategy once, and stops on 2nd stalled round or same SHA", () => {
     const r1 = evaluateV7AuditCycle({
       goals: baseGoals,
       expectedSha: SHA_A,
@@ -350,14 +352,201 @@ describe("v7 kernel: evaluateV7AuditCycle", () => {
         workingTreeClean: true,
         confirmedGoalIds: [],
         missingGoalIds: ["g1", "g2"],
-        findings: [makeFinding({ id: "b1" }), makeFinding({ id: "b2" })],
-        summary: "two blockers",
+        findings: [
+          makeFinding({
+            id: "S2-01",
+            goalId: "g1",
+            file: "packages/shared/src/redaction.ts",
+            summary: "refresh_token and auth_token leak in preview",
+          }),
+          makeFinding({
+            id: "S3-01",
+            goalId: "g2",
+            file: "apps/api/src/sub/publish.ts",
+            summary: "recovery journal deleted before SQLite commit",
+          }),
+        ],
+        summary: "cycle 1 blockers",
       },
     });
     expect(r1.outcome).toBe("rework");
-    expect(r1.nextConvergence.repeatedBlockingRounds).toBe(1);
+    expect(r1.nextConvergence.repeatedBlockingRounds).toBe(0);
+    expect(r1.openIssues.map((i) => i.issueKey)).toEqual(["ISS-01", "ISS-02"]);
 
-    const reducedOnNewSha = evaluateV7AuditCycle({
+    const r2Progress = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_B,
+      convergence: r1.nextConvergence,
+      audit: {
+        verdict: "blocked",
+        reviewedCommitSha: SHA_B,
+        workingTreeClean: true,
+        confirmedGoalIds: [],
+        missingGoalIds: ["g1", "g2"],
+        issueResolutions: [
+          {
+            issueKey: "ISS-01",
+            status: "closed",
+            note: "token suffix redacted",
+            verificationEvidence: {
+              target: "packages/shared/src/redaction.ts",
+              check: "vp test run redaction.test.ts -t token-suffix",
+              result: "refresh_token and auth_token masked in preview output",
+            },
+          },
+          { issueKey: "ISS-02", status: "closed", note: "journal bound to SQLite commit" },
+        ],
+        findings: [
+          makeFinding({
+            id: "S2-01",
+            goalId: "g1",
+            file: "packages/shared/src/redaction.ts",
+            summary: "x-api-key and subscription-key leak in preview",
+          }),
+          makeFinding({
+            id: "S3-01",
+            goalId: "g2",
+            file: "apps/api/src/sub/publish.ts",
+            summary: "double stale read after active write clears recovery log",
+          }),
+        ],
+        summary: "prior issues fixed; deeper edge cases found",
+      },
+    });
+    expect(r2Progress.outcome).toBe("rework");
+    expect(r2Progress.madeProgress).toBe(true);
+    expect(r2Progress.closedThisRound.map((i) => i.issueKey)).toEqual(["ISS-01", "ISS-02"]);
+    expect(r2Progress.newlyOpenedThisRound.map((i) => i.issueKey)).toEqual(["ISS-03", "ISS-04"]);
+    expect(r2Progress.nextConvergence.repeatedBlockingRounds).toBe(0);
+
+    const r3StalledOnce = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_C,
+      convergence: r2Progress.nextConvergence,
+      audit: {
+        verdict: "blocked",
+        reviewedCommitSha: SHA_C,
+        workingTreeClean: true,
+        confirmedGoalIds: [],
+        missingGoalIds: ["g1", "g2"],
+        issueResolutions: [
+          { issueKey: "ISS-03", status: "still_open", note: "x-api-key still unredacted" },
+          { issueKey: "ISS-04", status: "still_open", note: "stale read bug persists" },
+        ],
+        findings: [
+          makeFinding({
+            id: "S2-01",
+            goalId: "g1",
+            file: "packages/shared/src/redaction.ts",
+            summary: "x-api-key and subscription-key leak in preview",
+          }),
+        ],
+        summary: "still open after rework",
+      },
+    });
+    expect(r3StalledOnce.outcome).toBe("switch_lead_strategy");
+    expect(r3StalledOnce.madeProgress).toBe(false);
+    expect(r3StalledOnce.nextConvergence.repeatedBlockingRounds).toBe(1);
+    expect(r3StalledOnce.nextConvergence.strategySwitchesUsed).toBe(1);
+
+    const SHA_D = "4444444444444444444444444444444444444444";
+    const r4StalledTwice = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_D,
+      convergence: r3StalledOnce.nextConvergence,
+      audit: {
+        verdict: "blocked",
+        reviewedCommitSha: SHA_D,
+        workingTreeClean: true,
+        confirmedGoalIds: [],
+        missingGoalIds: ["g1", "g2"],
+        issueResolutions: [
+          { issueKey: "ISS-03", status: "still_open" },
+          { issueKey: "ISS-04", status: "still_open" },
+        ],
+        findings: [],
+        summary: "still no progress after strategy switch",
+      },
+    });
+    expect(r4StalledTwice.outcome).toBe("stop_converged");
+    expect(r4StalledTwice.stopReason).toBe("no_progress_stalled");
+    expect(r4StalledTwice.nextConvergence.repeatedBlockingRounds).toBe(2);
+
+    const sameSha = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_B,
+      convergence: r2Progress.nextConvergence,
+      audit: {
+        verdict: "blocked",
+        reviewedCommitSha: SHA_B,
+        workingTreeClean: true,
+        confirmedGoalIds: ["g2"],
+        missingGoalIds: [],
+        findings: [makeFinding({ id: "b-new", summary: "different summary" })],
+        summary: "same sha again",
+      },
+    });
+    expect(sameSha.outcome).toBe("stop_converged");
+    expect(sameSha.stopReason).toBe("same_sha_stalled");
+  });
+
+  it("hard-blocks unproven safety closure, preserves new issues across supplement, enforces waiver guardrails, and preserves ordered fingerprints", () => {
+    const r1 = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_A,
+      convergence: EMPTY_CONVERGENCE,
+      audit: {
+        verdict: "blocked",
+        reviewedCommitSha: SHA_A,
+        workingTreeClean: true,
+        confirmedGoalIds: [],
+        missingGoalIds: ["g1", "g2"],
+        findings: [
+          makeFinding({
+            id: "SEC-1",
+            category: "safety_data",
+            safetyProtected: false,
+            goalId: "g1",
+            file: "src/auth.ts",
+            summary: "token leaked in logs",
+          }),
+          makeFinding({
+            id: "REQ-2",
+            category: "requirement_gap",
+            safetyProtected: false,
+            goalId: "g2",
+            file: "src/sub.ts",
+            summary: "synthetic unreachable fallback case",
+          }),
+        ],
+        summary: "initial",
+      },
+    });
+    expect(r1.openIssues).toHaveLength(2);
+    expect(r1.openIssues[0]?.safetyProtected).toBe(true);
+
+    const blindApproved = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_B,
+      convergence: r1.nextConvergence,
+      audit: {
+        verdict: "approved",
+        reviewedCommitSha: SHA_B,
+        workingTreeClean: true,
+        confirmedGoalIds: ["g1", "g2"],
+        missingGoalIds: [],
+        findings: [],
+        summary: "approved without closing ISS-01",
+      },
+    });
+    expect(blindApproved.outcome).toBe("supplement");
+    expect(
+      blindApproved.nextConvergence.issueLedger?.some(
+        (i) => i.issueKey === "ISS-01" && i.status === "open",
+      ),
+    ).toBe(true);
+
+    const emptyProofSupplement = evaluateV7AuditCycle({
       goals: baseGoals,
       expectedSha: SHA_B,
       convergence: r1.nextConvergence,
@@ -367,45 +556,224 @@ describe("v7 kernel: evaluateV7AuditCycle", () => {
         workingTreeClean: true,
         confirmedGoalIds: ["g2"],
         missingGoalIds: ["g1"],
-        findings: [makeFinding({ id: "b1" })],
-        summary: "one blocker left",
+        issueResolutions: [
+          { issueKey: "ISS-01", status: "closed", note: "" },
+          { issueKey: "ISS-02", status: "closed", note: "verified fixed" },
+        ],
+        findings: [
+          makeFinding({
+            id: "SEC-NEW",
+            category: "safety_data",
+            safetyProtected: true,
+            goalId: "g1",
+            file: "src/key.ts",
+            summary: "api key leaked in query",
+          }),
+        ],
+        summary: "missing closure proof for ISS-01 plus new SEC-NEW",
       },
     });
-    expect(reducedOnNewSha.outcome).toBe("rework");
-    expect(reducedOnNewSha.nextConvergence.repeatedBlockingRounds).toBe(1);
+    expect(emptyProofSupplement.outcome).toBe("supplement");
+    expect(
+      emptyProofSupplement.nextConvergence.issueLedger?.some(
+        (i) => i.issueKey === "ISS-03" && i.status === "open",
+      ),
+    ).toBe(true);
 
-    const unchangedOnNewSha = evaluateV7AuditCycle({
+    const conflictingRes = evaluateV7AuditCycle({
       goals: baseGoals,
       expectedSha: SHA_C,
-      convergence: reducedOnNewSha.nextConvergence,
+      convergence: r1.nextConvergence,
       audit: {
-        verdict: "blocked",
+        verdict: "approved",
         reviewedCommitSha: SHA_C,
         workingTreeClean: true,
-        confirmedGoalIds: ["g2"],
-        missingGoalIds: ["g1"],
-        findings: [makeFinding({ id: "b1" })],
-        summary: "still b1",
+        confirmedGoalIds: ["g1", "g2"],
+        missingGoalIds: [],
+        issueResolutions: [
+          { issueKey: "ISS-01", status: "still_open", note: "still reproducible" },
+          { issueKey: "ISS-01", status: "closed", note: "contradictory" },
+          { issueKey: "ISS-02", status: "closed", note: "verified" },
+        ],
+        findings: [],
+        summary: "conflicting resolutions",
       },
     });
-    expect(unchangedOnNewSha.outcome).toBe("stop_converged");
-    expect(unchangedOnNewSha.nextConvergence.repeatedBlockingRounds).toBe(2);
+    expect(conflictingRes.outcome).not.toBe("approved");
+    expect(conflictingRes.openIssues.some((i) => i.issueKey === "ISS-01")).toBe(true);
 
-    const sameSha = evaluateV7AuditCycle({
+    const rejectedSafetyWaive = waiveV7LedgerIssue({
+      convergence: r1.nextConvergence,
+      issueKey: "ISS-01",
+      waiverReason: "attempt to waive safety issue",
+      goals: baseGoals,
+      allowedIssueKeys: ["ISS-01", "ISS-02"],
+    });
+    expect(rejectedSafetyWaive.waived).toBe(false);
+
+    const rejectedEmptyReason = waiveV7LedgerIssue({
+      convergence: r1.nextConvergence,
+      issueKey: "ISS-02",
+      waiverReason: "   ",
+      goals: baseGoals,
+      allowedIssueKeys: ["ISS-02"],
+    });
+    expect(rejectedEmptyReason.waived).toBe(false);
+
+    const rejectedUnsubmitted = waiveV7LedgerIssue({
+      convergence: r1.nextConvergence,
+      issueKey: "ISS-02",
+      waiverReason: "valid reason",
+      goals: baseGoals,
+      allowedIssueKeys: ["ISS-99"],
+    });
+    expect(rejectedUnsubmitted.waived).toBe(false);
+
+    const acceptedNonSafetyWaive = waiveV7LedgerIssue({
+      convergence: r1.nextConvergence,
+      issueKey: "ISS-02",
+      waiverReason: "Out-of-spec synthetic condition downgraded by Steward arbitration",
+      goals: baseGoals,
+      allowedIssueKeys: ["ISS-02"],
+    });
+    expect(acceptedNonSafetyWaive.waived).toBe(true);
+    expect(
+      acceptedNonSafetyWaive.convergence.issueLedger?.find((i) => i.issueKey === "ISS-02")?.status,
+    ).toBe("waived");
+
+    expect(computeV7FindingFingerprint(makeFinding({ summary: "a overwrites b" }))).not.toBe(
+      computeV7FindingFingerprint(makeFinding({ summary: "b overwrites a" })),
+    );
+
+    const rejectedMissingAllowed = waiveV7LedgerIssue({
+      convergence: r1.nextConvergence,
+      issueKey: "ISS-02",
+      waiverReason: "valid reason",
+      goals: baseGoals,
+      allowedIssueKeys: [],
+    });
+    expect(rejectedMissingAllowed.waived).toBe(false);
+    expect(rejectedMissingAllowed.rejectedReason).toBe("missing_allowed_issue_keys");
+  });
+
+  it("blocks safety-goal-linked advisories, preserves blockers on insufficient_evidence, rejects trivial safety notes, and prevents same-SHA auto-close after supplement", () => {
+    const advisoryOnSafetyGoal = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_A,
+      convergence: EMPTY_CONVERGENCE,
+      audit: {
+        verdict: "approved",
+        reviewedCommitSha: SHA_A,
+        workingTreeClean: true,
+        confirmedGoalIds: ["g1", "g2"],
+        missingGoalIds: [],
+        findings: [
+          makeFinding({
+            id: "ADV-SEC",
+            severity: "advisory",
+            category: "requirement_gap",
+            goalId: "g1",
+            safetyProtected: false,
+            file: "src/auth.ts",
+            summary: "token redaction misses header case",
+          }),
+        ],
+        summary: "approved except advisory on safety goal",
+      },
+    });
+    expect(advisoryOnSafetyGoal.outcome).not.toBe("approved");
+    expect(advisoryOnSafetyGoal.openIssues).toHaveLength(1);
+    expect(advisoryOnSafetyGoal.openIssues[0]?.safetyProtected).toBe(true);
+    expect(advisoryOnSafetyGoal.advisories).toHaveLength(0);
+
+    const insufficientWithNewSafety = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_A,
+      convergence: EMPTY_CONVERGENCE,
+      audit: {
+        verdict: "insufficient_evidence",
+        reviewedCommitSha: SHA_A,
+        workingTreeClean: true,
+        confirmedGoalIds: [],
+        missingGoalIds: ["g1"],
+        findings: [
+          makeFinding({
+            id: "SEC-IE",
+            severity: "blocker",
+            category: "requirement_gap",
+            goalId: "g1",
+            safetyProtected: false,
+            file: "src/secret.ts",
+            summary: "unverified secret scrub path",
+          }),
+        ],
+        summary: "need evidence verification",
+      },
+    });
+    expect(insufficientWithNewSafety.outcome).toBe("supplement");
+    expect(insufficientWithNewSafety.nextConvergence.issueLedger).toHaveLength(1);
+    expect(insufficientWithNewSafety.nextConvergence.nextIssueSeq).toBe(2);
+
+    const trivialNoteSafetyClose = evaluateV7AuditCycle({
       goals: baseGoals,
       expectedSha: SHA_B,
-      convergence: reducedOnNewSha.nextConvergence,
+      convergence: insufficientWithNewSafety.nextConvergence,
       audit: {
-        verdict: "blocked",
+        verdict: "approved",
         reviewedCommitSha: SHA_B,
         workingTreeClean: true,
-        confirmedGoalIds: ["g2"],
+        confirmedGoalIds: ["g1", "g2"],
         missingGoalIds: [],
-        findings: [makeFinding({ id: "b-new" })],
-        summary: "same sha again",
+        issueResolutions: [{ issueKey: "ISS-01", status: "closed", note: "ok" }],
+        findings: [
+          makeFinding({
+            id: "REG-B",
+            severity: "blocker",
+            category: "regression",
+            goalId: "g2",
+            safetyProtected: false,
+            file: "src/worker.ts",
+            summary: "retry timer double-fires on cancel",
+          }),
+        ],
+        summary: "trivial ok note plus new non-safety blocker at SHA_B",
       },
     });
-    expect(sameSha.outcome).toBe("stop_converged");
+    expect(trivialNoteSafetyClose.outcome).toBe("supplement");
+    expect(
+      trivialNoteSafetyClose.nextConvergence.issueLedger?.some(
+        (i) => i.issueKey === "ISS-02" && i.lastSeenSha === SHA_B && i.status === "open",
+      ),
+    ).toBe(true);
+
+    const postSupplementSameSha = evaluateV7AuditCycle({
+      goals: baseGoals,
+      expectedSha: SHA_B,
+      convergence: trivialNoteSafetyClose.nextConvergence,
+      audit: {
+        verdict: "approved",
+        reviewedCommitSha: SHA_B,
+        workingTreeClean: true,
+        confirmedGoalIds: ["g1", "g2"],
+        missingGoalIds: [],
+        issueResolutions: [
+          {
+            issueKey: "ISS-01",
+            status: "closed",
+            verificationEvidence: {
+              target: "src/secret.ts:scrub",
+              check: "vp test run secret.test.ts",
+              result: "all 6 header and body redaction assertions passed",
+            },
+          },
+        ],
+        findings: [],
+        summary: "ISS-01 proven closed, ISS-02 omitted on same SHA_B",
+      },
+    });
+    expect(postSupplementSameSha.outcome).not.toBe("approved");
+    expect(postSupplementSameSha.closedThisRound.some((i) => i.issueKey === "ISS-01")).toBe(true);
+    expect(postSupplementSameSha.openIssues.some((i) => i.issueKey === "ISS-02")).toBe(true);
   });
 });
 
@@ -418,7 +786,7 @@ describe("v7 kernel: computeV7DeliveryOutcome", () => {
     { goalId: "g2", description: "d2", safetyProtected: false, status: "unverified" },
   ];
 
-  it("distinguishes delivered, verified, partial, and blocked", () => {
+  it("distinguishes delivered, verified, partial (candidateSha only, empty deliveredSha), and blocked", () => {
     expect(
       computeV7DeliveryOutcome({
         goals: verifiedGoals,
@@ -431,6 +799,7 @@ describe("v7 kernel: computeV7DeliveryOutcome", () => {
     ).toMatchObject({
       outcome: "delivered",
       deliveredSha: SHA_A,
+      candidateSha: SHA_A,
       allGoalsVerified: true,
       openSafetyIds: [],
     });
@@ -442,7 +811,12 @@ describe("v7 kernel: computeV7DeliveryOutcome", () => {
         auditedApprovedSha: SHA_A,
         openBlockers: [],
       }),
-    ).toMatchObject({ outcome: "verified", deliveredSha: SHA_A, allGoalsVerified: true });
+    ).toMatchObject({
+      outcome: "verified",
+      deliveredSha: "",
+      candidateSha: SHA_A,
+      allGoalsVerified: true,
+    });
 
     expect(
       computeV7DeliveryOutcome({
@@ -455,7 +829,8 @@ describe("v7 kernel: computeV7DeliveryOutcome", () => {
       }),
     ).toMatchObject({
       outcome: "partial",
-      deliveredSha: SHA_A,
+      deliveredSha: "",
+      candidateSha: SHA_A,
       allGoalsVerified: false,
       openSafetyIds: ["sec-1"],
     });
@@ -466,7 +841,12 @@ describe("v7 kernel: computeV7DeliveryOutcome", () => {
         currentSha: SHA_B,
         openBlockers: [],
       }),
-    ).toMatchObject({ outcome: "blocked", deliveredSha: SHA_B, allGoalsVerified: true });
+    ).toMatchObject({
+      outcome: "blocked",
+      deliveredSha: "",
+      candidateSha: SHA_B,
+      allGoalsVerified: true,
+    });
   });
 });
 
@@ -550,12 +930,14 @@ describe("v7 hostVerifier", () => {
       JSON.stringify({
         scripts: {
           "type-check": "tsc --noEmit",
+          lint: "oxlint",
           test: "vitest run",
         },
       }),
     );
     expect(await discoverV7BaselineChecksOnDisk(pnpmDir)).toEqual([
       { id: "type-check", label: "Typecheck", command: "pnpm run type-check", timeoutMs: 120_000 },
+      { id: "lint", label: "Lint", command: "pnpm run lint", timeoutMs: 120_000 },
       { id: "test", label: "Tests", command: "pnpm test", timeoutMs: 180_000 },
     ]);
   });

@@ -102,6 +102,7 @@ function statusPillInfo(
   runPaused: boolean,
   copy: ReturnType<typeof useDockCopy>,
   deliveryOutcome?: "verified" | "partial" | "blocked" | "delivered" | null,
+  hasSlices = false,
 ): {
   readonly label: string;
   readonly variant: "info" | "warning" | "success" | "secondary" | "error";
@@ -124,7 +125,12 @@ function statusPillInfo(
         return { label: copy.stewardReportBlockedPill, variant: "error" };
       }
       if (deliveryOutcome === "partial") {
-        return { label: copy.stewardReportPartialBadge, variant: "warning" };
+        return {
+          label: hasSlices
+            ? copy.stewardReportPartialBadge
+            : copy.stewardReportCandidatePreservedBadge,
+          variant: "warning",
+        };
       }
       return {
         label: phase === "done" ? copy.stewardStatusDone : copy.stewardStatusReport,
@@ -207,6 +213,19 @@ export function StewardWorkbenchView({
       setComposingNew(false);
       setSelectedView(parsed.currentJourneyStage);
     }
+    if (parsed?.phase !== "report") {
+      setSignoffSubmitting(false);
+    }
+  }
+
+  const signoffGateName =
+    parsed?.activeGate?.kind === "signoff" ? parsed.activeGate.question.name : null;
+  const [trackedSignoffGate, setTrackedSignoffGate] = useState<string | null>(signoffGateName);
+  if (trackedSignoffGate !== signoffGateName) {
+    setTrackedSignoffGate(signoffGateName);
+    if (signoffGateName !== null) {
+      setSignoffSubmitting(false);
+    }
   }
 
   const effectiveProject =
@@ -229,6 +248,7 @@ export function StewardWorkbenchView({
     isPausedRun,
     copy,
     isComposing ? null : (parsed?.report?.deliveryOutcome ?? null),
+    !isComposing && (parsed?.report?.slices?.length ?? 0) > 0,
   );
   const currentPhase: StewardRunPhase = isComposing ? "align" : (parsed?.phase ?? "align");
   const activeStage: StewardJourneyStage = isComposing
@@ -777,6 +797,8 @@ export function StewardWorkbenchView({
         runStatus={composingNew ? null : (activeRun?.status ?? null)}
         runEndedAt={composingNew ? null : (activeRun?.endedAt ?? null)}
         stewardStatus={composingNew ? null : (parsed?.stewardStatus ?? null)}
+        deliveryOutcome={composingNew ? null : (parsed?.report?.deliveryOutcome ?? null)}
+        hasSlices={!composingNew && (parsed?.report?.slices?.length ?? 0) > 0}
         onRefreshDetail={parsed?.refreshDetail}
         lockedForSignoff={!isComposing && signoffSubmitting}
       />

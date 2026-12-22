@@ -151,7 +151,7 @@ export function buildChiefStewardWorkflowSource(
   built = replaceTemplatePlaceholderOnce(
     built,
     "const CHIEF_STEWARD_TEMPLATE_REVISION = 4;",
-    "const CHIEF_STEWARD_TEMPLATE_REVISION = 7;",
+    "const CHIEF_STEWARD_TEMPLATE_REVISION = 8;",
   );
   built = replaceTemplatePlaceholderOnce(
     built,

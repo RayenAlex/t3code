@@ -628,6 +628,16 @@ export async function discoverV7BaselineChecksOnDisk(
     });
   }
 
+  if (typeof scripts.lint === "string" && scripts.lint.trim() !== "") {
+    const lintLabel = "Lint";
+    checks.push({
+      id: "lint",
+      label: lintLabel,
+      command: `${pm} run lint`,
+      timeoutMs: 120_000,
+    });
+  }
+
   if (typeof scripts.test === "string") {
     const testBody = scripts.test.trim();
     if (testBody !== "" && !/no test specified/i.test(testBody)) {

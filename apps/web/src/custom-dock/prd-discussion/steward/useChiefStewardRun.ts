@@ -300,7 +300,10 @@ function derivePhase(params: {
           step.status === "completed" && typeof step.result === "object" && step.result !== null
             ? (step.result as { readonly choice?: unknown }).choice
             : undefined;
-        lastSignoffRequestedRework = answerChoice === "request_rework";
+        lastSignoffRequestedRework =
+          answerChoice === "request_rework" ||
+          answerChoice === "rework" ||
+          answerChoice === "continue_autonomy";
       } else if (!step.name.includes("/drain/")) {
         lastSignoffRequestedRework = false;
       }
