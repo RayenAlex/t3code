@@ -60,6 +60,7 @@ export interface V7IssueLedgerItem {
   readonly reworkAttempts: number;
   readonly closedAtSha?: string;
   readonly closureNote?: string;
+  readonly latestStillOpenNote?: string;
   readonly waiverReason?: string;
 }
 
@@ -90,11 +91,14 @@ export interface V7HostCheckRun {
   readonly timedOut: boolean;
   readonly stdoutDigest: string;
   readonly summary: string;
+  readonly failureDiagnostic?: string;
   readonly testStats?: {
     readonly collected: number;
     readonly passed: number;
     readonly skipped: number;
     readonly failed: number;
+    readonly todo: number;
+    readonly zeroTestWorkspaces?: number;
   };
 }
 
@@ -107,6 +111,7 @@ export interface V7GitDiffSummary {
   readonly deletedTestFiles: readonly string[];
   readonly modifiedTestConfigFiles: readonly string[];
   readonly diffStat: string;
+  readonly diffReadOk?: boolean;
 }
 
 export interface V7HostVerifyResult {
@@ -115,6 +120,12 @@ export interface V7HostVerifyResult {
   readonly snapshot: V7GitDiffSummary;
   readonly runs: readonly V7HostCheckRun[];
   readonly warnings: readonly string[];
+}
+
+export interface V7PriorAuditReference {
+  readonly reviewedSha: string;
+  readonly confirmedGoalIds: readonly string[];
+  readonly missingGoalIds: readonly string[];
 }
 
 export interface V7ConvergenceState {
@@ -126,6 +137,7 @@ export interface V7ConvergenceState {
   readonly nextIssueSeq?: number;
   readonly issueLedger?: readonly V7IssueLedgerItem[];
   readonly strategySwitchesUsed?: number;
+  readonly priorAuditRef?: V7PriorAuditReference;
 }
 
 export type V7AuditStopReason =
@@ -209,6 +221,12 @@ function formatV7ClosureNote(resolution: V7IssueResolution | undefined): string 
     return note !== "" ? `${structured} (${note})` : structured;
   }
   return note !== "" ? note : undefined;
+}
+
+function formatV7StillOpenNote(resolution: V7IssueResolution | undefined): string | undefined {
+  if (resolution?.status !== "still_open") return undefined;
+  const note = resolution.note?.trim();
+  return note ? note : undefined;
 }
 
 function uniqueSortedStrings(items: readonly string[]): readonly string[] {
@@ -630,6 +648,7 @@ export function evaluateV7AuditCycle(input: {
         prev.category === "safety_data" || matched.category === "safety_data"
           ? "safety_data"
           : prev.category;
+      const stillOpenNote = formatV7StillOpenNote(explicit);
       const updated: V7IssueLedgerItem = {
         ...prev,
         sourceFindingId: matched.id,
@@ -641,6 +660,7 @@ export function evaluateV7AuditCycle(input: {
         lastSeenCycle: cycle,
         lastSeenSha: expected,
         reworkAttempts: prev.reworkAttempts + 1,
+        ...(stillOpenNote !== undefined ? { latestStillOpenNote: stillOpenNote } : {}),
       };
       nextLedger.push(updated);
       stillOpenThisRound.push(updated);
@@ -685,13 +705,14 @@ export function evaluateV7AuditCycle(input: {
     }
 
     if (explicit?.status === "still_open") {
+      const stillOpenNote = formatV7StillOpenNote(explicit);
       const updated: V7IssueLedgerItem = {
         ...prev,
         safetyProtected: isProtected,
         lastSeenCycle: cycle,
         lastSeenSha: expected,
         reworkAttempts: prev.reworkAttempts + 1,
-        ...(explicit.note?.trim() ? { closureNote: explicit.note.trim() } : {}),
+        ...(stillOpenNote !== undefined ? { latestStillOpenNote: stillOpenNote } : {}),
       };
       nextLedger.push(updated);
       stillOpenThisRound.push(updated);
@@ -835,6 +856,16 @@ export function evaluateV7AuditCycle(input: {
     };
   });
 
+  const validatedPriorAuditRef: V7PriorAuditReference = {
+    reviewedSha: expected,
+    confirmedGoalIds: updatedGoals
+      .filter((goal) => goal.status === "verified")
+      .map((goal) => goal.goalId),
+    missingGoalIds: updatedGoals
+      .filter((goal) => goal.status !== "verified")
+      .map((goal) => goal.goalId),
+  };
+
   const uncoveredGoalIds = uniqueSortedStrings([
     ...updatedGoals.filter((goal) => goal.status !== "verified").map((goal) => goal.goalId),
     ...[...missingSet].filter((id) => !goalIdSet.has(id)),
@@ -861,6 +892,7 @@ export function evaluateV7AuditCycle(input: {
         ...(input.convergence.evidenceSupplementSha !== undefined
           ? { evidenceSupplementSha: input.convergence.evidenceSupplementSha }
           : {}),
+        priorAuditRef: validatedPriorAuditRef,
       },
       openIssues: [],
       closedThisRound,
@@ -921,6 +953,7 @@ export function evaluateV7AuditCycle(input: {
     ...(input.convergence.evidenceSupplementSha !== undefined
       ? { evidenceSupplementSha: input.convergence.evidenceSupplementSha }
       : {}),
+    priorAuditRef: validatedPriorAuditRef,
   };
 
   if (repeatedBlockingRounds >= 2) {
@@ -1069,4 +1102,572 @@ export function computeV7DeliveryOutcome(input: {
     openSafetyIds,
     summary: blockedSummary,
   };
+}
+
+export interface V7LeadIssueClaim {
+  readonly issueKey: string;
+  readonly fixSummary: string;
+  readonly testEvidence?: string | undefined;
+}
+
+export interface V7LeadIssueDispute {
+  readonly issueKey: string;
+  readonly reason: string;
+  readonly evidence: string;
+}
+
+export interface V7BriefDiffFacts {
+  readonly changedFiles: readonly string[];
+  readonly deletedTestFiles: readonly string[];
+  readonly modifiedTestConfigFiles: readonly string[];
+  readonly diffStat: string;
+  readonly diffReadOk?: boolean;
+}
+
+export interface V7LeadBriefInput {
+  readonly mode: "full" | "delta";
+  readonly project: string;
+  readonly baseRef: string;
+  readonly baseCommitSha: string;
+  readonly requirement: string;
+  readonly goals: readonly V7GoalItem[];
+  readonly outOfScope: readonly string[];
+  readonly attachments?: string;
+  readonly openIssues: readonly V7IssueLedgerItem[];
+  readonly priorAuditRef?: V7PriorAuditReference;
+  readonly interjections: readonly string[];
+  readonly leadFeedback?: string;
+  readonly handoff?: string;
+}
+
+export interface V7AuditBriefInput {
+  readonly mode: "initial" | "delta";
+  readonly cycle: number;
+  readonly currentSha: string;
+  readonly baseCommitSha: string;
+  readonly requirement: string;
+  readonly rangeFromSha?: string;
+  readonly goals: readonly V7GoalItem[];
+  readonly outOfScope: readonly string[];
+  readonly openIssues: readonly V7IssueLedgerItem[];
+  readonly delta?: V7BriefDiffFacts & { readonly isAncestor: boolean };
+  readonly baseSnapshot?: V7BriefDiffFacts;
+  readonly hostAgentSummary: string;
+  readonly leadClaims?: readonly V7LeadIssueClaim[];
+  readonly evidenceNote?: string;
+  readonly ledger?: readonly V7IssueLedgerItem[];
+}
+
+export interface V7TriageBriefInput {
+  readonly currentSha: string;
+  readonly requirement: string;
+  readonly goals: readonly V7GoalItem[];
+  readonly outOfScope: readonly string[];
+  readonly disputedIssues: readonly V7IssueLedgerItem[];
+  readonly leadObjections: readonly V7LeadIssueDispute[];
+  readonly hostAgentSummary: string;
+}
+
+export interface V7EvidenceVerifyBriefInput {
+  readonly currentSha: string;
+  readonly goals: readonly V7GoalItem[];
+  readonly openIssues: readonly V7IssueLedgerItem[];
+  readonly auditReason: string;
+  readonly auditSummary: string;
+}
+
+export const V7_LEAD_MAX_DELTA_STREAK = 2;
+
+const V7_BRIEF_EVIDENCE_MAX_CHARS = 1200;
+const V7_BRIEF_FEEDBACK_MAX_CHARS = 2400;
+const V7_BRIEF_DIFF_STAT_MAX_CHARS = 1200;
+const V7_BRIEF_REQUIREMENT_CLIP_CHARS = 1500;
+const V7_BRIEF_DIFF_FILES_MAX = 200;
+const V7_BRIEF_REFERENCE_MAX_CHARS = 160;
+const V7_BRIEF_CLOSED_HISTORY_MAX = 12;
+
+const V7_LEAD_FULL_ROLE = [
+  "You are the autonomous Tech Lead for chief-steward@7.",
+  "Own task decomposition, implementation, debugging, local tests, and committing on your assigned worktree branch.",
+  "Do NOT call delegate_task to ask other models to edit code; an independent heterogeneous audit runs separately afterward.",
+].join("\n");
+const V7_LEAD_DELTA_ROLE =
+  "You are the autonomous Tech Lead for chief-steward@7; this message continues your current thread.";
+const V7_LEAD_REWORK_DIRECTIVE =
+  "Reproduce each counterexample, name the violated invariant, close the class (invariant -> reachable states -> failure transition -> recovery -> observable result; old-state compatible). Return `addressedIssues` per ISS-*; dispute out-of-spec items via `issueDisputes`. Never write ISS-* or commit SHAs into code comments.";
+const V7_LEAD_REWORK_REPEAT_DIRECTIVE =
+  "Name the state or transition missed before, then change the shared logic.";
+const V7_LEAD_FULL_EXIT =
+  "<exit>\nBefore ending this turn: leave the worktree clean and committed (or keep the clean HEAD when no code change is needed), then return V7LeadReceipt { status: continue | ready_for_review | blocked, commitSha, workingTreeClean, branch, worktreePath, summary, remaining[], nextAction?, completedGoalIds?, remainingGoalIds?, changedFiles?, selfChecks?, addressedIssues[]?, issueDisputes[]?, handoffNote?, blockerReason? }.\n</exit>";
+const V7_LEAD_DELTA_EXIT = "<exit>\nCommit cleanly, then return V7LeadReceipt.</exit>";
+
+const V7_AUDIT_DELTA_CONTRACT = [
+  "1. Resolve EVERY open ISS-* listed in the issues block below through `issueResolutions` with status 'closed' | 'still_open' | 'insufficient_evidence'. Closing any [SAFETY] issue REQUIRES `verificationEvidence: { target, check, result }` with concrete observed proof.",
+  "2. Audit the incremental change for regressions or incomplete fixes of the same vulnerability class.",
+  "3. Open a new severity='blocker' only for a PROVEN, REACHABLE security leak, data corruption, or direct requirement violation; do NOT invent unreachable synthetic fault models or move goalposts. Put non-blocking suggestions in severity='advisory' / advisoryNotes.",
+].join("\n");
+const V7_AUDIT_INITIAL_CONTRACT =
+  "Report ONLY real, reachable security risks, missed requirements, or objective regressions as severity='blocker'; style suggestions go in severity='advisory' category='advisory' and advisoryNotes. Read relevant code as needed.";
+const V7_AUDIT_EXIT =
+  "<exit>\nReturn reviewedCommitSha matching the commit above exactly, workingTreeClean, verdict approved | blocked | insufficient_evidence, confirmedGoalIds, missingGoalIds, findings, issueResolutions, and advisoryNotes. Every open ISS-* needs one issueResolutions entry; closing an [SAFETY] issue without `verificationEvidence: { target, check, result }` is rejected.\n</exit>";
+const V7_TRIAGE_EXIT =
+  "<ruling>\nuphold_blocker for ANY reproducible bug or direct requirement violation. Rule downgrade_to_advisory only when the finding demands an out-of-spec or unreachable synthetic condition not required by the frozen goals.\n</ruling>\n<exit>\nReturn { decisions: [{ issueKey, ruling: uphold_blocker | downgrade_to_advisory, rationale, fixGuidance? }], summary } for the listed issueKeys only.\n</exit>";
+
+function clipV7BriefText(text: string, maxChars: number): string {
+  const clean = text.trim();
+  if (clean.length <= maxChars) return clean;
+  return `${clean.slice(0, Math.max(1, maxChars - 15))} ...(truncated)`;
+}
+
+function joinV7BriefSections(sections: readonly string[]): string {
+  return sections.filter((section) => section.trim() !== "").join("\n\n");
+}
+
+function v7SafetyGoalIds(goals: readonly V7GoalItem[]): ReadonlySet<string> {
+  return new Set(goals.filter((goal) => goal.safetyProtected).map((goal) => goal.goalId.trim()));
+}
+
+function formatV7GoalLabel(goal: V7GoalItem): string {
+  return `${goal.goalId}${goal.safetyProtected ? " [SAFETY]" : ""}`;
+}
+
+function formatV7GoalLines(goals: readonly V7GoalItem[]): string {
+  return goals.map((goal) => `- ${formatV7GoalLabel(goal)}: ${goal.description}`).join("\n");
+}
+
+function formatV7GoalIndex(goals: readonly V7GoalItem[]): string {
+  return goals.length > 0
+    ? goals.map((goal) => `${formatV7GoalLabel(goal)}: ${goal.description}`).join("; ")
+    : "(none)";
+}
+
+function formatV7BulletList(items: readonly string[]): string {
+  return items.map((item) => `- ${item}`).join("\n");
+}
+
+function formatV7OutOfScopeSection(outOfScope: readonly string[]): string {
+  const items = outOfScope.map((item) => item.trim()).filter((item) => item !== "");
+  if (items.length === 0) return "";
+  return `<out_of_scope>\n${formatV7BulletList(items)}\n</out_of_scope>`;
+}
+
+function formatV7InterjectionsSection(interjections: readonly string[]): string {
+  const items = interjections.map((item) => item.trim()).filter((item) => item !== "");
+  if (items.length === 0) return "";
+  return `<interjections>\nNEW USER DIRECTIVES (handle immediately):\n${formatV7BulletList(items)}\n</interjections>`;
+}
+
+function formatV7LedgerIssueForBrief(
+  item: V7IssueLedgerItem,
+  safetyGoalIds: ReadonlySet<string>,
+): string {
+  return [
+    `- [${item.issueKey}] ref=${item.sourceFindingId} | ${
+      isV7ProtectedIssue(item, safetyGoalIds) ? "[SAFETY] " : ""
+    }${item.severity}/${item.category} | attempts=${item.reworkAttempts}`,
+    `  Summary: ${item.summary.trim()}`,
+    `  Evidence: ${clipV7BriefText(item.evidence, V7_BRIEF_EVIDENCE_MAX_CHARS)}`,
+    ...(item.latestStillOpenNote !== undefined
+      ? [
+          `  Latest audit check: ${clipV7BriefText(item.latestStillOpenNote, V7_BRIEF_REFERENCE_MAX_CHARS * 2)}`,
+        ]
+      : []),
+  ].join("\n");
+}
+
+export function formatV7LeadOpenIssuesGrouped(
+  openIssues: readonly V7IssueLedgerItem[],
+  goals: readonly V7GoalItem[],
+): string {
+  if (openIssues.length === 0) return "";
+  const goalById = new Map(goals.map((goal) => [goal.goalId, goal] as const));
+  const safetyGoalIds = v7SafetyGoalIds(goals);
+  const groups = new Map<string, V7IssueLedgerItem[]>();
+  for (const item of openIssues) {
+    const key = `${(item.goalId ?? "").trim()}\u0000${normalizeV7FileKey(item.file)}`;
+    const bucket = groups.get(key);
+    if (bucket !== undefined) bucket.push(item);
+    else groups.set(key, [item]);
+  }
+  const blocks = [...groups.values()].map((items) => {
+    const head = items[0]!;
+    const goal = head.goalId !== undefined ? goalById.get(head.goalId.trim()) : undefined;
+    const scope =
+      goal !== undefined
+        ? `[${formatV7GoalLabel(goal)}]`
+        : `[Goal ${head.goalId?.trim() || "(general)"}]`;
+    return [
+      `${scope} | File: ${head.file?.trim() || "(unspecified)"}`,
+      ...items.map((item) => formatV7LedgerIssueForBrief(item, safetyGoalIds)),
+    ].join("\n");
+  });
+  return `<issues open="${openIssues.length}">\n${blocks.join("\n")}\n</issues>`;
+}
+
+function formatV7LeadFullTask(input: V7LeadBriefInput): string {
+  return [
+    "<task>",
+    `Project: ${input.project}`,
+    `Base ref: ${input.baseRef} (${input.baseCommitSha})`,
+    "<requirement>",
+    input.requirement.trim(),
+    "</requirement>",
+    "<goals>",
+    formatV7GoalLines(input.goals),
+    "</goals>",
+    "</task>",
+  ].join("\n");
+}
+
+function formatV7LeadDeltaTask(input: V7LeadBriefInput): string {
+  const prior = input.priorAuditRef;
+  const confirmed = new Set((prior?.confirmedGoalIds ?? []).map((goalId) => goalId.trim()));
+  const focusGoals = input.goals.filter((goal) => !confirmed.has(goal.goalId.trim()));
+  const verifiedGoals = input.goals.filter((goal) => confirmed.has(goal.goalId.trim()));
+  return [
+    '<task mode="delta">',
+    `Project: ${input.project} | Base ref: ${input.baseRef} (${input.baseCommitSha.slice(0, 8)})`,
+    `Unverified / focus goals: ${formatV7GoalIndex(focusGoals)}`,
+    ...(prior
+      ? [
+          `Previously verified @ ${prior.reviewedSha.slice(0, 8)} (reference only; avoid unrelated edits): ${
+            verifiedGoals.length > 0 ? verifiedGoals.map(formatV7GoalLabel).join(", ") : "(none)"
+          }`,
+        ]
+      : []),
+    "</task>",
+  ].join("\n");
+}
+
+function formatV7LeadReworkDirective(openIssues: readonly V7IssueLedgerItem[]): string {
+  if (openIssues.length === 0) return "";
+  const repeated = openIssues.some((item) => item.reworkAttempts >= 1);
+  const directive = [V7_LEAD_REWORK_DIRECTIVE, repeated ? V7_LEAD_REWORK_REPEAT_DIRECTIVE : ""]
+    .filter((part) => part !== "")
+    .join(" ");
+  return `<rework>\n${directive}\n</rework>`;
+}
+
+function formatV7LeadContext(input: V7LeadBriefInput): string {
+  const parts = [
+    input.attachments?.trim() ? `Attachments:\n${input.attachments.trim()}` : "",
+    input.leadFeedback?.trim()
+      ? `Steward feedback & context:\n${clipV7BriefText(input.leadFeedback, V7_BRIEF_FEEDBACK_MAX_CHARS)}`
+      : "",
+    input.handoff?.trim() ? `Previous Lead handoff: ${input.handoff.trim()}` : "",
+  ].filter((part) => part !== "");
+  return parts.length === 0 ? "" : `<context>\n${parts.join("\n\n")}\n</context>`;
+}
+
+export function buildV7LeadBrief(input: V7LeadBriefInput): string {
+  const delta = input.mode === "delta";
+  const task = delta ? formatV7LeadDeltaTask(input) : formatV7LeadFullTask(input);
+  const issues = formatV7LeadOpenIssuesGrouped(input.openIssues, input.goals);
+  const rework = formatV7LeadReworkDirective(input.openIssues);
+  const interjections = formatV7InterjectionsSection(input.interjections);
+  return joinV7BriefSections([
+    delta ? V7_LEAD_DELTA_ROLE : V7_LEAD_FULL_ROLE,
+    ...(delta ? [interjections, issues, rework] : [task, issues, rework, interjections]),
+    ...(delta ? [task] : []),
+    formatV7OutOfScopeSection(input.outOfScope),
+    formatV7LeadContext(input),
+    delta ? V7_LEAD_DELTA_EXIT : V7_LEAD_FULL_EXIT,
+  ]);
+}
+
+export interface V7AlignBriefInput {
+  readonly project: string;
+  readonly requirement: string;
+  readonly attachments?: string;
+}
+
+export function buildV7AlignBrief(input: V7AlignBriefInput): string {
+  const attachments = input.attachments?.trim() ?? "";
+  return joinV7BriefSections([
+    "You are Chief Steward v7 performing concise requirement alignment: decompose the requirement into verifiable goals and freeze boundaries.",
+    "Exploration boundary: only split the requirement and freeze its boundaries. Do NOT run a deep code audit, tests, or type checks. Make at most a minimal read-only check, and only where the requirement is genuinely ambiguous.",
+    `<task>\nProject: ${input.project}\n<requirement>\n${input.requirement.trim()}\n</requirement>\n</task>`,
+    attachments ? `<context>\n${attachments}\n</context>` : "",
+    "<exit>\nReturn { summary, goalPoints, outOfScope, assumptions, goals[] } where each goal is { goalId, description, safetyProtected, scope }.\nUse scope='target_repository' for changes inside the target repository. Use scope='host' or scope='environment' for notes about the host machine or environment; those are excluded from target goals and listed as boundaries.\n</exit>",
+  ]);
+}
+
+interface V7ChangeSource {
+  readonly source: "delta" | "baseline";
+  readonly reason: string;
+}
+
+function resolveV7ChangeSource(input: V7AuditBriefInput): V7ChangeSource {
+  const delta = input.delta;
+  const base = input.baseSnapshot;
+  if (!delta) return { source: "baseline", reason: "delta unavailable" };
+  if (delta.diffReadOk === false) {
+    return { source: "baseline", reason: "delta diff read failed" };
+  }
+  if (!delta.isAncestor) return { source: "baseline", reason: "delta is not an ancestor chain" };
+  if (delta.deletedTestFiles.length > 0) {
+    return { source: "baseline", reason: "delta deleted test files" };
+  }
+  if (delta.modifiedTestConfigFiles.length > 0) {
+    return { source: "baseline", reason: "delta modified test/build config" };
+  }
+  if (base && base.deletedTestFiles.length > 0) {
+    return { source: "baseline", reason: "baseline deleted test files" };
+  }
+  if (base && base.modifiedTestConfigFiles.length > 0) {
+    return { source: "baseline", reason: "baseline modified test/build config" };
+  }
+  return { source: "delta", reason: "" };
+}
+
+function formatV7BriefFileList(files: readonly string[]): string {
+  if (files.length === 0) return "(no files)";
+  const shown = files.slice(0, V7_BRIEF_DIFF_FILES_MAX);
+  const omitted = files.length - shown.length;
+  return [
+    ...shown.map((file) => `- ${file}`),
+    ...(omitted > 0 ? [`...(${omitted} more files)`] : []),
+  ].join("\n");
+}
+
+function formatV7IntegrityWarnings(
+  label: string,
+  deletedTestFiles: readonly string[],
+  modifiedTestConfigFiles: readonly string[],
+): string[] {
+  return [
+    ...(deletedTestFiles.length > 0
+      ? [`WARNING: DELETED TEST FILES (${label}): ${deletedTestFiles.join(", ")}`]
+      : []),
+    ...(modifiedTestConfigFiles.length > 0
+      ? [
+          `WARNING: MODIFIED TEST/BUILD CONFIG FILES (${label}): ${modifiedTestConfigFiles.join(", ")}`,
+        ]
+      : []),
+  ];
+}
+
+function formatV7AuditChangeFacts(facts: V7BriefDiffFacts | undefined): string {
+  if (!facts) return "(no file list available)";
+  const statLines = facts.diffStat
+    .trim()
+    .split(/\r?\n/)
+    .filter((line) => line.trim() !== "");
+  const fullStat = statLines.join("\n");
+  const statIsComplete =
+    fullStat !== "" &&
+    fullStat.length <= V7_BRIEF_DIFF_STAT_MAX_CHARS &&
+    facts.changedFiles.every((file) => fullStat.includes(file));
+  if (statIsComplete) {
+    return `<stat>\n${fullStat}\n</stat>`;
+  }
+  const summary = statLines[statLines.length - 1];
+  return [
+    `<files>\n${formatV7BriefFileList(facts.changedFiles)}\n</files>`,
+    ...(summary !== undefined ? [`<stat>\n${summary}\n</stat>`] : []),
+  ].join("\n");
+}
+
+function formatV7AuditChanges(input: V7AuditBriefInput): string {
+  const info = resolveV7ChangeSource(input);
+  const delta = input.delta;
+  const base = input.baseSnapshot;
+  const useDelta = info.source === "delta" && delta !== undefined;
+  const facts = useDelta ? delta : base;
+  const range = useDelta
+    ? `${input.rangeFromSha ?? ""}..${input.currentSha}`
+    : `${input.baseCommitSha}..${input.currentSha}`;
+  const warnings = [
+    ...(info.source === "delta"
+      ? []
+      : [
+          ...formatV7IntegrityWarnings(
+            "baseline",
+            base?.deletedTestFiles ?? [],
+            base?.modifiedTestConfigFiles ?? [],
+          ),
+          ...formatV7IntegrityWarnings(
+            "delta",
+            delta?.deletedTestFiles ?? [],
+            delta?.modifiedTestConfigFiles ?? [],
+          ),
+        ]),
+    ...(base?.diffReadOk === false
+      ? [
+          `WARNING: BASELINE DIFF READ FAILED (${input.baseCommitSha}..${input.currentSha}): git diff did not succeed, so deleted test files and modified test/build config files in this range cannot be verified.`,
+        ]
+      : []),
+  ];
+  return [
+    `<changes source="${info.source}"${info.reason ? ` reason="${info.reason}"` : ""} range="${range}">`,
+    formatV7AuditChangeFacts(facts),
+    ...(warnings.length > 0 ? warnings : []),
+    "</changes>",
+  ].join("\n");
+}
+
+function formatV7AuditHeader(input: V7AuditBriefInput): string {
+  const delta = input.mode === "delta";
+  const title = delta
+    ? `Independent CLOSURE & DELTA RE-AUDIT (cycle ${input.cycle}) for chief-steward@7 at commit ${input.currentSha}.`
+    : `Independent initial code audit (cycle ${input.cycle}) for chief-steward@7 at commit ${input.currentSha}.`;
+  return [
+    `<audit mode="${input.mode}">`,
+    title,
+    "CONTRACT:",
+    delta ? V7_AUDIT_DELTA_CONTRACT : V7_AUDIT_INITIAL_CONTRACT,
+    "</audit>",
+  ].join("\n");
+}
+
+function formatV7AuditRange(input: V7AuditBriefInput): string {
+  const info = resolveV7ChangeSource(input);
+  const baseline = `${input.baseCommitSha}..${input.currentSha}`;
+  const incremental = `${input.rangeFromSha ?? ""}..${input.currentSha}`;
+  return [
+    "<range>",
+    info.source === "delta"
+      ? `Incremental delta ${incremental} (ancestry verified); full baseline ${baseline}.`
+      : `Full baseline range ${baseline}.`,
+    ...(info.source === "baseline" && input.rangeFromSha
+      ? [`Delta ${incremental} not used: ${info.reason}.`]
+      : []),
+    "</range>",
+  ].join("\n");
+}
+
+function formatV7AuditContractSection(input: V7AuditBriefInput): string {
+  const nonGoals = input.outOfScope
+    .map((item) => item.trim())
+    .filter((item) => item !== "")
+    .map((item) => `- ${item}`);
+  const requirement =
+    input.mode === "initial"
+      ? input.requirement.trim()
+      : clipV7BriefText(input.requirement, V7_BRIEF_REQUIREMENT_CLIP_CHARS);
+  return [
+    "<contract>",
+    "Frozen target goals:",
+    formatV7GoalLines(input.goals),
+    "Non-goals (out of scope):",
+    nonGoals.length > 0 ? nonGoals.join("\n") : "- (none declared)",
+    ...(requirement !== "" ? ["<requirement>", requirement, "</requirement>"] : []),
+    "</contract>",
+  ].join("\n");
+}
+
+function formatV7LeadClaims(claims: readonly V7LeadIssueClaim[]): string {
+  return claims
+    .filter((claim) => claim.issueKey.trim() !== "")
+    .map(
+      (claim) =>
+        `- [${claim.issueKey.trim()}] ${clipV7BriefText(claim.fixSummary, V7_BRIEF_REFERENCE_MAX_CHARS)} | tests: ${clipV7BriefText(claim.testEvidence?.trim() || "(not named)", V7_BRIEF_REFERENCE_MAX_CHARS)}`,
+    )
+    .join("\n");
+}
+
+function isV7ClosedIssueRelevantTo(
+  item: V7IssueLedgerItem,
+  openIssues: readonly V7IssueLedgerItem[],
+): boolean {
+  const goalId = (item.goalId ?? "").trim();
+  const file = normalizeV7FileKey(item.file);
+  return openIssues.some(
+    (open) =>
+      (goalId !== "" && open.goalId?.trim() === goalId) ||
+      (file !== "" && normalizeV7FileKey(open.file) === file),
+  );
+}
+
+function formatV7ClosedHistoryLine(item: V7IssueLedgerItem): string {
+  const where = item.file?.trim() || "general";
+  const summary = clipV7BriefText(item.summary, V7_BRIEF_REFERENCE_MAX_CHARS);
+  return item.status === "waived"
+    ? `- [${item.issueKey}] WAIVED (${where}): ${summary} (reason: ${clipV7BriefText(item.waiverReason ?? "arbitrated", V7_BRIEF_REFERENCE_MAX_CHARS)})`
+    : `- [${item.issueKey}] CLOSED @ ${(item.closedAtSha ?? "").slice(0, 8)} (${where}): ${summary}`;
+}
+
+function formatV7AuditReferences(input: V7AuditBriefInput): string {
+  const claims = formatV7LeadClaims(input.leadClaims ?? []);
+  const closed = (input.ledger ?? []).filter(
+    (item) => item.status === "closed" || item.status === "waived",
+  );
+  const relevant = closed
+    .filter((item) => isV7ClosedIssueRelevantTo(item, input.openIssues))
+    .slice(-V7_BRIEF_CLOSED_HISTORY_MAX);
+  const rest = closed.filter((item) => !relevant.includes(item));
+  const evidenceNote = input.evidenceNote?.trim() ?? "";
+  const sections = [
+    claims
+      ? `<lead_claims note="Lead self-report; reference only, verify independently">\n${claims}\n</lead_claims>`
+      : "",
+    closed.length > 0
+      ? [
+          '<closed_history note="do NOT reopen unless regressed">',
+          ...relevant.map(formatV7ClosedHistoryLine),
+          ...(rest.length > 0
+            ? [
+                `Other closed/waived (details omitted): ${rest.map((item) => item.issueKey).join(", ")}`,
+              ]
+            : []),
+          "</closed_history>",
+        ].join("\n")
+      : "",
+    evidenceNote ? `<evidence_verification>\n${evidenceNote}\n</evidence_verification>` : "",
+  ].filter((section) => section !== "");
+  return sections.length === 0 ? "" : ["<references>", ...sections, "</references>"].join("\n");
+}
+
+export function buildV7AuditBrief(input: V7AuditBriefInput): string {
+  return joinV7BriefSections([
+    formatV7AuditHeader(input),
+    formatV7AuditRange(input),
+    formatV7LeadOpenIssuesGrouped(input.openIssues, input.goals),
+    formatV7AuditChanges(input),
+    `<host_verify>\n${input.hostAgentSummary.trim()}\n</host_verify>`,
+    formatV7AuditContractSection(input),
+    formatV7AuditReferences(input),
+    V7_AUDIT_EXIT,
+  ]);
+}
+
+export function buildV7TriageBrief(input: V7TriageBriefInput): string {
+  const safetyGoalIds = v7SafetyGoalIds(input.goals);
+  const disputes = input.disputedIssues.map((item) => {
+    const objection = input.leadObjections.find(
+      (dispute) => dispute.issueKey.trim().toUpperCase() === item.issueKey.toUpperCase(),
+    );
+    return [
+      `Goal: ${item.goalId?.trim() || "(general)"} | File: ${item.file?.trim() || "(unspecified)"}`,
+      formatV7LedgerIssueForBrief(item, safetyGoalIds),
+      ...(objection
+        ? [
+            `  Lead objection: ${clipV7BriefText(objection.reason, V7_BRIEF_REFERENCE_MAX_CHARS * 2)}`,
+            `  Lead evidence: ${clipV7BriefText(objection.evidence, V7_BRIEF_REFERENCE_MAX_CHARS * 2)}`,
+          ]
+        : []),
+    ].join("\n");
+  });
+  const disputedKeys = input.disputedIssues.map((item) => item.issueKey).join(", ");
+  const requirement = clipV7BriefText(input.requirement, V7_BRIEF_REQUIREMENT_CLIP_CHARS);
+  return joinV7BriefSections([
+    "You are the Chief Steward Arbiter resolving disputed non-safety audit issues (read-only; do NOT modify files).",
+    `<arbitration commit="${input.currentSha}">\nDecide ONLY these issueKeys: ${disputedKeys || "(none)"}\n</arbitration>`,
+    `<contract>\nFrozen target goals:\n${formatV7GoalLines(input.goals)}\nNon-goals (out of scope):\n${
+      input.outOfScope.length > 0 ? formatV7BulletList(input.outOfScope) : "- (none declared)"
+    }\n${requirement !== "" ? `<requirement>\n${requirement}\n</requirement>\n` : ""}</contract>`,
+    disputes.length > 0 ? `<disputes>\n${disputes.join("\n")}\n</disputes>` : "",
+    `<host_verify>\n${input.hostAgentSummary.trim()}\n</host_verify>`,
+    V7_TRIAGE_EXIT,
+  ]);
+}
+
+export function buildV7EvidenceVerifyBrief(input: V7EvidenceVerifyBriefInput): string {
+  return joinV7BriefSections([
+    `Read-only evidence verification at commit ${input.currentSha}. Do NOT modify files.`,
+    `<goals_to_verify>\n${formatV7GoalLines(input.goals)}\n</goals_to_verify>`,
+    formatV7LeadOpenIssuesGrouped(input.openIssues, input.goals),
+    `<audit_note>\n${input.auditReason.trim()} | ${input.auditSummary.trim()}\n</audit_note>`,
+    `<exit>\nReturn { verifiedCommitSha exactly ${input.currentSha}, workingTreeClean, passed, confirmedGoalIds, failedGoalIds, summary }. List every goal in confirmedGoalIds or failedGoalIds; for each open ISS-* state in summary whether its closure evidence holds, citing the file/line and test you observed.\n</exit>`,
+  ]);
 }

@@ -14,6 +14,17 @@ export interface V7PreflightResult {
   readonly baseCommitSha?: string;
 }
 
+export interface V7GitDeltaSummary {
+  readonly fromSha: string;
+  readonly toSha: string;
+  readonly isAncestor: boolean;
+  readonly changedFiles: readonly string[];
+  readonly deletedTestFiles: readonly string[];
+  readonly modifiedTestConfigFiles: readonly string[];
+  readonly diffStat: string;
+  readonly diffReadOk?: boolean;
+}
+
 type V7ChildProcessLike = typeof import("node:child_process");
 type V7FsLike = typeof import("node:fs");
 type V7PathLike = typeof import("node:path");
@@ -37,6 +48,8 @@ interface V7TestStats {
   readonly passed: number;
   readonly skipped: number;
   readonly failed: number;
+  readonly todo: number;
+  readonly zeroTestWorkspaces?: number;
 }
 
 interface V7ParsedCommand {
@@ -47,8 +60,30 @@ interface V7ParsedCommand {
 
 const V7_SHA_RE = /^[0-9a-f]{40,64}$/i;
 const V7_ANSI_RE = /\u001b\[[0-9;]*m/g;
+const V7_ANY_ANSI_RE = /\u001b\[[0-9;?]*[A-Za-z]/g;
 const V7_MAX_SUMMARY_CHARS = 4500;
 const V7_MAX_DIFF_STAT_CHARS = 1200;
+const V7_AGENT_INTEGRITY_BUDGET_CHARS = 1600;
+const V7_AGENT_DIAGNOSTIC_MAX_CHARS = 600;
+const V7_AGENT_DIAGNOSTIC_HEADER_MAX_CHARS = 160;
+const V7_AGENT_DIAGNOSTIC_LINE_MAX_CHARS = 200;
+const V7_AGENT_DIAGNOSTIC_CONTEXT_LINES = 3;
+const V7_AGENT_DIAGNOSTIC_LOCATION_LOOKAHEAD = 12;
+const V7_PLAIN_VITEST_SUMMARY_RE = /^[ \t]*Tests[ \t]+([^\r\n]+)$/;
+const V7_PREFIXED_VITEST_SUMMARY_RE = /^[ \t]*([^\r\n]{1,80}[:|])[ \t]+Tests[ \t]+([^\r\n]*)$/;
+const V7_TEST_TITLE_MARK_RE = /[✓✗✖×❯>]|FAIL/;
+const V7_VITEST_COUNTS_RE =
+  /^\d+\s+(?:passed|failed|skipped|todo)(?:\s*\|\s*\d+\s+(?:passed|failed|skipped|todo))*(?:\s*\(\d+\))?$/;
+const V7_PLAIN_NO_TEST_FILES_RE = /^[ \t]*(?:No test files found|no tests found)(?:[.,!:\s].*)?$/i;
+const V7_PREFIXED_NO_TEST_FILES_RE =
+  /^[ \t]*([^\r\n]{1,80}[:|])[ \t]+(?:No test files found|no tests found)(?:[.,!:\s].*)?$/i;
+const V7_SPECIFIC_ERROR_LINE_RE =
+  /(?:\berror\s+TS\d{4,}\b|\bFAIL\b|\bCannot find module\b|\bUnexpected token\b|\bTransform failed\b|\bFailed to resolve import\b)/;
+const V7_ERROR_CLASS_LINE_RE = /\b[A-Za-z]*Error\b|\bnot ok\b/;
+const V7_GENERIC_ERROR_LINE_RE = /\berror\s*:|\bELIFECYCLE\b|^[✖×]/i;
+const V7_LOCATION_LINE_RE = /[\w@./\\-]+\.[A-Za-z0-9]+(?:\(\d+(?:,\d+)?\)|:\d+(?::\d+)?)(?![\w.])/;
+const V7_NOISE_LINE_RE = /^(?:[\s⎯─━=\-*_#|]*|at\s.*)$/;
+const V7_VENDOR_FRAME_RE = /node:internal|node_modules[\\/]/;
 
 function getV7BuiltinModule<T>(specifier: string): T | undefined {
   const proc = globalThis.process as unknown as {
@@ -301,33 +336,116 @@ function resolveV7Executable(
   return parsed.executable;
 }
 
-function parseV7TestStats(rawOutput: string): V7TestStats | undefined {
-  const clean = rawOutput.replace(V7_ANSI_RE, "");
+function parseV7Count(rawStats: string, kind: "passed" | "failed" | "skipped" | "todo"): number {
+  return Number(rawStats.match(new RegExp(`(\\d+)\\s+${kind}\\b`))?.[1] ?? "0");
+}
 
-  const vitestMatches = [...clean.matchAll(/^[ \t]*Tests[ \t]+([^\r\n]+)$/gm)];
-  if (vitestMatches.length > 0) {
-    const line = vitestMatches[vitestMatches.length - 1]![1]!;
-    const passed = Number(line.match(/(\d+)\s+passed\b/)?.[1] ?? "0");
-    const failed = Number(line.match(/(\d+)\s+failed\b/)?.[1] ?? "0");
-    const skipped = Number(line.match(/(\d+)\s+skipped\b/)?.[1] ?? "0");
-    const totalMatch = line.match(/\((\d+)\)/);
-    if (totalMatch || /\b(?:passed|failed|skipped)\b/.test(line)) {
-      const sum = passed + failed + skipped;
-      const collected = totalMatch ? Number(totalMatch[1]) : sum;
-      return { collected, passed, skipped, failed };
+function parseV7RunnerCounts(rawStats: string, total: string | undefined): V7TestStats | undefined {
+  const passed = parseV7Count(rawStats, "passed");
+  const failed = parseV7Count(rawStats, "failed");
+  const skipped = parseV7Count(rawStats, "skipped");
+  const todo = parseV7Count(rawStats, "todo");
+  const counted = passed + failed + skipped + todo;
+  if (total !== undefined && Number(total) !== counted) return undefined;
+  return {
+    collected: total === undefined ? counted : Number(total),
+    passed,
+    skipped,
+    failed,
+    todo,
+  };
+}
+
+function parseV7VitestCounts(rawStats: string): V7TestStats | undefined {
+  if (!V7_VITEST_COUNTS_RE.test(rawStats)) return undefined;
+  return parseV7RunnerCounts(rawStats, rawStats.match(/\((\d+)\)\s*$/)?.[1]);
+}
+
+function parseV7JestCounts(rawStats: string): V7TestStats | undefined {
+  if (!/\d+\s+(?:passed|failed|skipped|todo)\b/.test(rawStats)) return undefined;
+  return parseV7RunnerCounts(rawStats, rawStats.match(/(\d+)\s+total\b/)?.[1]);
+}
+
+function addV7TestStats(total: V7TestStats, next: V7TestStats): V7TestStats {
+  const zeroTestWorkspaces = (total.zeroTestWorkspaces ?? 0) + (next.zeroTestWorkspaces ?? 0);
+  return {
+    collected: total.collected + next.collected,
+    passed: total.passed + next.passed,
+    skipped: total.skipped + next.skipped,
+    failed: total.failed + next.failed,
+    todo: total.todo + next.todo,
+    ...(zeroTestWorkspaces > 0 ? { zeroTestWorkspaces } : {}),
+  };
+}
+
+function collectV7VitestSummaries(
+  clean: string,
+): { readonly stats: V7TestStats; readonly zeroWorkspaceKeys: ReadonlySet<string> } | undefined {
+  const prefixedByWorkspace = new Map<string, V7TestStats>();
+  let plain: V7TestStats | undefined;
+  for (const line of clean.split(/\r?\n/)) {
+    const prefixed = V7_PREFIXED_VITEST_SUMMARY_RE.exec(line);
+    if (prefixed !== null) {
+      const prefix = prefixed[1]!.trim();
+      const stats = V7_TEST_TITLE_MARK_RE.test(prefix)
+        ? undefined
+        : parseV7VitestCounts(prefixed[2]!.trim());
+      if (stats) prefixedByWorkspace.set(prefix, stats);
+      continue;
+    }
+    const plainMatch = V7_PLAIN_VITEST_SUMMARY_RE.exec(line);
+    if (plainMatch === null) continue;
+    const stats = parseV7VitestCounts(plainMatch[1]!.trim());
+    if (stats) plain = stats;
+  }
+  if (prefixedByWorkspace.size > 0) {
+    const zeroWorkspaceKeys = new Set<string>();
+    for (const [prefix, stats] of prefixedByWorkspace) {
+      if (stats.collected === 0) zeroWorkspaceKeys.add(prefix);
+    }
+    return {
+      stats: [...prefixedByWorkspace.values()].reduce(addV7TestStats),
+      zeroWorkspaceKeys,
+    };
+  }
+  return plain ? { stats: plain, zeroWorkspaceKeys: new Set<string>() } : undefined;
+}
+
+function collectV7ZeroTestWorkspaceKeys(clean: string): Set<string> {
+  const keys = new Set<string>();
+  for (const line of clean.split(/\r?\n/)) {
+    const prefixed = V7_PREFIXED_NO_TEST_FILES_RE.exec(line);
+    if (prefixed !== null) {
+      const prefix = prefixed[1]!.trim();
+      if (!V7_TEST_TITLE_MARK_RE.test(prefix)) keys.add(prefix);
+      continue;
+    }
+    if (V7_PLAIN_NO_TEST_FILES_RE.test(line)) {
+      keys.add("");
     }
   }
+  return keys;
+}
 
-  const jestMatches = [...clean.matchAll(/^[ \t]*Tests:[ \t]+([^\r\n]+)$/gm)];
-  if (jestMatches.length > 0) {
-    const line = jestMatches[jestMatches.length - 1]![1]!;
-    const passed = Number(line.match(/(\d+)\s+passed\b/)?.[1] ?? "0");
-    const failed = Number(line.match(/(\d+)\s+failed\b/)?.[1] ?? "0");
-    const skipped = Number(line.match(/(\d+)\s+skipped\b/)?.[1] ?? "0");
-    const totalMatch = line.match(/(\d+)\s+total\b/);
-    const collected = totalMatch ? Number(totalMatch[1]) : passed + failed + skipped;
-    return { collected, passed, skipped, failed };
+export function parseV7TestStats(rawOutput: string): V7TestStats | undefined {
+  const clean = rawOutput.replace(V7_ANSI_RE, "");
+  const zeroKeys = collectV7ZeroTestWorkspaceKeys(clean);
+  const withZero = (stats: V7TestStats, extraZeroKeys?: ReadonlySet<string>): V7TestStats => {
+    const merged = new Set(zeroKeys);
+    if (extraZeroKeys) {
+      for (const key of extraZeroKeys) merged.add(key);
+    }
+    return merged.size > 0 ? { ...stats, zeroTestWorkspaces: merged.size } : stats;
+  };
+
+  const vitestResult = collectV7VitestSummaries(clean);
+  if (vitestResult) return withZero(vitestResult.stats, vitestResult.zeroWorkspaceKeys);
+
+  let jestStats: V7TestStats | undefined;
+  for (const jestMatch of clean.matchAll(/^[ \t]*Tests:[ \t]+([^\r\n]+)$/gm)) {
+    jestStats = parseV7JestCounts(jestMatch[1]!.trim()) ?? jestStats;
   }
+  if (jestStats) return withZero(jestStats);
 
   const nodeTestsMatches = [...clean.matchAll(/^[ \t]*[ℹ#][ \t]*tests[ \t]+(\d+)\b/gm)];
   if (nodeTestsMatches.length > 0) {
@@ -337,11 +455,18 @@ function parseV7TestStats(rawOutput: string): V7TestStats | undefined {
     const passed = Number(tail.match(/^[ \t]*[ℹ#][ \t]*pass[ \t]+(\d+)\b/m)?.[1] ?? "0");
     const failed = Number(tail.match(/^[ \t]*[ℹ#][ \t]*fail[ \t]+(\d+)\b/m)?.[1] ?? "0");
     const skipped = Number(tail.match(/^[ \t]*[ℹ#][ \t]*skipped[ \t]+(\d+)\b/m)?.[1] ?? "0");
-    return { collected, passed, skipped, failed };
+    return withZero({ collected, passed, skipped, failed, todo: 0 });
   }
 
-  if (/No test files found|no tests found/i.test(clean)) {
-    return { collected: 0, passed: 0, skipped: 0, failed: 0 };
+  if (zeroKeys.size > 0) {
+    return {
+      collected: 0,
+      passed: 0,
+      skipped: 0,
+      failed: 0,
+      todo: 0,
+      zeroTestWorkspaces: zeroKeys.size,
+    };
   }
 
   return undefined;
@@ -356,6 +481,9 @@ function checkV7RunOutcome(label: string, run: V7HostCheckRun): string | undefin
   }
   if (run.testStats.collected === 0) {
     return `check "${label}" collected 0 tests.`;
+  }
+  if ((run.testStats.zeroTestWorkspaces ?? 0) > 0) {
+    return `check "${label}" reported no test files found in ${run.testStats.zeroTestWorkspaces} workspace run(s); every workspace must run tests.`;
   }
   if (run.testStats.passed === 0 && run.testStats.skipped > 0) {
     return `check "${label}" skipped all ${run.testStats.skipped} test(s) with 0 passed.`;
@@ -456,6 +584,107 @@ export async function runV7PreflightOnDisk(
   };
 }
 
+interface V7RangeDiff {
+  readonly ok: boolean;
+  readonly changedFiles: readonly string[];
+  readonly deletedTestFiles: readonly string[];
+  readonly modifiedTestConfigFiles: readonly string[];
+  readonly diffStat: string;
+}
+
+const V7_EMPTY_RANGE_DIFF: V7RangeDiff = {
+  ok: true,
+  changedFiles: [],
+  deletedTestFiles: [],
+  modifiedTestConfigFiles: [],
+  diffStat: "",
+};
+
+const V7_UNREADABLE_RANGE_DIFF: V7RangeDiff = { ...V7_EMPTY_RANGE_DIFF, ok: false };
+
+function parseV7NameStatus(stdout: string): Omit<V7RangeDiff, "ok" | "diffStat"> {
+  const changedSet = new Set<string>();
+  const deletedTestsSet = new Set<string>();
+  const modifiedConfigsSet = new Set<string>();
+  for (const rawLine of stdout.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line === "") continue;
+    const fields = line.split("\t");
+    const code = fields[0] ?? "";
+    if (code.startsWith("R") && fields.length >= 3) {
+      const oldPath = normalizeV7RepoPath(fields[1]!);
+      const newPath = normalizeV7RepoPath(fields[2]!);
+      changedSet.add(oldPath);
+      changedSet.add(newPath);
+      if (isV7TestFilePath(oldPath) && !isV7TestFilePath(newPath)) {
+        deletedTestsSet.add(oldPath);
+      }
+      if (isV7TestConfigFilePath(oldPath)) modifiedConfigsSet.add(oldPath);
+      if (isV7TestConfigFilePath(newPath)) modifiedConfigsSet.add(newPath);
+    } else if (code.startsWith("C") && fields.length >= 3) {
+      const newPath = normalizeV7RepoPath(fields[2]!);
+      changedSet.add(newPath);
+      if (isV7TestConfigFilePath(newPath)) modifiedConfigsSet.add(newPath);
+    } else if (fields.length >= 2) {
+      const filePath = normalizeV7RepoPath(fields[1]!);
+      changedSet.add(filePath);
+      if (code === "D" && isV7TestFilePath(filePath)) {
+        deletedTestsSet.add(filePath);
+      }
+      if (isV7TestConfigFilePath(filePath)) {
+        modifiedConfigsSet.add(filePath);
+      }
+    }
+  }
+  return {
+    changedFiles: [...changedSet].sort(),
+    deletedTestFiles: [...deletedTestsSet].sort(),
+    modifiedTestConfigFiles: [...modifiedConfigsSet].sort(),
+  };
+}
+
+function v7GitEnv(): Record<string, string | undefined> {
+  return { ...globalThis.process?.env, GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" };
+}
+
+async function readV7RangeDiff(
+  cp: V7ChildProcessLike,
+  pathMod: V7PathLike | undefined,
+  cwd: string,
+  range: string,
+  signal?: AbortSignal,
+): Promise<V7RangeDiff> {
+  const env = v7GitEnv();
+  const nameStatusRes = await runV7Process(
+    cp,
+    pathMod,
+    "git",
+    ["diff", "--name-status", "--find-renames", range],
+    { cwd, timeout: 30_000, maxBuffer: 4 * 1024 * 1024, env },
+    signal,
+  );
+  const statRes = await runV7Process(
+    cp,
+    pathMod,
+    "git",
+    ["diff", "--stat=120,80", range],
+    { cwd, timeout: 30_000, maxBuffer: 2 * 1024 * 1024, env },
+    signal,
+  );
+  const nameStatusUsable = !nameStatusRes.error && nameStatusRes.status === 0;
+  return {
+    ok: nameStatusUsable,
+    ...(nameStatusUsable
+      ? parseV7NameStatus(nameStatusRes.stdout)
+      : {
+          changedFiles: [],
+          deletedTestFiles: [],
+          modifiedTestConfigFiles: [],
+        }),
+    diffStat: statRes.error || statRes.status !== 0 ? "" : statRes.stdout.trim(),
+  };
+}
+
 export async function readV7GitSnapshotOnDisk(
   worktreePath: string,
   baseCommitSha?: string,
@@ -511,77 +740,67 @@ export async function readV7GitSnapshotOnDisk(
   const branch = rawHead === "(detached)" ? "" : rawHead;
   const clean = lines.every((line) => line.startsWith("# "));
   const effectiveBase = requestedBase !== "" ? requestedBase : headSha;
-
-  const changedSet = new Set<string>();
-  const deletedTestsSet = new Set<string>();
-  const modifiedConfigsSet = new Set<string>();
-  let diffStat = "";
-
-  if (V7_SHA_RE.test(effectiveBase) && effectiveBase !== headSha) {
-    const nameStatusRes = await runV7Process(
-      cp,
-      pathMod,
-      "git",
-      ["diff", "--name-status", "--find-renames", `${effectiveBase}..${headSha}`],
-      { cwd: worktreePath, timeout: 30_000, maxBuffer: 4 * 1024 * 1024, env: gitEnv },
-      signal,
-    );
-    if (!nameStatusRes.error && nameStatusRes.status === 0) {
-      for (const rawLine of nameStatusRes.stdout.split(/\r?\n/)) {
-        const line = rawLine.trim();
-        if (line === "") continue;
-        const fields = line.split("\t");
-        const code = fields[0] ?? "";
-        if (code.startsWith("R") && fields.length >= 3) {
-          const oldPath = normalizeV7RepoPath(fields[1]!);
-          const newPath = normalizeV7RepoPath(fields[2]!);
-          changedSet.add(oldPath);
-          changedSet.add(newPath);
-          if (isV7TestFilePath(oldPath) && !isV7TestFilePath(newPath)) {
-            deletedTestsSet.add(oldPath);
-          }
-          if (isV7TestConfigFilePath(oldPath)) modifiedConfigsSet.add(oldPath);
-          if (isV7TestConfigFilePath(newPath)) modifiedConfigsSet.add(newPath);
-        } else if (code.startsWith("C") && fields.length >= 3) {
-          const newPath = normalizeV7RepoPath(fields[2]!);
-          changedSet.add(newPath);
-          if (isV7TestConfigFilePath(newPath)) modifiedConfigsSet.add(newPath);
-        } else if (fields.length >= 2) {
-          const filePath = normalizeV7RepoPath(fields[1]!);
-          changedSet.add(filePath);
-          if (code === "D" && isV7TestFilePath(filePath)) {
-            deletedTestsSet.add(filePath);
-          }
-          if (isV7TestConfigFilePath(filePath)) {
-            modifiedConfigsSet.add(filePath);
-          }
-        }
-      }
-    }
-
-    const statRes = await runV7Process(
-      cp,
-      pathMod,
-      "git",
-      ["diff", "--stat=120,80", `${effectiveBase}..${headSha}`],
-      { cwd: worktreePath, timeout: 30_000, maxBuffer: 2 * 1024 * 1024, env: gitEnv },
-      signal,
-    );
-    if (!statRes.error && statRes.status === 0) {
-      diffStat = statRes.stdout.trim();
-    }
-  }
+  const rangeDiff =
+    effectiveBase === headSha
+      ? V7_EMPTY_RANGE_DIFF
+      : V7_SHA_RE.test(effectiveBase)
+        ? await readV7RangeDiff(cp, pathMod, worktreePath, `${effectiveBase}..${headSha}`, signal)
+        : V7_UNREADABLE_RANGE_DIFF;
 
   return {
     baseCommitSha: effectiveBase,
     headSha,
     branch,
     clean,
-    changedFiles: [...changedSet].sort(),
-    deletedTestFiles: [...deletedTestsSet].sort(),
-    modifiedTestConfigFiles: [...modifiedConfigsSet].sort(),
-    diffStat,
+    changedFiles: rangeDiff.changedFiles,
+    deletedTestFiles: rangeDiff.deletedTestFiles,
+    modifiedTestConfigFiles: rangeDiff.modifiedTestConfigFiles,
+    diffStat: rangeDiff.diffStat,
+    ...(rangeDiff.ok ? {} : { diffReadOk: false }),
   };
+}
+
+export async function readV7GitDeltaOnDisk(
+  worktreePath: string,
+  fromSha: string,
+  toSha: string,
+  signal?: AbortSignal,
+): Promise<V7GitDeltaSummary> {
+  const from = (fromSha ?? "").trim().toLowerCase();
+  const to = (toSha ?? "").trim().toLowerCase();
+  const notAncestor: V7GitDeltaSummary = {
+    fromSha: from,
+    toSha: to,
+    isAncestor: false,
+    changedFiles: [],
+    deletedTestFiles: [],
+    modifiedTestConfigFiles: [],
+    diffStat: "",
+  };
+  const cp = getV7BuiltinModule<V7ChildProcessLike>("node:child_process");
+  const fs = getV7BuiltinModule<V7FsLike>("node:fs");
+  const pathMod = getV7BuiltinModule<V7PathLike>("node:path");
+  if (!cp || !fs || !pathMod || !worktreePath || !fs.existsSync(worktreePath)) {
+    return notAncestor;
+  }
+  if (!V7_SHA_RE.test(from) || !V7_SHA_RE.test(to) || from === to) return notAncestor;
+  const ancestor = await runV7Process(
+    cp,
+    pathMod,
+    "git",
+    ["merge-base", "--is-ancestor", from, to],
+    { cwd: worktreePath, timeout: 30_000, maxBuffer: 256 * 1024, env: v7GitEnv() },
+    signal,
+  );
+  if (ancestor.error || ancestor.status !== 0) return notAncestor;
+  const { ok, ...diff } = await readV7RangeDiff(
+    cp,
+    pathMod,
+    worktreePath,
+    `${from}..${to}`,
+    signal,
+  );
+  return ok ? { ...notAncestor, isAncestor: true, ...diff } : { ...notAncestor, diffReadOk: false };
 }
 
 export async function discoverV7BaselineChecksOnDisk(
@@ -700,6 +919,11 @@ export async function runV7HostVerificationOnDisk(
       warnings,
     };
   }
+  if (snapshot.diffReadOk === false) {
+    warnings.push(
+      `Baseline diff vs ${snapshot.baseCommitSha.slice(0, 8)} could not be read; deleted test files and modified test/build config files may be missing from this report.`,
+    );
+  }
   if (snapshot.deletedTestFiles.length > 0) {
     warnings.push(
       `Deleted test files vs ${snapshot.baseCommitSha.slice(0, 8)}: ${snapshot.deletedTestFiles.join(", ")}`,
@@ -783,6 +1007,18 @@ export async function runV7HostVerificationOnDisk(
     const exitCode = timedOut ? 124 : proc.error ? 127 : (proc.status ?? 1);
     const combined = `${proc.stdout}\n${proc.stderr}${proc.error ? `\n${proc.error.message}` : ""}`;
     const testStats = parseV7TestStats(combined);
+    const failureDiagnostic =
+      exitCode !== 0 || timedOut
+        ? extractV7FailureDiagnostic({
+            command: item.check.command,
+            cwdRelative: item.check.cwdRelative ?? ".",
+            exitCode,
+            timedOut,
+            stdout: proc.stdout,
+            stderr: proc.stderr,
+            ...(proc.error ? { spawnError: proc.error.message } : {}),
+          })
+        : undefined;
     const run: V7HostCheckRun = {
       checkId: item.check.id,
       label: item.check.label,
@@ -797,6 +1033,7 @@ export async function runV7HostVerificationOnDisk(
         timedOut,
       ),
       ...(testStats !== undefined ? { testStats } : {}),
+      ...(failureDiagnostic !== undefined ? { failureDiagnostic } : {}),
     };
     runs.push(run);
 
@@ -836,7 +1073,9 @@ export async function runV7HostVerificationOnDisk(
 
 function formatV7StatsInline(stats: V7HostCheckRun["testStats"]): string {
   if (!stats) return "";
-  return ` [tests: collected=${stats.collected}, passed=${stats.passed}, skipped=${stats.skipped}, failed=${stats.failed}]`;
+  return ` [tests: collected=${stats.collected}, passed=${stats.passed}, skipped=${stats.skipped}, failed=${stats.failed}${
+    stats.todo > 0 ? `, todo=${stats.todo}` : ""
+  }${(stats.zeroTestWorkspaces ?? 0) > 0 ? `, zeroTestWorkspaces=${stats.zeroTestWorkspaces}` : ""}]`;
 }
 
 function compressV7DiffStat(diffStat: string, maxChars: number): string {
@@ -951,4 +1190,199 @@ export function formatV7CompactHostSummary(result: V7HostVerifyResult): string {
   }
 
   return clipV7Text(baseText, V7_MAX_SUMMARY_CHARS);
+}
+
+interface V7DiagnosticLine {
+  readonly text: string;
+  readonly mustKeep: boolean;
+}
+
+function isV7DiagnosticSignalLine(line: string): boolean {
+  return line !== "" && (!V7_NOISE_LINE_RE.test(line) || V7_LOCATION_LINE_RE.test(line));
+}
+
+function splitV7DiagnosticLines(output: string): string[] {
+  return output
+    .replace(V7_ANY_ANSI_RE, "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(isV7DiagnosticSignalLine);
+}
+
+function clipV7DiagnosticLine(line: string): string {
+  return clipV7Text(line, V7_AGENT_DIAGNOSTIC_LINE_MAX_CHARS);
+}
+
+function findV7KeyErrorExcerpt(
+  lines: readonly string[],
+  pattern: RegExp,
+): readonly V7DiagnosticLine[] | undefined {
+  const index = lines.findIndex((line) => pattern.test(line));
+  if (index === -1) return undefined;
+  const excerpt: V7DiagnosticLine[] = lines
+    .slice(index, index + 1 + V7_AGENT_DIAGNOSTIC_CONTEXT_LINES)
+    .map((text, offset) => ({ text, mustKeep: offset === 0 }));
+  const window = lines.slice(index + 1, index + 1 + V7_AGENT_DIAGNOSTIC_LOCATION_LOOKAHEAD);
+  const locations = window.filter((line) => V7_LOCATION_LINE_RE.test(line));
+  const location = locations.find((line) => !V7_VENDOR_FRAME_RE.test(line)) ?? locations[0];
+  if (location === undefined) return excerpt;
+  const inExcerpt = excerpt.findIndex((line) => line.text === location);
+  if (inExcerpt === -1) return [...excerpt, { text: location, mustKeep: true }];
+  return excerpt.map((line, offset) => (offset === inExcerpt ? { ...line, mustKeep: true } : line));
+}
+
+function findV7FailureExcerpt(
+  stdoutLines: readonly string[],
+  stderrLines: readonly string[],
+): readonly V7DiagnosticLine[] {
+  for (const pattern of [
+    V7_SPECIFIC_ERROR_LINE_RE,
+    V7_ERROR_CLASS_LINE_RE,
+    V7_GENERIC_ERROR_LINE_RE,
+  ]) {
+    const excerpt =
+      findV7KeyErrorExcerpt(stdoutLines, pattern) ?? findV7KeyErrorExcerpt(stderrLines, pattern);
+    if (excerpt !== undefined) return excerpt;
+  }
+  return formatV7DiagnosticHeadTail([...stderrLines, ...stdoutLines]).map((text) => ({
+    text,
+    mustKeep: false,
+  }));
+}
+
+function formatV7DiagnosticHeadTail(lines: readonly string[]): readonly string[] {
+  if (lines.length === 0) return ["(no output)"];
+  return lines.length <= 5 ? lines : [...lines.slice(0, 2), "...", ...lines.slice(-3)];
+}
+
+function formatV7DiagnosticTails(
+  stdoutLines: readonly string[],
+  stderrLines: readonly string[],
+): readonly string[] {
+  const tails = [stdoutLines.slice(-4), stderrLines.slice(-4)].filter((part) => part.length > 0);
+  return tails.length === 0 ? ["(no output)"] : tails.flat();
+}
+
+function fitV7SharedLineCap(lengths: readonly number[], budget: number): number {
+  let remaining = budget;
+  const sorted = [...lengths].sort((a, b) => a - b);
+  for (let idx = 0; idx < sorted.length; idx += 1) {
+    const share = Math.floor(remaining / (sorted.length - idx));
+    if (sorted[idx]! > share) return share;
+    remaining -= sorted[idx]!;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+function assembleV7Diagnostic(header: string, lines: readonly V7DiagnosticLine[]): string {
+  const clipped = lines.map((line) => ({
+    text: clipV7DiagnosticLine(line.text),
+    mustKeep: line.mustKeep,
+  }));
+  const whole = [header, ...clipped.map((line) => line.text)].join("\n");
+  if (whole.length <= V7_AGENT_DIAGNOSTIC_MAX_CHARS) return whole;
+  const pinnedChars = clipped.reduce(
+    (sum, line) => sum + (line.mustKeep ? line.text.length : 0),
+    0,
+  );
+  if (pinnedChars === 0) return clipV7Text(whole, V7_AGENT_DIAGNOSTIC_MAX_CHARS);
+  const headerLine = clipV7Text(header, V7_AGENT_DIAGNOSTIC_HEADER_MAX_CHARS);
+  const cap = fitV7SharedLineCap(
+    clipped.filter((line) => !line.mustKeep).map((line) => line.text.length),
+    V7_AGENT_DIAGNOSTIC_MAX_CHARS - headerLine.length - pinnedChars - clipped.length,
+  );
+  const kept = clipped
+    .map((line) => (line.mustKeep ? line.text : clipV7Text(line.text, cap)))
+    .filter((text) => text !== "");
+  return clipV7Text([headerLine, ...kept].join("\n"), V7_AGENT_DIAGNOSTIC_MAX_CHARS);
+}
+
+export function extractV7FailureDiagnostic(input: {
+  readonly command: string;
+  readonly cwdRelative?: string;
+  readonly exitCode: number;
+  readonly timedOut: boolean;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly spawnError?: string;
+}): string | undefined {
+  if (!input.timedOut && input.exitCode === 0) return undefined;
+  const header = `$ ${input.command} (cwd=${input.cwdRelative?.trim() || "."}) -> ${
+    input.timedOut ? "TIMEOUT" : `exit ${input.exitCode}`
+  }`;
+  const stdoutLines = splitV7DiagnosticLines(input.stdout ?? "");
+  const stderrLines = splitV7DiagnosticLines(input.stderr ?? "");
+  const body = input.timedOut
+    ? formatV7DiagnosticTails(stdoutLines, stderrLines).map((text) => ({
+        text,
+        mustKeep: false,
+      }))
+    : findV7FailureExcerpt(stdoutLines, stderrLines);
+  const spawnErrorLine = input.spawnError
+    ? `spawn_error: ${clipV7Text(input.spawnError, 160)}`
+    : undefined;
+  return assembleV7Diagnostic(header, [
+    ...(spawnErrorLine !== undefined ? [{ text: spawnErrorLine, mustKeep: false }] : []),
+    ...body,
+  ]);
+}
+
+function formatV7AgentCheckStates(runs: readonly V7HostCheckRun[]): string {
+  return runs
+    .map(
+      (run) =>
+        `${run.checkId}=${checkV7RunOutcome(run.checkId, run) === undefined ? "ok" : "FAIL"}`,
+    )
+    .join(" | ");
+}
+
+function formatV7AgentTestsLine(runs: readonly V7HostCheckRun[]): string {
+  const stats = runs.flatMap((run) => (run.testStats ? [run.testStats] : []));
+  if (stats.length === 0) return "tests: unknown";
+  const total = stats.reduce(addV7TestStats);
+  return `tests: collected=${total.collected} passed=${total.passed} skipped=${total.skipped} failed=${total.failed}${
+    total.todo > 0 ? ` todo=${total.todo}` : ""
+  }${(total.zeroTestWorkspaces ?? 0) > 0 ? ` zeroTestWorkspaces=${total.zeroTestWorkspaces}` : ""}`;
+}
+
+function formatV7AgentFailedRun(run: V7HostCheckRun): string {
+  const detail = (run.failureDiagnostic ?? run.summary).trim() || "(no detail)";
+  return [`failed ${run.checkId}:`, ...detail.split(/\r?\n/).map((line) => `  ${line}`)].join("\n");
+}
+
+function formatV7AgentIntegrityLines(result: V7HostVerifyResult): string[] {
+  const { snapshot } = result;
+  const lines = [
+    ...(result.warnings.length > 0
+      ? ["warnings:", ...result.warnings.map((warning) => `- ${warning}`)]
+      : []),
+    ...(snapshot.deletedTestFiles.length > 0
+      ? [`deletedTestFiles: ${snapshot.deletedTestFiles.join(", ")}`]
+      : []),
+    ...(snapshot.modifiedTestConfigFiles.length > 0
+      ? [`modifiedTestConfigFiles: ${snapshot.modifiedTestConfigFiles.join(", ")}`]
+      : []),
+  ];
+  if (lines.join("\n").length <= V7_AGENT_INTEGRITY_BUDGET_CHARS) return lines;
+  const cap = fitV7SharedLineCap(
+    lines.map((line) => line.length),
+    V7_AGENT_INTEGRITY_BUDGET_CHARS - lines.length,
+  );
+  return lines.map((line) => clipV7Text(line, cap)).filter((line) => line !== "");
+}
+
+export function formatV7AgentHostSummary(result: V7HostVerifyResult): string {
+  const failedRuns = result.runs.filter((run) => checkV7RunOutcome(run.checkId, run) !== undefined);
+  const baseShort = result.snapshot.baseCommitSha
+    ? result.snapshot.baseCommitSha.slice(0, 8)
+    : "(none)";
+  return [
+    `HOST ${result.ok ? "PASS" : "FAIL"} @ ${result.snapshot.headSha || "(none)"} (base=${baseShort}, clean=${result.snapshot.clean})`,
+    ...(result.reason ? [`reason: ${result.reason}`] : []),
+    ...(result.runs.length > 0
+      ? [`checks: ${formatV7AgentCheckStates(result.runs)}`, formatV7AgentTestsLine(result.runs)]
+      : []),
+    ...formatV7AgentIntegrityLines(result),
+    ...(!result.ok ? failedRuns.map(formatV7AgentFailedRun) : []),
+  ].join("\n");
 }
