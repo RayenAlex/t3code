@@ -14,7 +14,6 @@ import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
-import type * as SecureRandom from "effect/crypto/SecureRandom";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
@@ -444,12 +443,57 @@ export function makeZcodeTodoWritePlans() {
   };
 }
 
+const ZCODE_MCP_TOOL_ERROR_PREFIX = "mcp tool returned an error:";
+
+const isZcodeMcpToolErrorText = (value: unknown): boolean =>
+  typeof value === "string" &&
+  value.trimStart().toLowerCase().startsWith(ZCODE_MCP_TOOL_ERROR_PREFIX);
+
+function hasZcodeMcpToolErrorText(value: unknown, depth = 3): boolean {
+  if (isZcodeMcpToolErrorText(value)) return true;
+  if (depth === 0) return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasZcodeMcpToolErrorText(item, depth - 1));
+  }
+  if (!Predicate.isObject(value)) return false;
+  return (
+    hasZcodeMcpToolErrorText(value.text, depth - 1) ||
+    hasZcodeMcpToolErrorText(value.content, depth - 1)
+  );
+}
+
+function isZcodeMcpToolErrorOutput(rawOutput: unknown): boolean {
+  const output = parseJsonIfString(rawOutput) ?? rawOutput;
+  return (
+    (Predicate.isObject(output) && (output.isError === true || output.is_error === true)) ||
+    hasZcodeMcpToolErrorText(output)
+  );
+}
+
+export function normalizeZcodeMcpToolError(
+  notification: EffectAcpSchema.SessionNotification,
+): EffectAcpSchema.SessionNotification {
+  const { update } = notification;
+  if (
+    (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") ||
+    update.status !== "completed"
+  ) {
+    return notification;
+  }
+  const isError =
+    isZcodeMcpToolErrorOutput(update.rawOutput) ||
+    (update.content ?? []).some((block) => hasZcodeMcpToolErrorText(block));
+  return isError
+    ? { ...notification, update: { ...update, status: "failed" as const } }
+    : notification;
+}
+
 export const makeZcodeAcpRuntime = Effect.fn("ZcodeAcpSupport.makeZcodeAcpRuntime")(function* (
   input: ZcodeAcpRuntimeInput,
 ): Effect.fn.Return<
   AcpSessionRuntime.AcpSessionRuntime["Service"],
   EffectAcpErrors.AcpError,
-  ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
+  ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
 > {
   const { resolved, environment, ...runtimeOptions } = input;
   const context = yield* Layer.build(

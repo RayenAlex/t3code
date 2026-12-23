@@ -157,6 +157,20 @@ export interface SafeDataHealthResponse {
   readonly browse_views?: number;
 }
 
+export interface SafeDataConnectionSummary {
+  readonly name: string;
+  readonly dialect: string;
+  readonly hasWriteCredential: boolean;
+}
+
+export interface SafeDataConnectionsListResponse {
+  readonly connections: ReadonlyArray<SafeDataConnectionSummary>;
+}
+
+export interface SafeDataDatasetsListResponse {
+  readonly datasets: ReadonlyArray<SafeDataDatasetSummary>;
+}
+
 export interface SafeDataWarning {
   readonly code: string;
   readonly message: string;

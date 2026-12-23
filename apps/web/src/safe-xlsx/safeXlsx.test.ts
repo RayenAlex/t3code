@@ -17,6 +17,8 @@ function createMockClient(overrides: Partial<SafeDataClient> = {}): SafeDataClie
   };
   return {
     health: unexpected,
+    listConnections: unexpected,
+    listDatasets: unexpected,
     uploadDataset: unexpected,
     previewDataset: unexpected,
     updateDatasetPolicy: unexpected,

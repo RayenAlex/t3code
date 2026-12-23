@@ -5,7 +5,7 @@ import {
   resolveSelfInvocation,
   type SelfInvocation,
 } from "@t3tools/shared/nodeRuntime";
-import { type ModelSelection, type OrchestrationV2ProviderCapabilities } from "@t3tools/contracts";
+import { type OrchestrationV2ProviderCapabilities } from "@t3tools/contracts";
 import type { ZcodeSettings } from "../settings.ts";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
@@ -40,8 +40,8 @@ import {
   isZcodeNodeScriptPath,
   makeZcodeAcpRuntime,
   makeZcodeTodoWritePlans,
+  normalizeZcodeMcpToolError,
   resolveZcodePaths,
-  ZCODE_DEFAULT_MODEL_SLUG,
   ZCODE_DRIVER_KIND,
   ZCODE_MODE_CONFIG_ID,
   zcodeApprovalOptions,
@@ -84,14 +84,6 @@ export function zcodePromptFailure(cause: unknown) {
   });
 }
 
-function resolveZcodeModelId(selection: ModelSelection): string | undefined {
-  const selected = selection.model.trim();
-  if (selected.length === 0 || selected === ZCODE_DEFAULT_MODEL_SLUG) {
-    return undefined;
-  }
-  return selected;
-}
-
 export interface ZcodeAdapterV2Options {
   readonly instanceId: Parameters<typeof makeAcpAdapter>[0]["instanceId"];
   readonly resolved: ZcodeResolvedPaths;
@@ -103,7 +95,7 @@ export interface ZcodeAdapterV2Options {
   ) => Effect.Effect<
     AcpSessionRuntime.AcpSessionRuntime["Service"],
     EffectAcpErrors.AcpError,
-    ChildProcessSpawner.ChildProcessSpawner | SecureRandom.SecureRandom | Scope.Scope
+    ChildProcessSpawner.ChildProcessSpawner | Scope.Scope
   >;
   readonly assertComplete?: Effect.Effect<void, EffectAcpErrors.AcpError>;
   readonly testHooks?: Parameters<typeof makeAcpAdapter>[0]["testHooks"];
@@ -133,7 +125,7 @@ function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterFl
           ...runtime,
           handleSessionUpdate: (handler) =>
             runtime.handleSessionUpdate((notification) => {
-              const update = plans(notification);
+              const update = plans(normalizeZcodeMcpToolError(notification));
               return update === undefined ? Effect.void : handler(update);
             }),
         };
@@ -146,7 +138,6 @@ function makeZcodeAcpAdapterFlavor(options: ZcodeAdapterV2Options): AcpAdapterFl
     capabilities: ZcodeProviderCapabilitiesV2,
     extraRuntimeInstructions: ZCODE_TASK_PROGRESS_INSTRUCTIONS,
     makeRuntime,
-    resolveModelId: resolveZcodeModelId,
     promptFailure: zcodePromptFailure,
     lockSessionModeToPolicy: true,
     sessionConfigForPolicy: (policy) => [

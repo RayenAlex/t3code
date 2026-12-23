@@ -34,6 +34,7 @@ import {
   buildZcodeAcpSpawnInput,
   makeZcodeAcpRuntime,
   makeZcodeTodoWritePlans,
+  normalizeZcodeMcpToolError,
   resolveZcodePaths,
   zcodeApprovalOptions,
   zcodeModeValue,
@@ -396,6 +397,124 @@ describe("ZCode ACP support", () => {
       },
     };
     assert.deepEqual(transform(readTool), readTool);
+  });
+
+  it("reprojects completed MCP tool errors as failed and leaves ordinary output completed", () => {
+    const sessionId = "zcode-sess-mcp";
+    const textBlock = (text: string): EffectAcpSchema.ToolCallContent => ({
+      type: "content",
+      content: { type: "text", text },
+    });
+    const failed: ReadonlyArray<
+      Extract<
+        EffectAcpSchema.SessionUpdate,
+        { readonly sessionUpdate: "tool_call" | "tool_call_update" }
+      >
+    > = [
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-prefix",
+        status: "completed",
+        rawOutput: 'MCP tool returned an error:\n{"error":"CONNECTION_NOT_FOUND"}',
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-content",
+        status: "completed",
+        content: [textBlock("  mcp tool returned an error: safe-data is not connected")],
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-isError",
+        status: "completed",
+        rawOutput: { isError: true },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-is_error",
+        status: "completed",
+        rawOutput: { is_error: true },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-json-flag",
+        status: "completed",
+        rawOutput: '{"isError":true,"content":[{"type":"text","text":"denied"}]}',
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "call-json-text",
+        status: "completed",
+        rawOutput: '[{"type":"text","text":"MCP tool returned an error: denied"}]',
+      },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "call-blocks",
+        title: "safe-data.db_schema",
+        kind: "other",
+        status: "completed",
+        rawOutput: [{ type: "text", text: "MCP tool returned an error: unavailable" }],
+      },
+    ];
+    for (const update of failed) {
+      assert.deepEqual(normalizeZcodeMcpToolError({ sessionId, update }), {
+        sessionId,
+        update: { ...update, status: "failed" },
+      });
+    }
+
+    const untouched: ReadonlyArray<EffectAcpSchema.SessionUpdate> = [
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "keep-error-word",
+        status: "completed",
+        rawOutput: "Error: cannot read properties of undefined",
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "keep-mid-text",
+        status: "completed",
+        rawOutput: "Retried after: MCP tool returned an error: earlier attempt",
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "keep-json-error",
+        status: "completed",
+        rawOutput: '{"error":"CONNECTION_NOT_FOUND"}',
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "keep-flag-off",
+        status: "completed",
+        rawOutput: { isError: false },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "keep-content",
+        status: "completed",
+        content: [textBlock("TypeError: fetch failed")],
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "keep-running",
+        status: "in_progress",
+        rawOutput: "MCP tool returned an error: not final yet",
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "keep-failed",
+        status: "failed",
+        rawOutput: "MCP tool returned an error: already failed",
+      },
+      {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "MCP tool returned an error: the agent quotes the bridge" },
+      },
+    ];
+    untouched.forEach((update, index) => {
+      const notification: EffectAcpSchema.SessionNotification = { sessionId, update };
+      assert.strictEqual(normalizeZcodeMcpToolError(notification), notification, `row ${index}`);
+    });
   });
 });
 

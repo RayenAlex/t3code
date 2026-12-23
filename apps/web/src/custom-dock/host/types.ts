@@ -74,7 +74,7 @@ export type CustomDockThreadSnapshot = {
 export type CustomDockPanelDefinition = {
   id: string;
   title: string;
-  icon: "activity" | "globe" | "prototype" | "discussion";
+  icon: "activity" | "globe" | "prototype" | "discussion" | "database";
   order?: number;
   renderPanel: (snapshot: CustomDockThreadSnapshot) => ReactNode;
   renderIdlePanel?: () => ReactNode;

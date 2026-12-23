@@ -26,6 +26,8 @@ function createMockClient(overrides: Partial<SafeDataClient> = {}): SafeDataClie
   const unexpected = () => Promise.reject(new Error("Unexpected safeDataApi call"));
   return {
     health: unexpected,
+    listConnections: unexpected,
+    listDatasets: unexpected,
     uploadDataset: unexpected,
     previewDataset: unexpected,
     updateDatasetPolicy: unexpected,

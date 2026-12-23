@@ -2,8 +2,10 @@ import {
   SAFE_DATA_ROUTES,
   type SafeDataAuditRecord,
   type SafeDataBrowseViewJsonResponse,
+  type SafeDataConnectionsListResponse,
   type SafeDataDatasetDeleteResponse,
   type SafeDataDatasetPolicyRequest,
+  type SafeDataDatasetsListResponse,
   type SafeDataDatasetPolicyResponse,
   type SafeDataDatasetPreviewResponse,
   type SafeDataDatasetSummary,
@@ -379,6 +381,14 @@ async function requestJson<T>(
 
 export interface SafeDataClient {
   readonly health: (environmentId: EnvironmentId) => Promise<SafeDataHealthResponse>;
+  readonly listConnections: (
+    environmentId: EnvironmentId,
+    signal?: AbortSignal,
+  ) => Promise<SafeDataConnectionsListResponse>;
+  readonly listDatasets: (
+    environmentId: EnvironmentId,
+    signal?: AbortSignal,
+  ) => Promise<SafeDataDatasetsListResponse>;
   readonly uploadDataset: (
     environmentId: EnvironmentId,
     file: File,
@@ -493,6 +503,10 @@ function parseDownloadFilename(contentDisposition: string | null, fallback: stri
 
 const liveSafeDataClient: SafeDataClient = {
   health: (environmentId) => requestJson(environmentId, "GET", SAFE_DATA_ROUTES.health),
+  listConnections: (environmentId, signal) =>
+    requestJson(environmentId, "GET", SAFE_DATA_ROUTES.listConnections, undefined, signal),
+  listDatasets: (environmentId, signal) =>
+    requestJson(environmentId, "GET", SAFE_DATA_ROUTES.listDatasets, undefined, signal),
   uploadDataset: async (environmentId, file) => {
     const formData = new FormData();
     formData.append("file", file, file.name);
@@ -606,6 +620,8 @@ let activeClient: SafeDataClient = liveSafeDataClient;
 
 export const safeDataApi: SafeDataClient = {
   health: (...args) => activeClient.health(...args),
+  listConnections: (...args) => activeClient.listConnections(...args),
+  listDatasets: (...args) => activeClient.listDatasets(...args),
   uploadDataset: (...args) => activeClient.uploadDataset(...args),
   previewDataset: (...args) => activeClient.previewDataset(...args),
   updateDatasetPolicy: (...args) => activeClient.updateDatasetPolicy(...args),

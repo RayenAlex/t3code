@@ -3,6 +3,7 @@ import {
   AuthSettingsWriteScope,
   DEFAULT_SAFE_DATA_SETTINGS,
   type EnvironmentId,
+  type SafeDataConnectionsListResponse,
   type SafeDataHealthResponse,
   type SafeDataSettingsPatch,
   type SafeDataTier,
@@ -11,7 +12,7 @@ import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { T, useGT, Var } from "gt-react";
-import { CheckIcon, RefreshCwIcon, ShieldCheckIcon } from "lucide-react";
+import { CheckIcon, RefreshCwIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
 import { useState } from "react";
 import { mSource, msg } from "gt-react";
 
@@ -37,6 +38,7 @@ import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "~/hooks/us
 import type { EnvironmentPresentation } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
 import { isSafeDataApiError, safeDataApi } from "./api";
+import { type SafeDataListState, useSafeDataConnections } from "./inventory";
 import { useSafeDatasetStore } from "./store";
 
 const IDLE_HEALTH_ATOM = Atom.make(AsyncResult.initial<SafeDataHealthResponse, string>(false)).pipe(
@@ -99,6 +101,7 @@ function EnvironmentSafeDataSettings({
   const healthAtom = safeDataHealthAtom(environmentId);
   const healthResult = useAtomValue(safeData.enabled ? healthAtom : IDLE_HEALTH_ATOM);
   const refreshHealth = useAtomRefresh(healthAtom);
+  const connections = useSafeDataConnections(safeData.enabled, environmentId);
 
   const [endpointDraft, setEndpointDraft] = useState(safeData.daemonEndpoint);
   const [commandDraft, setCommandDraft] = useState(safeData.daemonCommand);
@@ -130,6 +133,7 @@ function EnvironmentSafeDataSettings({
   const handleCheckHealth = () => {
     if (!safeData.enabled || checkingHealth) return;
     refreshHealth();
+    connections.refresh();
   };
 
   const patchSafeData = (patch: SafeDataSettingsPatch) => {
@@ -181,28 +185,31 @@ function EnvironmentSafeDataSettings({
           }
           status={
             safeData.enabled ? (
-              <div className="flex flex-wrap items-center gap-2">
-                {checkingHealth ? (
-                  <span>
-                    <T>Checking safe-data-daemon…</T>
-                  </span>
-                ) : activeHealth ? (
-                  <span className="text-success-foreground">
-                    <T>
-                      Daemon online · PID <Var>{activeHealth.pid}</Var> · v
-                      <Var>{activeHealth.version}</Var>
-                    </T>
-                  </span>
-                ) : (
-                  <span className="text-destructive">
-                    {activeHealthError ?? gt`Daemon unreachable (fail-closed)`}
-                  </span>
-                )}
-                <Button type="button" size="xs" variant="ghost" onClick={handleCheckHealth}>
-                  <RefreshCwIcon className="size-3" aria-hidden="true" />
-                  <T>Check</T>
-                </Button>
-              </div>
+              <>
+                <div className="flex flex-wrap items-center gap-2">
+                  {checkingHealth ? (
+                    <span>
+                      <T>Checking safe-data-daemon…</T>
+                    </span>
+                  ) : activeHealth ? (
+                    <span className="text-success-foreground">
+                      <T>
+                        Daemon online · PID <Var>{activeHealth.pid}</Var> · v
+                        <Var>{activeHealth.version}</Var>
+                      </T>
+                    </span>
+                  ) : (
+                    <span className="text-destructive">
+                      {activeHealthError ?? gt`Daemon unreachable (fail-closed)`}
+                    </span>
+                  )}
+                  <Button type="button" size="xs" variant="ghost" onClick={handleCheckHealth}>
+                    <RefreshCwIcon className="size-3" aria-hidden="true" />
+                    <T>Check</T>
+                  </Button>
+                </div>
+                <ConnectionsStatus state={connections.state} daemonOnline={activeHealth !== null} />
+              </>
             ) : null
           }
         />
@@ -385,5 +392,50 @@ function EnvironmentSafeDataSettings({
         </SettingsRow>
       </SettingsSection>
     </>
+  );
+}
+
+function ConnectionsStatus({
+  state,
+  daemonOnline,
+}: {
+  readonly state: SafeDataListState<SafeDataConnectionsListResponse>;
+  readonly daemonOnline: boolean;
+}) {
+  if (state._tag === "loading") {
+    return (
+      <div className="pt-1.5">
+        <T>Checking database connections…</T>
+      </div>
+    );
+  }
+  if (state._tag !== "ready") return null;
+  const count = state.value.connections.length;
+  if (count === 0) {
+    return daemonOnline ? (
+      <div
+        role="alert"
+        data-safe-connections-warning="true"
+        className="mt-1.5 flex max-w-2xl items-start gap-2 rounded-lg border border-warning/30 bg-warning/16 px-2.5 py-2 leading-relaxed text-warning-foreground"
+      >
+        <ShieldAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+        <span>
+          <T>
+            0 database connections configured in connections.local.yaml. DB tools like db_schema
+            will fail closed until read-only connections are added.
+          </T>
+        </span>
+      </div>
+    ) : null;
+  }
+  const summary = state.value.connections
+    .map((connection) => `${connection.name} (${connection.dialect})`)
+    .join(", ");
+  return (
+    <div className="pt-1.5 text-success-foreground">
+      <T>
+        <Var>{count}</Var> database connections · <Var>{summary}</Var>
+      </T>
+    </div>
   );
 }

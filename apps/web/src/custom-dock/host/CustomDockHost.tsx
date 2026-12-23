@@ -15,6 +15,7 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
+  Database,
   Globe,
   MessagesSquare,
   PanelRight,
@@ -51,6 +52,7 @@ import { deriveLiveStreamTps } from "../core/outputRate";
 import { deriveDockSnapshot, rememberDockRuns } from "../core/threadObserver";
 import { panelDefinition as externalWebPanel } from "../panels/external-web";
 import { ExternalPanelFrame, ExternalWebSettings } from "../panels/external-web";
+import { panelDefinition as dataWorkbenchPanel } from "../panels/data-workbench";
 import { panelDefinition as prdDiscussionPanel } from "../prd-discussion/panel/PrdDiscussionDockPanel";
 import {
   closeDiscussionShell,
@@ -80,12 +82,14 @@ const icons = {
   globe: Globe,
   prototype: PencilRuler,
   discussion: MessagesSquare,
+  database: Database,
 };
 const BUILT_IN_PANELS: readonly CustomDockPanelDefinition[] = [
   sessionGlancePanel,
   prototypeStudioPanel,
   prdDiscussionPanel,
   externalWebPanel,
+  dataWorkbenchPanel,
 ];
 const noRef = () => null;
 const history = createRunHistory();
@@ -95,6 +99,7 @@ const GLANCE = "session-glance";
 const EXTERNAL = "external-web";
 const PROTOTYPE = "prototype-studio";
 const PRD_DISCUSSION = "prd-discussion";
+const DATA_WORKBENCH = "data-workbench";
 const DRAWER = "t3-custom-dock-drawer";
 const COMPOSER_STACK = '[data-chat-composer-stack="true"]';
 
@@ -182,6 +187,7 @@ function panelTitle(panel: CustomDockPanelDefinition, copy: ReturnType<typeof us
   if (panel.id === GLANCE) return copy.glance;
   if (panel.id === EXTERNAL) return copy.external;
   if (panel.id === PRD_DISCUSSION) return copy.prdDiscussionTitle;
+  if (panel.id === DATA_WORKBENCH) return copy.dataWorkbench;
   return panel.id === PROTOTYPE ? copy.prototypes : panel.title;
 }
 
