@@ -6819,6 +6819,10 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
           },
         });
         yield* thread.turn("Spawn.");
+        const parentStillWorks = harness.session.hasPendingBackgroundWorkForThread!(
+          thread.currentProviderThread(),
+        );
+        assert.isTrue(yield* parentStillWorks);
         const rootTurn = makeSourceTurn({
           id: "provider-turn-root",
           ordinal: 1,
@@ -6846,6 +6850,7 @@ describe("CodexAdapter subagents, rollback, fork & unconfirmed Stop", () => {
             e.providerTurn.status === "interrupted",
         );
         assert.equal(interruptedChild.providerTurn.status, "interrupted");
+        assert.isFalse(yield* parentStillWorks);
       }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
   );
 
@@ -7761,7 +7766,7 @@ describe("CodexAdapter native goals", () => {
 });
 
 describe("CodexAdapter file-change approval paths", () => {
-  type FileUpdateChange = CodexSchema.V2ItemStartedNotification__FileUpdateChange;
+  type FileUpdateChange = CodexSchema.V2FileUpdateChange;
   const addA: FileUpdateChange = { path: "/w/a.ts", kind: { type: "add" }, diff: "export {};" };
   const updateB: FileUpdateChange = {
     path: "/w/b.ts",

@@ -2273,7 +2273,6 @@ describe("ProjectMemoryDelivery", () => {
           flavor: {
             driver: acpDriver,
             capabilities: AcpProviderCapabilities,
-            supportsCompaction: true,
             registerExtensions: (extensions) =>
               Effect.sync(() => {
                 triggerAcpCompaction = () => extensions.markSessionCompacted("acp-session-1");

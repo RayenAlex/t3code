@@ -439,7 +439,6 @@ function AntigravityRelayExecutorModelField({
   field,
   value,
   idPrefix,
-  variant,
   onChange,
   managedReason,
   environmentId,
@@ -449,7 +448,6 @@ function AntigravityRelayExecutorModelField({
   readonly field: ProviderSettingsFieldModel;
   readonly value: unknown;
   readonly idPrefix: string;
-  readonly variant: ProviderSettingsFormProps["variant"];
   readonly onChange: ProviderSettingsFormProps["onChange"];
   readonly managedReason?: string | undefined;
   readonly environmentId: EnvironmentId;
@@ -517,9 +515,7 @@ function AntigravityRelayExecutorModelField({
       getModelDisabledReason={pickerData.getModelDisabledReason}
       triggerClassName={cn(
         SETTINGS_PICKER_TRIGGER_CLASSNAME,
-        variant === "settings"
-          ? "w-full justify-between @min-[32rem]/settings-row:w-56"
-          : cn("w-full justify-between", variant === "card" && "mt-1.5"),
+        "w-full justify-between @min-[32rem]/settings-row:w-56",
       )}
       {...(triggerLabel !== undefined ? { triggerLabel } : {})}
       triggerAriaLabel={field.label}
@@ -528,38 +524,17 @@ function AntigravityRelayExecutorModelField({
   );
 
   const inputId = `${idPrefix}-${field.key}`;
-  if (variant === "settings") {
-    const descriptionId = field.description ? `${inputId}-description` : undefined;
-    return (
-      <SettingsRow
-        title={field.label}
-        description={
-          field.description ? <span id={descriptionId}>{field.description}</span> : undefined
-        }
-        control={picker}
-        managed={managedReason}
-      />
-    );
-  }
-
-  const content = (
-    <div className={cn(variant === "card" && "block")}>
-      <span className="text-xs font-medium text-foreground">{field.label}</span>
-      {picker}
-      {field.description ? (
-        <span
-          className={
-            variant === "dialog"
-              ? "text-2xs text-muted-foreground"
-              : "mt-1 block text-xs text-muted-foreground"
-          }
-        >
-          {field.description}
-        </span>
-      ) : null}
-    </div>
+  const descriptionId = field.description ? `${inputId}-description` : undefined;
+  return (
+    <SettingsRow
+      title={field.label}
+      description={
+        field.description ? <span id={descriptionId}>{field.description}</span> : undefined
+      }
+      control={picker}
+      managed={managedReason}
+    />
   );
-  return variant === "card" ? <div>{content}</div> : <div className="grid gap-1.5">{content}</div>;
 }
 
 function AntigravityRelayFieldAdornment({
@@ -594,7 +569,6 @@ export function AntigravityRelayFieldRow({
   field,
   value,
   idPrefix,
-  variant,
   onChange,
   managed,
   environmentId,
@@ -605,7 +579,6 @@ export function AntigravityRelayFieldRow({
   readonly field: ProviderSettingsFieldModel;
   readonly value: unknown;
   readonly idPrefix: string;
-  readonly variant: ProviderSettingsFormProps["variant"];
   readonly onChange: ProviderSettingsFormProps["onChange"];
   readonly managed?: ProviderSettingsFormProps["managed"];
   readonly environmentId: EnvironmentId | undefined;
@@ -629,7 +602,6 @@ export function AntigravityRelayFieldRow({
           field={field}
           value={value}
           idPrefix={idPrefix}
-          variant={variant}
           onChange={onChange}
           managedReason={managedReason}
           environmentId={environmentId}
@@ -641,7 +613,6 @@ export function AntigravityRelayFieldRow({
           field={field}
           value={value}
           idPrefix={idPrefix}
-          variant={variant}
           onChange={onChange}
           managedReason={managedReason}
           environmentId={environmentId}

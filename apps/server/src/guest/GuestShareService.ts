@@ -66,6 +66,7 @@ import {
 import {
   compactHistoryPageForWire,
   compactThreadStreamItemForWire,
+  isToolOutputExpired,
   makeLiveBodyDeduper,
   projectThreadProjectionForWire,
   projectTurnItemForDetail,
@@ -833,6 +834,7 @@ const make = Effect.gen(function* () {
 
   const item = Effect.fn("GuestShareService.item")(function* (session: string, itemId: string) {
     const { item } = yield* threadItem(session, itemId);
+    if (isToolOutputExpired(item)) return yield* unavailable;
     const detail = projectTurnItemForDetail(withoutFileText(item));
     observe?.("guestDetail", [detail]);
     return { item: detail };
