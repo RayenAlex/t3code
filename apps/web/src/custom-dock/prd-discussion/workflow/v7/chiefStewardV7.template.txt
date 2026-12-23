@@ -617,14 +617,14 @@ const chiefStewardV7 = T3.workflow(
       }
       if (!autoSkipAlign) {
         const confirm = yield* T3.ask("align/confirm/1", {
-          title: "请确认本轮开发目标", kind: "align", choices: ["confirm", { value: "revise", requireReason: true }, "abort"],
+          title: "请确认本轮开发目标", kind: "align", choices: ["confirm", { value: "revise", requireReason: true }, "cancel", "abort"],
           data: {
             round: 1, maxRounds: 1, summary: alignOut.summary, goalPoints: goals.map((g) => `${g.goalId}: ${g.description}`),
             assumptions: alignOut.assumptions, outOfScope, requestedTier, recommendedTier: effectiveTier, floorTier: effectiveTier,
             baseRef: resolvedBaseRef, startFromOrigin,
           },
         });
-        if (Option.isNone(confirm) || confirm.value.choice === "abort") return yield* T3.stop("USER_CONTROL_INTERRUPT: aborted during alignment");
+        if (Option.isNone(confirm) || confirm.value.choice === "cancel" || confirm.value.choice === "abort") return yield* T3.stop("USER_CONTROL_INTERRUPT: aborted during alignment");
         if (confirm.value.choice === "revise" && confirm.value.reason?.trim()) pendingInterjections.push(confirm.value.reason.trim());
         yield* v7EmitView(viewRevs, "align", { ...alignView, confirmed: true }, alignThreadId ? [alignThreadId] : []);
       }
