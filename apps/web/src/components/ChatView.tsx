@@ -533,6 +533,7 @@ type ChatViewProps =
       forceExpandedMobileComposer?: boolean;
       /** A side chat in its parent's right panel; the parent keeps the keyboard and workspace UI. */
       embedded?: SideChatParentPanel;
+      workflowThread?: boolean;
       routeKind: "server";
       draftId?: never;
     }
@@ -4567,7 +4568,10 @@ export default function ChatView(props: ChatViewProps) {
                             ) : null}
                             {!composerMounted ? null : (
                               <ChatComposer
-                                publishRightRailQuotaSelection={routeKind === "server" && !embedded}
+                                publishRightRailQuotaSelection={
+                                  routeKind === "server" &&
+                                  (!embedded || props.workflowThread === true)
+                                }
                                 canOperateThread={canOperateThread}
                                 reportedModelSelection={reportedModelSelection}
                                 multipleModelSelections={multipleModelSelections}

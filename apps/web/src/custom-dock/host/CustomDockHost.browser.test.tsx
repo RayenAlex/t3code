@@ -24,6 +24,7 @@ import stylesheet from "~/index.css?inline";
 
 import {
   answerRpc,
+  CODEX_PROVIDER,
   emitEnvironmentSettings,
   emitThreadEvent,
   ENVIRONMENT_ID,
@@ -328,7 +329,7 @@ it("keeps right-rail surfaces mounted across bar collapse and drawer toggles whi
   expect(deriveSpy).toHaveBeenCalled();
 });
 
-it("shows task coordination in the workflow thread pane on wide and narrow viewports and clears it on back", async () => {
+it("shows workflow tasks before and after a plan, publishes GPT quota and clears both on back", async () => {
   using _style = installStyles();
   await page.viewport(1920, 960);
   const preferences = dockPreferences.getState();
@@ -389,12 +390,47 @@ it("shows task coordination in the workflow thread pane on wide and narrow viewp
   };
   using _liveRpc = answerRpc(WS_METHODS.workflowsSubscribe, () => Stream.succeed(liveSnapshot));
   using _runRpc = answerRpc(WS_METHODS.workflowsGet, () => Effect.succeed(runDetail));
-  using _environment = installFakeEnvironment([{ ...thread, runs: [active] }]);
+  const origin = "https://magpie.example.com";
+  using _environment = installFakeEnvironment([{ ...thread, runs: [active] }], {
+    providers: [{ ...CODEX_PROVIDER, auth: { ...CODEX_PROVIDER.auth, endpoint: origin } }],
+  });
+  using _quota = answerRpc(WS_METHODS.serverReadMagpieGlmQuota, () =>
+    Effect.succeed({
+      status: "ready",
+      checkedAt: "2026-03-17T19:12:28Z",
+      expiresAt: "2099-01-01T00:00:00Z",
+      windows: [
+        {
+          id: "gpt-5h",
+          kind: "session",
+          label: "5 hours",
+          usedPercent: 23,
+          resetsAt: "2099-01-01T00:00:00Z",
+        },
+      ],
+    }),
+  );
   __setClientSettingsForTests({
     ...DEFAULT_CLIENT_SETTINGS,
     onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
   });
-  await act(() => emitEnvironmentSettings({ ...DEFAULT_SERVER_SETTINGS, workflowsEnabled: true }));
+  await act(() =>
+    emitEnvironmentSettings({
+      ...DEFAULT_SERVER_SETTINGS,
+      workflowsEnabled: true,
+      magpieGlmQuota: {
+        enabled: false,
+        url: origin,
+        provider: "zhipu",
+        user: "",
+        kind: "plan",
+        modelAliases: [],
+        gatewayKey: "",
+        revision: "workflow",
+        gpt: { enabled: true, provider: "cpa", user: "", modelAliases: [] },
+      },
+    }),
+  );
 
   const paneParam = encodeURIComponent(JSON.stringify([{ thread: thread.id }]));
   const router = getRouter(
@@ -408,6 +444,10 @@ it("shows task coordination in the workflow thread pane on wide and narrow viewp
   await expect
     .element(screen.getByText("Answer 0 for workflow-task-rail.", { exact: false }))
     .toBeVisible();
+  const quota = page.getByRole("region", { name: "GPT quota" });
+  await expect.element(quota.getByText("77% left")).toBeVisible();
+  const emptyPlan = page.getByText(/Todo not provided|Waiting for this run's plan/);
+  await expect.element(emptyPlan).toBeVisible();
 
   const plan: OrchestrationV2PlanArtifact = {
     id: PlanId.make("workflow-task-plan"),
@@ -428,6 +468,7 @@ it("shows task coordination in the workflow thread pane on wide and narrow viewp
   const rightCard = document.querySelector('[data-custom-dock-right-tasks="inline"]');
   expect(rightCard).not.toBeNull();
   await expect.element(page.getByRole("progressbar", { name: "1/2" })).toBeVisible();
+  await expect.element(emptyPlan).not.toBeInTheDocument();
   await expect.element(page.getByText(/Harden zero-sleep assertions/).first()).toBeVisible();
 
   await page.viewport(1280, 960);
@@ -439,7 +480,9 @@ it("shows task coordination in the workflow thread pane on wide and narrow viewp
   await expect.element(popover.getByText(/Harden zero-sleep assertions/)).toBeVisible();
 
   await page.viewport(1920, 960);
+  await expect.element(quota).toBeVisible();
   await page.getByRole("button", { name: /Back to run/ }).click();
+  await expect.element(quota).not.toBeInTheDocument();
   await expect.element(rightCollapse).not.toBeInTheDocument();
   expect(document.querySelector('[data-custom-dock-right-tasks="inline"]')).toBeNull();
 });

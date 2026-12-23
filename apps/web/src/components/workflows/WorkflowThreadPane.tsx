@@ -97,6 +97,7 @@ function ConnectedWorkflowThreadPane({ threadRef }: { readonly threadRef: Scoped
             threadId={threadRef.threadId}
             routeKind="server"
             embedded={panel}
+            workflowThread
           />
         </ComposerHandleContext>
       </BackgroundThreadContext>

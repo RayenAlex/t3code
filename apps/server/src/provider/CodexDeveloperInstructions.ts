@@ -14,7 +14,7 @@ export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
 
 const CODEX_TASK_PROGRESS_INSTRUCTIONS = `## Task progress reporting
 
-T3 Code's Task Coordination panel shows your live progress from \`update_plan\`. Whenever a request involves more than a trivial 1-2 step reply (including multi-file or multi-repo research, analysis, planning, or implementation with 3+ steps), call \`update_plan\` before your main work with 3-8 concise steps (first step \`in_progress\`), update step statuses as you advance, and mark all steps \`completed\` before your final reply. Skip only for simple 1-2 step questions or trivial single edits.`;
+T3 Code's Task Coordination panel shows your live progress from \`update_plan\`. For multi-step research, analysis, planning, or implementation, including workflow reviews and read-only audits, call \`update_plan\` before starting with 3-8 concise steps (first step \`in_progress\`). Update statuses as you advance and mark finished steps \`completed\` before replying. Skip only simple 1-2 step questions or trivial single edits.`;
 
 export interface T3CodeToolAvailability {
   readonly browser: boolean;

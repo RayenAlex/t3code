@@ -677,6 +677,7 @@ const IDLE_DOCK_RUNTIME = {
 function DockSurfaces({
   router,
   scope,
+  workflow,
   composer,
   drawer,
   collapsed,
@@ -684,6 +685,7 @@ function DockSurfaces({
 }: {
   readonly router: AppRouter;
   readonly scope: ScopedThreadRef | null;
+  readonly workflow: boolean;
   readonly composer: boolean;
   readonly drawer: boolean;
   readonly collapsed: boolean;
@@ -691,7 +693,7 @@ function DockSurfaces({
 }) {
   const copy = useDockCopy();
   const { snapshot } = useDockRuntime();
-  const taskSnapshot = snapshot?.plans.todoStatus === "provided" ? snapshot : null;
+  const taskSnapshot = workflow || snapshot?.plans.todoStatus === "provided" ? snapshot : null;
   function restore() {
     const dock = dockPreferences.getState();
     dock.setComposerBarEnabled(true);
@@ -948,6 +950,7 @@ function DockHostView({ router }: { readonly router: AppRouter }) {
       <DockSurfaces
         router={router}
         scope={scope}
+        workflow={routeMatch?.surface === "workflow"}
         drawer={drawer}
         composer={composer}
         collapsed={collapsed}

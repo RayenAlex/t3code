@@ -91,6 +91,7 @@ describe("Codex task progress context", () => {
       ?.value;
     NodeAssert.ok(progress?.includes("`update_plan`"));
     NodeAssert.ok(progress?.includes("research, analysis, planning, or implementation"));
+    NodeAssert.ok(progress?.includes("workflow reviews and read-only audits"));
   });
 });
 
