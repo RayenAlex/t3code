@@ -537,8 +537,8 @@ it.effect(
             mockHost,
           );
 
-          const verifyUnsupported = <Settings, Env>(
-            driver: ProviderDriver<Settings, Env>,
+          const verifyUnsupported = <Settings, Env, UsageEnv>(
+            driver: ProviderDriver<Settings, Env, UsageEnv>,
             id: string,
             env: Layer.Layer<Exclude<Env, Scope.Scope>>,
           ) =>

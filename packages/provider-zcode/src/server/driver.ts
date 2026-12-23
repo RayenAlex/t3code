@@ -29,6 +29,7 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import { ZCODE_DRIVER_KIND } from "./acpSupport.ts";
 import { makeZcodeAdapterV2Driver, type ZcodeAdapterV2DriverEnv } from "./adapter.ts";
 import { buildInitialZcodeProviderSnapshot, checkZcodeProviderStatus } from "./status.ts";
+import { zcodeUsageReader, type ZcodeUsageReaderEnv } from "./usage.ts";
 
 const decodeZcodeSettings = Schema.decodeSync(ZcodeSettings);
 
@@ -58,13 +59,14 @@ const unsupportedTextGeneration: ProviderTextGeneration = (() => {
 
 export type ZcodeDriverEnv =
   | ZcodeAdapterV2DriverEnv
+  | ZcodeUsageReaderEnv
   | ChildProcessSpawner.ChildProcessSpawner
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
   | Path.Path
   | ProviderHost.ProviderHost;
 
-export const ZcodeDriver: ProviderDriver<ZcodeSettings, ZcodeDriverEnv> = {
+export const ZcodeDriver: ProviderDriver<ZcodeSettings, ZcodeDriverEnv, ZcodeUsageReaderEnv> = {
   driverKind: ZCODE_DRIVER_KIND,
   metadata: {
     displayName: "ZCode",
@@ -72,6 +74,7 @@ export const ZcodeDriver: ProviderDriver<ZcodeSettings, ZcodeDriverEnv> = {
   },
   configSchema: ZcodeSettings,
   defaultConfig: (): ZcodeSettings => decodeZcodeSettings({}),
+  usage: zcodeUsageReader,
   create: Effect.fn("ZcodeDriver.create")(function* ({
     instanceId,
     displayName,
