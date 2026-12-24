@@ -1,5 +1,6 @@
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
-import type { EnvironmentId, ProjectId, WorkflowRunSubject } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowRunSubject } from "@t3tools/contracts/workflow";
 import { msg, T, useGT, useMessages } from "gt-react";
 import { AlertCircle, FileText, Info, Plus, Rocket, Trash2, XIcon } from "lucide-react";
 import { useState } from "react";

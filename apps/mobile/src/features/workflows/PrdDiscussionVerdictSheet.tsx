@@ -5,7 +5,7 @@ import {
   readWorkflowQuestion,
   withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { T, Var, useGT } from "gt-react-native";
 import { useState } from "react";

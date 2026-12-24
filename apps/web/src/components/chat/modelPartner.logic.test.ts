@@ -1,15 +1,12 @@
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   type ModelPartnerPreset,
   ModelPartnerPresetId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ModelSelection,
-  type ServerProvider,
-  ThreadId,
   type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelPartner";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
 import { describe, expect, it } from "vite-plus/test";
 

@@ -1,10 +1,6 @@
-import {
-  EnvironmentId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type WorkflowStoreEntry,
-} from "@t3tools/contracts";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { WorkflowStoreEntry } from "@t3tools/contracts/workflow";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vite-plus/test";

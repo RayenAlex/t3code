@@ -4,13 +4,10 @@ import { toServerClock } from "@t3tools/client-runtime/clock";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { threadKey } from "@t3tools/client-runtime/state/entities";
 import type { EnvironmentThreadStructure } from "@t3tools/client-runtime/state/shell";
-import {
-  EnvironmentId,
-  ThreadId,
-  type ScopedThreadRef,
-  type ServerProvider,
-  type UsageLimitSourceSnapshots,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { UsageLimitSourceSnapshots } from "@t3tools/contracts/providerUsageLimits";
 import {
   Activity,
   ChevronDown,

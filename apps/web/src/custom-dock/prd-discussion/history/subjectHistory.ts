@@ -1,10 +1,10 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   WorkflowQuestion,
   WorkflowRun,
   WorkflowRunStatus,
   WorkflowRunSubject,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 import { mSource as m, msg } from "gt-react";
 

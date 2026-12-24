@@ -1,10 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  WorkflowQuestion,
-  WorkflowRun,
-  WorkflowRunDetail,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRun, WorkflowRunDetail } from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 import { T, Var, useGT } from "gt-react";
 import { AlertTriangle, CheckCircle2, RotateCcw, Scale } from "lucide-react";

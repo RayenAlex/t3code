@@ -5,14 +5,11 @@ import {
 } from "@t3tools/client-runtime/project-memory";
 import {
   parseProjectMemorySnapshotEntryPreviews,
-  type EnvironmentId,
-  type ProjectId,
   type ProjectMemoryEventEntryPreview,
   type ProjectMemoryFrozenSnapshot,
   type ProjectMemoryMode,
-  type RunId,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import * as DateTime from "effect/DateTime";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { BookMarkedIcon, ChevronDownIcon } from "lucide-react";

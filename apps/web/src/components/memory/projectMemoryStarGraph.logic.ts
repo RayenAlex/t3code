@@ -5,8 +5,8 @@ import {
   type ProjectMemoryEntry,
   type ProjectMemoryEntryId,
   type ProjectMemoryFrozenSnapshot,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 
 const STAR_GRAPH_VIEWBOX_WIDTH = 640;
 const STAR_GRAPH_VIEWBOX_HEIGHT = 296;

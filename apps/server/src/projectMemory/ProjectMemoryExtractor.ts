@@ -3,7 +3,12 @@ import {
   CheckpointScopeId,
   type EnvironmentId,
   type IsoDateTime,
-  type ModelSelection,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   PROJECT_MEMORY_MAX_ACTIVE_ENTRIES,
   PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES,
   PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES,
@@ -15,21 +20,19 @@ import {
   PROJECT_MEMORY_MAX_RELATED_PATH_CHARS,
   PROJECT_MEMORY_MAX_TAGS_PER_ENTRY,
   PROJECT_MEMORY_MAX_TAG_CHARS,
-  ProjectId,
   type ProjectMemoryActiveEntry,
   ProjectMemoryEntryId,
   ProjectMemoryError,
   type ProjectMemoryFileAnchor,
-  ProviderInstanceId,
-  RunId,
-  type ServerProvider,
+  utf8ByteLength,
+} from "@t3tools/contracts/projectMemory";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { type ServerProvider, isProviderTextGenerationCapable } from "@t3tools/contracts/server";
+import {
   type ServerSettings as ServerSettingsShape,
-  ThreadId,
-  isProviderTextGenerationCapable,
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
-  utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import type {
   ProjectMemoryExtractedCandidate,
   ProjectMemoryExtractionCheckpointFileInput,

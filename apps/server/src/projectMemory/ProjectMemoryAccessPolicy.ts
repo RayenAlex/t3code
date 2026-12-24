@@ -1,17 +1,16 @@
+import { type EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
-  type EnvironmentId,
-  OrchestratorMcpFailure,
   type OrchestrationV2LinkOrigin,
-  ProjectId,
+  linkOriginIsFenced,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   type ProjectMemoryAccessDenialReason,
   type ProjectMemoryAccessSummary,
   ProjectMemoryError,
   type ProjectMemoryMode,
-  ProviderInstanceId,
-  RunId,
-  ThreadId,
-  linkOriginIsFenced,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";

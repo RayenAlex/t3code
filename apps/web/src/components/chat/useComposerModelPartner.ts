@@ -5,14 +5,13 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import { modelPartnerBindingsEqual, type ModelPartnerAvailability } from "@t3tools/shared/model";
 import { resolveDefaultModelPartnerId } from "@t3tools/shared/projectSettings";
-import {
-  type EnvironmentId,
-  type ModelPartnerPreset,
-  type ModelPartnerPresetId,
-  type ModelSelection,
-  type ProjectId,
-  type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ModelPartnerPreset,
+  ModelPartnerPresetId,
+  ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { useMessages } from "gt-react";
 import { useContext } from "react";

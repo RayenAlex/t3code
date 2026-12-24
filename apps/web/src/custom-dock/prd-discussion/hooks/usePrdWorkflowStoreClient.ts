@@ -1,14 +1,14 @@
 import { useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   WorkflowStoreDeleteInput,
   WorkflowStoreDeleteResult,
   WorkflowStoreListInput,
   WorkflowStoreListResult,
   WorkflowStoreSetInput,
   WorkflowStoreSetResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";

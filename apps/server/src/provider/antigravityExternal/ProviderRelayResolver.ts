@@ -2,20 +2,24 @@ import {
   AntigravitySettings,
   ClaudeSettings,
   CodexSettings,
+  resolveProviderInstanceEnabled,
+  type ServerSettings,
+  type ServerSettingsError,
+  type TextGeneratorConfig,
+} from "@t3tools/contracts/settings";
+import {
   defaultInstanceIdForDriver,
-  isSecretReference,
   ProviderDriverKind,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironment,
   type ProviderInstanceId,
   type ResolvedProviderInstanceEnvironment,
-  resolveProviderInstanceEnabled,
-  type SecretReference,
-  type ServerSettings,
-  type ServerSettingsError,
+} from "@t3tools/contracts/providerInstance";
+import {
+  isSecretReference,
   type SettingsSecretValue,
-  type TextGeneratorConfig,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settingsSecretValue";
+import type { SecretReference } from "@t3tools/contracts/secretReference";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import type * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -25,7 +29,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import { HttpClient } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
 
 import { SECRET_REDACTED } from "../../settingsSecrets.ts";
 import { resolveAntigravityInstanceDirectories } from "../antigravityAuthSupport.ts";

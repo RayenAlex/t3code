@@ -3,12 +3,12 @@ import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import {
   ATTACHMENT_UPLOAD_URL_TTL_MS,
+  AttachmentUploadSigningKeyError,
   type AttachmentCreateUploadUrlInput,
   AttachmentUploadProtectedFileError,
-  AttachmentUploadSigningKeyError,
-  PROVIDER_SEND_TURN_MAX_FILE_BYTES,
-  SAFE_DATA_REQUIRED_ERROR_CODE,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/assets";
+import { PROVIDER_SEND_TURN_MAX_FILE_BYTES } from "@t3tools/contracts/chatAttachment";
+import { SAFE_DATA_REQUIRED_ERROR_CODE } from "@t3tools/contracts/safeData";
 import { isSvgAttachment } from "@t3tools/shared/image";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -25,11 +25,11 @@ import type * as HttpServerRequest from "effect/http/HttpServerRequest";
 import {
   attachmentFileExtension,
   createPendingAttachmentId,
-  parseAttachmentFileExtension,
   parseThreadSegmentFromAttachmentId,
   PENDING_ATTACHMENT_THREAD_SEGMENT,
   resolveAttachmentPathById,
   sweepStalePendingAttachments,
+  parseAttachmentFileExtension,
 } from "../attachmentStore.ts";
 import { attachmentStoragePaths, resolveAttachmentRelativePath } from "../attachmentPaths.ts";
 import { base64UrlDecodeUtf8, base64UrlEncode } from "../auth/utils.ts";

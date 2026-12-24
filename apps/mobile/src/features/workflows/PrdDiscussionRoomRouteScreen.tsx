@@ -6,10 +6,10 @@ import {
   withWorkflowRun,
   workflowRunState,
 } from "@t3tools/client-runtime/workflows";
-import { EnvironmentId } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { T, Var, useGT, useMessages } from "gt-react-native";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { useContext, useRef, useState } from "react";
 import { Pressable, ScrollView, View, type ScrollViewInstance } from "react-native";
 import * as Crypto from "expo-crypto";

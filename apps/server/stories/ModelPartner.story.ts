@@ -1,15 +1,13 @@
 import { assert, describe, it } from "@effect/vitest";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   type ModelPartnerPreset,
   ModelPartnerPresetId,
-  type OrchestrationV2ThreadProjection,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  type ServerProvider,
   toThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelPartner";
+import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 
 import { Provider, Story, Thread } from "../testkit/story/Story.ts";
 

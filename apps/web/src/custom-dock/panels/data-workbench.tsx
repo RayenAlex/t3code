@@ -1,13 +1,13 @@
 import { Tabs } from "@base-ui/react/tabs";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  AuthSettingsWriteScope,
-  type SafeDataConnectionSummary,
-  type SafeDataConnectionsListResponse,
-  type SafeDataDatasetSummary,
-  type SafeDataDatasetsListResponse,
-  ScopedThreadRef,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type {
+  SafeDataConnectionSummary,
+  SafeDataConnectionsListResponse,
+  SafeDataDatasetSummary,
+  SafeDataDatasetsListResponse,
+} from "@t3tools/contracts/safeData";
+import { ScopedThreadRef } from "@t3tools/contracts/environment";
 import {
   Check,
   Copy,

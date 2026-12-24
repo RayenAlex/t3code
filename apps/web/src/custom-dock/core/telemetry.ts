@@ -4,7 +4,9 @@ import {
   type ContextWindowSnapshot,
 } from "@t3tools/client-runtime/state/context-window";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
-import type { OrchestrationV2Run, ProviderThreadId, TurnTokenUsage } from "@t3tools/contracts";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderThreadId } from "@t3tools/contracts/baseSchemas";
+import type { TurnTokenUsage } from "@t3tools/contracts/providerRuntime";
 
 import type { ContextWindowMetrics, RunSummary, RunTelemetry } from "../host/types";
 import { rememberSettledModelRate, usesCompressedReasoningSummary } from "./outputRateHistory";

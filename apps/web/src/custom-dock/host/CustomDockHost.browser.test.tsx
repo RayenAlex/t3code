@@ -1,15 +1,12 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  MessageId,
-  NodeId,
-  PlanId,
-  RunId,
-  WS_METHODS,
-  type OrchestrationV2PlanArtifact,
-  type WorkflowRun,
-  type WorkflowRunDetail,
-  type WorkflowRunsSnapshot,
-} from "@t3tools/contracts";
+import { MessageId, NodeId, PlanId, RunId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { OrchestrationV2PlanArtifact } from "@t3tools/contracts/orchestrationV2";
+import type {
+  WorkflowRun,
+  WorkflowRunDetail,
+  WorkflowRunsSnapshot,
+} from "@t3tools/contracts/workflow";
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

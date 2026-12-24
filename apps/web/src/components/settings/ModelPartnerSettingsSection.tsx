@@ -1,12 +1,9 @@
 import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
 import { resolveDefaultModelPartnerId } from "@t3tools/shared/projectSettings";
-import {
-  ModelPartnerPresetId,
-  type ModelPartnerPreset,
-  type ProjectId,
-  type ServerProvider,
-  type ServerSettingsPatch,
-} from "@t3tools/contracts";
+import { ModelPartnerPresetId, type ModelPartnerPreset } from "@t3tools/contracts/modelPartner";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
 import { T, useGT, useMessages } from "gt-react";
 import { HandshakeIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";

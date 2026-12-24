@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { Maximize2Icon, MessageSquarePlusIcon, PencilRulerIcon } from "lucide-react";
 
 import { Button } from "../../components/ui/button";

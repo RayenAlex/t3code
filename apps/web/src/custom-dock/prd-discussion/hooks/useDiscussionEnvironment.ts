@@ -1,9 +1,6 @@
-import {
-  AuthFilesystemReadScope,
-  type EnvironmentId,
-  type WorkflowQuestion,
-  type WorkflowRun,
-} from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 
 import { useWorkflowEnvironmentIds } from "../../../components/workflows/useWorkflowEnvironmentIds";
 import {

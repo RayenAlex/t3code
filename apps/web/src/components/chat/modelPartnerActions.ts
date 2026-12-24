@@ -5,14 +5,13 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { modelPartnerBindingsEqual } from "@t3tools/shared/model";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   ModelPartnerPresetId,
   type ModelPartnerPreset,
-  type ThreadId,
   type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
-import type { AtomRegistry } from "effect/reactivity";
+} from "@t3tools/contracts/modelPartner";
+import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg } from "gt-react";
 
 import type { MessageResolver } from "~/i18n/messages";

@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 
 import enCopy from "../../copy/en.json";
 import zhCopy from "../../copy/zh.json";

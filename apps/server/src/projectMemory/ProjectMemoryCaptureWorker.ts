@@ -1,16 +1,15 @@
+import { type EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  type EnvironmentId,
-  type ModelSelection,
-  ProjectId,
   type ProjectMemoryCaptureFinishedOutcome,
   type ProjectMemoryCategoryCounts,
   ProjectMemoryError,
-  ProviderInstanceId,
-  RunId,
+} from "@t3tools/contracts/projectMemory";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
   type ServerSettings as ServerSettingsShape,
-  ThreadId,
   textGeneratorForSelection,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";

@@ -1,5 +1,5 @@
 import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
-import type { ModelPartnerPresetId } from "@t3tools/contracts";
+import type { ModelPartnerPresetId } from "@t3tools/contracts/modelPartner";
 import { useAtomValue } from "@effect/atom-react";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";

@@ -1,4 +1,4 @@
-import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { mSource } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 

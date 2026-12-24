@@ -1,10 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import {
-  EnvironmentId,
-  ThreadId,
-  type WorkflowQuestion,
-  type WorkflowRun,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 import {
   AlertTriangle,
   ArrowUpRight,

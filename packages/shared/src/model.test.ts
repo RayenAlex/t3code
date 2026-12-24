@@ -1,26 +1,24 @@
 import { describe, expect, it } from "vite-plus/test";
-import {
-  EnvironmentId,
-  type ModelSelection,
-  ProviderInstanceId,
-  type ModelCapabilities,
-} from "@t3tools/contracts";
+import type { ModelCapabilities } from "@t3tools/contracts/model";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 
 import {
   applyClaudePromptEffortPrefix,
   buildExplicitProviderOptionSelectionsFromDescriptors,
-  checkModelPartnerAvailability,
   createModelCapabilities,
   createModelSelection,
   getProviderOptionDescriptors,
-  isSameModelPartnerTarget,
-  type ModelPartnerAvailableInstance,
-  type ModelPartnerLinkedEnvironment,
-  normalizePartnerModelIdentity,
   readCustomModelEntries,
   modelSelectionsEqual,
   pickModelSelection,
   withImplicitFastModeDefault,
+  checkModelPartnerAvailability,
+  isSameModelPartnerTarget,
+  type ModelPartnerAvailableInstance,
+  type ModelPartnerLinkedEnvironment,
+  normalizePartnerModelIdentity,
 } from "./model.ts";
 
 const codexCaps: ModelCapabilities = createModelCapabilities({

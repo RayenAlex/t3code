@@ -1,4 +1,5 @@
-import { isCompactionCommandMessage, type ProjectMemoryDeliveryState } from "@t3tools/contracts";
+import { isCompactionCommandMessage } from "@t3tools/contracts/orchestrationV2";
+import type { ProjectMemoryDeliveryState } from "@t3tools/contracts/projectMemory";
 import type {
   ProviderAdapterV2AppContextEntry,
   ProviderAdapterTurnMessage,

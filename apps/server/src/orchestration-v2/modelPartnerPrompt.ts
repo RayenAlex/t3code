@@ -1,8 +1,8 @@
 import {
   isModelPartnerEligibleThread,
   type ModelPartnerRoleTarget,
-  type OrchestrationV2AppThread,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelPartner";
+import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import type {
   ModelPartnerAvailability,
   ModelPartnerUnavailableReason,

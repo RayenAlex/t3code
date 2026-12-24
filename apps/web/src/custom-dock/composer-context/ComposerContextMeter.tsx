@@ -1,5 +1,7 @@
 import { resolvePendingHandoff } from "@t3tools/client-runtime/handoff";
-import type { ModelSelection, ScopedThreadRef, ServerProvider } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { useGT, useLocale } from "gt-react";
 import { useState } from "react";
 

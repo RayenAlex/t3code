@@ -1,14 +1,9 @@
-import {
-  WS_METHODS,
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  EnvironmentId,
-  ProviderInstanceId,
-  UsageDay,
-  type ServerConfig,
-  type ServerConfigStreamEvent,
-  type UsageSummary,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerConfig, ServerConfigStreamEvent } from "@t3tools/contracts/server";
+import { UsageDay, type UsageSummary } from "@t3tools/contracts/usage";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -19,13 +14,32 @@ import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import * as RpcClientError from "effect/rpc/RpcClientError";
+import * as Socket from "effect/socket/Socket";
+
+import {
+  diagnosticsHistorySinceTimestamp,
+  hydrateUsageSummary,
+  isLegacyUpdateHandoffLoss,
+  matchesServerUpdateReadyEvent,
+  mergeIncrementalDiagnosticsBuckets,
+  nudgeReconnectDuringUpdateRestart,
+  resolveServerUpdateProgressResult,
+  serverUpdateStateAtom,
+  validateServerUpdateReadyEvent,
+  waitForDesktopUpdateTarget,
+  createServerEnvironmentAtoms,
+} from "./server.ts";
+import {
+  recordFetchedWorkspaceSnapshot,
+  resolveServerConfigValue,
+  withFetchedWorkspaceSnapshots,
+} from "./environmentServers.ts";
 import * as Deferred from "effect/Deferred";
 import * as Layer from "effect/Layer";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { Atom, AtomRegistry } from "effect/reactivity";
-import { RpcClientError } from "effect/rpc";
-import * as Socket from "effect/socket/Socket";
-
+import * as Atom from "effect/reactivity/Atom";
 import {
   AVAILABLE_CONNECTION_STATE,
   PrimaryConnectionTarget,
@@ -39,26 +53,8 @@ import * as RpcHttp from "../rpc/http.ts";
 import * as Persistence from "../platform/persistence.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
 import type { RpcSession } from "../rpc/session.ts";
-import {
-  createServerEnvironmentAtoms,
-  diagnosticsHistorySinceTimestamp,
-  hydrateUsageSummary,
-  isLegacyUpdateHandoffLoss,
-  matchesServerUpdateReadyEvent,
-  mergeIncrementalDiagnosticsBuckets,
-  nudgeReconnectDuringUpdateRestart,
-  resolveServerUpdateProgressResult,
-  serverUpdateStateAtom,
-  validateServerUpdateReadyEvent,
-  waitForDesktopUpdateTarget,
-} from "./server.ts";
 import { runAtomCommand } from "./runtime.ts";
 import { createEnvironmentSessionAtoms } from "./session.ts";
-import {
-  recordFetchedWorkspaceSnapshot,
-  resolveServerConfigValue,
-  withFetchedWorkspaceSnapshots,
-} from "./environmentServers.ts";
 
 const CONFIG = {
   availableEditors: [],

@@ -1,13 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { assert, it } from "@effect/vitest";
+import { EventId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EventId,
   ModelPartnerPresetId,
-  type OrchestrationV2ThreadShellSnapshot,
-  ProviderInstanceId,
   type ThreadModelPartnerBinding,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelPartner";
+import type { OrchestrationV2ThreadShellSnapshot } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";

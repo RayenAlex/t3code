@@ -1,6 +1,5 @@
 import {
   PROJECT_MEMORY_CATEGORIES,
-  type ProjectId,
   type ProjectMemoryArchiveReason,
   type ProjectMemoryCategory,
   type ProjectMemoryCategoryCounts,
@@ -8,7 +7,8 @@ import {
   type ProjectMemoryEntry,
   type ProjectMemoryMode,
   type ProjectMemoryProvenanceKind,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { msg, type Msg } from "gt-react";
 
 export type ProjectMemoryFilterTab = ProjectMemoryCategory | "ARCHIVE";

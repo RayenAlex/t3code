@@ -16,19 +16,19 @@ import {
   resolveDefaultModelPartnerId,
   resolveEffectiveModelPartnerPreset,
 } from "@t3tools/shared/projectSettings";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   isModelPartnerEligibleThread,
   type ModelPartnerPreset,
   type ModelPartnerPresetId,
-  type ModelSelection,
-  type ProjectId,
-  resolveProjectProviderInstanceEnabled,
-  type ServerProvider,
-  type ServerSettings,
-  type ThreadId,
   type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  resolveProjectProviderInstanceEnabled,
+  type ServerSettings,
+} from "@t3tools/contracts/settings";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import { getLocale, type M, msg } from "gt-react-native";
 
 /** What a picker lists: the environment's providers, and its rows, each naming its model as it shows it. */

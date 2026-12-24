@@ -1,14 +1,11 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import {
-  IssueTrackerKind,
-  type OrchestrationProjectShell,
-  ProjectId,
-  type PullRequestActionInput,
-  type PullRequestDetail,
-  type RepositoryIdentity,
-  SourceControlProviderKind,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { RepositoryIdentity } from "@t3tools/contracts/environment";
+import { IssueTrackerKind } from "@t3tools/contracts/issue";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
+import type { PullRequestActionInput, PullRequestDetail } from "@t3tools/contracts/pullRequest";
 import type {
   IssueTrackerApi,
   TrackerIssueDetail,
@@ -17,22 +14,22 @@ import type { ProviderChangeRequestDetail } from "@t3tools/source-control-core/s
 import { fakePullRequestProvider } from "@t3tools/source-control-testing/fakeSourceControlDriver";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 
-import { pullRequestServiceTestLayer } from "../../testkit/PullRequestFixtures.ts";
 import { makePullRequestServiceHarness } from "../../testkit/PullRequestServiceHarness.ts";
 import * as IssueService from "../issue/IssueService.ts";
 import * as IssueTrackerRegistry from "../issue/IssueTrackerRegistry.ts";
 import * as IssueTrackerBindings from "../persistence/IssueTrackerBindings.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProjectService from "../project/ProjectService.ts";
-import * as ForgeApi from "./forgeApi.ts";
 import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolver.ts";
 import { StepReferences } from "./runReferences.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
 import type { ReferenceInput } from "./WorkflowStore.ts";
+import * as Exit from "effect/Exit";
+import { pullRequestServiceTestLayer } from "../../testkit/PullRequestFixtures.ts";
+import * as ForgeApi from "./forgeApi.ts";
 
 const projectId = ProjectId.make("project-1");
 const TIMESTAMP = "2026-07-01T00:00:00.000Z";

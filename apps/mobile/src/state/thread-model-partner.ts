@@ -5,11 +5,8 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { modelPartnerBindingsEqual } from "@t3tools/shared/model";
-import {
-  type EnvironmentId,
-  type ThreadId,
-  type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
 
 import * as Dialog from "../components/ui/Dialog";
 import { type M, msg } from "gt-react-native";

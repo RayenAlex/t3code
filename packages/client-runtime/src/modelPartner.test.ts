@@ -2,17 +2,19 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
-  type ModelPartnerPreset,
-  ModelPartnerPresetId,
-  type ModelPartnerRoleTarget,
-  type ModelSelection,
-  type OrchestrationV2Subagent,
-  ProviderInstanceId,
   RunId,
   ScheduledTaskId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  type ModelPartnerPreset,
+  ModelPartnerPresetId,
+  type ModelPartnerRoleTarget,
   type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";

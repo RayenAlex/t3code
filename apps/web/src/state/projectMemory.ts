@@ -3,7 +3,7 @@ import type {
   ProjectMemoryAccessDenialReason,
   ProjectMemoryCategory,
   ProjectMemoryMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import { msg, type Msg } from "gt-react";
 
 import { connectionAtomRuntime } from "../connection/runtime";

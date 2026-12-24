@@ -15,13 +15,11 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as Context from "effect/Context";
 import * as NetAddress from "effect/net/NetAddress";
-import {
-  FetchHttpClient,
-  HttpClient,
-  HttpClientResponse,
-  HttpServer,
-  HttpServerResponse,
-} from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
+import * as HttpServer from "effect/http/HttpServer";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 import * as AgyMonitorService from "./AgyMonitorService.ts";
 

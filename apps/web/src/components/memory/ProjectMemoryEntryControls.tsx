@@ -1,4 +1,7 @@
-import type { ProjectMemoryArchivedEntry, ProjectMemoryEntryId } from "@t3tools/contracts";
+import type {
+  ProjectMemoryArchivedEntry,
+  ProjectMemoryEntryId,
+} from "@t3tools/contracts/projectMemory";
 import { T, useGT } from "gt-react";
 import { ArchiveRestoreIcon, LockIcon, PinIcon } from "lucide-react";
 

@@ -1,18 +1,13 @@
-import {
-  USER_MEMORY_MODE_LABELS,
-  USER_MEMORY_MODE_OPTIONS,
-} from "@t3tools/client-runtime/project-memory";
 import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-labels";
+import type { WorktreeSubmodules } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import {
-  DEFAULT_SERVER_SETTINGS,
   DEFAULT_USER_MEMORY_MODE,
-  ModelPartnerPresetId,
-  type ModelSelection,
   USER_MEMORY_MODES,
   type UserMemoryMode,
-  type WorktreeSubmodules,
-} from "@t3tools/contracts";
-import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
+} from "@t3tools/contracts/userMemory";
+import { ModelPartnerPresetId } from "@t3tools/contracts/modelPartner";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useNavigate } from "@tanstack/react-router";
@@ -40,8 +35,6 @@ import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
 import { resolveDefaultModelSettingsPresentation } from "./ProjectDefaultsSettings.logic";
 import type { ProjectSettingsCategory } from "./ProjectSettingsPanel";
-import { ModelPartnerPresetsList } from "./ModelPartnerSettingsSection";
-import { commonModelPartnerPresets } from "../chat/modelPartner.logic";
 import { ProjectSourceControlAccountRow } from "./SourceControlAccountSettings";
 import { useSearchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -56,9 +49,16 @@ import {
   useScopedSettings,
   useScopedSettingsMixed,
   useScopedSettingSource,
-  useScopedSettingsWriteAllowed,
   useUpdateScopedSettings,
+  useScopedSettingsWriteAllowed,
 } from "./useScopedSettings";
+import {
+  USER_MEMORY_MODE_LABELS,
+  USER_MEMORY_MODE_OPTIONS,
+} from "@t3tools/client-runtime/project-memory";
+import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
+import { ModelPartnerPresetsList } from "./ModelPartnerSettingsSection";
+import { commonModelPartnerPresets } from "../chat/modelPartner.logic";
 
 // No preset can carry this value, so it cannot collide with a preset's id in the picker.
 const SOLO_PARTNER_VALUE = "\u0000solo";
@@ -153,7 +153,11 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
     ? resolveProjectSettings(target.settings, null, null, null).settings
     : null;
 
-  const modelDisabledReason = useScopedModelDisabledReason(settings, entries);
+  const modelDisabledReason = useScopedModelDisabledReason(
+    "defaultModelSelection",
+    settings,
+    entries,
+  );
   const effortDisabledReason = selection
     ? modelDisabledReason(selection.instanceId, selection.model)
     : null;

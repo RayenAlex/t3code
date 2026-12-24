@@ -1,8 +1,5 @@
-import {
-  OrchestratorMcpFailure,
-  type ProjectMemoryEntry,
-  type ProjectMemoryError,
-} from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { ProjectMemoryEntry, ProjectMemoryError } from "@t3tools/contracts/projectMemory";
 import * as Effect from "effect/Effect";
 
 import * as ProjectMemoryAccessPolicy from "../../../projectMemory/ProjectMemoryAccessPolicy.ts";

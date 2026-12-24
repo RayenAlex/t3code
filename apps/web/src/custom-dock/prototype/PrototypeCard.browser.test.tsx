@@ -1,11 +1,6 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  EnvironmentId,
-  RunId,
-  ThreadId,
-  TurnItemId,
-  type OrchestrationV2ProjectedTurnItem,
-} from "@t3tools/contracts";
+import { EnvironmentId, RunId, ThreadId, TurnItemId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 import { Fragment, StrictMode, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";

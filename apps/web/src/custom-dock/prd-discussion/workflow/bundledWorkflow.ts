@@ -1,6 +1,9 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
-import type { WorkflowDefinitionFiles, WorkflowDefinitionProblem } from "@t3tools/contracts";
+import type {
+  WorkflowDefinitionFiles,
+  WorkflowDefinitionProblem,
+} from "@t3tools/contracts/workflow";
 import { diffArrays } from "diff";
 import domesticChecklistPromptMd from "../steward/prompts/domestic-checklist.md?raw";
 import domesticExploratoryPromptMd from "../steward/prompts/domestic-exploratory.md?raw";

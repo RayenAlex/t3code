@@ -1,6 +1,3 @@
-import { USER_MEMORY_MODE_OPTIONS } from "@t3tools/client-runtime/project-memory";
-import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
-import { useAtomValue } from "@effect/atom-react";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -9,27 +6,26 @@ import {
   supportsSharedSettingsSync,
 } from "@t3tools/client-runtime/state/shared-settings";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/environment";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import {
   type AgentFeedbackMode,
-  AuthSettingsWriteScope,
-  isManagedSettingPath,
+  type ProjectScopedServerSettingKey,
+  type ResponseStreamingMode,
+  type ServerSettings,
+  type ServerSettingsPatch,
   codexMcpToolApprovalKey,
   BranchNamingMode,
   DEFAULT_SERVER_SETTINGS,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
-  type ModelPartnerPresetId,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
-  type EnvironmentId,
-  type ProjectScopedServerSettingKey,
-  type ResponseStreamingMode,
-  type RuntimeMode,
-  type ServerSettings,
-  type ServerSettingsPatch,
-  type ThreadEnvMode,
-  type UserMemoryMode,
-  type WorktreeSubmodules,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import type { ModelPartnerPresetId } from "@t3tools/contracts/modelPartner";
+import type { UserMemoryMode } from "@t3tools/contracts/userMemory";
 import { msg, part, plural, type Msg } from "gt-i18n";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
@@ -37,12 +33,6 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
-import {
-  commonModelPartnerPresets,
-  modelPartnerSummary,
-  type ModelPartnerCatalog,
-} from "../modelPicker/modelPartner.logic.ts";
-import { buildModelOptions } from "../modelPicker/modelOptions.ts";
 import type { ServerSettingsPage, SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
@@ -57,7 +47,7 @@ import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { prompt } from "../../ui/uikit.ts";
-import { ChoiceRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
+import { ChoiceRow, Note, SETTINGS_SECTION_GAP, SettingsPage, ToggleRow } from "./controls.tsx";
 import {
   type SettingsTarget,
   useSettingsEnvironmentMenu,
@@ -73,7 +63,17 @@ import {
   type ScopedMobileSettingsTarget,
   uniformMobileSetting,
 } from "./scopedServerSettings.ts";
+import { DatabaseStorageNotice } from "./DatabaseStorageNotice.tsx";
 import { SourceControlSections } from "./SourceControlScreens.tsx";
+import { USER_MEMORY_MODE_OPTIONS } from "@t3tools/client-runtime/project-memory";
+import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
+import { useAtomValue } from "@effect/atom-react";
+import {
+  commonModelPartnerPresets,
+  modelPartnerSummary,
+  type ModelPartnerCatalog,
+} from "../modelPicker/modelPartner.logic.ts";
+import { buildModelOptions } from "../modelPicker/modelOptions.ts";
 
 export const SERVER_SETTINGS_TITLES: Record<ServerSettingsPage, string | Msg> = {
   threads: msg({ context: "settings page title" })`Threads`,
@@ -1118,7 +1118,14 @@ function MaintenanceSections(props: {
         (entry) => entry.serverConfig.environment.capabilities.agentFeedback === true,
       );
   return (
-    <>
+    <View layout={{ gap: SETTINGS_SECTION_GAP }}>
+      {props.projectSelected ? null : (
+        <DatabaseStorageNotice
+          targets={props.targets.filter(
+            (target) => target.serverConfig.environment.capabilities.databaseStorage === true,
+          )}
+        />
+      )}
       {props.projectSelected ? null : (
         <GroupedSection title={m(msg("Manage environments"))}>
           {props.targets.map((target) => (
@@ -1174,7 +1181,7 @@ function MaintenanceSections(props: {
           )}
         </Note>
       )}
-    </>
+    </View>
   );
 }
 

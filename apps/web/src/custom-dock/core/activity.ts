@@ -1,5 +1,6 @@
 import type { ThreadStructure, ThreadStructureTurnItem } from "@t3tools/client-runtime/state/shell";
-import type { OrchestrationV2RemoteTaskChild, ScopedThreadRef } from "@t3tools/contracts";
+import type { OrchestrationV2RemoteTaskChild } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 
 import type { ActivitySnapshot } from "../host/types";
 import {

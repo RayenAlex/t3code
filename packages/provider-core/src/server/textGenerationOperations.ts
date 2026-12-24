@@ -1,32 +1,30 @@
-import * as Cause from "effect/Cause";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
-import {
-  type ChatAttachment,
-  type ModelSelection,
-  ProjectMemoryEntryId,
-  TextGenerationError,
-} from "@t3tools/contracts";
+import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
+import { TextGenerationError } from "@t3tools/contracts/git";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProjectMemoryEntryId } from "@t3tools/contracts/projectMemory";
 import { formatGeneratedBranchName, sanitizeFeatureBranchName } from "@t3tools/shared/git";
 import { extractJsonObject } from "@t3tools/shared/schemaJson";
 
-import type { ProjectMemoryExtractedCandidate, ProviderTextGeneration } from "./textGeneration.ts";
+import type { ProviderTextGeneration, ProjectMemoryExtractedCandidate } from "./textGeneration.ts";
 import {
   buildBranchNamePrompt,
   buildCommitMessagePrompt,
   buildPrContentPrompt,
-  buildProjectMemoryExtractionPrompt,
   buildReviewGuidePrompt,
   buildThreadTitlePrompt,
+  buildProjectMemoryExtractionPrompt,
 } from "./textGenerationPrompts.ts";
 import {
   sanitizeCommitSubject,
   sanitizePrTitle,
   sanitizeThreadTitle,
 } from "./textGenerationUtils.ts";
+import * as Cause from "effect/Cause";
+import * as Schedule from "effect/Schedule";
 
 export const TranscriptionPostProcessingOutput = Schema.Struct({ transcription: Schema.String });
 

@@ -1,4 +1,4 @@
-import { UsageTokenTotals } from "@t3tools/contracts";
+import { UsageTokenTotals } from "@t3tools/contracts/usage";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import {
   tokenCount,

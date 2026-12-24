@@ -1,5 +1,6 @@
 import { threadKey } from "@t3tools/client-runtime/state/entities";
-import type { MagpieGlmQuotaInput, ScopedThreadRef } from "@t3tools/contracts";
+import type { MagpieGlmQuotaInput } from "@t3tools/contracts/magpieGlmQuota";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { createStore } from "zustand/vanilla";
 
 const selections = createStore<ReadonlyMap<string, MagpieGlmQuotaInput>>(() => new Map());

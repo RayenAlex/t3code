@@ -2,7 +2,7 @@ import {
   type ModelPartnerPreset,
   ModelPartnerPresetId,
   type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelPartner";
 import { mSource } from "gt-react";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";

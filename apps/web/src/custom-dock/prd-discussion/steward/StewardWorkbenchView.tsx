@@ -1,4 +1,5 @@
-import type { EnvironmentId, ProjectId, WorkflowQuestion, WorkflowRun } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 import {
   AlertTriangle,
   ArrowUpRight,

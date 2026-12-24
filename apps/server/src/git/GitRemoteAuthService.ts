@@ -2,10 +2,10 @@ import {
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   type AuthEnvironmentScope,
-  type AuthSessionId,
+} from "@t3tools/contracts/auth";
+import type { AuthSessionId } from "@t3tools/contracts/baseSchemas";
+import {
   GitCommandError,
-  type GitPanelApplyInput,
-  type GitPanelApplyResult,
   type GitRemoteAuthCancelInput,
   type GitRemoteAuthCancelResult,
   type GitRemoteAuthCredentialSaveStatus,
@@ -16,7 +16,8 @@ import {
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
   type VcsPullResult,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/git";
+import type { GitPanelApplyInput, GitPanelApplyResult } from "@t3tools/contracts/gitCommitPanel";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

@@ -4,31 +4,33 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   CommandId,
   EventId,
-  GUEST_HISTORY_ROUTE,
-  GUEST_MESSAGE_MAX_LENGTH,
-  GUEST_ROUTE_PREFIX,
-  GUEST_SHARE_PARAM,
-  GuestStreamEvent,
   MessageId,
-  OrchestrationV2ThreadHistoryPage,
-  type OrchestrationV2TurnItem,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ThreadId,
   TurnItemId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  GUEST_HISTORY_ROUTE,
+  GUEST_ROUTE_PREFIX,
+  GUEST_SHARE_PARAM,
   guestSessionCookieName,
-} from "@t3tools/contracts";
+  GUEST_MESSAGE_MAX_LENGTH,
+} from "@t3tools/contracts/guestShare";
+import { GuestStreamEvent } from "@t3tools/contracts/guestStream";
+import {
+  OrchestrationV2ThreadHistoryPage,
+  type OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as RelayClient from "@t3tools/shared/relayClient";
 import { assert, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { HttpRouter, HttpServerRequest } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
 
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -47,10 +49,12 @@ import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as DocumentText from "../provider/DocumentText.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
 import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as GuestShareService from "./GuestShareService.ts";
 import * as GuestHttp from "./http.ts";
+import * as Exit from "effect/Exit";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as ProjectMemoryAccessPolicy from "../projectMemory/ProjectMemoryAccessPolicy.ts";
 
 it.effect("keeps a JSON file a guest attaches as a file, not a form field", () =>
   Effect.gen(function* () {
@@ -194,6 +198,7 @@ const makeLayerGuest = () => {
           hostname: "env.t3.test",
           origin: null,
           protocol: "http2",
+          connectedOrConfiguredAt: Effect.succeed(0),
         }),
       }),
     ),

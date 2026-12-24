@@ -1,14 +1,15 @@
 import {
   AuthEnvironmentScopes,
   AuthOrchestrationOperateScope,
-  AuthSessionId,
   AuthSourceControlWriteScope,
+} from "@t3tools/contracts/auth";
+import {
+  AuthSessionId,
   IsoDateTime,
   ProjectId,
-  type PullRequestDetail,
-  PullRequestMergeMethod,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { type PullRequestDetail, PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";

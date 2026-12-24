@@ -4,7 +4,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
-import { type AssetResource, type EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { AssetResource } from "@t3tools/contracts/assets";
+import { type EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { useLocale } from "gt-react";
 import {
   AlertTriangle,

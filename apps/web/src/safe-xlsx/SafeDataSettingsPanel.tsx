@@ -1,16 +1,17 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
 import {
-  AuthSettingsWriteScope,
   DEFAULT_SAFE_DATA_SETTINGS,
-  type EnvironmentId,
   type SafeDataConnectionsListResponse,
   type SafeDataHealthResponse,
   type SafeDataSettingsPatch,
   type SafeDataTier,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/safeData";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, Var } from "gt-react";
 import { CheckIcon, RefreshCwIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
 import { useState } from "react";

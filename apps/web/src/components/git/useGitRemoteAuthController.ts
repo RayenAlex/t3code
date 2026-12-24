@@ -1,13 +1,12 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { invalidateVcsRefs } from "@t3tools/client-runtime/state/git";
-import {
-  AuthSettingsWriteScope,
-  AuthSourceControlWriteScope,
-  type EnvironmentId,
-  type GitCommandError,
-  type GitRemoteAuthCredentialSaveStatus,
-  type GitRemoteAuthResumeResult,
-} from "@t3tools/contracts";
+import { AuthSettingsWriteScope, AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  GitCommandError,
+  GitRemoteAuthCredentialSaveStatus,
+  GitRemoteAuthResumeResult,
+} from "@t3tools/contracts/git";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import { useContext, useRef, useState } from "react";

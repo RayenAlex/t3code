@@ -2,7 +2,7 @@ import {
   DEFAULT_SAFE_DATA_SETTINGS,
   isProtectedSpreadsheetFile,
   type SafeDataSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/safeData";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 

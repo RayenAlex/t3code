@@ -4,8 +4,8 @@ import type {
   ProjectMemoryEntryId,
   ProjectMemoryFrozenSnapshot,
   ProjectMemoryMode,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { ThreadId } from "@t3tools/contracts/baseSchemas";
 import { part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,

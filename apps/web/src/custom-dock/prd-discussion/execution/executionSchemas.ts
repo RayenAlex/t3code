@@ -1,4 +1,4 @@
-import type { WorkflowQuestion, WorkflowRunDetail } from "@t3tools/contracts";
+import type { WorkflowQuestion, WorkflowRunDetail } from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 

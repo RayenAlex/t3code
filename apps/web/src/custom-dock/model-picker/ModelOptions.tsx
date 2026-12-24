@@ -3,7 +3,7 @@ import {
   isReasoningSelect,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
-import type { ProviderOptionDescriptor } from "@t3tools/contracts";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { useMessages } from "gt-react";
 import { WorkflowIcon, ZapIcon } from "lucide-react";

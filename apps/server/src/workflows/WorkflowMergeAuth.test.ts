@@ -5,15 +5,15 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthSessionId,
   AuthSourceControlWriteScope,
-  ProjectId,
-  type PullRequestActionInput,
-  type PullRequestCheck,
-  type PullRequestDetail,
-  SourceControlProviderKind,
-  TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/auth";
+import { AuthSessionId, ProjectId, TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import type {
+  PullRequestActionInput,
+  PullRequestCheck,
+  PullRequestDetail,
+} from "@t3tools/contracts/pullRequest";
+import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";

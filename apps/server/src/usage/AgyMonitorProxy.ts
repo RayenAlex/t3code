@@ -1,6 +1,7 @@
-import { AGY_MONITOR_PROXY_PREFIX } from "@t3tools/contracts";
+import { AGY_MONITOR_PROXY_PREFIX } from "@t3tools/contracts/agyMonitor";
 import * as Effect from "effect/Effect";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
 const SAME_ORIGIN_UI_DISABLED_HEADERS = {
   "cache-control": "no-store",

@@ -1,9 +1,5 @@
-import {
-  EnvironmentId,
-  type WorkflowQuestion,
-  type WorkflowRun,
-  type WorkflowRunDetail,
-} from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRun, WorkflowRunDetail } from "@t3tools/contracts/workflow";
 import { describe, expect, it } from "vite-plus/test";
 
 import {

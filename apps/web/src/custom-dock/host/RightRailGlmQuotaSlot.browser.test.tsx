@@ -1,4 +1,6 @@
-import { EnvironmentId, ProviderInstanceId, type MagpieGlmQuota } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { MagpieGlmQuota } from "@t3tools/contracts/magpieGlmQuota";
 import { expect, it, vi } from "vite-plus/test";
 import stylesheet from "~/index.css?inline";
 

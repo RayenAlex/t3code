@@ -4,7 +4,7 @@ import type {
   GitRemoteAuthMetadata,
   GitRemoteAuthPermitError,
   GitRemoteAuthProviderHint,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/git";
 import { normalizeHostname } from "@t3tools/shared/hostClassification";
 import * as Cause from "effect/Cause";
 import { mSource, msg } from "gt-react";

@@ -1,5 +1,5 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
-import { htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { htmlRenderFitHeight } from "@t3tools/shared/htmlRender";
 import {
   Maximize2Icon,
   MessageSquareTextIcon,
@@ -235,7 +235,7 @@ function PrototypeStudioSession({
 
   const layoutFor = (variant: PrototypeVariant) => {
     const availableWidth = Math.max(rawAvailWidth - STAGE_CHROME_PX, 1);
-    const estimatedHeight = htmlRenderFrameHeight(
+    const estimatedHeight = htmlRenderFitHeight(
       variant.htmlRender,
       availableWidth,
       measuredHeights[`${variant.id}:${viewport}`],

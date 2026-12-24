@@ -1,4 +1,4 @@
-import { AGY_MONITOR_DEFAULT_PORT } from "@t3tools/contracts";
+import { AGY_MONITOR_DEFAULT_PORT } from "@t3tools/contracts/agyMonitor";
 import * as Schema from "effect/Schema";
 import { createStore } from "zustand/vanilla";
 

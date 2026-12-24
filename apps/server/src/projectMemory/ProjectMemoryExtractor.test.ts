@@ -3,25 +3,24 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
-  DEFAULT_TEXT_GENERATION_MODEL,
-  type ModelSelection,
+  type ServerSettings as ServerSettingsShape,
+} from "@t3tools/contracts/settings";
+import { DEFAULT_TEXT_GENERATION_MODEL } from "@t3tools/contracts/model";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
   PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES,
   PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES,
   PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS,
   PROJECT_MEMORY_MAX_RELATED_PATHS_PER_ENTRY,
   PROJECT_MEMORY_MAX_TAGS_PER_ENTRY,
-  ProjectId,
   ProjectMemoryEntryId,
   ProjectMemoryError,
-  ProviderDriverKind,
-  ProviderInstanceId,
-  RunId,
-  type ServerProvider,
-  type ServerSettings as ServerSettingsShape,
-  TextGenerationError,
-  ThreadId,
   utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import { ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
@@ -42,7 +41,7 @@ import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as SqlClient from "effect/sql/SqlClient";

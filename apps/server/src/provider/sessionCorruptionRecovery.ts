@@ -1,4 +1,5 @@
-import type { OrchestrationV2ProviderFailure, ProviderDriverKind } from "@t3tools/contracts";
+import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts/orchestrationV2";
+import type { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 
 import { classifyCodexManagedError } from "./CodexManagedErrors.ts";
 

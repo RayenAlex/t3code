@@ -1,6 +1,8 @@
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as Effect from "effect/Effect";
-import { HttpBody, HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 function parseCredentialAttrs(stdinText: string): Record<string, string> {
   const attrs: Record<string, string> = {};

@@ -15,7 +15,7 @@ import {
   DEFAULT_PROJECT_MEMORY_MODE,
   PROJECT_MEMORY_MODES,
   type ProjectMemoryMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { RotateCcwIcon, Trash2Icon } from "lucide-react";

@@ -4,20 +4,22 @@ import { assert, it } from "@effect/vitest";
 import {
   CommandId,
   EnvironmentId,
+  ProjectId,
+  ProviderThreadId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   PROJECT_MEMORY_MAX_ACTIVE_ENTRIES,
   PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES,
   PROJECT_MEMORY_MAX_ARCHIVED_ENTRIES,
   PROJECT_MEMORY_MAX_DELETES_PER_RUN,
   PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN,
   PROJECT_MEMORY_MAX_PINNED_ENTRIES,
-  ProjectId,
   ProjectMemoryEntryId,
-  ProviderInstanceId,
-  ProviderThreadId,
-  RunId,
-  ThreadId,
   parseProjectMemorySnapshotEntryPreviews,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -25,7 +27,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
-import { TestClock } from "effect/testing";
+import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";

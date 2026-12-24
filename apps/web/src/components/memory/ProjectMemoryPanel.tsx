@@ -14,15 +14,14 @@ import {
 import {
   DEFAULT_PROJECT_MEMORY_MODE,
   PROJECT_MEMORY_MODES,
-  type EnvironmentId,
-  type ProjectId,
   type ProjectMemoryEntry,
   type ProjectMemoryEntryId,
   type ProjectMemoryImportStrategy,
   type ProjectMemoryMode,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+} from "@t3tools/contracts/projectMemory";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import * as Atom from "effect/reactivity/Atom";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { BookMarkedIcon, LockIcon, NetworkIcon } from "lucide-react";
 import { useState } from "react";

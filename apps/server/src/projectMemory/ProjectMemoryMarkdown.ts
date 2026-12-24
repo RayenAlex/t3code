@@ -1,9 +1,8 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 
+import type { EnvironmentId, IsoDateTime, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
-  type IsoDateTime,
   PROJECT_MEMORY_CATEGORIES,
   PROJECT_MEMORY_MAX_ACTIVE_ENTRIES,
   PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES,
@@ -17,7 +16,6 @@ import {
   PROJECT_MEMORY_MAX_RELATED_PATH_CHARS,
   PROJECT_MEMORY_MAX_TAGS_PER_ENTRY,
   PROJECT_MEMORY_MAX_TAG_CHARS,
-  type ProjectId,
   type ProjectMemoryActiveEntry,
   ProjectMemoryArchiveReason,
   type ProjectMemoryCategory,
@@ -25,7 +23,7 @@ import {
   ProjectMemoryError,
   type ProjectMemoryFileAnchor,
   utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";

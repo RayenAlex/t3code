@@ -1,8 +1,6 @@
-import {
-  magpieGatewayOrigin,
-  type EnvironmentId,
-  type MagpieGlmQuotaSettings as QuotaSettings,
-} from "@t3tools/contracts";
+import { magpieGatewayOrigin } from "@t3tools/contracts/magpieGlmQuota";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { MagpieGlmQuotaSettings as QuotaSettings } from "@t3tools/contracts/settings";
 import { T, useGT } from "gt-react";
 import { useId, useState } from "react";
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";

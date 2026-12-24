@@ -1,17 +1,13 @@
-import {
-  CommandId,
-  MessageId,
-  type ModelPartnerPreset,
-  type ModelPartnerPresetId,
-  type ModelSelection,
-  type OrchestrationV2DomainEvent,
-  type OrchestrationV2StoredEvent,
-  type ProjectSettingsOverrides,
-  ProjectId,
-  ProviderInstanceId,
-  type ServerProvider,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { CommandId, MessageId, ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2DomainEvent,
+  OrchestrationV2StoredEvent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ModelPartnerPreset, ModelPartnerPresetId } from "@t3tools/contracts/modelPartner";
+import type { ProjectSettingsOverrides } from "@t3tools/contracts/settings";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import * as Quiescence from "@t3tools/shared/Quiescence";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -29,8 +25,6 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
-import * as providerRegistryMock from "../../src/provider/testUtils/providerRegistryMock.ts";
-import * as ServerSettingsService from "../../src/serverSettings.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
@@ -44,6 +38,7 @@ import { describeStep, renderReport, StepFailed, type StepReport, StoryFailure }
 import type { Step, Steps } from "./Step.ts";
 import * as StubAdapter from "./StubAdapter.ts";
 import { type CommandContext, projectionOf } from "./ThreadCommands.ts";
+import * as providerRegistryMock from "../../src/provider/testUtils/providerRegistryMock.ts";
 
 /** Real time a step may take before the story fails with a report instead of hanging. */
 const STEP_TIMEOUT = "5 seconds";
@@ -398,7 +393,7 @@ const run = Effect.fn("Story.run")(function* (
       case "Settings": {
         const current = yield* Context.get(
           runtime,
-          ServerSettingsService.ServerSettingsService,
+          ProviderReplayHarness.ReplayServerSettings,
         ).getSettings.pipe(Effect.orDie);
         return yield* Effect.try({
           try: () => step.check(current),

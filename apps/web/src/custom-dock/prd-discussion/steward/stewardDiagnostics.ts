@@ -1,10 +1,5 @@
-import {
-  EnvironmentId,
-  ThreadId,
-  type StewardStatus,
-  type WorkflowRun,
-  type WorkflowStep,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { StewardStatus, WorkflowRun, WorkflowStep } from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type { useGT } from "gt-react";

@@ -1,5 +1,8 @@
 import type { ThreadStructure, ThreadStructureTurnItem } from "@t3tools/client-runtime/state/shell";
-import type { OrchestrationV2Run, OrchestrationV2RuntimeRequest } from "@t3tools/contracts";
+import type {
+  OrchestrationV2Run,
+  OrchestrationV2RuntimeRequest,
+} from "@t3tools/contracts/orchestrationV2";
 import * as DateTime from "effect/DateTime";
 
 export function timestampMs(

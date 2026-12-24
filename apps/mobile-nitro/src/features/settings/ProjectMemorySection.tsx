@@ -16,10 +16,11 @@ import {
   DEFAULT_PROJECT_MEMORY_MODE,
   PROJECT_MEMORY_MODES,
   type ProjectMemoryMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import { useState } from "react";
 import { useNavigation } from "nitro-ui-navigation";

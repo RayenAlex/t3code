@@ -5,7 +5,7 @@ import {
   type AgyMonitorStatus,
   type AgyMonitorStatusInput,
   type AgyMonitorStopInput,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agyMonitor";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { waitForHttpReady } from "@t3tools/shared/httpReadiness";
 import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
@@ -19,7 +19,8 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
-import { HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 

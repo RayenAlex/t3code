@@ -1,13 +1,12 @@
 import { isStewardControlSupported } from "@t3tools/client-runtime/workflows";
-import {
-  EnvironmentId,
-  ThreadId,
-  type StewardStatus,
-  type WorkflowQuestion,
-  type WorkflowRun,
-  type WorkflowRunDetail,
-  type WorkflowStep,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  StewardStatus,
+  WorkflowQuestion,
+  WorkflowRun,
+  WorkflowRunDetail,
+  WorkflowStep,
+} from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 
 import { useEnvironmentQuery } from "../../../state/query";

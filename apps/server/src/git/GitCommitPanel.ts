@@ -14,7 +14,6 @@ import {
   GIT_PANEL_LOG_LIMIT,
   GIT_PANEL_MAX_COMMIT_MESSAGE_LENGTH,
   GIT_PANEL_MAX_PATHS,
-  GitCommandError,
   type GitPanelApplyInput,
   type GitPanelApplyResult,
   type GitPanelDiff,
@@ -23,7 +22,8 @@ import {
   type GitPanelLogInput,
   type GitPanelSnapshot,
   type GitPanelTarget,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/gitCommitPanel";
+import { GitCommandError } from "@t3tools/contracts/git";
 
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import * as KnownWorkspaces from "../workspace/KnownWorkspaces.ts";

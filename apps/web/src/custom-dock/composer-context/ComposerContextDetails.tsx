@@ -1,7 +1,8 @@
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type { OrchestrationV2Subagent, ScopedThreadRef } from "@t3tools/contracts";
+import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react";
 import { ArrowUpRight, Bot } from "lucide-react";
 

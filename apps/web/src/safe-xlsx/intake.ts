@@ -1,9 +1,9 @@
 import {
   isProtectedSpreadsheetFile,
   isSafeIngestSupportedSpreadsheetFile,
-  type EnvironmentId,
   type SafeDataSettings,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/safeData";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { mSource as m, msg } from "gt-react";
 
 import { toastManager } from "~/components/ui/toast";

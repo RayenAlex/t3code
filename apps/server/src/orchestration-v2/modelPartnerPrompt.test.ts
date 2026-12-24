@@ -1,13 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  EnvironmentId,
   ModelPartnerPresetId,
-  type OrchestrationV2AppThreadLineage,
-  ProviderInstanceId,
   type ModelPartnerRoleTarget,
-  ThreadId,
   type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/modelPartner";
+import type { OrchestrationV2AppThreadLineage } from "@t3tools/contracts/orchestrationV2";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ModelPartnerUnavailableReason } from "@t3tools/shared/model";
 
 import {

@@ -1,24 +1,20 @@
-import {
-  DEFAULT_SERVER_SETTINGS,
-  type ModelPartnerPreset,
-  ModelPartnerPresetId,
-  ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import { ProjectId } from "@t3tools/contracts/baseSchemas";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { type ModelPartnerPreset, ModelPartnerPresetId } from "@t3tools/contracts/modelPartner";
 import { describe, expect, it } from "vite-plus/test";
 import { createModelSelection } from "./model.ts";
 import {
   clearProjectSettingsOverrides,
   hasProjectSettingsOverrides,
-  resolveDefaultModelPartnerId,
-  resolveEffectiveModelPartnerPreset,
   resolveNewThreadEnvMode,
-  resolveProjectMemoryMode,
   resolveProjectSettings,
   resolveSendEnvMode,
-  resolveUserMemoryMode,
   resolveWorktreeCleanup,
+  resolveDefaultModelPartnerId,
+  resolveEffectiveModelPartnerPreset,
+  resolveProjectMemoryMode,
+  resolveUserMemoryMode,
 } from "./projectSettings.ts";
 import { applyServerSettingsPatch } from "./serverSettings.ts";
 

@@ -1,12 +1,12 @@
 import { RegistryContext } from "@effect/atom-react";
-import {
-  AuthSourceControlWriteScope,
-  type EnvironmentId,
-  type GitPanelApplyInput,
-  type GitPanelSnapshot,
-  type GitPanelTarget,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  GitPanelApplyInput,
+  GitPanelSnapshot,
+  GitPanelTarget,
+} from "@t3tools/contracts/gitCommitPanel";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMessages } from "gt-react";
 import {
   AlertTriangleIcon,

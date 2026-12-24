@@ -1,9 +1,6 @@
 import type * as EffectAcpSchema from "effect-acp/compat";
-import {
-  type ModelCapabilities,
-  type ProviderOptionDescriptor,
-  type ServerProviderModel,
-} from "@t3tools/contracts";
+import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { ZcodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";

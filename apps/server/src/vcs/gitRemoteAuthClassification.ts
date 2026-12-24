@@ -7,7 +7,7 @@ import type {
   GitRemoteAuthProviderHint,
   GitRemoteAuthSubReason,
   GitRemoteAuthTransport,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/git";
 
 export interface ParsedRemoteUrl {
   readonly transport: GitRemoteAuthTransport;

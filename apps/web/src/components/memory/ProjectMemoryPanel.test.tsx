@@ -3,17 +3,19 @@ import {
   EnvironmentId,
   IsoDateTime,
   ProjectId,
-  ProjectMemoryEntryId,
-  ProviderInstanceId,
   RunId,
   ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  ProjectMemoryEntryId,
   type ProjectMemoryActiveEntry,
   type ProjectMemoryArchivedEntry,
   type ProjectMemoryEntry,
   type ProjectMemoryFrozenSnapshot,
   type ProjectMemoryListEntriesResult,
   type ProjectMemorySummary,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ReactElement, ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";

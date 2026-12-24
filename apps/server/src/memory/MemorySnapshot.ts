@@ -3,7 +3,7 @@ import {
   type ProjectMemoryCategory,
   type ProjectMemoryFileAnchor,
   utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 
 import { sanitizeXmlAttributeValue, sanitizeXmlDelimiters } from "./MemorySanitization.ts";
 

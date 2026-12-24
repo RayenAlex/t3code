@@ -1,15 +1,12 @@
 import {
   parseProjectMemorySnapshotEntryPreviews,
-  type EnvironmentId,
-  type OrchestrationV2ProviderThread,
-  type ProjectId,
   type ProjectMemoryAccessDenialReason,
   type ProjectMemoryDeliveryState,
   type ProjectMemoryFrozenSnapshot,
-  type RunId,
-  type ThreadId,
   utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import type {
   ProviderAdapterV2AppContextEntry,
   ProviderAdapterSessionRuntime,

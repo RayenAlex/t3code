@@ -7,12 +7,20 @@ import {
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import {
   allWorkflowRunNodes,
+  groupWorkflowRuns,
+  readWorkflowQuestion,
+  workflowAnswer,
+  workflowPausedBeat,
+  workflowResultLines,
+  workflowRunState,
+  type WorkflowBeat,
+  type WorkflowQuestionChoice,
+  type WorkflowRunNode,
+  withWorkflowRun,
   buildStewardControlSignalInput,
   buildStewardTalkSignalInput,
   CHIEF_STEWARD_WORKFLOW_NAME,
-  groupWorkflowRuns,
   isStewardControlSupported,
-  readWorkflowQuestion,
   resolveStewardStatus,
   stewardAvailableActions,
   stewardControlActionLabel,
@@ -20,24 +28,12 @@ import {
   stewardPhaseState,
   stewardReceiptLabel,
   stewardStatusFingerprint,
-  workflowAnswer,
-  workflowPausedBeat,
-  workflowResultLines,
-  workflowRunState,
   type StewardStatusOverride,
-  type WorkflowBeat,
-  type WorkflowQuestionChoice,
-  type WorkflowRunNode,
-  withWorkflowRun,
 } from "@t3tools/client-runtime/workflows";
-import {
-  AuthSourceControlWriteScope,
-  type EnvironmentId,
-  type StewardControl,
-  type StewardStatus,
-  type WorkflowQuestion,
-} from "@t3tools/contracts";
-import { AsyncResult } from "effect/reactivity";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, StewardControl, StewardStatus } from "@t3tools/contracts/workflow";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
@@ -54,7 +50,6 @@ import { useSafeArea } from "../../ui/safeArea.ts";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { showAlert } from "../../ui/uikit.ts";
-import { PRD_DISCUSSION_WORKFLOW_NAME } from "./prdDiscussion.ts";
 import {
   Card,
   Facts,
@@ -73,6 +68,7 @@ import {
   workflowSubjectLine,
 } from "./WorkflowSubject.tsx";
 import { WorkflowTimeline } from "./WorkflowTimeline.tsx";
+import { PRD_DISCUSSION_WORKFLOW_NAME } from "./prdDiscussion.ts";
 
 // Module-level, so the field is focused when it mounts and not again on each render.
 function focusOnMount(input: TextInputRef | null) {

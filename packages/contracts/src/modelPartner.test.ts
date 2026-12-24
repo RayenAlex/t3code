@@ -2,20 +2,22 @@ import { describe, expect, it } from "vite-plus/test";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
+import { EnvironmentId, ThreadId } from "./baseSchemas.ts";
 import {
-  EnvironmentId,
   isKnownOrchestrationV2EventType,
-  isModelPartnerEligibleThread,
-  ModelPartnerPreset,
-  ModelPartnerPreset as ModelPartnerPresetFromSettings,
   OrchestrationV2Command,
   OrchestrationV2DomainEvent,
   OrchestrationV2DomainEventJson,
-  ProviderInstanceId,
-  ThreadId,
+} from "./orchestrationV2.ts";
+import {
+  isModelPartnerEligibleThread,
+  ModelPartnerPreset,
   ThreadModelPartnerBinding,
   toThreadModelPartnerBinding,
-} from "./index.ts";
+} from "./modelPartner.ts";
+// `settings` re-exports the preset schema; the test checks both paths are one schema.
+import { ModelPartnerPreset as ModelPartnerPresetFromSettings } from "./settings.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 
 const decodePreset = Schema.decodeUnknownSync(ModelPartnerPreset);
 const decodeBinding = Schema.decodeUnknownSync(ThreadModelPartnerBinding);

@@ -1,10 +1,10 @@
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
 import type {
-  ProjectId,
   ProjectMemoryEntry,
   ProjectMemoryEntryId,
   ProjectMemoryFrozenSnapshot,
   ProjectMemoryMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArchiveIcon,

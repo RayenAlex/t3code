@@ -8,7 +8,9 @@ import {
   type PartnerTurnSubagent,
   type ThreadStructure,
 } from "@t3tools/client-runtime/state/models";
-import type { ModelSelection, RunId, ThreadModelPartnerBinding } from "@t3tools/contracts";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
 
 import type { ModelPartnerPresetDraft } from "./modelPartner.logic";
 
@@ -35,6 +37,40 @@ export const NO_TURN_PARTNER_STATE: TurnModelPartnerState = {
   savablePartner: null,
 };
 
+/** What the latest turn did, as far as the thread's structure alone says. */
+export interface TurnPartnerSource {
+  /** The turn's first run. Notices of the turn are keyed by it, so one dismissal covers its wakes. */
+  readonly turnId: RunId | null;
+  /** The tasks the turn delegated, in the order they were asked for. */
+  readonly subagents: ReadonlyArray<PartnerTurnSubagent>;
+  readonly hasCodeChanges: boolean;
+}
+
+/**
+ * The part of the turn's partner state that reads the thread's structure only. It stays equal
+ * while a tool starts or finishes, so a selector over the structure can hold it.
+ */
+export function deriveTurnPartnerSource(
+  projection: Pick<ThreadStructure, "runs" | "messages" | "subagents" | "turnItems"> | null,
+): TurnPartnerSource | null {
+  if (projection === null) return null;
+  const runIds = latestUserTurnRunIds(projection);
+  if (runIds === null) return null;
+  let turnId: RunId | null = null;
+  let firstOrdinal = Number.POSITIVE_INFINITY;
+  for (const run of projection.runs) {
+    if (runIds.has(run.id) && run.ordinal < firstOrdinal) {
+      firstOrdinal = run.ordinal;
+      turnId = run.id;
+    }
+  }
+  return {
+    turnId,
+    subagents: partnerTurnSubagentsOf(projection.subagents, runIds),
+    hasCodeChanges: partnerTurnHasCodeChanges(projection.turnItems, runIds),
+  };
+}
+
 /** What the latest turn did under its partner, or would have done with one. */
 export function deriveTurnModelPartnerState(input: {
   readonly projection: Pick<
@@ -45,20 +81,20 @@ export function deriveTurnModelPartnerState(input: {
   readonly leadSelection: ModelSelection | null;
   readonly isTurnRunning: boolean;
 }): TurnModelPartnerState {
-  const { projection } = input;
-  if (projection === null) return NO_TURN_PARTNER_STATE;
-  const runIds = latestUserTurnRunIds(projection);
-  if (runIds === null) return NO_TURN_PARTNER_STATE;
-  let turnId: RunId | null = null;
-  let firstOrdinal = Number.POSITIVE_INFINITY;
-  for (const run of projection.runs) {
-    if (runIds.has(run.id) && run.ordinal < firstOrdinal) {
-      firstOrdinal = run.ordinal;
-      turnId = run.id;
-    }
-  }
-  const subagents = partnerTurnSubagentsOf(projection.subagents, runIds);
-  const hasCodeChanges = partnerTurnHasCodeChanges(projection.turnItems, runIds);
+  return turnPartnerStateFromSource(deriveTurnPartnerSource(input.projection), input);
+}
+
+/** As `deriveTurnModelPartnerState`, from a source already derived from the structure. */
+export function turnPartnerStateFromSource(
+  source: TurnPartnerSource | null,
+  input: {
+    readonly activePartner: ThreadModelPartnerBinding | null;
+    readonly leadSelection: ModelSelection | null;
+    readonly isTurnRunning: boolean;
+  },
+): TurnModelPartnerState {
+  if (source === null) return NO_TURN_PARTNER_STATE;
+  const { subagents, hasCodeChanges } = source;
   const { steps, needsManualReviewFallback } = deriveTurnPartnerProgress({
     activePartner: input.activePartner,
     subagents,
@@ -68,7 +104,7 @@ export function deriveTurnModelPartnerState(input: {
     leadSelection: input.leadSelection,
   });
   return {
-    turnId,
+    turnId: source.turnId,
     subagents,
     steps,
     hasCodeChanges,

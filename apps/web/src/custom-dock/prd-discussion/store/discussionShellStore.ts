@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { createStore } from "zustand/vanilla";
 
 export type DiscussionShellMode = "steward" | "debate";
