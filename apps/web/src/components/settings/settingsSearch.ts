@@ -1838,6 +1838,14 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("safe data daemon host process lifecycle")],
   },
   {
+    id: "safe-data-connections",
+    title: msg("Read-only database connections"),
+    to: "/settings/safe-data",
+    searchTerms: [
+      msg("readonly mysql postgresql sqlite db schema query masked connections local yaml"),
+    ],
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",

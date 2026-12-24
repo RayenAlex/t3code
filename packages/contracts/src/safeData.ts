@@ -110,6 +110,10 @@ export const SAFE_DATA_ROUTES = {
   health: `${SAFE_DATA_ROUTE_PREFIX}/health`,
   listDatasets: `${SAFE_DATA_ROUTE_PREFIX}/datasets`,
   listConnections: `${SAFE_DATA_ROUTE_PREFIX}/connections`,
+  upsertConnection: `${SAFE_DATA_ROUTE_PREFIX}/connections`,
+  testConnection: `${SAFE_DATA_ROUTE_PREFIX}/connections/test`,
+  deleteConnection: (name: string) =>
+    `${SAFE_DATA_ROUTE_PREFIX}/connections/${encodeURIComponent(name)}/delete`,
   uploadDataset: `${SAFE_DATA_ROUTE_PREFIX}/datasets`,
   previewDataset: (datasetId: string) =>
     `${SAFE_DATA_ROUTE_PREFIX}/datasets/${encodeURIComponent(datasetId)}/preview`,
@@ -161,9 +165,72 @@ export interface SafeDataConnectionSummary {
   readonly name: string;
   readonly dialect: string;
   readonly hasWriteCredential: boolean;
+  readonly host?: string | null;
+  readonly port?: number | null;
+  readonly database?: string | null;
+  readonly user?: string | null;
+  readonly sqlitePath?: string | null;
+  readonly hasPassword?: boolean;
+  readonly writeUser?: string | null;
+  readonly hasWritePassword?: boolean;
+  readonly maxRowsBrowse?: number;
+  readonly queryTimeoutSeconds?: number;
 }
 
 export interface SafeDataConnectionsListResponse {
+  readonly connections: ReadonlyArray<SafeDataConnectionSummary>;
+}
+
+export type SafeDataConnectionDialect = "mysql" | "postgresql" | "sqlite";
+
+export interface SafeDataConnectionUpsertRequest {
+  readonly name: string;
+  readonly previousName?: string;
+  readonly dialect: SafeDataConnectionDialect;
+  readonly host?: string;
+  readonly port?: number;
+  readonly database?: string;
+  readonly user?: string;
+  readonly password?: string;
+  readonly sqlitePath?: string;
+  readonly writeUser?: string;
+  readonly writePassword?: string;
+  readonly clearWriteCredential?: boolean;
+  readonly maxRowsBrowse?: number;
+  readonly queryTimeoutSeconds?: number;
+}
+
+export interface SafeDataConnectionUpsertResponse {
+  readonly ok: true;
+  readonly connection: SafeDataConnectionSummary;
+  readonly connections: ReadonlyArray<SafeDataConnectionSummary>;
+}
+
+export interface SafeDataConnectionTestRequest {
+  readonly existingName?: string | null;
+  readonly dialect?: SafeDataConnectionDialect;
+  readonly host?: string | null;
+  readonly port?: number | null;
+  readonly database?: string | null;
+  readonly user?: string | null;
+  readonly password?: string | null;
+  readonly sqlitePath?: string | null;
+}
+
+export interface SafeDataConnectionTestResponse {
+  readonly ok: boolean;
+  readonly dialect?: string;
+  readonly tableCount?: number;
+  readonly durationMs?: number;
+  readonly readOnlyVerified?: boolean;
+  readonly code?: string;
+  readonly message?: string;
+}
+
+export interface SafeDataConnectionDeleteResponse {
+  readonly ok: true;
+  readonly deleted: true;
+  readonly name: string;
   readonly connections: ReadonlyArray<SafeDataConnectionSummary>;
 }
 

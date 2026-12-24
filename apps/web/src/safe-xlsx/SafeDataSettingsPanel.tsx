@@ -39,6 +39,7 @@ import type { EnvironmentPresentation } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
 import { isSafeDataApiError, safeDataApi } from "./api";
 import { type SafeDataListState, useSafeDataConnections } from "./inventory";
+import { SafeDataConnectionsManager } from "./SafeDataConnectionsManager";
 import { useSafeDatasetStore } from "./store";
 
 const IDLE_HEALTH_ATOM = Atom.make(AsyncResult.initial<SafeDataHealthResponse, string>(false)).pipe(
@@ -299,6 +300,31 @@ function EnvironmentSafeDataSettings({
           }
         />
       </SettingsSection>
+
+      {safeData.enabled && (
+        <SettingsSection
+          id="safe-data-connections"
+          variant="plain"
+          title={gt`Read-only database connections`}
+          description={gt`The read-only connections that agents reach through db_schema and db_query_masked.`}
+        >
+          <div className="px-3 py-1 sm:px-4">
+            <SafeDataConnectionsManager
+              environmentId={environmentId}
+              connections={
+                connections.state._tag === "ready" ? connections.state.value.connections : []
+              }
+              loading={
+                connections.state._tag === "loading" ||
+                (connections.state._tag === "ready" && connections.state.refreshing)
+              }
+              error={connections.state._tag === "failed" ? connections.state.message : null}
+              readOnly={readOnly}
+              onConnectionsMutated={connections.refresh}
+            />
+          </div>
+        </SettingsSection>
+      )}
 
       <SettingsSection id="safe-data-daemon" title={gt`Daemon overrides`}>
         <SettingsRow

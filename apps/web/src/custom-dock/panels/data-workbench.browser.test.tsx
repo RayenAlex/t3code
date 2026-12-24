@@ -9,7 +9,7 @@ import {
 } from "@t3tools/contracts";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { userEvent } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../../test/render";
 import { useComposerDraftStore } from "../../composerDraftStore";
@@ -30,6 +30,7 @@ const ENVIRONMENT = EnvironmentId.make("env-data-workbench");
 const THREAD = ThreadId.make("thread-data-workbench");
 const SCOPE = scopeThreadRef(ENVIRONMENT, THREAD);
 const PROJECT_KEY = dataWorkbenchProjectKey(ENVIRONMENT, "/mnt/c/work/render");
+
 const READ_ONLY_CONNECTION: SafeDataConnectionSummary = {
   name: "zjsf-readonly",
   dialect: "mysql",
@@ -109,6 +110,7 @@ function workbench(props: Partial<ComponentProps<typeof DataWorkbenchBody>> = {}
       scope={SCOPE}
       snapshot={SNAPSHOT}
       safeDataEnabled
+      canWriteConnections={false}
       projectKey={PROJECT_KEY}
       passport={PASSPORT}
       {...props}
@@ -121,6 +123,9 @@ function usingSafeDataMocks(overrides: Partial<SafeDataClient>): Disposable {
   __setSafeDataClientForTests({
     health: unexpected,
     listConnections: unexpected,
+    upsertConnection: unexpected,
+    testConnection: unexpected,
+    deleteConnection: unexpected,
     listDatasets: unexpected,
     uploadDataset: unexpected,
     previewDataset: unexpected,
@@ -225,6 +230,126 @@ it("keeps database tasks locked while SafeData has no connection, and unlocks th
   await screen.getByRole("button", { name: "Delete task" }).click();
   await expect.element(requery).not.toBeInTheDocument();
   expect(listDataWorkbenchTasks(PROJECT_KEY)).toEqual([]);
+});
+
+it("unlocks database tasks once a read-only connection is added from the passport, and re-locks after it is deleted", async () => {
+  let connections: ReadonlyArray<SafeDataConnectionSummary> = [];
+  const listConnections = vi
+    .fn<SafeDataClient["listConnections"]>()
+    .mockImplementation(async () => ({ connections }));
+  const upsertConnection = vi
+    .fn<SafeDataClient["upsertConnection"]>()
+    .mockImplementation(async (_environmentId, body) => {
+      connections = [
+        {
+          name: body.name,
+          dialect: body.dialect,
+          hasWriteCredential: false,
+          host: body.host ?? null,
+          port: body.port ?? null,
+          database: body.database ?? null,
+          user: body.user ?? null,
+        },
+      ];
+      return { ok: true, connection: connections[0]!, connections };
+    });
+  const deleteConnection = vi
+    .fn<SafeDataClient["deleteConnection"]>()
+    .mockImplementation(async (_environmentId, name) => {
+      connections = [];
+      return { ok: true, deleted: true, name, connections };
+    });
+  using _mocks = usingSafeDataMocks({
+    listConnections,
+    listDatasets: vi.fn().mockResolvedValue({ datasets: [] }),
+    upsertConnection,
+    deleteConnection,
+  });
+  using _tasks = ownProjectTasks();
+  saveDataWorkbenchTask(
+    createDataWorkbenchTask(PROJECT_KEY, {
+      source: "db",
+      connection: READ_ONLY_CONNECTION.name,
+      title: "Paid orders",
+      filterSummary: "",
+    }),
+  );
+  await using screen = await render(workbench());
+  const requery = screen.getByRole("button", { name: "Fill re-query prompt" });
+  const configure = screen.getByRole("button", {
+    name: "Configure read-only database connections",
+  });
+  await expect
+    .element(screen.getByText("Safe Data is on, but 0 database connections are configured"))
+    .toBeVisible();
+  await expect.element(configure).toBeDisabled();
+  await expect
+    .element(screen.getByText("Changing connections needs the settings:write scope."))
+    .toBeVisible();
+  await expect.element(requery).toBeDisabled();
+
+  await screen.rerender(workbench({ canWriteConnections: true }));
+  await expect
+    .element(screen.getByText("Changing connections needs the settings:write scope."))
+    .not.toBeInTheDocument();
+  await expect.element(configure).toBeEnabled();
+
+  await configure.click();
+  const dialog = page.getByRole("dialog");
+  await expect
+    .element(
+      dialog.getByText(
+        "Add, test, edit, or remove the read-only connections that agents can use. Changes take effect at once.",
+      ),
+    )
+    .toBeVisible();
+  await dialog.getByRole("button", { name: "Add read-only connection" }).click();
+  await dialog.getByRole("textbox", { name: "Connection alias" }).fill("zjsf-readonly");
+  await dialog.getByRole("textbox", { name: "Host" }).fill("10.0.0.5");
+  await dialog.getByRole("textbox", { name: "Database" }).fill("zjsf");
+  await dialog.getByRole("textbox", { name: "Read-only user" }).fill("ro_user");
+  await dialog.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenCalledWith(ENVIRONMENT, {
+    name: "zjsf-readonly",
+    dialect: "mysql",
+    host: "10.0.0.5",
+    port: 3306,
+    database: "zjsf",
+    user: "ro_user",
+  });
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+
+  await expect.element(screen.getByText("zjsf-readonly · mysql")).toBeVisible();
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  await expect.element(requery).toBeEnabled();
+
+  await configure.click();
+  await dialog.getByRole("button", { name: "Delete connection zjsf-readonly" }).click();
+  await expect
+    .element(dialog.getByText("Deleting this connection removes its stored passwords for good."))
+    .toBeVisible();
+  expect(deleteConnection).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("zjsf-readonly · mysql")).toBeVisible();
+  expect(deleteConnection).not.toHaveBeenCalled();
+
+  await configure.click();
+  await dialog.getByRole("button", { name: "Delete connection zjsf-readonly" }).click();
+  await dialog.getByRole("button", { name: "Confirm delete connection zjsf-readonly" }).click();
+  expect(deleteConnection).toHaveBeenCalledWith(ENVIRONMENT, "zjsf-readonly");
+  await expect
+    .element(dialog.getByRole("button", { name: "Delete connection zjsf-readonly" }))
+    .not.toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+
+  await expect
+    .element(screen.getByText("Safe Data is on, but 0 database connections are configured"))
+    .toBeVisible();
+  await expect.element(screen.getByText("zjsf-readonly · mysql")).not.toBeInTheDocument();
+  await expect.element(requery).toBeDisabled();
 });
 
 it("creates a spreadsheet task from a vault dataset and opens the shared masking audit", async () => {

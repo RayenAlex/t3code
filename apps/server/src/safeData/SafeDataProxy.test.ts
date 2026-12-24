@@ -5,6 +5,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSessionId,
+  AuthSettingsWriteScope,
   type AuthEnvironmentScope,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -84,6 +85,28 @@ const makeProxyFixture = Effect.fn("SafeDataProxyTest.makeProxyFixture")(functio
               detail: { code: "record_not_found", message: "Audit record not found" },
             }),
             { status: 404, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (request.url === "/connections/bad%20alias/delete") {
+          return HttpServerResponse.text(
+            JSON.stringify({
+              detail: [
+                {
+                  type: "string_pattern_mismatch",
+                  loc: ["path", "name"],
+                  msg: "String should match pattern '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'",
+                  input: "bad alias",
+                  ctx: { pattern: "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+                },
+                {
+                  type: "missing",
+                  loc: ["body", "connections", 0, "dialect"],
+                  msg: "Field required",
+                  input: { name: "crm" },
+                },
+              ],
+            }),
+            { status: 422, headers: { "content-type": "application/json" } },
           );
         }
         if (request.url.startsWith("/exports/exp_1/download")) {
@@ -351,6 +374,145 @@ describe("SafeDataProxy", () => {
           }
         }),
       ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.live(
+    "turns a FastAPI validation array into one readable message without the echoed input",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { handler } = yield* makeProxyFixture({
+            scopes: [
+              AuthOrchestrationReadScope,
+              AuthOrchestrationOperateScope,
+              AuthSettingsWriteScope,
+            ],
+          });
+
+          const rejected = yield* Effect.promise(() =>
+            handler(
+              new Request("http://localhost/api/safe-data/connections/bad%20alias/delete", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: "{}",
+              }),
+            ),
+          );
+          expect(rejected.status).toBe(422);
+          expect(yield* Effect.promise(() => rejected.json())).toEqual({
+            code: "daemon_http_422",
+            message:
+              "name: String should match pattern '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$'; connections.0.dialect: Field required",
+          });
+        }),
+      ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.live("forwards connection writes only to sessions with the settings scope", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const routes = [
+          [
+            "/api/safe-data/connections",
+            JSON.stringify({ name: "zjsf-readonly", dialect: "mysql", host: "10.0.0.5" }),
+          ],
+          ["/api/safe-data/connections/test", JSON.stringify({ existingName: "zjsf-readonly" })],
+          ["/api/safe-data/connections/zjsf-readonly/delete", "{}"],
+        ] as const;
+        const operator = yield* makeProxyFixture({
+          scopes: [AuthOrchestrationReadScope, AuthOrchestrationOperateScope],
+        });
+
+        for (const [routePath, body] of routes) {
+          const res = yield* Effect.promise(() =>
+            operator.handler(
+              new Request(`http://localhost${routePath}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body,
+              }),
+            ),
+          );
+          expect(res.status).toBe(403);
+          expect(yield* Effect.promise(() => res.json())).toMatchObject({
+            code: "insufficient_scope",
+            requiredPermission: AuthSettingsWriteScope,
+          });
+        }
+        expect(operator.seenRequests.filter((r) => r.url.startsWith("/connections"))).toEqual([]);
+        const listRes = yield* Effect.promise(() =>
+          operator.handler(new Request("http://localhost/api/safe-data/connections")),
+        );
+        expect(listRes.status).toBe(200);
+
+        const admin = yield* makeProxyFixture({
+          scopes: [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthSettingsWriteScope,
+          ],
+        });
+        for (const [routePath, body] of routes) {
+          const res = yield* Effect.promise(() =>
+            admin.handler(
+              new Request(`http://localhost${routePath}`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body,
+              }),
+            ),
+          );
+          expect(res.status).toBe(200);
+        }
+        expect(
+          admin.seenRequests
+            .filter((r) => r.url.startsWith("/connections"))
+            .map((r) => [r.method, r.url, r.body]),
+        ).toEqual(
+          routes.map(([routePath, body]) => [
+            "POST",
+            routePath.slice("/api/safe-data".length),
+            body,
+          ]),
+        );
+      }),
+    ).pipe(Effect.provide(testLayer)),
+  );
+
+  it.live("rejects path traversal in connection delete routes before forwarding", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const { handler, seenRequests } = yield* makeProxyFixture({
+          scopes: [
+            AuthOrchestrationReadScope,
+            AuthOrchestrationOperateScope,
+            AuthSettingsWriteScope,
+          ],
+        });
+
+        const encoded = yield* Effect.promise(() =>
+          handler(
+            new Request("http://localhost/api/safe-data/connections/..%2Fevil/delete", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: "{}",
+            }),
+          ),
+        );
+        expect(encoded.status).toBe(400);
+        expect(yield* Effect.promise(() => encoded.json())).toMatchObject({ code: "invalid_path" });
+
+        const collapsedByUrlParser = yield* Effect.promise(() =>
+          handler(
+            new Request("http://localhost/api/safe-data/connections/../evil/delete", {
+              method: "POST",
+            }),
+          ),
+        );
+        expect(collapsedByUrlParser.status).toBe(404);
+        expect(seenRequests).toEqual([]);
+      }),
+    ).pipe(Effect.provide(testLayer)),
   );
 
   it.live("fails closed with 503 when daemon is unreachable or disabled", () =>

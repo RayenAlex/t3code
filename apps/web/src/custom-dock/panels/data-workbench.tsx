@@ -1,10 +1,11 @@
 import { Tabs } from "@base-ui/react/tabs";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
-import type {
-  SafeDataConnectionSummary,
-  SafeDataConnectionsListResponse,
-  SafeDataDatasetSummary,
-  SafeDataDatasetsListResponse,
+import {
+  AuthSettingsWriteScope,
+  type SafeDataConnectionSummary,
+  type SafeDataConnectionsListResponse,
+  type SafeDataDatasetSummary,
+  type SafeDataDatasetsListResponse,
   ScopedThreadRef,
 } from "@t3tools/contracts";
 import {
@@ -31,6 +32,14 @@ import {
   SelectValue,
 } from "../../components/ui/select";
 import { toastManager } from "../../components/ui/toast";
+import {
+  Dialog,
+  DialogDescription,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../../components/ui/dialog";
 import { readComposerDraftPrompt, useComposerDraftStore } from "../../composerDraftStore";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { dispatchSnapShotComposerFocus } from "../../lib/desktopSnapShot";
@@ -41,8 +50,10 @@ import {
   useSafeDataDatasets,
 } from "../../safe-xlsx/inventory";
 import { MaskingRecordsPanel } from "../../safe-xlsx/MaskingRecordsPanel";
+import { SafeDataConnectionsManager } from "../../safe-xlsx/SafeDataConnectionsManager";
 import { useProject, useQuietThreadShell } from "../../state/entities";
 import { useEnvironmentLabel } from "../../state/environments";
+import { useEnvironmentScope } from "../../state/session";
 import { useThreadRunningTerminalIds } from "../../state/terminalSessions";
 import en from "../copy/en.json";
 import {
@@ -160,6 +171,7 @@ function DataWorkbenchScope({ snapshot }: { readonly snapshot: CustomDockThreadS
     scope.environmentId,
     (settings) => settings.safeData.enabled,
   );
+  const canWriteConnections = useEnvironmentScope(scope.environmentId, AuthSettingsWriteScope);
   const cwd = shell?.worktreePath ?? project?.workspaceRoot ?? null;
 
   return (
@@ -167,6 +179,7 @@ function DataWorkbenchScope({ snapshot }: { readonly snapshot: CustomDockThreadS
       scope={scope}
       snapshot={snapshot}
       safeDataEnabled={safeDataEnabled}
+      canWriteConnections={canWriteConnections}
       projectKey={cwd === null ? null : dataWorkbenchProjectKey(scope.environmentId, cwd)}
       passport={{
         projectTitle: project?.title ?? null,
@@ -184,12 +197,14 @@ export function DataWorkbenchBody({
   scope,
   snapshot,
   safeDataEnabled,
+  canWriteConnections,
   projectKey,
   passport,
 }: {
   readonly scope: ScopedThreadRef;
   readonly snapshot: CustomDockThreadSnapshot;
   readonly safeDataEnabled: boolean;
+  readonly canWriteConnections: boolean;
   readonly projectKey: string | null;
   readonly passport: EnvironmentPassport;
 }) {
@@ -199,11 +214,12 @@ export function DataWorkbenchBody({
   const tasks = useDataWorkbenchTasks(projectKey ?? "");
   const [tab, setTab] = useState<"tasks" | "audit">("tasks");
   const [formSeed, setFormSeed] = useState<TaskFormSeed | null>(null);
+  const [connectionsDialogOpen, setConnectionsDialogOpen] = useState(false);
 
+  const availableConnections =
+    connections.state._tag === "ready" ? connections.state.value.connections : EMPTY_CONNECTIONS;
   const availableConnectionNames = new Set(
-    connections.state._tag === "ready"
-      ? connections.state.value.connections.map((connection) => connection.name)
-      : [],
+    availableConnections.map((connection) => connection.name),
   );
   const availableDatasets =
     datasets.state._tag === "ready" ? datasets.state.value.datasets : EMPTY_DATASETS;
@@ -230,6 +246,8 @@ export function DataWorkbenchBody({
         releaseScope={deriveReleaseScope(snapshot.activity.changedPaths)}
         safeDataEnabled={safeDataEnabled}
         connections={connections}
+        canConfigureConnections={canWriteConnections}
+        onConfigureConnections={() => setConnectionsDialogOpen(true)}
       />
 
       <Tabs.Root
@@ -268,11 +286,7 @@ export function DataWorkbenchBody({
                 <TaskForm
                   key={JSON.stringify(formSeed)}
                   seed={formSeed}
-                  connections={
-                    connections.state._tag === "ready"
-                      ? connections.state.value.connections
-                      : EMPTY_CONNECTIONS
-                  }
+                  connections={availableConnections}
                   datasets={availableDatasets}
                   onCancel={() => setFormSeed(null)}
                   onSave={(input) => {
@@ -314,6 +328,28 @@ export function DataWorkbenchBody({
           <MaskingRecordsPanel environmentId={scope.environmentId} />
         </Tabs.Panel>
       </Tabs.Root>
+
+      <Dialog open={connectionsDialogOpen} onOpenChange={(open) => setConnectionsDialogOpen(open)}>
+        <DialogPopup className="max-w-2xl" aria-label={copy.safeDataConfigureConnections}>
+          <DialogHeader>
+            <DialogTitle>{copy.safeDataConfigureConnections}</DialogTitle>
+            <DialogDescription>{copy.safeDataConnectionsDialogDescription}</DialogDescription>
+          </DialogHeader>
+          <DialogPanel>
+            <SafeDataConnectionsManager
+              environmentId={scope.environmentId}
+              connections={availableConnections}
+              loading={
+                connections.state._tag === "loading" ||
+                (connections.state._tag === "ready" && connections.state.refreshing)
+              }
+              error={connections.state._tag === "failed" ? connections.state.message : null}
+              readOnly={!canWriteConnections}
+              onConnectionsMutated={connections.refresh}
+            />
+          </DialogPanel>
+        </DialogPopup>
+      </Dialog>
     </section>
   );
 }
@@ -323,11 +359,15 @@ function PassportCard({
   releaseScope,
   safeDataEnabled,
   connections,
+  canConfigureConnections,
+  onConfigureConnections,
 }: {
   readonly passport: EnvironmentPassport;
   readonly releaseScope: ReleaseScope;
   readonly safeDataEnabled: boolean;
   readonly connections: SafeDataList<SafeDataConnectionsListResponse>;
+  readonly canConfigureConnections: boolean;
+  readonly onConfigureConnections: () => void;
 }) {
   const copy = useDockCopy();
   const [copied, setCopied] = useState<"wsl" | "windows" | null>(null);
@@ -415,7 +455,12 @@ function PassportCard({
         </div>
       )}
 
-      <SafeDataStatus enabled={safeDataEnabled} list={connections} />
+      <SafeDataStatus
+        enabled={safeDataEnabled}
+        list={connections}
+        canConfigureConnections={canConfigureConnections}
+        onConfigureConnections={onConfigureConnections}
+      />
     </div>
   );
 }
@@ -451,9 +496,13 @@ function PathRow({
 function SafeDataStatus({
   enabled,
   list,
+  canConfigureConnections,
+  onConfigureConnections,
 }: {
   readonly enabled: boolean;
   readonly list: SafeDataList<SafeDataConnectionsListResponse>;
+  readonly canConfigureConnections: boolean;
+  readonly onConfigureConnections: () => void;
 }) {
   const copy = useDockCopy();
   if (!enabled) {
@@ -503,6 +552,22 @@ function SafeDataStatus({
           {copy.safeDataNoConnectionsTitle}
         </p>
         <p className="leading-relaxed text-warning-foreground">{copy.safeDataNoConnectionsBody}</p>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="xs"
+            disabled={!canConfigureConnections}
+            onClick={onConfigureConnections}
+            data-safe-data-configure
+          >
+            <Plus className="size-3" aria-hidden="true" />
+            {copy.safeDataConfigureConnections}
+          </Button>
+          {!canConfigureConnections && (
+            <span className="text-2xs text-warning-foreground">
+              {copy.safeDataConfigureConnectionsDenied}
+            </span>
+          )}
+        </div>
         <details data-safe-data-yaml>
           <summary className="cursor-pointer text-2xs font-medium text-warning-foreground">
             {copy.safeDataYamlToggle}
@@ -536,6 +601,22 @@ function SafeDataStatus({
           </li>
         ))}
       </ul>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
+          size="xs"
+          variant="outline"
+          disabled={!canConfigureConnections}
+          onClick={onConfigureConnections}
+          data-safe-data-configure
+        >
+          {copy.safeDataConfigureConnections}
+        </Button>
+        {!canConfigureConnections && (
+          <span className="text-2xs text-muted-foreground">
+            {copy.safeDataConfigureConnectionsDenied}
+          </span>
+        )}
+      </div>
     </div>
   );
 }

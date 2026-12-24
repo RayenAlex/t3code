@@ -2,7 +2,12 @@ import {
   SAFE_DATA_ROUTES,
   type SafeDataAuditRecord,
   type SafeDataBrowseViewJsonResponse,
+  type SafeDataConnectionDeleteResponse,
   type SafeDataConnectionsListResponse,
+  type SafeDataConnectionTestRequest,
+  type SafeDataConnectionTestResponse,
+  type SafeDataConnectionUpsertRequest,
+  type SafeDataConnectionUpsertResponse,
   type SafeDataDatasetDeleteResponse,
   type SafeDataDatasetPolicyRequest,
   type SafeDataDatasetsListResponse,
@@ -385,6 +390,21 @@ export interface SafeDataClient {
     environmentId: EnvironmentId,
     signal?: AbortSignal,
   ) => Promise<SafeDataConnectionsListResponse>;
+  readonly upsertConnection: (
+    environmentId: EnvironmentId,
+    body: SafeDataConnectionUpsertRequest,
+    signal?: AbortSignal,
+  ) => Promise<SafeDataConnectionUpsertResponse>;
+  readonly testConnection: (
+    environmentId: EnvironmentId,
+    body: SafeDataConnectionTestRequest,
+    signal?: AbortSignal,
+  ) => Promise<SafeDataConnectionTestResponse>;
+  readonly deleteConnection: (
+    environmentId: EnvironmentId,
+    name: string,
+    signal?: AbortSignal,
+  ) => Promise<SafeDataConnectionDeleteResponse>;
   readonly listDatasets: (
     environmentId: EnvironmentId,
     signal?: AbortSignal,
@@ -505,6 +525,12 @@ const liveSafeDataClient: SafeDataClient = {
   health: (environmentId) => requestJson(environmentId, "GET", SAFE_DATA_ROUTES.health),
   listConnections: (environmentId, signal) =>
     requestJson(environmentId, "GET", SAFE_DATA_ROUTES.listConnections, undefined, signal),
+  upsertConnection: (environmentId, body, signal) =>
+    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.upsertConnection, body, signal),
+  testConnection: (environmentId, body, signal) =>
+    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.testConnection, body, signal),
+  deleteConnection: (environmentId, name, signal) =>
+    requestJson(environmentId, "POST", SAFE_DATA_ROUTES.deleteConnection(name), {}, signal),
   listDatasets: (environmentId, signal) =>
     requestJson(environmentId, "GET", SAFE_DATA_ROUTES.listDatasets, undefined, signal),
   uploadDataset: async (environmentId, file) => {
@@ -621,6 +647,9 @@ let activeClient: SafeDataClient = liveSafeDataClient;
 export const safeDataApi: SafeDataClient = {
   health: (...args) => activeClient.health(...args),
   listConnections: (...args) => activeClient.listConnections(...args),
+  upsertConnection: (...args) => activeClient.upsertConnection(...args),
+  testConnection: (...args) => activeClient.testConnection(...args),
+  deleteConnection: (...args) => activeClient.deleteConnection(...args),
   listDatasets: (...args) => activeClient.listDatasets(...args),
   uploadDataset: (...args) => activeClient.uploadDataset(...args),
   previewDataset: (...args) => activeClient.previewDataset(...args),

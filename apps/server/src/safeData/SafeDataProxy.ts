@@ -1,6 +1,7 @@
 import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
   SAFE_DATA_ROUTE_PREFIX,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -46,9 +47,14 @@ const ALLOWED_POST_PATHS: ReadonlyArray<RegExp> = [
   /^\/stagings\/[^/]+\/approve-commit$/,
   /^\/stagings\/[^/]+\/discard$/,
   /^\/exports\/[^/]+\/ticket$/,
+  /^\/connections$/,
+  /^\/connections\/test$/,
+  /^\/connections\/[^/]+\/delete$/,
 ];
 
 const MEDIA_GET_PATHS: ReadonlyArray<RegExp> = [/^\/exports\/[^/]+\/download$/, /^\/view\/[^/]+$/];
+
+const CONNECTIONS_WRITE_PATH = /^\/connections(?:\/|$)/;
 
 const DROPPED_REQUEST_HEADERS = new Set([
   "host",
@@ -119,7 +125,11 @@ const authenticateSafeDataRequest = Effect.fnUntraced(function* (
   subPath: string,
 ) {
   const requiredScope =
-    method === "GET" ? AuthOrchestrationReadScope : AuthOrchestrationOperateScope;
+    method === "GET"
+      ? AuthOrchestrationReadScope
+      : CONNECTIONS_WRITE_PATH.test(subPath)
+        ? AuthSettingsWriteScope
+        : AuthOrchestrationOperateScope;
   if (method === "GET" && MEDIA_GET_PATHS.some((pattern) => pattern.test(subPath))) {
     return yield* authenticateMediaRequest(requiredScope);
   }
@@ -142,6 +152,25 @@ const authenticateSafeDataRequest = Effect.fnUntraced(function* (
   return session;
 });
 
+const REQUEST_LOCATION_KINDS = new Set(["body", "header", "cookie", "path", "query"]);
+
+function describeUpstreamValidationErrors(detail: ReadonlyArray<unknown>): string | null {
+  const messages: Array<string> = [];
+  for (const entry of detail) {
+    if (entry === null || typeof entry !== "object") continue;
+    const { loc, msg } = entry as { readonly loc?: unknown; readonly msg?: unknown };
+    if (typeof msg !== "string") continue;
+    const field = Array.isArray(loc)
+      ? loc
+          .slice(REQUEST_LOCATION_KINDS.has(String(loc[0])) ? 1 : 0)
+          .map(String)
+          .join(".")
+      : "";
+    messages.push(field === "" ? msg : `${field}: ${msg}`);
+  }
+  return messages.length > 0 ? messages.join("; ") : null;
+}
+
 function normalizeUpstreamErrorPayload(
   status: number,
   rawText: string,
@@ -154,6 +183,13 @@ function normalizeUpstreamErrorPayload(
       const inner = record.detail !== undefined ? record.detail : record;
       if (typeof inner === "string") {
         return { code: fallbackCode, message: inner };
+      }
+      if (Array.isArray(inner)) {
+        const validation = describeUpstreamValidationErrors(inner);
+        return {
+          code: fallbackCode,
+          message: validation ?? (rawText || `Daemon returned HTTP ${status}.`),
+        };
       }
       if (inner && typeof inner === "object") {
         const innerRecord = inner as Record<string, unknown>;

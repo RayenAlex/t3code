@@ -2,11 +2,14 @@ import {
   EnvironmentId,
   ThreadId,
   type SafeDataAuditRecord,
+  type SafeDataConnectionSummary,
+  type SafeDataConnectionTestResponse,
+  type SafeDataConnectionUpsertResponse,
   type SafeDataRecordDetailResponse,
   type SafeDataRecordRevealResponse,
   type SafeDataStagingDiffResponse,
 } from "@t3tools/contracts";
-import { useEffect } from "react";
+import { type ComponentProps, useEffect } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -16,6 +19,7 @@ import { type ComposerFileAttachment, DraftId } from "~/composerDraftStore";
 import { act, render } from "../../test/render";
 import { __setSafeDataClientForTests, SafeDataApiError, type SafeDataClient } from "./api";
 import { MaskingRecordsPanel } from "./MaskingRecordsPanel";
+import { SafeDataConnectionsManager } from "./SafeDataConnectionsManager";
 import { SafeDatasetChips } from "./SafeDatasetChips";
 import { SafeRecordsFooterButton, SafeSpreadsheetButton } from "./SafeSpreadsheetButton";
 import { type StagedSafeDataset, useSafeDatasetStore } from "./store";
@@ -27,6 +31,9 @@ function createMockClient(overrides: Partial<SafeDataClient> = {}): SafeDataClie
   return {
     health: unexpected,
     listConnections: unexpected,
+    upsertConnection: unexpected,
+    testConnection: unexpected,
+    deleteConnection: unexpected,
     listDatasets: unexpected,
     uploadDataset: unexpected,
     previewDataset: unexpected,
@@ -824,4 +831,623 @@ it("auto-loads local plaintext table for xlsx_browse records and renders 0 bytes
   await expect.element(screen.getByText("400000")).toBeInTheDocument();
   await expect.element(screen.getByText("Read-only DuckDB SQL · local Vault")).toBeInTheDocument();
   expect(viewBrowseJson).toHaveBeenCalledWith(envId, "brw_billing_1", expect.any(AbortSignal));
+});
+
+const ZJSF_CONNECTION: SafeDataConnectionSummary = {
+  name: "zjsf-readonly",
+  dialect: "mysql",
+  hasWriteCredential: false,
+  host: "10.0.0.5",
+  port: 3306,
+  database: "zjsf",
+  user: "ro_user",
+  sqlitePath: null,
+  hasPassword: true,
+};
+
+const LEDGER_CONNECTION: SafeDataConnectionSummary = {
+  name: "ledger",
+  dialect: "sqlite",
+  hasWriteCredential: false,
+  host: null,
+  port: null,
+  database: null,
+  user: null,
+  sqlitePath: "/vault/ledger.sqlite",
+  hasPassword: false,
+  writeUser: null,
+  hasWritePassword: false,
+};
+
+const WRITABLE_SQLITE_CONNECTION: SafeDataConnectionSummary = {
+  name: "staging",
+  dialect: "sqlite",
+  hasWriteCredential: true,
+  host: null,
+  port: null,
+  database: null,
+  user: null,
+  sqlitePath: "/vault/staging.sqlite",
+  hasPassword: false,
+  writeUser: null,
+  hasWritePassword: false,
+};
+
+const WAREHOUSE_CONNECTION: SafeDataConnectionSummary = {
+  name: "warehouse",
+  dialect: "postgresql",
+  hasWriteCredential: true,
+  host: "10.0.0.9",
+  port: 5432,
+  database: "warehouse",
+  user: "ro_user",
+  sqlitePath: null,
+  hasPassword: true,
+  writeUser: "wr_user",
+  hasWritePassword: true,
+};
+
+const DELETE_WARNING = "Deleting this connection removes its stored passwords for good.";
+const CONNECTED = "Connected (read-only transaction)";
+const READ_ONLY_UNVERIFIED = "Read-only mode could not be verified";
+const STORED_WRITE_CREDENTIAL_HINT =
+  "Staging commits use it. Turning this off on its own keeps the stored write credential. To revoke it, tick “Remove the stored write credential” below.";
+
+function manager(props: Partial<ComponentProps<typeof SafeDataConnectionsManager>>) {
+  return (
+    <SafeDataConnectionsManager
+      environmentId={EnvironmentId.make("env-connections")}
+      connections={[]}
+      loading={false}
+      error={null}
+      readOnly={false}
+      onConnectionsMutated={() => undefined}
+      {...props}
+    />
+  );
+}
+
+it("tests, edits, adds, and deletes read-only connections without ever sending a stored secret", async () => {
+  const envId = EnvironmentId.make("env-connections");
+  const testConnection = vi
+    .fn<SafeDataClient["testConnection"]>()
+    .mockResolvedValueOnce({
+      ok: false,
+      code: "ACCOUNT_CAN_WRITE",
+      message: "The account can write. Use a read-only account.",
+    })
+    .mockResolvedValue({
+      ok: true,
+      dialect: "mysql",
+      tableCount: 42,
+      durationMs: 18,
+      readOnlyVerified: true,
+    });
+  const upsertConnection = vi
+    .fn<SafeDataClient["upsertConnection"]>()
+    .mockResolvedValue({ ok: true, connection: ZJSF_CONNECTION, connections: [ZJSF_CONNECTION] });
+  const deleteConnection = vi.fn<SafeDataClient["deleteConnection"]>().mockResolvedValue({
+    ok: true,
+    deleted: true,
+    name: "zjsf-readonly",
+    connections: [],
+  });
+  const onConnectionsMutated = vi.fn();
+  using _mocks = usingSafeDataMocks({ testConnection, upsertConnection, deleteConnection });
+
+  await using screen = await render(
+    manager({
+      environmentId: envId,
+      connections: [ZJSF_CONNECTION, LEDGER_CONNECTION, WAREHOUSE_CONNECTION],
+      onConnectionsMutated,
+    }),
+  );
+  const zjsf = screen.getByRole("listitem").filter({ hasText: "zjsf-readonly" });
+  const ledger = screen.getByRole("listitem").filter({ hasText: "ledger" });
+
+  await expect.element(screen.getByText("ro_user@10.0.0.5:3306/zjsf")).toBeVisible();
+  await expect.element(screen.getByText("/vault/ledger.sqlite")).toBeVisible();
+  await expect.element(zjsf.getByText("Read-only", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Write credential · wr_user")).toBeVisible();
+  await expect.element(ledger.getByText("Read-only", { exact: true })).toBeVisible();
+  await expect.element(ledger.getByText(/Write credential/)).not.toBeInTheDocument();
+
+  await ledger.getByRole("button", { name: "Test" }).click();
+  expect(testConnection).toHaveBeenCalledWith(envId, { existingName: "ledger" });
+  await expect
+    .element(ledger.getByText("Connection failed: The account can write. Use a read-only account."))
+    .toBeVisible();
+  await zjsf.getByRole("button", { name: "Test" }).click();
+  expect(testConnection).toHaveBeenLastCalledWith(envId, { existingName: "zjsf-readonly" });
+  await expect.element(zjsf.getByText(`${CONNECTED} · 42 tables · 18 ms`)).toBeVisible();
+  await expect.element(zjsf.getByText(/Read-only verified/)).not.toBeInTheDocument();
+
+  await zjsf.getByRole("button", { name: "Edit" }).click();
+  await expect.element(screen.getByText("Edit connection zjsf-readonly")).toBeVisible();
+  await expect
+    .element(screen.getByRole("textbox", { name: "Connection alias" }))
+    .toHaveValue("zjsf-readonly");
+  await expect.element(screen.getByRole("textbox", { name: "Host" })).toHaveValue("10.0.0.5");
+  await expect.element(screen.getByRole("textbox", { name: "Port" })).toHaveValue("3306");
+  await expect.element(screen.locator.getByLabelText("Password")).toHaveValue("");
+  await expect.element(screen.getByText("Leave blank to keep the stored password.")).toBeVisible();
+  await screen.getByRole("button", { name: "PostgreSQL" }).click();
+  await expect
+    .element(screen.getByText("The target or dialect changed. Enter the password again."))
+    .toBeVisible();
+  await screen.getByRole("button", { name: "MySQL" }).click();
+  await expect.element(screen.getByText("Leave blank to keep the stored password.")).toBeVisible();
+  await screen.getByRole("textbox", { name: "Host" }).fill("10.0.0.6");
+  await expect
+    .element(screen.getByText("Leave blank to keep the stored password."))
+    .not.toBeInTheDocument();
+  await expect
+    .element(screen.getByText("The target or dialect changed. Enter the password again."))
+    .toBeVisible();
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenCalledWith(envId, {
+    name: "zjsf-readonly",
+    previousName: "zjsf-readonly",
+    dialect: "mysql",
+    host: "10.0.0.6",
+    port: 3306,
+    database: "zjsf",
+    user: "ro_user",
+  });
+  expect(onConnectionsMutated).toHaveBeenCalledTimes(1);
+  await expect
+    .element(screen.getByRole("button", { name: "Save and apply now" }))
+    .not.toBeInTheDocument();
+  await expect.element(zjsf.getByText(`${CONNECTED} · 42 tables · 18 ms`)).not.toBeInTheDocument();
+
+  await ledger.getByRole("button", { name: "Edit" }).click();
+  await expect
+    .element(screen.getByText("Advanced: separate write credential"))
+    .not.toBeInTheDocument();
+  await screen.getByRole("textbox", { name: "SQLite file path" }).fill("/vault/ledger-v2.sqlite");
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(envId, {
+    name: "ledger",
+    previousName: "ledger",
+    dialect: "sqlite",
+    sqlitePath: "/vault/ledger-v2.sqlite",
+  });
+  await expect
+    .element(ledger.getByText("Connection failed: The account can write. Use a read-only account."))
+    .not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Add read-only connection" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "MySQL" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByRole("button", { name: "Save and apply now" })).toBeDisabled();
+  await screen.getByRole("textbox", { name: "Connection alias" }).fill("crm");
+  await expect.element(screen.getByRole("button", { name: "Save and apply now" })).toBeDisabled();
+  await screen.getByRole("textbox", { name: "Host" }).fill("10.0.0.7");
+  await screen.getByRole("textbox", { name: "Read-only user" }).fill("ro_user");
+  await expect
+    .element(screen.getByText("Enter the host, database, and read-only user."))
+    .toBeVisible();
+  await screen.getByRole("textbox", { name: "Database" }).fill("crm");
+  await expect
+    .element(screen.getByText("Enter the host, database, and read-only user."))
+    .not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "PostgreSQL" }).click();
+  await expect
+    .element(screen.getByRole("button", { name: "PostgreSQL" }))
+    .toHaveAttribute("aria-pressed", "true");
+  await expect.element(screen.getByRole("textbox", { name: "Port" })).toHaveValue("5432");
+  await screen.getByRole("textbox", { name: "Port" }).fill("6543");
+  await screen.getByRole("button", { name: "MySQL" }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Port" })).toHaveValue("6543");
+
+  await screen.getByRole("button", { name: "SQLite" }).click();
+  await expect.element(screen.getByRole("textbox", { name: "Host" })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Enter the path of the SQLite file.")).toBeVisible();
+  await screen.getByRole("textbox", { name: "SQLite file path" }).fill("/vault/crm.sqlite");
+  await screen.getByRole("button", { name: "Test read-only connection" }).click();
+  expect(testConnection).toHaveBeenLastCalledWith(envId, {
+    dialect: "sqlite",
+    sqlitePath: "/vault/crm.sqlite",
+  });
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(envId, {
+    name: "crm",
+    dialect: "sqlite",
+    sqlitePath: "/vault/crm.sqlite",
+  });
+  expect(onConnectionsMutated).toHaveBeenCalledTimes(3);
+  await expect
+    .element(screen.getByRole("button", { name: "Save and apply now" }))
+    .not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Delete connection zjsf-readonly" }).click();
+  await expect.element(zjsf.getByText(DELETE_WARNING)).toBeVisible();
+  await expect.element(zjsf.getByRole("button", { name: "Test" })).toBeDisabled();
+  await expect
+    .element(zjsf.getByRole("button", { name: "Delete connection zjsf-readonly" }))
+    .toBeDisabled();
+  expect(deleteConnection).not.toHaveBeenCalled();
+  await zjsf.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(zjsf.getByText(DELETE_WARNING)).not.toBeInTheDocument();
+  await expect.element(zjsf.getByRole("button", { name: "Test" })).toBeEnabled();
+  expect(deleteConnection).not.toHaveBeenCalled();
+
+  await screen.getByRole("button", { name: "Delete connection zjsf-readonly" }).click();
+  await zjsf.getByRole("button", { name: "Confirm delete connection zjsf-readonly" }).click();
+  expect(deleteConnection).toHaveBeenCalledTimes(1);
+  expect(deleteConnection).toHaveBeenCalledWith(envId, "zjsf-readonly");
+  expect(onConnectionsMutated).toHaveBeenCalledTimes(4);
+  await expect.element(zjsf.getByText(DELETE_WARNING)).not.toBeInTheDocument();
+});
+
+it("labels a connection by the write credential the daemon reports, whatever its dialect", async () => {
+  using _mocks = usingSafeDataMocks({});
+  await using screen = await render(
+    manager({ connections: [LEDGER_CONNECTION, WRITABLE_SQLITE_CONNECTION] }),
+  );
+  const readOnlySqlite = screen.getByRole("listitem").filter({ hasText: "ledger" });
+  const writableSqlite = screen.getByRole("listitem").filter({ hasText: "staging" });
+
+  await expect.element(readOnlySqlite.getByText("Read-only", { exact: true })).toBeVisible();
+  await expect.element(readOnlySqlite.getByText(/Write credential/)).not.toBeInTheDocument();
+  await expect.element(writableSqlite.getByText("Write credential", { exact: true })).toBeVisible();
+  await expect
+    .element(writableSqlite.getByText("Read-only", { exact: true }))
+    .not.toBeInTheDocument();
+});
+
+it("accepts a 64-character alias and explains why the 65th is rejected", async () => {
+  using _mocks = usingSafeDataMocks({});
+  await using screen = await render(manager({ connections: [ZJSF_CONNECTION] }));
+
+  await screen.getByRole("button", { name: "Add read-only connection" }).click();
+  await screen.getByRole("textbox", { name: "Connection alias" }).fill("a".repeat(64));
+  await screen.getByRole("textbox", { name: "Host" }).fill("10.0.0.5");
+  await screen.getByRole("textbox", { name: "Database" }).fill("crm");
+  await screen.getByRole("textbox", { name: "Read-only user" }).fill("ro_user");
+  await expect.element(screen.getByRole("button", { name: "Save and apply now" })).toBeEnabled();
+
+  await screen.getByRole("textbox", { name: "Connection alias" }).fill("a".repeat(65));
+  await expect.element(screen.getByRole("button", { name: "Save and apply now" })).toBeDisabled();
+  await expect
+    .element(
+      screen.getByText(
+        'Use up to 64 letters, digits, "-", "_" or ".", and start with a letter or digit.',
+      ),
+    )
+    .toBeVisible();
+});
+
+it("leaves a stored write credential alone until the form changes it", async () => {
+  const envId = EnvironmentId.make("env-connections-write");
+  const upsertConnection = vi.fn<SafeDataClient["upsertConnection"]>().mockResolvedValue({
+    ok: true,
+    connection: WAREHOUSE_CONNECTION,
+    connections: [WAREHOUSE_CONNECTION],
+  });
+  using _mocks = usingSafeDataMocks({ upsertConnection });
+  await using screen = await render(
+    manager({ environmentId: envId, connections: [WAREHOUSE_CONNECTION] }),
+  );
+  const removeStored = () =>
+    screen.getByRole("checkbox", { name: "Remove the stored write credential" });
+  const toggleRemoveStored = async () => {
+    removeStored().element().focus();
+    await userEvent.keyboard(" ");
+  };
+
+  await screen.getByRole("button", { name: "Edit" }).click();
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(envId, {
+    name: "warehouse",
+    previousName: "warehouse",
+    dialect: "postgresql",
+    host: "10.0.0.9",
+    port: 5432,
+    database: "warehouse",
+    user: "ro_user",
+  });
+
+  await screen.getByRole("button", { name: "Edit" }).click();
+  await screen.getByText("Advanced: separate write credential").click();
+  await expect.element(screen.getByText(STORED_WRITE_CREDENTIAL_HINT)).toBeVisible();
+  await expect
+    .element(
+      screen.getByText("Staging commits use it. Leave it off for a purely read-only connection."),
+    )
+    .not.toBeInTheDocument();
+  await toggleRemoveStored();
+  await expect.element(removeStored()).toBeChecked();
+  await expect.element(screen.getByRole("textbox", { name: "Write user" })).not.toBeInTheDocument();
+  await toggleRemoveStored();
+  await expect.element(removeStored()).not.toBeChecked();
+  await expect.element(screen.getByRole("textbox", { name: "Write user" })).toHaveValue("wr_user");
+
+  await screen.locator.getByLabelText("Write password").fill("s3cret");
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(
+    envId,
+    expect.objectContaining({ writeUser: "wr_user", writePassword: "s3cret" }),
+  );
+
+  await screen.getByRole("button", { name: "Edit" }).click();
+  await screen.getByText("Advanced: separate write credential").click();
+  await screen.getByRole("textbox", { name: "Write user" }).fill("wr_user2");
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(
+    envId,
+    expect.objectContaining({ writeUser: "wr_user2" }),
+  );
+  expect(upsertConnection.mock.lastCall?.[1]).not.toHaveProperty("writePassword");
+
+  await screen.getByRole("button", { name: "Edit" }).click();
+  await screen.getByText("Advanced: separate write credential").click();
+  await toggleRemoveStored();
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(
+    envId,
+    expect.objectContaining({ clearWriteCredential: true }),
+  );
+  expect(upsertConnection.mock.lastCall?.[1]).not.toHaveProperty("writeUser");
+
+  await screen.getByRole("button", { name: "Edit" }).click();
+  await screen.getByText("Advanced: separate write credential").click();
+  const separateAccount = screen.getByRole("checkbox", {
+    name: /^Use a separate account for staged writes/,
+  });
+  separateAccount.element().focus();
+  await userEvent.keyboard(" ");
+  await expect.element(separateAccount).not.toBeChecked();
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(
+    envId,
+    expect.objectContaining({ previousName: "warehouse", dialect: "postgresql" }),
+  );
+  expect(upsertConnection.mock.lastCall?.[1]).not.toHaveProperty("clearWriteCredential");
+  expect(upsertConnection.mock.lastCall?.[1]).not.toHaveProperty("writeUser");
+});
+
+it("tests a connection whose alias collides with Object.prototype and treats an unconfirmed read-only check as unverified", async () => {
+  const envId = EnvironmentId.make("env-connections-prototype");
+  const testConnection = vi
+    .fn<SafeDataClient["testConnection"]>()
+    .mockResolvedValueOnce({ ok: true })
+    .mockResolvedValue({ ok: true, tableCount: 7, durationMs: 12, readOnlyVerified: false });
+  using _mocks = usingSafeDataMocks({ testConnection });
+  await using screen = await render(
+    manager({ environmentId: envId, connections: [{ ...ZJSF_CONNECTION, name: "constructor" }] }),
+  );
+  const row = screen.getByRole("listitem").filter({ hasText: "constructor" });
+  const test = row.getByRole("button", { name: "Test" });
+
+  await test.click();
+  await expect.element(row.getByText(READ_ONLY_UNVERIFIED)).toBeVisible();
+  expect(testConnection).toHaveBeenLastCalledWith(envId, { existingName: "constructor" });
+
+  await test.click();
+  await expect.element(row.getByText(`${READ_ONLY_UNVERIFIED} · 7 tables · 12 ms`)).toBeVisible();
+  await expect.element(row.getByText(CONNECTED)).not.toBeInTheDocument();
+});
+
+it("drops a typed password and the previous result when the dialect changes, and never sends a password with SQLite", async () => {
+  const envId = EnvironmentId.make("env-connections-dialect");
+  const testConnection = vi.fn<SafeDataClient["testConnection"]>().mockResolvedValue({
+    ok: true,
+    tableCount: 3,
+    durationMs: 5,
+    readOnlyVerified: true,
+  });
+  const upsertConnection = vi
+    .fn<SafeDataClient["upsertConnection"]>()
+    .mockRejectedValueOnce(
+      new SafeDataApiError({ status: 400, code: "invalid_connection", reason: "Bad target" }),
+    )
+    .mockResolvedValue({ ok: true, connection: ZJSF_CONNECTION, connections: [ZJSF_CONNECTION] });
+  using _mocks = usingSafeDataMocks({ testConnection, upsertConnection });
+  await using screen = await render(manager({ environmentId: envId }));
+
+  await screen.getByRole("button", { name: "Add read-only connection" }).click();
+  await screen.getByRole("textbox", { name: "Connection alias" }).fill("crm");
+  await screen.getByRole("textbox", { name: "Host" }).fill("10.0.0.7");
+  await screen.getByRole("textbox", { name: "Database" }).fill("crm");
+  await screen.getByRole("textbox", { name: "Read-only user" }).fill("ro_user");
+  const advanced = screen.getByText("Advanced: separate write credential");
+  await advanced.click();
+  const separateAccount = screen.getByRole("checkbox", {
+    name: /^Use a separate account for staged writes/,
+  });
+  separateAccount.element().focus();
+  await userEvent.keyboard(" ");
+  await screen.getByRole("textbox", { name: "Write user" }).fill("wr_user");
+  const writePassword = screen.locator.getByLabelText("Write password");
+  await writePassword.fill("wr-secret");
+  const password = screen.locator.getByLabelText("Password");
+  await password.fill("s3cret");
+  const connected = () => screen.getByText(`${CONNECTED} · 3 tables · 5 ms`);
+  await screen.getByRole("button", { name: "Test read-only connection" }).click();
+  await expect.element(connected()).toBeVisible();
+  expect(testConnection).toHaveBeenLastCalledWith(envId, {
+    dialect: "mysql",
+    host: "10.0.0.7",
+    port: 3306,
+    database: "crm",
+    user: "ro_user",
+    password: "s3cret",
+  });
+
+  await screen.getByRole("button", { name: "SQLite" }).click();
+  await expect.element(connected()).not.toBeInTheDocument();
+  await screen.getByRole("textbox", { name: "SQLite file path" }).fill("/vault/crm.sqlite");
+  const saveError = () => screen.getByText("Could not save the connection: Bad target");
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  await expect.element(saveError()).toBeVisible();
+
+  await screen.getByRole("button", { name: "MySQL" }).click();
+  await expect.element(saveError()).not.toBeInTheDocument();
+  await expect.element(password).toHaveValue("");
+  await advanced.click();
+  await expect.element(writePassword).toHaveValue("");
+
+  await screen.getByRole("button", { name: "SQLite" }).click();
+  await screen.getByRole("button", { name: "Test read-only connection" }).click();
+  expect(testConnection).toHaveBeenLastCalledWith(envId, {
+    dialect: "sqlite",
+    sqlitePath: "/vault/crm.sqlite",
+  });
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(envId, {
+    name: "crm",
+    dialect: "sqlite",
+    sqlitePath: "/vault/crm.sqlite",
+  });
+});
+
+it("keeps the dialect locked while a test or a save is in flight", async () => {
+  const envId = EnvironmentId.make("env-connections-in-flight");
+  const pendingTest = Promise.withResolvers<SafeDataConnectionTestResponse>();
+  const pendingSave = Promise.withResolvers<SafeDataConnectionUpsertResponse>();
+  const testConnection = vi
+    .fn<SafeDataClient["testConnection"]>()
+    .mockReturnValue(pendingTest.promise);
+  const upsertConnection = vi
+    .fn<SafeDataClient["upsertConnection"]>()
+    .mockReturnValue(pendingSave.promise);
+  using _mocks = usingSafeDataMocks({ testConnection, upsertConnection });
+  await using screen = await render(manager({ environmentId: envId }));
+
+  await screen.getByRole("button", { name: "Add read-only connection" }).click();
+  await screen.getByRole("textbox", { name: "Connection alias" }).fill("crm");
+  await screen.getByRole("textbox", { name: "Host" }).fill("10.0.0.7");
+  await screen.getByRole("textbox", { name: "Database" }).fill("crm");
+  await screen.getByRole("textbox", { name: "Read-only user" }).fill("ro_user");
+  const dialects = () =>
+    ["MySQL", "PostgreSQL", "SQLite"].map((name) => screen.getByRole("button", { name }));
+
+  await screen.getByRole("button", { name: "Test read-only connection" }).click();
+  expect(testConnection).toHaveBeenCalledTimes(1);
+  for (const dialect of dialects()) await expect.element(dialect).toBeDisabled();
+
+  pendingTest.resolve({ ok: true, tableCount: 3, durationMs: 5, readOnlyVerified: true });
+  await expect.element(screen.getByText(`${CONNECTED} · 3 tables · 5 ms`)).toBeVisible();
+  for (const dialect of dialects()) await expect.element(dialect).toBeEnabled();
+
+  await screen.getByRole("button", { name: "Save and apply now" }).click();
+  expect(upsertConnection).toHaveBeenCalledTimes(1);
+  for (const dialect of dialects()) await expect.element(dialect).toBeDisabled();
+
+  pendingSave.resolve({ ok: true, connection: ZJSF_CONNECTION, connections: [ZJSF_CONNECTION] });
+  await expect
+    .element(screen.getByRole("button", { name: "Save and apply now" }))
+    .not.toBeInTheDocument();
+});
+
+it("forgets stale test results and delete errors once a connection changes, and closes the editor of a deleted connection", async () => {
+  const envId = EnvironmentId.make("env-connections-stale");
+  const testConnection = vi.fn<SafeDataClient["testConnection"]>().mockResolvedValue({
+    ok: false,
+    code: "CONNECTION_TEST_FAILED",
+    message: "Timed out",
+  });
+  const upsertConnection = vi
+    .fn<SafeDataClient["upsertConnection"]>()
+    .mockResolvedValue({ ok: true, connection: ZJSF_CONNECTION, connections: [ZJSF_CONNECTION] });
+  const deleteConnection = vi
+    .fn<SafeDataClient["deleteConnection"]>()
+    .mockRejectedValueOnce(
+      new SafeDataApiError({
+        status: 503,
+        code: "safe_data_daemon_unreachable",
+        reason: "Daemon offline",
+      }),
+    )
+    .mockResolvedValue({ ok: true, deleted: true, name: "zjsf-readonly", connections: [] });
+  const onConnectionsMutated = vi.fn();
+  using _mocks = usingSafeDataMocks({ testConnection, upsertConnection, deleteConnection });
+
+  await using screen = await render(
+    manager({ environmentId: envId, connections: [ZJSF_CONNECTION], onConnectionsMutated }),
+  );
+  const row = () => screen.getByRole("listitem").filter({ hasText: "zjsf-readonly" });
+  const failure = () => screen.getByText("Connection failed: Timed out");
+  const deleteError = () => screen.getByText("Could not delete the connection: Daemon offline");
+  const saveButton = () => screen.getByRole("button", { name: "Save and apply now" });
+  const confirmButton = () =>
+    screen.getByRole("button", { name: "Confirm delete connection zjsf-readonly" });
+
+  await row().getByRole("button", { name: "Test" }).click();
+  await expect.element(failure()).toBeVisible();
+
+  await row().getByRole("button", { name: "Edit" }).click();
+  await row().getByRole("button", { name: "Delete connection zjsf-readonly" }).click();
+  await confirmButton().click();
+  await expect.element(deleteError()).toBeVisible();
+  await expect.element(confirmButton()).not.toBeInTheDocument();
+  await expect.element(saveButton()).toBeVisible();
+
+  await screen.getByRole("textbox", { name: "Connection alias" }).fill("crm");
+  await saveButton().click();
+  expect(upsertConnection).toHaveBeenLastCalledWith(
+    envId,
+    expect.objectContaining({ name: "crm", previousName: "zjsf-readonly" }),
+  );
+  await expect.element(failure()).not.toBeInTheDocument();
+  await expect.element(deleteError()).not.toBeInTheDocument();
+
+  await row().getByRole("button", { name: "Test" }).click();
+  await expect.element(failure()).toBeVisible();
+  await row().getByRole("button", { name: "Edit" }).click();
+  await expect.element(saveButton()).toBeVisible();
+  await row().getByRole("button", { name: "Delete connection zjsf-readonly" }).click();
+  await confirmButton().click();
+  expect(deleteConnection).toHaveBeenCalledTimes(2);
+  await expect.element(saveButton()).not.toBeInTheDocument();
+
+  await screen.rerender(manager({ environmentId: envId, connections: [], onConnectionsMutated }));
+  await expect.element(row()).not.toBeInTheDocument();
+  await screen.rerender(
+    manager({ environmentId: envId, connections: [ZJSF_CONNECTION], onConnectionsMutated }),
+  );
+  await expect.element(row()).toBeVisible();
+  await expect.element(failure()).not.toBeInTheDocument();
+});
+
+it("warns on zero connections, surfaces read errors, and disables every change for a read-only session", async () => {
+  using _mocks = usingSafeDataMocks({});
+  await using screen = await render(manager({}));
+
+  const empty = screen.getByRole("alert");
+  await expect
+    .element(
+      empty.getByText(
+        "No read-only database connections yet. db_schema and db_query_masked fail closed until one is added.",
+      ),
+    )
+    .toBeVisible();
+  await expect
+    .element(
+      screen.getByText("Passwords are write-only. They are stored and never shown here again."),
+    )
+    .toBeVisible();
+
+  await screen.rerender(manager({ connections: [ZJSF_CONNECTION], readOnly: true }));
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Add read-only connection" }))
+    .not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Test" })).toBeDisabled();
+  await expect.element(screen.getByRole("button", { name: "Edit" })).toBeDisabled();
+  await expect
+    .element(screen.getByRole("button", { name: "Delete connection zjsf-readonly" }))
+    .toBeDisabled();
+
+  await screen.rerender(manager({ loading: true }));
+  await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Reading connections…")).toBeVisible();
+
+  await screen.rerender(manager({ error: "Daemon unreachable (fail-closed)" }));
+  await expect
+    .element(screen.getByText("Could not read connections: Daemon unreachable (fail-closed)"))
+    .toBeVisible();
 });
