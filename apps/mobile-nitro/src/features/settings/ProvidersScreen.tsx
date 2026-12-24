@@ -11,7 +11,6 @@ import {
   AuthProvidersManageScope,
   isManagedDriverAllowed,
   PROVIDER_DISPLAY_NAMES,
-  type EnvironmentId,
   type ProviderAuthResponse,
   type ServerProvider,
 } from "@t3tools/contracts";
@@ -105,7 +104,7 @@ function EnvironmentProviders(props: {
       {accounts.map((provider) => (
         <ProviderAccount
           key={provider.instanceId}
-          environmentId={props.target.environmentId}
+          environment={props.target}
           environmentLabel={props.target.label}
           provider={provider}
         />
@@ -124,11 +123,12 @@ function EnvironmentProviders(props: {
 }
 
 function ProviderAccount(props: {
-  readonly environmentId: EnvironmentId;
+  readonly environment: SettingsTarget;
   readonly environmentLabel: string;
   readonly provider: ServerProvider;
 }) {
-  const { environmentId, provider } = props;
+  const { environment, provider } = props;
+  const environmentId = environment.environmentId;
   const m = useMessages();
   const theme = useTheme();
   const instanceId = provider.instanceId;
@@ -243,6 +243,21 @@ function ProviderAccount(props: {
                 : !provider.installed
                   ? m(msg("Not installed"))
                   : m(msg("Not signed in"));
+  const instanceConfig = environment.serverConfig.settings.providerInstances[instanceId]?.config;
+  const relayMode =
+    provider.driver === "antigravity" &&
+    instanceConfig !== null &&
+    typeof instanceConfig === "object" &&
+    "relayMode" in instanceConfig &&
+    typeof instanceConfig.relayMode === "string"
+      ? instanceConfig.relayMode
+      : "off";
+  const relayMissingManagedRuntime =
+    relayMode !== "off" &&
+    relayMode !== "" &&
+    provider.enabled &&
+    !provider.installed &&
+    !isProviderCheckPending(provider);
   const methods = state?.methods ?? [];
   const providerName = PROVIDER_DISPLAY_NAMES[provider.driver] ?? provider.driver;
   const name = provider.displayName ?? providerName;
@@ -279,6 +294,17 @@ function ProviderAccount(props: {
         <View layout={{ marginLeft: 18, marginRight: 18, marginBottom: 10 }}>
           <OpenLink url={provider.setup.documentationUrl} label={m(msg("Docs"))} />
         </View>
+      ) : null}
+      {relayMissingManagedRuntime ? (
+        <TextBlock
+          lines={[
+            m(
+              msg(
+                "Orchestrator relay needs the T3-managed Antigravity runtime. Install the managed runtime for this provider in web or desktop Settings, then come back to sign in, or turn off Orchestrator relay there.",
+              ),
+            ),
+          ]}
+        />
       ) : null}
       {interaction?.type === "deviceCode" ? (
         <TextBlock

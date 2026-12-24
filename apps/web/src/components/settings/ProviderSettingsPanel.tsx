@@ -108,7 +108,11 @@ import { useSecretSources } from "./SecretSourceInput";
 import { TextGeneratorsSettings } from "./TextGeneratorsSettings";
 import { UsageProviderSettings } from "./UsageProviderSettings";
 import { MagpieGlmQuotaSettings } from "./MagpieGlmQuotaSettings";
-import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
+import {
+  ProviderSetupSection,
+  readAntigravityAuthMethod,
+  readAntigravityRelayEnabled,
+} from "./ProviderSetupSection";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
 import { CodexSetupSection, CodexManagedRuntimeFields } from "./CodexSetupSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
@@ -1452,6 +1456,7 @@ function ProviderInstanceRow({
             provider={liveProvider}
             binaryPath={configuredBinaryPath(instance.config)}
             authMethod={readAntigravityAuthMethod(instance.config)}
+            relayEnabled={readAntigravityRelayEnabled(instance.config)}
             enabled={resolveProviderInstanceEnabled(instance)}
             readOnly={readOnly}
             onEnable={() => actions.enableInstance(instanceId, { ...instance, enabled: true })}

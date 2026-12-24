@@ -112,17 +112,27 @@ export interface AntigravityExecutable {
   readonly managedVersionDirectory: string | null;
 }
 
+export type AntigravityRuntimeSelection = "auto" | "managed-only";
+
+export function antigravityRuntimeSelectionForRelay(
+  relayMode: string | undefined,
+): AntigravityRuntimeSelection {
+  return relayMode !== undefined && relayMode !== "off" ? "managed-only" : "auto";
+}
+
 interface AntigravityInstallationService {
   readonly managedDirectory: string;
   readonly supported: boolean;
   readonly resolve: (
     binaryPath?: string,
     environment?: NodeJS.ProcessEnv,
+    selection?: AntigravityRuntimeSelection,
   ) => Effect.Effect<AntigravityExecutable, AntigravityInstallationError>;
   /** Hold the lease until the spawned process has exited. */
   readonly acquire: (
     binaryPath?: string,
     environment?: NodeJS.ProcessEnv,
+    selection?: AntigravityRuntimeSelection,
   ) => Effect.Effect<AntigravityExecutable, AntigravityInstallationError, Scope.Scope>;
   readonly compatibility: (
     version: string,
@@ -1067,8 +1077,28 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
   const resolve: AntigravityInstallationService["resolve"] = Effect.fn(
     "AntigravityInstallation.resolve",
   )(
-    function* (binaryPath?: string, processEnvironment = environment) {
+    function* (
+      binaryPath?: string,
+      processEnvironment = environment,
+      selection: AntigravityRuntimeSelection = "auto",
+    ) {
       const override = expandHomePath(binaryPath?.trim() ?? "", yield* HostProcess.HomeDirectory);
+      if (selection === "managed-only") {
+        if (override) {
+          return yield* installationError(
+            "resolve",
+            "Orchestrator relay does not support a custom Antigravity executable path. Clear the binary path to use the T3-managed runtime.",
+          );
+        }
+        const managed = yield* resolveManaged();
+        if (managed !== null) return managed;
+        return yield* installationError(
+          "resolve",
+          supported
+            ? "The T3-managed Antigravity runtime is not installed. Install the managed runtime in this environment's Antigravity settings for Orchestrator relay."
+            : `Google does not publish an Antigravity runtime for ${platform}-${arch}. Use a supported environment for the managed runtime.`,
+        );
+      }
       if (override) {
         return yield* resolveOverride(override, processEnvironment);
       }
@@ -1102,11 +1132,15 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
     Effect.mapError(wrapFailure("resolve", "Could not check the Antigravity CLI on PATH.")),
   );
 
-  const acquire = (binaryPath?: string, processEnvironment?: NodeJS.ProcessEnv) =>
+  const acquire = (
+    binaryPath?: string,
+    processEnvironment?: NodeJS.ProcessEnv,
+    selection: AntigravityRuntimeSelection = "auto",
+  ) =>
     Effect.acquireRelease(
       gate.withPermit(
         Effect.gen(function* () {
-          const executable = yield* resolve(binaryPath, processEnvironment);
+          const executable = yield* resolve(binaryPath, processEnvironment, selection);
           const directory = executable.managedVersionDirectory;
           if (directory) leases.set(directory, (leases.get(directory) ?? 0) + 1);
           return executable;

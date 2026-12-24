@@ -268,6 +268,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     controls.selected = { ...controls.selected, version: options.usageVersion };
   }
   const acquisitions: Array<{ binaryPath: string | undefined; path: string | undefined }> = [];
+  const resolveSelections: Array<string | undefined> = [];
+  const acquireSelections: Array<string | undefined> = [];
   const releases: Array<string | null> = [];
   const launches: Array<{
     command: string;
@@ -311,23 +313,37 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     invalidateUpdateCheck: Effect.sync(() => {
       updateCheckInvalidations += 1;
     }),
-    resolve: () =>
+    resolve: (_binaryPath, _environment, selection) =>
       Effect.gen(function* () {
+        resolveSelections.push(selection);
         if (controls.failResolution) {
           return yield* new AntigravityInstallation.AntigravityInstallationError({
             operation: "resolve",
             detail: "Fixture resolution failed.",
           });
         }
+        if (selection === "managed-only" && controls.selected.source !== "managed") {
+          return yield* new AntigravityInstallation.AntigravityInstallationError({
+            operation: "resolve",
+            detail: "The T3-managed Antigravity runtime is not installed.",
+          });
+        }
         return controls.selected;
       }),
-    acquire: (binaryPath, environment) =>
+    acquire: (binaryPath, environment, selection) =>
       Effect.gen(function* () {
         acquisitions.push({ binaryPath, path: environment?.PATH });
+        acquireSelections.push(selection);
         if (controls.failResolution) {
           return yield* new AntigravityInstallation.AntigravityInstallationError({
             operation: "resolve",
             detail: "Fixture resolution failed.",
+          });
+        }
+        if (selection === "managed-only" && controls.selected.source !== "managed") {
+          return yield* new AntigravityInstallation.AntigravityInstallationError({
+            operation: "resolve",
+            detail: "The T3-managed Antigravity runtime is not installed.",
           });
         }
         const selected = controls.selected;
@@ -506,6 +522,8 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
     updateChecked,
     updateCheckInvalidations: () => updateCheckInvalidations,
     acquisitions,
+    resolveSelections,
+    acquireSelections,
     releases,
     launches,
     readRequests,
@@ -1834,6 +1852,94 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         expect(yield* directWithBothCaches.instance.snapshot.refresh).toMatchObject({
           slashCommands: [{ name: "direct-only" }],
         });
+      }),
+  );
+
+  const relaySelectionTestConfig: Partial<AntigravitySettings> = {
+    relayMode: "external-only",
+    relayPlannerSource: "external",
+    relayPlannerModel: "planner-model",
+    relayPlannerBaseUrl: "https://planner.example/v1",
+    relayPlannerWireApi: "chat",
+    relayExecutorSource: "external",
+    relayExecutorModel: "executor-model",
+    relayExecutorBaseUrl: "https://executor.example/v1",
+    relayExecutorWireApi: "chat",
+  };
+
+  it.effect.skipIf(windowsHost)(
+    "selects the managed runtime for relay probe, spawn, and maintenance instead of PATH agy",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          config: relaySelectionTestConfig,
+          installState: outdatedManagedRuntime,
+        });
+        h.controls.selected = yield* h.makeExecutable("1.5.17", { agentVersion: "1.5.17" });
+        yield* h.refresh();
+        const snapshot = yield* h.instance.snapshot.getSnapshot;
+        expect(snapshot.installed).toBe(true);
+        expect(snapshot.setup?.canInstall).toBe(true);
+        expect(snapshot.versionAdvisory?.status).toBe("behind_latest");
+        expect(snapshot.versionAdvisory?.updateCommand).not.toBe("agy update");
+        const maintenance = yield* h.instance.snapshot.resolveMaintenance();
+        expect(maintenance.managedUpdate).toBeDefined();
+        expect(maintenance.update).toBeNull();
+        expect(h.resolveSelections.length).toBeGreaterThan(0);
+        expect(h.resolveSelections.every((value) => value === "managed-only")).toBe(true);
+        expect(h.acquireSelections.length).toBeGreaterThan(0);
+        expect(h.acquireSelections.every((value) => value === "managed-only")).toBe(true);
+        yield* h.assertClosed;
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "reports missing managed runtime with managed install offered when only PATH agy exists in relay",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          config: relaySelectionTestConfig,
+          installState: { ...noManagedRuntime, version: "1.5.18" },
+        });
+        h.controls.selected = {
+          executablePath: h.path.join(h.profileDirectory, "path-only-agagy"),
+          source: "path",
+          version: "1.5.18",
+          managedVersionDirectory: null,
+        };
+        const snapshot = yield* h.instance.snapshot.refresh;
+        expect(snapshot.installed).toBe(false);
+        expect(snapshot.setup?.canInstall).toBe(true);
+        expect(snapshot.message).toMatch(/not installed/);
+        const refreshError = yield* h.refresh().pipe(Effect.flip);
+        expect(refreshError.detail).toMatch(/not installed/);
+        expect(h.acquireSelections.length).toBeGreaterThan(0);
+        expect(h.acquireSelections.every((value) => value === "managed-only")).toBe(true);
+        expect(h.launches.filter((launch) => launch.agent)).toHaveLength(0);
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "rejects a custom binaryPath under relay as a configure error before resolving or spawning",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          config: { ...relaySelectionTestConfig, binaryPath: "/custom/bin/agy" },
+          installState: outdatedManagedRuntime,
+        });
+        const snapshot = yield* h.instance.snapshot.refresh;
+        expect(snapshot.status).toBe("error");
+        expect(snapshot.installed).toBe(true);
+        expect(snapshot.setup?.canInstall).toBe(false);
+        expect(snapshot.message).toContain("custom executable path");
+        expect(h.resolveSelections).toEqual([]);
+        const refreshError = yield* h.refresh().pipe(Effect.flip);
+        expect(refreshError.detail).toContain("Clear the binary path");
+        expect(h.acquisitions).toEqual([]);
+        expect(h.launches.filter((launch) => launch.agent)).toHaveLength(0);
+        const maintenance = yield* h.instance.snapshot.resolveMaintenance();
+        expect(maintenance.update).toBeNull();
+        expect(maintenance.managedUpdate).toBeUndefined();
       }),
   );
 

@@ -544,23 +544,44 @@ function AntigravityRelayFieldAdornment({
   readonly fieldKey: string;
   readonly value: unknown;
 }) {
-  if (fieldKey !== "relayMode" || readConfigString(value, "relayMode") !== "mixed") {
+  const mode = readConfigString(value, "relayMode");
+  if (fieldKey !== "relayMode" || mode === "" || mode === "off") {
     return null;
   }
+  const hasCustomBinary = readConfigString(value, "binaryPath").trim() !== "";
   return (
-    <div className="px-4 pb-3">
-      <Alert variant="error">
-        <AlertTriangleIcon />
-        <AlertTitle>
-          <T>Mixed model routing is enabled</T>
-        </AlertTitle>
-        <AlertDescription>
-          <T>
-            Google and the external provider can receive conversation text and handoff summaries.
-            Tool traces do not cross providers, but summaries may still contain sensitive content.
-          </T>
-        </AlertDescription>
-      </Alert>
+    <div className="grid gap-3 px-4 pb-3">
+      <p className="text-xs text-muted-foreground">
+        <T>
+          Orchestrator relay uses the T3-managed Antigravity runtime. Leave the executable path
+          empty to use it; an agy on your system PATH is not affected.
+        </T>
+      </p>
+      {hasCustomBinary ? (
+        <Alert variant="warning" size="compact">
+          <AlertTriangleIcon />
+          <AlertDescription>
+            <T>
+              A custom executable path is set, but Orchestrator relay only runs the T3-managed
+              runtime. Clear the executable path or turn off Orchestrator relay.
+            </T>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {mode === "mixed" ? (
+        <Alert variant="error">
+          <AlertTriangleIcon />
+          <AlertTitle>
+            <T>Mixed model routing is enabled</T>
+          </AlertTitle>
+          <AlertDescription>
+            <T>
+              Google and the external provider can receive conversation text and handoff summaries.
+              Tool traces do not cross providers, but summaries may still contain sensitive content.
+            </T>
+          </AlertDescription>
+        </Alert>
+      ) : null}
     </div>
   );
 }

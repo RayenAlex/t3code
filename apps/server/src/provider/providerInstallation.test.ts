@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
@@ -326,6 +327,15 @@ describe("provider installation routing", () => {
     },
     // Settings' Install managed runtime next to a compatible `agy` on PATH, which the script would keep.
     { kind: "antigravity", config: {}, agyOnPath: true, expected: "start" },
+    // Orchestrator relay never runs Google's PATH installer, even with a compatible `agy` on PATH
+    // and a vendor install already running for another instance.
+    {
+      kind: "antigravity",
+      config: { relayMode: "external-only" },
+      agyOnPath: true,
+      vendorPhase: "downloading",
+      expected: "start",
+    },
   ] as const)(
     "installs $kind with $config through $expected",
     ({ kind, config, managedRuntime, agyOnPath, vendorPhase, expected }) =>
@@ -348,6 +358,32 @@ describe("provider installation routing", () => {
           expected === "vendor-start:antigravity",
         );
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("keeps Antigravity relay cancel and subscriptions on the managed route", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeHarness({
+        settings: {
+          enableProviderUpdateChecks: false,
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              config: { relayMode: "mixed" },
+            },
+          },
+        },
+        vendorOperations: ["vendor-1"],
+        installStates: [installed("install-1", "succeeded")],
+      });
+      // A vendor-owned operation id must not cancel the vendor job from a relay instance.
+      yield* harness.router.cancel({ instanceId, operationId: "vendor-1" });
+      assert.deepEqual(harness.calls, ["cancel"]);
+      const observed = yield* harness.router
+        .subscribe({ instanceId })
+        .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
+      assert.strictEqual(observed.operationId, "install-1");
+      assert.strictEqual(observed.phase, "succeeded");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
   it.effect.each([

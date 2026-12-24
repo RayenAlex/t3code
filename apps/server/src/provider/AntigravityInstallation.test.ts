@@ -1082,6 +1082,111 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
       }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "managed-only skips PATH probes and never falls back to PATH when missing or withdrawn",
+    () =>
+      Effect.gen(function* () {
+        expect(AntigravityInstallation.antigravityRuntimeSelectionForRelay(undefined)).toBe("auto");
+        expect(AntigravityInstallation.antigravityRuntimeSelectionForRelay("off")).toBe("auto");
+        expect(AntigravityInstallation.antigravityRuntimeSelectionForRelay("external-only")).toBe(
+          "managed-only",
+        );
+        expect(AntigravityInstallation.antigravityRuntimeSelectionForRelay("mixed")).toBe(
+          "managed-only",
+        );
+
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs
+          .makeTempDirectoryScoped({ prefix: "t3-agy-managed-only-test-" })
+          .pipe(Effect.flatMap((directory) => fs.realPath(directory)));
+        const externalDirectory = path.join(baseDir, "external");
+        const externalExecutable = path.join(externalDirectory, "agy");
+        const probeLog = path.join(baseDir, "agy-probes.txt");
+        yield* fs.makeDirectory(externalDirectory);
+        yield* fs.writeFileString(
+          externalExecutable,
+          `#!/bin/sh\necho "$*" >> '${probeLog}'\ncase "$1" in\n--version) printf '1.5.18\\n';;\nacp) exit 0;;\n*) exit 1;;\nesac\n`,
+          { mode: 0o755 },
+        );
+        let withdrawn = false;
+        const manifest = Effect.sync(() =>
+          withdrawn
+            ? ({
+                ...ModelManifest.BUNDLED_MODEL_MANIFEST,
+                compatibility: [
+                  {
+                    driver: "antigravity",
+                    t3CodeRange: ">=0.0.0",
+                    ranges: [{ range: previousVersion, status: "broken" }],
+                  },
+                ],
+              } satisfies ModelManifest.ModelManifestData)
+            : ModelManifest.BUNDLED_MODEL_MANIFEST,
+        );
+        const { installation } = yield* makeHarness({
+          baseDir,
+          path: externalDirectory,
+          previous: true,
+          manifest,
+        });
+
+        // Managed runtime present: selected without ever spawning PATH agy, and override rejected.
+        const resolvedManaged = yield* installation.resolve(
+          undefined,
+          { PATH: externalDirectory },
+          "managed-only",
+        );
+        expect(resolvedManaged).toMatchObject({ source: "managed", version: previousVersion });
+        const leased = yield* installation
+          .acquire(undefined, { PATH: externalDirectory }, "managed-only")
+          .pipe(Effect.scoped);
+        expect(leased).toMatchObject({ source: "managed", version: previousVersion });
+        expect(yield* fs.exists(probeLog)).toBe(false);
+
+        const overrideError = yield* installation
+          .resolve(externalExecutable, { PATH: externalDirectory }, "managed-only")
+          .pipe(Effect.flip);
+        expect(overrideError).toMatchObject({ operation: "resolve" });
+        expect(overrideError.detail).toContain("custom Antigravity executable path");
+
+        // Managed removed while a compatible PATH agy exists: auto uses PATH, managed-only fails
+        // with a missing-installation resolve error (and acquire fails the same way, holding no lease).
+        yield* installation.remove();
+        const missingManaged = yield* installation
+          .resolve(undefined, { PATH: externalDirectory }, "managed-only")
+          .pipe(Effect.flip);
+        expect(missingManaged).toMatchObject({ operation: "resolve" });
+        expect(missingManaged.detail).toMatch(/not installed/i);
+        const acquireMissing = yield* installation
+          .acquire(undefined, { PATH: externalDirectory }, "managed-only")
+          .pipe(Effect.scoped, Effect.flip);
+        expect(acquireMissing.detail).toMatch(/not installed/i);
+        expect(yield* fs.exists(probeLog)).toBe(false);
+        expect(
+          yield* installation.resolve(undefined, { PATH: externalDirectory }, "auto"),
+        ).toMatchObject({ source: "path", version: "1.5.18" });
+        expect(yield* fs.exists(probeLog)).toBe(true);
+
+        // Withdrawn managed runtime: auto falls back to PATH, managed-only surfaces the refusal.
+        yield* installation.remove();
+        yield* writeRelease(installation.managedDirectory, {
+          releaseId: previousReleaseId,
+          version: previousVersion,
+          name: executableName,
+        });
+        withdrawn = true;
+        const withdrawnManagedOnly = yield* installation
+          .resolve(undefined, { PATH: externalDirectory }, "managed-only")
+          .pipe(Effect.flip);
+        expect(withdrawnManagedOnly).toMatchObject({ operation: "resolve" });
+        expect(withdrawnManagedOnly.detail).toContain("no longer works");
+        expect(
+          yield* installation.resolve(undefined, { PATH: externalDirectory }, "auto"),
+        ).toMatchObject({ source: "path" });
+      }),
+  );
+
   // The mocked Linux PATH walk needs POSIX paths; Windows temp paths contain colons.
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "honors explicit paths, prefers compatible PATH agy over managed, and falls back when PATH agy is incompatible",

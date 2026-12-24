@@ -161,12 +161,18 @@ function ProviderAccount({
   const environmentId = environment.environmentId;
   const instanceId = provider.instanceId;
   const config = environment.serverConfig.settings.providerInstances[instanceId]?.config;
-  const mixedRelay =
+  const relayMode =
     provider.driver === "antigravity" &&
     config !== null &&
     typeof config === "object" &&
     "relayMode" in config &&
-    config.relayMode === "mixed";
+    typeof config.relayMode === "string"
+      ? config.relayMode
+      : "off";
+  const relayEnabled = relayMode !== "off" && relayMode !== "";
+  const mixedRelay = relayMode === "mixed";
+  const relayMissingManagedRuntime =
+    relayEnabled && provider.enabled && !provider.installed && !isProviderCheckPending(provider);
   const target = { environmentId, input: { instanceId } };
   const auth = useEnvironmentQuery(serverEnvironment.providerAuthState(target));
   const options = { reportFailure: false, reportDefect: false };
@@ -471,6 +477,15 @@ function ProviderAccount({
           <T>
             Mixed model routing is enabled. Conversation text and handoff summaries can reach Google
             and the external provider. Manage this setting in web or desktop.
+          </T>
+        </Text>
+      ) : null}
+      {relayMissingManagedRuntime ? (
+        <Text accessibilityRole="alert" className="px-4 pb-3 text-foreground-muted">
+          <T>
+            Orchestrator relay needs the T3-managed Antigravity runtime. Install the managed runtime
+            for this provider in web or desktop Settings, then come back to sign in, or turn off
+            Orchestrator relay there.
           </T>
         </Text>
       ) : null}

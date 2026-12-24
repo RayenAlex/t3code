@@ -36,6 +36,7 @@ interface ProviderSetupSectionProps {
   readonly provider: ServerProvider | undefined;
   readonly binaryPath?: string | undefined;
   readonly authMethod?: AntigravityAuthMethod | undefined;
+  readonly relayEnabled?: boolean | undefined;
   readonly enabled: boolean;
   readonly readOnly: boolean;
   readonly onEnable: () => void;
@@ -53,6 +54,14 @@ export function readAntigravityAuthMethod(config: unknown): AntigravityAuthMetho
   return (
     ANTIGRAVITY_AUTH_METHODS.find((method) => method.value === value)?.value ?? "oauth-personal"
   );
+}
+
+export function readAntigravityRelayEnabled(config: unknown): boolean {
+  const value =
+    config !== null && typeof config === "object" && "relayMode" in config
+      ? config.relayMode
+      : undefined;
+  return typeof value === "string" && value !== "" && value !== "off";
 }
 
 /** Install and sign-in for a provider that reports it can install itself, as Antigravity does. */
@@ -100,6 +109,7 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
           provider={props.provider}
           binaryPath={props.binaryPath}
           authMethod={props.authMethod ?? "oauth-personal"}
+          relayEnabled={props.relayEnabled ?? false}
           enabled={props.enabled}
           name={name}
           managedRuntime={props.managedRuntime ?? false}
@@ -116,11 +126,12 @@ function ProviderSetupActions({
   provider,
   enabled,
   binaryPath,
+  relayEnabled,
   name,
   managedRuntime,
 }: Pick<
   ProviderSetupSectionProps,
-  "environmentId" | "environmentLabel" | "instanceId" | "enabled" | "binaryPath"
+  "environmentId" | "environmentLabel" | "instanceId" | "enabled" | "binaryPath" | "relayEnabled"
 > & {
   readonly provider: ServerProvider;
   readonly authMethod: AntigravityAuthMethod;
@@ -238,16 +249,41 @@ function ProviderSetupActions({
         description={gt`Install and manage ${{ name }}.`}
         status={
           <div className="space-y-2">
-            {usesCustomBinary ? (
+            {relayEnabled ? (
               <p className="text-muted-foreground">
-                <T>Uses the custom binary path below. Installation keeps that path.</T>
+                <T>
+                  Orchestrator relay runs on the T3-managed Antigravity runtime, not on a PATH or
+                  custom binary.
+                </T>
               </p>
+            ) : null}
+            {usesCustomBinary ? (
+              relayEnabled ? (
+                <p className="text-muted-foreground">
+                  <T>
+                    Clear the custom binary path to use Orchestrator relay, or turn off Orchestrator
+                    relay.
+                  </T>
+                </p>
+              ) : (
+                <p className="text-muted-foreground">
+                  <T>Uses the custom binary path below. Installation keeps that path.</T>
+                </p>
+              )
             ) : null}
             {!installed && !provider.setup?.canInstall && !usesCustomBinary ? (
               <p className="text-muted-foreground">
-                <T>
-                  Automatic installation unavailable. Set a binary path or use another environment.
-                </T>
+                {relayEnabled ? (
+                  <T>
+                    Automatic installation is unavailable on this environment. Use an environment
+                    that can install the T3-managed runtime, or turn off Orchestrator relay.
+                  </T>
+                ) : (
+                  <T>
+                    Automatic installation unavailable. Set a binary path or use another
+                    environment.
+                  </T>
+                )}
               </p>
             ) : null}
           </div>

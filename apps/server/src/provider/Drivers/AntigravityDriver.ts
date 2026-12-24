@@ -390,11 +390,12 @@ function withVersionAdvisory(input: {
   readonly state: ProviderInstallState | undefined;
   readonly manifestLatestVersion: string | null;
   readonly activeObservation: AntigravityActiveObservation | undefined;
+  readonly relayEnabled: boolean;
   readonly runManagedUpdate: ProviderMaintenanceManagedAction["run"];
 }): ServerProvider {
   const { snapshot, state, manifestLatestVersion, activeObservation } = input;
   if (state === undefined) return snapshot;
-  if (activeObservation?.executable.source === "path") {
+  if (!input.relayEnabled && activeObservation?.executable.source === "path") {
     const currentVersion = activeObservation.executable.version ?? snapshot.version;
     if (!currentVersion || manifestLatestVersion === null) return snapshot;
     return {
@@ -500,6 +501,13 @@ export const AntigravityDriver: ProviderDriver<
     };
     const relayConfig = resolveRelayConfig(settings, { instanceId });
     const relayEnabled = settings.relayMode !== undefined && settings.relayMode !== "off";
+    const runtimeSelection = AntigravityInstallation.antigravityRuntimeSelectionForRelay(
+      settings.relayMode,
+    );
+    const relayBinaryPathIssue =
+      relayEnabled && settings.binaryPath.trim() !== ""
+        ? "Orchestrator relay uses the T3-managed Antigravity runtime and does not support a custom executable path. Clear the binary path, or turn off Orchestrator relay."
+        : null;
     const authConfigIssue = relayConfig.issue ?? antigravityAuthConfigIssue(auth);
     const hostEnvironment = yield* HostProcess.Environment;
     const homeDirectory = yield* HostProcess.HomeDirectory;
@@ -782,7 +790,7 @@ export const AntigravityDriver: ProviderDriver<
         return antigravityManagedMaintenanceCapabilities(initial, updateManagedRuntime);
       }
       const resolved = yield* installation
-        .resolve(settings.binaryPath, processEnvironment)
+        .resolve(settings.binaryPath, processEnvironment, runtimeSelection)
         .pipe(Effect.option);
       // Resolving re-reads active.json and can refresh the managed installation state.
       const state = (yield* managedRuntimeState) ?? initial;
@@ -830,7 +838,7 @@ export const AntigravityDriver: ProviderDriver<
           const canInstall =
             installation.supported &&
             settings.binaryPath.trim() === "" &&
-            !(observation?.pathCompatible ?? false);
+            (relayEnabled || !(observation?.pathCompatible ?? false));
           return withVersionAdvisory({
             snapshot: {
               ...snapshot,
@@ -843,6 +851,7 @@ export const AntigravityDriver: ProviderDriver<
             state: checksEnabled ? state : undefined,
             manifestLatestVersion: checksEnabled ? manifestLatestVersion : null,
             activeObservation: observation,
+            relayEnabled,
             runManagedUpdate: updateManagedRuntime,
           });
         }),
@@ -936,17 +945,26 @@ export const AntigravityDriver: ProviderDriver<
         });
       }
       // Thread variables affect the child environment, while health and startup select the same provider executable.
-      const executable = yield* installation.acquire(settings.binaryPath, processEnvironment).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProviderSetupError({
-              instanceId,
-              operation: "resolve",
-              detail: cause.detail,
-              cause,
-            }),
-        ),
-      );
+      if (relayBinaryPathIssue !== null) {
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "configure",
+          detail: relayBinaryPathIssue,
+        });
+      }
+      const executable = yield* installation
+        .acquire(settings.binaryPath, processEnvironment, runtimeSelection)
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProviderSetupError({
+                instanceId,
+                operation: "resolve",
+                detail: cause.detail,
+                cause,
+              }),
+          ),
+        );
       if (relayEnabled && executable.source !== "managed") {
         return yield* new ProviderSetupError({
           instanceId,
@@ -1373,6 +1391,13 @@ export const AntigravityDriver: ProviderDriver<
           detail: relayProviderIssue,
         });
       }
+      if (relayBinaryPathIssue !== null) {
+        return yield* new ProviderSetupError({
+          instanceId,
+          operation: "configure",
+          detail: relayBinaryPathIssue,
+        });
+      }
       // Rate-limited and gated on the update-checks setting inside the installation. Runs before
       // resolution, so a managed runtime this release refuses is still offered its update.
       const managedState = yield* managedRuntimeState;
@@ -1383,22 +1408,24 @@ export const AntigravityDriver: ProviderDriver<
       // A deferred periodic failure may be discarded with the ready draft kept, so it keeps the
       // observation that produced that draft. Accepted failures replace it.
       const deferringFailure = yield* DeferringFailedCheck;
-      const executable = yield* installation.resolve(settings.binaryPath, processEnvironment).pipe(
-        Effect.tapError(() =>
-          Effect.sync(() => {
-            if (!deferringFailure) activeObservation = undefined;
-          }),
-        ),
-        Effect.mapError(
-          (cause) =>
-            new ProviderSetupError({
-              instanceId,
-              operation: "resolve",
-              detail: cause.detail,
-              cause,
+      const executable = yield* installation
+        .resolve(settings.binaryPath, processEnvironment, runtimeSelection)
+        .pipe(
+          Effect.tapError(() =>
+            Effect.sync(() => {
+              if (!deferringFailure) activeObservation = undefined;
             }),
-        ),
-      );
+          ),
+          Effect.mapError(
+            (cause) =>
+              new ProviderSetupError({
+                instanceId,
+                operation: "resolve",
+                detail: cause.detail,
+                cause,
+              }),
+          ),
+        );
       if (relayEnabled && executable.source !== "managed") {
         return yield* new ProviderSetupError({
           instanceId,

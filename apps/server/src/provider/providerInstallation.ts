@@ -135,8 +135,12 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   // when the script fails or its CLI cannot run here. Clients see one operation either way.
   // A managed runtime that is already there keeps its own updates and reinstalls, and a compatible
   // `agy` already on PATH means the user asked for the managed runtime (the script would stop there).
-  const antigravityRoute = (env: NodeJS.ProcessEnv): InstallRoute => {
+  const antigravityRoute = (
+    env: NodeJS.ProcessEnv,
+    selection: AntigravityInstallation.AntigravityRuntimeSelection,
+  ): InstallRoute => {
     const managed = managedRoute(antigravityInstallation);
+    if (selection === "managed-only") return managed;
     const compatiblePath = antigravityInstallation.resolveCompatiblePath(env);
     const vendorStart = vendorInstallation.start({
       driver: "antigravity",
@@ -254,7 +258,13 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       Effect.mapError(invalidConfig),
     );
     if (refuseCustomExecutable && config.binaryPath) return yield* customExecutable();
-    return { driver, route: antigravityRoute(env) };
+    return {
+      driver,
+      route: antigravityRoute(
+        env,
+        AntigravityInstallation.antigravityRuntimeSelectionForRelay(config.relayMode),
+      ),
+    };
   });
 
   const failure = (instanceId: ProviderInstanceId) => (error: InstallationError) =>
