@@ -23,6 +23,7 @@ import {
   type ProviderDriverKind,
   type ProviderInteractionMode,
   type ThreadGroup,
+  type ThreadModelPartnerBinding,
   type ThreadToolOverrides,
   ProjectId,
   type RunId,
@@ -126,6 +127,8 @@ export interface ThreadLaunchInput {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
   readonly toolOverrides?: ThreadToolOverrides;
+  /** Binds a partner to a new thread; null leaves it solo whatever the project default is. */
+  readonly modelPartner?: ThreadModelPartnerBinding | null;
   /** The group a new thread starts in. */
   readonly group?: ThreadGroup;
   readonly workspaceStrategy: ThreadLaunchWorkspaceStrategy;
@@ -1749,6 +1752,7 @@ const make = Effect.gen(function* () {
                 ? {}
                 : { reviewPullRequest: input.reviewPullRequest }),
               ...(input.toolOverrides === undefined ? {} : { toolOverrides: input.toolOverrides }),
+              ...(input.modelPartner === undefined ? {} : { modelPartner: input.modelPartner }),
               ...(input.group === undefined ? {} : { group: input.group }),
               ...(input.importedNativeThread === undefined
                 ? {}
@@ -1808,6 +1812,7 @@ const make = Effect.gen(function* () {
               commandId: messageCommandId,
               threadId,
               modelSelection: input.modelSelection,
+              ...(input.modelPartner === undefined ? {} : { modelPartner: input.modelPartner }),
               dispatchMode: { type: "defer_start", workspaceStrategy },
               createdBy: input.createdBy,
               creationSource: input.creationSource,

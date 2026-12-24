@@ -547,6 +547,9 @@ export const restoreRejectedQueuedMessage = Effect.fn("ThreadOutbox.restoreRejec
           ? { interactionMode: queuedMessage.interactionMode }
           : {}),
         ...(queuedMessage.freshContext ? { freshContext: true } : {}),
+        ...(queuedMessage.creation?.modelPartner === undefined
+          ? {}
+          : { modelPartner: queuedMessage.creation.modelPartner }),
         ...(queuedMessage.creation
           ? {
               workspaceSelection: {
@@ -1255,6 +1258,7 @@ export function createThreadOutboxDelivery(): {
           ...(workspace.repositories === undefined
             ? {}
             : { worktreeRepositories: workspace.repositories }),
+          ...(workspace.modelPartner === undefined ? {} : { modelPartner: workspace.modelPartner }),
         },
         m,
       ),

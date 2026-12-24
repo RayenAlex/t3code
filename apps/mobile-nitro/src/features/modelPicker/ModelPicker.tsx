@@ -2,21 +2,26 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { rankModelPickerSearch } from "@t3tools/client-runtime/model-search";
 import { isReasoningSelect } from "@t3tools/client-runtime/model-traits";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { toThreadModelPartnerBinding } from "@t3tools/client-runtime/state/models";
 import { resolveUnstartedThreadModelSelection } from "@t3tools/client-runtime/state/unstarted-thread-model";
 import {
+  AuthOrchestrationOperateScope,
   DEFAULT_SERVER_SETTINGS,
   managedRuntimeModeDenial,
   type EnvironmentId,
   type ModelSelection,
   type ProjectId,
+  type ProviderInteractionMode,
   type ProviderOptionDescriptor,
   type RuntimeMode,
   type ThreadId,
+  type ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import {
   getProviderOptionCurrentLabel,
   getProviderOptionCurrentValue,
 } from "@t3tools/shared/model";
+import type { ModelPartnerAvailability } from "@t3tools/shared/model";
 import { themeColorWithAlpha } from "@t3tools/shared/mobileTheme";
 import {
   modelFavoriteChanges,
@@ -55,13 +60,15 @@ import {
   defaultNewThreadRuntimeMode,
   newChatDraftAtom,
 } from "../../state/newChat.ts";
-import { serverEnvironment } from "../../state/server.ts";
+import { serverEnvironment, useEnvironmentScopeDenied } from "../../state/server.ts";
 import {
   type ComposerSettings,
   composerSettingsAtom,
   environmentProjects,
   environmentThreadShells,
   selectThreadModel,
+  selectThreadModelPartner,
+  setComposerModelPartner,
   setComposerRuntimeMode,
 } from "../../state/threads.ts";
 import { Icon } from "../../ui/Icon.tsx";
@@ -79,7 +86,18 @@ import {
   optionDescriptors,
   withOption,
 } from "./modelOptions.ts";
+import {
+  type ModelPartnerCatalog,
+  type ModelPartnerPickerState,
+  type ModelPartnerQuickPick,
+  modelPartnerAvailability,
+  modelPartnerQuickPickIsActive,
+  modelPartnerSummary,
+  resolveModelPartnerPickerState,
+  threadCanRunModelPartner,
+} from "./modelPartner.logic.ts";
 import { ProviderIcon } from "./ProviderIcon.tsx";
+import { useModelPartnerEnvironmentStates } from "./useModelPartnerEnvironmentStates.ts";
 
 type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
 export type DraftModelPickerTarget = {
@@ -170,6 +188,90 @@ export function useModelSummary(ref: ThreadRef) {
   };
 }
 
+const SOLO_PARTNER_KEY = "solo";
+
+const partnerPickKey = (pick: ModelPartnerQuickPick) =>
+  pick.kind === "preset" ? `preset:${pick.preset.id}` : "partner:active";
+
+export interface ComposerModelPartner {
+  /** The composer starts a new thread, whose pick rides with its first message. */
+  readonly isDraft: boolean;
+  readonly state: ModelPartnerPickerState;
+  readonly availability: ModelPartnerAvailability;
+  /** Whether a saved partner can run here now, read as the partner in use is. */
+  readonly availabilityOf: (
+    partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null,
+  ) => ModelPartnerAvailability;
+  readonly catalog: ModelPartnerCatalog;
+  /** The thread's mode, which decides whether its turns spend the partner's models at all. */
+  readonly interactionMode: ProviderInteractionMode | null;
+  /** Binds a partner, or null for solo. Only a draft also takes undefined, to follow the default again. */
+  readonly select: (partner: ThreadModelPartnerBinding | null | undefined) => void;
+}
+
+/**
+ * The partner a composer's turns run with: what the draft picked or the thread holds, and whether
+ * its models are available. Null where no partner can be picked.
+ */
+export function useComposerModelPartner(
+  ref: ThreadRef | null,
+  picks: ReturnType<typeof useThreadPicks>,
+  options: { readonly canChange: boolean; readonly catalogKnown: boolean },
+): ComposerModelPartner | null {
+  const shell = useAtomValue(ref ? environmentThreadShells.threadShellAtom(ref) : NO_SHELL);
+  const newChat = useAtomValue(newChatDraftAtom);
+  const draftPick = useAtomValue(
+    ref ? composerSettingsAtom(ref) : NO_SETTINGS,
+    (settings) => settings.modelPartner,
+  );
+  // Where no partner can be picked, or the thread cannot run one, their environments are not read.
+  const environmentState = useModelPartnerEnvironmentStates(
+    ref !== null && options.canChange && (shell === null || threadCanRunModelPartner(shell))
+      ? [
+          shell?.source.modelPartner ?? null,
+          draftPick ?? null,
+          ...(picks.config?.settings.modelPartners ?? []),
+        ]
+      : [],
+  );
+  if (ref === null || !options.canChange) return null;
+  // Like the model picks: a thread with no shell yet is the new-thread draft, known by its id.
+  const isDraft = shell === null && newChat?.threadId === ref.threadId;
+  if (shell === null && !isDraft) return null;
+  if (shell !== null && !threadCanRunModelPartner(shell)) return null;
+  const { config, projectId, selection, options: modelOptions } = picks;
+  const catalog: ModelPartnerCatalog = { providers: config?.providers ?? [], modelOptions };
+  const state = resolveModelPartnerPickerState({
+    settings: config?.settings,
+    projectId,
+    partner: isDraft ? draftPick : (shell?.source.modelPartner ?? null),
+  });
+  const availabilityOf = (
+    partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null,
+  ) =>
+    // Without the environment's providers nothing is known to be missing.
+    modelPartnerAvailability({
+      partner,
+      catalog: options.catalogKnown ? catalog : null,
+      leadSelection: selection,
+      settings: config?.settings ?? null,
+      projectId,
+      environmentState,
+    });
+  return {
+    isDraft,
+    state,
+    availability: availabilityOf(state.activePartner),
+    availabilityOf,
+    catalog,
+    interactionMode: shell?.interactionMode ?? null,
+    select: (partner) => {
+      if (isDraft) setComposerModelPartner(ref, partner);
+      else if (partner !== undefined) void selectThreadModelPartner(ref, partner);
+    },
+  };
+}
+
 type RailRowMap = {
   rail: {
     readonly id: Rail;
@@ -202,11 +304,26 @@ type MainRowMap = {
   options: {
     readonly signature: string;
   };
+  /** Solo or a saved partner, above the model list. */
+  partnerRow: {
+    readonly key: string;
+    readonly title: string;
+    /** `Implementer → Reviewer`; null for solo. */
+    readonly summary: string | null;
+    readonly selected: boolean;
+    readonly isDefault: boolean;
+    readonly unavailable: boolean;
+  };
+  partnerFollowDefault: {
+    readonly title: string;
+  };
 };
 
 type PickerActions = {
   readonly selectRail: (id: Rail) => void;
   readonly selectModel: (key: string) => void;
+  readonly selectPartner: (key: string) => void;
+  readonly followDefaultPartner: () => void;
   readonly toggleLegacy: (providerKey: string) => void;
   readonly toggleFavorite: (option: ModelOption) => void;
   readonly setOption: (id: string, value: string | boolean) => void;
@@ -409,6 +526,103 @@ function LegacyToggleView(props: MainRowMap["legacyToggle"]) {
           {props.expanded
             ? m(msg({ context: "collapses the list of older models" })`Show less`)
             : m(msg({ context: "expands the list of older models" })`Show more`)}
+        </Text>
+      </Pressable>
+    </View>
+  );
+}
+
+/** One partner choice, as a model row reads: its name, then who implements and who reviews. */
+function PartnerRowView(props: MainRowMap["partnerRow"]) {
+  const theme = useTheme();
+  const m = useMessages();
+  const actions = useContext(ActionsContext);
+  const badge = {
+    background: themeColorWithAlpha(theme.foreground, theme.appearance === "dark" ? 0.09 : 0.07),
+    cornerRadius: 6,
+  };
+  return (
+    <View layout={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 2 }}>
+      <View
+        style={{
+          background: props.selected ? theme.groupedCard : theme.screenClear,
+          cornerRadius: 12,
+          cornerCurve: "continuous",
+        }}
+      >
+        <Pressable
+          onPress={() => actions?.current.selectPartner(props.key)}
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 8,
+            paddingLeft: 12,
+            paddingRight: 12,
+            minHeight: 48,
+          }}
+        >
+          <View layout={{ flexShrink: 1, paddingTop: 6, paddingBottom: 6 }}>
+            <View layout={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 1 }}>
+              <Text
+                fontSize={16}
+                fontWeight={props.selected ? "semibold" : "medium"}
+                color={theme.foreground}
+                numberOfLines={2}
+                iosRenderer="label"
+                ellipsizeMode="tail"
+                layout={{ flexShrink: 1 }}
+              >
+                {props.title}
+              </Text>
+              {props.isDefault ? (
+                <View
+                  layout={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2 }}
+                  style={badge}
+                >
+                  <Text fontSize={11} fontWeight="semibold" color={theme.muted}>
+                    {m(msg({ context: "marks the partner new threads start with" })`Default`)}
+                  </Text>
+                </View>
+              ) : null}
+              {props.unavailable ? (
+                <Text fontSize={11} fontWeight="semibold" color={theme.danger}>
+                  {m(msg({ context: "model partner whose models are switched off" })`Unavailable`)}
+                </Text>
+              ) : null}
+            </View>
+            {props.summary ? (
+              <Text
+                fontSize={12}
+                color={theme.secondary}
+                numberOfLines={1}
+                iosRenderer="label"
+                ellipsizeMode="tail"
+              >
+                {props.summary}
+              </Text>
+            ) : null}
+          </View>
+          <View layout={{ flexGrow: 1 }} />
+          {props.selected ? <Icon name="checkmark" size={17} color={theme.icon} /> : null}
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+/** A draft that left the default partner returns to it from this row. */
+function PartnerFollowDefaultView(props: MainRowMap["partnerFollowDefault"]) {
+  const theme = useTheme();
+  const actions = useContext(ActionsContext);
+  return (
+    <View layout={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 2 }}>
+      <Pressable
+        onPress={() => actions?.current.followDefaultPartner()}
+        layout={{ justifyContent: "center", paddingLeft: 12, paddingRight: 12, minHeight: 44 }}
+        style={{ cornerRadius: 12, cornerCurve: "continuous" }}
+      >
+        <Text fontSize={15} color={theme.secondary} numberOfLines={2} iosRenderer="label">
+          {props.title}
         </Text>
       </Pressable>
     </View>
@@ -619,6 +833,8 @@ const mainRenderers: ListRenderers<MainRowMap> = {
   legacyToggle: ({ item }) => <LegacyToggleView {...item.data} />,
   empty: ({ item }) => <EmptyView message={item.data.message} />,
   options: () => <ListOptionsView />,
+  partnerRow: ({ item }) => <PartnerRowView {...item.data} />,
+  partnerFollowDefault: ({ item }) => <PartnerFollowDefaultView {...item.data} />,
 };
 
 function ListOptionsView() {
@@ -662,6 +878,14 @@ function ModelPickerContent() {
   const selection = draftTarget ? draftTarget.selection : threadPicks.selection;
   const current = draftTarget ? draftCurrent : threadPicks.current;
   const runtimeMode = draftTarget ? draftTarget.runtimeMode : threadPicks.runtimeMode;
+  const operateDenied = useEnvironmentScopeDenied(
+    target?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
+  const partner = useComposerModelPartner(threadTarget, threadPicks, {
+    canChange: !operateDenied,
+    catalogKnown: config != null,
+  });
 
   const favorites = resolveModelPreferences(config?.settings ?? DEFAULT_SERVER_SETTINGS).favorites;
   const providers = config?.providers ?? [];
@@ -683,6 +907,8 @@ function ModelPickerContent() {
       ? "favorites"
       : (current?.providerKey ?? groups[0]?.providerKey ?? "favorites"));
   const searching = query.trim().length > 0;
+  // Search is for models; the partner choices wait above the list for it to clear.
+  const modelPartner = searching ? null : partner;
   const inRail = options.filter(
     (option) =>
       searching ||
@@ -722,6 +948,8 @@ function ModelPickerContent() {
   const actionsRef = useRef<PickerActions>({
     selectRail: () => {},
     selectModel: () => {},
+    selectPartner: () => {},
+    followDefaultPartner: () => {},
     toggleLegacy: () => {},
     toggleFavorite: () => {},
     setOption: () => {},
@@ -743,6 +971,27 @@ function ModelPickerContent() {
         const option = options.find((candidate) => candidate.key === key);
         if (!option || target === null) return;
         if (key !== current?.key) applySelection(option.selection);
+        uikit().dismissSheet();
+      },
+      selectPartner: (key) => {
+        if (target === null || modelPartner === null) return;
+        const pick = modelPartner.state.picks.find(
+          (candidate) => partnerPickKey(candidate) === key,
+        );
+        if (key !== SOLO_PARTNER_KEY && pick === undefined) return;
+        // A preset binds a snapshot, so editing it later leaves this thread as it was.
+        modelPartner.select(
+          key === SOLO_PARTNER_KEY || pick === undefined
+            ? null
+            : pick.kind === "preset"
+              ? toThreadModelPartnerBinding(pick.preset)
+              : pick.binding,
+        );
+        uikit().dismissSheet();
+      },
+      followDefaultPartner: () => {
+        if (modelPartner === null) return;
+        modelPartner.select(undefined);
         uikit().dismissSheet();
       },
       toggleLegacy: (providerKey) => {
@@ -820,6 +1069,14 @@ function ModelPickerContent() {
             left.data.expanded === right.data.expanded,
           empty: (left, right) => left.data.message === right.data.message,
           options: (left, right) => left.data.signature === right.data.signature,
+          partnerRow: (left, right) =>
+            left.data.key === right.data.key &&
+            left.data.title === right.data.title &&
+            left.data.summary === right.data.summary &&
+            left.data.selected === right.data.selected &&
+            left.data.isDefault === right.data.isDefault &&
+            left.data.unavailable === right.data.unavailable,
+          partnerFollowDefault: (left, right) => left.data.title === right.data.title,
         },
       }),
   );
@@ -887,7 +1144,66 @@ function ModelPickerContent() {
       }
     | { readonly type: "empty"; readonly key: string; readonly data: MainRowMap["empty"] }
     | { readonly type: "options"; readonly key: string; readonly data: MainRowMap["options"] }
+    | {
+        readonly type: "partnerRow";
+        readonly key: string;
+        readonly data: MainRowMap["partnerRow"];
+      }
+    | {
+        readonly type: "partnerFollowDefault";
+        readonly key: string;
+        readonly data: MainRowMap["partnerFollowDefault"];
+      }
   > = [];
+
+  if (modelPartner !== null) {
+    const { activePartner, defaultPreset } = modelPartner.state;
+    mainItems.push({
+      type: "header",
+      key: "header:partner",
+      data: {
+        title: m(msg({ context: "section heading for the model partner picker" })`Model partner`),
+        driver: null,
+        iconUrl: null,
+        icon: "person.2",
+      },
+    });
+    mainItems.push({
+      type: "partnerRow",
+      key: "partner:solo",
+      data: {
+        key: SOLO_PARTNER_KEY,
+        title: m(msg("Solo")),
+        summary: m(msg("One model handles the whole turn")),
+        selected: activePartner === null,
+        isDefault: false,
+        unavailable: false,
+      },
+    });
+    for (const pick of modelPartner.state.picks) {
+      // A preset binds a snapshot, so editing it later leaves this thread as it was.
+      const partner = pick.kind === "preset" ? pick.preset : pick.binding;
+      mainItems.push({
+        type: "partnerRow",
+        key: `partner:${partnerPickKey(pick)}`,
+        data: {
+          key: partnerPickKey(pick),
+          title: partner.name,
+          summary: modelPartnerSummary(partner, modelPartner.catalog, m),
+          selected: modelPartnerQuickPickIsActive(pick, activePartner),
+          isDefault: pick.kind === "preset" && pick.preset.id === defaultPreset?.id,
+          unavailable: modelPartner.availabilityOf(partner).status === "unavailable",
+        },
+      });
+    }
+    if (modelPartner.isDraft && !modelPartner.state.followsDefault && defaultPreset !== null) {
+      mainItems.push({
+        type: "partnerFollowDefault",
+        key: "partner:follow-default",
+        data: { title: m(msg`Use the default (${{ name: defaultPreset.name }})`) },
+      });
+    }
+  }
 
   if (!searching) {
     if (rail === "favorites") {

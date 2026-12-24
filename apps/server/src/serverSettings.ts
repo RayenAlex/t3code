@@ -4,6 +4,7 @@ import {
   DEFAULT_USER_MEMORY_MODE,
   type McpServerName,
   type McpServerProjectOverride,
+  type ModelPartnerPresetId,
   ModelSelection,
   ProjectId,
   type ProjectMemoryMode,
@@ -15,6 +16,7 @@ import {
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
+  IsoDateTime,
   ProviderDriverKind,
   ProviderInstanceId,
   resolveProviderInstanceEnabled,
@@ -159,6 +161,59 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
   return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
 }
 
+/**
+ * A default that names a deleted preset is solo, as `resolveDefaultModelPartnerId` reads it, so the
+ * stored settings say so instead of offering a partner that is no longer there.
+ */
+const clearDanglingModelPartnerDefaults = (settings: ServerSettings): ServerSettings => {
+  const presetIds = new Set(settings.modelPartners.map((preset) => preset.id));
+  const defaultModelPartnerId =
+    settings.defaultModelPartnerId !== null && presetIds.has(settings.defaultModelPartnerId)
+      ? settings.defaultModelPartnerId
+      : null;
+  const survives = (id: ModelPartnerPresetId | null) => id === null || presetIds.has(id);
+  const projectSettingsOverrides = { ...settings.projectSettingsOverrides };
+  let overridesChanged = false;
+  for (const [projectId, entry] of Object.entries(settings.projectSettingsOverrides)) {
+    if (entry === undefined || survives(entry.defaultModelPartnerId ?? null)) continue;
+    projectSettingsOverrides[ProjectId.make(projectId)] = { ...entry, defaultModelPartnerId: null };
+    overridesChanged = true;
+  }
+  if (defaultModelPartnerId === settings.defaultModelPartnerId && !overridesChanged) {
+    return settings;
+  }
+  return { ...settings, defaultModelPartnerId, projectSettingsOverrides };
+};
+
+/** A preset used again this soon keeps the time it has, so a busy thread saves no settings. */
+const MODEL_PARTNER_LAST_USED_THROTTLE_MS = 60_000;
+
+/** Sets one preset's last use on the latest settings; every other preset is left as it is. */
+const withModelPartnerLastUsed = (
+  settings: ServerSettings,
+  presetId: ModelPartnerPresetId,
+  usedAt: IsoDateTime,
+): ServerSettings => ({
+  ...settings,
+  modelPartners: settings.modelPartners.map((preset) =>
+    preset.id === presetId ? { ...preset, lastUsedAt: usedAt } : preset,
+  ),
+});
+
+/** Whether recording a use changes anything: the preset exists and was not just used. */
+const modelPartnerUseIsDue = (
+  settings: Pick<ServerSettings, "modelPartners">,
+  presetId: ModelPartnerPresetId,
+  usedAt: IsoDateTime,
+): boolean => {
+  const lastUsedAt = settings.modelPartners.find((preset) => preset.id === presetId)?.lastUsedAt;
+  if (lastUsedAt === undefined) {
+    return settings.modelPartners.some((preset) => preset.id === presetId);
+  }
+  const elapsed = Date.parse(usedAt) - Date.parse(lastUsedAt);
+  return !Number.isFinite(elapsed) || elapsed >= MODEL_PARTNER_LAST_USED_THROTTLE_MS;
+};
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
@@ -167,6 +222,7 @@ const normalizeServerSettings = (
     Effect.map(normalizeProviderInstances),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
+    Effect.map(clearDanglingModelPartnerDefaults),
     Effect.mapError(
       (cause) =>
         new ServerSettingsError({
@@ -479,6 +535,15 @@ export class ServerSettingsService extends Context.Service<
       patch?: ProjectSettingsOverrides,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /**
+     * Records that a thread bound a model partner preset, on the latest settings, so presets
+     * sort by use. A preset that no longer exists, or was used under a minute ago, is left alone.
+     */
+    readonly touchModelPartnerLastUsed: (
+      presetId: ModelPartnerPresetId,
+      usedAt: IsoDateTime,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
@@ -562,6 +627,12 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     updateProjectSettingsOverrides: (projectId, update) =>
       updateTestSettings((currentSettings) =>
         Effect.succeed(applyProjectSettingsOverridesUpdate(currentSettings, projectId, update)),
+      ),
+    touchModelPartnerLastUsed: (presetId, usedAt) =>
+      updateTestSettings(
+        (currentSettings) =>
+          Effect.succeed(withModelPartnerLastUsed(currentSettings, presetId, usedAt)),
+        (currentSettings) => modelPartnerUseIsDue(currentSettings, presetId, usedAt),
       ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
@@ -1918,6 +1989,12 @@ const make = Effect.gen(function* () {
         patch === undefined ? {} : { projectSettingsOverrides: { [projectId]: patch } },
         (current) =>
           Effect.succeed(applyProjectSettingsOverridesUpdate(current, projectId, update)),
+      ),
+    touchModelPartnerLastUsed: (presetId, usedAt) =>
+      updateAndPersistSettings(
+        {},
+        (current) => Effect.succeed(withModelPartnerLastUsed(current, presetId, usedAt)),
+        (current) => modelPartnerUseIsDue(current, presetId, usedAt),
       ),
     withSettingsSnapshot,
     get streamChanges() {

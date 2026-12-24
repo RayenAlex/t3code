@@ -51,6 +51,24 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
+import { buildManualReviewPrompt } from "@t3tools/client-runtime/state/models";
+import { getCustomModelOptionsByInstance } from "../modelSelection";
+import { buildThreadRouteParams } from "../threadRoutes";
+import {
+  MODEL_PARTNER_READY,
+  type ModelPartnerCatalog,
+  modelPartnerAvailability,
+  modelPartnerMissingModels,
+  threadCanRunModelPartner,
+} from "./chat/modelPartner.logic";
+import { saveModelPartnerPreset } from "./chat/modelPartnerActions";
+import {
+  deriveTurnModelPartnerState,
+  NO_TURN_PARTNER_STATE,
+  turnPartnerNotice,
+} from "./chat/turnModelPartner.logic";
+import { turnModelPartnerBannerItems } from "./chat/TurnModelPartnerStrip";
+import { useModelPartnerEnvironmentStates } from "./chat/useModelPartnerEnvironmentStates";
 import {
   isThreadEnvironmentLocked,
   resolveDraftHeroState,
@@ -3195,8 +3213,146 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
+  const threadModelPartner = activeThreadShell?.source.modelPartner ?? null;
+  // A thread a person drives may run a partner. A delegated, launched or side thread never shows
+  // one, so its turn is not read for partner steps.
+  const turnPartnerEligible =
+    isServerThread &&
+    activeThreadShell !== null &&
+    canOperateThread &&
+    threadCanRunModelPartner(activeThreadShell);
+  const turnPartnerState = turnPartnerEligible
+    ? deriveTurnModelPartnerState({
+        projection: serverProjection,
+        activePartner: threadModelPartner,
+        leadSelection: activeThreadShell?.modelSelection ?? null,
+        isTurnRunning: serverRuntime !== null && threadRuntimeIsActive(serverRuntime),
+      })
+    : NO_TURN_PARTNER_STATE;
+  const [dismissedPartnerNotice, setDismissedPartnerNotice] = useState<{
+    readonly turnId: string;
+    readonly kind: "save" | "review";
+  } | null>(null);
+  const partnerEnvironmentState = useModelPartnerEnvironmentStates(
+    turnPartnerEligible && threadModelPartner !== null ? [threadModelPartner] : [],
+  );
+  const openPartnerThread = useStableCallback(
+    (threadId: ThreadId, threadEnvironmentId: EnvironmentId | undefined) => {
+      // A step that ran in a linked environment is a thread there, not here.
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(
+          scopeThreadRef(threadEnvironmentId ?? environmentId, threadId),
+        ),
+      });
+    },
+  );
+  const runPartnerReview = useStableCallback(async () => {
+    if (activeThreadId === null || threadModelPartner === null) return;
+    const result = await startThreadTurn({
+      environmentId,
+      input: {
+        threadId: activeThreadId,
+        message: {
+          messageId: newMessageId(),
+          role: "user",
+          text: buildManualReviewPrompt(threadModelPartner),
+          attachments: [],
+        },
+        runtimeMode,
+        interactionMode: DEFAULT_INTERACTION_MODE,
+        dispatchMode: "queue",
+      },
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: gt`Could not start the review`,
+        description: thrownErrorMessage(squashAtomCommandFailure(result), messages),
+      });
+    }
+  });
+  const saveTurnPartner = useStableCallback((turnId: string) => {
+    const draft = turnPartnerState.savablePartner;
+    if (draft === null) return;
+    void saveModelPartnerPreset({
+      registry: appAtomRegistry,
+      environmentId,
+      previous: null,
+      draft,
+      resolve: messages,
+    }).then(
+      (saved) => {
+        toastManager.add({
+          type: "success",
+          title: gt`Saved model partner ${{ name: saved.name }}`,
+        });
+        setDismissedPartnerNotice({ turnId, kind: "save" });
+      },
+      // The saver already said why.
+      () => undefined,
+    );
+  });
+  const turnPartnerNoticeKind = turnPartnerEligible
+    ? turnPartnerNotice(turnPartnerState, dismissedPartnerNotice)
+    : null;
+  // Only a notice names models, so a turn with none to show reads neither the catalog nor availability.
+  const turnModelPartnerCatalog: ModelPartnerCatalog | null =
+    turnPartnerNoticeKind === null
+      ? null
+      : {
+          instanceEntries: providerInstanceEntries,
+          modelOptionsByInstance: getCustomModelOptionsByInstance(
+            settings,
+            providerStatuses as ServerProvider[],
+          ),
+        };
+  const turnPartnerAvailability =
+    turnModelPartnerCatalog !== null && threadModelPartner !== null
+      ? modelPartnerAvailability({
+          partner: threadModelPartner,
+          settings,
+          projectId: activeThreadShell?.projectId ?? null,
+          catalog: turnModelPartnerCatalog,
+          leadSelection: activeThreadShell?.modelSelection ?? null,
+          environmentState: partnerEnvironmentState,
+        })
+      : MODEL_PARTNER_READY;
+  // The owed review is the reviewer's to run, so only what it lacks holds the review back.
+  const reviewerMissing = turnPartnerAvailability.missingRoles.filter(
+    ({ role }) => role === "reviewer",
+  );
+  const turnPartnerItems =
+    turnPartnerNoticeKind === null || turnModelPartnerCatalog === null
+      ? []
+      : turnModelPartnerBannerItems({
+          state: turnPartnerState,
+          notice: turnPartnerNoticeKind,
+          partnerName: threadModelPartner?.name ?? null,
+          catalog: turnModelPartnerCatalog,
+          onOpenThread: openPartnerThread,
+          onRunReviewer: () => void runPartnerReview(),
+          reviewerUnavailable:
+            turnPartnerNoticeKind === "review" && reviewerMissing.length > 0
+              ? modelPartnerMissingModels(
+                  { ...turnPartnerAvailability, missingRoles: reviewerMissing },
+                  turnModelPartnerCatalog,
+                  messages,
+                )
+              : null,
+          onSavePartner: () => saveTurnPartner(turnPartnerState.turnId ?? ""),
+          onDismiss: () =>
+            setDismissedPartnerNotice({
+              turnId: turnPartnerState.turnId ?? "",
+              kind: turnPartnerNoticeKind === "save" ? "save" : "review",
+            }),
+          resolve: messages,
+        });
   const composerBannerItems = (() => {
-    const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
+    const handoffItems = [
+      ...(threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem]),
+      ...turnPartnerItems,
+    ];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
       draftDefaultModelSelection ??

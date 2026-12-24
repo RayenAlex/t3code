@@ -6,6 +6,8 @@ import {
   type McpServerConfig,
   type McpServerProjectOverrides,
   type McpServers,
+  type ModelPartnerPreset,
+  type ModelPartnerPresetId,
   type ModelSelection,
   PROJECT_FILE_BACKED_SETTINGS,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
@@ -148,6 +150,7 @@ function resolveProjectOverrides(
     // Forward-compatible decoding can leave a present undefined, which is not an override.
     if (value === undefined) continue;
     // Memory modes are non-nullable; treat a raw null override as inherit rather than clobbering.
+    // Nullable settings such as defaultModelPartnerId keep null: it stores an explicit choice.
     if ((key === "projectMemoryMode" || key === "userMemoryMode") && value === null) continue;
     // Sparse per-name overrides: the project adds to and switches the
     // environment's entries instead of replacing the whole value, so a server
@@ -208,6 +211,32 @@ function resolveProjectOverrides(
     if (fallback !== null) effective.textGenerationModelSelection = fallback;
   }
   return { settings: effective as ServerSettings, sources, overrides };
+}
+
+type ModelPartnerSettings = Pick<
+  ServerSettings,
+  "modelPartners" | "defaultModelPartnerId" | "projectSettingsOverrides"
+>;
+
+/** The partner new threads in a project start with: the project's own pick, else the environment's. Null is solo, as is a preset that no longer exists. */
+export function resolveDefaultModelPartnerId(
+  settings: ModelPartnerSettings,
+  projectId: ProjectId | null,
+): ModelPartnerPresetId | null {
+  const override =
+    projectId === null
+      ? undefined
+      : settings.projectSettingsOverrides[projectId]?.defaultModelPartnerId;
+  const id = override === undefined ? settings.defaultModelPartnerId : override;
+  return id !== null && settings.modelPartners.some((preset) => preset.id === id) ? id : null;
+}
+
+export function resolveEffectiveModelPartnerPreset(
+  settings: ModelPartnerSettings,
+  projectId: ProjectId | null,
+): ModelPartnerPreset | null {
+  const id = resolveDefaultModelPartnerId(settings, projectId);
+  return id === null ? null : (settings.modelPartners.find((preset) => preset.id === id) ?? null);
 }
 
 /**

@@ -1,20 +1,33 @@
-import { WORKSPACE_MISSING_ERROR_CODE, missingWorkspaceMessage } from "@t3tools/contracts";
+import {
+  WORKSPACE_MISSING_ERROR_CODE,
+  isModelPartnerEligibleThread,
+  missingWorkspaceMessage,
+  resolveProjectProviderInstanceEnabled,
+  resolveProviderInstanceEnabled,
+} from "@t3tools/contracts";
 import { isCorruptedSessionFailure } from "../provider/sessionCorruptionRecovery.ts";
 import {
   classifyCodexManagedError,
   isCodexRejectedAudioInput,
 } from "../provider/CodexManagedErrors.ts";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
+import {
+  checkModelPartnerAvailability,
+  type ModelPartnerAvailableInstance,
+  type ModelPartnerLinkedEnvironment,
+  modelSelectionsEqual,
+} from "@t3tools/shared/model";
 import { resolveT3McpToolId } from "@t3tools/shared/t3McpToolPresentation";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import {
   CommandId,
+  type EnvironmentId,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
   findProviderHandoffAtRewindBoundary,
   latestProviderTurnForAttempt,
   type CheckpointId,
   type MessageId,
+  type OrchestrationV2AppThread,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ContextHandoff,
   type OrchestrationV2ExecutionNode,
@@ -33,6 +46,8 @@ import {
   RunAttemptId,
   NodeId,
   ThreadId,
+  type ThreadModelPartnerBinding,
+  ProviderInstanceId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -43,6 +58,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Predicate from "effect/Predicate";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Struct from "effect/Struct";
@@ -60,6 +76,7 @@ import type * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
   makeFindRemovedWorktree,
@@ -101,6 +118,10 @@ import {
 } from "./ContextHandoffDelivery.ts";
 import { isProviderCommand, outputInstructions } from "./runOutput.ts";
 import { canSuggestPrompt } from "@t3tools/provider-core/server/promptSuggestion";
+import {
+  buildModelPartnerTurnContext,
+  modelPartnerUnavailableMessage,
+} from "./modelPartnerPrompt.ts";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import { restartSteerPrompt } from "./restartSteerPrompt.ts";
@@ -511,6 +532,90 @@ export const layer: Layer.Layer<
     const turnMemoryDeps = yield* TurnMemoryDelivery.resolveTurnMemoryDeliveryDeps;
     const backgroundCompactions = yield* BackgroundCompactionService.BackgroundCompactions;
     const serverSettings = yield* ServerSettings.ServerSettingsService;
+    const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+    /** Whether the linked environment answers as itself now; unlinked, expired or off reads as not. */
+    const linkedEnvironmentState = Effect.fn("ProviderTurnStartService.linkedEnvironment")(
+      function* (environmentId: EnvironmentId) {
+        if (Option.isNone(peerLinks) || peerLinks.value.disabled !== undefined) {
+          return { connected: false, reason: "unchecked" } as const;
+        }
+        const link = yield* peerLinks.value
+          .get(environmentId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        if (Option.isNone(link)) return { connected: false, reason: "unlinked" } as const;
+        const reached = yield* Effect.result(peerLinks.value.resolve(environmentId));
+        if (Result.isSuccess(reached)) return { connected: true } as const;
+        return {
+          connected: false,
+          reason:
+            reached.failure.reason === "unreachable"
+              ? ("unreachable" as const)
+              : ("unlinked" as const),
+        };
+      },
+    );
+    /**
+     * What a partner's roles can run on, read as a turn starts: an instance switched on here and
+     * for the thread's project that is ready and lists its model, and a linked environment that
+     * answers. Without a provider registry only the settings are known, which say nothing of models.
+     */
+    const modelPartnerAvailability = Effect.fn("ProviderTurnStartService.modelPartnerAvailability")(
+      function* (input: {
+        readonly thread: Pick<OrchestrationV2AppThread, "projectId">;
+        readonly partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer">;
+        readonly leadSelection: OrchestrationV2Run["modelSelection"];
+      }) {
+        const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
+        const enabledForThread = (instanceId: ProviderInstanceId, enabled: boolean) =>
+          enabled &&
+          resolveProjectProviderInstanceEnabled(settings, input.thread.projectId, instanceId);
+        const availableInstances: ReadonlyMap<ProviderInstanceId, ModelPartnerAvailableInstance> =
+          Option.isSome(providerRegistry)
+            ? new Map(
+                (yield* providerRegistry.value.getProviders).map((provider) => {
+                  const instanceId = provider.instanceId;
+                  return [
+                    instanceId,
+                    {
+                      enabled: enabledForThread(instanceId, provider.enabled),
+                      ready:
+                        provider.installed &&
+                        provider.availability !== "unavailable" &&
+                        provider.auth.status !== "unauthenticated",
+                      status: provider.status,
+                      models: provider.models.map((model) => model.slug),
+                      modelsKnown: provider.modelsPending !== true,
+                    },
+                  ] as const;
+                }),
+              )
+            : new Map(
+                Object.entries(settings.providerInstances).map(([instanceId, instance]) => {
+                  const id = ProviderInstanceId.make(instanceId);
+                  return [
+                    id,
+                    { enabled: enabledForThread(id, resolveProviderInstanceEnabled(instance)) },
+                  ] as const;
+                }),
+              );
+        const linkedEnvironments = new Map<EnvironmentId, ModelPartnerLinkedEnvironment>();
+        for (const target of [input.partner.implementer, input.partner.reviewer]) {
+          if (target?.kind !== "model" || target.environmentId === undefined) continue;
+          if (!linkedEnvironments.has(target.environmentId)) {
+            linkedEnvironments.set(
+              target.environmentId,
+              yield* linkedEnvironmentState(target.environmentId),
+            );
+          }
+        }
+        return checkModelPartnerAvailability({
+          partner: input.partner,
+          availableInstances,
+          leadSelection: input.leadSelection,
+          linkedEnvironments,
+        });
+      },
+    );
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1264,6 +1369,65 @@ export const layer: Layer.Layer<
           });
         },
       );
+      // One partner per thread: a delegated or workflow thread would nest another under its
+      // parent's, and a guest's turn must not spend the owner's other models.
+      const isTopLevelUserThread = isModelPartnerEligibleThread(projection.thread);
+      const isGuestShared = providerMessage.context?.guest !== undefined;
+      const activePartner = projection.thread.modelPartner ?? null;
+      const refusePartner = Effect.fn("ProviderTurnStartService.refusePartner")(function* (
+        signal: string,
+        message: string,
+      ) {
+        return yield* writeBeforeStart({
+          run,
+          rootNode,
+          attempt,
+          turnItems: projection.turnItems,
+          signal,
+          status: "failed",
+          now: yield* DateTime.now,
+          providerInstanceId: run.providerInstanceId,
+          itemProviderThreadId: providerThread.id,
+          item: {
+            type: "error",
+            title: "Model partner unavailable",
+            failure: makeProviderFailure({ class: "validation_error", message }),
+          },
+        });
+      });
+      // Every session T3 starts gets the built-in t3-code server, which supplies delegate_task.
+      const partnerContext = buildModelPartnerTurnContext({
+        thread: projection.thread,
+        hasT3Mcp: true,
+        isGuestShared,
+      });
+      if (!partnerContext.ok) {
+        yield* refusePartner("model-partner-prompt-too-large", partnerContext.message);
+        return;
+      }
+      if (
+        activePartner !== null &&
+        isTopLevelUserThread &&
+        !isGuestShared &&
+        projection.thread.interactionMode !== "plan"
+      ) {
+        // Refused before the lead starts: it would spend the turn finding this out itself.
+        const availability = yield* modelPartnerAvailability({
+          thread: projection.thread,
+          partner: activePartner,
+          leadSelection: run.modelSelection,
+        });
+        if (availability.status === "unavailable") {
+          yield* refusePartner(
+            "model-partner-unavailable",
+            modelPartnerUnavailableMessage({
+              name: activePartner.name,
+              missingRoles: availability.missingRoles,
+            }),
+          );
+          return;
+        }
+      }
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >
         PROVIDER_SEND_TURN_MAX_INPUT_CHARS
@@ -2065,6 +2229,8 @@ export const layer: Layer.Layer<
           ? ""
           : stoppedPullRequestWatchesNote(stoppedPullRequestWatches),
         scheduledContext,
+        // A context too large to send already failed the turn above.
+        partnerContext.ok ? partnerContext.text : "",
       ]
         .filter((part) => part !== "")
         .join("\n\n");

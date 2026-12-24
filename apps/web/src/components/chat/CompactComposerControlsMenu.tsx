@@ -1,8 +1,8 @@
 import type { RuntimeMode } from "@t3tools/contracts";
-import { useGT } from "gt-react";
+import { T, useGT } from "gt-react";
 import { memo, useRef } from "react";
-import { EllipsisIcon } from "lucide-react";
-import { Menu, MenuPopup, MenuTrigger } from "../ui/menu";
+import { EllipsisIcon, HandshakeIcon } from "lucide-react";
+import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";
@@ -12,6 +12,8 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   showPermissions: boolean;
+  /** Opens the model partner's picker from its own trigger. */
+  onOpenModelPartner?: (() => void) | undefined;
   size?: "sm" | "xs";
   /** Close the portaled popup when its trigger hides. */
   hidden?: boolean;
@@ -49,6 +51,17 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             runtimeModeOptions={props.runtimeModeOptions}
             onRuntimeModeChange={props.onRuntimeModeChange}
           />
+        ) : null}
+        {props.onOpenModelPartner ? (
+          <>
+            {props.showPermissions ? <MenuSeparator /> : null}
+            <MenuItem className="my-1" onClick={props.onOpenModelPartner}>
+              <HandshakeIcon />
+              <MenuItemLabel>
+                <T>Model partner…</T>
+              </MenuItemLabel>
+            </MenuItem>
+          </>
         ) : null}
       </MenuPopup>
     </Menu>

@@ -6,11 +6,13 @@ import { managedRuntimeModeDenial } from "@t3tools/client-runtime/contract-label
 import {
   DEFAULT_SERVER_SETTINGS,
   DEFAULT_USER_MEMORY_MODE,
+  ModelPartnerPresetId,
   type ModelSelection,
   USER_MEMORY_MODES,
   type UserMemoryMode,
   type WorktreeSubmodules,
 } from "@t3tools/contracts";
+import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { useNavigate } from "@tanstack/react-router";
@@ -38,6 +40,8 @@ import { toastManager } from "../ui/toast";
 import { Switch } from "../ui/switch";
 import { resolveDefaultModelSettingsPresentation } from "./ProjectDefaultsSettings.logic";
 import type { ProjectSettingsCategory } from "./ProjectSettingsPanel";
+import { ModelPartnerPresetsList } from "./ModelPartnerSettingsSection";
+import { commonModelPartnerPresets } from "../chat/modelPartner.logic";
 import { ProjectSourceControlAccountRow } from "./SourceControlAccountSettings";
 import { useSearchableSetting } from "./settingsSearch";
 import { useSettingsScope } from "./SettingsScopeContext";
@@ -52,8 +56,12 @@ import {
   useScopedSettings,
   useScopedSettingsMixed,
   useScopedSettingSource,
+  useScopedSettingsWriteAllowed,
   useUpdateScopedSettings,
 } from "./useScopedSettings";
+
+// No preset can carry this value, so it cannot collide with a preset's id in the picker.
+const SOLO_PARTNER_VALUE = "\u0000solo";
 
 const WORKTREE_SUBMODULES_OPTIONS = ["recursive", "top-level", "none"] as const;
 function isWorktreeSubmodules(value: string | null): value is WorktreeSubmodules {
@@ -126,6 +134,11 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
   const mixedAutoPull = useScopedSettingsMixed(["defaultAutoPull"]);
   const mixedAgentCredits = useScopedSettingsMixed(["removeAgentCreditsOnMerge"]);
   const mixedMergeMethod = useScopedSettingsMixed(["pullRequestMergeMethod"]);
+  const mixedModelPartner = useScopedSettingsMixed(["defaultModelPartnerId"]);
+  const mixedModelPartners = useScopedSettingsMixed(["modelPartners"]);
+  const settingsWritable = useScopedSettingsWriteAllowed();
+  // Presets belong to one environment: writing them for several would replace each list with one.
+  const presetsEditable = scope.kind === "environment" && !mixedModelPartners && settingsWritable;
   const modelSource = useScopedSettingSource(["defaultModelSelection"]);
   const isProjectScope = scope.kind === "project" || scope.kind === "checkout";
   // A repository's account is a setting of its environment, so its checkouts there share one row.
@@ -241,6 +254,98 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
         )
       }
     />
+  );
+  // A pick is written to every selected environment, so only a preset all of them hold can be chosen.
+  const modelPartnerPresets = sortModelPartnerPresetsByMru(
+    commonModelPartnerPresets(targets),
+    settings.defaultModelPartnerId,
+  );
+  const noSharedModelPartner = targets.length > 1 && modelPartnerPresets.length === 0;
+  // An id whose preset is gone reads as solo everywhere else; the picker says so too.
+  const defaultModelPartnerId =
+    settings.defaultModelPartnerId !== null &&
+    settings.modelPartners.some((preset) => preset.id === settings.defaultModelPartnerId)
+      ? settings.defaultModelPartnerId
+      : null;
+  const modelPartnerRow = (
+    <SettingsRow
+      serverScoped
+      settingKeys={["defaultModelPartnerId"]}
+      mixed={mixedModelPartner}
+      {...searchableSetting("default-model-partner")}
+      description={
+        isProjectScope
+          ? gt`The model partner new threads in this project start with.`
+          : gt`The model partner new threads start with. Projects can override it.`
+      }
+      status={
+        noSharedModelPartner
+          ? gt`No model partner is saved on all of the selected environments. Select a single environment to pick one.`
+          : undefined
+      }
+      // A project clears its own pick with the row's inherited-value reset, as its sibling rows do.
+      resetAction={
+        !isProjectScope && settings.defaultModelPartnerId !== null ? (
+          <SettingResetButton
+            ariaLabel={gt`Reset default model partner to solo`}
+            onClick={() => updateSettings({ defaultModelPartnerId: null })}
+          />
+        ) : null
+      }
+      control={
+        <Select
+          value={mixedModelPartner ? null : (defaultModelPartnerId ?? SOLO_PARTNER_VALUE)}
+          onValueChange={(value) => {
+            if (value === null) return;
+            updateSettings({
+              defaultModelPartnerId:
+                value === SOLO_PARTNER_VALUE ? null : ModelPartnerPresetId.make(value),
+            });
+          }}
+        >
+          <SelectTrigger size="sm" aria-label={gt`Default model partner`}>
+            <SelectValue>
+              {(value: string | null) =>
+                value === null && mixedModelPartner
+                  ? gt({ context: "values differ across targets" })`Mixed`
+                  : value === null || value === SOLO_PARTNER_VALUE
+                    ? gt`Solo`
+                    : // The pick in use may be one only some environments hold, so it is named from the whole list.
+                      (settings.modelPartners.find((preset) => preset.id === value)?.name ??
+                      gt`Solo`)
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            <SelectItem value={SOLO_PARTNER_VALUE}>{gt`Solo`}</SelectItem>
+            {modelPartnerPresets.map((preset) => (
+              <SelectItem key={preset.id} value={preset.id}>
+                {preset.name}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+      }
+    >
+      {isProjectScope ? null : (
+        <ModelPartnerPresetsList
+          settings={settings}
+          providers={providers}
+          projectId={target?.projectId ?? null}
+          editable={presetsEditable}
+          readOnlyReason={
+            scope.kind === "all"
+              ? gt`Select a single environment to change its model partners.`
+              : mixedModelPartners
+                ? gt`The selected environments hold different model partners.`
+                : !settingsWritable
+                  ? gt`This connection cannot change settings on the selected environment.`
+                  : null
+          }
+          onUpdate={updateSettings}
+        />
+      )}
+    </SettingsRow>
   );
   const workspaceRow = (
     <SettingsRow
@@ -425,6 +530,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       {category === "project" ? (
         <>
           {modelRow}
+          {modelPartnerRow}
           {fallbackRow}
           {workspaceRow}
           {userMemoryRow}
@@ -432,6 +538,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
       ) : category === "general" ? (
         <>
           {modelRow}
+          {modelPartnerRow}
           {fallbackRow}
           <SettingsRow
             serverScoped

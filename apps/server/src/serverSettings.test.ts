@@ -3,6 +3,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
   type ManagedPolicyDocument,
+  type ModelPartnerPreset,
+  ModelPartnerPresetId,
   ModelSelection,
   ProjectId,
   ProjectScript,
@@ -1741,6 +1743,52 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
         mcpServers: {},
       });
     }).pipe(Effect.provide(layerServerSettingsWithSecrets())),
+  );
+
+  it.effect("records one partner preset's last use on the latest settings, and only when due", () =>
+    Effect.gen(function* () {
+      const serverSettings = yield* ServerSettingsModule.ServerSettingsService;
+      const nightly: ModelPartnerPreset = {
+        id: ModelPartnerPresetId.make("nightly"),
+        name: "Night shift",
+        implementer: { kind: "lead" },
+        reviewer: null,
+        reviewTrigger: "manual",
+        maxFixRounds: 0,
+      };
+      const weekend = { ...nightly, id: ModelPartnerPresetId.make("weekend"), name: "Weekend" };
+      yield* serverSettings.updateSettings({ modelPartners: [nightly, weekend] });
+
+      const usedAt = "2026-06-01T00:00:00.000Z";
+      const touched = yield* serverSettings.touchModelPartnerLastUsed(nightly.id, usedAt);
+      assert.deepStrictEqual(touched.modelPartners, [{ ...nightly, lastUsedAt: usedAt }, weekend]);
+
+      // An edit saved in between, as from another device, is what the next touch builds on.
+      yield* serverSettings.updateSettings({
+        modelPartners: [{ ...nightly, name: "Nightly", lastUsedAt: usedAt }, weekend],
+      });
+      const later = "2026-06-01T00:01:00.000Z";
+      const retouched = yield* serverSettings.touchModelPartnerLastUsed(nightly.id, later);
+      assert.deepStrictEqual(retouched.modelPartners, [
+        { ...nightly, name: "Nightly", lastUsedAt: later },
+        weekend,
+      ]);
+
+      // Used again inside a minute, the time it has stands.
+      const soon = yield* serverSettings.touchModelPartnerLastUsed(
+        nightly.id,
+        "2026-06-01T00:01:30.000Z",
+      );
+      assert.deepStrictEqual(soon.modelPartners, retouched.modelPartners);
+
+      // A preset deleted meanwhile is not brought back.
+      yield* serverSettings.updateSettings({ modelPartners: [weekend] });
+      const gone = yield* serverSettings.touchModelPartnerLastUsed(
+        nightly.id,
+        "2026-07-01T00:00:00.000Z",
+      );
+      assert.deepStrictEqual(gone.modelPartners, [weekend]);
+    }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect(

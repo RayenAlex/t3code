@@ -467,6 +467,7 @@ function makeMutableServerSettingsService(
       updateProjectMcpServer: () => Effect.die("Unexpected MCP server update"),
       updateProjectMemoryMode: () => Effect.die("Unexpected project memory mode update"),
       updateProjectSettingsOverrides: () => Effect.die("Unexpected project settings update"),
+      touchModelPartnerLastUsed: () => Effect.die("Unexpected model partner last-use update"),
       withSettingsSnapshot: (use) => Ref.get(settingsRef).pipe(Effect.flatMap(use)),
       get streamChanges() {
         return Stream.fromPubSub(changes);

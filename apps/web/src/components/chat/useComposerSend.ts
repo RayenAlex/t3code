@@ -648,6 +648,12 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
+    // The partner names a model that is off. The composer says which and offers solo; a send
+    // would spend the turn on another model, which the user did not ask for.
+    if (sendCtx?.modelPartnerSendBlocked === true) {
+      notifyDirectAnnotationAttached();
+      return;
+    }
     const heldForImages = directAnnotation ? null : holdComposerSend(composerDraftTarget);
     if (heldForImages) {
       if ((await heldForImages).status === "cancelled") return;
@@ -1766,6 +1772,8 @@ export function useComposerSend(input: ComposerSendInput) {
           runtimeMode,
           interactionMode: DEFAULT_INTERACTION_MODE,
           dispatchMode: turnDispatchMode,
+          // A draft's pick rides with its first turn; a thread already on its partner sends none.
+          ...(sendCtx?.modelPartner === undefined ? {} : { modelPartner: sendCtx.modelPartner }),
           ...(freshArm === undefined ? {} : { freshContext: true }),
           ...(bootstrap ? { bootstrap } : {}),
           createdAt: messageCreatedAt,

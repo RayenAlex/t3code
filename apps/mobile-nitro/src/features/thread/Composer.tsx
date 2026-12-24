@@ -85,12 +85,22 @@ import { useIsSplitExpanded } from "../../navigation/splitView.ts";
 import { openAppLink } from "../../navigation/rootNavigation.ts";
 import { useIOSChromePosture, usesLargeIOSComposerControls } from "../../ui/chromePosture.ts";
 
-import { openModelPicker, useModelSummary, useThreadPicks } from "../modelPicker/ModelPicker.tsx";
+import {
+  openModelPicker,
+  useComposerModelPartner,
+  useModelSummary,
+  useThreadPicks,
+} from "../modelPicker/ModelPicker.tsx";
 import {
   buildModelOptions,
   findModelOption,
   isModelSelectionUnavailable,
 } from "../modelPicker/modelOptions.ts";
+import {
+  modelPartnerMissingModels,
+  modelPartnerSendBlock,
+  modelPartnerSummary,
+} from "../modelPicker/modelPartner.logic.ts";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
 import type { DetailRoutes } from "../../routes.ts";
 import {
@@ -452,10 +462,14 @@ function ComposerNotice(props: {
   readonly text: string;
   readonly detail?: string;
   readonly tone?: "danger";
+  /** The one step a notice asks for, named in its own words. */
+  readonly action?: { readonly title: string; readonly onPress: () => void };
   readonly onDismiss?: () => void;
 }) {
   const theme = useTheme();
   const color = props.tone === "danger" ? theme.danger : theme.muted;
+  const action = props.action;
+  const onDismiss = props.onDismiss;
   return (
     <View
       layout={{
@@ -463,7 +477,7 @@ function ComposerNotice(props: {
         alignItems: "center",
         gap: 8,
         paddingLeft: 16,
-        paddingRight: props.onDismiss ? 4 : 16,
+        paddingRight: onDismiss ? 4 : 16,
       }}
     >
       <Icon name={props.icon} size={12} color={color} />
@@ -477,10 +491,26 @@ function ComposerNotice(props: {
           </Text>
         ) : null}
       </View>
-      {props.onDismiss ? (
+      {action ? (
         <Pressable
-          onPress={props.onDismiss}
-          layout={{ width: 32, height: 32, justifyContent: "center", alignItems: "center" }}
+          onPress={action.onPress}
+          layout={{ minHeight: 32, flexShrink: 0, justifyContent: "center" }}
+        >
+          <Text fontSize={13} fontWeight="semibold" color={color}>
+            {action.title}
+          </Text>
+        </Pressable>
+      ) : null}
+      {onDismiss ? (
+        <Pressable
+          onPress={onDismiss}
+          layout={{
+            width: 32,
+            height: 32,
+            flexShrink: 0,
+            justifyContent: "center",
+            alignItems: "center",
+          }}
         >
           <Icon name="xmark" size={11} color={theme.secondary} />
         </Pressable>
@@ -856,6 +886,21 @@ export const Composer = memo(function Composer(props: {
   const operateDenied = connected && !canOperate;
   const modelUnavailable =
     connected && isModelSelectionUnavailable(picks.config, picks.selection, picks.projectId);
+  // As on web: a person's own top-level thread or draft, while no queued message is edited.
+  const modelPartner = useComposerModelPartner(props.threadRef, picks, {
+    canChange: !operateDenied && queuedEdit === null,
+    catalogKnown: connected && picks.config != null,
+  });
+  // The partner names a model that is off. The composer says which and offers solo; a send would
+  // spend the turn on another model, which the user did not ask for.
+  const partnerSendBlocked =
+    modelPartner !== null &&
+    modelPartnerSendBlock({
+      enabled: true,
+      partner: modelPartner.state.activePartner,
+      availability: modelPartner.availability,
+      interactionMode: modelPartner.interactionMode,
+    }) !== null;
   const attachments = useDraftAttachments(draftKey);
   const [loadingPaste, setLoadingPaste] = useState(false);
   const loadingPasteRef = useRef(false);
@@ -1142,7 +1187,11 @@ export const Composer = memo(function Composer(props: {
     (queuedEdit === null && reviewCommentCount > 0);
   const workspaceBlocked = props.workspaceMissing === true && queuedEdit === null;
   const sendBlocked =
-    workspaceBlocked || attachmentBlock !== null || operateDenied || modelUnavailable;
+    workspaceBlocked ||
+    attachmentBlock !== null ||
+    operateDenied ||
+    modelUnavailable ||
+    partnerSendBlocked;
   const sendOpen = !sendBlocked && !importsPending && canEdit && !sendInFlight && !savingPaste;
   const canSend = hasContent && sendOpen && !dictating;
   // Send stops the microphone. Check the draft again once the recording or transcript lands.
@@ -1945,6 +1994,26 @@ export const Composer = memo(function Composer(props: {
             {m(msg("Model unavailable. Open model settings."))}
           </Text>
         </Pressable>
+      ) : null}
+      {modelPartner !== null && modelPartner.state.activePartner !== null ? (
+        partnerSendBlocked ? (
+          <ComposerNotice
+            icon="exclamationmark.circle"
+            tone="danger"
+            text={m(
+              msg`${{ partner: modelPartner.state.activePartner.name }} needs ${{ models: modelPartnerMissingModels(modelPartner.availability, modelPartner.catalog, locale, m) }}. Sending is paused until you switch to solo.`,
+            )}
+            action={{ title: m(msg("Switch to solo")), onPress: () => modelPartner.select(null) }}
+          />
+        ) : (
+          <ComposerNotice
+            icon="person.2"
+            text={m(
+              msg`Partner: ${{ partner: modelPartnerSummary(modelPartner.state.activePartner, modelPartner.catalog, m) }}`,
+            )}
+            onDismiss={() => modelPartner.select(null)}
+          />
+        )
       ) : null}
       {freshSession && local.offersFreshSession && queuedEdit === null && !redirectsApproval ? (
         <ComposerNotice

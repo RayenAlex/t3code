@@ -1,11 +1,15 @@
 import {
   CommandId,
   MessageId,
+  type ModelPartnerPreset,
+  type ModelPartnerPresetId,
   type ModelSelection,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2StoredEvent,
+  type ProjectSettingsOverrides,
   ProjectId,
   ProviderInstanceId,
+  type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Quiescence from "@t3tools/shared/Quiescence";
@@ -25,6 +29,8 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as SqlitePersistence from "../../src/persistence/Sqlite.ts";
 import * as PreviewAgentActivity from "../../src/preview/PreviewAgentActivity.ts";
+import * as providerRegistryMock from "../../src/provider/testUtils/providerRegistryMock.ts";
+import * as ServerSettingsService from "../../src/serverSettings.ts";
 import * as EffectWorker from "../../src/orchestration-v2/EffectWorker.ts";
 import * as EventSink from "../../src/orchestration-v2/EventSink.ts";
 import * as Orchestrator from "../../src/orchestration-v2/Orchestrator.ts";
@@ -56,7 +62,14 @@ export interface StoryOptions extends Pick<
 > {
   readonly name?: string;
   readonly defaultModel?: ModelSelection;
-  readonly settings?: { readonly backgroundCompactionEnabled?: boolean };
+  readonly settings?: {
+    readonly backgroundCompactionEnabled?: boolean;
+    readonly modelPartners?: ModelPartnerPreset[];
+    readonly defaultModelPartnerId?: ModelPartnerPresetId | null;
+    readonly projectSettingsOverrides?: Readonly<Record<string, ProjectSettingsOverrides>>;
+  };
+  /** What the provider registry reports, for a story that reads a provider's health or catalog. */
+  readonly providerRegistry?: ReadonlyArray<ServerProvider>;
 }
 
 export interface StoryRunner<Key extends string> {
@@ -80,6 +93,7 @@ const run = Effect.fn("Story.run")(function* (
     defaultModel,
     providers,
     settings,
+    providerRegistry,
     ...harnessOptions
   }: StoryOptions & {
     readonly providers: ReadonlyArray<readonly [string, StubAdapter.StoryProviderConfig]>;
@@ -124,6 +138,10 @@ const run = Effect.fn("Story.run")(function* (
             ),
           },
         },
+      ).pipe(
+        providerRegistry === undefined
+          ? (layer) => layer
+          : Layer.provide(providerRegistryMock.layer(providerRegistry)),
       ),
     ).pipe(Layer.provide(Layer.succeed(Quiescence.Quiescence, quiescence.tracker))),
   ).pipe(Effect.orDie);
@@ -376,6 +394,20 @@ const run = Effect.fn("Story.run")(function* (
           });
         }
         return;
+      }
+      case "Settings": {
+        const current = yield* Context.get(
+          runtime,
+          ServerSettingsService.ServerSettingsService,
+        ).getSettings.pipe(Effect.orDie);
+        return yield* Effect.try({
+          try: () => step.check(current),
+          catch: (cause) =>
+            new StepFailed({
+              message: cause instanceof Error ? cause.message : String(cause),
+              label: "settings",
+            }),
+        });
       }
       case "Absent": {
         const threadId = resolve(step.threadId);

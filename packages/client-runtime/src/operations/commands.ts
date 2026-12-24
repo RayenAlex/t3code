@@ -28,6 +28,7 @@ import {
   type RuntimeMode,
   type RuntimeRequestId,
   type ThreadGroup,
+  type ThreadModelPartnerBinding,
   type ThreadId,
   type ThreadToolOverrides,
   type ThreadEnvMode,
@@ -168,6 +169,10 @@ export interface SetThreadToolOverridesInput extends ThreadCommandInput {
   readonly toolOverrides: ThreadToolOverrides;
 }
 
+export interface SetThreadModelPartnerInput extends ThreadCommandInput {
+  readonly modelPartner: ThreadModelPartnerBinding | null;
+}
+
 export interface SetThreadGroupInput extends ThreadCommandInput {
   readonly group: ThreadGroup | null;
   /** The group the caller saw. A thread that changed group since then rejects the edit. */
@@ -222,6 +227,8 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   readonly titleSeed?: string;
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+  /** Binds the thread to this partner as the turn starts; null leaves it solo. */
+  readonly modelPartner?: ThreadModelPartnerBinding | null;
   readonly bootstrap?: StartThreadBootstrap;
   readonly sourceProposedPlan?: { readonly threadId: ThreadId; readonly planId: PlanId };
   readonly dispatchMode?: "auto" | "queue" | "steer" | "restart" | "start";
@@ -865,6 +872,17 @@ export const setThreadToolOverrides = Effect.fn("EnvironmentCommands.setThreadTo
   },
 );
 
+export const setThreadModelPartner = Effect.fn("EnvironmentCommands.setThreadModelPartner")(
+  function* (input: SetThreadModelPartnerInput) {
+    return yield* dispatch({
+      type: "thread.partner.set",
+      commandId: yield* allocateCommandId(input),
+      threadId: input.threadId,
+      modelPartner: input.modelPartner,
+    });
+  },
+);
+
 export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(function* (
   input: SetThreadGroupInput,
 ) {
@@ -901,6 +919,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
   const bootstrap = input.bootstrap?.createThread;
   const existingThread = input.bootstrap?.existingThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
+  const modelPartner = input.modelPartner === undefined ? {} : { modelPartner: input.modelPartner };
   if (bootstrap !== undefined || prepareWorktree !== undefined) {
     const thread =
       bootstrap ??
@@ -950,6 +969,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       interactionMode: input.interactionMode,
       workspaceStrategy,
       ...(bootstrap?.group === undefined ? {} : { group: bootstrap.group }),
+      ...modelPartner,
       initialMessage: {
         messageId: input.message.messageId,
         text: input.message.text,
@@ -986,6 +1006,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         attachments,
         ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
         ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+        ...modelPartner,
         ...(input.sourceProposedPlan === undefined
           ? {}
           : { sourcePlanRef: input.sourceProposedPlan }),
@@ -1016,6 +1037,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       attachments,
       ...(input.titleSeed === undefined ? {} : { titleSeed: input.titleSeed }),
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
+      ...modelPartner,
       ...(input.sourceProposedPlan === undefined
         ? {}
         : { sourcePlanRef: input.sourceProposedPlan }),

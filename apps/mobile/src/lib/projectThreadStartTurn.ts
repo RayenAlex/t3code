@@ -8,6 +8,7 @@ import {
   type ProjectId,
   type ProviderInteractionMode,
   type RuntimeMode,
+  type ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import {
   deriveThreadTitleSeed,
@@ -40,6 +41,8 @@ export interface ProjectThreadStartTurnSpec {
   readonly startFromOrigin: boolean;
   /** Tracked repositories a new worktree takes, by path; absent leaves the choice to the server. */
   readonly worktreeRepositories?: ReadonlyArray<string>;
+  /** Absent: the server gives the new thread the project's default partner. Null: solo. */
+  readonly modelPartner?: ThreadModelPartnerBinding | null;
 }
 
 export function buildProjectThreadStartTurnInput(
@@ -66,6 +69,7 @@ export function buildProjectThreadStartTurnInput(
     titleSeed: title,
     runtimeMode: spec.runtimeMode,
     interactionMode: spec.interactionMode,
+    ...(spec.modelPartner === undefined ? {} : { modelPartner: spec.modelPartner }),
     bootstrap: {
       createThread: {
         projectId: spec.projectId,

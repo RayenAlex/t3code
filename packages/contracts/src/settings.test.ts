@@ -23,6 +23,7 @@ import {
 } from "./projectMemory.ts";
 import { DEFAULT_USER_MEMORY_MODE } from "./userMemory.ts";
 import { WS_METHODS } from "./rpc.ts";
+import { ModelPartnerPresetId } from "./modelPartner.ts";
 import {
   ProviderDriverKind,
   ProviderInstanceEnvironment,
@@ -605,6 +606,51 @@ describe("project memory settings, contracts, and client RPC scopes", () => {
     expect(
       requiredScopesForServerSettingsPatch({
         projectSettingsOverrides: { [projectId]: { userMemoryMode: "off" } },
+      }),
+    ).toEqual([AuthSettingsWriteScope]);
+  });
+});
+
+describe("model partner settings", () => {
+  it("defaults to no partners and validates environment and project patches", () => {
+    const projectId = ProjectId.make("project-model-partner");
+    const preset = {
+      id: "night-shift",
+      name: "Night shift",
+      implementer: { kind: "model", selection: { instanceId: "codex", model: "gpt-5.4" } },
+      reviewer: { kind: "lead" },
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 1,
+    };
+    expect(DEFAULT_SERVER_SETTINGS.modelPartners).toEqual([]);
+    expect(DEFAULT_SERVER_SETTINGS.defaultModelPartnerId).toBeNull();
+    expect(decodeServerSettings({}).modelPartners).toEqual([]);
+    expect(decodeServerSettings({}).defaultModelPartnerId).toBeNull();
+    // One unreadable preset drops alone instead of making the file fall back to defaults.
+    expect(
+      decodeServerSettings({
+        defaultAutoPull: true,
+        modelPartners: [{ ...preset, name: "  " }, preset],
+      }),
+    ).toMatchObject({ modelPartners: [preset], defaultAutoPull: true });
+    expect(
+      decodeServerSettingsPatch({ modelPartners: [preset], defaultModelPartnerId: "night-shift" }),
+    ).toEqual({ modelPartners: [preset], defaultModelPartnerId: "night-shift" });
+    expect(() =>
+      decodeServerSettingsPatch({ modelPartners: [{ ...preset, name: "  " }] }),
+    ).toThrow();
+    expect(() => decodeServerSettingsPatch({ defaultModelPartnerId: "x".repeat(129) })).toThrow();
+    expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).toContain("defaultModelPartnerId");
+    expect(PROJECT_SCOPED_SERVER_SETTING_KEYS).not.toContain("modelPartners");
+    expect(isNullableProjectSettingsOverride("defaultModelPartnerId")).toBe(true);
+    expect(
+      decodeServerSettingsPatch({
+        projectSettingsOverrides: { [projectId]: { defaultModelPartnerId: null } },
+      }).projectSettingsOverrides?.[projectId],
+    ).toEqual({ defaultModelPartnerId: null });
+    expect(
+      requiredScopesForServerSettingsPatch({
+        defaultModelPartnerId: ModelPartnerPresetId.make("night-shift"),
       }),
     ).toEqual([AuthSettingsWriteScope]);
   });

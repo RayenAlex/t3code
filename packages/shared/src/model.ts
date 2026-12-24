@@ -1,12 +1,15 @@
 import {
   type CustomModelSetting,
+  type EnvironmentId,
   MODEL_SLUG_ALIASES_BY_PROVIDER,
   ModelCapabilities,
+  type ModelPartnerRoleTarget,
   type ModelSelection,
   ProviderDriverKind,
   ProviderInstanceId,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -109,6 +112,206 @@ export function modelSelectionsEqual(left: ModelSelection, right: ModelSelection
       ([id, value], index) => id === rightOptions[index]?.[0] && value === rightOptions[index]?.[1],
     )
   );
+}
+
+/** One role's model as a comparable key: the provider instance and slug, not options such as effort. */
+export function normalizePartnerModelIdentity(selection: ModelSelection): string {
+  return `${selection.instanceId}:${normalizeCustomModelSlug(selection.model) ?? ""}`;
+}
+
+/**
+ * Whether two model partner roles run on one model. A `lead` role is `leadSelection`, so it equals
+ * a `model` role only when that names the lead's own model on this environment.
+ */
+export function isSameModelPartnerTarget(
+  a: ModelPartnerRoleTarget,
+  b: ModelPartnerRoleTarget,
+  leadSelection: ModelSelection | null,
+): boolean {
+  if (a.kind === "lead" && b.kind === "lead") return true;
+  if (a.kind === "model" && b.kind === "model") {
+    return (
+      a.environmentId === b.environmentId &&
+      normalizePartnerModelIdentity(a.selection) === normalizePartnerModelIdentity(b.selection)
+    );
+  }
+  const model = a.kind === "model" ? a : b.kind === "model" ? b : null;
+  return (
+    model !== null &&
+    model.environmentId === undefined &&
+    leadSelection !== null &&
+    normalizePartnerModelIdentity(model.selection) === normalizePartnerModelIdentity(leadSelection)
+  );
+}
+
+function modelPartnerRoleTargetsEqual(
+  left: ModelPartnerRoleTarget,
+  right: ModelPartnerRoleTarget,
+): boolean {
+  if (left.kind === "lead" || right.kind === "lead") {
+    return left.kind === "lead" && right.kind === "lead";
+  }
+  return (
+    left.environmentId === right.environmentId &&
+    modelSelectionsEqual(left.selection, right.selection)
+  );
+}
+
+/** Whether two bindings describe the same partner. Absent and null both mean solo. */
+export function modelPartnerBindingsEqual(
+  left: ThreadModelPartnerBinding | null | undefined,
+  right: ThreadModelPartnerBinding | null | undefined,
+): boolean {
+  if (left == null || right == null) return left == null && right == null;
+  return (
+    left.presetId === right.presetId &&
+    left.name === right.name &&
+    modelPartnerRoleTargetsEqual(left.implementer, right.implementer) &&
+    (left.reviewer === null || right.reviewer === null
+      ? left.reviewer === right.reviewer
+      : modelPartnerRoleTargetsEqual(left.reviewer, right.reviewer)) &&
+    left.reviewTrigger === right.reviewTrigger &&
+    left.maxFixRounds === right.maxFixRounds &&
+    left.focusNote === right.focusNote
+  );
+}
+
+export type ModelPartnerRole = "implementer" | "reviewer";
+
+/** Why a role cannot run now. */
+export type ModelPartnerUnavailableReason =
+  /** Nothing provides an instance of that id where the role runs. */
+  | "instance"
+  | "disabled"
+  /** Signed out, not installed, or reported unavailable. */
+  | "not-ready"
+  /** Its last check failed. */
+  | "failed"
+  /** Its provider's catalog does not list it. */
+  | "model"
+  /** This side cannot say whether the environment is linked, as without link state. */
+  | "environment-unchecked"
+  | "environment-unlinked"
+  | "environment-unreachable";
+
+export interface ModelPartnerMissingRole {
+  readonly role: ModelPartnerRole;
+  readonly selection: ModelSelection;
+  /** Absent when an older caller only says a role is missing. */
+  readonly reason?: ModelPartnerUnavailableReason | undefined;
+  /** Set for a role that runs in a linked environment. */
+  readonly environmentId?: EnvironmentId | undefined;
+}
+
+export interface ModelPartnerAvailability {
+  readonly status: "ready" | "unavailable";
+  readonly missingRoles: ReadonlyArray<ModelPartnerMissingRole>;
+  readonly sameModelWarning: boolean;
+}
+
+export interface ModelPartnerAvailableInstance {
+  readonly enabled: boolean;
+  /** False when its provider is signed out, not installed, or reported unavailable. */
+  readonly ready?: boolean | undefined;
+  /** Its provider's last state; `disabled`, `unavailable` and `error` cannot run a turn. */
+  readonly status?: string | undefined;
+  /** The models its provider lists. */
+  readonly models?: ReadonlyArray<string> | undefined;
+  /** Whether `models` is what the provider offers now, an empty list included, rather than none loaded. */
+  readonly modelsKnown?: boolean | undefined;
+}
+
+/** What this environment knows of one it links to. */
+export interface ModelPartnerLinkedEnvironment {
+  readonly connected: boolean;
+  /** True when a client does not track this environment and defers its check to the server. */
+  readonly deferred?: true | undefined;
+  /** Why not, when it is not: no usable link here, or one that did not answer. */
+  readonly reason?: "unlinked" | "unreachable" | "unchecked" | undefined;
+  /** Its providers, once this environment has read them there. */
+  readonly instances?: ReadonlyMap<ProviderInstanceId, ModelPartnerAvailableInstance> | undefined;
+}
+
+const listsWith = (instance: ModelPartnerAvailableInstance): boolean =>
+  instance.modelsKnown === true ||
+  (instance.modelsKnown === undefined && instance.models !== undefined);
+
+const unavailableReason = (
+  instance: ModelPartnerAvailableInstance | undefined,
+  model: string,
+): ModelPartnerUnavailableReason | null => {
+  if (instance === undefined) return "instance";
+  if (!instance.enabled || instance.status === "disabled") return "disabled";
+  if (instance.ready === false) return "not-ready";
+  if (instance.status === "error" || instance.status === "unavailable") return "failed";
+  return listsWith(instance) && !(instance.models ?? []).includes(model) ? "model" : null;
+};
+
+/**
+ * What stops a partner from running. A `model` role is missing when its provider instance is
+ * unknown, switched off, signed out or failing, or has a catalog that does not list it; a known
+ * catalog, an empty one included, refuses what it does not list. A role on a linked environment
+ * is held to `linkedEnvironments` when given, and never reported missing without it.
+ */
+export function checkModelPartnerAvailability(input: {
+  readonly partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer">;
+  readonly availableInstances: ReadonlyMap<ProviderInstanceId, ModelPartnerAvailableInstance>;
+  readonly leadSelection: ModelSelection | null;
+  readonly linkedEnvironments?:
+    | ReadonlyMap<EnvironmentId, ModelPartnerLinkedEnvironment>
+    | undefined;
+}): ModelPartnerAvailability {
+  const roles: ReadonlyArray<{
+    readonly role: ModelPartnerRole;
+    readonly target: ModelPartnerRoleTarget;
+  }> =
+    input.partner.reviewer === null
+      ? [{ role: "implementer", target: input.partner.implementer }]
+      : [
+          { role: "implementer", target: input.partner.implementer },
+          { role: "reviewer", target: input.partner.reviewer },
+        ];
+  const missingRoles: Array<ModelPartnerMissingRole> = [];
+  for (const { role, target } of roles) {
+    if (target.kind !== "model") continue;
+    const { instanceId, model } = target.selection;
+    const environmentId = target.environmentId;
+    if (environmentId === undefined) {
+      const reason = unavailableReason(input.availableInstances.get(instanceId), model);
+      if (reason !== null) missingRoles.push({ role, selection: target.selection, reason });
+      continue;
+    }
+    if (input.linkedEnvironments === undefined) continue;
+    const linked = input.linkedEnvironments.get(environmentId);
+    if (linked?.deferred === true) continue;
+    if (linked?.connected !== true) {
+      missingRoles.push({
+        role,
+        selection: target.selection,
+        environmentId,
+        reason: `environment-${linked?.reason ?? "unlinked"}`,
+      });
+      continue;
+    }
+    const reason =
+      linked.instances === undefined
+        ? null
+        : unavailableReason(linked.instances.get(instanceId), model);
+    if (reason !== null) {
+      missingRoles.push({ role, selection: target.selection, environmentId, reason });
+    }
+  }
+  const targets = roles.map(({ target }) => target);
+  const sameModelWarning = targets.some((target, index) =>
+    targets
+      .slice(index + 1)
+      .some((other) => isSameModelPartnerTarget(target, other, input.leadSelection)),
+  );
+  return {
+    status: missingRoles.length === 0 ? "ready" : "unavailable",
+    missingRoles,
+    sameModelWarning,
+  };
 }
 
 /**

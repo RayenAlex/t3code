@@ -32,6 +32,7 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
+import { DefaultModelPartnerSection } from "./components/DefaultModelPartnerSection";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
@@ -72,6 +73,7 @@ const PAGE_PROJECT_KEYS: Record<SettingsPage, readonly ProjectScopedServerSettin
   threads: [
     "defaultThreadEnvMode",
     "defaultRuntimeMode",
+    "defaultModelPartnerId",
     "responseStreamingMode",
     "enableAgentBrowserAccess",
     "sidebarAutoSettleOnMerge",
@@ -269,7 +271,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       if (queued?.key === targetsKey) write({ ...patch, ...queued.patch });
     });
   };
-  const clearProjectOverrides = () => {
+  const clearProjectOverrides = (keys: readonly ProjectScopedServerSettingKey[]) => {
     if (
       writeInFlight.current ||
       !targets.every((target) =>
@@ -277,7 +279,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
       )
     )
       return;
-    const writes = planMobileScopedSettingsClear(targets, PAGE_PROJECT_KEYS[props.page]);
+    const writes = planMobileScopedSettingsClear(targets, keys);
     if (writes.length === 0) return;
     writeInFlight.current = true;
     setPendingTargets(targets);
@@ -338,7 +340,7 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                 )}
                 pending={pendingWrites > 0}
                 disabled={!canWriteSettings}
-                onClear={clearProjectOverrides}
+                onClear={() => clearProjectOverrides(PAGE_PROJECT_KEYS[props.page])}
               />
             ) : null}
             {props.page === "threads" ? (
@@ -392,6 +394,19 @@ function ServerSettingsDetail(props: { readonly page: SettingsPage }) {
                     />
                   ))}
                 </SettingsSection>
+                <DefaultModelPartnerSection
+                  targets={displayTargets}
+                  projectSelected={projectSelected}
+                  mixed={isMixed("defaultModelPartnerId")}
+                  disabled={disabledFor("defaultModelPartnerId")}
+                  trailing={
+                    pendingWrites === 0 && isMixed("defaultModelPartnerId") ? (
+                      <MixedValuesLabel projectSelected={projectSelected} />
+                    ) : null
+                  }
+                  onSelect={(partnerId) => write({ defaultModelPartnerId: partnerId })}
+                  onInherit={() => clearProjectOverrides(["defaultModelPartnerId"])}
+                />
                 <SettingsSection
                   title={gt`Response streaming`}
                   footer={managed("responseStreamingMode")}

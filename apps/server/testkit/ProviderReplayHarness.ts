@@ -436,7 +436,8 @@ export function layerWithRegistry<Error>(
       ),
     ),
     Layer.provide(ProviderTurnStartServiceTestkit.layer),
-    Layer.provide(
+    // Merged so a caller can read the same settings the runtime holds, as a story asserting one.
+    Layer.provideMerge(
       Layer.mergeAll(
         options.providerInstances === undefined
           ? ProviderInstanceRegistry.layerEmpty

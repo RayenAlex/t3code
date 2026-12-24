@@ -37,6 +37,7 @@ import {
   RuntimeMode,
   ThreadContextRecord,
   ThreadGroup,
+  ThreadModelPartnerBinding,
   sameThreadGroup,
   EnvironmentContextRecord,
   type ServerProvider,
@@ -131,6 +132,7 @@ const isEnvironmentContextRecord = Schema.is(EnvironmentContextRecord);
 const isSnapShotSource = Schema.is(SnapShotSource);
 const isPreviewAnnotationPayload = Schema.is(PreviewAnnotationPayloadSchema);
 const isResponseContextRecord = Schema.is(ResponseContextRecord);
+const isThreadModelPartnerBinding = Schema.is(ThreadModelPartnerBinding);
 
 export const COMPOSER_DRAFT_STORAGE_KEY = "t3code:composer-drafts:v1";
 const COMPOSER_DRAFT_STORAGE_VERSION = 9;
@@ -424,6 +426,7 @@ const PersistedComposerThreadDraftState = Schema.Struct({
   modelSelectionExplicit: Schema.optionalKey(Schema.Boolean),
   runtimeMode: Schema.optionalKey(RuntimeMode),
   interactionMode: Schema.optionalKey(ProviderInteractionMode),
+  modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
 });
 type PersistedComposerThreadDraftState = typeof PersistedComposerThreadDraftState.Type;
 
@@ -557,6 +560,8 @@ export interface ComposerThreadDraftState {
   modelSelectionExplicit?: boolean;
   runtimeMode: RuntimeMode | null;
   interactionMode: ProviderInteractionMode | null;
+  /** Absent: a new thread takes the project's or the environment's default partner. Null: solo, whatever that default is. */
+  modelPartner?: ThreadModelPartnerBinding | null;
 }
 
 export function composerDraftHasNonPromptContent(
@@ -774,6 +779,11 @@ interface ComposerDraftStoreState {
   setInteractionMode: (
     threadRef: ComposerThreadTarget,
     interactionMode: ProviderInteractionMode | null | undefined,
+  ) => void;
+  /** `undefined` returns the draft to the default partner; null is solo, whatever that default is. */
+  setModelPartner: (
+    threadRef: ComposerThreadTarget,
+    modelPartner: ThreadModelPartnerBinding | null | undefined,
   ) => void;
   addImage: (threadRef: ComposerThreadTarget, image: ComposerImageAttachment) => boolean;
   addImages: (
@@ -1047,6 +1057,7 @@ function composerDraftContent({
   modelSelectionExplicit: _modelSelectionExplicit,
   runtimeMode: _runtimeMode,
   interactionMode: _interactionMode,
+  modelPartner: _modelPartner,
   ...content
 }: ComposerThreadDraftState) {
   return content;
@@ -1150,7 +1161,8 @@ function shouldRemoveDraft(draft: ComposerThreadDraftState): boolean {
     Object.keys(draft.modelSelectionByProvider).length === 0 &&
     draft.activeProvider === null &&
     draft.runtimeMode === null &&
-    draft.interactionMode === null
+    draft.interactionMode === null &&
+    draft.modelPartner === undefined
   );
 }
 
@@ -2342,6 +2354,11 @@ function normalizePersistedDraftsByThreadId(
       draftCandidate.interactionMode === "plan" || draftCandidate.interactionMode === "default"
         ? draftCandidate.interactionMode
         : null;
+    const modelPartner = isThreadModelPartnerBinding(draftCandidate.modelPartner)
+      ? draftCandidate.modelPartner
+      : draftCandidate.modelPartner === null
+        ? null
+        : undefined;
     const contextIds = new Map<string, string>();
     for (const [kind, entries] of [
       ["image", attachments],
@@ -2433,7 +2450,8 @@ function normalizePersistedDraftsByThreadId(
       replyTo === null &&
       !hasModelData &&
       !runtimeMode &&
-      !interactionMode
+      !interactionMode &&
+      modelPartner === undefined
     ) {
       continue;
     }
@@ -2468,6 +2486,9 @@ function normalizePersistedDraftsByThreadId(
         : {}),
       ...(runtimeMode ? { runtimeMode } : {}),
       ...(interactionMode ? { interactionMode } : {}),
+      ...(modelPartner === undefined
+        ? {}
+        : { modelPartner: modelPartner as DeepMutable<ThreadModelPartnerBinding> }),
     };
   }
 
@@ -2601,7 +2622,8 @@ export function partializeComposerDraftStoreState(
       draft.replyTo === null &&
       !hasModelData &&
       draft.runtimeMode === null &&
-      draft.interactionMode === null
+      draft.interactionMode === null &&
+      draft.modelPartner === undefined
     ) {
       continue;
     }
@@ -2671,6 +2693,11 @@ export function partializeComposerDraftStoreState(
         : {}),
       ...(draft.runtimeMode ? { runtimeMode: draft.runtimeMode } : {}),
       ...(draft.interactionMode ? { interactionMode: draft.interactionMode } : {}),
+      ...(draft.modelPartner === undefined
+        ? {}
+        : {
+            modelPartner: draft.modelPartner as DeepMutable<ThreadModelPartnerBinding>,
+          }),
     };
     persistedDraftsByThreadKey[threadKey] = persistedDraft;
   }
@@ -3822,6 +3849,34 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             const nextDraft: ComposerThreadDraftState = {
               ...base,
               interactionMode: nextInteractionMode,
+            };
+            const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
+            if (shouldRemoveDraft(nextDraft)) {
+              delete nextDraftsByThreadKey[threadKey];
+            } else {
+              nextDraftsByThreadKey[threadKey] = nextDraft;
+            }
+            return { draftsByThreadKey: nextDraftsByThreadKey };
+          });
+        },
+        setModelPartner: (threadRef, modelPartner) => {
+          const threadKey = resolveComposerDraftKey(get(), threadRef) ?? "";
+          if (threadKey.length === 0) {
+            return;
+          }
+          set((state) => {
+            const existing = state.draftsByThreadKey[threadKey];
+            if (!existing && modelPartner === undefined) {
+              return state;
+            }
+            const base = existing ?? createEmptyThreadDraft();
+            if (Equal.equals(base.modelPartner, modelPartner)) {
+              return state;
+            }
+            const { modelPartner: _previous, ...rest } = base;
+            const nextDraft: ComposerThreadDraftState = {
+              ...rest,
+              ...(modelPartner === undefined ? {} : { modelPartner }),
             };
             const nextDraftsByThreadKey = { ...state.draftsByThreadKey };
             if (shouldRemoveDraft(nextDraft)) {

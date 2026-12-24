@@ -16,6 +16,7 @@ import type {
   ProviderOptionSelection,
   RuntimeMode,
   ServerProvider,
+  ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import {
   CommandId,
@@ -241,6 +242,9 @@ type NewTaskFlowContextValue = {
   readonly setSelectedModelOptions: (
     value: ReadonlyArray<ProviderOptionSelection> | undefined,
   ) => void;
+  /** The draft's partner pick: undefined follows the project's default, null is solo. */
+  readonly modelPartner: ThreadModelPartnerBinding | null | undefined;
+  readonly setModelPartner: (partner: ThreadModelPartnerBinding | null | undefined) => void;
   readonly setExpandedProvider: (value: string | null) => void;
 };
 
@@ -901,6 +905,7 @@ export function NewTaskFlowProvider(
           ? { startFromOrigin: true }
           : {}),
         ...(mode === "worktree" ? worktreeCreation(workspaceSelection.repositories) : {}),
+        ...(draft.modelPartner === undefined ? {} : { modelPartner: draft.modelPartner }),
       },
       createdAt: metadata.createdAt,
     };
@@ -1063,6 +1068,12 @@ export function NewTaskFlowProvider(
     loadBranches,
     setRuntimeMode,
     setSelectedModelOptions,
+    modelPartner: selectedProjectDraft.modelPartner,
+    setModelPartner: (partner) => {
+      if (selectedProjectDraftKey) {
+        updateComposerDraftSettings(selectedProjectDraftKey, { modelPartner: partner });
+      }
+    },
     setExpandedProvider: (value: string | null) => updateFlow({ expandedProvider: value }),
   } satisfies NewTaskFlowContextValue;
 

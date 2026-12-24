@@ -71,6 +71,7 @@ import {
   setComposerDraftText,
   composerContextImportsAtom,
   getComposerDraftAfterSelection,
+  updateComposerDraftSettings,
   useComposerDraft,
   useComposerDraftResetGeneration,
   waitForComposerContextImport,
@@ -112,6 +113,18 @@ import { fileRoutePathSegments } from "../files/filePath";
 import { ComposerActionButton, ComposerInlineControl } from "../../components/ComposerToolbar";
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { ComposerModelControl } from "../../components/ComposerModelControl";
+import { ComposerModelPartnerNotice } from "./ComposerModelPartnerNotice";
+import { selectThreadModelPartner } from "../../state/thread-model-partner";
+import {
+  type ModelPartnerCatalog,
+  modelPartnerAvailability,
+  modelPartnerMissingModels,
+  modelPartnerSendBlock,
+  modelPartnerSummary,
+  resolveDraftModelPartner,
+  threadCanRunModelPartner,
+} from "./modelPartner.logic";
+import { useModelPartnerEnvironmentStates } from "./useModelPartnerEnvironmentStates";
 import {
   composerStripAttachments,
   type DraftComposerFileAttachment,
@@ -345,6 +358,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     text: draftMessage,
     attachments: draftAttachments,
     context: draftContext,
+    modelPartner: draftModelPartner,
   } = useComposerDraft(composerDraftKey);
   const queuedEdit = props.queuedEdit ?? null;
   const ownsActiveDraft = () =>
@@ -471,6 +485,48 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     undefined,
     props.selectedThread.projectId,
   );
+  // As on web: a person's own top-level thread or draft, while no queued message is edited.
+  const canSelectModelPartner =
+    props.canOperateThread &&
+    queuedEdit === null &&
+    (props.isDraft === true || threadCanRunModelPartner(props.selectedThread));
+  // Mentions list every provider, so a partner's model is named as its own picker row shows it.
+  const modelPartnerCatalog: ModelPartnerCatalog = {
+    providers: props.serverConfig?.providers ?? [],
+    modelOptions: mentionModelOptions,
+  };
+  // A thread holds its partner; a draft's pick rides with the thread its first message creates.
+  const activeModelPartner = props.isDraft
+    ? props.serverConfig
+      ? resolveDraftModelPartner(
+          draftModelPartner,
+          props.serverConfig.settings,
+          props.selectedThread.projectId,
+        )
+      : (draftModelPartner ?? null)
+    : (props.selectedThread.source.modelPartner ?? null);
+  const partnerEnvironmentState = useModelPartnerEnvironmentStates([
+    activeModelPartner,
+    ...(props.serverConfig?.settings.modelPartners ?? []),
+  ]);
+  const modelPartnerAvailable = modelPartnerAvailability({
+    partner: activeModelPartner,
+    // As for an unavailable model: an unread or stale catalog says nothing until the server can be asked.
+    catalog:
+      props.connectionState === "connected" && props.serverConfig !== null
+        ? modelPartnerCatalog
+        : null,
+    leadSelection: currentModelSelection,
+    settings: props.serverConfig?.settings ?? null,
+    projectId: props.selectedThread.projectId,
+    environmentState: partnerEnvironmentState,
+  });
+  const modelPartnerSendBlocked = modelPartnerSendBlock({
+    enabled: canSelectModelPartner,
+    partner: activeModelPartner,
+    availability: modelPartnerAvailable,
+    interactionMode: props.selectedThread.interactionMode,
+  });
   const supportsPastedSecretFiles = useAtomValue(
     serverEnvironment.configValueAtom(props.environmentId),
     (config) => config?.pastedSecretFiles === true,
@@ -711,7 +767,8 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     (queuedEdit?.saving === true ? gt`Saving…` : null) ??
     props.sendBlockedReason ??
     (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
-    attachmentBlockReason;
+    attachmentBlockReason ??
+    (modelPartnerSendBlocked === null ? null : gt`Model partner unavailable`);
   // Dictation adds the content and lifts its own lock before the queued send runs.
   const canSendAfterDictation =
     (props.canOperateThread || props.connectionState !== "connected") &&
@@ -1084,6 +1141,26 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             label={gt`Model unavailable. Open model settings.`}
             tone="text"
             onPress={openSettings}
+          />
+        ) : null}
+        {canSelectModelPartner && activeModelPartner !== null ? (
+          <ComposerModelPartnerNotice
+            name={activeModelPartner.name}
+            summary={modelPartnerSummary(activeModelPartner, modelPartnerCatalog, messages)}
+            unavailableModels={
+              modelPartnerSendBlocked === null
+                ? null
+                : modelPartnerMissingModels(modelPartnerSendBlocked, modelPartnerCatalog, messages)
+            }
+            onSwitchToSolo={() =>
+              props.isDraft
+                ? updateComposerDraftSettings(composerDraftKey, { modelPartner: null })
+                : selectThreadModelPartner(
+                    { environmentId: props.environmentId, threadId: props.selectedThread.id },
+                    null,
+                    messages,
+                  )
+            }
           />
         ) : null}
 

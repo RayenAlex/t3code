@@ -32,6 +32,8 @@ export function Notice(props: {
   readonly icon?: AppSymbolName;
   readonly iconTone?: "default" | "danger";
   readonly floating?: boolean;
+  /** The one step a notice asks for, named in its own words. */
+  readonly action?: { readonly label: string; readonly onPress: () => void };
   readonly onDismiss?: () => void;
   readonly dismissLabel?: string;
 }) {
@@ -70,6 +72,19 @@ export function Notice(props: {
           {props.message}
         </AppText>
       </View>
+      {props.action ? (
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={props.action.label}
+          onPress={props.action.onPress}
+          hitSlop={8}
+          className="min-h-6 shrink-0 justify-center active:opacity-60"
+        >
+          <AppText className={cn("text-sm font-t3-semibold", tone.text)}>
+            {props.action.label}
+          </AppText>
+        </Pressable>
+      ) : null}
       {props.onDismiss ? (
         <Pressable
           accessibilityRole="button"

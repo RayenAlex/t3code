@@ -15,12 +15,14 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  ThreadModelPartnerBinding,
   type ModelSelection as ModelSelectionType,
   type ProjectId as ProjectIdType,
   type ProviderInteractionMode as ProviderInteractionModeType,
   type RuntimeMode as RuntimeModeType,
   type ServerProvider,
   type ServerProviderModel,
+  type ThreadModelPartnerBinding as ThreadModelPartnerBindingType,
 } from "@t3tools/contracts";
 import {
   shouldRetryThreadOutboxDelivery,
@@ -56,6 +58,7 @@ const QueuedThreadCreationSchema = Schema.Struct({
   pullRequestReference: Schema.optional(Schema.String),
   repositories: Schema.optional(Schema.Array(Schema.String)),
   startsFromRepositoryDefaults: Schema.optional(Schema.Boolean),
+  modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
 });
 
 export const QueuedThreadMessageSchema = Schema.Struct({
@@ -94,6 +97,8 @@ export interface QueuedThreadCreation {
   readonly repositories?: ReadonlyArray<string>;
   /** The project folder is no Git repository, so a new worktree needs no base branch. */
   readonly startsFromRepositoryDefaults?: boolean;
+  /** Absent: the server gives the new thread the project's default partner. Null: solo. */
+  readonly modelPartner?: ThreadModelPartnerBindingType | null;
 }
 
 export interface QueuedThreadMessage {

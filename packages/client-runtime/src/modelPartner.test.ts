@@ -1,0 +1,729 @@
+import {
+  EnvironmentId,
+  EventId,
+  MessageId,
+  type ModelPartnerPreset,
+  ModelPartnerPresetId,
+  type ModelPartnerRoleTarget,
+  type ModelSelection,
+  type OrchestrationV2Subagent,
+  ProviderInstanceId,
+  RunId,
+  ScheduledTaskId,
+  ThreadId,
+  type ThreadModelPartnerBinding,
+} from "@t3tools/contracts";
+import { createModelSelection } from "@t3tools/shared/model";
+import * as DateTime from "effect/DateTime";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  buildManualReviewPrompt,
+  buildModelPartnerAvailableInstances,
+  checkModelPartnerAvailability,
+  deriveTurnPartnerProgress,
+  detectSavablePartnerFromTurn,
+  formatModelPartnerCompactLabel,
+  latestUserTurnRunIds,
+  matchModelPartnerPreset,
+  type PartnerTurnSubagent,
+  parsePartnerSlashCommand,
+  partnerTurnHasCodeChanges,
+  partnerTurnSubagentsOf,
+  resolveModelPartnerTargetLabel,
+  sortModelPartnerPresetsByMru,
+  toThreadModelPartnerBinding,
+} from "./modelPartner.ts";
+import { applyOrchestrationV2ProjectionEvent } from "./state/orchestrationV2Projection.ts";
+import { toThreadModelPartnerBinding as viaStateModels } from "./state/models.ts";
+import { v2Projection, v2ThreadId } from "./state/orchestrationV2TestFixtures.ts";
+
+const codex = ProviderInstanceId.make("codex");
+const claude = ProviderInstanceId.make("claudeAgent");
+const lead: ModelPartnerRoleTarget = { kind: "lead" };
+const leadSelection = createModelSelection(codex, "gpt-5.4");
+const sonnet = createModelSelection(claude, "claude-sonnet-4-6");
+const opus = createModelSelection(claude, "claude-opus-4-6");
+const model = (selection: ModelSelection): ModelPartnerRoleTarget => ({
+  kind: "model",
+  selection,
+});
+
+const binding = (
+  overrides: Partial<ThreadModelPartnerBinding> = {},
+): ThreadModelPartnerBinding => ({
+  presetId: null,
+  name: "Night shift",
+  implementer: model(sonnet),
+  reviewer: lead,
+  reviewTrigger: "on-code-change",
+  maxFixRounds: 1,
+  ...overrides,
+});
+
+const preset = (id: string, name: string, lastUsedAt?: string): ModelPartnerPreset => ({
+  id: ModelPartnerPresetId.make(id),
+  name,
+  implementer: lead,
+  reviewer: null,
+  reviewTrigger: "manual",
+  maxFixRounds: 0,
+  ...(lastUsedAt === undefined ? {} : { lastUsedAt }),
+});
+
+const subagent = (
+  threadId: string,
+  role: string | null,
+  status: string,
+  modelSelection: ModelSelection | null = null,
+) => ({ threadId: ThreadId.make(threadId), role, status, modelSelection });
+
+const stepStates = (progress: {
+  readonly steps: ReadonlyArray<{ readonly id: string; readonly status: string }>;
+}) => progress.steps.map(({ id, status }) => [id, status]);
+
+describe("checkModelPartnerAvailability", () => {
+  const instance = (enabled: boolean, models?: ReadonlyArray<string>) => ({ enabled, models });
+  const instances = new Map<ProviderInstanceId, ReturnType<typeof instance>>([
+    [claude, instance(true, ["claude-opus-4-6"])],
+    [codex, instance(true)],
+  ]);
+  const gone = createModelSelection(ProviderInstanceId.make("gone"), "some-model");
+  const check = (
+    partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer">,
+    availableInstances: ReadonlyMap<ProviderInstanceId, ReturnType<typeof instance>> = instances,
+  ) => checkModelPartnerAvailability({ partner, availableInstances, leadSelection });
+
+  it("passes a role whose instance is on and lists its model", () => {
+    expect(check({ implementer: model(opus), reviewer: lead })).toEqual({
+      status: "ready",
+      missingRoles: [],
+      sameModelWarning: false,
+    });
+    // Without a model list only the instance's switch can be checked.
+    expect(check({ implementer: model(leadSelection), reviewer: null })).toMatchObject({
+      status: "ready",
+    });
+  });
+
+  it("fails closed on an unknown or switched-off instance, or a model the instance no longer lists", () => {
+    expect(check({ implementer: model(sonnet), reviewer: null })).toEqual({
+      status: "unavailable",
+      missingRoles: [{ role: "implementer", selection: sonnet, reason: "model" }],
+      sameModelWarning: false,
+    });
+    expect(check({ implementer: model(gone), reviewer: null }).missingRoles).toEqual([
+      { role: "implementer", selection: gone, reason: "instance" },
+    ]);
+    const off = new Map(instances);
+    off.set(codex, instance(false));
+    expect(check({ implementer: model(opus), reviewer: model(leadSelection) }, off)).toMatchObject({
+      status: "unavailable",
+      missingRoles: [{ role: "reviewer", selection: leadSelection, reason: "disabled" }],
+    });
+  });
+
+  it("keeps a remote role unchecked without link state, and warns when two roles share a model", () => {
+    const remote = {
+      kind: "model",
+      selection: gone,
+      environmentId: EnvironmentId.make("remote"),
+    } as const;
+    expect(check({ implementer: remote, reviewer: null }).status).toBe("ready");
+    expect(check({ implementer: lead, reviewer: model(leadSelection) }).sameModelWarning).toBe(
+      true,
+    );
+    expect(check({ implementer: model(opus), reviewer: model(opus) }).sameModelWarning).toBe(true);
+    expect(check({ implementer: model(opus), reviewer: lead }).sameModelWarning).toBe(false);
+  });
+});
+
+describe("sortModelPartnerPresetsByMru", () => {
+  const presets = [
+    preset("stale", "Stale", "2026-01-01T00:00:00.000Z"),
+    preset("fresh", "Fresh", "2026-12-01T00:00:00.000Z"),
+    preset("never-b", "B never"),
+    preset("never-a", "A never"),
+    preset("chosen", "Chosen", "2026-06-01T00:00:00.000Z"),
+  ];
+  const ids = (sorted: ReadonlyArray<ModelPartnerPreset>) => sorted.map(({ id }) => id);
+
+  it("puts the default first, then the rest by last use and finally by name, without reordering the input", () => {
+    expect(ids(sortModelPartnerPresetsByMru(presets, ModelPartnerPresetId.make("chosen")))).toEqual(
+      ["chosen", "fresh", "stale", "never-a", "never-b"],
+    );
+    expect(ids(sortModelPartnerPresetsByMru(presets, null))).toEqual([
+      "fresh",
+      "chosen",
+      "stale",
+      "never-a",
+      "never-b",
+    ]);
+    expect(ids(presets)).toEqual(["stale", "fresh", "never-b", "never-a", "chosen"]);
+  });
+});
+
+describe("deriveTurnPartnerProgress", () => {
+  const ended = {
+    hasCodeChanges: true,
+    isTurnRunning: false,
+  };
+
+  it("returns no steps for a thread without a partner", () => {
+    expect(deriveTurnPartnerProgress({ activePartner: null, subagents: [], ...ended })).toEqual({
+      steps: [],
+      needsManualReviewFallback: false,
+    });
+  });
+
+  it("reads implement, review, and fix rounds from the subagents in the order they ran", () => {
+    const progress = deriveTurnPartnerProgress({
+      activePartner: binding({ implementer: lead, reviewer: model(opus) }),
+      subagents: [
+        subagent("review-1", "review", "completed", opus),
+        subagent("fix-1", "implementation", "completed", opus),
+        subagent("review-2", "review", "completed", opus),
+      ],
+      ...ended,
+    });
+    expect(stepStates(progress)).toEqual([
+      ["implement", "done"],
+      ["review", "done"],
+      ["fix", "done"],
+    ]);
+    expect(progress.steps[2]?.subagentThreadId).toBe(ThreadId.make("fix-1"));
+    expect(progress.steps[2]?.roleTarget).toEqual(lead);
+    expect(progress.needsManualReviewFallback).toBe(false);
+  });
+
+  it("shows a delegated implementer as running while its subagent works and the review as not started", () => {
+    const progress = deriveTurnPartnerProgress({
+      activePartner: binding(),
+      subagents: [subagent("impl-1", "implementation", "running", sonnet)],
+      hasCodeChanges: false,
+      isTurnRunning: true,
+    });
+    expect(stepStates(progress)).toEqual([
+      ["implement", "running"],
+      ["review", "idle"],
+      ["fix", "idle"],
+    ]);
+    expect(progress.steps[0]?.subagentThreadId).toBe(ThreadId.make("impl-1"));
+    expect(progress.needsManualReviewFallback).toBe(false);
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ maxFixRounds: 0 }),
+          subagents: [],
+          hasCodeChanges: false,
+          isTurnRunning: true,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "running"],
+      ["review", "idle"],
+    ]);
+  });
+
+  it("offers a manual review when a code-changing turn ended without one", () => {
+    const skipped = deriveTurnPartnerProgress({
+      activePartner: binding(),
+      subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
+      ...ended,
+    });
+    expect(skipped.needsManualReviewFallback).toBe(true);
+    expect(stepStates(skipped)).toEqual([
+      ["implement", "done"],
+      ["review", "warn"],
+      ["fix", "idle"],
+    ]);
+    // A review the user asked for is not a missed one, and neither is a turn still running.
+    const manual = deriveTurnPartnerProgress({
+      activePartner: binding({ reviewTrigger: "manual" }),
+      subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
+      ...ended,
+    });
+    expect(manual.needsManualReviewFallback).toBe(true);
+    expect(stepStates(manual)[1]).toEqual(["review", "idle"]);
+    expect(
+      deriveTurnPartnerProgress({
+        activePartner: binding({ reviewTrigger: "always" }),
+        subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
+        hasCodeChanges: false,
+        isTurnRunning: false,
+      }),
+    ).toMatchObject({ needsManualReviewFallback: false });
+    expect(
+      deriveTurnPartnerProgress({
+        activePartner: binding(),
+        subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
+        hasCodeChanges: true,
+        isTurnRunning: true,
+      }),
+    ).toMatchObject({ needsManualReviewFallback: false });
+  });
+
+  it("marks a review that failed instead of completing", () => {
+    const progress = deriveTurnPartnerProgress({
+      activePartner: binding(),
+      subagents: [
+        subagent("impl-1", "implementation", "completed", sonnet),
+        subagent("review-1", "review", "failed", sonnet),
+      ],
+      ...ended,
+    });
+    expect(stepStates(progress)).toEqual([
+      ["implement", "done"],
+      ["review", "warn"],
+      ["fix", "idle"],
+    ]);
+    expect(progress.needsManualReviewFallback).toBe(true);
+  });
+
+  it("counts only a review by the partner's own reviewer, in this environment or the named one", () => {
+    const remote = EnvironmentId.make("env-laptop");
+    const reviewed = (modelSelection: ModelSelection | null) =>
+      subagent("review-1", "review", "completed", modelSelection);
+    const elsewhere = (
+      modelSelection: ModelSelection,
+      environmentId: EnvironmentId,
+    ): ModelPartnerRoleTarget => ({ kind: "model", selection: modelSelection, environmentId });
+    const progress = (reviewer: ModelPartnerRoleTarget, review: PartnerTurnSubagent) =>
+      deriveTurnPartnerProgress({
+        activePartner: binding({ implementer: lead, reviewer }),
+        subagents: [review],
+        leadSelection,
+        ...ended,
+      });
+    // Another model's review does not stand in for the reviewer the partner asks for.
+    const foreign = progress(model(opus), reviewed(sonnet));
+    expect(foreign.needsManualReviewFallback).toBe(true);
+    expect(stepStates(foreign)[1]).toEqual(["review", "warn"]);
+    expect(progress(model(opus), reviewed(opus)).steps[1]).toEqual({
+      id: "review",
+      status: "done",
+      roleTarget: model(opus),
+      subagentThreadId: ThreadId.make("review-1"),
+    });
+    // A task kept before its model cannot be told apart when it ran in the expected environment,
+    // but an environment mismatch still rules it out.
+    expect(progress(model(opus), reviewed(null)).steps[1]?.status).toBe("done");
+    const otherRemote = EnvironmentId.make("env-desktop");
+    expect(
+      progress(elsewhere(opus, remote), { ...reviewed(null), environmentId: otherRemote })
+        .needsManualReviewFallback,
+    ).toBe(true);
+    expect(
+      progress(model(opus), { ...reviewed(null), environmentId: remote }).needsManualReviewFallback,
+    ).toBe(true);
+    // The same model on another environment is another target, whichever side the reviewer names.
+    const there = { ...reviewed(opus), environmentId: remote };
+    expect(progress(model(opus), there).needsManualReviewFallback).toBe(true);
+    const remoteReviewer = progress(elsewhere(opus, remote), there);
+    expect(remoteReviewer.needsManualReviewFallback).toBe(false);
+    expect(remoteReviewer.steps[1]).toEqual({
+      id: "review",
+      status: "done",
+      roleTarget: elsewhere(opus, remote),
+      subagentThreadId: ThreadId.make("review-1"),
+      subagentEnvironmentId: remote,
+    });
+    expect(progress(elsewhere(opus, remote), reviewed(opus)).needsManualReviewFallback).toBe(true);
+    // A lead reviewer is whichever task ran the thread's own model.
+    expect(progress(lead, reviewed(sonnet)).needsManualReviewFallback).toBe(true);
+    expect(progress(lead, reviewed(leadSelection)).needsManualReviewFallback).toBe(false);
+  });
+});
+
+describe("detectSavablePartnerFromTurn", () => {
+  const solo = { activePartner: null, leadSelection };
+
+  it("stays silent once the thread has a partner, or when every role ran on the lead's model", () => {
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        activePartner: binding(),
+        subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
+      }),
+    ).toBeNull();
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [
+          subagent("impl-1", "implementation", "completed", leadSelection),
+          subagent("review-1", "review", "running", leadSelection),
+        ],
+      }),
+    ).toBeNull();
+    // A role counts once it completed, not while it still runs.
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [subagent("impl-1", "implementation", "running", sonnet)],
+      }),
+    ).toBeNull();
+  });
+
+  it("drafts the partner a finished turn ran by hand", () => {
+    const draft = detectSavablePartnerFromTurn({
+      ...solo,
+      subagents: [
+        subagent("impl-1", "implementation", "completed", sonnet),
+        subagent("review-1", "review", "completed", opus),
+      ],
+    });
+    expect(draft).toEqual({
+      name: "Claude Sonnet 4.6 → Claude Opus 4.6",
+      implementer: model(sonnet),
+      reviewer: model(opus),
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 1,
+    });
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [
+          subagent("impl-1", "implementation", "completed", sonnet),
+          subagent("review-1", "review", "completed", leadSelection),
+        ],
+      }),
+    ).toEqual({
+      name: "Claude Sonnet 4.6 → Lead",
+      implementer: model(sonnet),
+      reviewer: lead,
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 1,
+    });
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
+      }),
+    ).toEqual({
+      name: "Claude Sonnet 4.6",
+      implementer: model(sonnet),
+      reviewer: null,
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 0,
+    });
+    // A role that ran in a linked environment keeps that environment, even on the lead's own model.
+    const remote = EnvironmentId.make("env-laptop");
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [
+          {
+            ...subagent("impl-1", "implementation", "completed", leadSelection),
+            environmentId: remote,
+          },
+        ],
+      }),
+    ).toEqual({
+      name: "GPT-5.4",
+      implementer: { kind: "model", selection: leadSelection, environmentId: remote },
+      reviewer: null,
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 0,
+    });
+  });
+});
+
+describe("model partner labels and prompt", () => {
+  const modelLabel = (selection: ModelSelection) => selection.model;
+
+  it("names a role by its model, or by the lead label", () => {
+    expect(resolveModelPartnerTargetLabel(lead, modelLabel, "Me")).toBe("Me");
+    expect(resolveModelPartnerTargetLabel(model(opus), modelLabel, "Me")).toBe("claude-opus-4-6");
+    expect(formatModelPartnerCompactLabel(binding(), modelLabel)).toBe("claude-sonnet-4-6 → Lead");
+    expect(
+      formatModelPartnerCompactLabel(
+        binding({ implementer: model(opus), reviewer: null }),
+        modelLabel,
+      ),
+    ).toBe("claude-opus-4-6");
+    expect(
+      formatModelPartnerCompactLabel(
+        binding({ implementer: lead, reviewer: model(opus) }),
+        modelLabel,
+        "Me",
+      ),
+    ).toBe("Me → claude-opus-4-6");
+    expect(
+      formatModelPartnerCompactLabel(
+        binding({ implementer: model(opus), reviewer: model(opus) }),
+        modelLabel,
+      ),
+    ).toBe("claude-opus-4-6");
+  });
+
+  it("builds a manual review prompt that names the partner and the reviewer's exact target", () => {
+    const prompt = buildManualReviewPrompt(
+      binding({ reviewer: model(opus), focusNote: "Keep the public API stable" }),
+    );
+    expect(prompt).toContain("Partner: Night shift.");
+    expect(prompt).toContain(
+      'Review with delegate_task(role="review", target={"providerInstanceId":"claudeAgent","model":"claude-opus-4-6"}) when it is available.',
+    );
+    expect(prompt).toContain("Focus: Keep the public API stable");
+    expect(prompt).toContain("Do not edit files.");
+    const configured = buildManualReviewPrompt(
+      binding({
+        reviewer: {
+          kind: "model",
+          selection: {
+            ...opus,
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+          environmentId: EnvironmentId.make("env-laptop"),
+        },
+      }),
+    );
+    expect(configured).toContain(
+      '"options":[{"id":"reasoningEffort","value":"high"}],"environmentId":"env-laptop"',
+    );
+    const leadReview = buildManualReviewPrompt(binding());
+    expect(leadReview).not.toContain("Review with");
+    expect(leadReview).not.toContain("Focus:");
+  });
+});
+
+describe("parsePartnerSlashCommand", () => {
+  it.each([
+    ["/partner", { kind: "open" }],
+    ["  /PARTNER  ", { kind: "open" }],
+    ["/partner\nfix the bug", { kind: "open" }],
+    ["/partner off", { kind: "off" }],
+    ["/partner OFF", { kind: "off" }],
+    ["/partner sonnet", { kind: "select", query: "sonnet" }],
+    ["/partner  opus review  \n\nand then summarize", { kind: "select", query: "opus review" }],
+  ])("reads %j as %j", (text, expected) => {
+    expect(parsePartnerSlashCommand(text)).toEqual(expected);
+  });
+
+  it.each(["/partners", "/partner-off", "please /partner sonnet", "partner", ""])(
+    "leaves %j alone",
+    (text) => {
+      expect(parsePartnerSlashCommand(text)).toBeNull();
+    },
+  );
+});
+
+describe("thread partner on the client projection", () => {
+  it("applies thread.partner-updated without counting the change as activity", () => {
+    const updatedAt = DateTime.makeUnsafe("2026-06-21T00:00:00.000Z");
+    const event = {
+      id: EventId.make("event-partner"),
+      threadId: v2ThreadId,
+      occurredAt: updatedAt,
+      type: "thread.partner-updated",
+      payload: { threadId: v2ThreadId, modelPartner: binding(), updatedAt },
+    } as const;
+    const next = applyOrchestrationV2ProjectionEvent(v2Projection, event);
+    expect(next?.thread.modelPartner).toEqual(binding());
+    expect(next?.thread.updatedAt).toBe(updatedAt);
+    expect(next?.updatedAt).toBe(v2Projection.updatedAt);
+    expect(v2Projection.thread.modelPartner).toBeUndefined();
+    const cleared = applyOrchestrationV2ProjectionEvent(next, {
+      ...event,
+      payload: { threadId: v2ThreadId, modelPartner: null, updatedAt },
+    });
+    expect(cleared?.thread.modelPartner).toBeNull();
+  });
+
+  it("reaches clients through the state models entry point", () => {
+    expect(viaStateModels).toBe(toThreadModelPartnerBinding);
+  });
+});
+
+describe("reading a turn for the partner strip", () => {
+  const run = (id: string, ordinal: number, userMessageId: string) => ({
+    id: RunId.make(id),
+    ordinal,
+    userMessageId: MessageId.make(userMessageId),
+  });
+  const sent = (id: string) => ({
+    id: MessageId.make(id),
+    role: "user" as const,
+    createdBy: "user" as const,
+  });
+  const task = (input: {
+    runId: string;
+    child: string | null;
+    role?: "implementation" | "review";
+    status?: OrchestrationV2Subagent["status"];
+    origin?: OrchestrationV2Subagent["origin"];
+  }) => ({
+    runId: RunId.make(input.runId),
+    origin: input.origin ?? "app_owned",
+    childThreadId: input.child === null ? null : ThreadId.make(input.child),
+    title: null,
+    status: input.status ?? "completed",
+    ...(input.role === undefined ? {} : { role: input.role }),
+  });
+
+  it("names a preset by id or full name in any casing, and refuses a partial name", () => {
+    const nightly = preset("nightly", "Night shift");
+    expect(matchModelPartnerPreset([nightly], "NIGHTLY")).toBe(nightly);
+    expect(matchModelPartnerPreset([nightly], " night shift ")).toBe(nightly);
+    expect(matchModelPartnerPreset([nightly], "night")).toBeNull();
+    expect(matchModelPartnerPreset([nightly], "")).toBeNull();
+  });
+
+  it("lists models wherever the picker has listed any at all, an empty list included", () => {
+    const instances = buildModelPartnerAvailableInstances(
+      [
+        { instanceId: claude, enabled: true, status: "ready" },
+        { instanceId: codex, enabled: false },
+        { instanceId: ProviderInstanceId.make("loading"), enabled: true, modelsPending: true },
+      ],
+      new Map([
+        [claude, [{ slug: "claude-opus-4-6" }]],
+        [codex, []],
+        [ProviderInstanceId.make("loading"), []],
+      ]),
+    );
+    expect(instances.get(claude)).toEqual({
+      enabled: true,
+      status: "ready",
+      models: ["claude-opus-4-6"],
+      modelsKnown: true,
+    });
+    // An empty list offers nothing, so every model on that instance reads as missing.
+    expect(instances.get(codex)).toEqual({ enabled: false, models: [], modelsKnown: true });
+    // One still on its way says nothing yet, so none of its models reads as missing.
+    expect(instances.get(ProviderInstanceId.make("loading"))).toEqual({ enabled: true });
+    expect(
+      checkModelPartnerAvailability({
+        partner: { implementer: model(leadSelection), reviewer: null },
+        availableInstances: instances,
+        leadSelection: null,
+      }),
+    ).toEqual({
+      status: "unavailable",
+      missingRoles: [{ role: "implementer", selection: leadSelection, reason: "disabled" }],
+      sameModelWarning: false,
+    });
+  });
+
+  it("takes a person's turn to run from its first run, through its own wakes and continuations only", () => {
+    const wake = (id: string, parentRunId: string, by: "user" | "agent" = "agent") => ({
+      ...sent(id),
+      createdBy: by,
+      delegatedCompletion: {
+        parentRunId: RunId.make(parentRunId),
+        generation: 1,
+        taskIds: [],
+      },
+    });
+    const turn = latestUserTurnRunIds({
+      runs: [
+        run("run:1", 1, "message:1"),
+        run("run:2", 2, "message:2"),
+        run("run:3", 3, "wake:1"),
+        // A task of the first turn's work finishing late, and a scheduled task's own run.
+        run("run:4", 4, "wake:old"),
+        run("run:5", 5, "scheduled:1"),
+      ],
+      messages: [
+        sent("message:1"),
+        sent("message:2"),
+        wake("wake:1", "run:2"),
+        wake("wake:old", "run:1"),
+        { ...sent("scheduled:1"), scheduledTaskId: ScheduledTaskId.make("task:1") },
+      ],
+    });
+    expect(turn && [...turn].sort()).toEqual(["run:2", "run:3"]);
+    expect(latestUserTurnRunIds({ runs: [run("run:1", 1, "wake:9")], messages: [] })).toBeNull();
+
+    // A wake the person never sent continues the turn only from one of its own runs.
+    const automatic = (id: string) => ({ ...sent(id), createdBy: "agent" as const });
+    const resumed = latestUserTurnRunIds({
+      runs: [
+        run("run:1", 1, "message:1"),
+        run("run:2", 2, "message:2"),
+        { ...run("run:3", 3, "wake:1"), manualContinuationOfRunId: RunId.make("run:2") },
+        { ...run("run:4", 4, "wake:2"), usageLimitContinuationOfRunId: RunId.make("run:1") },
+        { ...run("run:5", 5, "wake:3"), restartContinuationOfRunId: RunId.make("run:3") },
+      ],
+      messages: [
+        sent("message:1"),
+        sent("message:2"),
+        automatic("wake:1"),
+        automatic("wake:2"),
+        automatic("wake:3"),
+      ],
+    });
+    expect(resumed && [...resumed].sort()).toEqual(["run:2", "run:3", "run:5"]);
+    // A manual continuation arrives as a person-sent message, so it must extend its original root.
+    const manualResumed = latestUserTurnRunIds({
+      runs: [
+        run("run:1", 1, "message:1"),
+        run("run:2", 2, "message:2"),
+        { ...run("run:3", 3, "continue:1"), manualContinuationOfRunId: RunId.make("run:2") },
+      ],
+      messages: [sent("message:1"), sent("message:2"), sent("continue:1")],
+    });
+    expect(manualResumed && [...manualResumed].sort()).toEqual(["run:2", "run:3"]);
+  });
+
+  it("keeps the child threads the turn's runs delegated to, with each one's role", () => {
+    const remoteEnvironment = EnvironmentId.make("env-laptop");
+    const tasks = partnerTurnSubagentsOf(
+      [
+        task({ runId: "run:old", child: "thread:old", role: "review" }),
+        task({ runId: "run:2", child: "thread:impl", role: "implementation", status: "running" }),
+        task({ runId: "run:2", child: null, role: "review" }),
+        task({ runId: "run:3", child: "thread:review", role: "review", status: "idle" }),
+        {
+          ...task({ runId: "run:3", child: null, role: "review" }),
+          remoteChild: {
+            environmentId: remoteEnvironment,
+            threadId: ThreadId.make("thread:remote"),
+            label: "Laptop",
+          },
+          modelSelection: opus,
+        },
+      ],
+      new Set([RunId.make("run:2"), RunId.make("run:3")]),
+    );
+    expect(tasks).toEqual([
+      { threadId: ThreadId.make("thread:impl"), role: "implementation", status: "running" },
+      // A parked child reads as waiting, as it does everywhere else.
+      { threadId: ThreadId.make("thread:review"), role: "review", status: "idle" },
+      // A task with no child here ran in a linked environment, which the step needs to open it there.
+      {
+        threadId: ThreadId.make("thread:remote"),
+        environmentId: remoteEnvironment,
+        role: "review",
+        status: "completed",
+        modelSelection: opus,
+      },
+    ]);
+    expect(partnerTurnSubagentsOf([], new Set())).toEqual([]);
+  });
+
+  it("sees code changes in the turn's checkpoint, which covers a delegated implementer's edits", () => {
+    const turn = new Set([RunId.make("run:2")]);
+    expect(
+      partnerTurnHasCodeChanges(
+        [
+          { type: "checkpoint", runId: RunId.make("run:1"), files: [{ path: "a.ts" }] },
+          { type: "checkpoint", runId: RunId.make("run:2"), files: [] },
+        ],
+        turn,
+      ),
+    ).toBe(false);
+    expect(
+      partnerTurnHasCodeChanges(
+        [
+          { type: "assistant_message", runId: RunId.make("run:2") },
+          { type: "checkpoint", runId: RunId.make("run:2"), files: [], filesTotal: { count: 2 } },
+        ],
+        turn,
+      ),
+    ).toBe(true);
+    expect(
+      partnerTurnHasCodeChanges([{ type: "file_change", runId: RunId.make("run:2") }], turn),
+    ).toBe(true);
+  });
+});

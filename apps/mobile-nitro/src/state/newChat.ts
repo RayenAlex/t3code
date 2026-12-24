@@ -397,6 +397,8 @@ export async function startNewChat(input: {
     modelSelection,
     runtimeMode,
     interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+    // A pick rides with the thread's first turn; absent, the server applies the project's default.
+    ...(settings.modelPartner === undefined ? {} : { modelPartner: settings.modelPartner }),
     projectId: project.id,
     projectTitle: project.title,
     projectCwd: project.workspaceRoot,

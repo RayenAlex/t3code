@@ -22,7 +22,12 @@ import {
   unloadedOlderSettledCount,
 } from "@t3tools/client-runtime/state/threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import {
+  isAtomCommandInterrupted,
+  runAtomCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import {
   type ChatAttachment,
   type EnvironmentId,
@@ -32,16 +37,25 @@ import {
   type ProjectId,
   type RuntimeMode,
   type ThreadId,
+  type ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
-import { draftModelPickMatchesThread, modelSelectionsEqual } from "@t3tools/shared/model";
+import {
+  draftModelPickMatchesThread,
+  modelPartnerBindingsEqual,
+  modelSelectionsEqual,
+} from "@t3tools/shared/model";
+import { msg } from "gt-i18n";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 
 import { createForegroundReturnTracker } from "../connection/appStateWakeups.ts";
 import { connectionAtomRuntime } from "../connection/runtime.ts";
+import { createModelPartnerChangeTracker } from "../features/modelPicker/modelPartner.logic.ts";
+import { m as mNow } from "../i18n/messages.ts";
 import { currentAppState, onAppStateChange } from "../platform/deviceSignals.ts";
 import { randomUUID } from "../platform/native.ts";
+import { showAlert } from "../ui/uikit.ts";
 import { environmentCatalog, environmentPresentations, environmentShell } from "./environments.ts";
 import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
@@ -270,6 +284,8 @@ type ThreadRef = { readonly environmentId: EnvironmentId; readonly threadId: Thr
 export type ComposerSettings = {
   readonly modelSelection?: ModelSelection;
   readonly runtimeMode?: RuntimeMode;
+  /** A new thread's partner: undefined follows the project's default, null is solo. */
+  readonly modelPartner?: ThreadModelPartnerBinding | null;
 };
 
 const composerSettingsFamily = Atom.family((_key: string) =>
@@ -348,6 +364,51 @@ export function reconcileAnswerModel(ref: ThreadRef, pick: ModelSelection, seque
 /** The permissions the next message runs with; the server records them on the turn. */
 export function setComposerRuntimeMode(ref: ThreadRef, runtimeMode: RuntimeMode) {
   updateComposerSettings(ref, (current) => ({ ...current, runtimeMode }));
+}
+
+/** A new thread's partner, kept until its first message creates the thread. */
+export function setComposerModelPartner(
+  ref: ThreadRef,
+  modelPartner: ThreadModelPartnerBinding | null | undefined,
+) {
+  updateComposerSettings(ref, ({ modelPartner: _current, ...rest }) =>
+    modelPartner === undefined ? rest : { ...rest, modelPartner },
+  );
+}
+
+// A change outlives the screen that asked for it, so the next one is judged against the latest ask.
+const partnerChanges = createModelPartnerChangeTracker();
+
+/**
+ * Binds an existing thread to a partner, so its next turns run it; null leaves it solo. The server
+ * keeps the binding, so a change that fails is reported.
+ */
+export function selectThreadModelPartner(
+  ref: ThreadRef,
+  modelPartner: ThreadModelPartnerBinding | null,
+): Promise<void> {
+  const current =
+    appAtomRegistry.get(environmentThreadShells.threadShellAtom(ref))?.source.modelPartner ?? null;
+  // The server treats an unchanged binding as a no-op and answers with no event. A change still on
+  // its way counts as made, or a quick switch back to solo would be dropped.
+  if (modelPartnerBindingsEqual(modelPartner, partnerChanges.desired(ref, current))) {
+    return Promise.resolve();
+  }
+  const answered = partnerChanges.begin(ref, modelPartner, current);
+  return runAtomCommand(
+    appAtomRegistry,
+    threadEnvironment.setModelPartner,
+    { environmentId: ref.environmentId, input: { threadId: ref.threadId, modelPartner } },
+    { label: "change model partner", reportFailure: false },
+  ).then((result) => {
+    answered(result._tag === "Success");
+    if (result._tag === "Success" || isAtomCommandInterrupted(result)) return;
+    const error = squashAtomCommandFailure(result);
+    void showAlert(
+      mNow(msg("Could not change model partner")),
+      errorDisplayMessage(error, mNow) ?? mNow(msg("Try again.")),
+    );
+  });
 }
 
 const BUSY_THREAD_STATUSES: ReadonlySet<string> = new Set([

@@ -17,6 +17,7 @@ import {
   type ScheduledTaskId,
   type RuntimeMode,
   RuntimeRequestId,
+  type ThreadModelPartnerBinding,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -113,6 +114,7 @@ interface SendOptions {
   readonly scheduledTaskId?: ScheduledTaskId;
   readonly notification?: OrchestrationV2Notification;
   readonly explicitQueue?: true;
+  readonly modelPartner?: ThreadModelPartnerBinding | null;
 }
 
 const dispatchMessage = (
@@ -140,6 +142,7 @@ const dispatchMessage = (
   ...(options.scheduledTaskId === undefined ? {} : { scheduledTaskId: options.scheduledTaskId }),
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
+  ...(options.modelPartner === undefined ? {} : { modelPartner: options.modelPartner }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",
   creationSource: options.creationSource ?? "web",
@@ -160,6 +163,9 @@ export const Thread = {
       readonly interactionMode?: ProviderInteractionMode;
       readonly branch?: string;
       readonly worktreePath?: string;
+      /** Omitted lets the project's default partner apply, as a client that sends none gets it. */
+      readonly modelPartner?: ThreadModelPartnerBinding | null;
+      readonly createdBy?: "user" | "agent";
     } = {},
   ): CommandBuilder => ({
     _tag: "CommandBuilder",
@@ -177,7 +183,8 @@ export const Thread = {
         interactionMode: options.interactionMode ?? "default",
         branch: options.branch ?? null,
         worktreePath: options.worktreePath ?? null,
-        createdBy: "user",
+        ...(options.modelPartner === undefined ? {} : { modelPartner: options.modelPartner }),
+        createdBy: options.createdBy ?? "user",
         creationSource: "web",
       }),
   }),
@@ -606,6 +613,22 @@ export const Thread = {
         commandId: ctx.nextCommandId("set-model"),
         threadId: tid,
         modelSelection,
+      }),
+  }),
+
+  setPartner: (
+    threadId: ThreadId,
+    modelPartner: ThreadModelPartnerBinding | null,
+  ): CommandBuilder => ({
+    _tag: "CommandBuilder",
+    label: `thread.partner.set (${modelPartner?.name ?? "none"})`,
+    threadId,
+    build: (ctx, tid) =>
+      Effect.succeed({
+        type: "thread.partner.set",
+        commandId: ctx.nextCommandId("set-partner"),
+        threadId: tid,
+        modelPartner,
       }),
   }),
 

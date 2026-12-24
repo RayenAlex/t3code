@@ -55,6 +55,7 @@ import type {
   ScopedThreadRef,
   ServerProvider,
   ThreadId,
+  ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import {
   DEFAULT_SAFE_DATA_SETTINGS,
@@ -62,6 +63,7 @@ import {
   EnvironmentRequestInvalidError,
   AuthOrchestrationOperateScope,
   AuthProvidersManageScope,
+  AuthSettingsWriteScope,
   clampManagedRuntimeMode,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -400,6 +402,14 @@ import {
   useProviderRuntimeModeLimits,
 } from "../../state/runtimeModeLimits";
 import { useComposerProviderModel } from "./useComposerProviderModel";
+import { useComposerModelPartner } from "./useComposerModelPartner";
+import { composerModelPartnerBannerItems } from "./composerModelPartnerBanner";
+import { parsePartnerSlashCommand } from "@t3tools/client-runtime/state/models";
+import {
+  partnerSlashCommandOfPrompt,
+  resolvePartnerSlashAction,
+  threadCanRunModelPartner,
+} from "./modelPartner.logic";
 import { useComposerImageGroups } from "./useComposerImageGroups";
 import { type QueuedMessageStashMove, useComposerStash } from "./useComposerStash";
 import { useComposerContextImport } from "./useComposerContextImport";
@@ -515,6 +525,10 @@ export interface ChatComposerHandle {
     selectedModel: string;
     selectedProviderModels: ReadonlyArray<ServerProvider["models"][number]>;
     shownPendingApprovalIds: ReadonlyArray<RuntimeRequestId>;
+    /** The partner the send must bind as its turn starts; undefined leaves the thread's as is. */
+    modelPartner: ThreadModelPartnerBinding | null | undefined;
+    /** The partner names a model that is off, so the send is refused rather than run on another. */
+    modelPartnerSendBlocked: boolean;
   };
   validateProviderInput: (providerInput: string) => boolean;
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
@@ -1332,6 +1346,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : undefined))
     : undefined;
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const canEditModelPartners = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   // One object per open, so a late close from an earlier wizard cannot clear a newer one.
   const [addProviderRequest, setAddProviderRequest] = useState<{
     environmentId: EnvironmentId;
@@ -1459,6 +1474,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
+  const [isComposerModelPartnerOpen, setIsComposerModelPartnerOpen] = useState(false);
+  const modelPartnerCatalog = {
+    instanceEntries: providerInstanceEntries,
+    modelOptionsByInstance,
+  };
+  const composerModelPartner = useComposerModelPartner({
+    environmentId,
+    composerDraftTarget,
+    activeThread,
+    projectId: props.activeProjectId,
+    settings,
+    catalog: modelPartnerCatalog,
+    leadSelection: selectedModelSelection,
+    interactionMode: activeThread?.interactionMode,
+    canSelect:
+      canOperateThread &&
+      threadCanRunModelPartner(activeThread) &&
+      multipleModelSelections === null &&
+      !isEditingQueuedMessage,
+  });
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
   const hasSoftwareKeyboard = useHasSoftwareKeyboard();
@@ -1634,6 +1669,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     workspaceSkillsScanning,
     questionAttachmentTarget,
     modelMentions: { instanceEntries: providerInstanceEntries, modelOptionsByInstance },
+    modelPartnerAvailable: composerModelPartner.enabled,
   });
 
   const composerMenuOpen = Boolean(composerTrigger);
@@ -2729,6 +2765,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       return;
     }
     if (item.type === "slash-command") {
+      if (item.command === "partner") {
+        const commandText = snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd);
+        const command = parsePartnerSlashCommand(commandText) ?? { kind: "open" as const };
+        const action = resolvePartnerSlashAction(command, composerModelPartner.presets);
+        if (action.kind !== "open" || command.kind === "open") {
+          const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
+            expectedText: commandText,
+          });
+          if (!applied) return;
+          setComposerHighlightedItemId(null);
+        }
+        // A name no preset has keeps the text, so the pick that opens can be corrected.
+        if (action.kind === "solo") composerModelPartner.selectPartner(null);
+        else if (action.kind === "preset") composerModelPartner.selectPreset(action.preset);
+        if (action.kind !== "preset") setIsComposerModelPartnerOpen(true);
+        return;
+      }
       if (item.command === "model") {
         const applied = applyPromptReplacement(trigger.rangeStart, trigger.rangeEnd, "", {
           expectedText: snapshot.value.slice(trigger.rangeStart, trigger.rangeEnd),
@@ -3136,6 +3189,30 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       onResume();
       return true;
     }
+    // `/partner` typed and sent runs here, as it does from its menu item, instead of leaving as text.
+    const partnerCommand = composerModelPartner.enabled
+      ? partnerSlashCommandOfPrompt(promptRef.current)
+      : null;
+    if (partnerCommand !== null) {
+      const action = resolvePartnerSlashAction(partnerCommand, composerModelPartner.presets);
+      // A name no preset has keeps the text, so the pick that opens can be corrected.
+      const keepsText = action.kind === "open" && partnerCommand.kind !== "open";
+      if (!keepsText) {
+        if (
+          composerMountedRef.current &&
+          composerDraftTargetKeyRef.current === composerDraftTargetKey
+        ) {
+          setComposerDraftPrompt(composerDraftTarget, "");
+          promptRef.current = "";
+          composerRef.current?.resetCursorState();
+        }
+        if (action.kind === "solo") composerModelPartner.selectPartner(null);
+        else if (action.kind === "preset") composerModelPartner.selectPreset(action.preset);
+      }
+      if (action.kind === "open") setIsComposerModelPartnerOpen(true);
+      event?.preventDefault();
+      return false;
+    }
     const submission = submitComposerDraft({
       resolve: m,
       prompt: promptRef.current,
@@ -3440,6 +3517,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   if (composerMenusClosed && isComposerModelPickerOpen) {
     setIsComposerModelPickerOpen(false);
   }
+  if ((composerMenusClosed || !composerModelPartner.enabled) && isComposerModelPartnerOpen) {
+    setIsComposerModelPartnerOpen(false);
+  }
   const collapsedComposerImagePreviews =
     standaloneComposerImages.length > 0 ? (
       <ComposerRestingImagePreviews
@@ -3520,6 +3600,11 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
+        modelPartner={composerModelPartner}
+        modelPartnerLeadSelection={selectedModelSelection}
+        modelPartnerOpen={isComposerModelPartnerOpen}
+        onModelPartnerOpenChange={setIsComposerModelPartnerOpen}
+        canEditModelPartners={canEditModelPartners}
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -3588,12 +3673,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       ]
     : [];
+  const modelPartnerBannerItems = composerModelPartnerBannerItems(composerModelPartner, m);
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...replyBannerItems]
+      ? [...props.bannerItems, ...replyBannerItems, ...modelPartnerBannerItems]
       : [
           ...props.bannerItems,
           ...replyBannerItems,
+          ...modelPartnerBannerItems,
           {
             id: "managed-runtime-mode",
             variant: "warning",
@@ -4892,6 +4979,8 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedProvider,
         selectedModel,
         selectedProviderModels,
+        modelPartner: composerModelPartner.sendPartner,
+        modelPartnerSendBlocked: composerModelPartner.sendBlock !== null,
       }),
       setMultipleModelSelections,
       validateProviderInput: (providerInput: string) => {
@@ -4977,6 +5066,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       routeKind,
       noProviderAvailable,
       providerSendBlockReason,
+      composerModelPartner,
       selectedPromptEffort,
       selectedProvider,
       selectedProviderModels,

@@ -1,5 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  type ModelPartnerPreset,
+  ModelPartnerPresetId,
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
@@ -9,6 +11,8 @@ import { createModelSelection } from "./model.ts";
 import {
   clearProjectSettingsOverrides,
   hasProjectSettingsOverrides,
+  resolveDefaultModelPartnerId,
+  resolveEffectiveModelPartnerPreset,
   resolveNewThreadEnvMode,
   resolveProjectMemoryMode,
   resolveProjectSettings,
@@ -564,5 +568,71 @@ describe("resolveUserMemoryMode", () => {
       origin: "inherit",
       explicitOff: false,
     });
+  });
+});
+
+describe("model partner defaults", () => {
+  const nightShift = {
+    id: ModelPartnerPresetId.make("night-shift"),
+    name: "Night shift",
+    implementer: { kind: "lead" },
+    reviewer: {
+      kind: "model",
+      selection: createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.5"),
+    },
+    reviewTrigger: "on-code-change",
+    maxFixRounds: 1,
+  } satisfies ModelPartnerPreset;
+
+  it("keeps a project's null as solo where an absent key inherits the environment's partner", () => {
+    const settings = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      modelPartners: [nightShift],
+      defaultModelPartnerId: nightShift.id,
+      projectSettingsOverrides: {
+        [projectId]: { defaultModelPartnerId: null },
+      },
+    });
+    const solo = resolveProjectSettings(settings, projectId);
+    expect(solo.settings.defaultModelPartnerId).toBeNull();
+    expect(solo.sources.defaultModelPartnerId).toBe("project");
+    const inherited = resolveProjectSettings(settings, otherProjectId);
+    expect(inherited.settings.defaultModelPartnerId).toBe(nightShift.id);
+    expect(inherited.sources.defaultModelPartnerId).toBe("environment");
+    expect(resolveProjectSettings(settings, null).sources.defaultModelPartnerId).toBe(
+      "environment",
+    );
+  });
+
+  it("resolves the preset a new thread starts with, and none once the pick is gone", () => {
+    const presets = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      modelPartners: [nightShift],
+    });
+    expect(resolveEffectiveModelPartnerPreset(presets, projectId)).toBeNull();
+    const projectPick = applyServerSettingsPatch(presets, {
+      projectSettingsOverrides: { [projectId]: { defaultModelPartnerId: nightShift.id } },
+    });
+    expect(resolveEffectiveModelPartnerPreset(projectPick, projectId)).toBe(nightShift);
+    expect(resolveDefaultModelPartnerId(projectPick, otherProjectId)).toBeNull();
+    const environmentPick = applyServerSettingsPatch(projectPick, {
+      defaultModelPartnerId: nightShift.id,
+    });
+    expect(resolveEffectiveModelPartnerPreset(environmentPick, otherProjectId)).toBe(nightShift);
+    const cleared = applyServerSettingsPatch(environmentPick, { modelPartners: [] });
+    expect(resolveEffectiveModelPartnerPreset(cleared, projectId)).toBeNull();
+    expect(resolveDefaultModelPartnerId(cleared, otherProjectId)).toBeNull();
+  });
+
+  it("replaces the preset list whole so clearing it sticks", () => {
+    const presets = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      modelPartners: [nightShift],
+      defaultModelPartnerId: nightShift.id,
+    });
+    const cleared = applyServerSettingsPatch(presets, {
+      modelPartners: [],
+      defaultModelPartnerId: null,
+    });
+    expect(cleared.modelPartners).toEqual([]);
+    expect(cleared.defaultModelPartnerId).toBeNull();
+    expect(applyServerSettingsPatch(cleared, {}).modelPartners).toEqual([]);
   });
 });

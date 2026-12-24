@@ -1,4 +1,6 @@
 import { USER_MEMORY_MODE_OPTIONS } from "@t3tools/client-runtime/project-memory";
+import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
+import { useAtomValue } from "@effect/atom-react";
 import {
   T3_TOOLS_TITLE,
   alwaysAllowedCount,
@@ -16,6 +18,7 @@ import {
   DEFAULT_SERVER_SETTINGS,
   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+  type ModelPartnerPresetId,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type EnvironmentId,
   type ProjectScopedServerSettingKey,
@@ -34,6 +37,12 @@ import type { StackNavigationProp } from "nitro-ui-navigation";
 import { Text, TextInput, View } from "nitro-ui-renderer";
 
 import { m as mNow, useMessages } from "../../i18n/messages.ts";
+import {
+  commonModelPartnerPresets,
+  modelPartnerSummary,
+  type ModelPartnerCatalog,
+} from "../modelPicker/modelPartner.logic.ts";
+import { buildModelOptions } from "../modelPicker/modelOptions.ts";
 import type { ServerSettingsPage, SettingsRoutes } from "../../routes.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import {
@@ -77,6 +86,7 @@ const PAGE_PROJECT_KEYS: Record<ServerSettingsPage, readonly ProjectScopedServer
   threads: [
     "defaultThreadEnvMode",
     "defaultRuntimeMode",
+    "defaultModelPartnerId",
     "responseStreamingMode",
     "enableAgentBrowserAccess",
     "sidebarAutoSettleOnMerge",
@@ -542,9 +552,9 @@ export function ServerSettingsScreen() {
     });
   };
 
-  const clearProjectOverrides = () => {
+  const clearProjectOverrides = (keys: readonly ProjectScopedServerSettingKey[]) => {
     if (writeInFlight.current || !canWrite) return;
-    const writes = planMobileScopedSettingsClear(targets, PAGE_PROJECT_KEYS[page]);
+    const writes = planMobileScopedSettingsClear(targets, keys);
     executeWrites(writes, () => {
       queuedPatch.current = null;
     });
@@ -716,7 +726,7 @@ export function ServerSettingsScreen() {
                   label={m(msg("Use defaults"))}
                   tone="text"
                   disabled={!canWrite}
-                  onPress={clearProjectOverrides}
+                  onPress={() => clearProjectOverrides(PAGE_PROJECT_KEYS[page])}
                 />
               ) : null}
             </View>
@@ -727,6 +737,19 @@ export function ServerSettingsScreen() {
           <>
             {choices("defaultThreadEnvMode", m(msg("Default workspace")), WORKSPACE_CHOICES, true)}
             {choices("defaultRuntimeMode", m(msg("Default permissions")), RUNTIME_MODE_CHOICES)}
+            <ModelPartnerDefaultSection
+              targets={displayTargets}
+              projectSelected={projectSelected}
+              mixed={!pending && isMixed("defaultModelPartnerId")}
+              disabled={disabledFor("defaultModelPartnerId")}
+              footer={
+                projectSelected
+                  ? m(msg("The model partner new threads in this project start with."))
+                  : m(msg("The model partner new threads start with. Projects can override it."))
+              }
+              onSelect={(partnerId) => write({ defaultModelPartnerId: partnerId })}
+              onInherit={() => clearProjectOverrides(["defaultModelPartnerId"])}
+            />
             {choices("responseStreamingMode", m(msg("Response streaming")), STREAMING_CHOICES)}
             {projectSelected ? null : (
               <GroupedSection>
@@ -976,6 +999,100 @@ export function ServerSettingsScreen() {
         {error === null ? null : <Note tone="danger">{error}</Note>}
       </SettingsPage>
     </View>
+  );
+}
+
+/**
+ * The model partner new threads start with. Solo is a value of its own, for an environment and for
+ * a project: a project keeps its pick until it returns to the environment's default.
+ */
+function ModelPartnerDefaultSection(props: {
+  readonly targets: ReadonlyArray<ScopedMobileSettingsTarget<SettingsTarget>>;
+  readonly projectSelected: boolean;
+  /** The selected targets disagree, so no one row is the value. */
+  readonly mixed: boolean;
+  readonly disabled: boolean;
+  readonly footer: string;
+  readonly onSelect: (partnerId: ModelPartnerPresetId | null) => void;
+  /** Drops the project's own pick, so new threads take the environment's default again. */
+  readonly onInherit: () => void;
+}) {
+  const m = useMessages();
+  const reference = props.targets[0];
+  const environmentConfig = useAtomValue(
+    serverEnvironment.configValueAtom(reference?.environment.environmentId ?? null),
+  );
+  if (reference === undefined) return null;
+  // Only a preset every selected environment holds, as it holds it, can be chosen for all of them.
+  const presets = commonModelPartnerPresets(props.targets);
+  const ordered = sortModelPartnerPresetsByMru(presets, reference.settings.defaultModelPartnerId);
+  // An id whose preset is gone reads as solo everywhere else. One still on this environment is
+  // named for what it is, though only some environments hold it.
+  const allPresets = reference.settings.modelPartners;
+  const selectedId =
+    reference.settings.defaultModelPartnerId !== null &&
+    allPresets.some((preset) => preset.id === reference.settings.defaultModelPartnerId)
+      ? reference.settings.defaultModelPartnerId
+      : null;
+  const environmentDefaultId = reference.environment.serverConfig.settings.defaultModelPartnerId;
+  const environmentDefault = reference.environment.serverConfig.settings.modelPartners.find(
+    (preset) => preset.id === environmentDefaultId,
+  );
+  // With several environments selected and no partner shared by all, only solo can be set for all.
+  const noSharedPartner = props.targets.length > 1 && presets.length === 0;
+  const catalog: ModelPartnerCatalog = {
+    providers: environmentConfig?.providers ?? [],
+    modelOptions: buildModelOptions(environmentConfig, null, reference.projectId),
+  };
+  const inherit = {
+    key: "inherit",
+    title: msg({ context: "use the environment's default model partner" })`Use environment default`,
+    description: environmentDefault?.name ?? msg("Solo"),
+    selected: false,
+    choose: props.onInherit,
+  };
+  const rows = [
+    ...(props.projectSelected ? [inherit] : []),
+    {
+      key: "solo",
+      title: msg("Solo"),
+      description: msg("One model handles the whole turn"),
+      selected: !props.mixed && selectedId === null,
+      choose: () => props.onSelect(null),
+    },
+    ...ordered.map((preset) => ({
+      key: preset.id,
+      title: preset.name,
+      description: modelPartnerSummary(preset, catalog, m),
+      selected: !props.mixed && selectedId === preset.id,
+      choose: () => props.onSelect(preset.id),
+    })),
+  ];
+  const title = m(msg("Default model partner"));
+  return (
+    <GroupedSection
+      title={props.mixed ? `${title} · ${m(msg("Mixed"))}` : title}
+      footer={
+        noSharedPartner
+          ? m(
+              msg(
+                "No model partner is saved on all of the selected environments. Select a single environment to pick one.",
+              ),
+            )
+          : props.footer
+      }
+    >
+      {rows.map((row) => (
+        <ChoiceRow
+          key={row.key}
+          title={m(row.title)}
+          description={m(row.description)}
+          selected={row.selected}
+          disabled={props.disabled}
+          onPress={row.choose}
+        />
+      ))}
+    </GroupedSection>
   );
 }
 

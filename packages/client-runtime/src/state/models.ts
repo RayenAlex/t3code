@@ -513,3 +513,5 @@ export function formatWorkingDurationLabel(elapsedMs: number, resolve: M = mSour
   if (minutes < 60) return resolve(msg`${{ count: minutes }}m`);
   return resolve(msg`${{ hours: Math.floor(minutes / 60) }}h ${{ minutes: minutes % 60 }}m`);
 }
+
+export * from "../modelPartner.ts";

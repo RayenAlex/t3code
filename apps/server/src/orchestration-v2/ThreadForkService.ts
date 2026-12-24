@@ -117,9 +117,11 @@ export const layer: Layer.Layer<ThreadForkServiceV2> = Layer.succeed(
         group: _group,
         ...inherited
       } = input.sourceProjection.thread;
+      // A partner belongs to the thread a person set it on; a side chat or an agent's fork works solo.
+      const { modelPartner: _inheritedPartner, ...soloInherited } = inherited;
       const contextThreadId = input.sideChat ? null : sideChatContextThreadId(sourceLineage);
       const targetThread: OrchestrationV2AppThread = {
-        ...inherited,
+        ...(input.sideChat || input.createdBy !== "user" ? soloInherited : inherited),
         ...(input.group === undefined ? {} : { group: input.group }),
         // PR context follows the conversation; watches and review ownership stay with the source.
         pullRequests: input.sourceProjection.thread.pullRequests?.map(

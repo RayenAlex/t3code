@@ -10,6 +10,7 @@ import {
   type RunId,
   RuntimeMode,
   ThreadId,
+  ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import {
   mergeSavedDraftAttachments,
@@ -54,6 +55,8 @@ const NewChat = Schema.Struct({
 const NewChatPicks = Schema.Struct({
   modelSelection: Schema.optionalKey(ModelSelection),
   runtimeMode: Schema.optionalKey(RuntimeMode),
+  /** Absent: the new thread takes the project's default partner. Null: solo. */
+  modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
   attachments: Schema.Array(SavedDraftAttachment),
 });
 

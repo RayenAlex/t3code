@@ -3,6 +3,7 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2ThreadShell,
+  ServerSettings,
   ThreadId,
 } from "@t3tools/contracts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -60,6 +61,7 @@ export type Step =
       readonly threadId: ThreadId;
       readonly expected: ReadonlyArray<RunStatusSpec>;
     }
+  | { readonly _tag: "Settings"; readonly check: (settings: ServerSettings) => void }
   | { readonly _tag: "Absent"; readonly threadId: ThreadId }
   | {
       readonly _tag: "BrowserFocus";
@@ -154,6 +156,12 @@ export const runs = (threadId: ThreadId, expected: ReadonlyArray<RunStatusSpec>)
 });
 
 export const absent = (threadId: ThreadId): Step => ({ _tag: "Absent", threadId });
+
+/** The server's settings as they stand. */
+export const settings = (check: (settings: ServerSettings) => void): Step => ({
+  _tag: "Settings",
+  check,
+});
 
 export const browserFocus = (threadId: ThreadId, expected: boolean): Step => ({
   _tag: "BrowserFocus",

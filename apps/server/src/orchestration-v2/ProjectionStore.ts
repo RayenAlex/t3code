@@ -3,6 +3,7 @@ import {
   isIntermediateCheckpointBaseline,
   isOrchestrationV2WorkActive,
   findProviderHandoffAtRewindBoundary,
+  applyOrchestrationV2ThreadPartnerUpdate,
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
   ProviderRequestKind,
@@ -107,6 +108,7 @@ import {
   NodeId,
   ProjectId,
   ProviderInstanceId,
+  ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import {
   createOrchestrationV2TurnItemVisibility,
@@ -1655,6 +1657,12 @@ export function applyToProjection(
         ...projection,
         thread: applyOrchestrationV2ThreadVisit(projection.thread, event.payload),
       };
+    // A setting, not activity: the thread keeps its place among recent threads.
+    case "thread.partner-updated":
+      return {
+        ...projection,
+        thread: applyOrchestrationV2ThreadPartnerUpdate(projection.thread, event.payload),
+      };
     case "run.created":
     case "run.updated":
       return withLocalVisibleTurnItems({
@@ -2057,6 +2065,11 @@ const decodeSubagentThreadIds = Schema.decodeUnknownEffect(
 const forkRunIdsJson = Schema.fromJsonString(Schema.Array(RunId));
 const decodeForkRunIds = Schema.decodeUnknownEffect(forkRunIdsJson);
 const encodeForkRunIds = Schema.encodeEffect(forkRunIdsJson);
+
+const encodeModelPartner = Schema.encodeEffect(Schema.fromJsonString(ThreadModelPartnerBinding));
+// Null for a solo thread, so `IS NOT NULL` finds the threads a partner is bound to.
+const encodeModelPartnerColumn = (partner: ThreadModelPartnerBinding | null | undefined) =>
+  partner == null ? Effect.succeed(null) : encodeModelPartner(partner);
 
 const decodeThreadPayload = Schema.decodeUnknownEffect(
   Schema.fromJsonString(OrchestrationV2AppThreadJsonSchema),
@@ -2706,6 +2719,9 @@ export function threadShellFromProjection(
     ...(projection.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: projection.thread.toolOverrides }),
+    ...(projection.thread.modelPartner == null
+      ? {}
+      : { modelPartner: projection.thread.modelPartner }),
     lastVisitedAt: projection.thread.lastVisitedAt,
     opens: projection.thread.opens ?? null,
     titleRegeneration: projection.thread.titleRegeneration ?? null,
@@ -2989,6 +3005,9 @@ function shellFromState(input: {
     ...(input.state.thread.toolOverrides === undefined
       ? {}
       : { toolOverrides: input.state.thread.toolOverrides }),
+    ...(input.state.thread.modelPartner == null
+      ? {}
+      : { modelPartner: input.state.thread.modelPartner }),
     lastVisitedAt: input.state.thread.lastVisitedAt,
     opens: input.state.thread.opens ?? null,
     titleRegeneration: input.state.thread.titleRegeneration ?? null,
@@ -3443,6 +3462,19 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               );
               break;
             }
+            case "thread.partner-updated": {
+              if (writes.length > 0) yield* sql.batch(writes.splice(0));
+              const thread = yield* getThread(event.threadId);
+              yield* apply(
+                {
+                  ...event,
+                  type: "thread.visited",
+                  payload: applyOrchestrationV2ThreadPartnerUpdate(thread, event.payload),
+                },
+                writes,
+              );
+              break;
+            }
             case "thread.created":
             case "thread.archived":
             case "thread.unarchived":
@@ -3470,6 +3502,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             case "thread.guest-share-updated": {
               const payloadJson = yield* encodeThreadPayload(event.payload);
               const payload = parseEncodedPayload(payloadJson);
+              const modelPartnerJson = yield* encodeModelPartnerColumn(event.payload.modelPartner);
               const settledAt = nullableStringField(payload, "settledAt");
               if (
                 event.type === "thread.settled" &&
@@ -3517,7 +3550,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 updated_at,
                 archived_at,
                 deleted_at,
-                payload_json
+                payload_json,
+                model_partner_json
               )
               VALUES (
                 ${event.payload.id},
@@ -3532,7 +3566,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 ${stringField(payload, "updatedAt")},
                 ${nullableStringField(payload, "archivedAt")},
                 ${nullableStringField(payload, "deletedAt")},
-                ${payloadJson}
+                ${payloadJson},
+                ${modelPartnerJson}
               )
               ON CONFLICT(thread_id)
               DO UPDATE SET
@@ -3547,7 +3582,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 updated_at = excluded.updated_at,
                 archived_at = excluded.archived_at,
                 deleted_at = excluded.deleted_at,
-                payload_json = excluded.payload_json
+                payload_json = excluded.payload_json,
+                model_partner_json = excluded.model_partner_json
             `);
               // EventSink applies committed events serially; retries retain the original membership.
               if (event.type === "thread.created" && event.payload.forkedFrom?.type === "run") {
@@ -4457,6 +4493,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             event.type !== "thread.tool-overrides-updated" &&
             event.type !== "thread.visited" &&
             event.type !== "thread.visit-recorded" &&
+            event.type !== "thread.partner-updated" &&
             event.type !== "thread.marked-unread" &&
             event.type !== "thread.metadata-updated" &&
             event.type !== "thread.pull-request-synced" &&

@@ -8,6 +8,7 @@ import * as Dialog from "../../components/ui/Dialog";
 import { createV5StackNavigator as createNativeStackNavigator } from "../../native/createV5StackNavigator";
 import { useSheetStackOptions } from "../layout/nested-stacks";
 import {
+  AuthOrchestrationOperateScope,
   DEFAULT_SERVER_SETTINGS,
   isProviderModelsPending,
   ProviderInstanceId,
@@ -27,6 +28,7 @@ import type {
   RuntimeMode,
   ServerSettings,
   ThreadId,
+  ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import type { LegendListRenderItemProps } from "@legendapp/list/react-native";
 import { RegistryContext, useAtomMount, useAtomValue } from "@effect/atom-react";
@@ -77,6 +79,7 @@ import {
   withStoredThreadModelOptions,
 } from "../../lib/modelOptions";
 import { groupModelsBySubProvider } from "@t3tools/client-runtime/providerSubProviders";
+import { toThreadModelPartnerBinding } from "@t3tools/client-runtime/state/models";
 import { applyProviderOptionSelection } from "../../lib/providerOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import {
@@ -132,6 +135,21 @@ import {
 } from "./thread-settings-sheet-state";
 import { formatProviderUpdateRequiredNotice } from "@t3tools/client-runtime/providerUpdateRequiredModels";
 import type { MessageResolver } from "../../i18n/messages";
+import { useEnvironmentScopeDenied } from "../../state/session";
+import { selectThreadModelPartner } from "../../state/thread-model-partner";
+import {
+  type ModelPartnerCatalog,
+  modelPartnerAvailability,
+  modelPartnerQuickPickIsActive,
+  modelPartnerSummary,
+  resolveModelPartnerPickerState,
+  threadCanRunModelPartner,
+} from "./modelPartner.logic";
+import { useModelPartnerEnvironmentStates } from "./useModelPartnerEnvironmentStates";
+import {
+  ThreadSettingsPartnerSection,
+  type ThreadSettingsPartnerChoice,
+} from "./ThreadSettingsPartnerSection";
 
 /** Keep measured size changes stable; let catalog mutations return underflowing filtered lists to the top. */
 const THREAD_SETTINGS_MAINTAIN_VISIBLE_CONTENT_POSITION = {
@@ -311,6 +329,20 @@ type ThreadSettingsSessionProps = {
   readonly onUpdateOptionSelections: (selections: ReadonlyArray<ProviderOptionSelection>) => void;
   readonly runtimeMode: RuntimeMode;
   readonly onUpdateRuntimeMode: (mode: RuntimeMode) => void;
+  /** Absent where no partner can be picked: a child thread, a queued edit, or a read-only connection. */
+  readonly modelPartner?:
+    | {
+        readonly kind: "thread";
+        /** The partner the thread holds; null while it works solo. */
+        readonly active: ThreadModelPartnerBinding | null;
+        readonly onSelect: (partner: ThreadModelPartnerBinding | null) => void;
+      }
+    | {
+        readonly kind: "draft";
+        /** Undefined while the new thread takes the project's default partner. */
+        readonly pick: ThreadModelPartnerBinding | null | undefined;
+        readonly onSelect: (partner: ThreadModelPartnerBinding | null | undefined) => void;
+      };
 };
 
 /** The composer draft the sheet edits: the thread's own, or a queued message being edited. */
@@ -346,6 +378,12 @@ type ThreadSettingsSessionValue = {
   readonly toggleProvider: (providerKey: string) => void;
   /** The provider whose catalog for this folder the picker keeps fresh. */
   readonly workspaceScan: { readonly instanceId: ProviderInstanceId; readonly cwd: string } | null;
+  /** Null where no partner can be picked. */
+  readonly modelPartner: {
+    readonly choices: ReadonlyArray<ThreadSettingsPartnerChoice>;
+    /** A draft that left the default can return to it. */
+    readonly followDefault: { readonly label: string; readonly onPress: () => void } | null;
+  } | null;
 };
 
 const ThreadSettingsSessionContext = createContext<ThreadSettingsSessionValue | null>(null);
@@ -586,6 +624,92 @@ function ThreadSettingsSessionProvider(
   const workspaceScan =
     props.cwd && scannedInstanceId ? { instanceId: scannedInstanceId, cwd: props.cwd } : null;
 
+  const partnerTarget = props.modelPartner ?? null;
+  const draftPartnerTarget = partnerTarget?.kind === "draft" ? partnerTarget : null;
+  const partnerState =
+    partnerTarget === null
+      ? null
+      : resolveModelPartnerPickerState({
+          settings,
+          projectId: props.projectId,
+          partner: partnerTarget.kind === "thread" ? partnerTarget.active : partnerTarget.pick,
+        });
+  const partnerEnvironmentState = useModelPartnerEnvironmentStates([
+    partnerState?.activePartner ?? null,
+    ...(settings?.modelPartners ?? []),
+  ]);
+  let modelPartner: ThreadSettingsSessionValue["modelPartner"] = null;
+  if (partnerTarget !== null && partnerState !== null) {
+    // The environment's providers, as the server checks them; every row, so a partner's model is
+    // named as its own picker row shows it.
+    const partnerCatalog: ModelPartnerCatalog = {
+      providers: config?.providers ?? [],
+      modelOptions: buildModelOptions(
+        serverConfigForCwd(config, props.cwd),
+        props.selectedModel,
+        undefined,
+        props.projectId,
+      ),
+    };
+    const pickPartner = (partner: ThreadModelPartnerBinding | null) => {
+      void Haptics.selectionAsync();
+      partnerTarget.onSelect(partner);
+      props.onClose();
+    };
+    const followDefault = () => {
+      void Haptics.selectionAsync();
+      if (draftPartnerTarget === null) return;
+      draftPartnerTarget.onSelect(undefined);
+      props.onClose();
+    };
+    const partnerIsUnavailable = (partner: ThreadModelPartnerBinding) =>
+      modelPartnerAvailability({
+        partner,
+        // Without the environment's providers nothing is known to be missing.
+        catalog: config === undefined ? null : partnerCatalog,
+        leadSelection: props.selectedModel,
+        settings: settings ?? null,
+        projectId: props.projectId,
+        environmentState: partnerEnvironmentState,
+      }).status === "unavailable";
+    modelPartner = {
+      choices: [
+        {
+          key: "solo",
+          title: gt`Solo`,
+          summary: gt`One model handles the whole turn`,
+          selected: partnerState.activePartner === null,
+          onPress: () => pickPartner(null),
+        },
+        ...partnerState.picks.map((pick) => {
+          // A preset binds a snapshot, so editing it later leaves this thread as it was.
+          const partner =
+            pick.kind === "preset" ? toThreadModelPartnerBinding(pick.preset) : pick.binding;
+          const isDefault =
+            pick.kind === "preset" && pick.preset.id === partnerState.defaultPreset?.id;
+          return {
+            key: pick.kind === "preset" ? `preset:${pick.preset.id}` : "partner:active",
+            title: partner.name,
+            summary: modelPartnerSummary(partner, partnerCatalog, messages),
+            selected: modelPartnerQuickPickIsActive(pick, partnerState.activePartner),
+            ...(isDefault ? { isDefault: true } : {}),
+            ...(partnerIsUnavailable(partner) ? { unavailable: true } : {}),
+            onPress: () => pickPartner(partner),
+          };
+        }),
+      ],
+      followDefault:
+        draftPartnerTarget !== null &&
+        !partnerState.followsDefault &&
+        partnerState.defaultPreset !== null
+          ? {
+              label: gt`Use the default (${{ name: partnerState.defaultPreset.name }})`,
+              onPress: followDefault,
+            }
+          : null,
+    };
+  }
+
   const value = {
     environmentId,
     ...(providerInstanceId ? { providerInstanceId } : {}),
@@ -611,6 +735,7 @@ function ThreadSettingsSessionProvider(
     toggleProvider,
     toggleFavorite,
     workspaceScan,
+    modelPartner,
   } satisfies ThreadSettingsSessionValue;
 
   return (
@@ -676,6 +801,10 @@ type ThreadSettingsCatalogItem =
   | {
       readonly kind: "options";
       readonly key: "options";
+    }
+  | {
+      readonly kind: "partner";
+      readonly key: "partner";
     };
 
 function ThreadSettingsModelListRow(props: {
@@ -1121,10 +1250,15 @@ function ThreadSettingsMainContent(props: {
   const showModel = !catalogItems.some(
     (item) => item.kind === "model" && session.isApplied(item.option),
   );
-  const listItems =
-    searching || pinsOptions
+  // Search is for models; the partner choices wait above the list for it to clear.
+  const partnerItem: ReadonlyArray<ThreadSettingsCatalogItem> =
+    session.modelPartner !== null && !searching ? [{ kind: "partner", key: "partner" }] : [];
+  const listItems = [
+    ...partnerItem,
+    ...(searching || pinsOptions
       ? catalogItems
-      : [...catalogItems, { kind: "options", key: "options" } as const];
+      : [...catalogItems, { kind: "options", key: "options" } as const]),
+  ];
   const options = (
     <ThreadSettingsOptionsItem animationsReady={animationsReady} showModel={showModel} />
   );
@@ -1132,6 +1266,16 @@ function ThreadSettingsMainContent(props: {
   // showed it half transparent. The list's item layout animation still moves rows on filter changes.
   const renderCatalogItem = (itemProps: LegendListRenderItemProps<ThreadSettingsCatalogItem>) => {
     const item = itemProps.item;
+    if (item.kind === "partner") {
+      const partner = session.modelPartner;
+      if (partner === null) return null;
+      return (
+        <ThreadSettingsPartnerSection
+          choices={partner.choices}
+          {...(partner.followDefault === null ? {} : { followDefault: partner.followDefault })}
+        />
+      );
+    }
     if (item.kind === "header") {
       const model = item.group?.models[0];
       return (
@@ -1325,10 +1469,17 @@ export function ExistingThreadSettingsRouteScreen({
   const draftSettings = useComposerDraftSettings(draftKey);
   const threadDraftSettings = useComposerDraftSettings(threadKey);
   const prompt = useComposerDraft(draftKey).text;
+  const operateDenied = useEnvironmentScopeDenied(
+    route.params.environmentId,
+    AuthOrchestrationOperateScope,
+  );
 
   if (!selectedThread) {
     return <View className="flex-1 bg-sheet" />;
   }
+  // As on web: a person's own top-level thread, while no queued message is being edited.
+  const canPickPartner =
+    !operateDenied && queuedRunEdit === null && threadCanRunModelPartner(selectedThread);
 
   const serverConfig = serverConfigForCwd(
     selectedEnvironmentRuntime?.serverConfig ?? null,
@@ -1375,6 +1526,15 @@ export function ExistingThreadSettingsRouteScreen({
       runtimeMode={threadDraftSettings.runtimeMode ?? selectedThread.runtimeMode}
       onUpdateRuntimeMode={(runtimeMode) => updateComposerDraftSettings(threadKey, { runtimeMode })}
       onClose={() => navigation.goBack()}
+      {...(canPickPartner
+        ? {
+            modelPartner: {
+              kind: "thread",
+              active: selectedThread.source.modelPartner ?? null,
+              onSelect: (partner) => selectThreadModelPartner(route.params, partner, m),
+            },
+          }
+        : {})}
     />
   );
 }
@@ -1382,6 +1542,10 @@ export function ExistingThreadSettingsRouteScreen({
 export function NewTaskThreadSettingsRouteScreen() {
   const flow = useNewTaskFlow();
   const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
+  const operateDenied = useEnvironmentScopeDenied(
+    flow.selectedEnvironmentId,
+    AuthOrchestrationOperateScope,
+  );
 
   return (
     <ThreadSettingsPickerScreen
@@ -1398,6 +1562,15 @@ export function NewTaskThreadSettingsRouteScreen() {
       runtimeMode={flow.runtimeMode}
       onUpdateRuntimeMode={flow.setRuntimeMode}
       onClose={() => navigation.goBack()}
+      {...(operateDenied
+        ? {}
+        : {
+            modelPartner: {
+              kind: "draft",
+              pick: flow.modelPartner,
+              onSelect: flow.setModelPartner,
+            },
+          })}
     />
   );
 }

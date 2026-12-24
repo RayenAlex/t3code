@@ -1,0 +1,133 @@
+import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts";
+import { mSource } from "gt-react";
+import { expect, it, vi } from "vite-plus/test";
+
+import { render } from "../../../test/render";
+import { type ModelPartnerCatalog } from "./modelPartner.logic";
+import { TurnModelPartnerStrip } from "./TurnModelPartnerStrip";
+import type { TurnModelPartnerState } from "./turnModelPartner.logic";
+
+const reviewerSelection = { instanceId: "claudeAgent" as never, model: "claude-opus-4-6" };
+const catalog: ModelPartnerCatalog = {
+  instanceEntries: [],
+  modelOptionsByInstance: new Map(),
+};
+const idleTurn: TurnModelPartnerState = {
+  turnId: RunId.make("run:turn"),
+  subagents: [],
+  steps: [],
+  hasCodeChanges: false,
+  needsManualReview: false,
+  savablePartner: null,
+};
+const reviewedTurn: TurnModelPartnerState = {
+  ...idleTurn,
+  hasCodeChanges: true,
+  steps: [
+    { id: "implement", status: "done", roleTarget: { kind: "lead" } },
+    {
+      id: "review",
+      status: "warn",
+      roleTarget: { kind: "model", selection: reviewerSelection },
+      subagentThreadId: ThreadId.make("thread:review"),
+    },
+  ],
+};
+const savable = {
+  name: "Lead → Opus",
+  implementer: { kind: "lead" } as const,
+  reviewer: { kind: "model", selection: reviewerSelection } as const,
+  reviewTrigger: "on-code-change" as const,
+  maxFixRounds: 1 as const,
+};
+
+const strip = (overrides: Partial<Parameters<typeof TurnModelPartnerStrip>[0]>) => (
+  <TurnModelPartnerStrip
+    state={reviewedTurn}
+    notice="review"
+    partnerName="Night shift"
+    catalog={catalog}
+    onOpenThread={vi.fn()}
+    onRunReviewer={vi.fn()}
+    reviewerUnavailable={null}
+    onSavePartner={vi.fn()}
+    onDismiss={vi.fn()}
+    resolve={mSource}
+    {...overrides}
+  />
+);
+
+it("offers the review a partner turn skipped, and starts it in one click", async () => {
+  const onRunReviewer = vi.fn();
+  await using screen = await render(
+    strip({ state: { ...reviewedTurn, needsManualReview: true }, onRunReviewer }),
+  );
+  await expect.element(screen.getByText("Code changed, but no review ran.")).toBeInTheDocument();
+  await screen.getByRole("button", { name: "Run reviewer" }).click();
+  expect(onRunReviewer).toHaveBeenCalledTimes(1);
+});
+
+it("does not start a review the partner's reviewer cannot run, and says what it lacks", async () => {
+  const onRunReviewer = vi.fn();
+  await using screen = await render(
+    strip({
+      state: { ...reviewedTurn, needsManualReview: true },
+      onRunReviewer,
+      reviewerUnavailable: "reviewer (claude-opus-4-6)",
+    }),
+  );
+  await expect
+    .element(
+      screen.getByText(/Night shift needs reviewer \(claude-opus-4-6\) to review the changes\./),
+    )
+    .toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Run reviewer" })).toBeDisabled();
+  expect(onRunReviewer).not.toHaveBeenCalled();
+});
+
+it("offers to keep a split a solo turn ran by hand", async () => {
+  const onSavePartner = vi.fn();
+  await using screen = await render(
+    strip({
+      state: { ...idleTurn, savablePartner: savable },
+      notice: "save",
+      partnerName: null,
+      onSavePartner,
+    }),
+  );
+  await screen.getByRole("button", { name: "Save partner" }).click();
+  expect(onSavePartner).toHaveBeenCalledTimes(1);
+});
+
+it("opens the child thread of a partner step that ran as one", async () => {
+  const onOpenThread = vi.fn();
+  await using screen = await render(strip({ notice: "progress", onOpenThread }));
+  await screen.getByRole("button", { name: "Review" }).click();
+  expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("thread:review"), undefined);
+  // The lead's own step has no thread to open, so it is not a control.
+  await expect.element(screen.getByRole("button", { name: "Implement" })).not.toBeInTheDocument();
+});
+
+it("opens a step that ran in a linked environment as a thread there", async () => {
+  const onOpenThread = vi.fn();
+  const laptop = EnvironmentId.make("environment:laptop");
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      onOpenThread,
+      state: {
+        ...reviewedTurn,
+        steps: reviewedTurn.steps.map((step) =>
+          step.id === "review" ? { ...step, subagentEnvironmentId: laptop } : step,
+        ),
+      },
+    }),
+  );
+  await screen.getByRole("button", { name: "Review" }).click();
+  expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("thread:review"), laptop);
+});
+
+it("says nothing about a turn with nothing to show", async () => {
+  await using screen = await render(strip({ state: idleTurn, notice: null, partnerName: null }));
+  expect(screen.container.textContent).toBe("");
+});

@@ -271,6 +271,7 @@ import {
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
+import { useCommandPaletteModelPartnerItems } from "./CommandPaletteModelPartnerItems";
 import {
   CommandPaletteThreadQueryContext,
   useCommandPaletteThreadItems,
@@ -676,6 +677,15 @@ function OpenCommandPaletteDialog(props: {
     activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
   );
   const { changeThemeItem, changeAppearanceItem, themeEditorItem } = useCommandPaletteThemeItems();
+  const modelPartnerItem = useCommandPaletteModelPartnerItems({
+    environmentId: (activeThread ?? activeDraftThread)?.environmentId ?? null,
+    projectId: (activeThread ?? activeDraftThread)?.projectId ?? null,
+    threadRef: activeThread ? scopeThreadRef(activeThread.environmentId, activeThread.id) : null,
+    draftId:
+      activeThread === null && paletteRouteTarget?.kind === "draft"
+        ? paletteRouteTarget.draftId
+        : null,
+  });
   const portForwardItem = useCommandPalettePortForwardItem({
     activeThread: activeThread ?? null,
     query: deferredQuery,
@@ -2038,6 +2048,7 @@ function OpenCommandPaletteDialog(props: {
   actionItems.push(changeAppearanceItem);
 
   actionItems.push(themeEditorItem);
+  if (modelPartnerItem) actionItems.push(modelPartnerItem);
 
   actionItems.push({
     kind: "action",

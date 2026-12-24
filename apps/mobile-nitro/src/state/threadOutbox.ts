@@ -21,6 +21,7 @@ import {
   ProviderInteractionMode,
   RuntimeMode,
   ThreadId,
+  ThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import { restoreAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import * as Cause from "effect/Cause";
@@ -70,6 +71,8 @@ const QueuedNewChat = Schema.Struct({
   modelSelection: ModelSelection,
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
+  /** Absent: the server gives the new thread the project's default partner. Null: solo. */
+  modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
   projectId: ProjectId,
   projectTitle: Schema.String,
   projectCwd: Schema.String,
@@ -385,6 +388,7 @@ async function deliver(chat: QueuedNewChat) {
           titleSeed: chat.title,
           runtimeMode: chat.runtimeMode,
           interactionMode: chat.interactionMode,
+          ...(chat.modelPartner === undefined ? {} : { modelPartner: chat.modelPartner }),
           bootstrap: {
             createThread: {
               projectId: chat.projectId,

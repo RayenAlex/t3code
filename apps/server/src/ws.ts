@@ -4643,6 +4643,9 @@ export const layerWsRpc = (
                         interactionMode: input.interactionMode,
                         workspaceStrategy,
                         ...(input.group === undefined ? {} : { group: input.group }),
+                        ...(input.modelPartner === undefined
+                          ? {}
+                          : { modelPartner: input.modelPartner }),
                         ...(input.initialMessage === undefined
                           ? {}
                           : {

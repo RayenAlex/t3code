@@ -15,6 +15,7 @@ import {
   OrchestrationV2ThreadShellPatch,
 } from "./orchestrationV2.ts";
 import { PROJECT_SHELL_WIRE_POLICY, THREAD_SHELL_WIRE_POLICY } from "./orchestrationV2ShellWire.ts";
+import { ModelPartnerPresetId } from "./modelPartner.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 const encodeHttp = Schema.encodeSync(Schema.toCodecJson(OrchestrationV2ShellHttpSnapshot));
@@ -548,6 +549,59 @@ describe("compact shell wire codec", () => {
     };
     expect(decodeStreamItem(JSON.parse(JSON.stringify(encodeStreamItem(syncMarker))))).toEqual(
       syncMarker,
+    );
+  });
+
+  it("preserves modelPartner (omitted, null, and bound) in compact snapshots and sparse patches", () => {
+    const solo = makeFullThreadShell("thread:partner-solo");
+    const cleared = makeFullThreadShell("thread:partner-cleared", { modelPartner: null });
+    const bound = makeFullThreadShell("thread:partner-bound", {
+      modelPartner: {
+        presetId: ModelPartnerPresetId.make("night-shift"),
+        name: "Night shift",
+        implementer: {
+          kind: "model",
+          selection: { instanceId: claudeInstance, model: "claude-opus-4-6" },
+        },
+        reviewer: { kind: "lead" },
+        reviewTrigger: "on-code-change",
+        maxFixRounds: 1,
+      },
+    });
+    const snapshot: OrchestrationV2ShellHttpSnapshot = {
+      schemaVersion: 1,
+      snapshotSequence: 9,
+      projects: [makeProjectShell(projectA)],
+      threads: [solo, cleared, bound],
+      archivedThreads: [],
+    };
+
+    const wire = JSON.parse(JSON.stringify(encodeHttp({ ...snapshot, compactShell: true }))) as {
+      readonly threads: ReadonlyArray<Record<string, unknown>>;
+    };
+    expect("modelPartner" in wire.threads[0]!).toBe(false);
+    expect(wire.threads[1]?.modelPartner).toBeNull();
+    expect(wire.threads[2]?.modelPartner).toEqual(bound.modelPartner);
+
+    const decoded = decodeHttp(wire);
+    expect(decoded.threads[0]?.modelPartner).toBeUndefined();
+    expect(decoded.threads[1]?.modelPartner).toBeNull();
+    expect(decoded.threads[2]?.modelPartner).toEqual(bound.modelPartner);
+    expect(decoded).toEqual(snapshot);
+
+    expect(decodePatch({ modelPartner: null })).toEqual({ modelPartner: null });
+    expect(decodePatch({ modelPartner: bound.modelPartner })).toEqual({
+      modelPartner: bound.modelPartner,
+    });
+    const unbinding: OrchestrationV2ShellStreamItem = {
+      kind: "thread.patched",
+      sequence: 10,
+      location: "active",
+      threadId: bound.id,
+      patch: { modelPartner: null },
+    };
+    expect(decodeStreamItem(JSON.parse(JSON.stringify(encodeStreamItem(unbinding))))).toEqual(
+      unbinding,
     );
   });
 

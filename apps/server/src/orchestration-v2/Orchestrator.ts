@@ -39,6 +39,7 @@ import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
   MessageId,
+  type ModelPartnerPresetId,
   type NodeId,
   type ModelSelection,
   OrchestrationV2Command,
@@ -98,10 +99,13 @@ import {
   TrimmedNonEmptyString,
   WORKSPACE_MISSING_ERROR_CODE,
   managedRuntimeModeCeilingMessage,
+  isModelPartnerEligibleThread,
+  toThreadModelPartnerBinding,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { threadToolOverridesEqual } from "@t3tools/shared/agentTools";
-import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { modelPartnerBindingsEqual, modelSelectionsEqual } from "@t3tools/shared/model";
+import { resolveEffectiveModelPartnerPreset } from "@t3tools/shared/projectSettings";
 import { countProjectMonogramGraphemes } from "@t3tools/shared/projectMonogram";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
@@ -787,6 +791,32 @@ export function threadHasUnfinishedWork(records: {
   );
 }
 
+/** The preset actually committed onto the thread by this command, when it names one. */
+function boundModelPartnerPresetId(
+  command: DispatchCommand,
+  storedEvents: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
+): ModelPartnerPresetId | null {
+  if (
+    command.type !== "thread.partner.set" &&
+    command.type !== "thread.create" &&
+    command.type !== "message.dispatch"
+  ) {
+    return null;
+  }
+  if (command.type === "thread.create" && command.modelPartner === undefined) {
+    return null;
+  }
+  let presetId: ModelPartnerPresetId | null = null;
+  for (const { event } of storedEvents) {
+    if (event.type === "thread.partner-updated") {
+      presetId = event.payload.modelPartner?.presetId ?? null;
+    } else if (event.type === "thread.created") {
+      presetId = event.payload.modelPartner?.presetId ?? null;
+    }
+  }
+  return presetId;
+}
+
 function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
   switch (command.type) {
     case "thread.create":
@@ -811,6 +841,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.tag.set":
     case "thread.group.set":
     case "thread.tool-overrides.set":
+    case "thread.partner.set":
     case "thread.visit":
     case "thread.mark-unread":
     case "thread.metadata.update":
@@ -4974,6 +5005,15 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
         ? command.group
         : undefined;
+    // Only a thread a person starts for themselves takes a partner, its project's default included.
+    // A delegated, launched or workflow thread would spend other models on work its parent asked for.
+    const defaultPartner =
+      command.modelPartner === undefined && command.createdBy === "user"
+        ? resolveEffectiveModelPartnerPreset(
+            yield* serverSettings.getSettings.pipe(Effect.orDie),
+            command.projectId,
+          )
+        : null;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
       creationSource: command.creationSource,
@@ -5028,13 +5068,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       lastVisitedAt: null,
       deletedAt: null,
     };
+    const partner =
+      command.createdBy === "user" && isModelPartnerEligibleThread(thread)
+        ? command.modelPartner === undefined
+          ? defaultPartner === null
+            ? undefined
+            : toThreadModelPartnerBinding(defaultPartner)
+          : command.modelPartner
+        : undefined;
 
     yield* emitEvent({
       type: "thread.created",
       threadId: command.threadId,
       providerInstanceId: command.modelSelection.instanceId,
       occurredAt: now,
-      payload: thread,
+      payload: partner === undefined ? thread : { ...thread, modelPartner: partner },
     });
     if (command.importedNativeThread !== undefined) {
       const providerThreadId = nativeImportProviderThreadId(
@@ -5379,6 +5427,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           | "thread.tag.set"
           | "thread.group.set"
           | "thread.tool-overrides.set"
+          | "thread.partner.set"
           | "thread.active.reorder"
           | "thread.mark-unread"
           | "thread.metadata.update"
@@ -5441,6 +5490,35 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         commandType: command.type,
         cause: `Thread ${command.threadId} is settled or archived and cannot watch pull requests.`,
       });
+    }
+    if (command.type === "thread.partner.set") {
+      // Clearing is always allowed; only a thread a person drives themselves may take a partner.
+      if (command.modelPartner !== null && !isModelPartnerEligibleThread(thread)) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: `Thread ${command.threadId} is a side chat or a thread an agent drives, so it runs without a model partner.`,
+        });
+      }
+      // The binding is a snapshot the next turn reads, so it changes nothing a running turn uses.
+      if (!modelPartnerBindingsEqual(command.modelPartner, thread.modelPartner)) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "thread.partner-updated",
+          threadId: command.threadId,
+          providerInstanceId: thread.providerInstanceId,
+          occurredAt: yield* DateTime.now,
+          payload: {
+            threadId: command.threadId,
+            modelPartner: command.modelPartner,
+            // A setting, not activity: the thread keeps its place among recent threads.
+            updatedAt: thread.updatedAt,
+          },
+        });
+      }
+      return;
     }
     // Child tasks report to their parent, which owns PR monitoring; child watches would cause unrelated wakes.
     if (
@@ -8671,6 +8749,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    if (
+      command.modelPartner !== undefined &&
+      !modelPartnerBindingsEqual(command.modelPartner, projection.thread.modelPartner) &&
+      // A side chat or an agent's thread never takes a partner; its send still goes out solo.
+      (command.modelPartner === null || isModelPartnerEligibleThread(projection.thread))
+    ) {
+      // Later events carry the whole thread from this projection, so it must already hold the binding.
+      projection = {
+        ...projection,
+        thread: { ...projection.thread, modelPartner: command.modelPartner },
+      };
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "thread.partner-updated",
+        threadId: command.threadId,
+        providerInstanceId: projection.thread.providerInstanceId,
+        occurredAt: yield* DateTime.now,
+        payload: {
+          threadId: command.threadId,
+          modelPartner: command.modelPartner,
+          updatedAt: projection.thread.updatedAt,
+        },
+      });
+    }
     const launchNotice = isLaunchCompletion(command);
     let stoppedFollowUp = false;
     if (command.steerFollowUpOfRunId !== undefined) {
@@ -11812,6 +11916,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nativeTaskRef: null,
         prompt: command.task,
         title: command.title ?? null,
+        ...(command.role === undefined ? {} : { role: command.role }),
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
@@ -12513,6 +12618,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         nativeTaskRef: null,
         prompt: command.task,
         title: command.title ?? null,
+        ...(command.role === undefined ? {} : { role: command.role }),
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
@@ -19069,6 +19175,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "thread.tag.set":
       case "thread.group.set":
       case "thread.tool-overrides.set":
+      case "thread.partner.set":
       case "thread.mark-unread":
       case "thread.pull-request.link":
       case "thread.pull-request.unlink":
@@ -19629,6 +19736,8 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           command.type === "thread.background-work.settle" ||
           // A stale visit changes no read state.
           command.type === "thread.visit" ||
+          // Setting the partner a thread already has changes nothing.
+          command.type === "thread.partner.set" ||
           // A read can answer a watch again before a push's reopen lands; nothing is left to clear.
           command.type === "thread.pull-request-watch.checks-reopen" ||
           // Stopping an unlinked or already-stopped watch, or repeating an active watch, changes nothing.
@@ -19823,6 +19932,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         receiptThreadId: committed.receipt.threadId,
         commandThreadId: commandThreadId(command),
       });
+    }
+    // A preset the command just bound is in use from now. Its recency only sorts presets, so a
+    // failed touch is logged and never fails the command that already committed.
+    const boundPresetId = boundModelPartnerPresetId(command, committed.storedEvents);
+    if (boundPresetId !== null) {
+      yield* DateTime.now.pipe(
+        Effect.flatMap((now) =>
+          serverSettings.touchModelPartnerLastUsed(boundPresetId, DateTime.formatIso(now)),
+        ),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("Failed to record a model partner preset's last use", { cause }),
+        ),
+      );
     }
     // No run update follows a Stop that reaches a failed restart continuation before its retry.
     if (command.type === "thread.stop" || command.type === "run.interrupt") {

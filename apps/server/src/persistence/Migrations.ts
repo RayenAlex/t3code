@@ -534,6 +534,7 @@ const migrationEntries = [
     () => import("./Migrations/184_ProviderAutoUpdateReleases.ts"),
   ],
   [185, "ScheduledTaskCreatedFrom", () => import("./Migrations/185_ScheduledTaskCreatedFrom.ts")],
+  [186, "ThreadModelPartner", () => import("./Migrations/186_ThreadModelPartner.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

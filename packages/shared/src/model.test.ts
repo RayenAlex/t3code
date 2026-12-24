@@ -1,12 +1,22 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, type ModelCapabilities } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  type ModelSelection,
+  ProviderInstanceId,
+  type ModelCapabilities,
+} from "@t3tools/contracts";
 
 import {
   applyClaudePromptEffortPrefix,
   buildExplicitProviderOptionSelectionsFromDescriptors,
+  checkModelPartnerAvailability,
   createModelCapabilities,
   createModelSelection,
   getProviderOptionDescriptors,
+  isSameModelPartnerTarget,
+  type ModelPartnerAvailableInstance,
+  type ModelPartnerLinkedEnvironment,
+  normalizePartnerModelIdentity,
   readCustomModelEntries,
   modelSelectionsEqual,
   pickModelSelection,
@@ -206,5 +216,137 @@ describe("withImplicitFastModeDefault", () => {
     expect(withImplicitFastModeDefault(caps, [{ id: "fastMode", value: true }])).toEqual([
       { id: "fastMode", value: true },
     ]);
+  });
+});
+
+describe("model partner identity", () => {
+  const codex = createModelSelection(ProviderInstanceId.make("codex"), "gpt-5.5");
+  const sameCodexHigherEffort = createModelSelection(
+    ProviderInstanceId.make("codex"),
+    " gpt-5.5 ",
+    [{ id: "reasoningEffort", value: "high" }],
+  );
+  const sonnet = createModelSelection(ProviderInstanceId.make("claudeAgent"), "claude-sonnet-4-6");
+  const model = (selection: ModelSelection) => ({ kind: "model", selection }) as const;
+
+  it("compares roles by provider instance and slug, not by option choices", () => {
+    expect(normalizePartnerModelIdentity(sameCodexHigherEffort)).toBe(
+      normalizePartnerModelIdentity(codex),
+    );
+    expect(normalizePartnerModelIdentity(sonnet)).not.toBe(normalizePartnerModelIdentity(codex));
+    expect(isSameModelPartnerTarget(model(codex), model(sameCodexHigherEffort), null)).toBe(true);
+    expect(isSameModelPartnerTarget(model(codex), model(sonnet), codex)).toBe(false);
+  });
+
+  it("lets a lead role match only a model role that names the lead's own model here", () => {
+    const lead = { kind: "lead" } as const;
+    expect(isSameModelPartnerTarget(lead, lead, null)).toBe(true);
+    expect(isSameModelPartnerTarget(lead, model(codex), codex)).toBe(true);
+    expect(isSameModelPartnerTarget(model(codex), lead, codex)).toBe(true);
+    expect(isSameModelPartnerTarget(lead, model(sonnet), codex)).toBe(false);
+    expect(isSameModelPartnerTarget(lead, model(codex), null)).toBe(false);
+    const remoteCodex = {
+      kind: "model",
+      selection: codex,
+      environmentId: EnvironmentId.make("remote"),
+    } as const;
+    expect(isSameModelPartnerTarget(lead, remoteCodex, codex)).toBe(false);
+    expect(isSameModelPartnerTarget(remoteCodex, model(codex), null)).toBe(false);
+  });
+});
+
+describe("checkModelPartnerAvailability", () => {
+  const claude = ProviderInstanceId.make("claudeAgent");
+  const sonnet = createModelSelection(claude, "claude-sonnet-4-6");
+  const opus = createModelSelection(claude, "claude-opus-4-6");
+  const role = (selection: ModelSelection, environmentId?: EnvironmentId) =>
+    ({
+      kind: "model",
+      selection,
+      ...(environmentId === undefined ? {} : { environmentId }),
+    }) as const;
+  const solo = (target: ReturnType<typeof role>) => ({ implementer: target, reviewer: null });
+  const missing = (instances: ReadonlyMap<ProviderInstanceId, ModelPartnerAvailableInstance>) =>
+    checkModelPartnerAvailability({
+      partner: solo(role(sonnet)),
+      availableInstances: instances,
+      leadSelection: null,
+    });
+  const remote = EnvironmentId.make("remote");
+
+  it("refuses an instance its project switched off, one that is not ready, and one that failed", () => {
+    const of = (instance: ModelPartnerAvailableInstance) => new Map([[claude, instance]]);
+    expect(missing(of({ enabled: false })).missingRoles).toEqual([
+      { role: "implementer", selection: sonnet, reason: "disabled" },
+    ]);
+    expect(missing(of({ enabled: true, ready: false })).missingRoles?.[0]?.reason).toBe(
+      "not-ready",
+    );
+    expect(missing(of({ enabled: true, status: "error" })).missingRoles?.[0]?.reason).toBe(
+      "failed",
+    );
+    expect(missing(of({ enabled: true, status: "unavailable" })).missingRoles?.[0]?.reason).toBe(
+      "failed",
+    );
+    // A warning or an unknown state is no reason to refuse a turn.
+    expect(missing(of({ enabled: true, status: "warning", ready: true })).status).toBe("ready");
+  });
+
+  it("refuses every model of a catalog known to be empty, and none of one still loading", () => {
+    expect(
+      missing(new Map([[claude, { enabled: true, models: [], modelsKnown: true }]])).missingRoles,
+    ).toEqual([{ role: "implementer", selection: sonnet, reason: "model" }]);
+    expect(
+      missing(new Map([[claude, { enabled: true, models: [opus.model] }]])).missingRoles,
+    ).toEqual([{ role: "implementer", selection: sonnet, reason: "model" }]);
+    const notLoaded = new Map<ProviderInstanceId, ModelPartnerAvailableInstance>([
+      [claude, { enabled: true, models: [], modelsKnown: false }],
+    ]);
+    expect(missing(notLoaded).status).toBe("ready");
+    expect(missing(new Map([[claude, { enabled: true }]])).status).toBe("ready");
+    expect(missing(new Map()).missingRoles?.[0]?.reason).toBe("instance");
+  });
+
+  it("holds a role on a linked environment to what is known of that environment", () => {
+    const partner = { implementer: role(sonnet, remote), reviewer: null };
+    const check = (
+      linkedEnvironments?: ReadonlyMap<EnvironmentId, ModelPartnerLinkedEnvironment>,
+    ) =>
+      checkModelPartnerAvailability({
+        partner,
+        availableInstances: new Map(),
+        leadSelection: null,
+        ...(linkedEnvironments === undefined ? {} : { linkedEnvironments }),
+      }).missingRoles;
+    // Without link state a client cannot tell, so it leaves the call to the server.
+    expect(check()).toEqual([]);
+    expect(check(new Map())).toEqual([
+      {
+        role: "implementer",
+        selection: sonnet,
+        environmentId: remote,
+        reason: "environment-unlinked",
+      },
+    ]);
+    expect(
+      check(new Map([[remote, { connected: false, reason: "unreachable" }]]))?.[0]?.reason,
+    ).toBe("environment-unreachable");
+    expect(check(new Map([[remote, { connected: false, reason: "unchecked" }]]))?.[0]?.reason).toBe(
+      "environment-unchecked",
+    );
+    expect(check(new Map([[remote, { connected: true }]]))).toEqual([]);
+    expect(
+      check(
+        new Map([
+          [
+            remote,
+            {
+              connected: true,
+              instances: new Map([[claude, { enabled: true, models: [], modelsKnown: true }]]),
+            },
+          ],
+        ]),
+      )?.[0]?.reason,
+    ).toBe("model");
   });
 });

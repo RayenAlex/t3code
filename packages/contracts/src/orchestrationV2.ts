@@ -67,6 +67,7 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ThreadModelPartnerBinding } from "./modelPartner.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -679,6 +680,8 @@ export const OrchestrationV2AppThread = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** The model partner turns run with. Absent or null: the thread works solo. */
+  modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
   lastVisitedAt: Schema.NullOr(Schema.DateTimeUtc).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -732,6 +735,21 @@ export function applyOrchestrationV2ThreadVisit<Thread extends OrchestrationV2Ap
     lastVisitedAt: visit.lastVisitedAt,
     ...(visit.opens === undefined ? {} : { opens: visit.opens }),
   };
+}
+
+/** Changing the partner changes no run state, so its event carries only the binding. */
+export const OrchestrationV2ThreadPartnerUpdate = Schema.Struct({
+  threadId: ThreadId,
+  modelPartner: Schema.NullOr(ThreadModelPartnerBinding),
+  updatedAt: Schema.DateTimeUtc,
+});
+export type OrchestrationV2ThreadPartnerUpdate = typeof OrchestrationV2ThreadPartnerUpdate.Type;
+
+export function applyOrchestrationV2ThreadPartnerUpdate<Thread extends OrchestrationV2AppThread>(
+  thread: Thread,
+  update: OrchestrationV2ThreadPartnerUpdate,
+): Thread {
+  return { ...thread, modelPartner: update.modelPartner, updatedAt: update.updatedAt };
 }
 
 /** A thread another agent drives: a local subagent or a task delegated from a linked environment. */
@@ -1194,6 +1212,17 @@ export const OrchestrationV2RemoteTaskChild = Schema.Struct({
 });
 export type OrchestrationV2RemoteTaskChild = typeof OrchestrationV2RemoteTaskChild.Type;
 
+/** The part a delegated task plays in its parent's work; a model partner names one for each step. */
+export const DelegatedTaskRole = Schema.Literals([
+  "implementation",
+  "research",
+  "review",
+  "design",
+  "test",
+  "general",
+]);
+export type DelegatedTaskRole = typeof DelegatedTaskRole.Type;
+
 export const OrchestrationV2Subagent = Schema.Struct({
   id: NodeId,
   threadId: ThreadId,
@@ -1209,6 +1238,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   /** The remote run that answered this task, even if other sends joined that run. */
   remoteResultRunId: Schema.optional(RunId),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
+  /** The role the caller asked this task to play. Absent on tasks recorded before it was kept. */
+  role: Schema.optionalKey(DelegatedTaskRole),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
@@ -2614,6 +2645,11 @@ export const OrchestrationV2DomainEvent = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2EventBase.fields,
+    type: Schema.Literal("thread.partner-updated"),
+    payload: OrchestrationV2ThreadPartnerUpdate,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2EventBase.fields,
     type: Schema.Literal("run.created"),
     payload: OrchestrationV2Run,
   }),
@@ -2872,6 +2908,8 @@ export const OrchestrationV2ThreadShell = Schema.Struct({
   group: Schema.optional(Schema.NullOr(ThreadGroup)),
   /** MCP servers and skills this thread switches on or off. Absent: tools follow settings. */
   toolOverrides: Schema.optional(ThreadToolOverrides),
+  /** The model partner turns run with. Absent or null: the thread works solo. */
+  modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
   lastVisitedAt: Schema.optional(Schema.NullOr(Schema.DateTimeUtc)),
   opens: Schema.optional(LenientThreadOpens),
   titleRegeneration: Schema.optional(
@@ -2962,6 +3000,7 @@ export const OrchestrationV2ThreadShellPatch = Schema.Struct({
   tags: OrchestrationV2ThreadShell.fields.tags,
   group: OrchestrationV2ThreadShell.fields.group,
   toolOverrides: OrchestrationV2ThreadShell.fields.toolOverrides,
+  modelPartner: OrchestrationV2ThreadShell.fields.modelPartner,
   lastVisitedAt: OrchestrationV2ThreadShell.fields.lastVisitedAt,
   opens: OrchestrationV2ThreadShell.fields.opens,
   titleRegeneration: OrchestrationV2ThreadShell.fields.titleRegeneration,
@@ -3212,6 +3251,15 @@ export const OrchestrationV2ThreadVisitJson = Schema.Struct({
   lastVisitedAt: OrchestrationV2AppThreadJson.fields.lastVisitedAt,
   opens: OrchestrationV2AppThreadJson.fields.opens,
 });
+
+export const OrchestrationV2ThreadPartnerUpdateJson = OrchestrationV2ThreadPartnerUpdate.mapFields(
+  (fields) => ({
+    ...fields,
+    updatedAt: Schema.DateTimeUtcFromString,
+  }),
+);
+export type OrchestrationV2ThreadPartnerUpdateJson =
+  typeof OrchestrationV2ThreadPartnerUpdateJson.Type;
 
 export const OrchestrationV2RunJson = OrchestrationV2Run.mapFields((fields) => ({
   ...fields,
@@ -3498,6 +3546,11 @@ export const OrchestrationV2DomainEventJson = Schema.Union([
   }),
   Schema.Struct({
     ...OrchestrationV2JsonEventBaseFields,
+    type: Schema.Literal("thread.partner-updated"),
+    payload: OrchestrationV2ThreadPartnerUpdateJson,
+  }),
+  Schema.Struct({
+    ...OrchestrationV2JsonEventBaseFields,
     type: Schema.Literal("run.created"),
     payload: OrchestrationV2RunJson,
   }),
@@ -3636,6 +3689,8 @@ export const OrchestrationV2Command = Schema.Union([
     branch: Schema.NullOr(GitRefName),
     worktreePath: Schema.NullOr(TrimmedNonEmptyString),
     toolOverrides: Schema.optional(ThreadToolOverrides),
+    /** Binds a partner to the new thread; null leaves it solo whatever the project default is. */
+    modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
     reviewPullRequest: Schema.optional(
       Schema.Struct({
         ...ThreadPullRequestKey.fields,
@@ -3941,6 +3996,13 @@ export const OrchestrationV2Command = Schema.Union([
     modelSelection: ModelSelection,
   }),
   Schema.Struct({
+    type: Schema.Literal("thread.partner.set"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    modelPartner: Schema.NullOr(ThreadModelPartnerBinding),
+    createdAt: Schema.optional(Schema.DateTimeUtc),
+  }),
+  Schema.Struct({
     type: Schema.Literal("provider-session.detach"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -3969,6 +4031,8 @@ export const OrchestrationV2Command = Schema.Union([
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
     modelSelection: Schema.optional(ModelSelection),
+    /** Rebinds the thread's partner as this turn starts; null turns it off for the thread. */
+    modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
     sourcePlanRef: Schema.optional(Schema.Struct({ threadId: ThreadId, planId: PlanId })),
     restartContinuationOfRunId: Schema.optional(RunId),
     usageLimitContinuationOfRunId: Schema.optional(RunId),
@@ -4147,6 +4211,7 @@ export const OrchestrationV2Command = Schema.Union([
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
+    role: Schema.optionalKey(DelegatedTaskRole),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
@@ -4335,6 +4400,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     parentNodeId: NodeId,
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
+    role: Schema.optionalKey(DelegatedTaskRole),
     driver: ProviderDriverKind,
     modelSelection: ModelSelection,
     remoteChild: OrchestrationV2RemoteTaskChild,
@@ -4623,6 +4689,8 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
   ]),
   /** The group a new thread starts in. Ignored for an existing thread or while Thread groups is off. */
   group: Schema.optional(ThreadGroup),
+  /** Binds a partner to a new thread; null leaves it solo. A reused thread takes it as its first message starts. */
+  modelPartner: Schema.optionalKey(Schema.NullOr(ThreadModelPartnerBinding)),
   initialMessage: Schema.optional(
     Schema.Struct({
       messageId: Schema.optional(MessageId),

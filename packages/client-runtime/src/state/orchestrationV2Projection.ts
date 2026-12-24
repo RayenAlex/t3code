@@ -1,5 +1,6 @@
 import { applyThreadPullRequestLinkUpdate } from "../threadPullRequests.ts";
 import {
+  applyOrchestrationV2ThreadPartnerUpdate,
   applyOrchestrationV2ThreadVisit,
   isQueuedProviderThreadPlaceholder,
 } from "@t3tools/contracts";
@@ -478,6 +479,12 @@ export function applyOrchestrationV2ProjectionEvent(
       return {
         ...projection,
         thread: applyOrchestrationV2ThreadVisit(projection.thread, event.payload),
+      };
+    // Changing the partner is a setting, not activity: skip the updatedAt bump.
+    case "thread.partner-updated":
+      return {
+        ...projection,
+        thread: applyOrchestrationV2ThreadPartnerUpdate(projection.thread, event.payload),
       };
     case "run.created":
     case "run.updated": {

@@ -1,0 +1,583 @@
+import {
+  orchestrationV2SubagentDisplayStatus,
+  type EnvironmentId,
+  type ModelPartnerPreset,
+  type ModelPartnerPresetId,
+  type ModelPartnerRoleTarget,
+  type ModelSelection,
+  type OrchestrationV2ConversationMessage,
+  type OrchestrationV2Run,
+  type OrchestrationV2Subagent,
+  type ProviderInstanceId,
+  type RunId,
+  type ThreadId,
+  type ThreadModelPartnerBinding,
+} from "@t3tools/contracts";
+import {
+  formatModelSlugName,
+  isSameModelPartnerTarget,
+  type ModelPartnerAvailableInstance,
+} from "@t3tools/shared/model";
+
+export { toThreadModelPartnerBinding } from "@t3tools/contracts";
+// The server refuses a turn on the same reading before it starts.
+export { checkModelPartnerAvailability } from "@t3tools/shared/model";
+export type {
+  ModelPartnerAvailability,
+  ModelPartnerAvailableInstance,
+  ModelPartnerLinkedEnvironment,
+  ModelPartnerMissingRole,
+  ModelPartnerRole,
+  ModelPartnerUnavailableReason,
+} from "@t3tools/shared/model";
+
+const LEAD_LABEL = "Lead";
+const IMPLEMENTATION_ROLE = "implementation";
+const REVIEW_ROLE = "review";
+const MODEL_PARTNER_NAME_MAX_LENGTH = 80;
+
+export function resolveModelPartnerTargetLabel(
+  target: ModelPartnerRoleTarget,
+  resolveModelLabel: (selection: ModelSelection) => string,
+  leadLabel: string,
+): string {
+  return target.kind === "lead" ? leadLabel : resolveModelLabel(target.selection);
+}
+
+/** `implementer → reviewer`, as in "Lead → Opus 4.6"; a thread without a reviewer shows its implementer alone. */
+export function formatModelPartnerCompactLabel(
+  partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer" | "name">,
+  resolveModelLabel: (selection: ModelSelection) => string,
+  leadLabel: string = LEAD_LABEL,
+): string {
+  const implementer = resolveModelPartnerTargetLabel(
+    partner.implementer,
+    resolveModelLabel,
+    leadLabel,
+  );
+  const reviewer =
+    partner.reviewer === null
+      ? null
+      : resolveModelPartnerTargetLabel(partner.reviewer, resolveModelLabel, leadLabel);
+  if (reviewer === null || reviewer === implementer) return implementer || partner.name;
+  return `${implementer} → ${reviewer}`;
+}
+
+/** The default preset first, then the rest by last use, newest first; never-used presets follow by name. */
+export function sortModelPartnerPresetsByMru(
+  presets: ReadonlyArray<ModelPartnerPreset>,
+  defaultPresetId: ModelPartnerPresetId | null,
+): ReadonlyArray<ModelPartnerPreset> {
+  const lastUsedMs = (preset: ModelPartnerPreset): number => {
+    if (preset.lastUsedAt === undefined) return Number.NEGATIVE_INFINITY;
+    const parsed = Date.parse(preset.lastUsedAt);
+    return Number.isNaN(parsed) ? Number.NEGATIVE_INFINITY : parsed;
+  };
+  return presets
+    .map((preset, index) => ({ preset, index }))
+    .sort((left, right) => {
+      const leftDefault = left.preset.id === defaultPresetId;
+      const rightDefault = right.preset.id === defaultPresetId;
+      if (leftDefault !== rightDefault) return leftDefault ? -1 : 1;
+      const leftMs = lastUsedMs(left.preset);
+      const rightMs = lastUsedMs(right.preset);
+      if (leftMs !== rightMs) return rightMs - leftMs;
+      return left.preset.name.localeCompare(right.preset.name) || left.index - right.index;
+    })
+    .map((entry) => entry.preset);
+}
+
+export type ModelPartnerStepStatus = "done" | "running" | "warn" | "idle";
+
+export interface ModelPartnerTurnStep {
+  readonly id: "implement" | "review" | "fix";
+  readonly status: ModelPartnerStepStatus;
+  readonly roleTarget: ModelPartnerRoleTarget | null;
+  readonly subagentThreadId?: ThreadId;
+  /** The linked environment the subagent ran in; absent when it ran in this one. */
+  readonly subagentEnvironmentId?: EnvironmentId;
+}
+
+export interface ModelPartnerTurnProgress {
+  readonly steps: ReadonlyArray<ModelPartnerTurnStep>;
+  /** The turn changed code and ended without a review, so the UI can offer to run one. */
+  readonly needsManualReviewFallback: boolean;
+}
+
+/**
+ * One subagent of the turn, as the partner progress reads it. `role` is the role it was delegated
+ * with, and `environmentId` is set when it ran in a linked environment.
+ */
+export interface PartnerTurnSubagent {
+  readonly threadId: ThreadId;
+  readonly environmentId?: EnvironmentId | undefined;
+  readonly role?: string | null | undefined;
+  readonly status: string;
+  readonly modelSelection?: ModelSelection | null | undefined;
+  readonly title?: string | null | undefined;
+}
+
+const NO_PARTNER_PROGRESS: ModelPartnerTurnProgress = {
+  steps: [],
+  needsManualReviewFallback: false,
+};
+
+const isCompletedStatus = (status: string): boolean => status === "completed";
+
+const isActiveStatus = (status: string): boolean =>
+  status === "pending" ||
+  status === "queued" ||
+  status === "starting" ||
+  status === "running" ||
+  status === "waiting";
+
+/** The latest subagent decides: a completed one is done, a live one is running, any other end is a warning. */
+function subagentStepStatus(
+  subagents: ReadonlyArray<PartnerTurnSubagent>,
+  whenMissing: ModelPartnerStepStatus,
+): ModelPartnerStepStatus {
+  const latest = subagents.at(-1);
+  if (latest === undefined) return whenMissing;
+  if (isCompletedStatus(latest.status)) return "done";
+  return isActiveStatus(latest.status) ? "running" : "warn";
+}
+
+function withSubagent(
+  step: ModelPartnerTurnStep,
+  subagent: PartnerTurnSubagent | undefined,
+): ModelPartnerTurnStep {
+  if (subagent === undefined) return step;
+  const { threadId, environmentId } = subagent;
+  return {
+    ...step,
+    subagentThreadId: threadId,
+    ...(environmentId === undefined ? {} : { subagentEnvironmentId: environmentId }),
+  };
+}
+
+/** The model target a subagent ran as, or null when it was recorded without its model. */
+function subagentTarget(
+  subagent: Pick<PartnerTurnSubagent, "modelSelection" | "environmentId">,
+): ModelPartnerRoleTarget | null {
+  const { modelSelection } = subagent;
+  if (modelSelection == null) return null;
+  return {
+    kind: "model",
+    selection: modelSelection,
+    ...(subagent.environmentId === undefined ? {} : { environmentId: subagent.environmentId }),
+  };
+}
+
+/**
+ * The partner steps of one turn from its subagents, in the order they ran. A fix round is an
+ * implementation subagent that follows the first review. Only a review by the partner's own
+ * reviewer counts as its review; one a different model ran leaves the fallback on offer.
+ */
+export function deriveTurnPartnerProgress(input: {
+  readonly activePartner: ThreadModelPartnerBinding | null;
+  readonly subagents: ReadonlyArray<PartnerTurnSubagent>;
+  readonly hasCodeChanges: boolean;
+  readonly isTurnRunning: boolean;
+  /** The thread's own model, which tells a `lead` reviewer apart from another model. */
+  readonly leadSelection?: ModelSelection | null | undefined;
+}): ModelPartnerTurnProgress {
+  const partner = input.activePartner;
+  if (partner === null) return NO_PARTNER_PROGRESS;
+  const subagents = input.subagents;
+  const reviewer = partner.reviewer;
+  const leadSelection = input.leadSelection ?? null;
+  const isPartnersReview = (subagent: PartnerTurnSubagent): boolean => {
+    if (reviewer === null) return true;
+    const expectedEnvironmentId = reviewer.kind === "model" ? reviewer.environmentId : undefined;
+    if (subagent.environmentId !== expectedEnvironmentId) return false;
+    // A task kept before its model, or a lead review with no lead model to compare, cannot be told apart.
+    if (
+      subagent.modelSelection == null ||
+      (reviewer.kind === "lead" && input.leadSelection == null)
+    ) {
+      return true;
+    }
+    const ran = subagentTarget(subagent);
+    return ran !== null && isSameModelPartnerTarget(reviewer, ran, leadSelection);
+  };
+  const isReview = (subagent: PartnerTurnSubagent) =>
+    subagent.role === REVIEW_ROLE && isPartnersReview(subagent);
+  const isImplementation = (subagent: PartnerTurnSubagent) => subagent.role === IMPLEMENTATION_ROLE;
+  const reviews = subagents.filter(isReview);
+  const firstReviewIndex = subagents.findIndex(isReview);
+  const implementations =
+    firstReviewIndex === -1
+      ? subagents.filter(isImplementation)
+      : subagents.slice(0, firstReviewIndex).filter(isImplementation);
+  const fixes =
+    firstReviewIndex === -1 ? [] : subagents.slice(firstReviewIndex + 1).filter(isImplementation);
+  const reviewRan = reviews.some(
+    (subagent) => isCompletedStatus(subagent.status) || isActiveStatus(subagent.status),
+  );
+  const needsManualReviewFallback =
+    !input.isTurnRunning && partner.reviewer !== null && input.hasCodeChanges && !reviewRan;
+
+  const implementer = partner.implementer;
+  const steps: Array<ModelPartnerTurnStep> = [
+    implementer.kind === "lead"
+      ? {
+          id: "implement",
+          status: input.isTurnRunning ? "running" : "done",
+          roleTarget: implementer,
+        }
+      : withSubagent(
+          {
+            id: "implement",
+            status: subagentStepStatus(implementations, input.isTurnRunning ? "running" : "idle"),
+            roleTarget: implementer,
+          },
+          implementations.at(-1),
+        ),
+  ];
+  if (reviewer !== null) {
+    const reviewed = subagentStepStatus(reviews, "idle");
+    steps.push(
+      withSubagent(
+        {
+          id: "review",
+          status:
+            reviewed === "idle" && needsManualReviewFallback && partner.reviewTrigger !== "manual"
+              ? "warn"
+              : reviewed,
+          roleTarget: reviewer,
+        },
+        reviews.at(-1),
+      ),
+    );
+    if (partner.maxFixRounds > 0) {
+      steps.push(
+        withSubagent(
+          { id: "fix", status: subagentStepStatus(fixes, "idle"), roleTarget: implementer },
+          fixes.at(-1),
+        ),
+      );
+    }
+  }
+  return { steps, needsManualReviewFallback };
+}
+
+const LEAD_TARGET: ModelPartnerRoleTarget = { kind: "lead" };
+
+const modelSlugLabel = (selection: ModelSelection): string => formatModelSlugName(selection.model);
+
+function draftPresetName(
+  implementer: ModelPartnerRoleTarget,
+  reviewer: ModelPartnerRoleTarget | null,
+): string {
+  const name = formatModelPartnerCompactLabel(
+    { implementer, reviewer, name: LEAD_LABEL },
+    modelSlugLabel,
+  );
+  return Array.from(name).slice(0, MODEL_PARTNER_NAME_MAX_LENGTH).join("");
+}
+
+/**
+ * The partner a finished turn already ran by hand, for "Save as partner": null unless the thread
+ * has no partner and a completed implementation or review subagent used a model other than the
+ * lead's, or both roles ran.
+ */
+export function detectSavablePartnerFromTurn(input: {
+  readonly activePartner: ThreadModelPartnerBinding | null;
+  readonly subagents: ReadonlyArray<PartnerTurnSubagent>;
+  readonly leadSelection: ModelSelection | null;
+}): Omit<ModelPartnerPreset, "id" | "lastUsedAt"> | null {
+  if (input.activePartner !== null) return null;
+  const hasModelSelection = (
+    subagent: PartnerTurnSubagent,
+  ): subagent is PartnerTurnSubagent & { readonly modelSelection: ModelSelection } =>
+    subagent.modelSelection != null;
+  const completed = input.subagents
+    .filter((subagent) => isCompletedStatus(subagent.status))
+    .filter(hasModelSelection);
+  const implementation = completed.findLast((subagent) => subagent.role === IMPLEMENTATION_ROLE);
+  const review = completed.findLast((subagent) => subagent.role === REVIEW_ROLE);
+  // A model is the lead's only when it ran in this environment; the same one elsewhere is another target.
+  const ownTarget = ({
+    modelSelection,
+    environmentId,
+  }: PartnerTurnSubagent & {
+    readonly modelSelection: ModelSelection;
+  }): ModelPartnerRoleTarget | null => {
+    const target: ModelPartnerRoleTarget = {
+      kind: "model",
+      selection: modelSelection,
+      ...(environmentId === undefined ? {} : { environmentId }),
+    };
+    return isSameModelPartnerTarget(LEAD_TARGET, target, input.leadSelection) ? null : target;
+  };
+  const implementationTarget = implementation === undefined ? null : ownTarget(implementation);
+  const reviewTarget = review === undefined ? null : ownTarget(review);
+  if (
+    implementationTarget === null &&
+    reviewTarget === null &&
+    !(implementation !== undefined && review !== undefined)
+  ) {
+    return null;
+  }
+  const implementer: ModelPartnerRoleTarget = implementationTarget ?? LEAD_TARGET;
+  const reviewer: ModelPartnerRoleTarget | null =
+    review === undefined ? null : (reviewTarget ?? LEAD_TARGET);
+  return {
+    name: draftPresetName(implementer, reviewer),
+    implementer,
+    reviewer,
+    reviewTrigger: "on-code-change",
+    maxFixRounds: reviewer === null ? 0 : 1,
+  };
+}
+
+/** The message that asks a solo thread for the review its partner would have run. */
+export function buildManualReviewPrompt(partner: ThreadModelPartnerBinding): string {
+  const lines = [
+    "Review the code changes from this turn as my model partner's reviewer.",
+    `Partner: ${partner.name}.`,
+  ];
+  const reviewer = partner.reviewer;
+  if (reviewer?.kind === "model") {
+    // The same target the partner's turn context names, so the review reaches that exact model.
+    const target = JSON.stringify({
+      providerInstanceId: reviewer.selection.instanceId,
+      model: reviewer.selection.model,
+      ...(reviewer.selection.options === undefined ? {} : { options: reviewer.selection.options }),
+      ...(reviewer.environmentId === undefined ? {} : { environmentId: reviewer.environmentId }),
+    });
+    lines.push(`Review with delegate_task(role="review", target=${target}) when it is available.`);
+  }
+  if (partner.focusNote !== undefined && partner.focusNote !== "") {
+    lines.push(`Focus: ${partner.focusNote}`);
+  }
+  lines.push(
+    "Read the diff before the code. Check correctness, regressions, security, and missing tests.",
+    "Report findings by severity with file and line references. Do not edit files.",
+    'End with a verdict: "approve", or the changes needed to approve.',
+  );
+  return lines.join("\n");
+}
+
+export type ModelPartnerSlashCommand =
+  | { readonly kind: "open" }
+  | { readonly kind: "off" }
+  | { readonly kind: "select"; readonly query: string };
+
+const PARTNER_COMMAND_PATTERN = /^\/partner(?:[^\S\n]+([^\n]*))?(?=\n|$)/iu;
+
+/** `/partner` opens the picker, `/partner off` clears the thread's partner, and `/partner <query>` pre-filters it. */
+export function parsePartnerSlashCommand(text: string): ModelPartnerSlashCommand | null {
+  const match = PARTNER_COMMAND_PATTERN.exec(text.trim());
+  if (match === null) return null;
+  const query = (match[1] ?? "").trim();
+  if (query === "") return { kind: "open" };
+  if (query.toLowerCase() === "off") return { kind: "off" };
+  return { kind: "select", query };
+}
+
+/** The preset `/partner <query>` names: its id or its full name, in any casing. */
+export function matchModelPartnerPreset(
+  presets: ReadonlyArray<ModelPartnerPreset>,
+  query: string,
+): ModelPartnerPreset | null {
+  const wanted = query.trim().toLowerCase();
+  if (wanted === "") return null;
+  return (
+    presets.find((preset) => preset.id.toLowerCase() === wanted) ??
+    presets.find((preset) => preset.name.toLowerCase() === wanted) ??
+    null
+  );
+}
+
+/**
+ * What `checkModelPartnerAvailability` reads about an environment: whether each instance is
+ * switched on and can run, and the models its picker lists. An instance the picker has listed
+ * for is held to that list, an empty one included; one it has not listed yet is not.
+ */
+export function buildModelPartnerAvailableInstances(
+  entries: ReadonlyArray<{
+    readonly instanceId: ProviderInstanceId;
+    readonly enabled: boolean;
+    readonly ready?: boolean | undefined;
+    readonly status?: string | undefined;
+    /** Its model list is still on its way, so an empty one says nothing yet. */
+    readonly modelsPending?: boolean | undefined;
+  }>,
+  modelsByInstance:
+    | ReadonlyMap<ProviderInstanceId, ReadonlyArray<{ readonly slug: string }>>
+    | undefined,
+): ReadonlyMap<ProviderInstanceId, ModelPartnerAvailableInstance> {
+  return new Map(
+    entries.map(({ instanceId, modelsPending, ...state }) => {
+      const models = modelsByInstance?.get(instanceId);
+      return [
+        instanceId,
+        {
+          ...state,
+          ...(models === undefined || modelsPending === true
+            ? {}
+            : { models: models.map((model) => model.slug), modelsKnown: true }),
+        },
+      ];
+    }),
+  );
+}
+
+/**
+ * The child threads one run delegated to, in the order they were asked for, with the role of
+ * each. A task that ran in a linked environment stands in for its thread there.
+ */
+export function partnerTurnSubagentsOf(
+  subagents: ReadonlyArray<
+    Pick<
+      OrchestrationV2Subagent,
+      | "runId"
+      | "origin"
+      | "childThreadId"
+      | "remoteChild"
+      | "status"
+      | "parked"
+      | "role"
+      | "modelSelection"
+      | "title"
+    >
+  >,
+  runIds: ReadonlySet<RunId>,
+): ReadonlyArray<PartnerTurnSubagent> {
+  return subagents.flatMap((subagent) => {
+    const remote = subagent.remoteChild;
+    const child =
+      subagent.childThreadId !== null
+        ? { threadId: subagent.childThreadId }
+        : remote === undefined
+          ? null
+          : { threadId: remote.threadId, environmentId: remote.environmentId };
+    if (
+      child === null ||
+      subagent.runId === null ||
+      !runIds.has(subagent.runId) ||
+      subagent.origin !== "app_owned"
+    ) {
+      return [];
+    }
+    return [
+      {
+        ...child,
+        ...(subagent.role === undefined ? {} : { role: subagent.role }),
+        status: orchestrationV2SubagentDisplayStatus(subagent),
+        ...(subagent.modelSelection === undefined
+          ? {}
+          : { modelSelection: subagent.modelSelection }),
+        ...(subagent.title === null ? {} : { title: subagent.title }),
+      },
+    ];
+  });
+}
+
+/**
+ * The runs of the latest turn a person started: its first run, and each later run that continues
+ * one of it or wakes it for work it delegated. A wake for an older turn's work, a scheduled
+ * task's run, or another thread's message is not the person's turn. Null for a thread without
+ * such a turn.
+ */
+export function latestUserTurnRunIds(input: {
+  readonly runs: ReadonlyArray<
+    Pick<
+      OrchestrationV2Run,
+      | "id"
+      | "ordinal"
+      | "userMessageId"
+      | "restartContinuationOfRunId"
+      | "manualContinuationOfRunId"
+      | "usageLimitContinuationOfRunId"
+    >
+  >;
+  readonly messages: ReadonlyArray<
+    Pick<
+      OrchestrationV2ConversationMessage,
+      | "id"
+      | "role"
+      | "createdBy"
+      | "senderThreadId"
+      | "linkedSender"
+      | "scheduledTaskId"
+      | "delegatedCompletion"
+    >
+  >;
+}): ReadonlySet<RunId> | null {
+  const sentByPerson = new Set(
+    input.messages
+      .filter(
+        (message) =>
+          message.role === "user" &&
+          message.createdBy === "user" &&
+          message.senderThreadId === undefined &&
+          message.linkedSender === undefined &&
+          message.scheduledTaskId === undefined &&
+          message.delegatedCompletion === undefined,
+      )
+      .map((message) => message.id),
+  );
+  const scheduled = new Set(
+    input.messages
+      .filter((message) => message.scheduledTaskId !== undefined)
+      .map((message) => message.id),
+  );
+  const wakeOf = new Map(
+    input.messages.flatMap((message) =>
+      message.delegatedCompletion === undefined
+        ? []
+        : [[message.id, message.delegatedCompletion.parentRunId] as const],
+    ),
+  );
+  const continuationOf = (run: (typeof input.runs)[number]): RunId | undefined =>
+    run.restartContinuationOfRunId ??
+    run.manualContinuationOfRunId ??
+    run.usageLimitContinuationOfRunId;
+  // The latest run a person's own message started; manual/restart continuations follow an earlier root.
+  let root: (typeof input.runs)[number] | undefined;
+  let fallbackRoot: (typeof input.runs)[number] | undefined;
+  for (const run of input.runs) {
+    if (!sentByPerson.has(run.userMessageId)) continue;
+    if (fallbackRoot === undefined || run.ordinal > fallbackRoot.ordinal) fallbackRoot = run;
+    if (continuationOf(run) === undefined && (root === undefined || run.ordinal > root.ordinal)) {
+      root = run;
+    }
+  }
+  root ??= fallbackRoot;
+  if (root === undefined) return null;
+  const turn = new Set<RunId>([root.id]);
+  // Runs come in ordinal order, so a run is reached after the one it follows from.
+  for (const run of input.runs) {
+    if (run.ordinal <= root.ordinal || scheduled.has(run.userMessageId)) continue;
+    const follows = wakeOf.get(run.userMessageId) ?? continuationOf(run);
+    if (follows !== undefined && turn.has(follows)) turn.add(run.id);
+  }
+  return turn;
+}
+
+type PartnerTurnItem = {
+  readonly type: string;
+  readonly runId: RunId | null;
+  readonly files?: ReadonlyArray<unknown> | undefined;
+  readonly filesTotal?: { readonly count: number } | undefined;
+};
+
+/**
+ * Whether a turn changed code. Its checkpoint lists what the turn left changed, an implementer it
+ * delegated included; an edit the lead made itself shows as its own item.
+ */
+export function partnerTurnHasCodeChanges(
+  turnItems: ReadonlyArray<PartnerTurnItem>,
+  runIds: ReadonlySet<RunId>,
+): boolean {
+  return turnItems.some((item) => {
+    if (item.runId === null || !runIds.has(item.runId)) return false;
+    if (item.type === "file_change") return true;
+    return (
+      item.type === "checkpoint" &&
+      ((item.files?.length ?? 0) > 0 || (item.filesTotal?.count ?? 0) > 0)
+    );
+  });
+}

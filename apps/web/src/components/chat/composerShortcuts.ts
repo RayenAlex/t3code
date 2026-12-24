@@ -12,6 +12,7 @@ const COMPOSER_SHORTCUT_KEYS = [
   "composer.host",
   "composer.effort",
   "composer.mode",
+  "composer.partner",
   "composer.workspace",
   "composer.branch",
   "composer.previousWorktree",
@@ -47,6 +48,7 @@ export function composerShortcutCommands(
     "composer.host": openControl(composerRef, "composer.host"),
     "composer.effort": openControl(composerRef, "composer.effort"),
     "composer.mode": openControl(composerRef, "composer.mode"),
+    "composer.partner": openControl(composerRef, "composer.partner"),
     "composer.workspace": openControl(composerRef, "composer.workspace"),
     "composer.branch": ({ event }) => {
       if (!event.repeat) branchToolbarRef.current?.openBranchPicker();

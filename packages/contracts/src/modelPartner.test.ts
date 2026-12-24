@@ -1,0 +1,233 @@
+import { describe, expect, it } from "vite-plus/test";
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
+
+import {
+  EnvironmentId,
+  isKnownOrchestrationV2EventType,
+  isModelPartnerEligibleThread,
+  ModelPartnerPreset,
+  ModelPartnerPreset as ModelPartnerPresetFromSettings,
+  OrchestrationV2Command,
+  OrchestrationV2DomainEvent,
+  OrchestrationV2DomainEventJson,
+  ProviderInstanceId,
+  ThreadId,
+  ThreadModelPartnerBinding,
+  toThreadModelPartnerBinding,
+} from "./index.ts";
+
+const decodePreset = Schema.decodeUnknownSync(ModelPartnerPreset);
+const decodeBinding = Schema.decodeUnknownSync(ThreadModelPartnerBinding);
+const decodeCommand = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2Command));
+const decodeEvent = Schema.decodeUnknownSync(OrchestrationV2DomainEvent);
+const decodeEventJson = Schema.decodeUnknownSync(OrchestrationV2DomainEventJson);
+
+const codex = ProviderInstanceId.make("codex");
+const selection = { instanceId: codex, model: "gpt-5.4" };
+const lead = { kind: "lead" } as const;
+
+const validPreset = {
+  id: "night-shift",
+  name: "Night shift",
+  implementer: { kind: "model", selection },
+  reviewer: null,
+  reviewTrigger: "on-code-change",
+  maxFixRounds: 0,
+};
+
+const snapshotOfValidPreset = {
+  presetId: "night-shift",
+  name: "Night shift",
+  implementer: { kind: "model", selection },
+  reviewer: null,
+  reviewTrigger: "on-code-change",
+  maxFixRounds: 0,
+};
+
+const binding = {
+  presetId: "night-shift",
+  name: "Night shift",
+  implementer: { kind: "model", selection },
+  reviewer: lead,
+  reviewTrigger: "on-code-change",
+  maxFixRounds: 1,
+};
+
+describe("ModelPartnerPreset", () => {
+  it("trims its text and keeps an absent focus note and last use absent", () => {
+    expect(decodePreset(validPreset)).toEqual(validPreset);
+    expect(decodePreset({ ...validPreset, focusNote: "  " })).toEqual({
+      ...validPreset,
+      focusNote: "",
+    });
+    expect(
+      decodePreset({
+        ...validPreset,
+        id: " night-shift ",
+        name: "  Night shift  ",
+        focusNote: "  Keep the API stable  ",
+        lastUsedAt: "2026-12-01T00:00:00.000Z",
+      }),
+    ).toEqual({
+      ...validPreset,
+      name: "Night shift",
+      focusNote: "Keep the API stable",
+      lastUsedAt: "2026-12-01T00:00:00.000Z",
+    });
+  });
+
+  it("rejects blank or oversized text, out-of-range fix rounds, and unknown triggers or roles", () => {
+    const unreadable = [
+      { name: "   " },
+      { name: "n".repeat(81) },
+      { id: "i".repeat(129) },
+      { focusNote: "f".repeat(241) },
+      { maxFixRounds: 3 },
+      { maxFixRounds: -1 },
+      { maxFixRounds: 1.5 },
+      { reviewTrigger: "sometimes" },
+      { implementer: { kind: "agent" } },
+      { implementer: { kind: "model" } },
+    ];
+    for (const override of unreadable) {
+      expect(() => decodePreset({ ...validPreset, ...override })).toThrow();
+    }
+    expect(decodePreset({ ...validPreset, maxFixRounds: 2, reviewer: { kind: "lead" } })).toEqual({
+      ...validPreset,
+      maxFixRounds: 2,
+      reviewer: lead,
+    });
+  });
+});
+
+describe("isModelPartnerEligibleThread", () => {
+  const root = ThreadId.make("thread-1");
+  const own = { lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: root } };
+  const elsewhere = { environmentId: EnvironmentId.make("env-1"), threadId: root, title: "Thread" };
+
+  it("allows a person's own thread and its forks", () => {
+    expect(isModelPartnerEligibleThread(own)).toBe(true);
+    expect(
+      isModelPartnerEligibleThread({
+        lineage: { ...own.lineage, relationshipToParent: "fork" },
+      }),
+    ).toBe(true);
+  });
+
+  it("refuses a delegated, launched or workflow thread, a subagent, and a side chat", () => {
+    const ineligible = [
+      { delegatedFrom: elsewhere },
+      { launchedFrom: { threadId: root } },
+      { workflowRun: { ...elsewhere, runId: "run-1", workflow: "release", step: "review" } },
+      { lineage: { ...own.lineage, relationshipToParent: "subagent" as const } },
+      { lineage: { ...own.lineage, sideChat: true } },
+      { lineage: { ...own.lineage, workflowStep: true } },
+    ];
+    for (const override of ineligible) {
+      expect(isModelPartnerEligibleThread({ ...own, ...override })).toBe(false);
+    }
+  });
+});
+
+describe("toThreadModelPartnerBinding", () => {
+  it("snapshots a preset without its last use and stays a valid binding", () => {
+    const preset = decodePreset({ ...validPreset, lastUsedAt: "2026-12-01T00:00:00.000Z" });
+    const snapshot = toThreadModelPartnerBinding(preset);
+    expect(snapshot).toEqual(snapshotOfValidPreset);
+    expect(snapshot).not.toHaveProperty("id");
+    expect(snapshot).not.toHaveProperty("lastUsedAt");
+    expect(decodeBinding(snapshot)).toEqual(snapshot);
+    expect(decodeBinding({ ...snapshot, presetId: null })).toEqual({ ...snapshot, presetId: null });
+  });
+});
+
+describe("model partner on the orchestration wire", () => {
+  it("reaches clients through the settings entry point as well as the index", () => {
+    expect(ModelPartnerPresetFromSettings).toBe(ModelPartnerPreset);
+  });
+
+  it("thread.partner.set carries a binding or null, with an optional creation time", () => {
+    const command = {
+      type: "thread.partner.set",
+      commandId: "cmd-1",
+      threadId: "thread-1",
+      modelPartner: binding,
+    };
+    expect(decodeCommand(command)).toEqual(command);
+    expect(decodeCommand({ ...command, modelPartner: null })).toEqual({
+      ...command,
+      modelPartner: null,
+    });
+    const createdAt = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+    expect(decodeCommand({ ...command, createdAt: "2026-12-01T00:00:00.000Z" })).toEqual({
+      ...command,
+      createdAt,
+    });
+  });
+
+  it("thread.partner-updated is a known event that the live and JSON codecs both read", () => {
+    const occurredAt = DateTime.makeUnsafe("2026-12-01T00:00:00.000Z");
+    const updatedAt = DateTime.makeUnsafe("2026-12-01T00:00:01.000Z");
+    const event = {
+      id: "event-1",
+      threadId: "thread-1",
+      occurredAt,
+      type: "thread.partner-updated",
+      payload: { threadId: "thread-1", modelPartner: binding, updatedAt },
+    };
+    expect(decodeEvent(event)).toEqual(event);
+    expect(
+      decodeEventJson({
+        id: "event-1",
+        threadId: "thread-1",
+        occurredAt: "2026-12-01T00:00:00.000Z",
+        type: "thread.partner-updated",
+        payload: {
+          threadId: "thread-1",
+          modelPartner: null,
+          updatedAt: "2026-12-01T00:00:01.000Z",
+        },
+      }),
+    ).toEqual({ ...event, payload: { threadId: "thread-1", modelPartner: null, updatedAt } });
+    expect(isKnownOrchestrationV2EventType("thread.partner-updated")).toBe(true);
+  });
+
+  it("a created or dispatched thread carries a partner when sent and decodes as before without one", () => {
+    const create = {
+      type: "thread.create",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: "cmd-1",
+      threadId: "thread-1",
+      projectId: "project-1",
+      title: "Thread",
+      modelSelection: selection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+    };
+    expect(decodeCommand(create)).toEqual(create);
+    expect(decodeCommand({ ...create, modelPartner: binding })).toEqual({
+      ...create,
+      modelPartner: binding,
+    });
+    const dispatch = {
+      type: "message.dispatch",
+      createdBy: "user",
+      creationSource: "web",
+      commandId: "cmd-2",
+      threadId: "thread-1",
+      messageId: "message-1",
+      text: "hi",
+      attachments: [],
+      dispatchMode: { type: "start_immediately" },
+    };
+    expect(decodeCommand(dispatch)).toEqual(dispatch);
+    expect(decodeCommand({ ...dispatch, modelPartner: null })).toEqual({
+      ...dispatch,
+      modelPartner: null,
+    });
+  });
+});

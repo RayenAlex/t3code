@@ -69,6 +69,9 @@ const SIDE_COMMAND_DESCRIPTION = msg("Ask a side question in a new side chat");
 const BTW_COMMAND_DESCRIPTION = msg("Same as /side");
 const FORK_COMMAND_DESCRIPTION = msg("Fork from the last response");
 const CLEAR_COMMAND_DESCRIPTION = msg("Start a fresh session; earlier messages stay visible");
+const PARTNER_COMMAND_DESCRIPTION = msg(
+  "Pick the model partner for this thread, or `off` to work solo",
+);
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
 
@@ -96,6 +99,7 @@ export function useComposerMenuItems({
   workspaceSkillsScanning,
   questionAttachmentTarget,
   modelMentions,
+  modelPartnerAvailable,
 }: {
   readonly composerTrigger: ComposerTrigger | null;
   readonly environmentId: EnvironmentId;
@@ -122,6 +126,8 @@ export function useComposerMenuItems({
     readonly instanceEntries: ReadonlyArray<ProviderInstanceEntry>;
     readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
   };
+  /** `/partner` shows only where this thread may take a partner. */
+  readonly modelPartnerAvailable: boolean;
 }) {
   const gt = useGT();
   const messages = useMessages();
@@ -338,6 +344,17 @@ export function useComposerMenuItems({
                 command: "clear",
                 label: "/clear",
                 description: messages(CLEAR_COMMAND_DESCRIPTION),
+              },
+            ] as const)
+          : []),
+        ...(modelPartnerAvailable
+          ? ([
+              {
+                id: "slash:partner",
+                type: "slash-command",
+                command: "partner",
+                label: "/partner",
+                description: messages(PARTNER_COMMAND_DESCRIPTION),
               },
             ] as const)
           : []),

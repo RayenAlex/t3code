@@ -375,6 +375,26 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("new thread project provider reasoning effort")],
   },
   {
+    id: "default-model-partner",
+    title: msg("Default model partner"),
+    to: "/settings/threads",
+    scope: "project-defaults",
+    searchTerms: [
+      msg("new thread project model partner preset reviewer implementer fix rounds solo"),
+    ],
+  },
+  {
+    id: "model-partners",
+    title: msg("Model partners"),
+    to: "/settings/threads",
+    scope: "environment-defaults",
+    searchTerms: [
+      msg(
+        "model partner presets create edit remove reviewer implementer review trigger fix rounds",
+      ),
+    ],
+  },
+  {
     id: "fallback-model",
     title: msg("Fallback model"),
     to: "/settings/threads",
