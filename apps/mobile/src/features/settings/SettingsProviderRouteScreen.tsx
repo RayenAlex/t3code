@@ -4,9 +4,11 @@ import {
   canManageProviderAccount,
   classifyProviderEnvironmentAccess,
   describeProviderInstance,
+  hasAntigravityRelayCustomBinaryConflict,
   isProviderSwitchFixed,
   providerEnvironmentUnavailableText,
   providerInstanceRemovalPrompt,
+  readAntigravityRelayMode,
   readCodexSetupMode,
   resolveRemoteOperateAccess,
   selectedProjectIds,
@@ -310,17 +312,14 @@ function ProviderDetail(props: {
   const closeSheet = () => setSheet(null);
   const managedCodex = row.driver === "codex" && readCodexSetupMode(instance.config) === "managed";
   const relayMode =
-    row.driver === "antigravity" &&
-    instance.config !== null &&
-    typeof instance.config === "object" &&
-    "relayMode" in instance.config &&
-    typeof instance.config.relayMode === "string"
-      ? instance.config.relayMode
-      : "off";
-  const relayEnabled = relayMode !== "off" && relayMode !== "";
+    row.driver === "antigravity" ? readAntigravityRelayMode(instance.config) : "off";
+  const relayEnabled = relayMode !== "off";
   const mixedRelay = relayMode === "mixed";
+  const relayCustomBinaryConflict =
+    row.driver === "antigravity" && hasAntigravityRelayCustomBinaryConflict(instance.config);
   const relayMissingManagedRuntime =
     relayEnabled &&
+    !relayCustomBinaryConflict &&
     provider !== undefined &&
     provider.enabled &&
     !provider.installed &&
@@ -484,6 +483,14 @@ function ProviderDetail(props: {
             </T>
           </Text>
         ) : null}
+        {relayCustomBinaryConflict ? (
+          <Text accessibilityRole="alert" className="px-4 pb-3 text-danger-foreground">
+            <T>
+              Clear the custom binary path to use Orchestrator relay, or turn off Orchestrator
+              relay.
+            </T>
+          </Text>
+        ) : null}
         {relayMissingManagedRuntime ? (
           <Text accessibilityRole="alert" className="px-4 pb-3 text-foreground-muted">
             <T>
@@ -494,7 +501,11 @@ function ProviderDetail(props: {
           </Text>
         ) : null}
         {!locked && provider && canManageProviderAccount(provider) ? (
-          <ProviderAccount environment={environment} provider={provider} />
+          <ProviderAccount
+            environment={environment}
+            provider={provider}
+            signInBlocked={relayCustomBinaryConflict}
+          />
         ) : null}
         {managedCodex ? null : (
           <ProviderProgramSection

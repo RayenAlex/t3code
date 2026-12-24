@@ -386,6 +386,19 @@ export function readCodexSetupMode(config: unknown): "managed" | "existing" {
   return readProviderConfigText(config, "setupMode") === "managed" ? "managed" : "existing";
 }
 
+export function readAntigravityRelayMode(config: unknown): "off" | "external-only" | "mixed" {
+  const mode = readProviderConfigText(config, "relayMode");
+  return mode === "external-only" || mode === "mixed" ? mode : "off";
+}
+
+export function isAntigravityRelayEnabled(config: unknown): boolean {
+  return readAntigravityRelayMode(config) !== "off";
+}
+
+export function hasAntigravityRelayCustomBinaryConflict(config: unknown): boolean {
+  return isAntigravityRelayEnabled(config) && readProviderConfigText(config, "binaryPath") !== null;
+}
+
 export const withCodexSetupMode = (
   instance: ProviderInstanceConfig,
   setupMode: "managed" | "existing",

@@ -3,7 +3,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import { type M, mSource, msg, type Msg } from "gt-i18n";
 
 import { providerClients } from "./providerClients.ts";
-import { readCodexSetupMode } from "./providerInstanceSettings.ts";
+import { isAntigravityRelayEnabled, readCodexSetupMode } from "./providerInstanceSettings.ts";
 import { readProviderConfigString } from "./providerSettingsForm.ts";
 import { isProviderCheckPending } from "./state/providerInstanceDisplay.ts";
 
@@ -135,6 +135,7 @@ export function providerRuntimeState(
     enabled,
     customBinary,
     managedRuntime,
+    relayEnabled,
   }: {
     readonly name: string;
     readonly enabled: boolean;
@@ -142,16 +143,22 @@ export function providerRuntimeState(
     readonly customBinary: boolean;
     /** T3 Code can download a runtime of its own, next to a CLI on PATH. */
     readonly managedRuntime: boolean;
+    /** Antigravity Orchestrator relay rejects custom binary paths. */
+    readonly relayEnabled?: boolean;
   },
   format: Intl.NumberFormat,
   resolve: M = mSource,
 ): ProviderRuntimeState {
   const progress = providerInstallProgress(installation, name, format);
-  const installed = provider.installed || (!customBinary && installation?.installedVersion != null);
-  const checking = !installed && isProviderCheckPending(provider);
+  const relayCustomBinaryConflict = relayEnabled === true && customBinary;
+  const installed =
+    !relayCustomBinaryConflict &&
+    (provider.installed || (!customBinary && installation?.installedVersion != null));
+  const checking = !installed && !relayCustomBinaryConflict && isProviderCheckPending(provider);
   const active = isProviderInstallActive(installation);
-  const status =
-    installation === null || (progress === null && checking)
+  const status = relayCustomBinaryConflict
+    ? msg("Custom binary path is not supported with Orchestrator relay.")
+    : installation === null || (progress === null && checking)
       ? msg`Checking ${{ name }}.`
       : progress !== null
         ? progress
@@ -312,10 +319,11 @@ export function providerProgram(
     };
   }
   const customBinary = readProviderConfigString(config, "binaryPath").trim() !== "";
+  const relayEnabled = provider.driver === "antigravity" && isAntigravityRelayEnabled(config);
   const runtime = providerRuntimeState(
     provider,
     installation,
-    { name, enabled, customBinary, managedRuntime: true },
+    { name, enabled, customBinary, managedRuntime: true, relayEnabled },
     format,
     resolve,
   );
@@ -327,7 +335,15 @@ export function providerProgram(
     running: signInInstalls ? null : runtime.running,
     problem: runtime.failed && !signInInstalls ? runtime.message : null,
     notes: customBinary
-      ? [resolve(msg("Uses the custom binary path below."))]
+      ? [
+          resolve(
+            relayEnabled
+              ? msg(
+                  "Clear the custom binary path to use Orchestrator relay, or turn off Orchestrator relay.",
+                )
+              : msg("Uses the custom binary path below."),
+          ),
+        ]
       : !runtime.installed && provider.setup?.canInstall !== true
         ? [resolve(msg("T3 Code can't install it here."))]
         : [],

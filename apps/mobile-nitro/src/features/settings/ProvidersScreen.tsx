@@ -177,6 +177,7 @@ export function ProviderAccount(props: {
   /** Replaces "Account", such as where several environments each have one. */
   readonly title?: string;
   readonly provider: ServerProvider;
+  readonly signInBlocked?: boolean | undefined;
 }) {
   const { environmentId, provider } = props;
   const m = useMessages();
@@ -251,7 +252,12 @@ export function ProviderAccount(props: {
     !signedIn &&
     (provider.setup?.canAuthenticate === false ||
       (provider.driver === "acpRegistry" && state?.methods?.length === 0));
-  const canSignIn = !active && !needsExternalSetup && provider.enabled && provider.installed;
+  const canSignIn =
+    !active &&
+    !needsExternalSetup &&
+    props.signInBlocked !== true &&
+    provider.enabled &&
+    provider.installed;
   const canSignOut =
     !active && signedIn && (provider.auth.canLogout ?? provider.setup?.canAuthenticate) === true;
   const disabled = pending || authError !== null || discovering || state === null;

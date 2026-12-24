@@ -128,6 +128,29 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
     remove: undefined,
   });
 
+  const antigravitySelectionForSettings = (
+    current: Parameters<typeof deriveProviderInstanceConfigMap>[0],
+    instanceId: ProviderInstanceId,
+  ) =>
+    decodeAntigravitySettings(
+      deriveProviderInstanceConfigMap(current)[instanceId]?.config ?? {},
+    ).pipe(
+      Effect.map((config) =>
+        AntigravityInstallation.antigravityRuntimeSelectionForRelay(config.relayMode),
+      ),
+      Effect.orElseSucceed((): AntigravityInstallation.AntigravityRuntimeSelection => "auto"),
+    );
+
+  const antigravityChangesForSelection = (
+    selection: AntigravityInstallation.AntigravityRuntimeSelection,
+  ): Stream.Stream<ProviderInstallState> =>
+    selection === "managed-only"
+      ? antigravityInstallation.changes
+      : Stream.zipLatest(
+          vendorInstallation.changes("antigravity"),
+          antigravityInstallation.changes,
+        ).pipe(Stream.map(([vendor, runtime]) => (vendor.phase === "idle" ? runtime : vendor)));
+
   // Google's script first, so `agy` lands on PATH like a manual install; the managed runtime
   // when the script fails or its CLI cannot run here. Clients see one operation either way.
   // A managed runtime that is already there keeps its own updates and reinstalls, and a compatible
@@ -188,10 +211,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
           }),
         ),
       // The vendor operation is the newest news until the managed state changes and sets it to idle.
-      changes: Stream.zipLatest(
-        vendorInstallation.changes("antigravity"),
-        antigravityInstallation.changes,
-      ).pipe(Stream.map(([vendor, runtime]) => (vendor.phase === "idle" ? runtime : vendor))),
+      changes: antigravityChangesForSelection("auto"),
     };
   };
 
@@ -255,12 +275,11 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
       Effect.mapError(invalidConfig),
     );
     if (refuseCustomExecutable && config.binaryPath) return yield* customExecutable();
+    const selection = AntigravityInstallation.antigravityRuntimeSelectionForRelay(config.relayMode);
     return {
       driver,
-      route: antigravityRoute(
-        env,
-        AntigravityInstallation.antigravityRuntimeSelectionForRelay(config.relayMode),
-      ),
+      selection,
+      route: antigravityRoute(env, selection),
     };
   });
 
@@ -345,19 +364,29 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
   // lookup runs then, in the background, unless update checks are off.
   const subscribe = (input: ProviderSetupInput) =>
     Stream.unwrap(
-      requireRoute(input.instanceId, "observe-install").pipe(
-        Effect.tap(({ route }) =>
-          settings.getSettings.pipe(
-            Effect.flatMap((current) =>
-              current.enableProviderUpdateChecks
-                ? Effect.forkDetach(route.checkForUpdate)
-                : Effect.void,
-            ),
-            Effect.ignore,
+      Effect.gen(function* () {
+        const settingsChanges = yield* settings.subscribeChanges;
+        const resolved = yield* requireRoute(input.instanceId, "observe-install");
+        yield* settings.getSettings.pipe(
+          Effect.flatMap((current) =>
+            current.enableProviderUpdateChecks
+              ? Effect.forkDetach(resolved.route.checkForUpdate)
+              : Effect.void,
           ),
-        ),
-        Effect.map(({ route }) => route.changes),
-      ),
+          Effect.ignore,
+        );
+        if (resolved.driver !== ANTIGRAVITY || !("selection" in resolved)) {
+          return resolved.route.changes;
+        }
+        return Stream.concat(
+          Stream.succeed(resolved.selection),
+          settingsChanges.pipe(
+            Stream.mapEffect((current) =>
+              antigravitySelectionForSettings(current, input.instanceId),
+            ),
+          ),
+        ).pipe(Stream.changes, Stream.switchMap(antigravityChangesForSelection));
+      }),
     );
 
   const remove = Effect.fn("ProviderInstallation.remove")(function* (input: ProviderSetupInput) {

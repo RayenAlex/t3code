@@ -18,6 +18,10 @@ import { useTextGenerationTargets } from "../../textGenerators";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import type { ModelEsque } from "../chat/providerIconUtils";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
+import {
+  hasAntigravityRelayCustomBinaryConflict,
+  readAntigravityRelayMode,
+} from "@t3tools/client-runtime/provider-instance-settings";
 import type { ProviderSettingsFieldModel } from "@t3tools/client-runtime/provider-settings-form";
 import type {
   ProviderSettingsFieldRowProps,
@@ -391,11 +395,11 @@ function AntigravityRelayFieldAdornment({
   readonly fieldKey: string;
   readonly value: unknown;
 }) {
-  const mode = readConfigString(value, "relayMode");
-  if (fieldKey !== "relayMode" || mode === "" || mode === "off") {
+  const mode = readAntigravityRelayMode(value);
+  if (fieldKey !== "relayMode" || mode === "off") {
     return null;
   }
-  const hasCustomBinary = readConfigString(value, "binaryPath").trim() !== "";
+  const hasCustomBinary = hasAntigravityRelayCustomBinaryConflict(value);
   return (
     <div className="grid gap-3 px-4 pb-3">
       <p className="text-xs text-muted-foreground">

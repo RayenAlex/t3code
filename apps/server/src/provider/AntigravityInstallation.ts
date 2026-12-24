@@ -8,6 +8,7 @@ import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ProviderInstallState } from "@t3tools/contracts/providerSetup";
 import type { ServerProviderCompatibilityAdvisory } from "@t3tools/contracts/server";
+import type { AntigravitySettings } from "@t3tools/contracts/settings";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveNodeExecutable, nodeRuntimeUnavailableMessage } from "@t3tools/shared/nodeRuntime";
 import { resolveCommandPath, resolveSpawnCommand } from "@t3tools/shared/shell";
@@ -116,9 +117,9 @@ export interface AntigravityExecutable {
 export type AntigravityRuntimeSelection = "auto" | "managed-only";
 
 export function antigravityRuntimeSelectionForRelay(
-  relayMode: string | undefined,
+  relayMode: AntigravitySettings["relayMode"] | "" | undefined,
 ): AntigravityRuntimeSelection {
-  return relayMode !== undefined && relayMode !== "off" ? "managed-only" : "auto";
+  return relayMode === "external-only" || relayMode === "mixed" ? "managed-only" : "auto";
 }
 
 interface AntigravityInstallationService {
@@ -1077,12 +1078,12 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
 
   const resolve: AntigravityInstallationService["resolve"] = Effect.fn(
     "AntigravityInstallation.resolve",
-  )(
-    function* (
-      binaryPath?: string,
-      processEnvironment = environment,
-      selection: AntigravityRuntimeSelection = "auto",
-    ) {
+  )(function* (
+    binaryPath?: string,
+    processEnvironment = environment,
+    selection: AntigravityRuntimeSelection = "auto",
+  ) {
+    return yield* Effect.gen(function* () {
       const override = expandHomePath(binaryPath?.trim() ?? "", yield* HostProcess.HomeDirectory);
       if (selection === "managed-only") {
         if (override) {
@@ -1114,14 +1115,17 @@ export const makeAntigravityInstallation = Effect.fn("AntigravityInstallation.ma
           ? "Antigravity ACP runtime is not installed. Install it in this environment's provider settings or set a custom ACP executable path. The Antigravity app, IDE, and CLI are separate installations."
           : `Google does not publish an Antigravity runtime for ${platform}-${arch}. Use a supported environment or a custom executable.`,
       );
-    },
-    Effect.mapError(
-      wrapFailure(
-        "resolve",
-        "Could not read the Antigravity installation. Reinstall it or set a custom executable path.",
+    }).pipe(
+      Effect.mapError(
+        wrapFailure(
+          "resolve",
+          selection === "managed-only"
+            ? "Could not read the T3-managed Antigravity runtime. Reinstall the managed runtime or turn off Orchestrator relay."
+            : "Could not read the Antigravity installation. Reinstall it or set a custom executable path.",
+        ),
       ),
-    ),
-  );
+    );
+  });
 
   const resolveCompatiblePath: AntigravityInstallationService["resolveCompatiblePath"] = Effect.fn(
     "AntigravityInstallation.resolveCompatiblePath",

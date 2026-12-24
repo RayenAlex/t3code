@@ -11,7 +11,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as Fiber from "effect/Fiber";
 import * as HttpClient from "effect/http/HttpClient";
 
 import * as ServerConfig from "../config.ts";
@@ -74,6 +77,9 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
     vendorOperations?: ReadonlyArray<string>;
     /** The vendor service's current phase. */
     vendorPhase?: ProviderInstallState["phase"] | undefined;
+    /** Optional custom streams for live route-switching subscription tests. */
+    vendorChanges?: Stream.Stream<ProviderInstallState>;
+    managedChanges?: Stream.Stream<ProviderInstallState>;
   } = {},
 ) {
   const calls: string[] = [];
@@ -150,6 +156,7 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
             phase: input.vendorPhase ?? "idle",
           }),
         changes: (vendorDriver) =>
+          input.vendorChanges ??
           Stream.succeed({ ...state, driver: ProviderDriverKind.make(vendorDriver) }),
       }),
     ),
@@ -202,9 +209,11 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
                 : null,
             ),
           // Ends after its last state is handled, so `observed` marks the end of the service's watch.
-          changes: Stream.fromIterable(input.installStates ?? [state]).pipe(
-            Stream.ensuring(Deferred.succeed(observed, undefined)),
-          ),
+          changes:
+            input.managedChanges ??
+            Stream.fromIterable(input.installStates ?? [state]).pipe(
+              Stream.ensuring(Deferred.succeed(observed, undefined)),
+            ),
           remove: (paths) =>
             Effect.sync(() => {
               protectedPaths = paths ?? [];
@@ -214,12 +223,18 @@ const makeHarness = Effect.fn("providerInstallation.test.makeHarness")(function*
       }),
     ).pipe(Layer.provide(installationInfra)),
   );
-  const context = yield* Layer.build(ProviderInstallation.layer.pipe(Layer.provide(dependencies)));
+  const context = yield* Layer.build(
+    ProviderInstallation.layer.pipe(Layer.provideMerge(dependencies)),
+  );
   const router = yield* Effect.service(ProviderInstallation.ProviderInstallation).pipe(
+    Effect.provide(context),
+  );
+  const serverSettings = yield* Effect.service(ServerSettings.ServerSettingsService).pipe(
     Effect.provide(context),
   );
   return {
     router,
+    serverSettings,
     calls,
     vendorStarts,
     observed,
@@ -324,8 +339,13 @@ describe("provider installation routing", () => {
     },
     // Settings' Install managed runtime next to a compatible `agy` on PATH, which the script would keep.
     { kind: "antigravity", config: {}, agyOnPath: true, expected: "start" },
-    // Orchestrator relay never runs Google's PATH installer, even with a compatible `agy` on PATH
-    // and a vendor install already running for another instance.
+    // Orchestrator relay never runs Google's PATH installer, even on a clean machine without PATH
+    // or managed runtimes, or when a vendor install is already running for another instance.
+    {
+      kind: "antigravity",
+      config: { relayMode: "external-only" },
+      expected: "start",
+    },
     {
       kind: "antigravity",
       config: { relayMode: "external-only" },
@@ -380,6 +400,59 @@ describe("provider installation routing", () => {
         .pipe(Stream.runHead, Effect.map(Option.getOrThrow));
       assert.strictEqual(observed.operationId, "install-1");
       assert.strictEqual(observed.phase, "succeeded");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("switches an open Antigravity install subscription when relayMode toggles", () =>
+    Effect.gen(function* () {
+      const vendorRef = yield* SubscriptionRef.make<ProviderInstallState>({
+        ...state,
+        operationId: "vendor-1",
+        phase: "downloading",
+      });
+      const managedRef = yield* SubscriptionRef.make<ProviderInstallState>({
+        ...state,
+        operationId: "managed-1",
+        phase: "idle",
+      });
+      const harness = yield* makeHarness({
+        settings: {
+          enableProviderUpdateChecks: false,
+          providerInstances: {
+            [instanceId]: {
+              driver,
+              config: { relayMode: "off" },
+            },
+          },
+        },
+        vendorChanges: SubscriptionRef.changes(vendorRef),
+        managedChanges: SubscriptionRef.changes(managedRef),
+      });
+      const received = yield* Queue.unbounded<ProviderInstallState>();
+      const fiber = yield* harness.router.subscribe({ instanceId }).pipe(
+        Stream.runForEach((next) => Queue.offer(received, next).pipe(Effect.asVoid)),
+        Effect.forkScoped,
+      );
+      const initial = yield* Queue.take(received);
+      assert.strictEqual(initial.operationId, "vendor-1");
+
+      yield* harness.serverSettings.updateSettings({
+        providerInstances: {
+          [instanceId]: { driver, config: { relayMode: "mixed" } },
+        },
+      });
+      const onRelay = yield* Queue.take(received);
+      assert.strictEqual(onRelay.operationId, "managed-1");
+
+      yield* harness.serverSettings.updateSettings({
+        providerInstances: {
+          [instanceId]: { driver, config: { relayMode: "off" } },
+        },
+      });
+      const backToAuto = yield* Queue.take(received);
+      assert.strictEqual(backToAuto.operationId, "vendor-1");
+
+      yield* Fiber.interrupt(fiber);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

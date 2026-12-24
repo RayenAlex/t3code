@@ -134,6 +134,7 @@ const makeTestInstallation = (
 
 const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   options: {
+    readonly enabled?: boolean;
     readonly config?: Partial<AntigravitySettings>;
     /** Extra instance variables, such as ones a parent T3 turn already exported. */
     readonly environment?: ReadonlyArray<{ readonly name: string; readonly value: string }>;
@@ -454,7 +455,7 @@ const makeHarness = Effect.fn("makeAntigravityDriverHarness")(function* (
   const instance = yield* AntigravityDriver.create({
     instanceId,
     displayName: "Google test account",
-    enabled: true,
+    enabled: options.enabled ?? true,
     ...(options.usageAccess !== undefined ? { usageAccess: options.usageAccess } : {}),
     config: { ...AntigravityDriver.defaultConfig(), ...options.config },
     environment: [
@@ -1940,6 +1941,22 @@ it.layer(layerTest)("AntigravityDriver", (it) => {
         const maintenance = yield* h.instance.snapshot.resolveMaintenance();
         expect(maintenance.update).toBeNull();
         expect(maintenance.managedUpdate).toBeUndefined();
+      }),
+  );
+
+  it.effect.skipIf(windowsHost)(
+    "keeps a disabled relay instance on managed maintenance without calling installation.resolve",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness({
+          enabled: false,
+          config: relaySelectionTestConfig,
+          installState: outdatedManagedRuntime,
+        });
+        const maintenance = yield* h.instance.snapshot.resolveMaintenance();
+        expect(maintenance.managedUpdate).toBeDefined();
+        expect(maintenance.update).toBeNull();
+        expect(h.resolveSelections).toEqual([]);
       }),
   );
 

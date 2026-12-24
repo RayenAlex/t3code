@@ -1096,6 +1096,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
     () =>
       Effect.gen(function* () {
         expect(AntigravityInstallation.antigravityRuntimeSelectionForRelay(undefined)).toBe("auto");
+        expect(AntigravityInstallation.antigravityRuntimeSelectionForRelay("")).toBe("auto");
         expect(AntigravityInstallation.antigravityRuntimeSelectionForRelay("off")).toBe("auto");
         expect(AntigravityInstallation.antigravityRuntimeSelectionForRelay("external-only")).toBe(
           "managed-only",
@@ -1158,6 +1159,11 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
           .pipe(Effect.flip);
         expect(overrideError).toMatchObject({ operation: "resolve" });
         expect(overrideError.detail).toContain("custom Antigravity executable path");
+        const managedDirOverrideError = yield* installation
+          .resolve(resolvedManaged.executablePath, { PATH: externalDirectory }, "managed-only")
+          .pipe(Effect.flip);
+        expect(managedDirOverrideError).toMatchObject({ operation: "resolve" });
+        expect(managedDirOverrideError.detail).toContain("custom Antigravity executable path");
 
         // Managed removed while a compatible PATH agy exists: auto uses PATH, managed-only fails
         // with a missing-installation resolve error (and acquire fails the same way, holding no lease).
@@ -1193,6 +1199,18 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("Antigravity inst
         expect(
           yield* installation.resolve(undefined, { PATH: externalDirectory }, "auto"),
         ).toMatchObject({ source: "path" });
+
+        // Unsupported platform: managed-only fails with a missing-installation message (no PATH fallback).
+        const { installation: unsupported } = yield* makeHarness({
+          baseDir: path.join(baseDir, "unsupported"),
+          path: externalDirectory,
+          asset: null,
+        });
+        const unsupportedError = yield* unsupported
+          .resolve(undefined, { PATH: externalDirectory }, "managed-only")
+          .pipe(Effect.flip);
+        expect(unsupportedError).toMatchObject({ operation: "resolve" });
+        expect(unsupportedError.detail).toMatch(/does not publish/i);
       }),
   );
 

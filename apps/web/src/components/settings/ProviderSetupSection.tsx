@@ -6,6 +6,7 @@ import {
   squashAtomCommandFailure,
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
+import { isAntigravityRelayEnabled } from "@t3tools/client-runtime/provider-instance-settings";
 import { providerRuntimeState } from "@t3tools/client-runtime/provider-install";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -53,13 +54,7 @@ export function readAntigravityAuthMethod(config: unknown): AntigravityAuthMetho
   );
 }
 
-export function readAntigravityRelayEnabled(config: unknown): boolean {
-  const value =
-    config !== null && typeof config === "object" && "relayMode" in config
-      ? config.relayMode
-      : undefined;
-  return typeof value === "string" && value !== "" && value !== "off";
-}
+export const readAntigravityRelayEnabled = isAntigravityRelayEnabled;
 
 /** Install and sign-in for a provider that reports it can install itself, as Antigravity does. */
 export function ProviderSetupSection(props: ProviderSetupSectionProps) {
@@ -165,7 +160,13 @@ function ProviderSetupActions({
   const runtime = providerRuntimeState(
     provider,
     installation,
-    { name, enabled, customBinary: usesCustomBinary, managedRuntime },
+    {
+      name,
+      enabled,
+      customBinary: usesCustomBinary,
+      managedRuntime,
+      relayEnabled: relayEnabled === true,
+    },
     megabytes,
     m,
   );

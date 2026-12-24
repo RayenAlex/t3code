@@ -1563,7 +1563,7 @@ export const AntigravityDriver: ProviderDriver<
       clearUsage: usage.clear.pipe(Effect.andThen(textCredentials.clear)),
       readAccountEmail: usage.accountEmail,
       canWarmUpCatalog:
-        authConfigIssue !== null
+        authConfigIssue !== null || relayBinaryPathIssue !== null
           ? Effect.succeed(false)
           : validateRelayProviderTarget().pipe(
               Effect.flatMap((issue) =>

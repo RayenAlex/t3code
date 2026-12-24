@@ -47,11 +47,13 @@ export function ProviderAccount({
   environment,
   provider,
   title,
+  signInBlocked,
 }: {
   readonly environment: Pick<SettingsTarget, "environmentId" | "label">;
   /** Replaces "Account", such as where several environments each have one. */
   readonly title?: string | undefined;
   readonly provider: ServerProvider;
+  readonly signInBlocked?: boolean | undefined;
 }) {
   const m = useMessages();
   const gt = useGT();
@@ -173,6 +175,7 @@ export function ProviderAccount({
   const canSignIn =
     !active &&
     !needsExternalSetup &&
+    signInBlocked !== true &&
     provider.setup?.canAuthenticate !== false &&
     provider.enabled &&
     provider.installed;

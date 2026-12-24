@@ -85,4 +85,20 @@ it("offers each action for a downloaded program in one place on the provider's p
   const broken = { ...behind, phase: "failed", installedVersion: null } as ProviderInstallState;
   expect(program(missing, broken)).toMatchObject({ action: null, canRemove: true, problem: null });
   expect(program(missing, { ...broken, canRemove: false })).toBeNull();
+
+  // Antigravity relay rejects a custom binary path instead of reporting Installed.
+  const relayConflict = providerProgram(
+    { ...antigravity, status: "error" },
+    { relayMode: "mixed", binaryPath: "/custom/bin/agy" },
+    behind,
+    { enabled: true, updateOffered: false },
+    new Intl.NumberFormat("en"),
+  );
+  expect(relayConflict).toMatchObject({
+    status: "Custom binary path is not supported with Orchestrator relay.",
+    notes: [
+      "Clear the custom binary path to use Orchestrator relay, or turn off Orchestrator relay.",
+    ],
+    action: null,
+  });
 });

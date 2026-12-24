@@ -3,9 +3,11 @@ import {
   canManageProviderAccount,
   classifyProviderEnvironmentAccess,
   describeProviderInstance,
+  hasAntigravityRelayCustomBinaryConflict,
   isProviderSwitchFixed,
   providerEnvironmentUnavailableText,
   providerInstanceRemovalPrompt,
+  readAntigravityRelayMode,
   readCodexSetupMode,
   resolveRemoteOperateAccess,
   selectedProjectIds,
@@ -308,16 +310,12 @@ function ProviderDetail(props: {
       ? getProviderRestartNotice(provider)
       : null;
   const relayMode =
-    row.driver === "antigravity" &&
-    instance.config !== null &&
-    typeof instance.config === "object" &&
-    "relayMode" in instance.config &&
-    typeof instance.config.relayMode === "string"
-      ? instance.config.relayMode
-      : "off";
+    row.driver === "antigravity" ? readAntigravityRelayMode(instance.config) : "off";
+  const relayCustomBinaryConflict =
+    row.driver === "antigravity" && hasAntigravityRelayCustomBinaryConflict(instance.config);
   const relayMissingManagedRuntime =
     relayMode !== "off" &&
-    relayMode !== "" &&
+    !relayCustomBinaryConflict &&
     provider !== undefined &&
     provider.enabled &&
     !provider.installed &&
@@ -437,6 +435,15 @@ function ProviderDetail(props: {
         />
       )}
     </GroupedSection>,
+    relayCustomBinaryConflict ? (
+      <Note key="relay-custom-binary-conflict">
+        {m(
+          msg(
+            "Clear the custom binary path to use Orchestrator relay, or turn off Orchestrator relay.",
+          ),
+        )}
+      </Note>
+    ) : null,
     relayMissingManagedRuntime ? (
       <Note key="relay-missing-runtime">
         {m(
@@ -452,6 +459,7 @@ function ProviderDetail(props: {
         environmentId={environmentId}
         environmentLabel={environment.label}
         provider={provider}
+        signInBlocked={relayCustomBinaryConflict}
       />
     ) : null,
     managedCodex ? null : (

@@ -1,3 +1,7 @@
+import {
+  isAntigravityRelayEnabled,
+  readProviderConfigText,
+} from "@t3tools/client-runtime/provider-instance-settings";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -8,7 +12,7 @@ import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/s
 import { Button } from "../ui/button";
 import { WizardFooter, WizardPanel } from "../ui/wizard";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
-import { ProviderSetupSection } from "./ProviderSetupSection";
+import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
 
@@ -26,6 +30,10 @@ export function ProviderWizardAuthenticationStep({
   const gt = useGT();
   const provider = useAtomValue(providersIgnoringCheckedAtAtom(environmentId), (providers) =>
     providers.find((candidate) => candidate.instanceId === instanceId),
+  );
+  const instanceConfig = useAtomValue(
+    serverEnvironment.settingsValueAtom(environmentId),
+    (settings) => settings?.providerInstances[instanceId]?.config,
   );
   const query = useEnvironmentQuery(
     serverEnvironment.providerAuthState({ environmentId, input: { instanceId } }),
@@ -51,6 +59,18 @@ export function ProviderWizardAuthenticationStep({
               environmentLabel={environmentLabel}
               instanceId={instanceId}
               provider={provider}
+              binaryPath={readProviderConfigText(instanceConfig, "binaryPath") ?? undefined}
+              authMethod={
+                provider.driver === "antigravity"
+                  ? readAntigravityAuthMethod(instanceConfig)
+                  : undefined
+              }
+              relayEnabled={
+                provider.driver === "antigravity"
+                  ? isAntigravityRelayEnabled(instanceConfig)
+                  : undefined
+              }
+              managedRuntime={provider.driver === "antigravity"}
               enabled={provider.enabled}
               readOnly={false}
               onEnable={() => undefined}
