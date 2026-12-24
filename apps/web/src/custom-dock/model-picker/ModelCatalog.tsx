@@ -1,6 +1,7 @@
 import { Combobox as BaseCombobox } from "@base-ui/react/combobox";
 import { useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react";
+import { providerModelKey, sortProviderModelItems } from "@t3tools/client-runtime/model-ordering";
 import { rankModelPickerSearch } from "@t3tools/client-runtime/model-search";
 import { providerInstanceInitials } from "@t3tools/client-runtime/state/provider-instance-display";
 import {
@@ -39,7 +40,6 @@ import {
   shortcutLabelForCommand,
 } from "../../keybindings";
 import { announce } from "../../lib/announce";
-import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { registerModelPickerContent } from "../../modelPickerVisibility";
 import {
   isProviderInstancePickerReady,

@@ -7,7 +7,10 @@ import {
   type AtomCommandResult,
 } from "@t3tools/client-runtime/state/runtime";
 import { isAntigravityRelayEnabled } from "@t3tools/client-runtime/provider-instance-settings";
-import { providerRuntimeState } from "@t3tools/client-runtime/provider-install";
+import {
+  providerRuntimeState,
+  vendorInstallerNote,
+} from "@t3tools/client-runtime/provider-install";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
@@ -170,6 +173,10 @@ function ProviderSetupActions({
     megabytes,
     m,
   );
+  const installerNote =
+    runtime.install === null
+      ? null
+      : vendorInstallerNote(provider, installation, relayEnabled === true);
   const queryError = authQuery.error ?? installQuery.error;
   const actionsDisabled = pendingLabel !== null || queryError !== null;
   async function runCommand<A, E>(
@@ -224,6 +231,11 @@ function ProviderSetupActions({
         description={gt`Install and manage ${{ name }}.`}
         status={
           <div className="space-y-2">
+            {installerNote === null ? null : (
+              <p dir={textDirection(m(installerNote))} className="text-muted-foreground">
+                {m(installerNote)}
+              </p>
+            )}
             {relayEnabled ? (
               <p className="text-muted-foreground">
                 <T>

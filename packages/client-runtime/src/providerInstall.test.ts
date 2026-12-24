@@ -19,15 +19,38 @@ it("follows an install by what the environment reports, until it reports the pro
     totalBytes: 96_400_000,
     downloadedBytes: 0,
   } as ProviderInstallState;
-  const step = (installation: ProviderInstallState | null, provider = codex) =>
-    providerInstallStep(provider, installation, "Mac mini", "before", new Intl.NumberFormat("en"));
+  const step = (
+    installation: ProviderInstallState | null,
+    provider = codex,
+    relayEnabled = false,
+  ) =>
+    providerInstallStep(
+      provider,
+      installation,
+      "Mac mini",
+      "before",
+      new Intl.NumberFormat("en"),
+      undefined,
+      relayEnabled,
+    );
 
   // Nothing is offered until the environment has answered, as after a dropped connection.
   expect(step(null)).toMatchObject({ kind: "checking" });
   expect(step(idle)).toMatchObject({
     kind: "offer",
+    note: "Runs OpenAI's installer, which may also change your shell profile.",
+  });
+  // T3 Code downloads this one into its own folder.
+  const chatGpt = { ...codex, runtimePaths: { homePath: "/home/.codex", shadowHomePath: null } };
+  expect(step(idle, chatGpt)).toMatchObject({
     note: "Downloads 97 MB to Mac mini.",
   });
+  // Orchestrator relay downloads the T3-managed runtime, never Google's installer.
+  const antigravity = { ...codex, driver: "antigravity" } as ServerProvider;
+  expect(step(idle, antigravity)).toMatchObject({
+    note: "Runs Google's installer, which may also change your shell profile.",
+  });
+  expect(step(idle, antigravity, true)).toMatchObject({ note: "Downloads 97 MB to Mac mini." });
   expect(
     step({ ...idle, phase: "downloading", downloadedBytes: 24_100_000, operationId: "one" }),
   ).toMatchObject({ kind: "running", percent: 25, operationId: "one" });

@@ -87,9 +87,11 @@ import {
   ProviderEnvironmentSection,
   providerSetupSections,
 } from "./ProviderFields.tsx";
+import { ProviderModelsRow } from "./ProviderModelsRow.tsx";
 import { showReason } from "./ProblemRow.tsx";
 import { ProviderProgramSection, ProviderVersionSection } from "./ProviderProgram.tsx";
 import { ProviderAccount } from "./ProvidersScreen.tsx";
+import { ProviderUsageAccess } from "./ProviderUsageAccess.tsx";
 import { useProviderInstanceEditor } from "./useProviderInstanceEditor.ts";
 
 export function ProviderScreen() {
@@ -460,7 +462,30 @@ function ProviderDetail(props: {
         environmentLabel={environment.label}
         provider={provider}
         signInBlocked={relayCustomBinaryConflict}
+        relayEnabled={relayMode !== "off"}
       />
+    ) : null,
+    <ProviderUsageAccess
+      key="usage-access"
+      instance={instance}
+      disabled={disabled}
+      onApply={(next) => void saveNow(next)}
+    />,
+    provider?.nativeSessions?.canList === true ? (
+      <GroupedSection key="sessions">
+        <GroupedRow
+          icon="bubble.left.and.bubble.right"
+          title={m(msg("Native sessions"))}
+          chevron
+          onPress={() =>
+            navigation.push("ProviderSessions", {
+              environmentId,
+              instanceId,
+              ...(projectIds?.[0] === undefined ? {} : { projectId: projectIds[0] }),
+            })
+          }
+        />
+      </GroupedSection>
     ) : null,
     managedCodex ? null : (
       <ProviderProgramSection
@@ -519,6 +544,12 @@ function ProviderDetail(props: {
               setDraft((current) => withProviderDraftArguments(current, instance, rows)),
             onApply: (next) => void saveNow(next),
           })),
+    <ProviderModelsRow
+      key="models"
+      environment={environment}
+      description={description}
+      providers={providers}
+    />,
     <ProviderEnvironmentSection
       key="environment"
       description={description}

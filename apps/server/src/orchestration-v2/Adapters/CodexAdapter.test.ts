@@ -1900,6 +1900,7 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   it.effect("adds session MCP servers, stdio thread ids, user MCP servers and skill switches", () =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";
+      let relayed: ReadonlyArray<string> | undefined;
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-mcp"),
         threadId: ThreadId.make(`thread-${scenario}`),
@@ -1908,6 +1909,13 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
         browserToolsAvailable: true,
+        relayCommands: (session) =>
+          Effect.sync(() => {
+            relayed ??= session.tools?.servers.flatMap(({ name, transport, eager }) =>
+              transport.type === "stdio" && !eager ? [name] : [],
+            );
+            return session;
+          }),
         tools: {
           servers: [
             {
@@ -1934,6 +1942,10 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
                 args: ["chrome-devtools-mcp@latest"],
                 env: [],
               },
+            },
+            {
+              name: "remote",
+              transport: { type: "stdio", command: "node", args: [], env: [] },
             },
             {
               name: "switched",
@@ -2038,10 +2050,11 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
         args: [],
         env: { T3CODE_THREAD_ID: `thread-${scenario}`, T3CODE_MCP_SERVER: "1" },
       });
-      assert.deepEqual(config["mcp_servers.switched"], {
-        url: "https://example.com/mcp",
-        http_headers: {},
-      });
+      // Codex merges entries of one name and refuses a command with a URL, so its own one stays.
+      assert.notProperty(config, "mcp_servers.switched");
+      assert.notProperty(config, "mcp_servers.remote");
+      // A command it already has under that name stays a command, not a relay address.
+      assert.deepEqual(relayed, ["managed", "devtools"]);
       assert.equal(config["mcp_servers.remote.enabled"], false);
       assert.deepEqual(config["mcp_servers.linear"], {
         url: "https://mcp.linear.app/mcp",
