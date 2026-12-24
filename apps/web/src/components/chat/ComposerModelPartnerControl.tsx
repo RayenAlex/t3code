@@ -3,7 +3,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelPartnerPreset } from "@t3tools/contracts/modelPartner";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { CheckIcon, HandshakeIcon, PencilIcon, PlusIcon } from "lucide-react";
+import { ArrowLeftIcon, CheckIcon, HandshakeIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useContext, useState } from "react";
 
 import { cn } from "~/lib/utils";
@@ -24,7 +24,7 @@ import {
 import { saveModelPartnerPreset } from "./modelPartnerActions";
 import type { ComposerModelPartner } from "./useComposerModelPartner";
 
-const PARTNER_POPUP_WIDTH = "w-80 max-w-[calc(100dvw-1.5rem)]";
+type EditingPresetState = { readonly preset: ModelPartnerPreset | null } | null;
 
 function PartnerRow(props: {
   readonly checked: boolean;
@@ -90,16 +90,14 @@ function ModelPartnerPickerBody(props: {
   readonly catalog: ModelPartnerCatalog;
   readonly leadSelection: ModelSelection | null;
   readonly canEditPresets: boolean;
+  readonly editing: EditingPresetState;
+  readonly onEditingChange: (next: EditingPresetState) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const registry = useContext(RegistryContext);
-  // `null` starts a new preset. It lives here, inside the open popup, so each opening starts at the list.
-  const [editing, setEditing] = useState<{ readonly preset: ModelPartnerPreset | null } | null>(
-    null,
-  );
-  const { partner } = props;
+  const { editing, onEditingChange, partner } = props;
   const defaultPreset = partner.presets.find((preset) => preset.id === partner.defaultPresetId);
   // A thread keeps the preset as it was bound, so one edited since is shown as it runs, apart from
   // its preset; a checkmark on the preset would name models the thread does not run.
@@ -127,15 +125,25 @@ function ModelPartnerPickerBody(props: {
 
   if (editing !== null) {
     return (
-      <div className="grid gap-2 p-2">
-        <div className="px-1 font-medium text-muted-foreground text-xs">
-          {editing.preset === null ? gt`New model partner` : gt`Edit model partner`}
+      <div className="grid w-full min-w-0 grid-cols-1 gap-3 p-3">
+        <div className="flex items-center gap-1.5 border-border/60 border-b pb-2">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={gt`Back`}
+            onClick={() => onEditingChange(null)}
+          >
+            <ArrowLeftIcon />
+          </Button>
+          <span className="min-w-0 truncate font-medium text-sm">
+            {editing.preset === null ? gt`New model partner` : gt`Edit model partner`}
+          </span>
         </div>
         <ModelPartnerPresetEditor
           catalog={props.catalog}
           leadSelection={props.leadSelection}
           initial={editing.preset}
-          onCancel={() => setEditing(null)}
+          onCancel={() => onEditingChange(null)}
           onSave={save}
         />
       </div>
@@ -143,7 +151,7 @@ function ModelPartnerPickerBody(props: {
   }
 
   return (
-    <div className="grid gap-1 p-1.5" data-model-partner-picker="true">
+    <div className="grid w-full min-w-0 grid-cols-1 gap-1 p-1.5" data-model-partner-picker="true">
       <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-0.5">
         <span className="font-medium text-muted-foreground text-xs">
           <T>Model partner</T>
@@ -153,7 +161,7 @@ function ModelPartnerPickerBody(props: {
             size="icon-xs"
             variant="ghost"
             aria-label={gt`New model partner`}
-            onClick={() => setEditing({ preset: null })}
+            onClick={() => onEditingChange({ preset: null })}
           >
             <PlusIcon />
           </Button>
@@ -226,7 +234,7 @@ function ModelPartnerPickerBody(props: {
               }}
               {...(props.canEditPresets
                 ? {
-                    onEdit: () => setEditing({ preset }),
+                    onEdit: () => onEditingChange({ preset }),
                     editLabel: gt`Edit ${{ name: preset.name }}`,
                   }
                 : {})}
@@ -273,6 +281,7 @@ export function ComposerModelPartnerControl(props: {
   const gt = useGT();
   const m = useMessages();
   const floating = useComposerMenuProps();
+  const [editing, setEditing] = useState<EditingPresetState>(null);
   const { partner } = props;
   const activePartner = partner.activePartner;
   const triggerLabel =
@@ -285,6 +294,7 @@ export function ComposerModelPartnerControl(props: {
       open={props.open}
       onOpenChange={(next) => {
         if (next && props.disabled) return;
+        if (!next) setEditing(null);
         props.onOpenChange(next);
       }}
     >
@@ -319,7 +329,8 @@ export function ComposerModelPartnerControl(props: {
         collisionAvoidance={{ side: "shift", align: "shift" }}
         touchBackdrop
         padding="none"
-        className={cn("before:hidden", PARTNER_POPUP_WIDTH)}
+        width={editing !== null ? "lg" : "md"}
+        className="before:hidden"
       >
         <ModelPartnerPickerBody
           environmentId={props.environmentId}
@@ -327,7 +338,12 @@ export function ComposerModelPartnerControl(props: {
           catalog={props.catalog}
           leadSelection={props.leadSelection}
           canEditPresets={props.canEditPresets}
-          onClose={() => props.onOpenChange(false)}
+          editing={editing}
+          onEditingChange={setEditing}
+          onClose={() => {
+            setEditing(null);
+            props.onOpenChange(false);
+          }}
         />
       </PopoverPopup>
     </Popover>

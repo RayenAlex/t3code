@@ -89,37 +89,42 @@ export function ModelPartnerPresetsList(input: {
 
   return (
     <div className="pb-2" data-model-partner-presets="true">
-      <div className="flex items-center gap-1">
-        <div className="min-w-0 flex-1">
-          <CollapsibleTrigger
-            render={<CollapsibleSectionHeader expanded={open} tone="emphasized" />}
-          >
-            <T context="list of saved model partners">Model partners</T> ({presets.length})
-          </CollapsibleTrigger>
-        </div>
-        {input.editable ? (
-          <Button
-            size="xs"
-            variant="ghost"
-            onClick={() => setEditing({ key: "new", preset: null })}
-          >
-            <PlusIcon />
-            <T>New partner</T>
-          </Button>
-        ) : null}
-      </div>
       <Collapsible open={open} onOpenChange={setOpen}>
+        <div className="flex items-center gap-1">
+          <div className="min-w-0 flex-1">
+            <CollapsibleTrigger
+              render={<CollapsibleSectionHeader expanded={open} tone="emphasized" />}
+            >
+              <T context="list of saved model partners">Model partners</T> ({presets.length})
+            </CollapsibleTrigger>
+          </div>
+          {input.editable ? (
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={() => {
+                setOpen(true);
+                setEditing({ key: "new", preset: null });
+              }}
+            >
+              <PlusIcon />
+              <T>New partner</T>
+            </Button>
+          ) : null}
+        </div>
         <CollapsiblePanel>
           {editing !== null ? (
-            <div className="max-w-xl px-2 py-3">
-              <ModelPartnerPresetEditor
-                key={editing.key}
-                catalog={catalog}
-                leadSelection={null}
-                initial={editing.preset}
-                onCancel={() => setEditing(null)}
-                onSave={save}
-              />
+            <div className="max-w-lg px-2 py-2">
+              <div className="rounded-lg border border-border/70 bg-card/40 p-3.5">
+                <ModelPartnerPresetEditor
+                  key={editing.key}
+                  catalog={catalog}
+                  leadSelection={null}
+                  initial={editing.preset}
+                  onCancel={() => setEditing(null)}
+                  onSave={save}
+                />
+              </div>
             </div>
           ) : presets.length === 0 ? (
             <p className="px-2 py-2 text-xs text-muted-foreground">

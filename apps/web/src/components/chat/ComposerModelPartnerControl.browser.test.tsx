@@ -171,3 +171,29 @@ it("shows a thread kept on an edited preset as the partner in use, and does not 
   const edited = page.getByRole("radio", { name: /^Night Shift · Default · Unavailable/ });
   await expect.element(edited).toHaveAttribute("aria-checked", "false");
 });
+
+it("fits the full preset editor and action buttons inside the popover without horizontal clipping in Chinese", async () => {
+  const partner = makePartner();
+  const container = document.createElement("div");
+  container.style.paddingTop = "60vh";
+  await using screen = await render(<Harness partner={partner} />, { container, locale: "zh" });
+  await screen.getByRole("button", { name: /模型搭档/ }).click();
+  await page.getByRole("button", { name: /Night Shift/ }).click();
+
+  const popup = document.querySelector<HTMLElement>("[data-slot='popover-popup']");
+  const editor = document.querySelector<HTMLElement>("[data-model-partner-editor='true']");
+  const saveButton = page.getByRole("button", { name: "保存" });
+  const cancelButton = page.getByRole("button", { name: "取消" });
+
+  await expect.element(saveButton).toBeVisible();
+  await expect.element(cancelButton).toBeVisible();
+  expect(popup).not.toBeNull();
+  expect(editor).not.toBeNull();
+
+  const popupRect = popup!.getBoundingClientRect();
+  const editorRect = editor!.getBoundingClientRect();
+  const saveRect = (await saveButton.element()).getBoundingClientRect();
+  expect(editorRect.right).toBeLessThanOrEqual(popupRect.right + 1);
+  expect(saveRect.right).toBeLessThanOrEqual(popupRect.right + 1);
+  expect(saveRect.width).toBeGreaterThan(20);
+});

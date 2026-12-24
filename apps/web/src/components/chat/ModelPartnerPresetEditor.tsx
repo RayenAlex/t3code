@@ -145,7 +145,7 @@ export function ModelPartnerPresetEditor(props: {
   }) => {
     const labelId = `${id}-${input.field}-label`;
     return (
-      <div className="grid gap-1.5">
+      <div className="grid min-w-0 gap-1">
         <Label id={labelId} htmlFor={`${id}-${input.field}`}>
           {input.label}
         </Label>
@@ -158,7 +158,7 @@ export function ModelPartnerPresetEditor(props: {
           <SelectTrigger
             id={`${id}-${input.field}`}
             size="sm"
-            className="w-full"
+            className="w-full min-w-0"
             aria-labelledby={labelId}
           >
             <SelectValue>{() => roleLabel(input.value)}</SelectValue>
@@ -208,7 +208,7 @@ export function ModelPartnerPresetEditor(props: {
   };
 
   return (
-    <div className="grid gap-3" data-model-partner-editor="true">
+    <div className="grid w-full min-w-0 grid-cols-1 gap-2.5" data-model-partner-editor="true">
       {roleSelect({
         label: gt`Implementer`,
         field: "implementer",
@@ -217,51 +217,66 @@ export function ModelPartnerPresetEditor(props: {
         onChange: (target) => setImplementer(target ?? LEAD_TARGET),
       })}
       {roleSelect({
-        label: gt`Reviewer`,
+        label: gt({ context: "model partner role" })`Reviewer`,
         field: "reviewer",
         value: reviewer,
         allowNone: true,
         onChange: setReviewer,
       })}
-      <div className="grid gap-1.5">
-        <Label id={`${id}-trigger-label`}>{gt`Review`}</Label>
-        <ToggleGroup
-          variant="segmented"
-          aria-labelledby={`${id}-trigger-label`}
-          className="w-full"
-          value={[reviewTrigger]}
-          onValueChange={(next) => {
-            const picked = REVIEW_TRIGGERS.find((trigger) => trigger === next[0]);
-            if (picked !== undefined) setReviewTrigger(picked);
-          }}
-        >
-          {REVIEW_TRIGGERS.map((trigger) => (
-            <ToggleGroupItem key={trigger} value={trigger} className="flex-1">
-              {m(MODEL_PARTNER_REVIEW_TRIGGER_LABELS[trigger])}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </div>
-      <div className="grid gap-1.5">
-        <Label id={`${id}-fix-label`}>{gt`Max fix rounds`}</Label>
-        <ToggleGroup
-          variant="segmented"
-          aria-labelledby={`${id}-fix-label`}
-          className="w-full"
-          value={[String(maxFixRounds)]}
-          onValueChange={(next) => {
-            const picked = FIX_ROUNDS.find((rounds) => String(rounds) === next[0]);
-            if (picked !== undefined) setMaxFixRounds(picked);
-          }}
-        >
-          {FIX_ROUNDS.map((rounds) => (
-            <ToggleGroupItem key={rounds} value={String(rounds)} className="flex-1">
-              {rounds}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      </div>
-      <div className="grid gap-1.5">
+      {reviewer !== null ? (
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+          <div className="grid min-w-0 gap-1">
+            <Label id={`${id}-trigger-label`} htmlFor={`${id}-trigger`}>
+              {gt({ context: "model partner review timing" })`Review trigger`}
+            </Label>
+            <Select
+              value={reviewTrigger}
+              onValueChange={(value) => {
+                const picked = REVIEW_TRIGGERS.find((trigger) => trigger === value);
+                if (picked !== undefined) setReviewTrigger(picked);
+              }}
+            >
+              <SelectTrigger
+                id={`${id}-trigger`}
+                size="sm"
+                className="w-full min-w-0"
+                aria-labelledby={`${id}-trigger-label`}
+              >
+                <SelectValue>
+                  {() => m(MODEL_PARTNER_REVIEW_TRIGGER_LABELS[reviewTrigger])}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="start" alignItemWithTrigger={false}>
+                {REVIEW_TRIGGERS.map((trigger) => (
+                  <SelectItem key={trigger} value={trigger}>
+                    {m(MODEL_PARTNER_REVIEW_TRIGGER_LABELS[trigger])}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+          <div className="grid w-28 shrink-0 gap-1">
+            <Label id={`${id}-fix-label`}>{gt`Max fix rounds`}</Label>
+            <ToggleGroup
+              variant="segmented"
+              aria-labelledby={`${id}-fix-label`}
+              className="w-full"
+              value={[String(maxFixRounds)]}
+              onValueChange={(next) => {
+                const picked = FIX_ROUNDS.find((rounds) => String(rounds) === next[0]);
+                if (picked !== undefined) setMaxFixRounds(picked);
+              }}
+            >
+              {FIX_ROUNDS.map((rounds) => (
+                <ToggleGroupItem key={rounds} value={String(rounds)} className="flex-1">
+                  {rounds}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </div>
+        </div>
+      ) : null}
+      <div className="grid min-w-0 gap-1">
         <Label htmlFor={`${id}-name`}>{gt`Name`}</Label>
         <Input
           id={`${id}-name`}
@@ -281,7 +296,7 @@ export function ModelPartnerPresetEditor(props: {
           }}
         />
       </div>
-      <div className="grid gap-1.5">
+      <div className="grid min-w-0 gap-1">
         <Label htmlFor={`${id}-focus`}>{gt`Focus`}</Label>
         <Input
           id={`${id}-focus`}
@@ -306,7 +321,7 @@ export function ModelPartnerPresetEditor(props: {
           </AlertDescription>
         </Alert>
       ) : null}
-      <div className="flex justify-end gap-2">
+      <div className="flex items-center justify-end gap-2 border-border/60 border-t pt-2.5">
         <Button size="sm" variant="ghost" disabled={saving} onClick={props.onCancel}>
           <T>Cancel</T>
         </Button>

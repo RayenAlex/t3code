@@ -13761,6 +13761,8 @@
   "8bce09f00f32bf15": ["Use the default (", { "i": 1, "v": "v" }, ")"],
   "eef559e1fd1b2b7a": "Lead",
   "88ee050e7e709103": "Implementer",
+  "76501ede408a30f7": "Reviewer",
+  "0769dd76f1d6c70e": "Review trigger",
   "c83643431c9f0d3a": "Database",
   "e27823e645490c37": "Read-only user",
   "81f4dd9973774d67": "Password",
