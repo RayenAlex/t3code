@@ -1,9 +1,148 @@
 import {
-  AgentToolsListError,
+  AcpRegistryOperationError,
+  type AcpRegistryDisableProviderInput,
+  type AcpRegistryListProvidersInput,
+  type AcpRegistrySetProviderInput,
+} from "@t3tools/contracts/acpRegistry";
+import { AgentToolsListError } from "@t3tools/contracts/agentTools";
+import type { ApplicationStoredEvent } from "@t3tools/contracts/applicationEvent";
+import {
+  AssetWorkspaceContextNotFoundError,
+  AssetWorkspaceContextResolutionError,
+  SOURCE_CONTROL_MEDIA_ASSET,
+} from "@t3tools/contracts/assets";
+import {
+  authScopeResponse,
+  AuthAccessStreamError,
+  AuthOrchestrationOperateScope,
+  AuthTerminalOperateScope,
+  AuthProvidersManageScope,
+  AuthSettingsWriteScope,
+  EnvironmentAuthorizationError,
+  type AuthAccessStreamEvent,
+  type AuthEnvironmentScope,
+  AuthOrchestrationReadScope,
+  AuthSourceControlWriteScope,
+} from "@t3tools/contracts/auth";
+import {
+  CommandId,
+  AuthSessionId,
+  ClientConnectionMethod,
+  ClientDeviceType,
+  ClientOs,
+  ClientSurface,
+  ClientWebDeployment,
+  RpcClientId,
+  ThreadId,
+  type MessageId,
+  ProjectId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
+  ChatAttachmentId,
+  PersistChatAttachmentsError,
+} from "@t3tools/contracts/chatAttachment";
+import {
+  OrchestrationGetFullThreadDiffError,
+  OrchestrationGetTurnDiffError,
+} from "@t3tools/contracts/checkpointDiff";
+import type { EditorId, FileManagerRevealKind } from "@t3tools/contracts/editor";
+import {
+  type ExecutionEnvironmentCapabilities,
+  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
+  CLIENT_CAPABILITIES_QUERY_PARAM,
+  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
+  SETTINGS_SECRET_REFERENCES_CAPABILITY,
+  ORCHESTRATION_PROTOCOL_VERSION,
+} from "@t3tools/contracts/environment";
+import { type FilesystemBrowseFailure, FilesystemBrowseError } from "@t3tools/contracts/filesystem";
+import {
   GitCommandError,
+  type GitActionProgressEvent,
+  type GitManagerServiceError,
+  type GitRunStackedActionInput,
+  type GitRunStackedActionResult,
   GitRemoteAuthPermitError,
-  OrchestrationDispatchCommandError,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/git";
+import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
+import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
+import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import {
+  type OrchestrationV2Command,
+  type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2ThreadProjection,
+  type OrchestrationV2GetArchivedShellSnapshotInput,
+  type OrchestrationV2ShellSnapshot,
+  type OrchestrationV2ShellStreamItem,
+  type OrchestrationV2ThreadStreamItem,
+  OrchestrationV2SearchThreadError,
+  ORCHESTRATION_V2_WS_METHODS,
+  OrchestrationV2DispatchCommandError,
+  OrchestrationV2GetShellSnapshotError,
+  OrchestrationV2GetThreadProjectionError,
+  OrchestrationV2ThreadLaunchError,
+} from "@t3tools/contracts/orchestrationV2";
+import type { DiscoveredLocalServerList } from "@t3tools/contracts/preview";
+import {
+  type ProjectEntriesFailure,
+  type ProjectFileFailure,
+  type ProjectFileOperation,
+  type ProjectMutation,
+  ProjectListEntriesError,
+  ProjectReadFileError,
+  ProjectSearchContentsError,
+  ProjectSearchEntriesError,
+  ProjectWriteFileError,
+  ProjectMutationError,
+} from "@t3tools/contracts/project";
+import { ProviderUploadFeedbackError } from "@t3tools/contracts/provider";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import { ProviderSetupError } from "@t3tools/contracts/providerSetup";
+import type { UsageLimitSourceSnapshot } from "@t3tools/contracts/providerUsageLimits";
+import type { PullRequestRef } from "@t3tools/contracts/pullRequest";
+import {
+  RelayClientInstallFailedError,
+  type RelayClientInstallProgressEvent,
+} from "@t3tools/contracts/relayClient";
+import { type RpcScopeAuthorization, WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
+import type { ScheduledTaskListResult } from "@t3tools/contracts/scheduledTask";
+import {
+  type CompactServerConfig,
+  type ServerConfig as ClientServerConfig,
+  type ServerConfigStreamEvent,
+  type ServerDirectEndpoint,
+  type ServerTelemetryStatus,
+  type ServerLifecycleStreamEvent,
+  type ServerProvider,
+  compactProviderModelCapabilities,
+  serverConfigSnapshotDigest,
+  serverConfigSnapshotUnchangedEvent,
+  serverProviderCheckStamps,
+  serverProviderDeltas,
+  usageLimitSourceCheckStamps,
+} from "@t3tools/contracts/server";
+import {
+  CLIENT_LABS_SETTING_KEYS,
+  SERVER_SETTINGS_DEFAULTS_DIGEST,
+  diffServerSettingsWire,
+  encodeSparseServerSettings,
+  type ServerSettings as ContractServerSettings,
+} from "@t3tools/contracts/settings";
+import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
+import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch";
+import { WorkflowRequestError, type WorkflowStartInput } from "@t3tools/contracts/workflow";
+import {
+  ProjectMemoryError,
+  PROJECT_MEMORY_MAX_PAGE_LIMIT,
+  PROJECT_MEMORY_MAX_RESPONSE_BYTES,
+  type ProjectMemoryAccessDenialReason,
+  type ProjectMemoryAccessSummary,
+  type ProjectMemoryGetFrozenSnapshotResult,
+  ProjectMemoryListEntriesResult,
+  type ProjectMemorySubscribeEventsInput,
+  type ProjectMemorySummary,
+  utf8ByteLength,
+} from "@t3tools/contracts/projectMemory";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -43,133 +182,13 @@ import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import { rpcInitialItems } from "./rpcInitialItems.ts";
 import { subscribeChatGptHandoff } from "./provider/CodexChatGptHandoff.ts";
-import {
-  AcpRegistryOperationError,
-  CommandId,
-  authScopeResponse,
-  AuthAccessStreamError,
-  type AuthAccessStreamEvent,
-  AuthOrchestrationOperateScope,
-  AuthOrchestrationReadScope,
-  AuthTerminalOperateScope,
-  AuthProvidersManageScope,
-  AuthSettingsWriteScope,
-  AuthSourceControlWriteScope,
-  type AuthEnvironmentScope,
-  ProviderDriverKind,
-  type RpcScopeAuthorization,
-  type ScheduledTaskListResult,
-  WorkflowRequestError,
-  type WorkflowStartInput,
-  AuthSessionId,
-  ClientConnectionMethod,
-  ClientDeviceType,
-  ClientOs,
-  CLIENT_LABS_SETTING_KEYS,
-  ClientSurface,
-  ClientWebDeployment,
-  type DiscoveredLocalServerList,
-  type EditorId,
-  type ExecutionEnvironmentCapabilities,
-  type FileManagerRevealKind,
-  type OrchestrationV2Command,
-  type GitActionProgressEvent,
-  type GitManagerServiceError,
-  type GitRunStackedActionInput,
-  type GitRunStackedActionResult,
-  type MessageId,
-  type AcpRegistryDisableProviderInput,
-  type AcpRegistryListProvidersInput,
-  type AcpRegistrySetProviderInput,
-  OrchestrationGetFullThreadDiffError,
-  OrchestrationSearchThreadsError,
-  OrchestrationV2SearchThreadError,
-  type OrchestrationV2SearchThreadInput,
-  type OrchestrationV2ThreadProjection,
-  OrchestrationGetTurnDiffError,
-  ORCHESTRATION_V2_WS_METHODS,
-  ORCHESTRATION_PROTOCOL_QUERY_PARAM,
-  CLIENT_CAPABILITIES_QUERY_PARAM,
-  HTTP_USAGE_LIMIT_SOURCES_CAPABILITY,
-  SETTINGS_SECRET_REFERENCES_CAPABILITY,
-  ORCHESTRATION_PROTOCOL_VERSION,
-  PROVIDER_SEND_TURN_MAX_DIRECT_FILE_BYTES,
-  OrchestrationV2DispatchCommandError,
-  OrchestrationV2GetShellSnapshotError,
-  OrchestrationV2GetThreadProjectionError,
-  OrchestrationV2ThreadLaunchError,
-  type OrchestrationProjectShell,
-  type OrchestrationV2GetArchivedShellSnapshotInput,
-  type OrchestrationV2ShellSnapshot,
-  type OrchestrationV2ShellStreamItem,
-  type OrchestrationV2ThreadStreamItem,
-  type ApplicationStoredEvent,
-  type ProjectEntriesFailure,
-  type ProjectFileFailure,
-  type ProjectFileOperation,
-  type ProjectMutation,
-  ProjectListEntriesError,
-  ProjectReadFileError,
-  ProjectSearchContentsError,
-  ProjectSearchEntriesError,
-  ProjectWriteFileError,
-  ProjectMutationError,
-  ProjectId,
-  ProjectMemoryError,
-  PROJECT_MEMORY_MAX_PAGE_LIMIT,
-  PROJECT_MEMORY_MAX_RESPONSE_BYTES,
-  type ProjectMemoryAccessDenialReason,
-  type ProjectMemoryAccessSummary,
-  type ProjectMemoryGetFrozenSnapshotResult,
-  ProjectMemoryListEntriesResult,
-  type ProjectMemorySubscribeEventsInput,
-  type ProjectMemorySummary,
-  utf8ByteLength,
-  ProviderUploadFeedbackError,
-  ProviderSetupError,
-  RelayClientInstallFailedError,
-  type RelayClientInstallProgressEvent,
-  type CompactServerConfig,
-  type ResolvedKeybindingsConfig,
-  SERVER_SETTINGS_DEFAULTS_DIGEST,
-  type ServerConfig as ClientServerConfig,
-  type ServerConfigStreamEvent,
-  type ServerDirectEndpoint,
-  type ServerTelemetryStatus,
-  type ServerLifecycleStreamEvent,
-  type ServerProvider,
-  type ServerSettings as ContractServerSettings,
-  compactProviderModelCapabilities,
-  diffServerSettingsWire,
-  encodeSparseServerSettings,
-  serverConfigSnapshotDigest,
-  serverConfigSnapshotUnchangedEvent,
-  serverProviderCheckStamps,
-  serverProviderDeltas,
-  type UsageLimitSourceSnapshot,
-  usageLimitSourceCheckStamps,
-  type FilesystemBrowseFailure,
-  FilesystemBrowseError,
-  AssetWorkspaceContextNotFoundError,
-  AssetWorkspaceContextResolutionError,
-  SOURCE_CONTROL_MEDIA_ASSET,
-  ChatAttachmentId,
-  PersistChatAttachmentsError,
-  RpcClientId,
-  EnvironmentAuthorizationError,
-  ThreadId,
-  type TerminalMetadataStreamEvent,
-  type PullRequestRef,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
-import {
-  HttpRouter,
-  HttpServerRequest,
-  HttpServerRespondable,
-  HttpServerResponse,
-} from "effect/http";
-import { RpcGroup, RpcSerialization, RpcServer } from "effect/rpc";
+import * as HttpRouter from "effect/http/HttpRouter";
+import * as HttpServerRequest from "effect/http/HttpServerRequest";
+import * as HttpServerRespondable from "effect/http/HttpServerRespondable";
+import * as HttpServerResponse from "effect/http/HttpServerResponse";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcSerialization from "effect/rpc/RpcSerialization";
+import * as RpcServer from "effect/rpc/RpcServer";
 
 import * as CheckpointDiffQuery from "./checkpointing/CheckpointDiffQuery.ts";
 import * as CheckpointStore from "./checkpointing/CheckpointStore.ts";
@@ -190,7 +209,6 @@ import * as ThreadMessageIntake from "./orchestration-v2/ThreadMessageIntake.ts"
 import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
-import { isProjectPath } from "./workflows/WorkflowAgents.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
@@ -300,8 +318,6 @@ import { readWorkflowScript } from "./orchestration-v2/workflowScriptQuery.ts";
 import * as WorkspacePaths from "./workspace/WorkspacePaths.ts";
 import * as VcsStatusBroadcaster from "./vcs/VcsStatusBroadcaster.ts";
 import * as VcsProvisioningService from "./vcs/VcsProvisioningService.ts";
-import * as GitCommitPanel from "./git/GitCommitPanel.ts";
-import * as GitRemoteAuthService from "./git/GitRemoteAuthService.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import { assertCheckoutIdle } from "./git/sharedCheckoutGuard.ts";
 import { refreshPushedPullRequests } from "./git/refreshPushedPullRequests.ts";
@@ -309,8 +325,6 @@ import { linkCreatedPullRequest } from "./git/linkCreatedPullRequest.ts";
 import * as ReviewService from "./review/ReviewService.ts";
 import * as ProjectEnrichmentService from "./project/ProjectEnrichmentService.ts";
 import * as ProjectService from "./project/ProjectService.ts";
-import * as ProjectMemoryAccessPolicy from "./projectMemory/ProjectMemoryAccessPolicy.ts";
-import * as ProjectMemoryService from "./projectMemory/ProjectMemoryService.ts";
 import { threadWorkspaceRoot } from "./project/threadWorkspaceRoot.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as ThreadWorkspaceService from "./project/ThreadWorkspaceService.ts";
@@ -335,8 +349,6 @@ import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
-import * as AgyMonitorService from "./usage/AgyMonitorService.ts";
-import * as MagpieGlmQuota from "./usage/MagpieGlmQuota.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
 import * as TriageService from "./triage/TriageService.ts";
@@ -381,6 +393,13 @@ import * as AgentSessionScanner from "./project/AgentSessionScanner.ts";
 import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
+import { isProjectPath } from "./workflows/WorkflowAgents.ts";
+import * as GitCommitPanel from "./git/GitCommitPanel.ts";
+import * as GitRemoteAuthService from "./git/GitRemoteAuthService.ts";
+import * as ProjectMemoryAccessPolicy from "./projectMemory/ProjectMemoryAccessPolicy.ts";
+import * as ProjectMemoryService from "./projectMemory/ProjectMemoryService.ts";
+import * as AgyMonitorService from "./usage/AgyMonitorService.ts";
+import * as MagpieGlmQuota from "./usage/MagpieGlmQuota.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
@@ -1551,6 +1570,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     input: {
       readonly threadId: ThreadId;
       readonly afterSequence?: number;
+      readonly eventLogId?: string;
       readonly requestCompletionMarker?: boolean;
       readonly acceptBoundedSnapshot?: boolean;
       readonly acceptDeferredWork?: boolean;
@@ -1645,6 +1665,7 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
           ),
         );
 
+    const { eventLogId } = applicationEvents;
     // The marker shares the initial chunk, so RPC sends it without waiting for an Ack.
     const initialThenLive = (
       items: ReadonlyArray<OrchestrationV2ThreadStreamItem>,
@@ -1652,7 +1673,13 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
     ) =>
       rpcInitialItems(
         input.requestCompletionMarker === true
-          ? [...items, { kind: "synchronized" as const }]
+          ? [
+              ...items,
+              {
+                kind: "synchronized" as const,
+                ...(input.eventLogId === eventLogId ? {} : { eventLogId }),
+              },
+            ]
           : items,
       ).pipe(Stream.concat(eventStreamFrom(liveAfterSequence)), withLiveDedupe);
 
@@ -1710,6 +1737,14 @@ export const subscribeOrchestrationV2Thread = Effect.fn("ws.orchestrationV2.subs
 
     // Subscribe before reading persisted events to retain concurrent publishes; clients dedupe overlap by sequence.
     if (input.afterSequence !== undefined) {
+      if (
+        !applicationEvents.holdsCursor({
+          sequence: input.afterSequence,
+          eventLogId: input.eventLogId,
+        })
+      ) {
+        return yield* snapshotThenLive();
+      }
       const highWater = yield* applicationEvents.latestAgentSequence(input.threadId).pipe(
         Effect.mapError(
           (cause) =>
@@ -1835,6 +1870,7 @@ const shellReads = new WeakMap<
 export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subscribeShell")(
   function* (input: {
     readonly afterSequence?: number;
+    readonly eventLogId?: string;
     readonly httpSnapshotFallback?: true;
     readonly knownProjectIdentities?: string;
     readonly requestCompletionMarker?: boolean;
@@ -1891,6 +1927,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
       return {
         snapshot: {
           ...forSubscriber.snapshot,
+          eventLogId: applicationEvents.eventLogId,
           projects: enriched.projects,
         } as OrchestrationV2ShellSnapshot,
         resolvedRepositoryIdentityRoots: enriched.resolvedRepositoryIdentityRoots,
@@ -2031,6 +2068,9 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         ? Stream.make({
             kind: "synchronized" as const,
             ...(throughSequence === undefined ? {} : { throughSequence }),
+            ...(input.eventLogId === applicationEvents.eventLogId
+              ? {}
+              : { eventLogId: applicationEvents.eventLogId }),
           })
         : Stream.empty;
     const initialSnapshotItems = (loaded: {
@@ -2101,6 +2141,7 @@ export const subscribeOrchestrationV2Shell = Effect.fn("ws.orchestrationV2.subsc
         applicationEvents,
         input.afterSequence,
         yield* applicationEvents.latestApplicationSequence,
+        input.eventLogId,
       );
       yield* Effect.annotateCurrentSpan({
         "orchestration_v2.shell_resume": resume.kind,

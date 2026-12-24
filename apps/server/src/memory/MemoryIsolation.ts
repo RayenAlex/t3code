@@ -1,9 +1,9 @@
 import {
   type EnvironmentId,
-  type OrchestrationV2Run,
   type ThreadId,
   ThreadId as ThreadIdSchema,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 

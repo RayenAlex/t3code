@@ -1,4 +1,5 @@
-import type { EnvironmentId, OrchestrationV2Run, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2Run } from "@t3tools/contracts/orchestrationV2";
 import type { ReactNode } from "react";
 
 export type RunId = OrchestrationV2Run["id"];

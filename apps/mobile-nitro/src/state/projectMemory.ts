@@ -1,13 +1,12 @@
 import { createProjectMemoryEnvironmentAtoms } from "@t3tools/client-runtime/project-memory";
 import {
   PROJECT_MEMORY_DEFAULT_PAGE_LIMIT,
-  type ProjectId,
   type ProjectMemoryAccessDenialReason,
   type ProjectMemoryCategory,
   type ProjectMemoryListEntriesInput,
   type ProjectMemoryMode,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { msg, type Msg } from "gt-i18n";
 
 import { connectionAtomRuntime } from "../connection/runtime.ts";

@@ -1,23 +1,22 @@
 import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
 import { SettingsRow } from "./components/SettingsRow";
-import { AuthSettingsWriteScope, codexMcpToolApprovalKey } from "@t3tools/contracts";
-import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
-import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
-import { AppText as Text } from "../../components/ui/AppText";
-import { USER_MEMORY_MODE_OPTIONS } from "@t3tools/client-runtime/project-memory";
+import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadEnvMode, WorktreeSubmodules } from "@t3tools/contracts/environment";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import {
+  codexMcpToolApprovalKey,
+  PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type AgentFeedbackMode,
-  type EnvironmentId,
-  isManagedSettingPath,
   type ResponseStreamingMode,
   type ServerSettings,
   type ServerSettingsPatch,
-  type ThreadEnvMode,
-  type WorktreeSubmodules,
-  PROJECT_SCOPED_SERVER_SETTING_KEYS,
   type ProjectScopedServerSettingKey,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
+import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { AppText as Text } from "../../components/ui/AppText";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { serverEnvironment } from "../../state/server";
 import { useRef, useState } from "react";
@@ -32,7 +31,6 @@ import { SettingsScreen } from "./components/SettingsScreen";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { BranchNamingSettings } from "./components/BranchNamingSettings";
 import { DatabaseStorageNotice } from "./components/DatabaseStorageNotice";
-import { DefaultModelPartnerSection } from "./components/DefaultModelPartnerSection";
 import { ListChoiceRow as SettingsChoiceRow } from "../../components/ui/ListChoiceRow";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { SettingsSection } from "./components/SettingsSection";
@@ -59,6 +57,8 @@ import {
   revokeToolApprovalWrites,
   supportsSharedSettingsSync,
 } from "@t3tools/client-runtime/state/shared-settings";
+import { USER_MEMORY_MODE_OPTIONS } from "@t3tools/client-runtime/project-memory";
+import { DefaultModelPartnerSection } from "./components/DefaultModelPartnerSection";
 
 type SettingsPage = "threads" | "source-control" | "worktrees" | "maintenance";
 

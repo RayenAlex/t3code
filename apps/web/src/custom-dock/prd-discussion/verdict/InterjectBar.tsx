@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, WorkflowRunStatus, WorkflowSignalDelivery } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowRunStatus, WorkflowSignalDelivery } from "@t3tools/contracts/workflow";
 import { T, Var, msg, useGT, useMessages, type Msg } from "gt-react";
 import { Flame, Globe, MessageSquarePlus, RotateCcw, Target } from "lucide-react";
 import { useRef, useState } from "react";

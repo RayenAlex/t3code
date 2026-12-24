@@ -1,4 +1,4 @@
-import type { RuntimeMode } from "@t3tools/contracts";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { ChevronDownIcon } from "lucide-react";
 import { use, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 

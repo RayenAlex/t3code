@@ -2,21 +2,22 @@ import {
   type AgentToolsList,
   type AgentToolsMcpServer,
   type AgentToolsSkill,
+  type ResolvedMcpServer,
+  type ThreadToolOverrides,
+  mcpServerTransportSummary,
   type McpServerConfig,
   type McpServerVariable,
-  mcpServerTransportSummary,
-  type ProjectId,
-  type ProviderInstanceId,
-  type ResolvedMcpServer,
-  type SafeDataSettings,
-  type ServerProvider,
-  type ServerSettings,
-  type ThreadToolOverrides,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/agentTools";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import type { SafeDataSettings } from "@t3tools/contracts/safeData";
 import {
   applyThreadToolOverrides,
   isSkillDisabled,
   isT3McpServer,
+  mcpServerStartsEagerly,
 } from "@t3tools/shared/agentTools";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 
@@ -152,7 +153,13 @@ export function resolveAgentTools(
   const effective = applyThreadToolOverrides(project, threadOverrides);
   const servers: ResolvedMcpServer[] = Object.entries(effective.mcpServers)
     .filter(([, server]) => server.enabled)
-    .map(([name, server]) => ({ name, transport: server.transport }))
+    .map(([name, { transport }]) => ({
+      name,
+      transport,
+      ...(transport.type === "stdio" && mcpServerStartsEagerly(settings, projectId, name)
+        ? { eager: true }
+        : {}),
+    }))
     .toSorted((left, right) => left.name.localeCompare(right.name));
   // A server T3 itself gives the agent has its own switch; the list only reaches the agent's own.
   const agentServersOff = settings.disabledAgentMcpServers.filter(

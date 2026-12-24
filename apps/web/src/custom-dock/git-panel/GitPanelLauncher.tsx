@@ -1,10 +1,8 @@
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import {
-  AuthFilesystemReadScope,
-  type EnvironmentId,
-  type ScopedThreadRef,
-  type VcsStatusResult,
-} from "@t3tools/contracts";
+import { AuthFilesystemReadScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { VcsStatusResult } from "@t3tools/contracts/git";
 import { ArrowRightIcon, GitBranchIcon, GitCommitHorizontalIcon } from "lucide-react";
 import { useState } from "react";
 import { createPortal } from "react-dom";

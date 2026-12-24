@@ -1,5 +1,5 @@
 import type { ThreadStructure, ThreadStructureTurnItem } from "@t3tools/client-runtime/state/shell";
-import type { OrchestrationV2PlanArtifact } from "@t3tools/contracts";
+import type { OrchestrationV2PlanArtifact } from "@t3tools/contracts/orchestrationV2";
 
 import type { PlanSnapshot, PlanStep } from "../host/types";
 import { classifyCommandRole, isCompletedVerifySuccess, isVerifyFailure } from "./activity";

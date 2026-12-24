@@ -1,14 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   SafeDataAuditDetectionEntry,
   SafeDataBrowseViewJsonResponse,
   SafeDataRecordDetailResponse,
   SafeDataRecordRevealResponse,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/safeData";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { mSource as m, msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,

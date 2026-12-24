@@ -1,4 +1,4 @@
-import type { GitPanelLog, GitPanelRef, GitPanelSnapshot } from "@t3tools/contracts";
+import type { GitPanelLog, GitPanelRef, GitPanelSnapshot } from "@t3tools/contracts/gitCommitPanel";
 import {
   ArrowDownToLineIcon,
   GitBranchIcon,

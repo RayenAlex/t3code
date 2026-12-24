@@ -1,14 +1,14 @@
 import type { AtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
   WorkflowQuestion,
   WorkflowRun,
   WorkflowRunDetail,
   WorkflowStep,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import type { Atom } from "effect/reactivity";
+import type * as Atom from "effect/reactivity/Atom";
 
 export const PRD_DISCUSSION_WORKFLOW_NAME = "prd-discussion";
 export const VIEW_CHUNK_MAX_JSON_CHARS = 6_500;

@@ -1,12 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import {
-  EnvironmentId,
-  ThreadId,
-  type ScopedThreadRef,
-  type WorkflowQuestion,
-  type WorkflowRun,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { WorkflowQuestion, WorkflowRun } from "@t3tools/contracts/workflow";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { T, useGT, Var } from "gt-react";

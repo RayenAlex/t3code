@@ -1,6 +1,6 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/shell";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useMessages } from "gt-react";
 import type { ReactNode } from "react";
 

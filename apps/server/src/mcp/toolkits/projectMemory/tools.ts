@@ -1,6 +1,11 @@
 import {
   IsoDateTime,
-  OrchestratorMcpFailure,
+  ProjectId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
   PROJECT_MEMORY_MAX_DELETE_REASON_CHARS,
   PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES,
   PROJECT_MEMORY_MAX_ENTRY_BODY_CHARS,
@@ -14,7 +19,6 @@ import {
   PROJECT_MEMORY_MAX_TAGS_PER_ENTRY,
   PROJECT_MEMORY_MAX_TAG_CHARS,
   PROJECT_MEMORY_MIN_DELETE_REASON_CHARS,
-  ProjectId,
   ProjectMemoryArchiveReason,
   ProjectMemoryCategory,
   ProjectMemoryEntryId,
@@ -22,12 +26,12 @@ import {
   ProjectMemoryMode,
   ProjectMemorySource,
   ProjectMemoryTombstoneId,
-  ThreadId,
-  TrimmedNonEmptyString,
   isMaxUtf8Bytes,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import * as Schema from "effect/Schema";
-import { McpSchema, Tool, Toolkit } from "effect/ai";
+import * as McpSchema from "effect/ai/McpSchema";
+import * as Tool from "effect/ai/Tool";
+import * as Toolkit from "effect/ai/Toolkit";
 
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectMemoryAccessPolicy from "../../../projectMemory/ProjectMemoryAccessPolicy.ts";

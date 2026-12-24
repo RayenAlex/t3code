@@ -1,4 +1,5 @@
-import type { EnvironmentId, SafeDataTier } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SafeDataTier } from "@t3tools/contracts/safeData";
 import { T, useGT, useMessages, Var, msg } from "gt-react";
 import { AlertTriangleIcon, ShieldCheckIcon, XIcon } from "lucide-react";
 import { useState } from "react";

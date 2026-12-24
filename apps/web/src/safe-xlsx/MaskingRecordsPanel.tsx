@@ -1,9 +1,11 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, SafeDataAuditRecord } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { SafeDataAuditRecord } from "@t3tools/contracts/safeData";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { mSource, msg, T, useGT, useMessages, Var } from "gt-react";
 import { ChevronRightIcon, RefreshCwIcon, SearchIcon, ShieldAlertIcon } from "lucide-react";
 import { useState } from "react";

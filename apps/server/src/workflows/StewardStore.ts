@@ -1,11 +1,11 @@
-import type { StewardStatus, WorkflowInterjectSignalInput } from "@t3tools/contracts";
+import type { StewardStatus, WorkflowInterjectSignalInput } from "@t3tools/contracts/workflow";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as PubSub from "effect/PubSub";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import type * as SqlClient from "effect/sql/SqlClient";
-import type { SqlError } from "effect/sql/SqlError";
+import type * as SqlError from "effect/sql/SqlError";
 
 import type { AgentModel, AgentTurn } from "./WorkflowAgents.ts";
 import { WorkflowInputError } from "./Workflows.ts";
@@ -317,7 +317,7 @@ export function makeStewardStore(sql: SqlClient.SqlClient, changes: PubSub.PubSu
 
   const change = <Value>(
     runId: string,
-    update: (state: StewardState) => Effect.Effect<Value, WorkflowInputError | SqlError>,
+    update: (state: StewardState) => Effect.Effect<Value, WorkflowInputError | SqlError.SqlError>,
   ) =>
     sql
       .withTransaction(

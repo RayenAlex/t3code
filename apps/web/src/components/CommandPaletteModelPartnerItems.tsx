@@ -4,15 +4,12 @@ import {
   toThreadModelPartnerBinding,
 } from "@t3tools/client-runtime/state/models";
 import { resolveDefaultModelPartnerId } from "@t3tools/shared/projectSettings";
-import {
-  AuthOrchestrationOperateScope,
-  type EnvironmentId,
-  type ProjectId,
-  type ScopedThreadRef,
-  type ServerSettings,
-  type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { AuthOrchestrationOperateScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerSettings } from "@t3tools/contracts/settings";
+import type { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
+import * as Atom from "effect/reactivity/Atom";
 import { T, useGT, useMessages } from "gt-react";
 import { HandshakeIcon } from "lucide-react";
 import { useContext } from "react";

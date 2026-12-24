@@ -1,8 +1,8 @@
-import type { RuntimeMode } from "@t3tools/contracts";
-import { T, useGT } from "gt-react";
+import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
+import { useGT, T } from "gt-react";
 import { memo, useRef } from "react";
 import { EllipsisIcon, HandshakeIcon } from "lucide-react";
-import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
+import { Menu, MenuPopup, MenuTrigger, MenuItem, MenuItemLabel, MenuSeparator } from "../ui/menu";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
 import { useComposerMenuState } from "./useComposerMenuState";

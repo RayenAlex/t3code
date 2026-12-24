@@ -4,12 +4,8 @@ import {
   isProjectMemoryUnsupportedServerError,
 } from "@t3tools/client-runtime/project-memory";
 import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
-import {
-  DEFAULT_PROJECT_MEMORY_MODE,
-  type EnvironmentId,
-  type ProjectId,
-  type ThreadId,
-} from "@t3tools/contracts";
+import { DEFAULT_PROJECT_MEMORY_MODE } from "@t3tools/contracts/projectMemory";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
 import { BookMarkedIcon, LockIcon, NetworkIcon } from "lucide-react";
 import { useState } from "react";

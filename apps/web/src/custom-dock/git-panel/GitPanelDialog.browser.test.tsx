@@ -1,14 +1,14 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  GitCommandError,
-  WS_METHODS,
-  type GitPanelApplyInput,
-  type GitPanelApplyResult,
-  type GitPanelDiff,
-  type GitPanelDiffInput,
-  type GitPanelLog,
-  type GitPanelSnapshot,
-} from "@t3tools/contracts";
+import { GitCommandError } from "@t3tools/contracts/git";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type {
+  GitPanelApplyInput,
+  GitPanelApplyResult,
+  GitPanelDiff,
+  GitPanelDiffInput,
+  GitPanelLog,
+  GitPanelSnapshot,
+} from "@t3tools/contracts/gitCommitPanel";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";

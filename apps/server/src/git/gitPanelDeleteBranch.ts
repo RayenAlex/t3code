@@ -1,11 +1,11 @@
 import * as Effect from "effect/Effect";
 
+import type { GitCommandError } from "@t3tools/contracts/git";
 import type {
-  GitCommandError,
   GitPanelApplyInput,
   GitPanelRef,
   GitPanelSnapshot,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/gitCommitPanel";
 
 import type * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import type { ParsedGitPanelStatus } from "./gitPanelParsing.ts";

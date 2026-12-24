@@ -1,27 +1,27 @@
 // Agent steps as threads: a step's turn is an ordinary thread turn that was asked for a result.
 import {
   CommandId,
-  isOrchestrationV2WorkActive,
   MessageId,
-  type ModelSelection,
+  ProjectId,
+  ThreadId,
+  type RunId,
+} from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  isOrchestrationV2WorkActive,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2TurnItem,
-  ProjectId,
-  ProviderInstanceId,
-  type RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
 import {
-  monitorUpdateRunIds,
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
-  subagentHoldsCompletion,
   subagentResultForRun,
+  monitorUpdateRunIds,
+  subagentHoldsCompletion,
 } from "@t3tools/provider-core/server/subagentProjection";
-import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
-import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { latestRootProviderFailure, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -33,14 +33,10 @@ import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
 import { OrchestratorCommandRejectedError } from "../orchestration-v2/Orchestrator.ts";
-import {
-  cancelledBeforeStart,
-  latestRestartContinuation,
-} from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadIssueService from "../orchestration-v2/ThreadIssueService.ts";
 import * as ThreadLaunch from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
@@ -49,7 +45,6 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as WorkflowAgentLinks from "./WorkflowAgentLinks.ts";
-import { classifyStewardProviderFailure } from "./StewardModels.ts";
 import {
   isProjectPath,
   launchOnContinue,
@@ -59,6 +54,14 @@ import {
 import { noteReference } from "./runReferences.ts";
 import { type IssueAddress, linkedPullRequestReferences, WorkflowForge } from "./WorkflowForge.ts";
 import { withoutRoutineSpans } from "@t3tools/shared/observability";
+import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
+import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import * as Stream from "effect/Stream";
+import {
+  cancelledBeforeStart,
+  latestRestartContinuation,
+} from "../orchestration-v2/RestartBackgroundNote.ts";
+import { classifyStewardProviderFailure } from "./StewardModels.ts";
 
 // A turn can run for hours. Each look is bounded so a wait that lost its event is asked again.
 const WAIT_SLICE = Duration.minutes(10);
@@ -1057,11 +1060,22 @@ const make = Effect.gen(function* () {
               turnItemRunId: run.id,
               turnItemTypes: ["error"],
             })
-            .pipe(Effect.option);
-          const error = Option.getOrUndefined(records)?.turnItems.findLast(
-            (item) => item.type === "error",
-          )?.failure.message;
-          return { ending, detail: error ? `${run.status}: ${error}` : run.status, reply: "" };
+            .pipe(Effect.mapError(failed("Could not read the turn's failure")), Effect.result);
+          if (Result.isFailure(records)) {
+            // A stopped turn only needs the detail for display. A failed turn needs it to decide
+            // whether to start another turn.
+            if (ending === "stopped") return { ending, detail: run.status, reply: "" };
+            return { ending: "unreadable" as const, detail: records.failure.reason, reply: "" };
+          }
+          const items = records.success.turnItems;
+          const error = items.findLast((item) => item.type === "error")?.failure.message;
+          const limited = latestRootProviderFailure(run, items)?.class === "usage_limit";
+          return {
+            ending,
+            detail: error ? `${run.status}: ${error}` : run.status,
+            reply: "",
+            ...(limited ? { usageLimited: true } : {}),
+          };
         }
         const records = yield* threads
           .getThreadRecords(threadId, ["messages", "turnItems", "providerTurns"], {

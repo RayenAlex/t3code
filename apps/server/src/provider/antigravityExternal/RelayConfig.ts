@@ -1,4 +1,5 @@
-import type { AntigravitySettings, ProviderInstanceId } from "@t3tools/contracts";
+import type { AntigravitySettings } from "@t3tools/contracts/settings";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { SECRET_REDACTED } from "../../settingsSecrets.ts";
 
 export type RelayRole = "planner" | "executor";

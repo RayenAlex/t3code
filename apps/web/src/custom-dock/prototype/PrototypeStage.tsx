@@ -1,5 +1,6 @@
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
-import { htmlRenderFileName, htmlRenderFrameHeight } from "@t3tools/shared/htmlRender";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { htmlRenderFileName, htmlRenderFitHeight } from "@t3tools/shared/htmlRender";
 import { useState } from "react";
 
 import { useLongLivedAssetUrl } from "../../assets/longLivedAssetUrls";
@@ -78,7 +79,7 @@ export function PrototypeStage(props: {
   const inner =
     columnWidth === null ? STAGE_PAGE_WIDTHS[viewport] : Math.max(columnWidth - STAGE_CHROME_PX, 1);
   const { width, scale } = props.layoutOverride ?? fitPrototypePage(viewport, inner);
-  const pageHeight = htmlRenderFrameHeight(variant.htmlRender, width, contentHeight);
+  const pageHeight = htmlRenderFitHeight(variant.htmlRender, width, contentHeight);
   const annotating = props.annotate && props.mode === "annotate";
   const pageScaleState = scale < 1 ? "scaled" : scale > 1 ? "enlarged" : "natural";
   const frameRadiusClass =

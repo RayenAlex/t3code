@@ -1,10 +1,6 @@
-import {
-  EnvironmentId,
-  type WorkflowQuestion,
-  type WorkflowRun,
-  type WorkflowRunDetail,
-} from "@t3tools/contracts";
-import type { Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion, WorkflowRun, WorkflowRunDetail } from "@t3tools/contracts/workflow";
+import type * as Atom from "effect/reactivity/Atom";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";

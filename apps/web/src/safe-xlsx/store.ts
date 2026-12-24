@@ -1,4 +1,5 @@
-import { formatSafeDatasetHandle, type EnvironmentId, type SafeDataTier } from "@t3tools/contracts";
+import { formatSafeDatasetHandle, type SafeDataTier } from "@t3tools/contracts/safeData";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { create } from "zustand";
 
 export interface StagedSafeDataset {

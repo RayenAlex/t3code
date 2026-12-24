@@ -1,4 +1,5 @@
-import type { EnvironmentId, ThreadId, WorkflowStep } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowStep } from "@t3tools/contracts/workflow";
 import { AlertTriangle, Check, Play, XCircle } from "lucide-react";
 import { useState } from "react";
 

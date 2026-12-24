@@ -1,9 +1,5 @@
-import {
-  AntigravitySettings,
-  DEFAULT_SERVER_SETTINGS,
-  ProviderDriverKind,
-  ProviderInstanceId,
-} from "@t3tools/contracts";
+import { AntigravitySettings, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Schema from "effect/Schema";
 import { expect, it } from "vite-plus/test";
 import { mapSettingsSecrets, SECRET_REDACTED } from "../../settingsSecrets.ts";

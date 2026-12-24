@@ -9,12 +9,9 @@ import {
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import {
-  PROJECT_MEMORY_MODES,
-  type ProjectId,
-  type ProjectMemoryMode,
-  type ScopedThreadRef,
-} from "@t3tools/contracts";
+import { PROJECT_MEMORY_MODES, type ProjectMemoryMode } from "@t3tools/contracts/projectMemory";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import { composerRequiresModifier } from "@t3tools/client-runtime/composer-shortcut-context";
 import { useClientSettings } from "../hooks/useSettings";

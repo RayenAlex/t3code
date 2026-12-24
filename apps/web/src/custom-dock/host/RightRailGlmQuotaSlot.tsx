@@ -9,15 +9,16 @@ import {
   MAGPIE_CPA_PROVIDER,
   type MagpieQuotaFamily,
   type MagpieQuotaBalancePart,
-  type EnvironmentId,
   type MagpieGlmQuota,
   type MagpieGlmQuotaBinding,
   type MagpieGlmQuotaInput,
-  type ScopedThreadRef,
-  type ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/magpieGlmQuota";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import * as Effect from "effect/Effect";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { useStore } from "zustand";

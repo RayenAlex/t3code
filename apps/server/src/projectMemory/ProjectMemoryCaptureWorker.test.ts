@@ -6,26 +6,29 @@ import {
   CheckpointRef,
   CheckpointScopeId,
   CommandId,
-  DEFAULT_SERVER_SETTINGS,
-  DEFAULT_TEXT_GENERATION_MODEL,
   EventId,
   GuestShareId,
   MessageId,
   NodeId,
-  type OrchestrationV2AppThread,
-  type OrchestrationV2Checkpoint,
-  type OrchestrationV2Run,
   ProjectId,
-  ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
-  type ServerProvider,
-  type ServerSettings as ServerSettingsShape,
-  TextGenerationError,
   ThreadId,
   TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings as ServerSettingsShape,
+} from "@t3tools/contracts/settings";
+import { DEFAULT_TEXT_GENERATION_MODEL } from "@t3tools/contracts/model";
+import type {
+  OrchestrationV2AppThread,
+  OrchestrationV2Checkpoint,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";

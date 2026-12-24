@@ -5,14 +5,12 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import {
-  type AgyMonitorErrorReason,
-  type AgyMonitorStatus,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+import type { AgyMonitorErrorReason, AgyMonitorStatus } from "@t3tools/contracts/agyMonitor";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { useMessages } from "gt-react";
 import {
   ChevronDown,

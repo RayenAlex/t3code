@@ -1,11 +1,8 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import {
-  AuthOrchestrationReadScope,
-  AuthTerminalOperateScope,
-  EnvironmentId,
-  WS_METHODS,
-  type AgyMonitorStatus,
-} from "@t3tools/contracts";
+import { AuthOrchestrationReadScope, AuthTerminalOperateScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type { AgyMonitorStatus } from "@t3tools/contracts/agyMonitor";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";

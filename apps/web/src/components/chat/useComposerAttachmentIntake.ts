@@ -3,21 +3,14 @@ import { useMessages, msg } from "gt-react";
 import { getFormattingLocale } from "~/i18n/runtime";
 import type { ChatComposerProps } from "./ChatComposer";
 import {
-  DEFAULT_SAFE_DATA_SETTINGS,
   type ChatFileAttachment,
-  type EnvironmentId,
-  type SafeDataSettings,
   PROVIDER_SEND_TURN_MAX_ATTACHMENTS,
   PROVIDER_SEND_TURN_MAX_FILE_BYTES,
   PROVIDER_SEND_TURN_MAX_IMAGE_BYTES,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-} from "@t3tools/contracts";
-import {
-  intakeSafeSpreadsheets,
-  partitionIntakeFiles,
-  reportBlockedProtectedSpreadsheet,
-  type SafeDataIntakeSurface,
-} from "~/safe-xlsx/intake";
+} from "@t3tools/contracts/chatAttachment";
+import { DEFAULT_SAFE_DATA_SETTINGS, type SafeDataSettings } from "@t3tools/contracts/safeData";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type ComposerContextReference,
   collectInlineContextIds,
@@ -79,6 +72,12 @@ import {
   movedPreparingImageThread,
   removePreparingComposerImages,
 } from "./preparingComposerImages";
+import {
+  intakeSafeSpreadsheets,
+  partitionIntakeFiles,
+  reportBlockedProtectedSpreadsheet,
+  type SafeDataIntakeSurface,
+} from "~/safe-xlsx/intake";
 
 export interface LocalFilePathFallbackEntry {
   readonly path: string;

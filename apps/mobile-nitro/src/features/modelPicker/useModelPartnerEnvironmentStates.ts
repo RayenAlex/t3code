@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { EnvironmentId, type ThreadModelPartnerBinding } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
+import * as Atom from "effect/reactivity/Atom";
 
 import { environmentPresentations } from "../../state/environments.ts";
 import { type PartnerEnvironmentState, modelPartnerEnvironmentIds } from "./modelPartner.logic.ts";

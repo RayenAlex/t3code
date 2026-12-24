@@ -1,13 +1,17 @@
 import {
   ANTIGRAVITY_DEFAULT_MODEL,
   MODEL_SLUG_ALIASES_BY_PROVIDER,
+} from "@t3tools/contracts/model";
+import {
   ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2ProviderFailure,
-  ProviderDriverKind,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
+import {
   isProviderAvailable,
   type ServerProvider,
   type ServerProviderModel,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/server";
 import { codexModelFamily, normalizeModelSlug } from "@t3tools/shared/model";
 
 import {

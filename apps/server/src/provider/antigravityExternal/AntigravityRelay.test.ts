@@ -1,7 +1,7 @@
 // oxlint-disable effecttsgo/global-fetch, effecttsgo/node-builtin-import -- Exercise the loopback HTTP and CONNECT listeners.
 import * as NodeCrypto from "node:crypto";
 import * as NodeHttp from "node:http";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";

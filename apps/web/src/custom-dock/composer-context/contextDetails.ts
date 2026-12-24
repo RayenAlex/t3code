@@ -1,6 +1,6 @@
 import type { ContextWindowSnapshot } from "@t3tools/client-runtime/state/context-window";
 import type { ThreadStructure, ThreadStructureTurnItem } from "@t3tools/client-runtime/state/shell";
-import type { ProviderThreadId } from "@t3tools/contracts";
+import type { ProviderThreadId } from "@t3tools/contracts/baseSchemas";
 
 import {
   estimateTextTokens,

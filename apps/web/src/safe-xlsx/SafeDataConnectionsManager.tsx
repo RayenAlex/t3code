@@ -1,11 +1,11 @@
-import {
-  type EnvironmentId,
-  type SafeDataConnectionDialect,
-  type SafeDataConnectionSummary,
-  type SafeDataConnectionTestRequest,
-  type SafeDataConnectionTestResponse,
-  type SafeDataConnectionUpsertRequest,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  SafeDataConnectionDialect,
+  SafeDataConnectionSummary,
+  SafeDataConnectionTestRequest,
+  SafeDataConnectionTestResponse,
+  SafeDataConnectionUpsertRequest,
+} from "@t3tools/contracts/safeData";
 import { mSource, msg, T, useGT, Var } from "gt-react";
 import { PlusIcon, ShieldAlertIcon, ShieldCheckIcon, Trash2Icon } from "lucide-react";
 import { useId, useRef, useState } from "react";

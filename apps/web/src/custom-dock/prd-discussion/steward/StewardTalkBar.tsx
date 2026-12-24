@@ -12,12 +12,9 @@ import {
   stewardStatusFingerprint,
   type StewardStatusOverride,
 } from "@t3tools/client-runtime/workflows";
-import {
-  AuthSourceControlWriteScope,
-  type EnvironmentId,
-  type StewardControl,
-  type StewardStatus,
-} from "@t3tools/contracts";
+import { AuthSourceControlWriteScope } from "@t3tools/contracts/auth";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { StewardControl, StewardStatus } from "@t3tools/contracts/workflow";
 import { useState } from "react";
 
 import { Badge } from "../../../components/ui/badge";

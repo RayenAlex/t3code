@@ -15,12 +15,10 @@ import {
 import {
   DEFAULT_PROJECT_MEMORY_MODE,
   PROJECT_MEMORY_MODES,
-  type EnvironmentId,
-  type ProjectId,
   type ProjectMemoryEntry,
   type ProjectMemoryMode,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";

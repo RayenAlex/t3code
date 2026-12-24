@@ -1,4 +1,4 @@
-import type { GitPanelCommit, GitPanelFile, GitPanelRef } from "@t3tools/contracts";
+import type { GitPanelCommit, GitPanelFile, GitPanelRef } from "@t3tools/contracts/gitCommitPanel";
 
 export const REMOTE_REFS = "refs/remotes/";
 

@@ -6,7 +6,7 @@ import type {
   GitRemoteAuthHelperScope,
   GitRemoteAuthHelperState,
   GitRemoteAuthTransport,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/git";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand, runsGitWithoutConsole } from "@t3tools/shared/shell";
 import * as Context from "effect/Context";

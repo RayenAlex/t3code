@@ -1,43 +1,45 @@
 import {
   CheckpointScopeId,
   CommandId,
-  type EnvironmentId,
-  type OrchestrationV2Checkpoint,
-  type OrchestrationV2CheckpointScope,
-  type OrchestrationV2ExecutionNode,
-  type OrchestrationV2LinkOrigin,
-  type OrchestrationV2ProviderThread,
-  type OrchestrationV2Run,
-  type OrchestrationV2TurnItem,
-  PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN,
-  ProjectId,
   RunId,
   ThreadId,
-  linkOriginIsFenced,
-} from "@t3tools/contracts";
-import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
+  type EnvironmentId,
+  ProjectId,
+} from "@t3tools/contracts/baseSchemas";
+import type {
+  OrchestrationV2Checkpoint,
+  OrchestrationV2CheckpointScope,
+  OrchestrationV2ExecutionNode,
+  OrchestrationV2ProviderThread,
+  OrchestrationV2Run,
+  OrchestrationV2TurnItem,
+  OrchestrationV2LinkOrigin,
+} from "@t3tools/contracts/orchestrationV2";
+import { linkOriginIsFenced } from "@t3tools/contracts/orchestrationV2";
+import { PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN } from "@t3tools/contracts/projectMemory";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
-import type * as SqlClient from "effect/sql/SqlClient";
 
-import * as ServerConfig from "../config.ts";
-import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
-import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
-import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
-import * as ProjectMemoryCaptureWorker from "../projectMemory/ProjectMemoryCaptureWorker.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as CheckpointService from "./CheckpointService.ts";
 import * as EventSink from "./EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { makeInterruptResultTurnItem } from "./runInterruptResult.ts";
 import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
+import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+import type * as SqlClient from "effect/sql/SqlClient";
+import * as ServerConfig from "../config.ts";
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import { scratchFolderRoot } from "../project/ManagedProjectFolders.ts";
+import * as ProjectMemoryCaptureWorker from "../projectMemory/ProjectMemoryCaptureWorker.ts";
+import * as ServerSettings from "../serverSettings.ts";
 
 const DEFAULT_LOCAL_ENVIRONMENT_ID = "environment:local" as EnvironmentId;
 

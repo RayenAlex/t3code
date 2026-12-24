@@ -1,15 +1,15 @@
 import { RegistryContext } from "@effect/atom-react";
-import {
-  AuthFilesystemReadScope,
-  AuthTerminalOperateScope,
-  EnvironmentId,
-  type WorkflowDefinitionFiles,
-  type WorkflowQuestion,
-  type WorkflowRun,
-  type WorkflowRunDetail,
-} from "@t3tools/contracts";
+import { AuthFilesystemReadScope, AuthTerminalOperateScope } from "@t3tools/contracts/auth";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type {
+  WorkflowDefinitionFiles,
+  WorkflowQuestion,
+  WorkflowRun,
+  WorkflowRunDetail,
+} from "@t3tools/contracts/workflow";
 import * as Cause from "effect/Cause";
-import { AsyncResult, Atom } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 

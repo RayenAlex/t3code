@@ -5,11 +5,9 @@ import {
 } from "@t3tools/client-runtime/project-memory";
 import {
   PROJECT_MEMORY_CATEGORIES,
-  type EnvironmentId,
-  type ProjectId,
   type ProjectMemoryMode,
-  type ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { CheckIcon } from "lucide-react";
 import { useState } from "react";

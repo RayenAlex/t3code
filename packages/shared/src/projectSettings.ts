@@ -1,31 +1,35 @@
+import type {
+  DisabledSkills,
+  DisabledSkillsProjectOverride,
+  McpServerConfig,
+  McpServerProjectOverrides,
+  McpServers,
+} from "@t3tools/contracts/agentTools";
+import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadEnvMode } from "@t3tools/contracts/environment";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
-  DEFAULT_PROJECT_MEMORY_MODE,
-  DEFAULT_USER_MEMORY_MODE,
-  type DisabledSkills,
-  type DisabledSkillsProjectOverride,
-  type McpServerConfig,
-  type McpServerProjectOverrides,
-  type McpServers,
-  type ModelPartnerPreset,
-  type ModelPartnerPresetId,
-  type ModelSelection,
-  PROJECT_FILE_BACKED_SETTINGS,
   PROJECT_SCOPED_SERVER_SETTING_KEYS,
-  type ProjectFileBackedSettingKey,
-  type ProjectId,
-  type ProjectMemoryMode,
-  type ProjectMemoryModeOrigin,
-  type ProjectScopedServerSettingKey,
-  type ProjectSettingsOverrides,
   resolveProjectProviderInstanceEnabled,
   resolveTextGenerationSelectionEnabled,
-  type ResolvedServerSettings,
+  type ProjectScopedServerSettingKey,
+  type ProjectSettingsOverrides,
   type ServerSettings,
-  type T3ProjectFile,
-  type ThreadEnvMode,
-  type UserMemoryMode,
   type WorktreeCleanupRules,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
+import {
+  PROJECT_FILE_BACKED_SETTINGS,
+  type ProjectFileBackedSettingKey,
+  type ResolvedServerSettings,
+  type T3ProjectFile,
+} from "@t3tools/contracts/t3ProjectFile";
+import {
+  DEFAULT_PROJECT_MEMORY_MODE,
+  type ProjectMemoryMode,
+  type ProjectMemoryModeOrigin,
+} from "@t3tools/contracts/projectMemory";
+import { DEFAULT_USER_MEMORY_MODE, type UserMemoryMode } from "@t3tools/contracts/userMemory";
+import type { ModelPartnerPreset, ModelPartnerPresetId } from "@t3tools/contracts/modelPartner";
 import { readCustomModelEntries } from "./model.ts";
 import { isWindowsAbsolutePath, normalizeProjectPathForComparison } from "./path.ts";
 import { fallbackTextGenerationModelSelection } from "./serverSettings.ts";

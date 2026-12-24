@@ -6,7 +6,7 @@ import type {
   SafeDataDatasetPreviewResponse,
   SafeDataRecordDetailResponse,
   SafeDataRecordRevealResponse,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/safeData";
 import { msg, type Msg } from "gt-react";
 
 export type SafeDataSourceFilter = "all" | "db" | "xlsx";

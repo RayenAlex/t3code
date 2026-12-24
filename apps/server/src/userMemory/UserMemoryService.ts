@@ -1,11 +1,18 @@
 import {
   type EnvironmentId,
   ProjectId,
-  type ProjectMemoryDeliveryState,
-  type ProviderInstanceId,
   type ProviderThreadId,
   type RunId,
   type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
+  type ProjectMemoryDeliveryState,
+  PROJECT_MEMORY_MAX_DELETE_REASON_CHARS,
+  PROJECT_MEMORY_MIN_DELETE_REASON_CHARS,
+  utf8ByteLength,
+} from "@t3tools/contracts/projectMemory";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
   USER_MEMORY_DEFAULT_SEARCH_LIMIT,
   USER_MEMORY_MAX_ACTIVE_ENTRIES,
   USER_MEMORY_MAX_DELETES_PER_RUN,
@@ -20,8 +27,6 @@ import {
   USER_MEMORY_MAX_SNAPSHOT_BYTES,
   USER_MEMORY_MAX_TAGS_PER_ENTRY,
   USER_MEMORY_MAX_TAG_CHARS,
-  PROJECT_MEMORY_MAX_DELETE_REASON_CHARS,
-  PROJECT_MEMORY_MIN_DELETE_REASON_CHARS,
   type UserMemoryActiveEntry,
   type UserMemoryArchiveReason,
   type UserMemoryArchivedEntry,
@@ -31,8 +36,7 @@ import {
   type UserMemoryFrozenSnapshot,
   UserMemorySource,
   UserMemoryTombstoneId,
-  utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/userMemory";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { resolveUserMemoryMode } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";

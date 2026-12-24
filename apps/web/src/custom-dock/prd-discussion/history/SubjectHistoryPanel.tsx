@@ -1,4 +1,4 @@
-import type { WorkflowQuestion, WorkflowRun, WorkflowRunStatus } from "@t3tools/contracts";
+import type { WorkflowQuestion, WorkflowRun, WorkflowRunStatus } from "@t3tools/contracts/workflow";
 import { T, Var, useGT } from "gt-react";
 import {
   AlertTriangle,

@@ -1,5 +1,5 @@
 import type { ModelPartnerTurnStep } from "@t3tools/client-runtime/state/models";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MessageResolver } from "~/i18n/messages";
 import { type Msg, msg, useMessages } from "gt-react";
 import { CheckIcon, ChevronRightIcon, HandshakeIcon, TriangleAlertIcon } from "lucide-react";

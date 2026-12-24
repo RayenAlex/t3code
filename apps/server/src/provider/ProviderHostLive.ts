@@ -1,4 +1,4 @@
-import { DEFAULT_SAFE_DATA_SETTINGS } from "@t3tools/contracts";
+import { DEFAULT_SAFE_DATA_SETTINGS } from "@t3tools/contracts/safeData";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import { ProviderCredentialError } from "@t3tools/provider-core/server/errors";
 import * as Digest from "effect/crypto/Digest";

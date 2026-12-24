@@ -29,8 +29,8 @@ import {
   type SafeDataStagingApproveCommitResponse,
   type SafeDataStagingDiffResponse,
   type SafeDataStagingDiscardResponse,
-  type EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/safeData";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type AuthorizedRemoteHttpEnvironment } from "@t3tools/client-runtime/authorization";
 import {
   EnvironmentRegistry,
@@ -41,7 +41,7 @@ import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import { AtomRegistry } from "effect/reactivity";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import * as Schema from "effect/Schema";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { mSource as m, msg } from "gt-react";

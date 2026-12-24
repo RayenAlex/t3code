@@ -1,11 +1,12 @@
+import { ClaudeSettings, type MagpieGlmQuotaSettings } from "@t3tools/contracts/settings";
 import {
-  ClaudeSettings,
-  type MagpieGlmQuotaSettings,
   type ProviderInstanceConfig,
   ProviderDriverKind,
   ProviderInstanceId,
-  type ServerProvider,
-  TrimmedNonEmptyString,
+} from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import { TrimmedNonEmptyString } from "@t3tools/contracts/baseSchemas";
+import {
   magpieGatewayOrigin,
   resolveMagpieQuotaSelection,
   supportsMagpieQuotaDriver,
@@ -16,8 +17,8 @@ import {
   type MagpieGlmQuota as Quota,
   type MagpieGlmQuotaBinding,
   type MagpieGlmQuotaInput,
-  type ServerProviderUsageWindow,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/magpieGlmQuota";
+import type { ServerProviderUsageWindow } from "@t3tools/contracts/providerUsageLimits";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Chunk from "effect/Chunk";
 import * as Context from "effect/Context";
@@ -29,7 +30,10 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
-import { FetchHttpClient, HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import {
   makeClaudeEnvironment,

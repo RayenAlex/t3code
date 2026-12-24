@@ -2,16 +2,16 @@ import {
   ChatAttachmentId,
   ChatFileAttachment,
   ChatImageAttachment,
-  DEFAULT_SERVER_SETTINGS,
   PROVIDER_SEND_TURN_MAX_INPUT_CHARS,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/chatAttachment";
+import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+
+import { providerMessageTextWithAttachmentPaths } from "./attachmentPrompt.ts";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
-
 import * as ProviderHost from "./ProviderHost.ts";
-import { providerMessageTextWithAttachmentPaths } from "./attachmentPrompt.ts";
 
 const document = ChatFileAttachment.make({
   id: ChatAttachmentId.make("file-document"),

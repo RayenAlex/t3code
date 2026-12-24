@@ -1,12 +1,11 @@
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import {
-  EnvironmentId,
-  ThreadId,
-  type SafeDataAuditRecord,
-  type SafeDataConnectionSummary,
-  type SafeDataConnectionsListResponse,
-  type SafeDataDatasetSummary,
-} from "@t3tools/contracts";
+import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  SafeDataAuditRecord,
+  SafeDataConnectionSummary,
+  SafeDataConnectionsListResponse,
+  SafeDataDatasetSummary,
+} from "@t3tools/contracts/safeData";
 import type { ComponentProps } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";

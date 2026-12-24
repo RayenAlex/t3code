@@ -15,19 +15,19 @@ import {
   modelPartnerBindingsEqual,
 } from "@t3tools/shared/model";
 import { resolveEffectiveModelPartnerPreset } from "@t3tools/shared/projectSettings";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
-  type EnvironmentId,
   isModelPartnerEligibleThread,
   type ModelPartnerPreset,
   type ModelPartnerReviewTrigger,
-  type ModelSelection,
-  type ProjectId,
-  type ProviderInstanceId,
+  type ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
   resolveProjectProviderInstanceEnabled,
   type ServerSettings,
-  type ThreadId,
-  type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/settings";
 import { getLocale, type M, type Msg, msg, part, plural } from "gt-react";
 
 import type { ProviderInstanceEntry } from "../../providerInstances";

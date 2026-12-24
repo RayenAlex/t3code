@@ -1,4 +1,4 @@
-import { NodeHttpServer } from "@effect/platform-node";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
@@ -7,25 +7,25 @@ import {
   AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  AuthSessionId,
   AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
+import {
+  AuthSessionId,
   CommandId,
   EnvironmentId,
   EventId,
   MessageId,
-  OrchestrationProjectShell,
-  OrchestrationV2ThreadShell,
   ProjectId,
-  ProjectMemoryError,
-  ProviderDriverKind,
-  ProviderInstanceId,
   RunId,
   ScheduledTaskId,
   ThreadId,
   TurnItemId,
-  WS_METHODS,
-  WsRpcGroup,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
+import { OrchestrationProjectShell } from "@t3tools/contracts/orchestrationProject";
+import { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+import { ProjectMemoryError } from "@t3tools/contracts/projectMemory";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { WS_METHODS, WsRpcGroup } from "@t3tools/contracts/rpc";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
@@ -33,7 +33,9 @@ import * as RelayClient from "@t3tools/shared/relayClient";
 import * as AcpRegistryRuntimeCoordinator from "@t3tools/provider-acp-registry/server/AcpRegistryRuntimeCoordinator";
 import * as AcpRegistrySupport from "@t3tools/provider-acp-registry/server/AcpRegistrySupport";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
-import { HttpBody, HttpClient, HttpRouter } from "effect/http";
+import * as HttpBody from "effect/http/HttpBody";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpRouter from "effect/http/HttpRouter";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -958,6 +960,7 @@ it.effect(
               hostname: value,
               origin: null,
               protocol: "http2",
+              connectedOrConfiguredAt: Effect.succeed(0),
             })),
           }),
         ),
@@ -1244,7 +1247,10 @@ it.effect(
         Layer.mock(McpSignIn.McpSignIn)({}),
         Layer.mock(AgentMcpServers.AgentMcpServers)({}),
         Layer.mock(ModelManifest.ModelManifest)({}),
-        Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({}),
+        Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+          eventLogId: "",
+          holdsCursor: () => false,
+        }),
         Layer.mock(Orchestrator.OrchestratorV2)({}),
         Layer.mock(OtlpEndpointCheck.OtlpEndpointCheck)({}),
         Layer.mock(PairingGrantStore.PairingGrantStore)({}),

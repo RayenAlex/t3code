@@ -1,4 +1,8 @@
-import type { GitPanelDiff, GitPanelDiffInput, GitPanelFile } from "@t3tools/contracts";
+import type {
+  GitPanelDiff,
+  GitPanelDiffInput,
+  GitPanelFile,
+} from "@t3tools/contracts/gitCommitPanel";
 import {
   ArrowDownLeftIcon,
   ArrowUpRightIcon,

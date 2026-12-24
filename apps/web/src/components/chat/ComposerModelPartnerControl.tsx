@@ -1,9 +1,7 @@
 import { RegistryContext } from "@effect/atom-react";
-import {
-  type EnvironmentId,
-  type ModelPartnerPreset,
-  type ModelSelection,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelPartnerPreset } from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { CheckIcon, HandshakeIcon, PencilIcon, PlusIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useContext, useState } from "react";

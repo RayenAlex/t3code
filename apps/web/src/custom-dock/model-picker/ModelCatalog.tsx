@@ -7,12 +7,10 @@ import {
   formatProviderUpdateRequiredNotice,
   providerUpdateChannelLags,
 } from "@t3tools/client-runtime/providerUpdateRequiredModels";
-import {
-  ANTIGRAVITY_DEFAULT_MODEL,
-  isProviderModelsPending,
-  MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { ANTIGRAVITY_DEFAULT_MODEL } from "@t3tools/contracts/model";
+import { isProviderModelsPending } from "@t3tools/contracts/server";
+import { MODEL_PICKER_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import { CheckIcon, SearchIcon, StarIcon } from "lucide-react";

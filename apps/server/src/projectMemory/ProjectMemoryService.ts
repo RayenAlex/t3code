@@ -2,7 +2,16 @@ import {
   type EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
+  ProjectId,
+  type ProviderThreadId,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import {
   type OrchestrationV2LinkOrigin,
+  linkOriginIsFenced,
+} from "@t3tools/contracts/orchestrationV2";
+import {
   PROJECT_MEMORY_DEFAULT_PAGE_LIMIT,
   PROJECT_MEMORY_DEFAULT_SEARCH_LIMIT,
   PROJECT_MEMORY_MAX_ACTIVE_SNAPSHOT_BYTES,
@@ -24,7 +33,6 @@ import {
   PROJECT_MEMORY_MAX_TAGS_PER_ENTRY,
   PROJECT_MEMORY_MAX_TAG_CHARS,
   PROJECT_MEMORY_MIN_DELETE_REASON_CHARS,
-  ProjectId,
   type ProjectMemoryAccessSummary,
   type ProjectMemoryActiveEntry,
   type ProjectMemoryArchiveEntryInput,
@@ -65,13 +73,9 @@ import {
   type ProjectMemorySubscribeEventsInput,
   type ProjectMemorySummary,
   ProjectMemoryTombstoneId,
-  type ProviderInstanceId,
-  type ProviderThreadId,
-  type RunId,
-  type ThreadId,
-  linkOriginIsFenced,
   utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
 import * as Context from "effect/Context";

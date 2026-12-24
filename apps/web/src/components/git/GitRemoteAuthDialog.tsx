@@ -1,4 +1,4 @@
-import type { GitRemoteAuthMetadata } from "@t3tools/contracts";
+import type { GitRemoteAuthMetadata } from "@t3tools/contracts/git";
 import {
   AlertTriangleIcon,
   BanIcon,

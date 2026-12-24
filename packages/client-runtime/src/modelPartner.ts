@@ -1,25 +1,25 @@
 import {
   orchestrationV2SubagentDisplayStatus,
-  type EnvironmentId,
-  type ModelPartnerPreset,
-  type ModelPartnerPresetId,
-  type ModelPartnerRoleTarget,
-  type ModelSelection,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2Subagent,
-  type ProviderInstanceId,
-  type RunId,
-  type ThreadId,
-  type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type {
+  ModelPartnerPreset,
+  ModelPartnerPresetId,
+  ModelPartnerRoleTarget,
+  ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   formatModelSlugName,
   isSameModelPartnerTarget,
   type ModelPartnerAvailableInstance,
 } from "@t3tools/shared/model";
 
-export { toThreadModelPartnerBinding } from "@t3tools/contracts";
+export { toThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
 // The server refuses a turn on the same reading before it starts.
 export { checkModelPartnerAvailability } from "@t3tools/shared/model";
 export type {

@@ -2,7 +2,7 @@ import {
   PROJECT_MEMORY_MAX_IMPORT_BYTES,
   type ProjectMemoryImportStrategy,
   utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import { T, useGT, Var } from "gt-react";
 import { UploadIcon } from "lucide-react";
 import type { ChangeEvent } from "react";

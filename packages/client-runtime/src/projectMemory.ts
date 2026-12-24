@@ -1,10 +1,6 @@
 import {
   PROJECT_MEMORY_MAX_PAGE_LIMIT,
   PROJECT_MEMORY_MAX_SEARCH_QUERY_CHARS,
-  WS_METHODS,
-  type EnvironmentId,
-  type IsoDateTime,
-  type ProjectId,
   type ProjectMemoryAccessDenialReason,
   type ProjectMemoryAccessSummary,
   type ProjectMemoryCategoryCounts,
@@ -18,14 +14,22 @@ import {
   type ProjectMemoryMode,
   type ProjectMemoryModeOrigin,
   type ProjectMemorySubscribeEventsInput,
-  type RunId,
-  type ThreadId,
-  type UserMemoryMode,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
+import type {
+  EnvironmentId,
+  IsoDateTime,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
+import type { UserMemoryMode } from "@t3tools/contracts/userMemory";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
-import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { msg, type M, type Msg } from "gt-i18n";
 
 import type { EnvironmentRegistry } from "./connection/registry.ts";

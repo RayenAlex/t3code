@@ -1,4 +1,4 @@
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { AlertTriangle, CheckCircle2, Download, RefreshCw } from "lucide-react";
 
 import { Badge } from "../../../components/ui/badge";

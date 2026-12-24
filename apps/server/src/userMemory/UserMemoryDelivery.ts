@@ -1,13 +1,11 @@
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
 import {
-  type EnvironmentId,
-  type OrchestrationV2ProviderThread,
   type ProjectMemoryAccessDenialReason,
   type ProjectMemoryDeliveryState,
-  type RunId,
-  type ThreadId,
-  type UserMemoryFrozenSnapshot,
   utf8ByteLength,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
+import type { UserMemoryFrozenSnapshot } from "@t3tools/contracts/userMemory";
 import type {
   ProviderAdapterV2AppContextEntry,
   ProviderAdapterSessionRuntime,

@@ -4,7 +4,8 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { readWorkflowQuestion } from "@t3tools/client-runtime/workflows";
-import type { EnvironmentId, WorkflowQuestion } from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { WorkflowQuestion } from "@t3tools/contracts/workflow";
 import { AlertTriangle, Package, ShieldAlert, XCircle } from "lucide-react";
 import { useRef, useState } from "react";
 

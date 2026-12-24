@@ -1,14 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
 import { EMPTY_PROJECT_MEMORY_THREAD_LIVE_STATE } from "@t3tools/client-runtime/project-memory";
+import type { EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
-  EnvironmentId,
-  ProjectId,
   ProjectMemoryCategory,
   ProjectMemoryEntryId,
   ProjectMemoryMode,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/projectMemory";
 import { part, plural, T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon } from "lucide-react";
 import { use, useState } from "react";

@@ -4,8 +4,8 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
   OrchestrationV2TurnItem,
-  TurnItemId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/orchestrationV2";
+import type { TurnItemId } from "@t3tools/contracts/baseSchemas";
 
 import {
   estimateTextTokens,

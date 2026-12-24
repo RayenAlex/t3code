@@ -1,4 +1,4 @@
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { Activity, ArrowUpRight, CheckCircle2, Circle, Play, Square } from "lucide-react";
 
 import { Button } from "../../../components/ui/button";

@@ -1,12 +1,12 @@
 import { checkModelPartnerAvailability } from "@t3tools/client-runtime/state/models";
-import {
-  type ModelPartnerPreset,
-  type ModelPartnerReviewTrigger,
-  type ModelPartnerRoleTarget,
-  type ModelSelection,
-  ProviderInstanceId,
-  type ThreadModelPartnerBinding,
-} from "@t3tools/contracts";
+import type {
+  ModelPartnerPreset,
+  ModelPartnerReviewTrigger,
+  ModelPartnerRoleTarget,
+  ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createModelSelection } from "@t3tools/shared/model";
 import { T, useGT, useMessages } from "gt-react";
 import { TriangleAlertIcon } from "lucide-react";

@@ -1,4 +1,4 @@
-import { PullRequestAction, PullRequestMergeMethod } from "@t3tools/contracts";
+import { PullRequestAction, PullRequestMergeMethod } from "@t3tools/contracts/pullRequest";
 import * as Schema from "effect/Schema";
 
 export const AtomicMergeCapability = Schema.Struct({
