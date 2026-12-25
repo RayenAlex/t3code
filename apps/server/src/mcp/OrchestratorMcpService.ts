@@ -2299,10 +2299,12 @@ const make = Effect.gen(function* () {
               ? failure("invalid_request", error.message)
               : error._tag === "ModelPartnerInterventionBlocked"
                 ? failure("orchestration_error", error.message)
-                : failure(
-                    "orchestration_error",
-                    `${error.message} No task was delegated; do the work directly instead.`,
-                  ),
+                : error._tag === "ModelPartnerRateLimitBlocked"
+                  ? failure("orchestration_error", error.message)
+                  : failure(
+                      "orchestration_error",
+                      `${error.message} No task was delegated; do the work directly instead.`,
+                    ),
         ),
       );
 

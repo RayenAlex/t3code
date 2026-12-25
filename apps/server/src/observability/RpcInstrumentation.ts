@@ -242,6 +242,7 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectMemoryImportMarkdown]: "project-memory",
   [WS_METHODS.projectMemorySubscribeEvents]: "project-memory",
   [WS_METHODS.modelPartnerGetControl]: "orchestration",
+  [WS_METHODS.modelPartnerGetReportSummary]: "orchestration",
   [WS_METHODS.modelPartnerIntervene]: "orchestration",
   [WS_METHODS.shellOpenInEditor]: "workspace",
   [WS_METHODS.filesystemBrowse]: "workspace",

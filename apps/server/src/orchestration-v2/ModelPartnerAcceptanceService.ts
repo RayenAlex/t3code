@@ -135,14 +135,16 @@ const make = Effect.gen(function* () {
       const found = yield* load(caller.threadId, request.anchorRunId);
       return { partnerTaskId: found.partnerTaskId, snapshot: found.snapshot };
     }
-    // A review comes only from the review task; the list and the evidence only from the Lead.
+    // A review comes from the review task; the Lead may only record that a review is unavailable.
     const isReviewer = caller.role === "reviewer";
-    if ((input.action === "record_review") !== isReviewer) {
+    const isUnavailableReview = input.action === "record_review" && input.verdict === "unavailable";
+    if (input.action === "record_review" && !(isReviewer || isUnavailableReview)) {
       return yield* refusal(
-        isReviewer
-          ? "Only the Lead sets the acceptance list and records its own evidence."
-          : "The Lead cannot record the partner's review: it comes from the review task.",
+        "The Lead cannot record the partner's review: it comes from the review task (only an unavailable review may be reported by the Lead).",
       );
+    }
+    if (input.action !== "record_review" && isReviewer) {
+      return yield* refusal("Only the Lead sets the acceptance list and records its own evidence.");
     }
     // Writes need an active turn to verify guest origin; read-only `get` is allowed without one.
     if (activeRunId === null) {

@@ -1324,12 +1324,13 @@ export const OrchestratorMcpPartnerTaskInput = Schema.Struct({
   evidenceLevel: Schema.optional(ModelPartnerEvidenceLevel),
   source: Schema.optional(ModelPartnerEvidenceSource),
   note: Schema.optional(Schema.String),
-  verdict: Schema.optional(Schema.Literals(["pass", "changes_needed"])),
+  verdict: Schema.optional(Schema.Literals(["pass", "changes_needed", "unavailable"])),
   reviewItems: Schema.optional(Schema.Array(OrchestratorMcpPartnerReviewItem)),
   findings: Schema.optional(Schema.Array(OrchestratorMcpPartnerFinding)),
   prototypeNote: Schema.optional(Schema.String).annotate({
     description: "Confirmed prototype reference",
   }),
+  prototypeHash: Schema.optional(Schema.String.check(Schema.isMaxLength(128))),
   prototypeReview: Schema.optional(ModelPartnerPrototypeReviewInput),
 });
 export type OrchestratorMcpPartnerTaskInput = typeof OrchestratorMcpPartnerTaskInput.Type;

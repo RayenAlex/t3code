@@ -25,6 +25,7 @@ interface SnapshotFields {
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
   readonly prototypeNote: string | undefined;
+  readonly prototypeHash: string | undefined;
   readonly prototypeReview: ModelPartnerPrototypeReview | undefined;
   readonly reviewer: ModelPartnerRoleTarget | null;
 }
@@ -66,9 +67,12 @@ export const setAcceptance = Effect.fn("ModelPartnerAcceptance.setAcceptance")(f
   });
   if (!merged.ok) return yield* refusal(merged.message);
   const prototypeNote = orKept(input.prototypeNote, current?.prototypeNote);
-  // A new prototype reference invalidates the earlier comparison against the old one.
-  const prototypeReview =
-    prototypeNote === current?.prototypeNote ? current?.prototypeReview : undefined;
+  const prototypeHash = input.prototypeHash ?? current?.prototypeHash;
+  // A new prototype reference or hash invalidates the earlier comparison against the old one.
+  const prototypeUnchanged =
+    prototypeNote === current?.prototypeNote &&
+    (input.prototypeHash === undefined || input.prototypeHash === current?.prototypeHash);
+  const prototypeReview = prototypeUnchanged ? current?.prototypeReview : undefined;
   return {
     notes,
     snapshot: yield* assemble({
@@ -77,6 +81,7 @@ export const setAcceptance = Effect.fn("ModelPartnerAcceptance.setAcceptance")(f
       // The Lead changed the list: an earlier review pass no longer applies to it.
       reviewVerdict: undefined,
       prototypeNote,
+      prototypeHash,
       prototypeReview,
       reviewer,
     }),
@@ -128,33 +133,25 @@ export const recordEvidence = Effect.fn("ModelPartnerAcceptance.recordEvidence")
       // Evidence the Lead recorded itself is not the reviewer's pass; the reviewer must confirm again.
       reviewVerdict: undefined,
       prototypeNote: current.prototypeNote,
+      prototypeHash: current.prototypeHash,
       prototypeReview: current.prototypeReview,
       reviewer,
     }),
   };
 });
 
-/** The partner review's own verdicts; items it says nothing about keep what they had. */
-export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(function* (
-  input: OrchestratorMcpPartnerTaskInput,
-  current: ModelPartnerAcceptanceSnapshot | null,
-  reviewer: ModelPartnerRoleTarget | null,
-): Effect.fn.Return<Changed, OrchestratorMcpFailure> {
-  const { verdict, reviewItems } = input;
-  if (verdict === undefined || reviewItems === undefined) {
-    return yield* refusal("record_review needs `verdict` and `reviewItems`.");
-  }
-  if (current === null) {
-    return yield* refusal("The Lead has not set an acceptance list for this request yet.");
-  }
-  const notes: Array<string> = [];
+const applyReviewItems = (
+  currentItems: ReadonlyArray<ModelPartnerAcceptanceItem>,
+  reviewItems: NonNullable<OrchestratorMcpPartnerTaskInput["reviewItems"]>,
+  notes: Array<string>,
+): ReadonlyArray<ModelPartnerAcceptanceItem> => {
   const verdicts = new Map<string, (typeof reviewItems)[number]>();
   for (const own of reviewItems) {
     // A verdict on an item that is not in the list is dropped, not stored.
-    if (current.items.some((item) => item.id === own.id)) verdicts.set(own.id, own);
+    if (currentItems.some((item) => item.id === own.id)) verdicts.set(own.id, own);
     else notes.push(`Unknown item ${own.id} ignored.`);
   }
-  const items = current.items.map((item) => {
+  return currentItems.map((item) => {
     const own = verdicts.get(item.id);
     if (own === undefined) return item;
     const note = own.note?.trim();
@@ -169,6 +166,38 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
       notes,
     );
   });
+};
+
+/** The partner review's own verdicts; items it says nothing about keep what they had. */
+export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(function* (
+  input: OrchestratorMcpPartnerTaskInput,
+  current: ModelPartnerAcceptanceSnapshot | null,
+  reviewer: ModelPartnerRoleTarget | null,
+): Effect.fn.Return<Changed, OrchestratorMcpFailure> {
+  const { verdict, reviewItems } = input;
+  if (verdict === undefined || reviewItems === undefined) {
+    return yield* refusal("record_review needs `verdict` and `reviewItems`.");
+  }
+  if (current === null) {
+    return yield* refusal("The Lead has not set an acceptance list for this request yet.");
+  }
+  if (verdict === "unavailable") {
+    // Reporting an unavailable review never alters items, findings or prototype comparison.
+    return {
+      notes: ["Review recorded as unavailable; independent review remains incomplete."],
+      snapshot: yield* assemble({
+        items: current.items,
+        findings: current.findings,
+        reviewVerdict: "unavailable",
+        prototypeNote: current.prototypeNote,
+        prototypeHash: current.prototypeHash,
+        prototypeReview: current.prototypeReview,
+        reviewer,
+      }),
+    };
+  }
+  const notes: Array<string> = [];
+  const items = applyReviewItems(current.items, reviewItems, notes);
   // Omitting `findings` leaves stored findings alone; only an explicit list resolves unreported ones.
   let nextFindings = current.findings;
   if (input.findings !== undefined) {
@@ -189,8 +218,16 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
     notes.push("No findings list given; existing findings are unchanged.");
   }
   const nextPrototypeNote = orKept(input.prototypeNote, current.prototypeNote);
+  const nextPrototypeHash =
+    input.prototypeHash !== undefined && input.prototypeHash !== ""
+      ? input.prototypeHash
+      : current.prototypeHash;
+  const hashChanged = nextPrototypeHash !== current.prototypeHash;
   if (input.prototypeReview === undefined && nextPrototypeNote !== current.prototypeNote) {
     return yield* refusal("Changing prototypeNote requires a matching prototypeReview.");
+  }
+  if (input.prototypeReview === undefined && hashChanged) {
+    return yield* refusal("Changing prototypeHash requires a matching prototypeReview.");
   }
   let nextPrototypeReview = current.prototypeReview;
   if (input.prototypeReview !== undefined) {
@@ -209,6 +246,7 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
       findings: nextFindings,
       reviewVerdict: verdict,
       prototypeNote: nextPrototypeNote,
+      prototypeHash: nextPrototypeHash,
       prototypeReview: nextPrototypeReview,
       reviewer,
     }),

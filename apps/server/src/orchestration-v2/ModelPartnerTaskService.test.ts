@@ -6,6 +6,8 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
   RunId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
@@ -21,8 +23,14 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
+  OrchestrationV2Subagent,
+  OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import {
+  makeProviderFailure,
+  makeProviderFailureTurnItem,
+} from "@t3tools/provider-core/server/failure";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -66,7 +74,7 @@ const newThread = () => {
 type Thread = ReturnType<typeof newThread>;
 
 const makeRun = (
-  thread: Thread,
+  thread: { readonly id: ThreadId },
   id: RunId,
   overrides: Partial<OrchestrationV2Run> = {},
 ): OrchestrationV2Run => ({
@@ -88,7 +96,7 @@ const makeRun = (
   ...overrides,
 });
 const makeMessage = (
-  thread: Thread,
+  thread: { readonly id: ThreadId },
   id: MessageId,
   overrides: Partial<OrchestrationV2ConversationMessage> = {},
 ): OrchestrationV2ConversationMessage => ({
@@ -112,6 +120,8 @@ class History {
   readonly runs = new Map<RunId, OrchestrationV2Run>();
   readonly messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
   readonly threads = new Map<ThreadId, OrchestrationV2AppThread>();
+  readonly subagents = new Map<NodeId, OrchestrationV2Subagent>();
+  readonly turnItems = new Map<string, OrchestrationV2TurnItem>();
   constructor(runs: ReadonlyArray<OrchestrationV2Run>) {
     for (const run of runs) this.runs.set(run.id, run);
   }
@@ -125,10 +135,17 @@ const historyLayers = (history: History) =>
         return message === undefined ? undefined : history.messages.get(message);
       }),
     findThread: (threadId) => Effect.sync(() => history.threads.get(threadId) ?? null),
-    getThreadRecords: (threadId) =>
+    getThreadRecords: (threadId, _fields, filter) =>
       Effect.sync(() => ({
         thread: history.threads.get(threadId),
         runs: [...history.runs.values()].filter((run) => run.threadId === threadId),
+        subagents: [...history.subagents.values()].filter(
+          (subagent) =>
+            subagent.threadId === threadId &&
+            (filter?.subagentIds === undefined || filter.subagentIds.includes(subagent.id)),
+        ),
+        turnItems: [...history.turnItems.values()].filter((item) => item.threadId === threadId),
+        messages: [...history.messages.values()].filter((message) => message.threadId === threadId),
       })),
   } as Partial<ProjectionStore.ProjectionStoreV2Shape> as ProjectionStore.ProjectionStoreV2Shape);
 
@@ -1374,6 +1391,928 @@ describe("ModelPartnerTaskService", () => {
           );
           const tasks = yield* stored(thread);
           assert.strictEqual(tasks.length, 0);
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+  });
+});
+
+const seedLimitedSubagent = (input: {
+  readonly history: History;
+  readonly parent: Thread;
+  readonly taskId: string;
+  readonly target: Extract<ModelPartnerRoleTarget, { readonly kind: "model" }>;
+  readonly role: "implementation" | "review";
+  readonly limitText: string;
+  readonly channel: "turnItem" | "message" | "result";
+}) => {
+  const nodeId = NodeId.make(input.taskId);
+  const childId = ThreadId.make(`thread:child:${input.taskId}`);
+  const childThread = {
+    id: childId,
+    lineage: {
+      parentThreadId: input.parent.id,
+      relationshipToParent: "subagent" as const,
+      rootThreadId: input.parent.id,
+    },
+  };
+  const childRun = makeRun(childThread, RunId.make(`run:${input.taskId}`), {
+    ordinal: 1,
+    status: "failed",
+    completedAt: EPOCH,
+  });
+  input.history.runs.set(childRun.id, childRun);
+  const subagent: OrchestrationV2Subagent = {
+    id: nodeId,
+    threadId: input.parent.id,
+    runId: null,
+    parentNodeId: NodeId.make(`node:parent:${input.taskId}`),
+    origin: "app_owned",
+    createdBy: "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: codex,
+    providerThreadId: null,
+    childThreadId: childId,
+    nativeTaskRef: null,
+    role: input.role,
+    prompt: "Partner task",
+    title: null,
+    model: input.target.selection.model,
+    modelSelection: input.target.selection,
+    status: "failed",
+    result: input.channel === "result" ? input.limitText : null,
+    startedAt: EPOCH,
+    completedAt: EPOCH,
+    updatedAt: EPOCH,
+  };
+  input.history.subagents.set(nodeId, subagent);
+  if (input.channel === "turnItem") {
+    const item = makeProviderFailureTurnItem({
+      driver: ProviderDriverKind.make("codex"),
+      threadId: childId,
+      runId: childRun.id,
+      nodeId: childRun.rootNodeId,
+      providerThreadId: ProviderThreadId.make(`pt:${input.taskId}`),
+      providerTurnId: ProviderTurnId.make(`pturn:${input.taskId}`),
+      itemOrdinal: 1,
+      failure: makeProviderFailure({
+        class: "usage_limit",
+        message: input.limitText,
+        code: "1308",
+        retryable: false,
+      }),
+      occurredAt: EPOCH,
+    });
+    input.history.turnItems.set(String(item.id), item);
+  }
+  if (input.channel === "message") {
+    const message = makeMessage(childThread, MessageId.make(`msg:limit:${input.taskId}`), {
+      runId: childRun.id,
+      role: "assistant",
+      text: input.limitText,
+    });
+    input.history.messages.set(message.id, message);
+  }
+};
+
+const rateLimitBlocked = (error: ModelPartnerTaskService.ModelPartnerTaskError) => {
+  assert.strictEqual(error._tag, "ModelPartnerRateLimitBlocked");
+  if (error._tag === "ModelPartnerRateLimitBlocked") return error;
+  assert.fail("Expected ModelPartnerRateLimitBlocked");
+};
+
+describe("ModelPartnerTaskService rate limit policy", () => {
+  it.layer(
+    SqlitePersistence.layerMemory.pipe(
+      Layer.provideMerge(NodeServices.layer),
+      Layer.provide(NodeCrypto.layer),
+    ),
+  )("reserve rate limit hard gates", (it) => {
+    it.effect(
+      "pause policy (explicit and default) refuses automatic implementer retries from turn-item error text and leaves budget and entries untouched",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner({ policy: { unavailablePolicy: "pause" } });
+        const limitedText = "已达到 5 小时的使用上限。限额将在 2099-01-01 00:00:00 重置。";
+        const call = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const first = yield* call.reserve({ entryKey: "first-impl" });
+          assert.isDefined(first);
+          assert.strictEqual(first.purpose, "implement");
+          yield* first.confirm(NodeId.make("limited-impl"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "limited-impl",
+            target: implementer,
+            role: "implementation",
+            limitText: limitedText,
+            channel: "turnItem",
+          });
+          const before = (yield* stored(thread))[0];
+          assert.isDefined(before);
+          const refused = rateLimitBlocked(
+            yield* call.reserve({ entryKey: "retry-impl" }).pipe(Effect.flip),
+          );
+          assert.strictEqual(refused.policy, "pause");
+          assert.include(refused.message, "policy: pause");
+          assert.include(refused.message, "do not retry this model now");
+          assert.include(refused.message, "wait for the user's instruction");
+          const after = (yield* stored(thread))[0];
+          assert.isDefined(after);
+          assert.include(after, {
+            implementerFixUsed: before.implementerFixUsed,
+            reviewUsed: before.reviewUsed,
+          });
+          assert.deepStrictEqual(Object.keys(after.entries), Object.keys(before.entries));
+          assert.isUndefined(after.entries["retry-impl"]);
+
+          // The same rate-limit record on the implementer does not hold back review delegations.
+          const reviewReservation = yield* call.review({ entryKey: "review-after-impl-limit" });
+          assert.isDefined(reviewReservation);
+          assert.strictEqual(reviewReservation.purpose, "review");
+          yield* reviewReservation.release();
+
+          // Explicit user-asked delegation (`partnerInitiated: false`) is exempt.
+          assert.isUndefined(yield* call.reserve({ partnerInitiated: false }));
+          const legacy = caller(thread, history, run, partner());
+          const legacyRefused = rateLimitBlocked(yield* legacy.reserve().pipe(Effect.flip));
+          assert.strictEqual(legacyRefused.policy, "pause");
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "wait policy refuses before a future reset with its ISO time, allows after it, and degrades to pause without a reset time",
+      () => {
+        const formatLocal = (ms: number): string => {
+          const parts = DateTime.toParts(
+            DateTime.makeZonedUnsafe(ms, { timeZone: DateTime.zoneMakeLocal() }),
+          );
+          const pad = (n: number) => String(n).padStart(2, "0");
+          return `${parts.year}-${pad(parts.month)}-${pad(parts.day)} ${pad(parts.hour)}:${pad(parts.minute)}:${pad(parts.second)}`;
+        };
+        return Effect.gen(function* () {
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          const futureMs = Math.floor((nowMs + 3_600_000) / 1000) * 1000;
+          const futureIso = DateTime.formatIso(DateTime.makeUnsafe(futureMs));
+          const cases = [
+            {
+              id: "future",
+              text: `1308 [1308][已达到 5 小时的使用上限。您的限额将在 ${formatLocal(futureMs)} 重置。]`,
+              allowed: false,
+            },
+            {
+              id: "past",
+              text: `1308 已达到使用上限，限额将在 ${formatLocal(nowMs - 3_600_000)} 重置`,
+              allowed: true,
+            },
+            { id: "none", text: "rate_limit_exceeded: slow down", allowed: false },
+          ];
+          yield* Effect.forEach(
+            cases,
+            (row) => {
+              const thread = newThread();
+              const run = makeRun(thread, RunId.make(`run:${thread.id}`));
+              const history = new History([run]);
+              const binding = partner({ policy: { unavailablePolicy: "wait" } });
+              const call = caller(thread, history, run, binding);
+              return Effect.gen(function* () {
+                const first = yield* call.reserve({ entryKey: `wait-first-${row.id}` });
+                assert.isDefined(first);
+                const taskId = `wait-impl-${row.id}`;
+                yield* first.confirm(NodeId.make(taskId));
+                seedLimitedSubagent({
+                  history,
+                  parent: thread,
+                  taskId,
+                  target: implementer,
+                  role: "implementation",
+                  limitText: row.text,
+                  channel: "message",
+                });
+                const next = yield* Effect.result(
+                  call.reserve({ entryKey: `wait-next-${row.id}` }),
+                );
+                if (Result.isSuccess(next)) {
+                  assert.isTrue(row.allowed, `Unexpected refusal for ${row.id}`);
+                  assert.strictEqual(next.success?.purpose, "implement");
+                } else {
+                  assert.isFalse(
+                    row.allowed,
+                    `Unexpected refusal for ${row.id}: ${next.failure._tag} ${next.failure.message}`,
+                  );
+                  const blocked = rateLimitBlocked(next.failure);
+                  if (row.id === "future") {
+                    assert.strictEqual(blocked.policy, "wait");
+                    assert.include(blocked.message, futureIso);
+                    assert.include(blocked.message, "schedule_task");
+                    assert.include(blocked.message, `before its reset time ${futureIso}`);
+                  } else {
+                    assert.strictEqual(blocked.policy, "pause");
+                    assert.include(blocked.message, "no reset time");
+                    assert.include(blocked.message, "pause");
+                  }
+                }
+                const state = (yield* stored(thread))[0];
+                assert.isDefined(state);
+                if (row.allowed) {
+                  assert.isDefined(state.entries[`wait-next-${row.id}`]);
+                } else {
+                  assert.isUndefined(state.entries[`wait-next-${row.id}`]);
+                  assert.strictEqual(state.implementerFixUsed, 0);
+                }
+              }).pipe(Effect.provide(serviceLayer(history)));
+            },
+            { discard: true },
+          );
+        });
+      },
+    );
+
+    it.effect(
+      "lead policy refuses the limited implementer and the limited reviewer with explicit Lead-takeover guidance",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner({ policy: { unavailablePolicy: "lead" } });
+        const call = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const first = yield* call.reserve({ entryKey: "lead-impl-1" });
+          assert.isDefined(first);
+          yield* first.confirm(NodeId.make("lead-impl-node"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "lead-impl-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "rate_limit_error: quota exhausted, retry after 3600",
+            channel: "result",
+          });
+          const refusedImpl = rateLimitBlocked(yield* call.reserve().pipe(Effect.flip));
+          assert.strictEqual(refusedImpl.policy, "lead");
+          assert.include(refusedImpl.message, "policy: lead");
+          assert.include(refusedImpl.message, "Lead model should implement");
+
+          const rev = yield* call.review({ entryKey: "lead-rev-1" });
+          assert.isDefined(rev);
+          yield* rev.confirm(NodeId.make("lead-rev-node"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "lead-rev-node",
+            target: reviewer,
+            role: "review",
+            limitText: "429 rate limit exceeded; reset 2099-01-01T00:00:00Z",
+            channel: "turnItem",
+          });
+          const refusedReview = rateLimitBlocked(yield* call.review().pipe(Effect.flip));
+          assert.strictEqual(refusedReview.policy, "lead");
+          assert.include(refusedReview.message, "policy: lead");
+          assert.include(refusedReview.message, "independent review");
+          assert.include(refusedReview.message, "never claim an independent review passed");
+          const [task] = yield* stored(thread);
+          assert.include(task, { implementerFixUsed: 0, reviewUsed: 1 });
+          assert.strictEqual(Object.keys(task?.entries ?? {}).length, 2);
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    const fallbackModel: ModelPartnerRoleTarget = {
+      kind: "model",
+      selection: { instanceId: codex, model: "gpt-5.4-fallback" },
+    };
+
+    it.effect(
+      "fallback policy refuses the limited implementer with the fallback target JSON, allows the fallback target as implementer_fix, and keeps review caps and review role separate",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner({
+          maxFixRounds: 2,
+          policy: {
+            maxReviewRounds: 2,
+            unavailablePolicy: "fallback",
+            fallbackTarget: fallbackModel,
+          },
+        });
+        const call = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const impl = yield* call.reserve({ entryKey: "fb-impl-1" });
+          assert.isDefined(impl);
+          yield* impl.confirm(NodeId.make("fb-impl-node"));
+          const rev = yield* call.review({ entryKey: "fb-review-1" });
+          assert.isDefined(rev);
+          yield* rev.confirm(NodeId.make("fb-review-node"));
+
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "fb-impl-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "1308 已达到使用上限，限额将在 2099-01-01 00:00:00 重置",
+            channel: "turnItem",
+          });
+
+          const blockedImpl = rateLimitBlocked(yield* call.reserve().pipe(Effect.flip));
+          assert.strictEqual(blockedImpl.policy, "fallback");
+          assert.include(blockedImpl.message, '"providerInstanceId":"codex"');
+          assert.include(blockedImpl.message, '"model":"gpt-5.4-fallback"');
+          assert.include(blockedImpl.message, 'role="implementation"');
+
+          const mid = (yield* stored(thread))[0];
+          assert.include(mid, { implementerFixUsed: 0, reviewUsed: 1 });
+          assert.lengthOf(Object.keys(mid?.entries ?? {}), 2);
+
+          // Delegating to fallbackTarget itself is partner implementation (not the limited original)
+          // and is not held back by the fallback policy's rate-limit block.
+          const viaFallback = yield* call.reserve({ target: fallbackModel, entryKey: "fb-via-1" });
+          assert.isDefined(viaFallback);
+          assert.strictEqual(viaFallback.purpose, "implementer_fix");
+          yield* viaFallback.confirm(NodeId.make("fb-via-node"));
+          const afterFallback = (yield* stored(thread))[0];
+          assert.include(afterFallback, { implementerFixUsed: 1, reviewUsed: 1 });
+
+          // Review caps are unchanged: maxReviewRounds 2 allowed 1 so far, permits one more, then refuses.
+          const secondReview = yield* call.review({ entryKey: "fb-review-2" });
+          assert.isDefined(secondReview);
+          assert.strictEqual(secondReview.purpose, "review");
+          yield* secondReview.confirm(NodeId.make("fb-review-node-2"));
+          exhausted(
+            yield* call.review({ entryKey: "fb-review-3" }).pipe(Effect.flip),
+            "review",
+            2,
+            2,
+          );
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "fallback policy pauses review retries because fallback models cannot replace a reviewer",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner({
+          policy: { unavailablePolicy: "fallback", fallbackTarget: fallbackModel },
+        });
+        const call = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const rev = yield* call.review({ entryKey: "fb-rev-pause-1" });
+          assert.isDefined(rev);
+          yield* rev.confirm(NodeId.make("fb-rev-limited"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "fb-rev-limited",
+            target: reviewer,
+            role: "review",
+            limitText: "rate_limit_exceeded on reviewer",
+            channel: "message",
+          });
+          const refused = rateLimitBlocked(yield* call.review().pipe(Effect.flip));
+          assert.strictEqual(refused.policy, "pause");
+          assert.include(refused.message, "cannot replace an independent reviewer");
+          const [task] = yield* stored(thread);
+          assert.include(task, { reviewUsed: 1 });
+          assert.lengthOf(Object.keys(task?.entries ?? {}), 1);
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect("fallback policy without a model fallbackTarget degrades to pause", () =>
+      Effect.forEach(
+        [
+          partner({ policy: { unavailablePolicy: "fallback" } }),
+          partner({
+            policy: { unavailablePolicy: "fallback", fallbackTarget: { kind: "lead" } },
+          }),
+        ],
+        (binding) => {
+          const t = newThread();
+          const r = makeRun(t, RunId.make(`run:${t.id}`));
+          const history = new History([r]);
+          const taskId = `fb-null-${t.id}`;
+          const call = caller(t, history, r, binding);
+          return Effect.gen(function* () {
+            const impl = yield* call.reserve({ entryKey: "impl" });
+            assert.isDefined(impl);
+            yield* impl.confirm(NodeId.make(taskId));
+            seedLimitedSubagent({
+              history,
+              parent: t,
+              taskId,
+              target: implementer,
+              role: "implementation",
+              limitText: "rate_limit_error quota exhausted",
+              channel: "message",
+            });
+            const refused = rateLimitBlocked(
+              yield* call.reserve({ entryKey: "retry" }).pipe(Effect.flip),
+            );
+            assert.strictEqual(refused.policy, "pause");
+            assert.include(refused.message, "No valid fallback model");
+            const [task] = yield* stored(t);
+            assert.include(task, { implementerFixUsed: 0 });
+            assert.lengthOf(Object.keys(task?.entries ?? {}), 1);
+          }).pipe(Effect.provide(serviceLayer(history)));
+        },
+        { discard: true },
+      ),
+    );
+
+    it.effect(
+      "a recovered subagent that later completed is not held back by its earlier rate-limit error items or result text",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner({ policy: { unavailablePolicy: "pause" } });
+        const call = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const first = yield* call.reserve({ entryKey: "recovered-impl-1" });
+          assert.isDefined(first);
+          const node = NodeId.make("recovered-impl-node");
+          yield* first.confirm(node);
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "recovered-impl-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "1308 已达到 5 小时的使用上限。限额将在 2099-01-01 00:00:00 重置。",
+            channel: "turnItem",
+          });
+          const failedRun = [...history.runs.values()].find((r) => r.threadId !== thread.id);
+          assert.isDefined(failedRun);
+          // The failed run stays failed; a newer retry run completed and recovered the subagent.
+          const retryRun = makeRun(
+            { id: failedRun.threadId },
+            RunId.make(`run:retry:${failedRun.id}`),
+            { ordinal: 2, status: "completed", completedAt: EPOCH },
+          );
+          history.runs.set(retryRun.id, retryRun);
+          const sub = history.subagents.get(node);
+          assert.isDefined(sub);
+          history.subagents.set(node, {
+            ...sub,
+            status: "completed",
+            result: "Recovered after rate_limit_exceeded by retrying later; all checks pass.",
+          });
+
+          const next = yield* call.reserve({ entryKey: "after-recovery-impl" });
+          assert.isDefined(next);
+          assert.strictEqual(next.purpose, "implement");
+          yield* next.release();
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "wait policy computes retry-after from the failure event time so an old retry-after already expired allows delegation",
+      () => {
+        return Effect.gen(function* () {
+          const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+          for (const row of [
+            { id: "expired", ageMs: 120_000, allowed: true },
+            { id: "recent", ageMs: 5_000, allowed: false },
+          ]) {
+            const thread = newThread();
+            const run = makeRun(thread, RunId.make(`run:${thread.id}`));
+            const history = new History([run]);
+            const call = caller(
+              thread,
+              history,
+              run,
+              partner({ policy: { unavailablePolicy: "wait" } }),
+            );
+            yield* Effect.gen(function* () {
+              const first = yield* call.reserve({ entryKey: "rl-first" });
+              assert.isDefined(first);
+              const taskId = `rl-task-${row.id}`;
+              yield* first.confirm(NodeId.make(taskId));
+              seedLimitedSubagent({
+                history,
+                parent: thread,
+                taskId,
+                target: implementer,
+                role: "implementation",
+                limitText: "rate_limit_error: retry-after 30",
+                channel: "message",
+              });
+              const msg = [...history.messages.values()].find((m) =>
+                m.text.includes("retry-after 30"),
+              );
+              assert.isDefined(msg);
+              history.messages.set(msg.id, {
+                ...msg,
+                createdAt: DateTime.makeUnsafe(nowMs - row.ageMs),
+              });
+              const next = yield* Effect.result(call.reserve({ entryKey: "rl-next" }));
+              if (row.allowed) {
+                assert.isTrue(
+                  Result.isSuccess(next),
+                  `Expected retry-after to have expired for ${row.id}`,
+                );
+              } else {
+                assert.isTrue(
+                  Result.isFailure(next),
+                  `Expected retry-after still pending for ${row.id}`,
+                );
+                if (Result.isFailure(next)) {
+                  const blocked = rateLimitBlocked(next.failure);
+                  assert.strictEqual(blocked.policy, "wait");
+                }
+              }
+            }).pipe(Effect.provide(serviceLayer(history)));
+          }
+        });
+      },
+    );
+
+    it.effect(
+      "an older subagent result limit record is ignored when the child thread has a newer completed run even if subagent status is stale failed",
+      () => {
+        const { thread, run, history } = singleRun();
+        const call = caller(
+          thread,
+          history,
+          run,
+          partner({ policy: { unavailablePolicy: "pause" } }),
+        );
+        return Effect.gen(function* () {
+          const first = yield* call.reserve({ entryKey: "stale-result-1" });
+          assert.isDefined(first);
+          const node = NodeId.make("stale-result-node");
+          yield* first.confirm(node);
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "stale-result-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "1308 已达到使用上限，限额将在 2099-01-01 00:00:00 重置",
+            channel: "result",
+          });
+          // task.status stays "failed" with a rate-limit result, but a newer run already completed.
+          const childRun = [...history.runs.values()].find((r) => r.threadId !== thread.id);
+          assert.isDefined(childRun);
+          const newerRun = makeRun(
+            { id: childRun.threadId },
+            RunId.make(`run:newer:${childRun.id}`),
+            { ordinal: 2, status: "completed", completedAt: EPOCH },
+          );
+          history.runs.set(newerRun.id, newerRun);
+
+          const next = yield* call.reserve({ entryKey: "after-newer-completed" });
+          assert.isDefined(next);
+          yield* next.release();
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "a user task description mentioning rate_limit_exceeded on a failed run does not trigger the limit block",
+      () => {
+        const { thread, run, history } = singleRun();
+        const call = caller(
+          thread,
+          history,
+          run,
+          partner({ policy: { unavailablePolicy: "pause" } }),
+        );
+        return Effect.gen(function* () {
+          const first = yield* call.reserve({ entryKey: "user-prompt-1" });
+          assert.isDefined(first);
+          yield* first.confirm(NodeId.make("user-prompt-node"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "user-prompt-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "user prompt placeholder",
+            channel: "message",
+          });
+          for (const key of history.messages.keys()) history.messages.delete(key);
+          const childRun = [...history.runs.values()].find((r) => r.threadId !== thread.id);
+          assert.isDefined(childRun);
+          const userMsg = makeMessage(
+            { id: childRun.threadId },
+            MessageId.make("msg:user-limit-prompt"),
+            {
+              runId: childRun.id,
+              role: "user",
+              text: "Implement rate_limit_exceeded handling for HTTP 429 Too Many Requests.",
+            },
+          );
+          history.messages.set(userMsg.id, userMsg);
+
+          const next = yield* call.reserve({ entryKey: "after-user-prompt" });
+          assert.isDefined(next);
+          yield* next.release();
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "a rate limit recorded by a fallback model task does not block the healthy primary implementer",
+      () => {
+        const { thread, run, history } = singleRun();
+        const fbModel: ModelPartnerRoleTarget = {
+          kind: "model",
+          selection: { instanceId: codex, model: "gpt-5.4-fallback" },
+        };
+        const binding = partner({
+          policy: { unavailablePolicy: "fallback", fallbackTarget: fbModel },
+        });
+        const call = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const main = yield* call.reserve({ entryKey: "primary-1" });
+          assert.isDefined(main);
+          yield* main.confirm(NodeId.make("primary-node"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "primary-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "ok",
+            channel: "result",
+          });
+          const mainSub = history.subagents.get(NodeId.make("primary-node"));
+          assert.isDefined(mainSub);
+          history.subagents.set(NodeId.make("primary-node"), {
+            ...mainSub,
+            status: "completed",
+            result: null,
+          });
+
+          const fb = yield* call.reserve({ target: fbModel, entryKey: "fallback-1" });
+          assert.isDefined(fb);
+          yield* fb.confirm(NodeId.make("fallback-node"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "fallback-node",
+            target: fbModel,
+            role: "implementation",
+            limitText: "rate_limit_error quota exhausted",
+            channel: "result",
+          });
+
+          const next = yield* call.reserve({ entryKey: "primary-after-fallback-limit" });
+          assert.isDefined(next);
+          yield* next.release();
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "prefers structured error resetAt over result text without reset time so wait policy keeps its reset time",
+      () => {
+        const { thread, run, history } = singleRun();
+        const call = caller(
+          thread,
+          history,
+          run,
+          partner({ policy: { unavailablePolicy: "wait" } }),
+        );
+        return Effect.gen(function* () {
+          const first = yield* call.reserve({ entryKey: "struct-first" });
+          assert.isDefined(first);
+          yield* first.confirm(NodeId.make("struct-node"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "struct-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "rate_limit_error: quota hit (see structured error)",
+            channel: "turnItem",
+          });
+          const node = NodeId.make("struct-node");
+          const sub = history.subagents.get(node);
+          assert.isDefined(sub);
+          history.subagents.set(node, {
+            ...sub,
+            result: "rate_limit_error without reset details",
+          });
+          for (const key of history.turnItems.keys()) {
+            const item = history.turnItems.get(key);
+            assert.isDefined(item);
+            if (item.type === "error") {
+              history.turnItems.set(key, {
+                ...item,
+                failure: {
+                  ...item.failure,
+                  message: "1308 已达到使用上限，您的限额将在 2099-01-01 00:00:00 重置",
+                  resetAt: "2098-12-31T16:00:00.000Z",
+                },
+              });
+            }
+          }
+
+          const blocked = rateLimitBlocked(
+            yield* call.reserve({ entryKey: "struct-next" }).pipe(Effect.flip),
+          );
+          assert.strictEqual(blocked.policy, "wait");
+          assert.include(blocked.message, "2098-12-31T16:00:00.000Z");
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "a limit on an earlier failed run does not block again after a later run completed and then failed for an ordinary error",
+      () => {
+        const { thread, run, history } = singleRun();
+        const call = caller(
+          thread,
+          history,
+          run,
+          partner({ policy: { unavailablePolicy: "pause" } }),
+        );
+        return Effect.gen(function* () {
+          const first = yield* call.reserve({ entryKey: "seq-first" });
+          assert.isDefined(first);
+          yield* first.confirm(NodeId.make("seq-node"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "seq-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "rate_limit_error: slow down",
+            channel: "turnItem",
+          });
+          const oldChildRun = [...history.runs.values()].find((r) => r.threadId !== thread.id);
+          assert.isDefined(oldChildRun);
+          const threadIdChild = oldChildRun.threadId;
+          // Sequence: limit failure (ord 1) -> success (ord 2 completed) -> ordinary failure (ord 3 failed).
+          const completedRun = makeRun({ id: threadIdChild }, RunId.make("run:seq-2-completed"), {
+            ordinal: 2,
+            status: "completed",
+            completedAt: EPOCH,
+          });
+          const ordinaryFailedRun = makeRun({ id: threadIdChild }, RunId.make("run:seq-3-failed"), {
+            ordinal: 3,
+            status: "failed",
+            completedAt: EPOCH,
+          });
+          history.runs.set(completedRun.id, completedRun);
+          history.runs.set(ordinaryFailedRun.id, ordinaryFailedRun);
+          const ordinaryItem = makeProviderFailureTurnItem({
+            driver: ProviderDriverKind.make("codex"),
+            threadId: threadIdChild,
+            runId: ordinaryFailedRun.id,
+            nodeId: NodeId.make("node:err-ord3"),
+            providerThreadId: ProviderThreadId.make("pt:err-ord3"),
+            providerTurnId: ProviderTurnId.make("ptu:err-ord3"),
+            itemOrdinal: 2,
+            failure: makeProviderFailure({
+              class: "provider_error",
+              message: "SyntaxError: unexpected token",
+              code: "SYNTAX_ERROR",
+              retryable: true,
+            }),
+            occurredAt: EPOCH,
+          });
+          // Keep the earlier rate-limit error item in history alongside the new ordinary error item.
+          history.turnItems.set(String(ordinaryItem.id), ordinaryItem);
+
+          const next = yield* call.reserve({ entryKey: "after-ordinary-failure" });
+          assert.isDefined(next);
+          yield* next.release();
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "compares remote task environmentId so a remote limit hits the same remote role but never a local role on the same model",
+      () => {
+        const remoteEnv = EnvironmentId.make("env:remote-box");
+        const remoteImplementer: ModelPartnerRoleTarget = {
+          kind: "model",
+          selection: { instanceId: codex, model: "gpt-5.4-coder" },
+          environmentId: remoteEnv,
+        };
+        const mkRemoteSubagent = (
+          history: History,
+          thread: Thread,
+          taskId: string,
+          envId: ReturnType<typeof EnvironmentId.make>,
+        ) => {
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId,
+            target: implementer,
+            role: "implementation",
+            limitText: "rate_limit_error quota exhausted",
+            channel: "result",
+          });
+          const node = NodeId.make(taskId);
+          const sub = history.subagents.get(node);
+          assert.isDefined(sub);
+          history.subagents.set(node, {
+            ...sub,
+            modelSelection:
+              implementer.kind === "model" ? implementer.selection : sub.modelSelection,
+            remoteChild: {
+              environmentId: envId,
+              threadId: ThreadId.make(`thread:remote:${taskId}`),
+              label: "remote box",
+            },
+          });
+        };
+        return Effect.gen(function* () {
+          // Case 1: role target is on the remote environment; remote task limit blocks it.
+          {
+            const thread = newThread();
+            const run = makeRun(thread, RunId.make(`run:${thread.id}`));
+            const history = new History([run]);
+            const call = caller(
+              thread,
+              history,
+              run,
+              partner({ implementer: remoteImplementer, policy: { unavailablePolicy: "pause" } }),
+            );
+            yield* Effect.gen(function* () {
+              const first = yield* call.reserve({ target: remoteImplementer, entryKey: "rem-1" });
+              assert.isDefined(first);
+              yield* first.confirm(NodeId.make("rem-task"));
+              mkRemoteSubagent(history, thread, "rem-task", remoteEnv);
+              const refused = yield* call
+                .reserve({ target: remoteImplementer, entryKey: "rem-2" })
+                .pipe(Effect.result);
+              assert.isTrue(
+                Result.isFailure(refused),
+                "Expected remote limit to block same remote role target",
+              );
+            }).pipe(Effect.provide(serviceLayer(history)));
+          }
+          // Case 2: role target is local (no environmentId); remote task on same model slug must NOT block it.
+          {
+            const thread = newThread();
+            const run = makeRun(thread, RunId.make(`run:${thread.id}`));
+            const history = new History([run]);
+            const call = caller(
+              thread,
+              history,
+              run,
+              partner({ policy: { unavailablePolicy: "pause" } }),
+            );
+            yield* Effect.gen(function* () {
+              const first = yield* call.reserve({ entryKey: "loc-1" });
+              assert.isDefined(first);
+              yield* first.confirm(NodeId.make("loc-task"));
+              mkRemoteSubagent(history, thread, "loc-task", remoteEnv);
+              const next = yield* call.reserve({ entryKey: "loc-2" });
+              assert.isDefined(next);
+              yield* next.release();
+            }).pipe(Effect.provide(serviceLayer(history)));
+          }
+        });
+      },
+    );
+
+    it.effect(
+      "a new root run (new anchor) is not blocked by the previous task's rate limit records",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner(); // default policy is pause
+        const firstCall = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const impl = yield* firstCall.reserve({ entryKey: "old-root-impl" });
+          assert.isDefined(impl);
+          yield* impl.confirm(NodeId.make("old-root-node"));
+          seedLimitedSubagent({
+            history,
+            parent: thread,
+            taskId: "old-root-node",
+            target: implementer,
+            role: "implementation",
+            limitText: "1308 已达到 5 小时的使用上限。您的限额将在 2099-01-01 00:00:00 重置",
+            channel: "message",
+          });
+          rateLimitBlocked(
+            yield* firstCall.reserve({ entryKey: "old-root-retry" }).pipe(Effect.flip),
+          );
+
+          const freshRun = makeRun(thread, RunId.make("run:fresh-root"), {
+            ordinal: 2,
+            status: "running",
+            requestedAt: EPOCH,
+          });
+          history.runs.set(freshRun.id, freshRun);
+          const freshCall = caller(thread, history, freshRun, binding);
+          const fresh = yield* freshCall.reserve();
+          assert.isDefined(fresh);
+          assert.strictEqual(fresh?.purpose, "implement");
+          yield* fresh?.release();
+
+          const rows = yield* stored(thread);
+          assert.lengthOf(rows, 2);
+          const freshRow = rows.find((row) => row.anchorRunId === freshRun.id);
+          assert.isDefined(freshRow);
+          assert.deepStrictEqual(Object.keys(freshRow?.entries ?? {}), []);
         }).pipe(Effect.provide(serviceLayer(history)));
       },
     );

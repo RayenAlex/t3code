@@ -123,3 +123,21 @@ it("labels token totals as partial scope when child usage is not fully visible",
   await screen.getByRole("button", { name: "Expand" }).click();
   await expect.element(screen.getByText(/Partial token scope/)).toBeInTheDocument();
 });
+
+it("shows human intervention count when present and omits it when undefined or tokens complete", async () => {
+  const withCount: ModelPartnerReport = {
+    ...baseReport,
+    interventionCount: 4,
+    tokens: { ...baseReport.tokens, totalTokens: 120, outputTokens: 0 },
+  };
+  await using screen = await render(<TurnModelPartnerReport report={withCount} />);
+  await screen.getByRole("button", { name: "Expand" }).click();
+
+  const row = screen.container.querySelector("[data-partner-report-interventions]");
+  expect(row?.textContent).toBe("Interventions: 4");
+  expect(screen.container.querySelector("[data-partner-report-partial-scope]")).toBeNull();
+
+  await using without = await render(<TurnModelPartnerReport report={baseReport} />);
+  await without.getByRole("button", { name: "Expand" }).click();
+  expect(without.container.querySelector("[data-partner-report-interventions]")).toBeNull();
+});

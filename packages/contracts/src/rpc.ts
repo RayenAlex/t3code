@@ -597,6 +597,8 @@ import {
 } from "./projectMemory.ts";
 import {
   ModelPartnerControlError,
+  ModelPartnerReportSummaryInput,
+  ModelPartnerReportSummaryResult,
   ModelPartnerGetControlInput,
   ModelPartnerGetControlResult,
   ModelPartnerInterveneInput,
@@ -629,6 +631,7 @@ export const WS_METHODS = {
   projectMemoryImportMarkdown: "projectMemory.importMarkdown",
   projectMemorySubscribeEvents: "projectMemory.subscribeEvents",
   modelPartnerGetControl: "modelPartner.getControl",
+  modelPartnerGetReportSummary: "modelPartner.getReportSummary",
   modelPartnerIntervene: "modelPartner.intervene",
 
   shellOpenInEditor: "shell.openInEditor",
@@ -2976,6 +2979,12 @@ const WsModelPartnerInterveneRpc = Rpc.make(WS_METHODS.modelPartnerIntervene, {
   error: ModelPartnerControlRpcError,
 });
 
+const WsModelPartnerGetReportSummaryRpc = Rpc.make(WS_METHODS.modelPartnerGetReportSummary, {
+  payload: ModelPartnerReportSummaryInput,
+  success: ModelPartnerReportSummaryResult,
+  error: ModelPartnerControlRpcError,
+});
+
 const WsProjectMemoryGetSummaryRpc = Rpc.make(WS_METHODS.projectMemoryGetSummary, {
   payload: ProjectMemoryGetSummaryInput,
   success: ProjectMemorySummary,
@@ -3241,6 +3250,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
   WsModelPartnerGetControlRpc,
+  WsModelPartnerGetReportSummaryRpc,
   WsModelPartnerInterveneRpc,
   WsProjectMemoryGetSummaryRpc,
   WsProjectMemoryListEntriesRpc,

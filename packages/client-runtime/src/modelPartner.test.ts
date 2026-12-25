@@ -14,6 +14,7 @@ import {
   type ModelPartnerAcceptanceSnapshot,
   type ModelPartnerDelegationPurpose,
   type ModelPartnerPreset,
+  type ModelPartnerReportUsage,
   RECOMMENDED_MODEL_PARTNER_POLICY,
   ModelPartnerPresetId,
   type ModelPartnerRoleTarget,
@@ -34,6 +35,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildManualReviewPrompt,
   buildModelPartnerAvailableInstances,
+  applyModelPartnerReportSummary,
   buildModelPartnerReport,
   checkModelPartnerAvailability,
   deriveTurnPartnerProgress,
@@ -1962,5 +1964,64 @@ describe("buildModelPartnerReport", () => {
     expect(implRole?.activeMs).toBe(25_000);
     expect(report.tokens.partial).toBe(true);
     expect(report.tokens.totalTokens).toBeNull();
+  });
+
+  it("merges server summary only for the matching anchor and never downgrades known tokens to null", () => {
+    const run = reportRun({ id: "main-run", startedMs: 0, completedMs: 100 });
+    const sub = reportSubagent({ id: "child-sub", runId: "main-run", childThreadId: "child-t" });
+    const local = buildModelPartnerReport({
+      runIds: [RunId.make("main-run")],
+      runs: [run],
+      subagents: [sub],
+      attempts: [],
+      providerTurns: [],
+    });
+    expect(local.tokens.partial).toBe(true);
+    expect("interventionCount" in local).toBe(false);
+
+    const serverTokens: ModelPartnerReportUsage = {
+      totalTokens: 500,
+      inputTokens: 300,
+      cachedInputTokens: 100,
+      outputTokens: 200,
+      reasoningOutputTokens: 50,
+    };
+    const summary = (
+      overrides: Partial<Parameters<typeof applyModelPartnerReportSummary>[1] & {}> = {},
+    ) => ({
+      threadId: ThreadId.make("thread-report"),
+      anchorRunId: RunId.make("main-run"),
+      active: true,
+      interventionCount: 3,
+      tokens: serverTokens,
+      ...overrides,
+    });
+    const merged = applyModelPartnerReportSummary(local, summary(), RunId.make("main-run"));
+    expect(merged.tokens).toEqual(serverTokens);
+    expect("partial" in merged.tokens).toBe(false);
+    expect(merged.interventionCount).toBe(3);
+
+    // Another turn's summary, an inactive summary or a missing summary leaves the report untouched.
+    expect(
+      applyModelPartnerReportSummary(
+        local,
+        summary({ anchorRunId: RunId.make("other-run") }),
+        RunId.make("main-run"),
+      ),
+    ).toBe(local);
+    expect(
+      applyModelPartnerReportSummary(local, summary({ active: false }), RunId.make("main-run")),
+    ).toBe(local);
+    expect(applyModelPartnerReportSummary(local, null, RunId.make("main-run"))).toBe(local);
+
+    // A summary with no server token reading still refreshes the intervention count without losing local tokens.
+    const localWithTokens = { ...local, tokens: serverTokens };
+    const noServerTokens = applyModelPartnerReportSummary(
+      localWithTokens,
+      summary({ tokens: { ...serverTokens, totalTokens: null } }),
+      RunId.make("main-run"),
+    );
+    expect(noServerTokens.tokens).toBe(serverTokens);
+    expect(noServerTokens.interventionCount).toBe(3);
   });
 });

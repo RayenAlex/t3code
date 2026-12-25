@@ -13,6 +13,7 @@ import {
   type ModelPartnerDelegationPurpose,
   type ModelPartnerReport,
   type ModelPartnerReportRoleKey,
+  type ModelPartnerReportSummaryResult,
   type ModelPartnerReportUsage,
   RECOMMENDED_MODEL_PARTNER_POLICY,
   resolveModelPartnerPlanner,
@@ -1231,5 +1232,31 @@ export function buildModelPartnerReport(input: {
     ).length,
     tokens,
     costUsd: null,
+  };
+}
+
+/** Merges server cross-thread tokens and interventions only when they belong to this report's anchor. */
+export function applyModelPartnerReportSummary(
+  report: ModelPartnerReport,
+  summary: ModelPartnerReportSummaryResult | null,
+  anchorRunId: RunId | null,
+): ModelPartnerReport {
+  if (
+    summary === null ||
+    !summary.active ||
+    summary.anchorRunId === null ||
+    anchorRunId === null ||
+    summary.anchorRunId !== anchorRunId
+  ) {
+    return report;
+  }
+  const tokens =
+    summary.tokens.totalTokens !== null || report.tokens.totalTokens === null
+      ? summary.tokens
+      : report.tokens;
+  return {
+    ...report,
+    tokens,
+    interventionCount: summary.interventionCount,
   };
 }

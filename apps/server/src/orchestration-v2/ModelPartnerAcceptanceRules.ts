@@ -244,6 +244,7 @@ export function buildSnapshot(input: {
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
   readonly prototypeNote: string | undefined;
+  readonly prototypeHash?: string | undefined;
   readonly prototypeReview?: ModelPartnerPrototypeReview | undefined;
   readonly reviewer: ModelPartnerRoleTarget | null;
   readonly updatedAt: string;
@@ -260,6 +261,7 @@ export function buildSnapshot(input: {
     }),
     ...(input.reviewVerdict === undefined ? {} : { reviewVerdict: input.reviewVerdict }),
     ...(input.prototypeNote === undefined ? {} : { prototypeNote: input.prototypeNote }),
+    ...(input.prototypeHash === undefined ? {} : { prototypeHash: input.prototypeHash }),
     ...(input.prototypeReview === undefined ? {} : { prototypeReview: input.prototypeReview }),
     updatedAt: input.updatedAt,
   };

@@ -1186,4 +1186,134 @@ describe("t3_partner_task", () => {
         assert.isFalse(lastCode >= 0xd800 && lastCode <= 0xdbff);
       }).pipe(Effect.provide(layerEnvironment("partner-acceptance-proto-schema-decode"))),
   );
+
+  it.effect(
+    "tracks prototypeHash changes for review invalidation and refusal on hash-only edits",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:prototype-hash-gate");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, {
+          action: "set_acceptance",
+          items: requirements,
+          prototypeNote: "proto-v1",
+          prototypeHash: "aaa111",
+        });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "review-hash",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewerScope = scopeFor(review.childThreadId!, true);
+        const passed = resultOf(
+          yield* call(
+            reviewerScope,
+            reviewPass({
+              prototypeHash: "aaa111",
+              prototypeReview: { verdict: "match", mismatches: [] },
+            }),
+          ),
+        );
+        assert.strictEqual(passed.snapshot?.independentReviewPassed, true);
+        assert.strictEqual(passed.snapshot?.prototypeHash, "aaa111");
+
+        const changed = resultOf(
+          yield* call(leadScope, {
+            action: "set_acceptance",
+            items: requirements,
+            prototypeNote: "proto-v1",
+            prototypeHash: "bbb222",
+          }),
+        );
+        assert.strictEqual(changed.snapshot?.prototypeHash, "bbb222");
+        assert.isUndefined(changed.snapshot?.prototypeReview);
+        assert.strictEqual(changed.snapshot?.independentReviewPassed, false);
+
+        const refused = failureOf(
+          yield* call(reviewerScope, reviewPass({ prototypeHash: "ccc333" })),
+        );
+        assert.strictEqual(refused?.code, "invalid_request");
+        assert.include(refused?.message ?? "", "prototypeHash");
+
+        const recompared = resultOf(
+          yield* call(
+            reviewerScope,
+            reviewPass({
+              prototypeHash: "ccc333",
+              prototypeReview: { verdict: "match", mismatches: [] },
+            }),
+          ),
+        );
+        assert.strictEqual(recompared.snapshot?.prototypeHash, "ccc333");
+        assert.strictEqual(recompared.snapshot?.independentReviewPassed, true);
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-proto-hash"))),
+  );
+
+  it.effect(
+    "lets the Lead or reviewer record an unavailable review without touching item verdicts",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:unavailable-review-gate");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "review-unavailable",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewerScope = scopeFor(review.childThreadId!, true);
+
+        yield* call(
+          reviewerScope,
+          reviewPass({
+            reviewItems: [
+              ...passes().slice(0, 7),
+              { id: "R8", status: "fail", evidenceLevel: "L3", source: "reviewer_self" },
+            ],
+            findings: [
+              { summary: "Blocking defect in parser", severity: "blocking", dimension: "code" },
+            ],
+          }),
+        );
+        const leadUnavailable = resultOf(
+          yield* call(leadScope, {
+            action: "record_review",
+            verdict: "unavailable",
+            reviewItems: passes(),
+            findings: [],
+          }),
+        );
+        assert.strictEqual(leadUnavailable.snapshot?.reviewVerdict, "unavailable");
+        assert.strictEqual(leadUnavailable.snapshot?.independentReviewPassed, false);
+        assert.strictEqual(itemOf(leadUnavailable.snapshot, "R8")?.status, "fail");
+        assert.strictEqual(itemOf(leadUnavailable.snapshot, "R1")?.status, "pass");
+        const openAfterLead = (leadUnavailable.snapshot?.findings ?? []).filter(
+          (finding) => finding.severity === "blocking" && finding.status === "open",
+        );
+        assert.lengthOf(openAfterLead, 1);
+
+        const leadPass = failureOf(yield* call(leadScope, reviewPass({ verdict: "pass" })));
+        assert.strictEqual(leadPass?.code, "invalid_request");
+
+        const reviewerUnavailable = resultOf(
+          yield* call(reviewerScope, reviewPass({ verdict: "unavailable", findings: [] })),
+        );
+        assert.strictEqual(reviewerUnavailable.snapshot?.reviewVerdict, "unavailable");
+        assert.strictEqual(reviewerUnavailable.snapshot?.independentReviewPassed, false);
+        assert.lengthOf(
+          (reviewerUnavailable.snapshot?.findings ?? []).filter(
+            (finding) => finding.severity === "blocking" && finding.status === "open",
+          ),
+          1,
+        );
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-unavailable-review"))),
+  );
 });

@@ -125,6 +125,12 @@ export function TurnModelPartnerReport(props: { readonly report: ModelPartnerRep
             ) : null}
           </div>
 
+          {report.interventionCount === undefined ? null : (
+            <div data-partner-report-interventions="">
+              {m(msg("Interventions"))}: {report.interventionCount}
+            </div>
+          )}
+
           {report.acceptance === null ? (
             <div data-partner-report-acceptance="none">{m(msg("No acceptance record"))}</div>
           ) : (

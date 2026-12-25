@@ -346,3 +346,30 @@ describe("finding normalization never drops or lowers blockers", () => {
     ).not.toBeNull();
   });
 });
+
+describe("prototypeHash on snapshots", () => {
+  it("passes prototypeHash through buildSnapshot and never passes an unavailable review", () => {
+    const base = {
+      items: [item({ id: "R1", status: "pass", evidenceLevel: "L2" })],
+      findings: [],
+      reviewer,
+      updatedAt: "2026-12-25T00:00:00.000Z",
+    };
+    const snapshot = buildSnapshot({
+      ...base,
+      reviewVerdict: "unavailable",
+      prototypeNote: undefined,
+      prototypeHash: "abc123hash",
+    });
+    expect(snapshot?.prototypeHash).toBe("abc123hash");
+    expect(snapshot?.reviewVerdict).toBe("unavailable");
+    expect(snapshot?.independentReviewPassed).toBe(false);
+    const kept = buildSnapshot({
+      ...base,
+      reviewVerdict: undefined,
+      prototypeNote: undefined,
+      updatedAt: "2026-12-25T00:00:00.000Z",
+    });
+    expect(kept && "prototypeHash" in kept).toBe(false);
+  });
+});

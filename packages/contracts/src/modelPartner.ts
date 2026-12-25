@@ -4,6 +4,7 @@ import {
   EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
+  RunId,
   ThreadId,
   TrimmedNonEmptyString,
   TrimmedString,
@@ -214,6 +215,7 @@ export const ModelPartnerAcceptanceSnapshot = Schema.Struct({
   independentReviewPassed: Schema.Boolean,
   reviewVerdict: Schema.optionalKey(Schema.Literals(["pass", "changes_needed", "unavailable"])),
   prototypeNote: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(300))),
+  prototypeHash: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(128))),
   updatedAt: IsoDateTime,
   prototypeReview: Schema.optionalKey(ModelPartnerPrototypeReview),
 });
@@ -416,6 +418,22 @@ export const ModelPartnerReport = Schema.Struct({
   totalCriteria: NonNegativeInt,
   uiVerifiedCriteria: NonNegativeInt,
   tokens: ModelPartnerReportUsage,
+  interventionCount: Schema.optionalKey(NonNegativeInt),
   costUsd: Schema.NullOr(Schema.Number),
 });
 export type ModelPartnerReport = typeof ModelPartnerReport.Type;
+
+export const ModelPartnerReportSummaryInput = Schema.Struct({
+  threadId: ThreadId,
+  anchorRunId: Schema.optionalKey(RunId),
+});
+export type ModelPartnerReportSummaryInput = typeof ModelPartnerReportSummaryInput.Type;
+
+export const ModelPartnerReportSummaryResult = Schema.Struct({
+  threadId: ThreadId,
+  anchorRunId: Schema.NullOr(RunId),
+  active: Schema.Boolean,
+  interventionCount: NonNegativeInt,
+  tokens: ModelPartnerReportUsage,
+});
+export type ModelPartnerReportSummaryResult = typeof ModelPartnerReportSummaryResult.Type;

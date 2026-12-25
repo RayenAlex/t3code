@@ -239,6 +239,7 @@ import {
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
 import { ModelPartnerControlError } from "@t3tools/contracts/modelPartner";
 import * as ModelPartnerTaskService from "./orchestration-v2/ModelPartnerTaskService.ts";
+import * as ModelPartnerReportService from "./orchestration-v2/ModelPartnerReportService.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
@@ -4119,6 +4120,7 @@ export const layerWsRpc = (
         const sessions = yield* SessionStore.SessionStore;
         const projectMemory = yield* ProjectMemoryService.ProjectMemoryService;
         const partnerTasks = yield* ModelPartnerTaskService.ModelPartnerTaskService;
+        const partnerReportService = yield* ModelPartnerReportService.ModelPartnerReportService;
         const projectMemoryAccessPolicy =
           yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
         const callerScopes = new Set<AuthEnvironmentScope>(currentSession.scopes);
@@ -6241,6 +6243,17 @@ export const layerWsRpc = (
                     }),
               ),
             ),
+          [WS_METHODS.modelPartnerGetReportSummary]: (input) =>
+            partnerReportService.getSummary(input).pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "ModelPartnerControlError"
+                  ? cause
+                  : new ModelPartnerControlError({
+                      code: "invalid_action",
+                      message: cause.message,
+                    }),
+              ),
+            ),
           [WS_METHODS.modelPartnerIntervene]: (input) =>
             partnerTasks.intervene(input.threadId, input.action).pipe(
               Effect.mapError((cause) =>
@@ -6510,6 +6523,7 @@ export const layer = Layer.unwrap(
                       projectMemoryAccessPolicy,
                     ),
                     ModelPartnerTaskService.layer.pipe(Layer.provide(ProjectionStore.layer)),
+                    ModelPartnerReportService.layer.pipe(Layer.provide(ProjectionStore.layer)),
                     SourceControlDiscovery.layer.pipe(
                       Layer.provide(
                         SourceControlProviderRegistry.layer.pipe(

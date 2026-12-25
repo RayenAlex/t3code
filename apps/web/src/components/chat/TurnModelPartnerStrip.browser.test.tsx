@@ -478,3 +478,116 @@ it("shows the skip notice, disables buttons without permission, and hides withou
   expect(withoutHandler.container.querySelectorAll("[data-partner-intervention]").length).toBe(0);
   await expect.element(withoutHandler.getByText("Partner: Night shift")).toBeInTheDocument();
 });
+
+it("shows finding dimension tags for open findings and the prototype short hash", async () => {
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+        acceptance: {
+          items: [{ id: "R1", text: "Works", origin: "user", requiredLevel: "L1", status: "fail" }],
+          findings: [
+            {
+              summary: "Mismatch on copy",
+              severity: "blocking",
+              dimension: "requirements",
+              status: "open",
+            },
+            {
+              summary: "Button contrast",
+              severity: "non_blocking",
+              dimension: "visual",
+              status: "open",
+            },
+          ],
+          independentReviewPassed: false,
+          reviewVerdict: "changes_needed",
+          prototypeHash: "deadbeefcafebabe",
+          prototypeReview: {
+            verdict: "match",
+            mismatches: [],
+            checkedAt: "2026-12-25T07:00:00.000Z",
+          },
+          updatedAt: "2026-12-25T07:00:00.000Z",
+        },
+      },
+    }),
+  );
+
+  await expect.element(screen.getByText("Mismatch on copy")).toBeInTheDocument();
+  await expect.element(screen.getByText("Button contrast")).toBeInTheDocument();
+  expect(
+    document.querySelector('[data-partner-finding-dimension="requirements"]')?.textContent,
+  ).toBe("Requirements");
+  expect(document.querySelector('[data-partner-finding-dimension="visual"]')?.textContent).toBe(
+    "Visual",
+  );
+  expect(document.querySelector("[data-partner-prototype-hash]")?.textContent).toBe("#deadbeef");
+});
+
+it("prioritizes blocking findings ahead of suggestions and shows how many open findings are not listed", async () => {
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+        acceptance: {
+          items: [{ id: "R1", text: "Works", origin: "user", requiredLevel: "L1", status: "fail" }],
+          findings: [
+            { summary: "Nit one", severity: "non_blocking", dimension: "code", status: "open" },
+            { summary: "Nit two", severity: "non_blocking", dimension: "code", status: "open" },
+            { summary: "Nit three", severity: "non_blocking", dimension: "code", status: "open" },
+            {
+              summary: "Real blocker at the end",
+              severity: "blocking",
+              dimension: "code",
+              status: "open",
+            },
+          ],
+          independentReviewPassed: false,
+          reviewVerdict: "changes_needed",
+          updatedAt: "2026-12-25T07:00:00.000Z",
+        },
+      },
+    }),
+  );
+  await expect.element(screen.getByText("Real blocker at the end")).toBeInTheDocument();
+  await expect.element(screen.getByText("Nit one")).toBeInTheDocument();
+  await expect.element(screen.getByText("Nit two")).toBeInTheDocument();
+  expect(
+    document
+      .querySelector("[data-partner-more-findings]")
+      ?.getAttribute("data-partner-more-findings"),
+  ).toBe("1");
+  const items = Array.from(document.querySelectorAll('[data-partner-open-blockers="true"] li'));
+  expect(items[0]?.textContent).toContain("Real blocker at the end");
+});
+
+it("omits prototype hash badge when prototypeHash is absent", async () => {
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+        acceptance: {
+          items: [{ id: "R1", text: "Works", origin: "user", requiredLevel: "L1", status: "pass" }],
+          findings: [],
+          independentReviewPassed: true,
+          reviewVerdict: "pass",
+          prototypeReview: {
+            verdict: "match",
+            mismatches: [],
+            checkedAt: "2026-12-25T07:00:00.000Z",
+          },
+          updatedAt: "2026-12-25T07:00:00.000Z",
+        },
+      },
+    }),
+  );
+  await expect.element(screen.getByText("Prototype match")).toBeInTheDocument();
+  expect(document.querySelector("[data-partner-prototype-hash]")).toBeNull();
+});

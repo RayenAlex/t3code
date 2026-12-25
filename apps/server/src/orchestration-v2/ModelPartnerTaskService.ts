@@ -9,6 +9,7 @@ import {
   resolveModelPartnerPlanner,
   resolveModelPartnerPolicy,
   type ModelPartnerRoleTarget,
+  type ResolvedModelPartnerPolicy,
 } from "@t3tools/contracts/modelPartner";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
@@ -16,7 +17,7 @@ import type {
   OrchestrationV2AppThread,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
-import { isSameModelPartnerTarget } from "@t3tools/shared/model";
+import { isSameModelPartnerTarget, modelSelectionOptionsToRecord } from "@t3tools/shared/model";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -29,6 +30,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectionStore from "./ProjectionStore.ts";
 import { isActiveRun } from "./ThreadManagementService.ts";
+import { parseModelPartnerRateLimit } from "./modelPartnerRateLimit.ts";
 
 export class ModelPartnerBudgetExhausted extends Schema.TaggedError<ModelPartnerBudgetExhausted>()(
   "ModelPartnerBudgetExhausted",
@@ -81,11 +83,17 @@ export class ModelPartnerInterventionBlocked extends Schema.TaggedError<ModelPar
   }
 }
 
+export class ModelPartnerRateLimitBlocked extends Schema.TaggedError<ModelPartnerRateLimitBlocked>()(
+  "ModelPartnerRateLimitBlocked",
+  { policy: Schema.String, message: Schema.String },
+) {}
+
 export type ModelPartnerTaskError =
   | ModelPartnerBudgetExhausted
   | ModelPartnerTaskStoreError
   | ModelPartnerDelegationInFlight
-  | ModelPartnerInterventionBlocked;
+  | ModelPartnerInterventionBlocked
+  | ModelPartnerRateLimitBlocked;
 
 type PartnerThread = Pick<
   OrchestrationV2AppThread,
@@ -224,6 +232,8 @@ const MODEL_PARTNER_TASKS_KEEP_PER_THREAD = 20;
 /** Intervention log cap (`ModelPartnerControlState` enforces the same bound). */
 const MAX_CONTROL_INTERVENTIONS = 100;
 
+const MAX_RATE_LIMIT_CANDIDATES = 3;
+
 const applyControlAction = (
   previous: ModelPartnerControlState,
   action: ModelPartnerInterventionAction,
@@ -266,6 +276,82 @@ const withoutEntry = (state: TaskState, entryKey: string): TaskState => {
     reviewUsed: state.reviewUsed - (entry.purpose === "review" ? 1 : 0),
   };
 };
+
+const fallbackTargetDelegateJson = (
+  target: Extract<ModelPartnerRoleTarget, { readonly kind: "model" }>,
+): string => {
+  const options = modelSelectionOptionsToRecord(target.selection.options);
+  return JSON.stringify({
+    providerInstanceId: target.selection.instanceId,
+    model: target.selection.model,
+    ...(options === undefined ? {} : { options }),
+    ...(target.environmentId === undefined ? {} : { environmentId: target.environmentId }),
+  });
+};
+
+const rateLimitBlockError = (input: {
+  readonly policy: ResolvedModelPartnerPolicy;
+  readonly role: "implementation" | "review";
+  readonly resetAtMs: number | null;
+  readonly nowMs: number;
+}): ModelPartnerRateLimitBlocked | null => {
+  const roleLabel = input.role === "review" ? "reviewer" : "implementer";
+  const resetIso =
+    input.resetAtMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(input.resetAtMs));
+  const pauseMessage = (extra: string) =>
+    new ModelPartnerRateLimitBlocked({
+      policy: "pause",
+      message: `Partner rate limit hit on ${roleLabel} (policy: pause). ${extra}`,
+    });
+  switch (input.policy.unavailablePolicy) {
+    case "pause":
+      return pauseMessage(
+        `Pause automatic delegation and do not retry this model now. Report the rate limit and its reset time (${resetIso ?? "not stated"}) to the user and wait for the user's instruction.`,
+      );
+    case "wait": {
+      if (input.resetAtMs !== null && input.nowMs >= input.resetAtMs) return null;
+      if (input.resetAtMs === null || resetIso === null) {
+        return pauseMessage(
+          "(policy: wait degraded to pause) The rate limit error stated no reset time, so it falls back to pause. Do not retry this model now; report the limit to the user and wait for the user's instruction.",
+        );
+      }
+      return new ModelPartnerRateLimitBlocked({
+        policy: "wait",
+        message: `Partner rate limit hit on ${roleLabel} (policy: wait). Do not delegate to this model before its reset time ${resetIso}. Use schedule_task to create a one-time wake-up at or after ${resetIso} to resume this task, or do Lead work that does not depend on this model meanwhile.`,
+      });
+    }
+    case "lead":
+      return new ModelPartnerRateLimitBlocked({
+        policy: "lead",
+        message:
+          input.role === "review"
+            ? "Partner rate limit hit on reviewer (policy: lead). Do not delegate the limited reviewer again: report honestly that independent review could not run to completion, have the Lead inspect the changes itself before delivery, and never claim an independent review passed."
+            : "Partner rate limit hit on implementer (policy: lead). Do not delegate the limited implementer model again: the Lead model should implement the remaining code itself in this turn directly and tell the user.",
+      });
+    case "fallback": {
+      if (input.role === "review") {
+        return pauseMessage(
+          "(policy: fallback -> pause) The fallback model is configured only for implementation and cannot replace an independent reviewer. Pause review delegation, do not retry or substitute another model for review, and report the rate limit to the user.",
+        );
+      }
+      const fallback = input.policy.fallbackTarget;
+      if (fallback?.kind !== "model") {
+        return pauseMessage(
+          "(policy: fallback degraded to pause) No valid fallback model is configured, so this falls back to pause. Do not retry or substitute another model now; report the rate limit to the user and wait for their instruction.",
+        );
+      }
+      return new ModelPartnerRateLimitBlocked({
+        policy: "fallback",
+        message: `Partner rate limit hit on implementer (policy: fallback). Do not retry the limited implementer; delegate with role="implementation" to the configured fallback target=${fallbackTargetDelegateJson(fallback)} instead, and report that the fallback model was used.`,
+      });
+    }
+  }
+};
+
+const isoToEpochOrNull = (iso: string | null | undefined): number | null =>
+  iso == null || iso === ""
+    ? null
+    : Option.getOrNull(Option.map(DateTime.make(iso), DateTime.toEpochMillis));
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
@@ -406,6 +492,153 @@ const make = Effect.gen(function* () {
     return settled;
   });
 
+  const latestRateLimitFailureForRole = Effect.fn(
+    "ModelPartnerTaskService.latestRateLimitFailureForRole",
+  )(function* (
+    threadId: ThreadId,
+    entries: TaskState["entries"],
+    role: "implementation" | "review",
+    roleTarget: ModelPartnerRoleTarget,
+    leadSelection: ModelSelection | null,
+  ) {
+    if (roleTarget.kind !== "model") return null;
+    const target: Extract<ModelPartnerRoleTarget, { readonly kind: "model" }> = roleTarget;
+    const taskIds = Object.values(entries)
+      .filter(
+        (entry) =>
+          entry.state === "accepted" &&
+          entry.taskId !== null &&
+          (role === "review"
+            ? entry.purpose === "review"
+            : entry.purpose === "implement" || entry.purpose === "implementer_fix"),
+      )
+      .map((entry) => entry.taskId)
+      .filter((taskId): taskId is NodeId => taskId !== null)
+      .slice(-MAX_RATE_LIMIT_CANDIDATES)
+      .reverse();
+    if (taskIds.length === 0) return null;
+
+    const parentRecords = yield* projections.getThreadRecords(threadId, ["subagents"], {
+      subagentIds: taskIds,
+    });
+    const subagents = Array.isArray(parentRecords.subagents) ? parentRecords.subagents : [];
+    for (const taskId of taskIds) {
+      const task = subagents.find((candidate) => candidate.id === taskId);
+      if (task === undefined) continue;
+      const taskEnvId = task.remoteChild?.environmentId;
+      const sameModel =
+        task.modelSelection !== undefined
+          ? isSameModelPartnerTarget(
+              target,
+              {
+                kind: "model",
+                selection: task.modelSelection,
+                ...(taskEnvId === undefined ? {} : { environmentId: taskEnvId }),
+              },
+              leadSelection,
+            )
+          : task.model === target.selection.model &&
+            (taskEnvId === undefined || target.environmentId === taskEnvId);
+      if (!sameModel) continue;
+
+      if (task.childThreadId === null) {
+        if (task.status === "failed" || task.status === "cancelled") {
+          const eventMs =
+            task.completedAt != null
+              ? DateTime.toEpochMillis(task.completedAt)
+              : DateTime.toEpochMillis(task.updatedAt);
+          const fromResult = parseModelPartnerRateLimit(task.result, eventMs);
+          if (fromResult.isRateLimit) return { resetAtMs: fromResult.resetAtMs };
+        }
+        continue;
+      }
+
+      const child = yield* projections.getThreadRecords(task.childThreadId, [
+        "runs",
+        "turnItems",
+        "messages",
+      ]);
+      const runs = Array.isArray(child.runs) ? child.runs : [];
+      const orderedRuns = [...runs].sort((a, b) => b.ordinal - a.ordinal);
+      const lastCompletedOrdinal = orderedRuns.reduce(
+        (max, run) => (run.status === "completed" ? Math.max(max, run.ordinal) : max),
+        Number.NEGATIVE_INFINITY,
+      );
+      // Only failures after the last successful completion can still be an active limit.
+      const activeFailedRuns = orderedRuns
+        .filter(
+          (run) =>
+            run.ordinal > lastCompletedOrdinal &&
+            (run.status === "failed" || run.status === "cancelled"),
+        )
+        .slice(0, 5);
+      const activeFailedRunIds = new Set(activeFailedRuns.map((run) => run.id));
+      const taskFailed = task.status === "failed" || task.status === "cancelled";
+      if (activeFailedRunIds.size === 0) {
+        if (lastCompletedOrdinal !== Number.NEGATIVE_INFINITY) continue;
+        if (!taskFailed) continue;
+      }
+
+      // Structured provider errors first: they carry exact resetAt and the failure timestamp.
+      const errorItems = (Array.isArray(child.turnItems) ? child.turnItems : [])
+        .filter(
+          (item) =>
+            item.type === "error" && item.runId !== null && activeFailedRunIds.has(item.runId),
+        )
+        .sort((a, b) => b.ordinal - a.ordinal)
+        .slice(0, 3);
+      for (const item of errorItems) {
+        const code = item.failure.code ?? "";
+        const eventMs =
+          item.completedAt != null
+            ? DateTime.toEpochMillis(item.completedAt)
+            : item.startedAt != null
+              ? DateTime.toEpochMillis(item.startedAt)
+              : DateTime.toEpochMillis(item.updatedAt);
+        const parsed = parseModelPartnerRateLimit(`${code} ${item.failure.message}`, eventMs);
+        if (parsed.isRateLimit) {
+          return { resetAtMs: parsed.resetAtMs ?? isoToEpochOrNull(item.failure.resetAt) };
+        }
+      }
+
+      // Assistant messages from those failed runs; never user task descriptions.
+      const failureMessages = (Array.isArray(child.messages) ? child.messages : [])
+        .filter(
+          (message) =>
+            message.role === "assistant" &&
+            message.runId !== null &&
+            activeFailedRunIds.has(message.runId),
+        )
+        .sort((a, b) => DateTime.toEpochMillis(b.createdAt) - DateTime.toEpochMillis(a.createdAt))
+        .slice(0, 5);
+      for (const message of failureMessages) {
+        const parsed = parseModelPartnerRateLimit(
+          message.text,
+          DateTime.toEpochMillis(message.createdAt),
+        );
+        if (parsed.isRateLimit) return { resetAtMs: parsed.resetAtMs };
+      }
+
+      // Last resort: task.result only when it was written no earlier than the latest active failure.
+      const resultEventMs =
+        task.completedAt != null
+          ? DateTime.toEpochMillis(task.completedAt)
+          : DateTime.toEpochMillis(task.updatedAt);
+      const latestFailureMs = activeFailedRuns.reduce((max, run) => {
+        const at =
+          run.completedAt != null
+            ? DateTime.toEpochMillis(run.completedAt)
+            : DateTime.toEpochMillis(run.requestedAt);
+        return Math.max(max, at);
+      }, Number.NEGATIVE_INFINITY);
+      if (resultEventMs >= latestFailureMs) {
+        const fromResult = parseModelPartnerRateLimit(task.result, resultEventMs);
+        if (fromResult.isRateLimit) return { resetAtMs: fromResult.resetAtMs };
+      }
+    }
+    return null;
+  }, Effect.mapError(storeError));
+
   const updateReserved = Effect.fn("ModelPartnerTaskService.updateReserved")(function* (
     partnerTaskId: string,
     entryKey: string,
@@ -524,6 +757,33 @@ const make = Effect.gen(function* () {
                 ? "implementer_fix"
                 : "implement"
               : matched;
+          const roleTarget = matched === "review" ? partner.reviewer : partner.implementer;
+          if (
+            input.partnerInitiated !== false &&
+            (matched === "implementation" || matched === "review") &&
+            roleTarget !== null &&
+            roleTarget.kind === "model" &&
+            input.target !== undefined &&
+            isSameModelPartnerTarget(roleTarget, input.target, input.leadSelection)
+          ) {
+            const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+            const failure = yield* latestRateLimitFailureForRole(
+              threadId,
+              state.entries,
+              matched,
+              roleTarget,
+              input.leadSelection,
+            );
+            if (failure !== null) {
+              const blocked = rateLimitBlockError({
+                policy: resolveModelPartnerPolicy(partner),
+                role: matched,
+                resetAtMs: failure.resetAtMs,
+                nowMs,
+              });
+              if (blocked !== null) return yield* blocked;
+            }
+          }
           // A preset without a policy keeps its reviews unlimited.
           const reviewLimit = resolveModelPartnerPolicy(partner).maxReviewRounds;
           const effectiveMaxFix = partner.maxFixRounds + (state.control?.bonusFixBudget ?? 0);

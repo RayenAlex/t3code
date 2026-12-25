@@ -17,7 +17,11 @@ import { Fragment, type ReactNode } from "react";
 import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
-import { type ModelPartnerCatalog, modelPartnerSummary } from "./modelPartner.logic";
+import {
+  type ModelPartnerCatalog,
+  MODEL_PARTNER_REVIEW_DIMENSION_LABELS,
+  modelPartnerSummary,
+} from "./modelPartner.logic";
 import { TurnModelPartnerReport } from "./TurnModelPartnerReport";
 import type { TurnModelPartnerState, TurnPartnerNotice } from "./turnModelPartner.logic";
 
@@ -131,6 +135,9 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
   const openBlockers = acceptance.findings.filter(
     (finding) => finding.severity === "blocking" && finding.status === "open",
   );
+  const openFindings = acceptance.findings
+    .filter((finding) => finding.status === "open")
+    .toSorted((a, b) => Number(b.severity === "blocking") - Number(a.severity === "blocking"));
   const passed = acceptance.independentReviewPassed;
   const unmet =
     !passed &&
@@ -202,25 +209,74 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
           ))}
         </ul>
       ) : null}
-      {openBlockers.length > 0 ? (
-        <div className="text-warning-foreground" data-partner-open-blockers="true">
-          {openBlockers.map((finding) => finding.summary).join("; ")}
+      {openFindings.length > 0 ? (
+        <div className="grid gap-0.5 text-2xs" data-partner-open-blockers="true">
+          <ul className="grid gap-0.5">
+            {openFindings.slice(0, 3).map((finding) => (
+              <li
+                key={`${finding.dimension}:${finding.summary}`}
+                className="flex min-w-0 items-center gap-1.5"
+              >
+                <span
+                  className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground"
+                  data-partner-finding-dimension={finding.dimension}
+                >
+                  {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[finding.dimension])}
+                </span>
+                <span
+                  className={
+                    finding.severity === "blocking"
+                      ? "min-w-0 truncate text-warning-foreground"
+                      : "min-w-0 truncate text-muted-foreground"
+                  }
+                >
+                  {finding.summary}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {openFindings.length > 3 ? (
+            <div
+              className="text-3xs text-muted-foreground"
+              data-partner-more-findings={openFindings.length - 3}
+            >
+              {m(msg`And ${{ count: openFindings.length - 3 }} more open findings`)}
+            </div>
+          ) : null}
         </div>
       ) : null}
+      {acceptance.prototypeReview !== undefined || acceptance.prototypeHash === undefined ? null : (
+        <div
+          className="border-t border-border/40 pt-1 text-2xs text-muted-foreground"
+          data-partner-prototype-hash={acceptance.prototypeHash.slice(0, 8)}
+        >
+          #{acceptance.prototypeHash.slice(0, 8)}
+        </div>
+      )}
       {acceptance.prototypeReview === undefined ? null : (
         <div
           className="grid min-w-0 gap-0.5 border-t border-border/40 pt-1"
           data-partner-prototype-verdict={acceptance.prototypeReview.verdict}
         >
-          <span
-            className={
-              acceptance.prototypeReview.verdict === "major_mismatch"
-                ? "font-medium text-warning-foreground"
-                : "text-foreground/80"
-            }
-          >
-            {m(PROTOTYPE_VERDICT_LABELS[acceptance.prototypeReview.verdict])}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={
+                acceptance.prototypeReview.verdict === "major_mismatch"
+                  ? "font-medium text-warning-foreground"
+                  : "text-foreground/80"
+              }
+            >
+              {m(PROTOTYPE_VERDICT_LABELS[acceptance.prototypeReview.verdict])}
+            </span>
+            {acceptance.prototypeHash === undefined ? null : (
+              <span
+                className="text-2xs text-muted-foreground"
+                data-partner-prototype-hash={acceptance.prototypeHash.slice(0, 8)}
+              >
+                #{acceptance.prototypeHash.slice(0, 8)}
+              </span>
+            )}
+          </div>
           {acceptance.prototypeReview.mismatches.length > 0 ? (
             <ul className="grid min-w-0 gap-0.5 text-2xs text-muted-foreground">
               {acceptance.prototypeReview.mismatches.slice(0, 3).map((mismatch) => (

@@ -128,6 +128,26 @@ const make = Effect.gen(function* () {
       Effect.asVoid,
       Effect.mapError((cause) => new ModelPartnerAcceptanceStoreError({ cause })),
     );
+    // Housekeeping keeps at most the 20 most recent requests per thread; it must not fail the save.
+    yield* sql`
+      DELETE FROM model_partner_acceptance
+      WHERE thread_id = ${input.threadId}
+        AND acceptance_id <> ${`${input.threadId}:${input.anchorRunId}`}
+        AND acceptance_id NOT IN (
+          SELECT acceptance_id FROM model_partner_acceptance
+          WHERE thread_id = ${input.threadId}
+          ORDER BY updated_at DESC, acceptance_id DESC
+          LIMIT 20
+        )
+    `.pipe(
+      Effect.asVoid,
+      Effect.catchCause((cause) =>
+        Effect.logWarning("model-partner-acceptance.prune-failed", {
+          threadId: input.threadId,
+          cause,
+        }),
+      ),
+    );
     return { partnerTaskId, snapshot: input.snapshot };
   });
 

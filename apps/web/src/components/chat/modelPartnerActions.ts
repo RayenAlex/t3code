@@ -6,13 +6,14 @@ import {
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
 import { modelPartnerBindingsEqual } from "@t3tools/shared/model";
-import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ModelPartnerPresetId,
   type ModelPartnerControlState,
   type ModelPartnerGetControlResult,
   type ModelPartnerInterventionAction,
   type ModelPartnerPreset,
+  type ModelPartnerReportSummaryResult,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
@@ -616,6 +617,186 @@ export function partnerControlSnapshotReader(
     read = () => readPartnerControlSnapshot(environmentId, threadId);
     partnerControlGetFns.set(memoKey, read);
     trimStoreMaps(memoKey);
+  }
+  return read;
+}
+
+export const getModelPartnerReportSummaryCommand = createEnvironmentRpcCommand(
+  connectionAtomRuntime,
+  {
+    label: "get-model-partner-report-summary",
+    tag: WS_METHODS.modelPartnerGetReportSummary,
+  },
+);
+
+export function fetchModelPartnerReportSummary(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly anchorRunId?: RunId;
+}): Promise<ModelPartnerReportSummaryResult | null> {
+  return runAtomCommand(
+    input.registry,
+    getModelPartnerReportSummaryCommand,
+    {
+      environmentId: input.environmentId,
+      input: {
+        threadId: input.threadId,
+        ...(input.anchorRunId === undefined ? {} : { anchorRunId: input.anchorRunId }),
+      },
+    },
+    { label: "get model partner report summary", reportFailure: false },
+  ).then((result) => (result._tag === "Success" ? result.value : null));
+}
+
+type ReportSummarySubscribe = (onStoreChange: () => void) => () => void;
+type ReportSummaryGetSnapshot = () => ModelPartnerReportSummaryResult | null;
+
+const REPORT_SUMMARY_CACHE_MAX_KEYS = 50;
+const REPORT_SUMMARY_POLL_MS = 8_000;
+const reportSummaryCache = new Map<string, ModelPartnerReportSummaryResult | null>();
+const reportSummaryListeners = new Map<string, Set<() => void>>();
+const reportSummaryInflight = new Map<
+  string,
+  { readonly seq: number; readonly promise: Promise<ModelPartnerReportSummaryResult | null> }
+>();
+const reportSummaryLatestSeq = new Map<string, number>();
+let reportSummaryNextSeq = 0;
+const reportSummaryTimers = new Map<string, ReturnType<typeof setInterval>>();
+const reportSummarySubscribeFns = new Map<string, ReportSummarySubscribe>();
+const reportSummaryGetFns = new Map<string, ReportSummaryGetSnapshot>();
+
+function reportSummaryCacheKey(environmentId: EnvironmentId, threadId: ThreadId): string {
+  return `${environmentId}:${threadId}`;
+}
+
+function trimReportSummaryStores(): void {
+  for (const key of reportSummaryCache.keys()) {
+    if (reportSummaryCache.size <= REPORT_SUMMARY_CACHE_MAX_KEYS) break;
+    if (!reportSummaryListeners.has(key)) reportSummaryCache.delete(key);
+  }
+  for (const map of [reportSummarySubscribeFns, reportSummaryGetFns]) {
+    for (const key of map.keys()) {
+      if (map.size <= REPORT_SUMMARY_CACHE_MAX_KEYS * 2) break;
+      if (!reportSummaryListeners.has(key.split(":").slice(0, 2).join(":"))) map.delete(key);
+    }
+  }
+  for (const key of reportSummaryLatestSeq.keys()) {
+    if (reportSummaryLatestSeq.size <= REPORT_SUMMARY_CACHE_MAX_KEYS * 2) break;
+    if (!reportSummaryListeners.has(key) && !reportSummaryCache.has(key)) {
+      reportSummaryLatestSeq.delete(key);
+    }
+  }
+}
+
+function writeReportSummaryCache(key: string, value: ModelPartnerReportSummaryResult | null): void {
+  reportSummaryCache.delete(key);
+  reportSummaryCache.set(key, value);
+  trimReportSummaryStores();
+  for (const listener of reportSummaryListeners.get(key) ?? []) listener();
+}
+
+function pullReportSummaryFromServer(
+  ctx: StoreContext & { readonly anchorRunId: RunId | null },
+  forceNew: boolean,
+): Promise<ModelPartnerReportSummaryResult | null> {
+  const key = reportSummaryCacheKey(ctx.environmentId, ctx.threadId);
+  const inflightKey = `${key}:${ctx.anchorRunId ?? "all"}`;
+  const existing = reportSummaryInflight.get(inflightKey);
+  if (
+    !forceNew &&
+    existing !== undefined &&
+    existing.seq === (reportSummaryLatestSeq.get(key) ?? 0)
+  ) {
+    return existing.promise;
+  }
+  reportSummaryNextSeq += 1;
+  const seq = reportSummaryNextSeq;
+  reportSummaryLatestSeq.set(key, seq);
+  const pending: Promise<ModelPartnerReportSummaryResult | null> = fetchModelPartnerReportSummary({
+    registry: ctx.registry,
+    environmentId: ctx.environmentId,
+    threadId: ctx.threadId,
+    ...(ctx.anchorRunId === null ? {} : { anchorRunId: ctx.anchorRunId }),
+  })
+    .then((result) => {
+      if (reportSummaryLatestSeq.get(key) === seq) {
+        writeReportSummaryCache(key, result);
+      }
+      return result;
+    })
+    .finally(() => {
+      if (reportSummaryInflight.get(inflightKey)?.promise === pending) {
+        reportSummaryInflight.delete(inflightKey);
+      }
+    });
+  reportSummaryInflight.set(inflightKey, { seq, promise: pending });
+  return pending;
+}
+
+function clearReportSummaryTimer(key: string): void {
+  const timer = reportSummaryTimers.get(key);
+  if (timer !== undefined) clearInterval(timer);
+  reportSummaryTimers.delete(key);
+}
+
+export function reportSummarySubscriber(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+  enabled: boolean,
+  anchorRunId: RunId | null,
+): ReportSummarySubscribe {
+  const baseKey = threadId === null ? "none" : reportSummaryCacheKey(environmentId, threadId);
+  const memoKey = `${baseKey}:${enabled}:${anchorRunId ?? "none"}`;
+  let subscribe = reportSummarySubscribeFns.get(memoKey);
+  if (subscribe === undefined) {
+    subscribe = (onStoreChange) => {
+      if (!enabled || threadId === null) return () => {};
+      const listeners = reportSummaryListeners.get(baseKey) ?? new Set<() => void>();
+      reportSummaryListeners.set(baseKey, listeners);
+      listeners.add(onStoreChange);
+      const ctx = { registry, environmentId, threadId, anchorRunId };
+      void pullReportSummaryFromServer(ctx, true);
+      if (!reportSummaryTimers.has(baseKey)) {
+        reportSummaryTimers.set(
+          baseKey,
+          setInterval(() => {
+            if ((reportSummaryListeners.get(baseKey)?.size ?? 0) === 0) {
+              clearReportSummaryTimer(baseKey);
+              return;
+            }
+            void pullReportSummaryFromServer(ctx, false);
+          }, REPORT_SUMMARY_POLL_MS),
+        );
+      }
+      return () => {
+        listeners.delete(onStoreChange);
+        if (listeners.size === 0) {
+          reportSummaryListeners.delete(baseKey);
+          clearReportSummaryTimer(baseKey);
+        }
+      };
+    };
+    reportSummarySubscribeFns.set(memoKey, subscribe);
+    trimReportSummaryStores();
+  }
+  return subscribe;
+}
+
+export function reportSummaryReader(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): ReportSummaryGetSnapshot {
+  const memoKey = threadId === null ? "none" : reportSummaryCacheKey(environmentId, threadId);
+  let read = reportSummaryGetFns.get(memoKey);
+  if (read === undefined) {
+    read = () =>
+      threadId === null
+        ? null
+        : (reportSummaryCache.get(reportSummaryCacheKey(environmentId, threadId)) ?? null);
+    reportSummaryGetFns.set(memoKey, read);
+    trimReportSummaryStores();
   }
   return read;
 }

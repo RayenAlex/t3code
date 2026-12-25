@@ -482,6 +482,10 @@ export function buildModelPartnerTurnContext(input: {
       budget.planningPolicy === "smart"
         ? "Fixes that keep failing and cross-module, migration or permission work warrant it too."
         : undefined;
+    const rateLimitPolicyNote =
+      partner.policy?.unavailablePolicy === undefined
+        ? undefined
+        : "After a role model hits a rate limit, follow unavailablePolicy and the server error recovery guidance instead of retrying that role blindly.";
     const unavailableNote = modelPartnerUnavailablePolicyNote(partner);
     const prototypeVisualNote = budget.reviewDimensions.includes("visual")
       ? PROTOTYPE_VISUAL_NOTE
@@ -490,6 +494,9 @@ export function buildModelPartnerTurnContext(input: {
       // What a turn can least do without comes first: long model ids leave less room than all of
       // these need, so they drop in this order rather than the name and focus note, or the turn.
       planExtraNote === undefined ? undefined : { at: 0, kind: "sentence", text: planExtraNote },
+      rateLimitPolicyNote === undefined
+        ? undefined
+        : { at: 3, kind: "sentence", text: rateLimitPolicyNote },
       dimensionNote === undefined ? undefined : { at: 2, kind: "clauses", text: dimensionNote },
       prototypeVisualNote === undefined
         ? undefined

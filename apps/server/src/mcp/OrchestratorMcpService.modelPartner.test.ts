@@ -413,6 +413,73 @@ const remoteBox = (instanceId: ProviderInstanceId, model: string) => {
 
 describe("OrchestratorMcpService delegate_task with a model partner", () => {
   it.effect(
+    "surfaces a partner rate-limit block as orchestration_error with its guidance and still exempts user-requested tasks",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("thread:partner-rate-limit-mcp");
+        yield* startThread(
+          orchestrator,
+          threadId,
+          partner({ policy: { unavailablePolicy: "pause" } }),
+        );
+
+        const first = yield* delegate(service, threadId, {
+          task: "Implement the first module.",
+          role: "implementation",
+          target: implementerTarget,
+          clientRequestId: "rl-impl-1",
+        });
+        assert.isDefined(first.taskId);
+        const taskId = first.taskId!;
+        const stateBefore = (yield* stored(threadId))[0];
+        assert.isDefined(stateBefore);
+
+        const sqlUpdate = yield* sql`
+          UPDATE orchestration_v2_projection_subagents
+          SET status = 'failed',
+              payload_json = json_set(
+                payload_json,
+                '$.status', 'failed',
+                '$.result', '1308 已达到 5 小时的使用上限，请稍后重试。'
+              )
+          WHERE subagent_id = ${taskId}
+          RETURNING subagent_id AS "subagentId"
+        `.pipe(Effect.orDie);
+        assert.lengthOf(sqlUpdate, 1);
+
+        const blocked = yield* delegate(service, threadId, {
+          task: "Retry on the limited implementer.",
+          role: "implementation",
+          target: implementerTarget,
+          clientRequestId: "rl-impl-blocked",
+        }).pipe(Effect.flip);
+        refused(blocked, "orchestration_error");
+        assert.include(blocked.message, "policy: pause");
+        assert.notInclude(blocked.message, "No task was delegated; do the work directly instead.");
+
+        const stateAfter = (yield* stored(threadId))[0];
+        assert.include(stateAfter, {
+          implementerFixUsed: stateBefore.implementerFixUsed,
+          reviewUsed: stateBefore.reviewUsed,
+        });
+        assert.strictEqual(Object.keys(stateAfter?.entries ?? {}).length, 1);
+
+        // Explicit user-asked delegation (partnerInitiated: false) is not held back by the policy.
+        const userAsked = yield* delegate(service, threadId, {
+          task: "User explicitly asked for this model.",
+          role: "implementation",
+          target: implementerTarget,
+          partnerInitiated: false,
+          clientRequestId: "rl-impl-user",
+        });
+        assert.isDefined(userAsked.taskId);
+      }).pipe(Effect.provide(layerEnvironment({ name: "partner-rate-limit-mcp" }))),
+  );
+
+  it.effect(
     "stamps first implementations and the review, then refuses a fix when none is allowed",
     () =>
       Effect.gen(function* () {

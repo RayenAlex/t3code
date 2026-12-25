@@ -50,7 +50,10 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
-import { buildManualReviewPrompt } from "@t3tools/client-runtime/state/models";
+import {
+  applyModelPartnerReportSummary,
+  buildManualReviewPrompt,
+} from "@t3tools/client-runtime/state/models";
 import { getCustomModelOptionsByInstance } from "../modelSelection";
 import { buildThreadRouteParams } from "../threadRoutes";
 import {
@@ -64,6 +67,8 @@ import {
   interveneModelPartnerCommand,
   partnerControlSnapshotReader,
   partnerControlSubscriber,
+  reportSummaryReader,
+  reportSummarySubscriber,
   runModelPartnerIntervention,
   saveModelPartnerPreset,
 } from "./chat/modelPartnerActions";
@@ -3296,6 +3301,28 @@ export default function ChatView(props: ChatViewProps) {
     partnerControlSnapshotReader(environmentId, activeThreadId),
     () => null,
   );
+  const reportSummary = useSyncExternalStore(
+    reportSummarySubscriber(
+      appAtomRegistry,
+      environmentId,
+      activeThreadId,
+      turnPartnerEligible && threadModelPartner !== null,
+      turnPartnerState.turnId,
+    ),
+    reportSummaryReader(environmentId, activeThreadId),
+    () => null,
+  );
+  const turnPartnerReportState =
+    turnPartnerState.report == null
+      ? turnPartnerState
+      : {
+          ...turnPartnerState,
+          report: applyModelPartnerReportSummary(
+            turnPartnerState.report,
+            reportSummary,
+            turnPartnerState.turnId,
+          ),
+        };
   const intervenePartner = useStableCallback((action: ModelPartnerInterventionAction) => {
     if (activeThreadId === null) return;
     void runModelPartnerIntervention({
@@ -3395,7 +3422,7 @@ export default function ChatView(props: ChatViewProps) {
     turnModelPartnerCatalog === null || (turnPartnerNoticeKind === null && partnerControl == null)
       ? []
       : turnModelPartnerBannerItems({
-          state: turnPartnerState,
+          state: turnPartnerReportState,
           notice: turnPartnerNoticeKind,
           partnerName: threadModelPartner?.name ?? null,
           control: partnerControl,
