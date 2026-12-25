@@ -22,6 +22,7 @@ import {
   formatModelSlugName,
   getProviderOptionCurrentValue,
   getProviderOptionDescriptors,
+  isSameModelPartnerTargetWithOptions,
   type ModelPartnerAvailability,
   type ModelPartnerRole,
   modelPartnerBindingsEqual,
@@ -30,11 +31,17 @@ import { resolveEffectiveModelPartnerPreset } from "@t3tools/shared/projectSetti
 import { EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderOptionChoice, ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
+  DEFAULT_MODEL_PARTNER_EXECUTION_PREFERENCE,
+  DEFAULT_MODEL_PARTNER_PLANNING_POLICY,
   isModelPartnerEligibleThread,
+  type ModelPartnerExecutionPreference,
   type ModelPartnerImplementationPolicy,
+  type ModelPartnerPlanningPolicy,
+  type ModelPartnerPolicy,
   type ModelPartnerPreset,
   type ModelPartnerReviewTrigger,
   type ModelPartnerRoleTarget,
+  RECOMMENDED_MODEL_PARTNER_POLICY,
   resolveModelPartnerImplementationPolicy,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
@@ -72,7 +79,7 @@ export const MODEL_PARTNER_IMPLEMENTATION_POLICY_DESCRIPTIONS: Record<
   string | Msg
 > = {
   smart: msg(
-    "Lead handles small 1–5 file edits directly; substantial work goes to the implementer.",
+    "Lead handles diagnosed small fixes and local tweaks; bounded work goes to the implementer.",
   ),
   always: msg("Delegate all code changes to the implementer."),
   manual: msg("Lead implements by default; delegates only when you ask."),
@@ -210,6 +217,132 @@ export function pickModelPartnerRoleTarget(
   if (sameRoleTargetIdentity(previous, next)) return previous;
   if (sameRoleTargetIdentity(preserved, next)) return preserved;
   return next;
+}
+
+/**
+ * Whether a role runs the lead's own model with the lead's own options. A planner or reviewer
+ * that does is the lead working in its own turn, not a separate model to call.
+ */
+export function modelPartnerTargetIsLead(
+  target: ModelPartnerRoleTarget,
+  leadSelection: ModelSelection | null,
+): boolean {
+  return (
+    target.kind === "lead" ||
+    (leadSelection !== null &&
+      isSameModelPartnerTargetWithOptions(target, ROLE_LEAD_TARGET, leadSelection))
+  );
+}
+
+export const MODEL_PARTNER_PLANNING_POLICY_LABELS: Record<
+  ModelPartnerPlanningPolicy,
+  string | Msg
+> = {
+  smart: msg({ context: "model partner planning policy" })`Smart`,
+  always: msg({ context: "model partner planning policy" })`Always`,
+  manual: msg({ context: "model partner planning policy" })`Manual`,
+};
+
+export const MODEL_PARTNER_EXECUTION_PREFERENCE_LABELS: Record<
+  ModelPartnerExecutionPreference,
+  string | Msg
+> = {
+  speed: msg({ context: "model partner execution preference" })`Speed`,
+  balanced: msg({ context: "model partner execution preference" })`Balanced`,
+  quota: msg({ context: "model partner execution preference" })`Quota`,
+};
+
+/** What each round limit of the policy may be set to; `null` in the form leaves it unset. */
+export const MODEL_PARTNER_LEAD_FIX_ROUND_CHOICES: ReadonlyArray<number> = [0, 1, 2, 3];
+export const MODEL_PARTNER_REVIEW_ROUND_CHOICES: ReadonlyArray<number> = [1, 2, 3, 4, 5, 6];
+export const MODEL_PARTNER_STALLED_ROUND_CHOICES: ReadonlyArray<number> = [1, 2, 3];
+
+/**
+ * The advanced policy as its editor holds it. A `null` limit is unset, which is what a preset
+ * saved before the policy has and the server reads as no limit.
+ */
+export interface ModelPartnerPolicyForm {
+  readonly planningPolicy: ModelPartnerPlanningPolicy;
+  readonly executionPreference: ModelPartnerExecutionPreference;
+  readonly maxLeadFixRounds: number | null;
+  readonly maxReviewRounds: number | null;
+  readonly maxStalledRounds: number | null;
+}
+
+export type ModelPartnerPolicyLimit = Extract<
+  keyof ModelPartnerPolicy,
+  "maxLeadFixRounds" | "maxReviewRounds" | "maxStalledRounds"
+>;
+
+function policyFormOf(policy: ModelPartnerPolicy | undefined): ModelPartnerPolicyForm {
+  return {
+    planningPolicy: policy?.planningPolicy ?? DEFAULT_MODEL_PARTNER_PLANNING_POLICY,
+    executionPreference: policy?.executionPreference ?? DEFAULT_MODEL_PARTNER_EXECUTION_PREFERENCE,
+    maxLeadFixRounds: policy?.maxLeadFixRounds ?? null,
+    maxReviewRounds: policy?.maxReviewRounds ?? null,
+    maxStalledRounds: policy?.maxStalledRounds ?? null,
+  };
+}
+
+/** Every limit unset and both choices on their default: what a preset saved before the policy runs with. */
+export const LEGACY_MODEL_PARTNER_POLICY_FORM: ModelPartnerPolicyForm = policyFormOf(undefined);
+
+/**
+ * What the editor starts from. A new preset takes the recommended round limits; one saved without
+ * a policy keeps every limit unset, as it ran before.
+ */
+export function parseModelPartnerPolicyForm(
+  initial: Pick<ModelPartnerPreset, "policy"> | null,
+): ModelPartnerPolicyForm {
+  return policyFormOf(initial === null ? RECOMMENDED_MODEL_PARTNER_POLICY : initial.policy);
+}
+
+/** The form on the recommended round limits, keeping the choices already made. */
+export function withRecommendedModelPartnerPolicyBudget(
+  form: ModelPartnerPolicyForm,
+): ModelPartnerPolicyForm {
+  return {
+    ...form,
+    maxLeadFixRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxLeadFixRounds ?? form.maxLeadFixRounds,
+    maxReviewRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxReviewRounds ?? form.maxReviewRounds,
+    maxStalledRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxStalledRounds ?? form.maxStalledRounds,
+  };
+}
+
+export function withModelPartnerPolicyLimit(
+  form: ModelPartnerPolicyForm,
+  limit: ModelPartnerPolicyLimit,
+  value: number | null,
+): ModelPartnerPolicyForm {
+  switch (limit) {
+    case "maxLeadFixRounds":
+      return { ...form, maxLeadFixRounds: value };
+    case "maxReviewRounds":
+      return { ...form, maxReviewRounds: value };
+    case "maxStalledRounds":
+      return { ...form, maxStalledRounds: value };
+  }
+}
+
+/**
+ * The policy to save. A choice on its default and an unset limit say what a policy left out
+ * already says, so a form with nothing else saves no policy at all.
+ */
+export function buildModelPartnerPolicy(
+  form: ModelPartnerPolicyForm,
+): ModelPartnerPolicy | undefined {
+  const policy: ModelPartnerPolicy = {
+    ...(form.planningPolicy === DEFAULT_MODEL_PARTNER_PLANNING_POLICY
+      ? {}
+      : { planningPolicy: form.planningPolicy }),
+    ...(form.executionPreference === DEFAULT_MODEL_PARTNER_EXECUTION_PREFERENCE
+      ? {}
+      : { executionPreference: form.executionPreference }),
+    ...(form.maxLeadFixRounds === null ? {} : { maxLeadFixRounds: form.maxLeadFixRounds }),
+    ...(form.maxReviewRounds === null ? {} : { maxReviewRounds: form.maxReviewRounds }),
+    ...(form.maxStalledRounds === null ? {} : { maxStalledRounds: form.maxStalledRounds }),
+  };
+  return Object.keys(policy).length === 0 ? undefined : policy;
 }
 
 type PartnerEligibleThread = Parameters<typeof isModelPartnerEligibleThread>[0];

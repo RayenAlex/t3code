@@ -1414,6 +1414,7 @@ export const layer: Layer.Layer<
         thread: projection.thread,
         hasT3Mcp: true,
         isGuestShared,
+        leadSelection: run.modelSelection,
         unavailableRoles: partnerAvailability?.missingRoles,
         unverifiedRoles: partnerAvailability?.unverifiedRoles,
       });

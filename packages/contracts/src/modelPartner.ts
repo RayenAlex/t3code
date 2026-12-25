@@ -43,6 +43,64 @@ export type ModelPartnerMaxFixRounds = typeof ModelPartnerMaxFixRounds.Type;
 export const ModelPartnerFocusNote = TrimmedString.check(Schema.isMaxLength(240));
 export type ModelPartnerFocusNote = typeof ModelPartnerFocusNote.Type;
 
+export const ModelPartnerPlanningPolicy = Schema.Literals(["smart", "always", "manual"]);
+export type ModelPartnerPlanningPolicy = typeof ModelPartnerPlanningPolicy.Type;
+
+export const ModelPartnerExecutionPreference = Schema.Literals(["speed", "balanced", "quota"]);
+export type ModelPartnerExecutionPreference = typeof ModelPartnerExecutionPreference.Type;
+
+const policyRounds = (minimum: number, maximum: number) =>
+  Schema.Int.check(Schema.isBetween({ minimum, maximum }));
+
+export const ModelPartnerPolicy = Schema.Struct({
+  planningPolicy: Schema.optionalKey(ModelPartnerPlanningPolicy),
+  executionPreference: Schema.optionalKey(ModelPartnerExecutionPreference),
+  maxLeadFixRounds: Schema.optionalKey(policyRounds(0, 3)),
+  maxReviewRounds: Schema.optionalKey(policyRounds(1, 6)),
+  maxStalledRounds: Schema.optionalKey(policyRounds(1, 3)),
+});
+export type ModelPartnerPolicy = typeof ModelPartnerPolicy.Type;
+
+export interface ResolvedModelPartnerPolicy {
+  readonly planningPolicy: ModelPartnerPlanningPolicy;
+  readonly executionPreference: ModelPartnerExecutionPreference;
+  readonly maxLeadFixRounds: number | null;
+  readonly maxReviewRounds: number | null;
+  readonly maxStalledRounds: number | null;
+}
+
+export const DEFAULT_MODEL_PARTNER_PLANNING_POLICY: ModelPartnerPlanningPolicy = "smart";
+export const DEFAULT_MODEL_PARTNER_EXECUTION_PREFERENCE: ModelPartnerExecutionPreference =
+  "balanced";
+
+export const RECOMMENDED_MODEL_PARTNER_POLICY: ModelPartnerPolicy = {
+  planningPolicy: "smart",
+  executionPreference: "balanced",
+  maxLeadFixRounds: 2,
+  maxReviewRounds: 4,
+  maxStalledRounds: 2,
+};
+
+/** Absent policy fields keep legacy review/takeover freedom; `maxFixRounds` still caps implementer fixes. */
+export const resolveModelPartnerPolicy = (partner: {
+  readonly policy?: ModelPartnerPolicy | undefined;
+}): ResolvedModelPartnerPolicy => ({
+  planningPolicy: partner.policy?.planningPolicy ?? DEFAULT_MODEL_PARTNER_PLANNING_POLICY,
+  executionPreference:
+    partner.policy?.executionPreference ?? DEFAULT_MODEL_PARTNER_EXECUTION_PREFERENCE,
+  maxLeadFixRounds: partner.policy?.maxLeadFixRounds ?? null,
+  maxReviewRounds: partner.policy?.maxReviewRounds ?? null,
+  maxStalledRounds: partner.policy?.maxStalledRounds ?? null,
+});
+
+export const ModelPartnerDelegationPurpose = Schema.Literals([
+  "plan",
+  "implement",
+  "implementer_fix",
+  "review",
+]);
+export type ModelPartnerDelegationPurpose = typeof ModelPartnerDelegationPurpose.Type;
+
 const ModelPartnerName = TrimmedNonEmptyString.check(Schema.isMaxLength(80));
 
 export const ModelPartnerPreset = Schema.Struct({
@@ -55,6 +113,7 @@ export const ModelPartnerPreset = Schema.Struct({
   reviewTrigger: ModelPartnerReviewTrigger,
   maxFixRounds: ModelPartnerMaxFixRounds,
   focusNote: Schema.optionalKey(ModelPartnerFocusNote),
+  policy: Schema.optionalKey(ModelPartnerPolicy),
   lastUsedAt: Schema.optionalKey(IsoDateTime),
 });
 export type ModelPartnerPreset = typeof ModelPartnerPreset.Type;
@@ -70,6 +129,7 @@ export const ThreadModelPartnerBinding = Schema.Struct({
   reviewTrigger: ModelPartnerReviewTrigger,
   maxFixRounds: ModelPartnerMaxFixRounds,
   focusNote: Schema.optionalKey(ModelPartnerFocusNote),
+  policy: Schema.optionalKey(ModelPartnerPolicy),
 });
 export type ThreadModelPartnerBinding = typeof ThreadModelPartnerBinding.Type;
 

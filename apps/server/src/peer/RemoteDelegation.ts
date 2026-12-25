@@ -10,7 +10,14 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import { canonicalJsonDigest } from "@t3tools/contracts/canonicalDigest";
 import type {
+  ModelPartnerDelegationPurpose,
+  ModelPartnerRoleTarget,
+} from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  OrchestrationV2AppThread,
   OrchestrationV2RemoteTaskChild,
+  OrchestrationV2Run,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import {
@@ -95,6 +102,22 @@ const RemoteCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   failureMode: "return",
 });
 
+/** What a delegation paid from its partner's budget, until its task is recorded here or is known never to have run. */
+export interface RemoteDelegationPartnerGate {
+  readonly partnerPurpose: ModelPartnerDelegationPurpose | undefined;
+  readonly confirm: (taskId: NodeId) => Effect.Effect<void>;
+  readonly release: Effect.Effect<void>;
+}
+
+export interface RemoteDelegationDelegateOptions {
+  /** Asked once the model that will run there is known and before the task starts: its failure stops the task. */
+  readonly gate?: (input: {
+    readonly parentThread: OrchestrationV2AppThread;
+    readonly parentRun: OrchestrationV2Run;
+    readonly resolvedTarget: ModelPartnerRoleTarget;
+  }) => Effect.Effect<RemoteDelegationPartnerGate | undefined, OrchestratorMcpFailure>;
+}
+
 /**
  * `delegate_task` to a linked environment. The task's child is an ordinary
  * thread there, launched through the link; the parent here records the task
@@ -111,6 +134,7 @@ export class RemoteDelegation extends Context.Service<
           readonly environmentId: EnvironmentId;
         };
       },
+      options?: RemoteDelegationDelegateOptions | undefined,
     ) => Effect.Effect<{ readonly taskId: NodeId }, OrchestratorMcpFailure>;
     /**
      * A `t3_thread_send` there that started or queued a run on the thread of
@@ -167,6 +191,12 @@ const isFinal = (error: OrchestratorMcpFailure) =>
   error.code === "capability_denied" ||
   error.code === "thread_not_found" ||
   error.code === "run_not_found";
+
+/** The command that records `delegate` on the parent, for a caller asking whether it was accepted. */
+export const delegateCommandId = (scope: Pick<ThreadScope, "requestNamespace">, key: string) =>
+  CommandId.make(
+    `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
+  );
 
 const make = Effect.gen(function* () {
   const followRetry = yield* FollowRetrySchedule;
@@ -283,7 +313,7 @@ const make = Effect.gen(function* () {
   });
 
   const delegate: RemoteDelegation["Service"]["delegate"] = Effect.fn("RemoteDelegation.delegate")(
-    function* (scope, input) {
+    function* (scope, input, gateOptions) {
       const parent = yield* threads
         .getThreadRecords(scope.thread.threadId, ["runs"], {
           runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
@@ -386,11 +416,25 @@ const make = Effect.gen(function* () {
       const key = input.clientRequestId ?? (yield* random.uuidV4());
       const task = taskPrompt(input);
       const title = input.title ?? parent.thread.title;
+      const selection: ModelSelection = {
+        instanceId,
+        model,
+        ...(options === undefined ? {} : { options }),
+      };
+      // Asked before the task starts, so a refusal here leaves nothing running there.
+      const gate =
+        gateOptions?.gate === undefined
+          ? undefined
+          : yield* gateOptions.gate({
+              parentThread: parent.thread,
+              parentRun,
+              resolvedTarget: { kind: "model", selection, environmentId: target.environmentId },
+            });
       const launched = yield* forwarding
         .call(scope, ProjectToolkit.tools.t3_thread_launch, target.environmentId, {
           projectId,
           title,
-          modelSelection: { instanceId, model, ...(options === undefined ? {} : { options }) },
+          modelSelection: selection,
           ...(runtimeMode === undefined ? {} : { runtimeMode }),
           ...(interactionMode === undefined ? {} : { interactionMode }),
           // A remote worktree branches from the peer project's default branch, fetching only its configured remote.
@@ -409,6 +453,8 @@ const make = Effect.gen(function* () {
           },
         })
         .pipe(
+          // The task never started there, so whatever it reserved is owed back.
+          Effect.onError(() => gate?.release ?? Effect.void),
           Effect.catchIf(
             (error) =>
               input.isolation === "worktree" &&
@@ -426,9 +472,7 @@ const make = Effect.gen(function* () {
         Effect.map(Option.getOrUndefined),
         Effect.orElseSucceed(() => undefined),
       );
-      const commandId = CommandId.make(
-        `command:mcp:${encodeURIComponent(scope.requestNamespace)}:remote-delegate:${encodeURIComponent(key)}`,
-      );
+      const commandId = delegateCommandId(scope, key);
       const remoteChild: OrchestrationV2RemoteTaskChild = {
         environmentId: target.environmentId,
         threadId: launched.threadId,
@@ -436,6 +480,8 @@ const make = Effect.gen(function* () {
         title,
         ...(launched.runId === null ? {} : { runId: launched.runId }),
       };
+      // A failed record stops a task that already ran there: its budget stays spent, so a record
+      // that keeps failing cannot relaunch the work for free.
       const recorded = yield* threads
         .dispatch({
           type: "delegated_task.remote.request",
@@ -446,6 +492,7 @@ const make = Effect.gen(function* () {
           task,
           ...(input.title === undefined ? {} : { title: input.title }),
           ...(input.role === undefined ? {} : { role: input.role }),
+          ...(gate?.partnerPurpose === undefined ? {} : { partnerPurpose: gate.partnerPurpose }),
           // The driver runs there; this side only labels the task with it.
           driver: ProviderDriverKind.make("remote"),
           modelSelection: launched.modelSelection,
@@ -496,6 +543,7 @@ const make = Effect.gen(function* () {
           message: "The delegated task was not recorded.",
         });
       }
+      yield* gate?.confirm(taskId) ?? Effect.void;
       yield* followOne(scope.thread.threadId, taskId).pipe(Effect.forkIn(followers));
       return { taskId };
     },

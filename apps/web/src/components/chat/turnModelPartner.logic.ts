@@ -2,9 +2,11 @@ import {
   deriveTurnPartnerProgress,
   detectSavablePartnerFromTurn,
   latestUserTurnRunIds,
+  partnerTurnActivity,
   partnerTurnHasCodeChanges,
   partnerTurnSubagentsOf,
   type ModelPartnerTurnStep,
+  type PartnerTurnActivity,
   type PartnerTurnSubagent,
   type ThreadStructure,
 } from "@t3tools/client-runtime/state/models";
@@ -47,6 +49,8 @@ export interface TurnPartnerSource {
   /** The tasks the turn delegated, in the order they were asked for. */
   readonly subagents: ReadonlyArray<PartnerTurnSubagent>;
   readonly hasCodeChanges: boolean;
+  /** The turn's review and file-change rows in order, for locating the partner's review. */
+  readonly turnActivity: ReadonlyArray<PartnerTurnActivity>;
 }
 
 /**
@@ -71,6 +75,7 @@ export function deriveTurnPartnerSource(
     turnId,
     subagents: partnerTurnSubagentsOf(projection.subagents, runIds),
     hasCodeChanges: partnerTurnHasCodeChanges(projection.turnItems, runIds),
+    turnActivity: partnerTurnActivity(projection.turnItems, runIds),
   };
 }
 
@@ -97,7 +102,7 @@ export function turnPartnerStateFromSource(
   },
 ): TurnModelPartnerState {
   if (source === null) return NO_TURN_PARTNER_STATE;
-  const { subagents, hasCodeChanges } = source;
+  const { subagents, hasCodeChanges, turnActivity } = source;
   const { steps, needsManualReviewFallback, canRequestManualReview } = deriveTurnPartnerProgress({
     activePartner: input.activePartner,
     subagents,
@@ -105,6 +110,7 @@ export function turnPartnerStateFromSource(
     isTurnRunning: input.isTurnRunning,
     // Tells a review by the thread's own model apart from one the partner's reviewer ran.
     leadSelection: input.leadSelection,
+    turnActivity,
   });
   return {
     turnId: source.turnId,

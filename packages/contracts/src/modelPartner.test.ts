@@ -15,8 +15,10 @@ import {
   isModelPartnerEligibleThread,
   ModelPartnerImplementationPolicy,
   ModelPartnerPreset,
+  RECOMMENDED_MODEL_PARTNER_POLICY,
   resolveModelPartnerImplementationPolicy,
   resolveModelPartnerPlanner,
+  resolveModelPartnerPolicy,
   ThreadModelPartnerBinding,
   toThreadModelPartnerBinding,
 } from "./modelPartner.ts";
@@ -276,5 +278,53 @@ describe("model partner on the orchestration wire", () => {
       ...dispatch,
       modelPartner: null,
     });
+  });
+});
+
+describe("ModelPartnerPolicy", () => {
+  it("keeps legacy bindings uncapped for reviews and lead fixes while resolving defaults", () => {
+    const binding = decodeBinding({ ...validPreset, presetId: null });
+    expect(resolveModelPartnerPolicy(binding)).toEqual({
+      planningPolicy: "smart",
+      executionPreference: "balanced",
+      maxLeadFixRounds: null,
+      maxReviewRounds: null,
+      maxStalledRounds: null,
+    });
+  });
+
+  it("round-trips policy through preset to binding snapshot", () => {
+    const preset = decodePreset({ ...validPreset, policy: RECOMMENDED_MODEL_PARTNER_POLICY });
+    const binding = toThreadModelPartnerBinding(preset);
+    expect(binding.policy).toEqual(RECOMMENDED_MODEL_PARTNER_POLICY);
+    expect(resolveModelPartnerPolicy(binding)).toEqual(RECOMMENDED_MODEL_PARTNER_POLICY);
+  });
+
+  it("rejects out-of-range policy rounds", () => {
+    expect(() => decodePreset({ ...validPreset, policy: { maxReviewRounds: 0 } })).toThrow();
+    expect(() => decodePreset({ ...validPreset, policy: { maxReviewRounds: 7 } })).toThrow();
+    expect(() => decodePreset({ ...validPreset, policy: { maxLeadFixRounds: 4 } })).toThrow();
+    expect(() => decodePreset({ ...validPreset, maxFixRounds: 3 })).toThrow();
+  });
+});
+
+describe("ModelPartnerDelegationPurpose wire fields", () => {
+  it("decodes delegated_task.request with an optional partnerPurpose", () => {
+    const command = {
+      type: "delegated_task.request",
+      commandId: "cmd-partner-1",
+      createdBy: "agent",
+      creationSource: "mcp",
+      parentThreadId: "thread-1",
+      parentRunId: "run-1",
+      parentNodeId: "node-1",
+      task: "implement scoped change",
+      role: "implementation",
+      partnerPurpose: "implement",
+      modelSelection: selection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+    };
+    expect(decodeCommand(command)).toEqual(command);
   });
 });

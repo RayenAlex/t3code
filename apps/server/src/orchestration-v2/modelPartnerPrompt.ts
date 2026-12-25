@@ -2,11 +2,17 @@ import {
   isModelPartnerEligibleThread,
   resolveModelPartnerImplementationPolicy,
   resolveModelPartnerPlanner,
+  resolveModelPartnerPolicy,
+  type ModelPartnerExecutionPreference,
   type ModelPartnerImplementationPolicy,
+  type ModelPartnerPlanningPolicy,
   type ModelPartnerRoleTarget,
+  type ResolvedModelPartnerPolicy,
 } from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import {
+  isSameModelPartnerTargetWithOptions,
   modelSelectionOptionsToRecord,
   type ModelPartnerAvailability,
   type ModelPartnerMissingRole,
@@ -183,6 +189,75 @@ function formatReviewerLine(
   return `- Reviewer: delegate_task(role="review", target=${delegateTarget(reviewer)})`;
 }
 
+const PLAN_RULES: Record<ModelPartnerPlanningPolicy, string> = {
+  smart:
+    "Plan (smart): Q&A, UI prototypes and located local fixes stay with Lead; delegate Planner (read-only) for unresolved root cause or design disputes.",
+  always:
+    "Plan (always): delegate Planner (read-only) before substantive development; user instructions override.",
+  manual: "Plan (manual): delegate Planner only when the user asks; otherwise plan directly.",
+};
+
+const PREFERENCE_NOTES: Record<ModelPartnerExecutionPreference, string | undefined> = {
+  speed: "Speed first: fix directly once the cause is known; delegate only standalone chunks.",
+  balanced: undefined,
+  quota:
+    "Quota first: delegate delegable coding and accept longer waits; Lead keeps tiny residuals.",
+};
+
+/** The caps the policy sets, beside the fix rounds: `reviews`, `leadFix` and `stalled` name what each caps. */
+function reviewBudgetTags(budget: ResolvedModelPartnerPolicy): string {
+  return (
+    (budget.maxReviewRounds === null ? "" : `, reviews<=${budget.maxReviewRounds}`) +
+    (budget.maxLeadFixRounds === null ? "" : `, leadFix<=${budget.maxLeadFixRounds}`) +
+    (budget.maxStalledRounds === null ? "" : `, stalled<=${budget.maxStalledRounds}`)
+  );
+}
+
+/** The server refuses delegations past `fix` and `reviews`; `leadFix` and `stalled` bind the Lead's conduct. */
+function reviewBudgetNotes(budget: ResolvedModelPartnerPolicy): {
+  readonly enforced: string | undefined;
+  readonly conduct: string | undefined;
+} {
+  const conduct = [
+    ...(budget.maxLeadFixRounds === null
+      ? []
+      : [`Lead takes over small fixes for at most ${budget.maxLeadFixRounds} rounds`]),
+    ...(budget.maxStalledRounds === null
+      ? []
+      : [
+          `after ${budget.maxStalledRounds} stalled rounds on one issue, stop and report the remaining risk, never marking failing work accepted`,
+        ]),
+  ];
+  return {
+    enforced:
+      budget.maxReviewRounds === null
+        ? undefined
+        : "; the fix and review caps are server-enforced: never claim a review that did not run",
+    conduct: conduct.length === 0 ? undefined : `; ${conduct.join("; ")}`,
+  };
+}
+
+type Rules = ReadonlyArray<string>;
+
+/** A rule clause the byte budget can do without: `at` is the core rule it extends. */
+interface OptionalNote {
+  readonly at: number;
+  readonly text: string;
+  /** `clauses` continue the rule's last sentence; `sentence` starts another; `rule` stands before the last rule. */
+  readonly kind: "clauses" | "sentence" | "rule";
+}
+
+function extendRule(note: OptionalNote, rules: Rules): Rules {
+  if (note.kind === "rule") {
+    const last = rules.at(-1);
+    return last === undefined ? rules : [...rules.slice(0, -1), note.text, last];
+  }
+  return rules.map((rule, at) => {
+    if (at !== note.at) return rule;
+    return note.kind === "clauses" ? `${rule.slice(0, -1)}${note.text}.` : `${rule} ${note.text}`;
+  });
+}
+
 /**
  * The instructions a turn follows to run with a model partner, never longer than 1,800 bytes:
  * empty unless the thread is one a person drives with T3's own tools. Everything that comes from
@@ -203,6 +278,8 @@ export function buildModelPartnerTurnContext(input: {
   readonly isGuestShared: boolean;
   readonly unavailableRoles?: ModelPartnerAvailability["missingRoles"] | undefined;
   readonly unverifiedRoles?: ModelPartnerAvailability["unverifiedRoles"] | undefined;
+  /** The model this turn runs on, to tell a Planner that is that same model from an independent one. */
+  readonly leadSelection?: ModelSelection | undefined;
 }): ModelPartnerTurnContext {
   const partner = input.thread.modelPartner;
   if (
@@ -223,6 +300,7 @@ export function buildModelPartnerTurnContext(input: {
   const implementer = partner.implementer;
   const reviewer = partner.reviewer;
   const policy = resolveModelPartnerImplementationPolicy(partner);
+  const budget = resolveModelPartnerPolicy(partner);
   const plannerMissing = unavailableByRole.get("planner");
   const implementerMissing = unavailableByRole.get("implementer");
   const reviewerMissing = unavailableByRole.get("reviewer");
@@ -261,9 +339,28 @@ export function buildModelPartnerTurnContext(input: {
           `- Remote catalog unverified (${activeUnverifiedRoles.join(", ")}): check orchestrator_capabilities before delegating; do not substitute if unavailable.`,
         ]),
   ];
-  let rules: ReadonlyArray<string> = [];
+  const render = (preset: string, focus: string, rules: Rules) =>
+    [
+      `<t3_model_partner preset="${preset}">`,
+      ...settings,
+      ...(focus === "" ? [] : [`${FOCUS_LINE_PREFIX}${focus}`]),
+      ...(rules.length === 0
+        ? []
+        : ["Rules:", ...rules.map((rule, index) => `${index + 1}. ${rule}`)]),
+      "</t3_model_partner>",
+    ].join("\n");
+  let rules: Rules = [];
+  const plannerIsLead =
+    planner.kind === "model" &&
+    plannerMissing === undefined &&
+    input.leadSelection !== undefined &&
+    isSameModelPartnerTargetWithOptions(planner, { kind: "lead" }, input.leadSelection);
   if (planMode) {
-    if (planner.kind === "model" && plannerMissing === undefined) {
+    if (plannerIsLead) {
+      settings.unshift(
+        "Plan mode is active: plan directly without delegating implementation; Planner is this model.",
+      );
+    } else if (planner.kind === "model" && plannerMissing === undefined) {
       settings.unshift(
         'Plan mode is active: you may delegate read-only research (role="research") or architecture design (role="design") to Planner; never delegate implementation.',
       );
@@ -278,14 +375,21 @@ export function buildModelPartnerTurnContext(input: {
     }
   } else {
     if (reviewer !== null) {
-      settings.push(`- Review: ${partner.reviewTrigger}, fix<=${partner.maxFixRounds}`);
+      settings.push(
+        `- Review: ${partner.reviewTrigger}, fix<=${partner.maxFixRounds}` +
+          reviewBudgetTags(budget),
+      );
     }
     const planRule =
-      planner.kind === "model"
-        ? plannerMissing === undefined
-          ? "Plan: delegate unresolved design/root-cause research or explicit planning to Planner (read-only); keep Q&A and UI prototypes with Lead."
-          : "Plan: Planner is unavailable; handle directly or inform user if specialist planning is needed."
-        : "Q&A, lookups, UI prototypes: handle directly.";
+      planner.kind !== "model"
+        ? "Q&A, lookups, UI prototypes: handle directly."
+        : plannerMissing !== undefined
+          ? "Plan: Planner is unavailable; handle directly or inform user if specialist planning is needed."
+          : plannerIsLead
+            ? "Plan: Planner is this model; plan directly, not as an independent Planner, unless the user asks."
+            : partner.policy !== undefined
+              ? PLAN_RULES[budget.planningPolicy]
+              : "Plan: delegate unresolved root-cause/design research to Planner (read-only); keep Q&A, UI prototypes and local fixes with Lead.";
     const implementRule =
       implementer.kind === "lead"
         ? "Implement: Lead edits directly."
@@ -293,13 +397,14 @@ export function buildModelPartnerTurnContext(input: {
           ? policy === "always"
             ? "Implement (always): Implementer is unavailable; do not delegate or substitute; inform the user and stop/wait unless explicitly overridden."
             : policy === "smart"
-              ? "Implement (smart): Lead edits small/local work (1-5 files, residuals); for larger edits do not delegate or substitute; report Implementer unavailable and stop/wait."
+              ? "Implement (smart): Lead edits located local work; for larger work do not delegate or substitute; report Implementer unavailable and stop/wait."
               : "Implement (manual): Lead edits directly by default; if asked to delegate, report Implementer unavailable instead of substituting."
           : policy === "smart"
-            ? "Implement (smart): Lead edits small/local work (1-5 files, UI tweaks, residuals); delegate larger bounded work once scope/acceptance are clear (not by default); continuations keep their implementer."
+            ? "Implement (smart): Lead edits diagnosed small fixes, UI/copy tweaks, residuals; delegate bounded work with clear acceptance; continuations keep implementer."
             : policy === "always"
               ? "Implement (always): delegate substantive code edits to Implementer; Lead coordinates and inspects."
               : "Implement (manual): Lead edits directly by default; delegate to Implementer only when explicitly asked.";
+    const reviewNotes = reviewBudgetNotes(budget);
     const reviewRule =
       reviewer === null
         ? "Review: Lead inspects actual changes and verification evidence."
@@ -307,25 +412,66 @@ export function buildModelPartnerTurnContext(input: {
           ? "Review: Lead self-reviews actual changes per trigger; never claim independent review of own edits."
           : reviewerMissing !== undefined
             ? "Review: Reviewer is unavailable; do not delegate review or substitute; Lead inspects changes and informs the user independent review did not run."
-            : partner.maxFixRounds === 0
-              ? 'Review: fresh delegate_task(role="review") per trigger (brief+diff); report blocking findings only (0 fix rounds).'
-              : `Review: fresh delegate_task(role="review") per trigger (brief+diff); send blockers to responsible implementer (max ${partner.maxFixRounds} rounds); Lead may close tiny residuals unless pinned.`;
-    const overrideRule =
-      "Override: user instructions win; never substitute an unavailable role; report it and stop/wait if needed.";
-    rules = [planRule, implementRule, reviewRule, overrideRule];
+            : 'Review: fresh delegate_task(role="review") per trigger (brief+diff); ' +
+              (partner.maxFixRounds === 0
+                ? "report blocking findings only (0 fix rounds)."
+                : `send blockers to responsible implementer (max ${partner.maxFixRounds} rounds); Lead may close tiny residuals unless pinned.`);
+    rules = [
+      planRule,
+      implementRule,
+      reviewRule,
+      "Override: user instructions win; never substitute an unavailable role; report it and stop/wait if needed.",
+    ];
+    // A partner with no role to delegate to has no marker a delegation could pass.
+    const markerNote = settings.some((line) => line.includes("delegate_task("))
+      ? "Omit partnerInitiated for partner work; false if user-asked."
+      : undefined;
+    const preferenceNote =
+      policy === "smart" && implementer.kind === "model" && implementerMissing === undefined
+        ? PREFERENCE_NOTES[budget.executionPreference]
+        : undefined;
+    const planExtraNote =
+      partner.policy !== undefined &&
+      planner.kind === "model" &&
+      !plannerIsLead &&
+      budget.planningPolicy === "smart"
+        ? "Fixes that keep failing and cross-module, migration or permission work warrant it too."
+        : undefined;
+    const notes: ReadonlyArray<OptionalNote | undefined> = [
+      // What a turn can least do without comes first: long model ids leave less room than all of
+      // these need, so they drop in this order rather than the name and focus note, or the turn.
+      planExtraNote === undefined ? undefined : { at: 0, kind: "sentence", text: planExtraNote },
+      markerNote === undefined ? undefined : { at: 0, kind: "rule", text: markerNote },
+      reviewNotes.conduct === undefined
+        ? undefined
+        : { at: 2, kind: "clauses", text: reviewNotes.conduct },
+      preferenceNote === undefined ? undefined : { at: 1, kind: "sentence", text: preferenceNote },
+      reviewNotes.enforced === undefined
+        ? undefined
+        : { at: 2, kind: "clauses", text: reviewNotes.enforced },
+    ];
+    const optionalNotes = notes.filter((note): note is OptionalNote => note !== undefined);
+    const withNotes = (kept: number): Rules =>
+      optionalNotes
+        .slice(optionalNotes.length - kept)
+        .reduce((extended, note) => extendRule(note, extended), rules);
+    // The name and focus note are the user's own words: a note takes only the room they leave.
+    const reserved =
+      byteLength(escapeAttribute(singleLine(partner.name))) +
+      (partner.focusNote === undefined
+        ? 0
+        : byteLength(`\n${FOCUS_LINE_PREFIX}${escapeText(singleLine(partner.focusNote))}`));
+    let kept = optionalNotes.length;
+    while (
+      kept > 0 &&
+      byteLength(render("", "", withNotes(kept))) + reserved > MODEL_PARTNER_CONTEXT_MAX_BYTES
+    ) {
+      kept -= 1;
+    }
+    rules = withNotes(kept);
   }
 
-  const render = (preset: string, focus: string) =>
-    [
-      `<t3_model_partner preset="${preset}">`,
-      ...settings,
-      ...(focus === "" ? [] : [`${FOCUS_LINE_PREFIX}${focus}`]),
-      ...(rules.length === 0
-        ? []
-        : ["Rules:", ...rules.map((rule, index) => `${index + 1}. ${rule}`)]),
-      "</t3_model_partner>",
-    ].join("\n");
-  const rolesBytes = byteLength(render("", ""));
+  const rolesBytes = byteLength(render("", "", rules));
   if (rolesBytes > MODEL_PARTNER_CONTEXT_MAX_BYTES) {
     return {
       ok: false,
@@ -343,9 +489,9 @@ export function buildModelPartnerTurnContext(input: {
       .slice(0, FOCUS_NOTE_MAX_LENGTH)
       .join(""),
     MODEL_PARTNER_CONTEXT_MAX_BYTES -
-      byteLength(render(preset, "")) -
+      byteLength(render(preset, "", rules)) -
       byteLength(`\n${FOCUS_LINE_PREFIX}`),
     escapeText,
   );
-  return { ok: true, text: render(preset, focus) };
+  return { ok: true, text: render(preset, focus, rules) };
 }

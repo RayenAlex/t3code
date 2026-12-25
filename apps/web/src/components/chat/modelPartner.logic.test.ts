@@ -1,40 +1,60 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
+  ModelPartnerPreset as ModelPartnerPresetSchema,
   type ModelPartnerPreset,
   ModelPartnerPresetId,
+  type ModelPartnerPolicy,
+  RECOMMENDED_MODEL_PARTNER_POLICY,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import * as Schema from "effect/Schema";
 import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildModelPartnerInstancesFromProviders } from "@t3tools/client-runtime/state/models";
+import {
+  buildModelPartnerInstancesFromProviders,
+  toThreadModelPartnerBinding,
+} from "@t3tools/client-runtime/state/models";
+import { createModelSelection, modelPartnerBindingsEqual } from "@t3tools/shared/model";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
+  buildModelPartnerPolicy,
   commonModelPartnerPresets,
   createModelPartnerChangeTracker,
   decodeModelPartnerRoleTarget,
   describeModelPartner,
   encodeModelPartnerRoleTarget,
   isModelPartnerPresetActive,
+  LEGACY_MODEL_PARTNER_POLICY_FORM,
   type ModelPartnerCatalog,
   modelPartnerAvailability,
   modelPartnerEnvironmentIds,
   modelPartnerMissingModels,
   modelPartnerModelLabel,
+  type ModelPartnerPolicyForm,
+  type ModelPartnerPolicyLimit,
+  MODEL_PARTNER_LEAD_FIX_ROUND_CHOICES,
+  MODEL_PARTNER_REVIEW_ROUND_CHOICES,
+  MODEL_PARTNER_STALLED_ROUND_CHOICES,
+  type ModelPartnerPresetDraft,
   modelPartnerSummary,
+  modelPartnerTargetIsLead,
   type PartnerEnvironmentState,
+  parseModelPartnerPolicyForm,
   partnerSlashCommandOfPrompt,
   pickModelPartnerRoleTarget,
   resolveDraftModelPartner,
   resolveModelPartnerReasoningSelect,
   resolvePartnerSlashAction,
   threadCanRunModelPartner,
+  withModelPartnerPolicyLimit,
   withModelPartnerReasoningOption,
+  withRecommendedModelPartnerPolicyBudget,
 } from "./modelPartner.logic";
 
 const lead = { kind: "lead" } as const;
@@ -751,5 +771,188 @@ describe("Model Partner v2 planner, effort, and execution policy helpers", () =>
         ],
       },
     });
+  });
+});
+
+describe("Model Partner v3 advanced policy form", () => {
+  const legacy = LEGACY_MODEL_PARTNER_POLICY_FORM;
+  const sonnet: ModelSelection = { instanceId: claude, model: "claude-sonnet-4-6" };
+  const presetOf = (policy: ModelPartnerPolicy | undefined): ModelPartnerPreset => ({
+    id: ModelPartnerPresetId.make("night-shift"),
+    name: "Night shift",
+    implementer: { kind: "model", selection: sonnet },
+    reviewer: { kind: "model", selection: reviewer },
+    reviewTrigger: "on-code-change",
+    maxFixRounds: 1,
+    ...(policy === undefined ? {} : { policy }),
+  });
+  /** The draft the editor saves from a preset, built as its submit builds one. */
+  const draftOf = (preset: ModelPartnerPreset): ModelPartnerPresetDraft => {
+    const { id: _id, lastUsedAt: _lastUsedAt, policy: _policy, ...fields } = preset;
+    const policy = buildModelPartnerPolicy(parseModelPartnerPolicyForm(preset));
+    return { ...fields, ...(policy === undefined ? {} : { policy }) };
+  };
+
+  it("starts a new preset on the recommended round limits, saved without the default choices", () => {
+    expect(parseModelPartnerPolicyForm(null)).toEqual({
+      planningPolicy: "smart",
+      executionPreference: "balanced",
+      maxLeadFixRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxLeadFixRounds,
+      maxReviewRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxReviewRounds,
+      maxStalledRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxStalledRounds,
+    });
+    expect(buildModelPartnerPolicy(parseModelPartnerPolicyForm(null))).toEqual({
+      maxLeadFixRounds: 2,
+      maxReviewRounds: 4,
+      maxStalledRounds: 2,
+    });
+  });
+
+  it("leaves a preset saved before the policy without one until something in it is set", () => {
+    expect(parseModelPartnerPolicyForm(presetOf(undefined))).toEqual(legacy);
+    expect(buildModelPartnerPolicy(legacy)).toBeUndefined();
+    expect(draftOf(presetOf(undefined))).not.toHaveProperty("policy");
+    expect(draftOf(presetOf({}))).not.toHaveProperty("policy");
+    // Choices stored at their default read the same as unset, so they are not kept on their own.
+    expect(
+      draftOf(presetOf({ planningPolicy: "smart", executionPreference: "balanced" })),
+    ).not.toHaveProperty("policy");
+  });
+
+  it("saves each limit and choice only as far as it departs from an unset policy", () => {
+    expect(buildModelPartnerPolicy({ ...legacy, maxReviewRounds: 3 })).toEqual({
+      maxReviewRounds: 3,
+    });
+    // Zero is a limit of its own, not an unset one.
+    expect(buildModelPartnerPolicy({ ...legacy, maxLeadFixRounds: 0 })).toEqual({
+      maxLeadFixRounds: 0,
+    });
+    expect(buildModelPartnerPolicy({ ...legacy, planningPolicy: "always" })).toEqual({
+      planningPolicy: "always",
+    });
+    expect(
+      buildModelPartnerPolicy({ ...legacy, executionPreference: "quota", maxStalledRounds: 1 }),
+    ).toEqual({ executionPreference: "quota", maxStalledRounds: 1 });
+    expect(
+      buildModelPartnerPolicy({
+        ...legacy,
+        planningPolicy: "manual",
+        executionPreference: "speed",
+        maxLeadFixRounds: 3,
+        maxReviewRounds: 6,
+        maxStalledRounds: 3,
+      }),
+    ).toEqual({
+      planningPolicy: "manual",
+      executionPreference: "speed",
+      maxLeadFixRounds: 3,
+      maxReviewRounds: 6,
+      maxStalledRounds: 3,
+    });
+  });
+
+  it("fills the recommended budgets over any limits while keeping the choices, and sets one limit at a time", () => {
+    const custom: ModelPartnerPolicyForm = {
+      planningPolicy: "manual",
+      executionPreference: "quota",
+      maxLeadFixRounds: 0,
+      maxReviewRounds: null,
+      maxStalledRounds: 3,
+    };
+    const filled = withRecommendedModelPartnerPolicyBudget(custom);
+    expect(filled).toEqual({
+      planningPolicy: "manual",
+      executionPreference: "quota",
+      maxLeadFixRounds: 2,
+      maxReviewRounds: 4,
+      maxStalledRounds: 2,
+    });
+    expect(custom).toEqual({
+      planningPolicy: "manual",
+      executionPreference: "quota",
+      maxLeadFixRounds: 0,
+      maxReviewRounds: null,
+      maxStalledRounds: 3,
+    });
+    expect(withModelPartnerPolicyLimit(filled, "maxLeadFixRounds", 0)).toEqual({
+      ...filled,
+      maxLeadFixRounds: 0,
+    });
+    expect(withModelPartnerPolicyLimit(filled, "maxReviewRounds", null)).toEqual({
+      ...filled,
+      maxReviewRounds: null,
+    });
+    expect(withModelPartnerPolicyLimit(filled, "maxStalledRounds", 1)).toEqual({
+      ...filled,
+      maxStalledRounds: 1,
+    });
+    expect(filled.maxReviewRounds).toBe(4);
+  });
+
+  it("keeps a preset's policy through the editor into the binding a thread takes", () => {
+    const policy: ModelPartnerPolicy = {
+      planningPolicy: "always",
+      executionPreference: "quota",
+      maxLeadFixRounds: 1,
+      maxReviewRounds: 3,
+      maxStalledRounds: 2,
+    };
+    const saved = presetOf(policy);
+    const draft = draftOf(saved);
+    expect(draft).toEqual({
+      name: "Night shift",
+      implementer: saved.implementer,
+      reviewer: saved.reviewer,
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 1,
+      policy,
+    });
+    const binding: ThreadModelPartnerBinding = { ...draft, presetId: saved.id };
+    expect(binding.policy).toEqual(policy);
+    expect(binding).toEqual(toThreadModelPartnerBinding(saved));
+    // A default dropped on the way leaves a thread on the preset all the same.
+    const explicit = presetOf({
+      planningPolicy: "smart",
+      executionPreference: "balanced",
+      maxReviewRounds: 2,
+    });
+    const normalized = toThreadModelPartnerBinding({ ...draftOf(explicit), id: explicit.id });
+    expect(normalized.policy).toEqual({ maxReviewRounds: 2 });
+    expect(modelPartnerBindingsEqual(toThreadModelPartnerBinding(explicit), normalized)).toBe(true);
+  });
+
+  it("offers only the limits the contract accepts", () => {
+    const decode = Schema.decodeUnknownSync(ModelPartnerPresetSchema);
+    const limits = [
+      ["maxLeadFixRounds", MODEL_PARTNER_LEAD_FIX_ROUND_CHOICES],
+      ["maxReviewRounds", MODEL_PARTNER_REVIEW_ROUND_CHOICES],
+      ["maxStalledRounds", MODEL_PARTNER_STALLED_ROUND_CHOICES],
+    ] as const satisfies ReadonlyArray<readonly [ModelPartnerPolicyLimit, ReadonlyArray<number>]>;
+    for (const [limit, choices] of limits) {
+      const withLimit = (value: number | null) =>
+        presetOf(buildModelPartnerPolicy(withModelPartnerPolicyLimit(legacy, limit, value)) ?? {});
+      for (const choice of choices) {
+        expect(() => decode(withLimit(choice))).not.toThrow();
+      }
+      // One past either end of the range is refused, so the list is as wide as the contract and no wider.
+      expect(() => decode(withLimit(Math.max(...choices) + 1))).toThrow();
+      if (Math.min(...choices) > 0) expect(() => decode(withLimit(0))).toThrow();
+    }
+  });
+
+  it("tells a role that is the lead's own model and options from the same model at another effort", () => {
+    const gpt = createModelSelection(codex, "gpt-5.4", [{ id: "reasoningEffort", value: "high" }]);
+    const atLow = { ...gpt, options: [{ id: "reasoningEffort", value: "low" }] };
+    expect(modelPartnerTargetIsLead({ kind: "lead" }, null)).toBe(true);
+    expect(modelPartnerTargetIsLead({ kind: "model", selection: gpt }, gpt)).toBe(true);
+    expect(modelPartnerTargetIsLead({ kind: "model", selection: atLow }, gpt)).toBe(false);
+    expect(
+      modelPartnerTargetIsLead(
+        { kind: "model", selection: createModelSelection(codex, "gpt-5.4") },
+        gpt,
+      ),
+    ).toBe(false);
+    expect(modelPartnerTargetIsLead({ kind: "model", selection: reviewer }, gpt)).toBe(false);
+    expect(modelPartnerTargetIsLead({ kind: "model", selection: gpt }, null)).toBe(false);
   });
 });

@@ -70,6 +70,7 @@ import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestration
 import {
   type OrchestrationV2Command,
   type OrchestrationV2SearchThreadInput,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2GetArchivedShellSnapshotInput,
   type OrchestrationV2ShellSnapshot,
@@ -3691,6 +3692,29 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
   }),
 );
 
+/**
+ * `partnerPurpose` on a delegated task is the server's record that a model partner's budget paid
+ * for it. A client that sent it would stamp work that budget never took, so it is dropped here.
+ */
+export function withoutClientPartnerPurpose(
+  command: OrchestrationV2Command,
+): OrchestrationV2Command;
+export function withoutClientPartnerPurpose(
+  command: OrchestrationV2ServerCommand,
+): OrchestrationV2ServerCommand;
+export function withoutClientPartnerPurpose(
+  command: OrchestrationV2ServerCommand,
+): OrchestrationV2ServerCommand {
+  if (
+    command.type !== "delegated_task.request" &&
+    command.type !== "delegated_task.remote.request"
+  ) {
+    return command;
+  }
+  const { partnerPurpose, ...rest } = command;
+  return partnerPurpose === undefined ? command : rest;
+}
+
 export const layerOrchestrationDispatchWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
   readonly clientAnalyticsProps: Readonly<Record<string, unknown>>;
@@ -3727,8 +3751,9 @@ export const layerOrchestrationDispatchWsRpc = (options: {
         ).pipe(Effect.ignore);
       };
       return OrchestrationDispatchWsRpcGroup.of({
-        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command) =>
-          Effect.annotateCurrentSpan({
+        [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (received) => {
+          const command = withoutClientPartnerPurpose(received);
+          return Effect.annotateCurrentSpan({
             "orchestration_v2.command_id": command.commandId,
             "orchestration_v2.command_type": command.type,
             "orchestration_v2.thread_id":
@@ -3788,7 +3813,8 @@ export const layerOrchestrationDispatchWsRpc = (options: {
                   }),
                 ),
             ),
-          ),
+          );
+        },
       });
     }),
   );

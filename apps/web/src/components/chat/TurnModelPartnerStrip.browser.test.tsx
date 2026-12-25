@@ -153,6 +153,38 @@ it("renders a plan step and opens its child thread when clicked", async () => {
   expect(onOpenThread).toHaveBeenCalledWith(planThreadId, undefined);
 });
 
+it("shows the lead fixing the review's findings itself as its own step, with no thread to open", async () => {
+  const leadFix = (status: "done" | "running") =>
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [
+          { id: "implement", status: "done", roleTarget: { kind: "lead" } },
+          {
+            id: "review",
+            status: "done",
+            roleTarget: { kind: "model", selection: reviewerSelection },
+          },
+          { id: "lead_fix", status, roleTarget: { kind: "lead" } },
+        ],
+      },
+    });
+  const leadFixStep = (screen: Awaited<ReturnType<typeof render>>) =>
+    screen.container.querySelector<HTMLElement>('[data-model-partner-step="lead_fix"]');
+  await using screen = await render(leadFix("done"));
+  // The lead's own fix reads as its own step, labeled like every other one.
+  const step = leadFixStep(screen);
+  expect(step?.textContent).toBe("Lead fix");
+  expect(step?.dataset.status).toBe("done");
+  await expect.element(screen.getByText("Lead fix")).toBeInTheDocument();
+  // The lead fixes in its own turn, so the step is not a control.
+  await expect.element(screen.getByRole("button", { name: "Lead fix" })).not.toBeInTheDocument();
+
+  await using running = await render(leadFix("running"));
+  expect(leadFixStep(running)?.dataset.status).toBe("running");
+});
+
 it("keeps lead self-review turns neutral with an optional manual review button and no warning", async () => {
   const onRunReviewer = vi.fn();
   await using screen = await render(

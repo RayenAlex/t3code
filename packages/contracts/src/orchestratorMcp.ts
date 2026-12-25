@@ -195,6 +195,9 @@ export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   ),
   title: Schema.optional(OrchestratorMcpTitle),
   role: Schema.optional(OrchestratorMcpTaskRole),
+  partnerInitiated: Schema.optional(Schema.Boolean).annotate({
+    description: "False for tasks the user explicitly asked for. Omit for automatic partner work.",
+  }),
   isolation: Schema.optional(
     Schema.Literals(["shared", "worktree"]).annotate({
       description:
@@ -1266,6 +1269,7 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
       "thread_not_interruptible",
       "invalid_request",
       "orchestration_error",
+      "partner_budget_exhausted",
       "thread_credential_required",
       "target_required",
     ]),

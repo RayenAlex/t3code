@@ -7,6 +7,8 @@ import {
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
+  type ModelPartnerDelegationPurpose,
+  RECOMMENDED_MODEL_PARTNER_POLICY,
   resolveModelPartnerPlanner,
   type ModelPartnerPreset,
   type ModelPartnerPresetId,
@@ -22,6 +24,7 @@ import {
   getModelSelectionBooleanOptionValue,
   getModelSelectionStringOptionValue,
   isSameModelPartnerTarget,
+  isSameModelPartnerTargetWithOptions,
   modelSelectionOptionsToRecord,
   withLegacyUltracodeEffort,
   type ModelPartnerAvailableInstance,
@@ -42,6 +45,7 @@ export type {
 } from "@t3tools/shared/model";
 
 const LEAD_LABEL = "Lead";
+const LEAD_TARGET: ModelPartnerRoleTarget = { kind: "lead" };
 const RESEARCH_ROLE = "research";
 const DESIGN_ROLE = "design";
 const IMPLEMENTATION_ROLE = "implementation";
@@ -184,7 +188,7 @@ export function sortModelPartnerPresetsByMru(
 export type ModelPartnerStepStatus = "done" | "running" | "warn" | "idle";
 
 export interface ModelPartnerTurnStep {
-  readonly id: "plan" | "implement" | "review" | "fix";
+  readonly id: "plan" | "implement" | "review" | "fix" | "lead_fix";
   readonly status: ModelPartnerStepStatus;
   readonly roleTarget: ModelPartnerRoleTarget | null;
   readonly subagentThreadId?: ThreadId;
@@ -198,6 +202,10 @@ export interface ModelPartnerTurnProgress {
   readonly needsManualReviewFallback: boolean;
   /** The turn changed code and ended without a review subagent, so the UI can offer to request one. */
   readonly canRequestManualReview: boolean;
+  /** How many times the partner's reviewer reviewed this turn; absent for a thread without a partner. */
+  readonly reviewCount?: number;
+  /** How many fix rounds the implementer ran this turn; absent for a thread without a partner. */
+  readonly fixCount?: number;
 }
 
 /**
@@ -211,6 +219,8 @@ export interface PartnerTurnSubagent {
   readonly status: string;
   readonly modelSelection?: ModelSelection | null | undefined;
   readonly title?: string | null | undefined;
+  /** What the server started the task for, once a partner asked for it; a task the lead asked for itself has none. */
+  readonly partnerPurpose?: ModelPartnerDelegationPurpose | undefined;
 }
 
 const NO_PARTNER_PROGRESS: ModelPartnerTurnProgress = {
@@ -265,11 +275,22 @@ function subagentTarget(
   };
 }
 
+/** A review as the server started it for the partner, or as the role of a task says. */
+const isReviewTask = (task: {
+  readonly role?: string | null | undefined;
+  readonly partnerPurpose?: ModelPartnerDelegationPurpose | undefined;
+}): boolean =>
+  task.partnerPurpose === "review" ||
+  (task.partnerPurpose === undefined && task.role === REVIEW_ROLE);
+
 /**
- * The partner steps of one turn from its subagents, in the order they ran. A fix round is an
- * implementation subagent that follows the first review. Only a review by the partner's own
- * reviewer counts as its review; one a different model ran leaves the fallback on offer.
+ * The partner steps of one turn from its subagents, in the order they ran. A task carries the
+ * server's purpose when it started it for the partner; one it did not is read from its role as
+ * before, where only the implementer's own model counts. Only the partner's own reviewer's review
+ * counts, and a lead that fixed the findings itself shows in place of an implementer fix round.
  */
+export type PartnerTurnActivity = { readonly threadId: ThreadId } | { readonly fileChange: true };
+
 export function deriveTurnPartnerProgress(input: {
   readonly activePartner: ThreadModelPartnerBinding | null;
   readonly subagents: ReadonlyArray<PartnerTurnSubagent>;
@@ -277,12 +298,15 @@ export function deriveTurnPartnerProgress(input: {
   readonly isTurnRunning: boolean;
   /** The thread's own model, which tells a `lead` reviewer apart from another model. */
   readonly leadSelection?: ModelSelection | null | undefined;
+  /** The turn's review and edit rows in order; an edit only counts after the partner's own review. */
+  readonly turnActivity?: ReadonlyArray<PartnerTurnActivity> | undefined;
 }): ModelPartnerTurnProgress {
   const partner = input.activePartner;
   if (partner === null) return NO_PARTNER_PROGRESS;
   const subagents = input.subagents;
   const planner = resolveModelPartnerPlanner(partner);
   const reviewer = partner.reviewer;
+  const implementer = partner.implementer;
   const leadSelection = input.leadSelection ?? null;
   const isPartnersTarget = (
     expected: ModelPartnerRoleTarget,
@@ -305,28 +329,66 @@ export function deriveTurnPartnerProgress(input: {
   // Independent planner matching requires a verifiable model selection so unidentified tasks cannot spoof it.
   const isPartnersPlan = (subagent: PartnerTurnSubagent): boolean =>
     planner.kind === "model" && isPartnersTarget(planner, subagent, false);
-  const isReview = (subagent: PartnerTurnSubagent) =>
-    subagent.role === REVIEW_ROLE && isPartnersReview(subagent);
+  // A planner on the lead's own model and options plans inside the lead's turn by default, so
+  // research the lead farmed out on that model is not a plan step of the partner's own.
+  const plannerIsLead =
+    planner.kind === "model" &&
+    leadSelection !== null &&
+    isSameModelPartnerTargetWithOptions(planner, LEAD_TARGET, leadSelection);
+  const ranAsLead = (subagent: PartnerTurnSubagent): boolean => {
+    const ran = subagentTarget(subagent);
+    return ran !== null && isSameModelPartnerTargetWithOptions(ran, LEAD_TARGET, leadSelection);
+  };
+  const isReview = (subagent: PartnerTurnSubagent): boolean =>
+    isReviewTask(subagent) && (subagent.partnerPurpose === "review" || isPartnersReview(subagent));
   const isImplementation = (subagent: PartnerTurnSubagent) => subagent.role === IMPLEMENTATION_ROLE;
   const isPlan = (subagent: PartnerTurnSubagent) =>
-    (subagent.role === RESEARCH_ROLE || subagent.role === DESIGN_ROLE) && isPartnersPlan(subagent);
+    subagent.partnerPurpose === "plan"
+      ? !ranAsLead(subagent)
+      : subagent.partnerPurpose === undefined &&
+        !plannerIsLead &&
+        (subagent.role === RESEARCH_ROLE || subagent.role === DESIGN_ROLE) &&
+        isPartnersPlan(subagent);
   const plans = subagents.filter(isPlan);
   const reviews = subagents.filter(isReview);
   const firstReviewIndex = subagents.findIndex(isReview);
-  const implementations =
-    firstReviewIndex === -1
-      ? subagents.filter(isImplementation)
-      : subagents.slice(0, firstReviewIndex).filter(isImplementation);
-  const fixes =
-    firstReviewIndex === -1 ? [] : subagents.slice(firstReviewIndex + 1).filter(isImplementation);
+  const implementations: Array<PartnerTurnSubagent> = [];
+  const fixes: Array<PartnerTurnSubagent> = [];
+  subagents.forEach((subagent, index) => {
+    if (subagent.partnerPurpose === "implement") {
+      implementations.push(subagent);
+      return;
+    }
+    if (subagent.partnerPurpose === "implementer_fix") {
+      fixes.push(subagent);
+      return;
+    }
+    if (
+      subagent.partnerPurpose !== undefined ||
+      !isImplementation(subagent) ||
+      !isPartnersTarget(implementer, subagent, true)
+    ) {
+      return;
+    }
+    (firstReviewIndex === -1 || index < firstReviewIndex ? implementations : fixes).push(subagent);
+  });
   const reviewRan = reviews.some(
     (subagent) => isCompletedStatus(subagent.status) || isActiveStatus(subagent.status),
   );
+  const partnerReviewThreads = new Set(subagents.filter(isReview).map((task) => task.threadId));
+  let afterPartnerReview = false;
+  let hasLeadFileChangesAfterReview = false;
+  for (const entry of input.turnActivity ?? []) {
+    if ("fileChange" in entry) {
+      if (afterPartnerReview) hasLeadFileChangesAfterReview = true;
+    } else if (partnerReviewThreads.has(entry.threadId)) {
+      afterPartnerReview = true;
+    }
+  }
   const canRequestManualReview =
     !input.isTurnRunning && partner.reviewer !== null && input.hasCodeChanges && !reviewRan;
   const needsManualReviewFallback = canRequestManualReview && partner.reviewer?.kind === "model";
 
-  const implementer = partner.implementer;
   const steps: Array<ModelPartnerTurnStep> = [];
   let planRunning = false;
   if (planner.kind === "model" && plans.length > 0) {
@@ -377,7 +439,14 @@ export function deriveTurnPartnerProgress(input: {
         reviews.at(-1),
       ),
     );
-    if (partner.maxFixRounds > 0) {
+    // One of the two closes the review: the implementer was sent back, or the lead fixed it itself.
+    if (reviewRan && fixes.length === 0 && hasLeadFileChangesAfterReview) {
+      steps.push({
+        id: "lead_fix",
+        status: input.isTurnRunning ? "running" : "done",
+        roleTarget: LEAD_TARGET,
+      });
+    } else if (partner.maxFixRounds > 0 || fixes.length > 0) {
       steps.push(
         withSubagent(
           { id: "fix", status: subagentStepStatus(fixes, "idle"), roleTarget: implementer },
@@ -386,10 +455,14 @@ export function deriveTurnPartnerProgress(input: {
       );
     }
   }
-  return { steps, needsManualReviewFallback, canRequestManualReview };
+  return {
+    steps,
+    needsManualReviewFallback,
+    canRequestManualReview,
+    reviewCount: reviews.length,
+    fixCount: fixes.length,
+  };
 }
-
-const LEAD_TARGET: ModelPartnerRoleTarget = { kind: "lead" };
 
 const modelSlugLabel = (selection: ModelSelection): string => formatModelSlugName(selection.model);
 
@@ -476,6 +549,7 @@ export function detectSavablePartnerFromTurn(input: {
     reviewer,
     reviewTrigger: "on-code-change",
     maxFixRounds: reviewer === null ? 0 : 1,
+    policy: RECOMMENDED_MODEL_PARTNER_POLICY,
   };
 }
 
@@ -675,6 +749,7 @@ export function partnerTurnSubagentsOf(
       | "status"
       | "parked"
       | "role"
+      | "partnerPurpose"
       | "modelSelection"
       | "title"
     >
@@ -706,6 +781,9 @@ export function partnerTurnSubagentsOf(
           ? {}
           : { modelSelection: subagent.modelSelection }),
         ...(subagent.title === null ? {} : { title: subagent.title }),
+        ...(subagent.partnerPurpose === undefined
+          ? {}
+          : { partnerPurpose: subagent.partnerPurpose }),
       },
     ];
   });
@@ -816,4 +894,31 @@ export function partnerTurnHasCodeChanges(
       ((item.files?.length ?? 0) > 0 || (item.filesTotal?.count ?? 0) > 0)
     );
   });
+}
+
+/**
+ * The turn's review and lead-edit rows in order, as markers for `deriveTurnPartnerProgress`. A
+ * remote task's item has no local `childThreadId`, so it falls back to `remoteChild.threadId` as
+ * `partnerTurnSubagentsOf` does.
+ */
+export function partnerTurnActivity(
+  turnItems: ReadonlyArray<{
+    readonly type: string;
+    readonly runId: RunId | null;
+    readonly childThreadId?: ThreadId | null | undefined;
+    readonly remoteChild?: { readonly threadId: ThreadId } | undefined;
+  }>,
+  runIds: ReadonlySet<RunId>,
+): Array<PartnerTurnActivity> {
+  const activity: Array<PartnerTurnActivity> = [];
+  for (const item of turnItems) {
+    if (item.runId === null || !runIds.has(item.runId)) continue;
+    if (item.type === "file_change") {
+      activity.push({ fileChange: true });
+    } else if (item.type === "subagent") {
+      const threadId = item.childThreadId ?? item.remoteChild?.threadId;
+      if (threadId !== null && threadId !== undefined) activity.push({ threadId });
+    }
+  }
+  return activity;
 }

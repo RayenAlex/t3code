@@ -3,7 +3,9 @@ import {
   DEFAULT_MODEL_PARTNER_IMPLEMENTATION_POLICY,
   DEFAULT_MODEL_PARTNER_PLANNER,
   type ModelPartnerImplementationPolicy,
+  type ModelPartnerExecutionPreference,
   type ModelPartnerPreset,
+  type ModelPartnerPlanningPolicy,
   type ModelPartnerReviewTrigger,
   type ModelPartnerRoleTarget,
   resolveModelPartnerImplementationPolicy,
@@ -14,25 +16,40 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { T, useGT, useMessages } from "gt-react";
-import { TriangleAlertIcon, Trash2Icon } from "lucide-react";
+import { ChevronDownIcon, TriangleAlertIcon, Trash2Icon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
+import { cn } from "~/lib/utils";
 import {
+  buildModelPartnerPolicy,
+  LEGACY_MODEL_PARTNER_POLICY_FORM,
+  MODEL_PARTNER_EXECUTION_PREFERENCE_LABELS,
   MODEL_PARTNER_IMPLEMENTATION_POLICY_DESCRIPTIONS,
   MODEL_PARTNER_IMPLEMENTATION_POLICY_LABELS,
+  MODEL_PARTNER_LEAD_FIX_ROUND_CHOICES,
+  MODEL_PARTNER_PLANNING_POLICY_LABELS,
+  MODEL_PARTNER_REVIEW_ROUND_CHOICES,
   MODEL_PARTNER_REVIEW_TRIGGER_LABELS,
+  MODEL_PARTNER_STALLED_ROUND_CHOICES,
   type ModelPartnerCatalog,
+  type ModelPartnerPolicyForm,
+  type ModelPartnerPolicyLimit,
   type ModelPartnerPresetDraft,
   modelPartnerModelLabel,
   modelPartnerSummary,
+  modelPartnerTargetIsLead,
+  parseModelPartnerPolicyForm,
   resolveModelPartnerReasoningSelect,
+  withModelPartnerPolicyLimit,
   withModelPartnerReasoningOption,
+  withRecommendedModelPartnerPolicyBudget,
 } from "./modelPartner.logic";
 import {
   type ModelPartnerRemoteTarget,
@@ -50,12 +67,19 @@ const IMPLEMENTATION_POLICIES: ReadonlyArray<ModelPartnerImplementationPolicy> =
   "always",
   "manual",
 ];
+const PLANNING_POLICIES: ReadonlyArray<ModelPartnerPlanningPolicy> = ["smart", "always", "manual"];
+const EXECUTION_PREFERENCES: ReadonlyArray<ModelPartnerExecutionPreference> = [
+  "speed",
+  "balanced",
+  "quota",
+];
 const REVIEW_TRIGGERS: ReadonlyArray<ModelPartnerReviewTrigger> = [
   "on-code-change",
   "always",
   "manual",
 ];
 const FIX_ROUNDS: ReadonlyArray<FixRounds> = [0, 1, 2];
+const POLICY_UNSET_VALUE = "unset";
 const NO_INSTANCES: ReadonlyMap<
   ProviderInstanceId,
   { readonly enabled: boolean; readonly models?: ReadonlyArray<string> | undefined }
@@ -97,6 +121,11 @@ export function ModelPartnerPresetEditor(props: {
     initial?.reviewTrigger ?? "on-code-change",
   );
   const [maxFixRounds, setMaxFixRounds] = useState<FixRounds>(initial?.maxFixRounds ?? 1);
+  const [policyForm, setPolicyForm] = useState<ModelPartnerPolicyForm>(() =>
+    parseModelPartnerPolicyForm(initial),
+  );
+  // A preset that already sets a policy opens on it; the rest keep the form short.
+  const [advancedOpen, setAdvancedOpen] = useState(initial?.policy !== undefined);
   const [focusNote, setFocusNote] = useState(initial?.focusNote ?? "");
   const [typedName, setTypedName] = useState(initial?.name ?? "");
   const [nameEdited, setNameEdited] = useState(initial !== null);
@@ -114,6 +143,7 @@ export function ModelPartnerPresetEditor(props: {
     availableInstances: NO_INSTANCES,
     leadSelection: props.leadSelection,
   }).sameModelWarning;
+  const plannerIsLead = modelPartnerTargetIsLead(planner, props.leadSelection);
 
   const roleLabel = (target: ModelPartnerRoleTarget | null, hideOptions: boolean) =>
     target === null
@@ -216,10 +246,59 @@ export function ModelPartnerPresetEditor(props: {
     );
   };
 
+  const roundLimitSection = (input: {
+    readonly limit: ModelPartnerPolicyLimit;
+    readonly label: string;
+    readonly note: ReactNode;
+    readonly choices: ReadonlyArray<number>;
+  }) => {
+    const value = policyForm[input.limit];
+    const field = `${id}-${input.limit}`;
+    const unlimited = gt`Unlimited (legacy)`;
+    return (
+      <div className="grid min-w-0 gap-1" data-model-partner-policy-limit={input.limit}>
+        <Label id={`${field}-label`} htmlFor={field}>
+          {input.label}
+        </Label>
+        <Select
+          value={value === null ? POLICY_UNSET_VALUE : String(value)}
+          onValueChange={(next) => {
+            const picked =
+              next === POLICY_UNSET_VALUE
+                ? null
+                : input.choices.find((choice) => String(choice) === next);
+            if (picked !== undefined) {
+              setPolicyForm(withModelPartnerPolicyLimit(policyForm, input.limit, picked));
+            }
+          }}
+        >
+          <SelectTrigger
+            id={field}
+            size="sm"
+            className="w-full min-w-0"
+            aria-labelledby={`${field}-label`}
+          >
+            <SelectValue>{() => (value === null ? unlimited : String(value))}</SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="start" alignItemWithTrigger={false}>
+            <SelectItem value={POLICY_UNSET_VALUE}>{unlimited}</SelectItem>
+            {input.choices.map((choice) => (
+              <SelectItem key={choice} value={String(choice)}>
+                {choice}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
+        <p className="text-2xs leading-snug text-muted-foreground">{input.note}</p>
+      </div>
+    );
+  };
+
   const submit = () => {
     if (!canSave) return;
     setConfirmDelete(false);
     const trimmedNote = focusNote.trim();
+    const policy = buildModelPartnerPolicy(policyForm);
     setSaving(true);
     props
       .onSave({
@@ -234,6 +313,7 @@ export function ModelPartnerPresetEditor(props: {
         reviewTrigger,
         maxFixRounds,
         ...(trimmedNote === "" ? {} : { focusNote: trimmedNote }),
+        ...(policy === undefined ? {} : { policy }),
       })
       .then(
         () => props.onCancel(),
@@ -369,8 +449,8 @@ export function ModelPartnerPresetEditor(props: {
                     </SelectPopup>
                   </Select>
                 </div>
-                <div className="grid w-28 shrink-0 gap-1">
-                  <Label id={`${id}-fix-label`}>{gt`Max fix rounds`}</Label>
+                <div className="grid w-32 shrink-0 gap-1">
+                  <Label id={`${id}-fix-label`}>{gt`Implementer max fix rounds`}</Label>
                   <ToggleGroup
                     variant="segmented"
                     aria-labelledby={`${id}-fix-label`}
@@ -389,6 +469,12 @@ export function ModelPartnerPresetEditor(props: {
                   </ToggleGroup>
                 </div>
               </div>
+              <p className="text-2xs leading-snug text-muted-foreground">
+                <T>
+                  How many times the implementer is sent back to fix review findings. The lead's own
+                  fixes are not counted.
+                </T>
+              </p>
               {sameModelWarning ? (
                 <Alert variant="warning" size="compact">
                   <TriangleAlertIcon />
@@ -400,6 +486,129 @@ export function ModelPartnerPresetEditor(props: {
             </>
           ) : null,
       })}
+      <div
+        className="rounded-md border border-border/60 bg-card/30 p-2.5"
+        data-model-partner-policy="true"
+      >
+        <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+          <CollapsibleTrigger render={<Button variant="ghost-muted" size="xs" />}>
+            {gt({ context: "model partner round limits and planning" })`Advanced policy`}
+            <ChevronDownIcon
+              aria-hidden
+              className={cn("transition-transform", advancedOpen && "rotate-180")}
+            />
+          </CollapsibleTrigger>
+          <CollapsiblePanel>
+            <div className="grid min-w-0 gap-2 pt-2">
+              {planner.kind === "model" ? (
+                <div
+                  className="grid min-w-0 gap-1"
+                  data-model-partner-policy-choice="planningPolicy"
+                >
+                  <Label id={`${id}-planning-policy-label`}>{gt`Planning policy`}</Label>
+                  <ToggleGroup
+                    variant="segmented"
+                    aria-labelledby={`${id}-planning-policy-label`}
+                    className="w-full"
+                    value={[policyForm.planningPolicy]}
+                    onValueChange={(next) => {
+                      const picked = PLANNING_POLICIES.find((policy) => policy === next[0]);
+                      if (picked !== undefined) {
+                        setPolicyForm({ ...policyForm, planningPolicy: picked });
+                      }
+                    }}
+                  >
+                    {PLANNING_POLICIES.map((policy) => (
+                      <ToggleGroupItem key={policy} value={policy} className="flex-1">
+                        {m(MODEL_PARTNER_PLANNING_POLICY_LABELS[policy])}
+                      </ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                  {plannerIsLead ? (
+                    <p className="text-2xs leading-snug text-muted-foreground">
+                      <T>
+                        The planner is the lead's own model, so the lead plans directly by default.
+                      </T>
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+              {implementationPolicy === "smart" && implementer.kind === "model" ? (
+                <div
+                  className="grid min-w-0 gap-1"
+                  data-model-partner-policy-choice="executionPreference"
+                >
+                  <Label id={`${id}-execution-preference-label`}>{gt`Execution preference`}</Label>
+                  <ToggleGroup
+                    variant="segmented"
+                    aria-labelledby={`${id}-execution-preference-label`}
+                    className="w-full"
+                    value={[policyForm.executionPreference]}
+                    onValueChange={(next) => {
+                      const picked = EXECUTION_PREFERENCES.find(
+                        (preference) => preference === next[0],
+                      );
+                      if (picked !== undefined) {
+                        setPolicyForm({ ...policyForm, executionPreference: picked });
+                      }
+                    }}
+                  >
+                    {EXECUTION_PREFERENCES.map((preference) => (
+                      <ToggleGroupItem key={preference} value={preference} className="flex-1">
+                        {m(MODEL_PARTNER_EXECUTION_PREFERENCE_LABELS[preference])}
+                      </ToggleGroupItem>
+                    ))}
+                  </ToggleGroup>
+                </div>
+              ) : null}
+              {roundLimitSection({
+                limit: "maxLeadFixRounds",
+                label: gt`Lead fix round limit`,
+                choices: MODEL_PARTNER_LEAD_FIX_ROUND_CHOICES,
+                note: (
+                  <T>
+                    An advisory limit on rounds the lead fixes itself. Implementer fixes and the
+                    review limit are enforced by the server.
+                  </T>
+                ),
+              })}
+              {roundLimitSection({
+                limit: "maxReviewRounds",
+                label: gt`Review round limit`,
+                choices: MODEL_PARTNER_REVIEW_ROUND_CHOICES,
+                note: <T>How many reviews a turn may run. Enforced by the server.</T>,
+              })}
+              {roundLimitSection({
+                limit: "maxStalledRounds",
+                label: gt`No-progress stop`,
+                choices: MODEL_PARTNER_STALLED_ROUND_CHOICES,
+                note: (
+                  <T>
+                    Stops the turn after this many rounds without progress. Set by prompt guidance,
+                    not enforced.
+                  </T>
+                ),
+              })}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={() => setPolicyForm(withRecommendedModelPartnerPolicyBudget(policyForm))}
+                >
+                  <T>Fill recommended budgets</T>
+                </Button>
+                <Button
+                  size="xs"
+                  variant="ghost-muted"
+                  onClick={() => setPolicyForm(LEGACY_MODEL_PARTNER_POLICY_FORM)}
+                >
+                  <T>Reset advanced policy</T>
+                </Button>
+              </div>
+            </div>
+          </CollapsiblePanel>
+        </Collapsible>
+      </div>
       <div className="grid min-w-0 gap-1">
         <Label htmlFor={`${id}-name`}>{gt`Name`}</Label>
         <Input

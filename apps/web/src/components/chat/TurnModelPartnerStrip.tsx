@@ -16,6 +16,7 @@ const STEP_LABELS: Record<ModelPartnerTurnStep["id"], string | Msg> = {
   implement: msg("Implement"),
   review: msg("Review"),
   fix: msg("Fix"),
+  lead_fix: msg("Lead fix"),
 };
 
 const NO_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
@@ -34,7 +35,7 @@ function stepStatusIcon(status: ModelPartnerTurnStep["status"]): ReactNode {
   );
 }
 
-/** `Implement → Review → Fix`. A step that ran as its own thread opens that thread. */
+/** `Implement → Review → Fix` or `… → Lead fix`. A step that ran as its own thread opens that thread. */
 function TurnPartnerSteps(props: {
   readonly steps: ReadonlyArray<ModelPartnerTurnStep>;
   /** Opens a step's thread where it ran: in its linked environment when that is not this one. */

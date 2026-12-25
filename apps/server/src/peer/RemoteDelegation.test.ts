@@ -20,6 +20,12 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { RepositoryIdentity } from "@t3tools/contracts/environment";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  ModelPartnerPresetId,
+  toThreadModelPartnerBinding,
+  type ModelPartnerPreset,
+  type ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
 import type {
   OrchestrationV2ProviderTurn,
   OrchestrationV2Run,
@@ -115,12 +121,16 @@ interface BoxThread {
   readonly holdRefill: Ref.Ref<boolean>;
   readonly beforeTail: Ref.Ref<Effect.Effect<void>>;
   readonly launched: Ref.Ref<ThreadId | null>;
+  /** How many threads were launched there, partner-paid or not. */
+  readonly launches: Ref.Ref<number>;
   /** The link session that launched it, as the box stamps it. */
   readonly linkOrigin: Ref.Ref<{ readonly sessionId: string; readonly label: string } | null>;
   /** The parent the launch names, so the thread there can link back to it. */
   readonly delegatedFrom: Ref.Ref<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>;
   /** The model and modes it was launched with. */
   readonly launchedWith: Ref.Ref<LaunchedWith | null>;
+  /** Every field the launch named, so a test can say what it left out. */
+  readonly launchFields: Ref.Ref<ReadonlyArray<string> | null>;
   /** The first message the thread there was launched with. */
   readonly message: Ref.Ref<string | null>;
   readonly status: Ref.Ref<OrchestrationV2Run["status"]>;
@@ -172,11 +182,13 @@ const makeBoxThread = Effect.gen(function* () {
     holdRefill: yield* Ref.make(false),
     beforeTail: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     launched: yield* Ref.make<ThreadId | null>(null),
+    launches: yield* Ref.make(0),
     linkOrigin: yield* Ref.make<{ readonly sessionId: string; readonly label: string } | null>(
       null,
     ),
     delegatedFrom: yield* Ref.make<ThreadLaunch.ThreadLaunchInput["delegatedFrom"] | null>(null),
     launchedWith: yield* Ref.make<LaunchedWith | null>(null),
+    launchFields: yield* Ref.make<ReadonlyArray<string> | null>(null),
     message: yield* Ref.make<string | null>(null),
     status: yield* Ref.make<OrchestrationV2Run["status"]>("running"),
     reply: yield* Ref.make<string | null>("Working…"),
@@ -721,7 +733,9 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         launch: (input) =>
           Ref.get(thread.runless).pipe(
             Effect.flatMap((runless) =>
-              Ref.set(thread.launched, input.threadId!).pipe(
+              Ref.update(thread.launches, (count) => count + 1).pipe(
+                Effect.andThen(Ref.set(thread.launched, input.threadId!)),
+                Effect.andThen(Ref.set(thread.launchFields, Object.keys(input).toSorted())),
                 Effect.andThen(Ref.set(thread.linkOrigin, input.linkOrigin ?? null)),
                 Effect.andThen(Ref.set(thread.delegatedFrom, input.delegatedFrom ?? null)),
                 Effect.andThen(Ref.set(thread.message, input.initialMessage?.text ?? null)),
@@ -874,6 +888,8 @@ const makeLaptop = (
   kept?: Context.Context<Layer.Success<ReturnType<typeof layerLinkingEnvironment>>>,
   /** Runs as each follow attempt here starts, on its follower's fiber. */
   beforeFollow: Effect.Effect<void, Orchestrator.OrchestratorV2Error> = Effect.void,
+  /** While true, the parent thread's records cannot be read here. */
+  refuseParentRead?: Ref.Ref<boolean>,
 ) =>
   Effect.gen(function* () {
     const linking = kept ?? (yield* layerLinkingEnvironment(laptop).pipe(Layer.build));
@@ -930,10 +946,32 @@ const makeLaptop = (
               ThreadManagement.ThreadManagementService,
               Effect.gen(function* () {
                 const threads = yield* ThreadManagement.ThreadManagementService;
+                if (refuseParentRead === undefined) {
+                  return {
+                    ...threads,
+                    getThreadEventSequence: (threadId: ThreadId) =>
+                      beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
+                  };
+                }
                 return {
                   ...threads,
                   getThreadEventSequence: (threadId: ThreadId) =>
                     beforeFollow.pipe(Effect.andThen(threads.getThreadEventSequence(threadId))),
+                  getThreadRecords: <K extends ProjectionStore.ProjectionRecordField>(
+                    threadId: ThreadId,
+                    fields: ReadonlyArray<K>,
+                    filter?: ProjectionStore.ProjectionRecordFilter,
+                  ) =>
+                    Effect.flatMap(Ref.get(refuseParentRead), (refuse) =>
+                      refuse
+                        ? Effect.fail(
+                            new Orchestrator.OrchestratorProjectionError({
+                              threadId,
+                              cause: new Error("The parent's records cannot be read."),
+                            }),
+                          )
+                        : threads.getThreadRecords(threadId, fields, filter),
+                    ),
                 };
               }),
             ),
@@ -1016,6 +1054,7 @@ const parentScope: McpInvocationContext.McpInvocationScope = {
 const seedParent = (
   laptopEnv: Effect.Success<ReturnType<typeof makeLaptop>>,
   parentModelSelection: ModelSelection = modelSelection,
+  modelPartner?: ThreadModelPartnerBinding,
 ) =>
   Effect.gen(function* () {
     const now = yield* DateTime.now;
@@ -1033,6 +1072,7 @@ const seedParent = (
       interactionMode: "default",
       branch: null,
       worktreePath: null,
+      ...(modelPartner === undefined ? {} : { modelPartner }),
     });
     yield* laptopEnv.sink.write({
       commandId: CommandId.make("command:seed:laptop-parent"),
@@ -1198,6 +1238,8 @@ const captureThreadReads = (
 const setupDelegation = (options?: {
   readonly access?: AuthMcpClientAccess;
   readonly parentModelSelection?: ModelSelection;
+  readonly modelPartner?: ThreadModelPartnerBinding;
+  readonly refuseParentRead?: Ref.Ref<boolean>;
   readonly startRemote?: boolean;
   readonly box?: BoxOptions;
 }) =>
@@ -1208,10 +1250,16 @@ const setupDelegation = (options?: {
       ReadonlyArray<ProviderContinuationRequests.ProviderContinuationRequest>
     >([]);
     const database = yield* SqlitePersistence.layerMemory.pipe(Layer.build);
-    const a = yield* makeLaptop(database, offers);
+    const a = yield* makeLaptop(
+      database,
+      offers,
+      undefined,
+      Effect.void,
+      options?.refuseParentRead,
+    );
     if (options?.startRemote) yield* a.remote.start();
     yield* linkTo(a.links, b, options?.access ?? "full-access");
-    yield* seedParent(a, options?.parentModelSelection);
+    yield* seedParent(a, options?.parentModelSelection, options?.modelPartner);
     return { thread, b, offers, database, a };
   });
 
@@ -1499,6 +1547,148 @@ it.effect("a task naming another driver there runs on it with the options saved 
       });
       expect(result.isError).toBe(false);
       expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual(saved);
+    }),
+  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a partner delegation to the box pays its budget here and stamps the task here, never the launch",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const preset: ModelPartnerPreset = {
+          id: ModelPartnerPresetId.make("box-reviewer"),
+          name: "Lead → Box reviewer",
+          implementer: { kind: "lead" },
+          reviewer: {
+            kind: "model",
+            selection: { instanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+            environmentId: box.environmentId,
+          },
+          reviewTrigger: "always",
+          maxFixRounds: 0,
+          policy: { maxReviewRounds: 1 },
+        };
+        const { thread, a } = yield* setupDelegation({
+          modelPartner: toThreadModelPartnerBinding(preset),
+        });
+        const review = (clientRequestId: string) =>
+          a.call("delegate_task", {
+            task: "Review the change on the box.",
+            role: "review",
+            target: {
+              environmentId: box.environmentId,
+              providerInstanceId: boxClaude.instanceId,
+              model: "claude-sonnet-4-6",
+            },
+            clientRequestId,
+          });
+
+        const first = yield* review("partner-review");
+        expect(first.isError, JSON.stringify(first.content)).toBe(false);
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+          instanceId: boxClaude.instanceId,
+          model: "claude-sonnet-4-6",
+        });
+        // Only the task recorded here says it is the partner's: nothing about the partner crosses.
+        const launchFields = yield* Ref.get(thread.launchFields);
+        expect(launchFields).not.toContain("partnerPurpose");
+        expect(launchFields).not.toContain("partnerInitiated");
+        const { subagents } = yield* a.orchestrator.getThreadRecords(parentThreadId, ["subagents"]);
+        expect(subagents).toHaveLength(1);
+        expect(subagents[0]?.partnerPurpose).toBe("review");
+
+        // A second review is past the policy, so it is refused before the box hears of it.
+        const second = yield* review("partner-review-again");
+        expect(second.isError).toBe(true);
+        expect(JSON.stringify(second.content)).toContain(
+          "Independent review budget exhausted (1/1)",
+        );
+        expect(yield* Ref.get(thread.launched)).toBe(
+          (yield* a.orchestrator.getThreadRecords(parentThreadId, ["subagents"])).subagents[0]
+            ?.remoteChild?.threadId,
+        );
+        // Delivered again, the accepted review is the one task, on either side.
+        const again = yield* review("partner-review");
+        expect(again.isError, JSON.stringify(again.content)).toBe(false);
+        expect(
+          (yield* a.orchestrator.getThreadRecords(parentThreadId, ["subagents"])).subagents,
+        ).toHaveLength(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "a partner review named only by its driver there is charged once the box resolves its instance",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const preset: ModelPartnerPreset = {
+          id: ModelPartnerPresetId.make("box-driver-reviewer"),
+          name: "Lead → Box reviewer by driver",
+          implementer: { kind: "lead" },
+          reviewer: {
+            kind: "model",
+            selection: { instanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+            environmentId: box.environmentId,
+          },
+          reviewTrigger: "always",
+          maxFixRounds: 0,
+          policy: { maxReviewRounds: 1 },
+        };
+        const { thread, a } = yield* setupDelegation({
+          modelPartner: toThreadModelPartnerBinding(preset),
+        });
+        // Nothing here names the instance: only the box can say which one runs that driver.
+        const review = (clientRequestId: string) =>
+          a.call("delegate_task", {
+            task: "Review the change on the box.",
+            role: "review",
+            target: {
+              environmentId: box.environmentId,
+              driverKind: "claudeAgent",
+              model: "claude-sonnet-4-6",
+            },
+            clientRequestId,
+          });
+
+        const first = yield* review("partner-review-by-driver");
+        expect(first.isError, JSON.stringify(first.content)).toBe(false);
+        expect(yield* Ref.get(thread.launches)).toBe(1);
+        expect((yield* Ref.get(thread.launchedWith))?.modelSelection).toEqual({
+          instanceId: boxClaude.instanceId,
+          model: "claude-sonnet-4-6",
+        });
+        const { subagents } = yield* a.orchestrator.getThreadRecords(parentThreadId, ["subagents"]);
+        expect(subagents).toHaveLength(1);
+        expect(subagents[0]?.partnerPurpose).toBe("review");
+
+        // The instance resolved there is the partner's reviewer, so a second review is past the
+        // policy: it is refused before the box is asked to start anything.
+        const second = yield* review("partner-review-by-driver-again");
+        expect(second.isError).toBe(true);
+        expect(JSON.stringify(second.content)).toContain(
+          "Independent review budget exhausted (1/1)",
+        );
+        expect(yield* Ref.get(thread.launches)).toBe(1);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect("a delegation whose parent cannot be read starts nothing there", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const refuseParentRead = yield* Ref.make(false);
+      const { thread, a } = yield* setupDelegation({ refuseParentRead });
+      yield* Ref.set(refuseParentRead, true);
+
+      const refused = yield* a.call("delegate_task", {
+        task: "Run the suite on the box.",
+        target: { environmentId: box.environmentId },
+      });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toContain("The calling thread was not found.");
+      expect(yield* Ref.get(thread.launches)).toBe(0);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

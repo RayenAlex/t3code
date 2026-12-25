@@ -14,6 +14,7 @@ import { assert, it } from "@effect/vitest";
 import {
   AuthAccessReadScope,
   AuthEnvironmentScope,
+  AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthSettingsWriteScope,
   type AuthAccessStreamEvent,
@@ -21,6 +22,7 @@ import {
 import {
   AuthSessionId,
   CheckpointId,
+  CommandId,
   CheckpointRef,
   CheckpointScopeId,
   NodeId,
@@ -46,9 +48,11 @@ import {
   isListedThreadLineage,
   OrchestrationV2ThreadStreamItem,
   type OrchestrationV2AppThread,
+  type OrchestrationV2Command,
   type OrchestrationV2Checkpoint,
   type OrchestrationV2CheckpointScope,
   type OrchestrationV2DomainEvent,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
@@ -123,15 +127,18 @@ import {
 } from "../../../packages/client-runtime/src/state/threadStream.ts";
 import * as EnvironmentTheme from "./environmentTheme.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
+import * as DocumentText from "./provider/DocumentText.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import * as ManagedProjectFolders from "./project/ManagedProjectFolders.ts";
 import * as Orchestrator from "./orchestration-v2/Orchestrator.ts";
 import * as PairingGrantStore from "./auth/PairingGrantStore.ts";
 import * as RpcAuthorization from "./auth/RpcAuthorization.ts";
+import * as ProviderAdapterRegistry from "./orchestration-v2/ProviderAdapterRegistry.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./provider/ProviderRegistry.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
 import * as SessionStore from "./auth/SessionStore.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import * as Keybindings from "./keybindings.ts";
@@ -5352,3 +5359,177 @@ it("derives transport confidentiality without trusting spoofed forwarded headers
     ).isTransportConfidential,
   );
 });
+
+// What the dispatch RPC handler needs beyond the orchestration base: the server is up, and text
+// extraction is never asked for by a delegated task.
+const layerDispatchCommandServices = Layer.mergeAll(
+  DocumentText.layer,
+  Layer.succeed(
+    ServerRuntimeStartup.ServerRuntimeStartup,
+    ServerRuntimeStartup.ServerRuntimeStartup.of({
+      awaitCommandReady: Effect.void,
+      markHttpListening: Effect.void,
+      enqueueCommand: (effect) => effect,
+    }),
+  ),
+  layerTestAnalytics,
+);
+
+const layerDispatchCommandTestBase = makeMcpTestBaseLayer({
+  prefix: "t3-ws-dispatch-",
+  adapterRegistry: ProviderAdapterRegistry.layerFromAdapters([
+    makeTestProviderInstance().orchestrationAdapter,
+  ]),
+  settings: {
+    providerInstances: {
+      [ProviderInstanceId.make("codex")]: { driver: "codex", enabled: true },
+    },
+  },
+});
+
+it("withoutClientPartnerPurpose drops a client's partnerPurpose from delegated task commands only", () => {
+  const parentThreadId = ThreadId.make("thread:ws-partner-parent");
+  const parentRunId = RunId.make("run:ws-partner-parent");
+  const parentNodeId = NodeId.make("node:ws-partner-parent");
+  const instanceId = ProviderInstanceId.make("codex");
+  const request: OrchestrationV2Command = {
+    type: "delegated_task.request",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make("command:ws-partner-request"),
+    parentThreadId,
+    parentRunId,
+    parentNodeId,
+    task: "Review the change.",
+    modelSelection: { instanceId, model: "gpt-5.4" },
+    runtimeMode: "full-access",
+    interactionMode: "default",
+    partnerPurpose: "review",
+  };
+  const cleaned = Ws.withoutClientPartnerPurpose(request);
+  assert.notStrictEqual(cleaned, request);
+  assert.isFalse(Object.hasOwn(cleaned, "partnerPurpose"));
+  assert.isTrue(Object.hasOwn(request, "partnerPurpose"));
+  assert.strictEqual(cleaned.commandId, request.commandId);
+  assert.strictEqual(cleaned.type, "delegated_task.request");
+
+  const recorded: OrchestrationV2ServerCommand = {
+    type: "delegated_task.remote.request",
+    commandId: CommandId.make("command:ws-partner-remote-request"),
+    parentThreadId,
+    parentRunId,
+    parentNodeId,
+    task: "Review the change over there.",
+    partnerPurpose: "implement",
+    driver: ProviderDriverKind.make("remote"),
+    modelSelection: { instanceId, model: "gpt-5.4" },
+    remoteChild: {
+      environmentId: EnvironmentId.make("environment:ws-partner-box"),
+      threadId: ThreadId.make("thread:ws-partner-box"),
+      label: "Box",
+    },
+    completionWake: "always",
+  };
+  const cleanedRecord = Ws.withoutClientPartnerPurpose(recorded);
+  assert.notStrictEqual(cleanedRecord, recorded);
+  assert.isFalse(Object.hasOwn(cleanedRecord, "partnerPurpose"));
+  assert.isTrue(Object.hasOwn(recorded, "partnerPurpose"));
+
+  // Any other command is the client's own, as it came.
+  const message: OrchestrationV2Command = {
+    type: "message.dispatch",
+    createdBy: "user",
+    creationSource: "web",
+    commandId: CommandId.make("command:ws-partner-message"),
+    threadId: parentThreadId,
+    messageId: MessageId.make("message:ws-partner-message"),
+    text: "Ship it.",
+    attachments: [],
+    dispatchMode: { type: "start_immediately" },
+  };
+  assert.strictEqual(Ws.withoutClientPartnerPurpose(message), message);
+
+  // A delegated task that claims no partner is the client's own too.
+  const { partnerPurpose: _claimed, ...unclaimed } = request;
+  assert.strictEqual(Ws.withoutClientPartnerPurpose(unclaimed), unclaimed);
+});
+
+it.effect(
+  "dispatchCommand records a delegated task without the partnerPurpose a client sends",
+  () =>
+    Effect.gen(function* () {
+      const instanceId = ProviderInstanceId.make("codex");
+      const threadId = ThreadId.make("thread:ws-partner-stamp");
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:ws-partner:create"),
+        threadId,
+        projectId: ProjectId.make("project:ws-partner"),
+        title: "WS partner stamp",
+        modelSelection: { instanceId, model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      yield* orchestrator.dispatch({
+        type: "message.dispatch",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:ws-partner:start"),
+        threadId,
+        messageId: MessageId.make("message:ws-partner:start"),
+        text: "Ship it.",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+      });
+      const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"]);
+      const run = runs[0]!;
+
+      const client = yield* RpcTest.makeClient(
+        pickWsRpcs([ORCHESTRATION_V2_WS_METHODS.dispatchCommand]),
+      ).pipe(
+        Effect.provide(
+          Ws.layerOrchestrationDispatchWsRpc({
+            currentSession: {
+              sessionId: AuthSessionId.make("ws-partner-stamp"),
+              subject: "ws-partner-stamp",
+              method: "browser-session-cookie",
+              scopes: [],
+            },
+            clientAnalyticsProps: {},
+          }).pipe(
+            Layer.provide(layerDispatchCommandServices),
+            Layer.merge(RpcAuthorization.layer([AuthOrchestrationOperateScope])),
+          ),
+        ),
+      );
+      const result = yield* client[ORCHESTRATION_V2_WS_METHODS.dispatchCommand]({
+        type: "delegated_task.request",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("command:ws-partner:delegate"),
+        parentThreadId: threadId,
+        parentRunId: run.id,
+        parentNodeId: run.rootNodeId!,
+        task: "Review the change.",
+        partnerPurpose: "review",
+        modelSelection: { instanceId, model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+      assert.isDefined(result.sequence);
+
+      const { subagents } = yield* orchestrator.getThreadRecords(threadId, ["subagents"]);
+      assert.lengthOf(subagents, 1);
+      assert.isUndefined(subagents[0]?.partnerPurpose);
+      // Nothing reached the budget ledger either: no partner task row exists for the thread.
+      const sql = yield* SqlClient.SqlClient;
+      const ledger =
+        yield* sql`SELECT partner_task_id FROM model_partner_tasks WHERE thread_id = ${threadId}`;
+      assert.lengthOf(ledger, 0);
+    }).pipe(Effect.provide(layerDispatchCommandTestBase), Effect.scoped),
+);

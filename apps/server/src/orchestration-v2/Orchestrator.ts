@@ -12067,6 +12067,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         prompt: command.task,
         title: command.title ?? null,
         ...(command.role === undefined ? {} : { role: command.role }),
+        ...(command.partnerPurpose === undefined ? {} : { partnerPurpose: command.partnerPurpose }),
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),
@@ -12353,8 +12354,10 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = message.createdAt;
     const adapter = yield* providerAdapters.get(run.providerInstanceId);
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
+    // A follow-up runs new work on the old thread, so it must not inherit the first task's purpose tag.
+    const { partnerPurpose: _inheritedPurpose, ...originalForFollowup } = original;
     const task: OrchestrationV2Subagent = {
-      ...original,
+      ...originalForFollowup,
       createdBy: command.createdBy,
       driver: adapter.driver,
       id: taskId,
@@ -12802,6 +12805,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         prompt: command.task,
         title: command.title ?? null,
         ...(command.role === undefined ? {} : { role: command.role }),
+        ...(command.partnerPurpose === undefined ? {} : { partnerPurpose: command.partnerPurpose }),
         model: command.modelSelection.model,
         modelSelection: command.modelSelection,
         ...(command.completionWake === undefined ? {} : { completionWake: command.completionWake }),

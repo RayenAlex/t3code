@@ -1,0 +1,443 @@
+import { CommandId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  ModelPartnerDelegationPurpose,
+  isModelPartnerEligibleThread,
+  resolveModelPartnerPlanner,
+  resolveModelPartnerPolicy,
+  type ModelPartnerRoleTarget,
+} from "@t3tools/contracts/modelPartner";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type {
+  DelegatedTaskRole,
+  OrchestrationV2AppThread,
+  OrchestrationV2Run,
+} from "@t3tools/contracts/orchestrationV2";
+import { isSameModelPartnerTarget } from "@t3tools/shared/model";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as Semaphore from "effect/Semaphore";
+import * as SqlClient from "effect/sql/SqlClient";
+import * as ProjectionStore from "./ProjectionStore.ts";
+
+export class ModelPartnerBudgetExhausted extends Schema.TaggedError<ModelPartnerBudgetExhausted>()(
+  "ModelPartnerBudgetExhausted",
+  {
+    purpose: Schema.Literals(["implementer_fix", "review"]),
+    used: Schema.Number,
+    limit: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return this.purpose === "implementer_fix"
+      ? `Implementer fix budget exhausted (${this.used}/${this.limit}). Do not delegate another implementer fix; Lead should fix remaining targeted blockers directly or report them honestly to the user.`
+      : `Independent review budget exhausted (${this.used}/${this.limit}). Do not delegate another review; Lead should verify the remaining findings itself and must not claim an independent review passed.`;
+  }
+}
+
+export class ModelPartnerTaskStoreError extends Schema.TaggedError<ModelPartnerTaskStoreError>()(
+  "ModelPartnerTaskStoreError",
+  { cause: Schema.Defect() },
+) {
+  override get message(): string {
+    return "Could not read or save the model partner budget.";
+  }
+}
+
+export type ModelPartnerTaskError = ModelPartnerBudgetExhausted | ModelPartnerTaskStoreError;
+
+type PartnerThread = Pick<
+  OrchestrationV2AppThread,
+  "id" | "lineage" | "delegatedFrom" | "launchedFrom" | "workflowRun" | "modelPartner"
+>;
+
+/** A partner delegation whose budget this call took: `confirm` once its task exists, `release` if it never does. */
+export interface ModelPartnerReservation {
+  readonly purpose: ModelPartnerDelegationPurpose;
+  readonly confirm: (taskId: NodeId) => Effect.Effect<void>;
+  readonly release: () => Effect.Effect<void>;
+}
+
+export interface ModelPartnerTaskServiceShape {
+  /**
+   * Takes budget for a delegation the thread's partner pays for. Undefined for a delegation the
+   * partner does not pay for, or one an earlier call with the same `entryKey` already paid for.
+   */
+  readonly reserve: (input: {
+    readonly thread: PartnerThread;
+    readonly run: OrchestrationV2Run;
+    readonly role: DelegatedTaskRole | undefined;
+    /** The model the delegation runs on, as a role target; undefined when its model is not known here. */
+    readonly target: ModelPartnerRoleTarget | undefined;
+    readonly leadSelection: ModelSelection | null;
+    readonly partnerInitiated: boolean | undefined;
+    readonly entryKey: string;
+    /** Null when no retry can name the command, so a restart cannot look up whether it was accepted. */
+    readonly commandId: CommandId | null;
+  }) => Effect.Effect<ModelPartnerReservation | undefined, ModelPartnerTaskError>;
+}
+
+export class ModelPartnerTaskService extends Context.Service<
+  ModelPartnerTaskService,
+  ModelPartnerTaskServiceShape
+>()("t3/orchestration-v2/ModelPartnerTaskService") {}
+
+/**
+ * Which partner role a delegation stands in for. The partner pays only for its own role on that
+ * role's model: a task on another model (or the lead's own) never counts as the partner's review
+ * or implementation, so self-review can never be stamped as independent review.
+ */
+function matchModelPartnerDelegation(input: {
+  readonly thread: PartnerThread;
+  readonly role: DelegatedTaskRole | undefined;
+  readonly target: ModelPartnerRoleTarget | undefined;
+  readonly leadSelection: ModelSelection | null;
+  readonly partnerInitiated: boolean | undefined;
+}): "plan" | "review" | "implementation" | undefined {
+  const partner = input.thread.modelPartner;
+  if (
+    partner == null ||
+    input.partnerInitiated === false ||
+    !isModelPartnerEligibleThread(input.thread)
+  ) {
+    return undefined;
+  }
+  const matches = (role: ModelPartnerRoleTarget) =>
+    input.target !== undefined && isSameModelPartnerTarget(role, input.target, input.leadSelection);
+  if (input.role === "research" || input.role === "design") {
+    const planner = resolveModelPartnerPlanner(partner);
+    return planner.kind === "model" && matches(planner) ? "plan" : undefined;
+  }
+  if (input.role === "review") {
+    return partner.reviewer !== null &&
+      partner.reviewer.kind === "model" &&
+      matches(partner.reviewer)
+      ? "review"
+      : undefined;
+  }
+  if (input.role === "implementation") {
+    return partner.implementer.kind === "model" && matches(partner.implementer)
+      ? "implementation"
+      : undefined;
+  }
+  return undefined;
+}
+
+const Entry = Schema.Struct({
+  purpose: ModelPartnerDelegationPurpose,
+  state: Schema.Literals(["reserved", "accepted"]),
+  taskId: Schema.NullOr(NodeId),
+  commandId: Schema.NullOr(CommandId),
+});
+
+const TaskState = Schema.Struct({
+  partnerTaskId: Schema.String,
+  threadId: ThreadId,
+  anchorRunId: RunId,
+  /** Implementations delegated once a partner review was paid for; `maxFixRounds` caps these. */
+  implementerFixUsed: Schema.Number,
+  reviewUsed: Schema.Number,
+  entries: Schema.Record(Schema.String, Entry),
+});
+type TaskState = typeof TaskState.Type;
+
+const stateCodec = Schema.fromJsonString(TaskState);
+const decodeState = Schema.decodeUnknownEffect(stateCodec);
+const encodeState = Schema.encodeEffect(stateCodec);
+
+const continuationOf = (run: OrchestrationV2Run) =>
+  run.restartContinuationOfRunId ??
+  run.manualContinuationOfRunId ??
+  run.usageLimitContinuationOfRunId;
+
+/** A longer chain is a cycle or a runaway; the budget then restarts at its end. */
+const MAX_ANCESTOR_HOPS = 64;
+
+type TaskEntry = TaskState["entries"][string];
+type ReservedEntry = TaskEntry & { readonly state: "reserved" };
+
+const isReserved = (entry: TaskEntry | undefined): entry is ReservedEntry =>
+  entry?.state === "reserved";
+
+const withoutEntry = (state: TaskState, entryKey: string): TaskState => {
+  // An own-property check: a key such as "constructor" must not read a count off the prototype.
+  if (!Object.hasOwn(state.entries, entryKey)) return state;
+  const entry = state.entries[entryKey] as TaskEntry;
+  const { [entryKey]: _removed, ...entries } = state.entries;
+  return {
+    ...state,
+    entries,
+    implementerFixUsed: state.implementerFixUsed - (entry.purpose === "implementer_fix" ? 1 : 0),
+    reviewUsed: state.reviewUsed - (entry.purpose === "review" ? 1 : 0),
+  };
+};
+
+const make = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  const random = yield* SecureRandom.SecureRandom;
+  const projections = yield* ProjectionStore.ProjectionStoreV2;
+  // One writer at a time keeps each read-change-write whole, so two delegations racing for the
+  // last unit of a budget cannot both take it.
+  const lock = yield* Semaphore.make(1);
+  // Entries this process took and has not settled, each under its own task. Any other `reserved`
+  // entry belongs to a process that stopped mid-delegation.
+  const ownEntries = new Set<string>();
+  const ownEntryKey = (partnerTaskId: string, entryKey: string) => `${partnerTaskId}:${entryKey}`;
+
+  const storeError = (cause: unknown) => new ModelPartnerTaskStoreError({ cause });
+
+  /**
+   * The first run of the request `run` belongs to: a continuation or a wake for delegated work
+   * keeps its request's budget, while a new message starts afresh.
+   */
+  const anchorRunId = Effect.fn("ModelPartnerTaskService.anchorRunId")(function* (
+    threadId: ThreadId,
+    run: OrchestrationV2Run,
+  ): Effect.fn.Return<RunId, ProjectionStore.ProjectionStoreV2Error> {
+    const seen = new Set<RunId>([run.id]);
+    let current = run;
+    for (let hop = 0; hop < MAX_ANCESTOR_HOPS; hop += 1) {
+      const message = yield* projections.getRunMessage(threadId, current.id);
+      const parentId = continuationOf(current) ?? message?.delegatedCompletion?.parentRunId;
+      if (parentId === undefined || seen.has(parentId)) return current.id;
+      // An ancestor missing from storage ends the chain: the run keeps its own budget rather than
+      // borrowing a stranger's.
+      const parent = yield* projections.getRun(threadId, parentId);
+      if (parent === undefined) return current.id;
+      seen.add(parentId);
+      current = parent;
+    }
+    return current.id;
+  }, Effect.mapError(storeError));
+
+  const readState = (rows: ReadonlyArray<{ readonly stateJson: string }>) =>
+    rows[0] === undefined
+      ? Effect.succeedNone
+      : decodeState(rows[0].stateJson).pipe(Effect.mapError(storeError), Effect.asSome);
+
+  const loadByAnchor = (threadId: ThreadId, anchor: RunId) =>
+    sql<{ readonly stateJson: string }>`
+      SELECT state_json AS "stateJson" FROM model_partner_tasks
+      WHERE thread_id = ${threadId} AND anchor_run_id = ${anchor}
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.flatMap(readState),
+      Effect.map(Option.getOrUndefined),
+      Effect.mapError(storeError),
+    );
+
+  const loadById = (partnerTaskId: string) =>
+    sql<{ readonly stateJson: string }>`
+      SELECT state_json AS "stateJson" FROM model_partner_tasks
+      WHERE partner_task_id = ${partnerTaskId}
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.flatMap(readState),
+      Effect.map(Option.getOrUndefined),
+      Effect.mapError(storeError),
+    );
+
+  const save = Effect.fn("ModelPartnerTaskService.save")(function* (state: TaskState) {
+    const stateJson = yield* encodeState(state).pipe(Effect.mapError(storeError));
+    yield* sql`
+      UPDATE model_partner_tasks
+      SET state_json = ${stateJson}, updated_at = ${DateTime.formatIso(yield* DateTime.now)}
+      WHERE partner_task_id = ${state.partnerTaskId}
+    `.pipe(Effect.asVoid, Effect.mapError(storeError));
+  });
+
+  /** Reads the receipt without swallowing storage errors: an unreadable receipt must never look like a refund. */
+  const hasAcceptedReceiptStrict = (
+    commandId: CommandId,
+  ): Effect.Effect<boolean, ModelPartnerTaskStoreError> =>
+    sql<{ readonly status: string }>`
+      SELECT status FROM orchestration_command_receipts WHERE command_id = ${commandId} LIMIT 1
+    `.pipe(
+      NodeSqliteClient.readOnly,
+      Effect.map((rows) => rows.some((row) => row.status === "accepted")),
+      Effect.mapError(storeError),
+    );
+
+  /** Settles entries a stopped process left `reserved`: kept when their command was accepted, returned otherwise. */
+  const reconcile = Effect.fn("ModelPartnerTaskService.reconcile")(function* (
+    state: TaskState,
+  ): Effect.fn.Return<TaskState, ModelPartnerTaskStoreError> {
+    let settled = state;
+    for (const [entryKey, entry] of Object.entries(state.entries)) {
+      if (
+        entry.state !== "reserved" ||
+        ownEntries.has(ownEntryKey(state.partnerTaskId, entryKey))
+      ) {
+        continue;
+      }
+      const accepted =
+        entry.commandId !== null && (yield* hasAcceptedReceiptStrict(entry.commandId));
+      settled = accepted
+        ? {
+            ...settled,
+            entries: { ...settled.entries, [entryKey]: { ...entry, state: "accepted" } },
+          }
+        : withoutEntry(settled, entryKey);
+    }
+    return settled;
+  });
+
+  const updateReserved = Effect.fn("ModelPartnerTaskService.updateReserved")(function* (
+    partnerTaskId: string,
+    entryKey: string,
+    update: (state: TaskState, entry: ReservedEntry) => TaskState,
+  ) {
+    const current = yield* loadById(partnerTaskId);
+    const entry =
+      current !== undefined && Object.hasOwn(current.entries, entryKey)
+        ? current.entries[entryKey]
+        : undefined;
+    // Released or settled by a restart already: nothing of this reservation is left to change.
+    if (current === undefined || !isReserved(entry)) return;
+    yield* save(update(current, entry));
+  });
+
+  const reserve: ModelPartnerTaskServiceShape["reserve"] = Effect.fn(
+    "ModelPartnerTaskService.reserve",
+  )(function* (input) {
+    const matched = matchModelPartnerDelegation(input);
+    const partner = input.thread.modelPartner;
+    if (matched === undefined || partner == null) return undefined;
+    const { id: threadId } = input.thread;
+    const anchor = yield* anchorRunId(threadId, input.run);
+    return yield* lock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          // A command already accepted earlier already paid, even when retried under a new task anchor.
+          if (input.commandId !== null && (yield* hasAcceptedReceiptStrict(input.commandId))) {
+            return undefined;
+          }
+          let state = yield* loadByAnchor(threadId, anchor);
+          if (state === undefined) {
+            const now = DateTime.formatIso(yield* DateTime.now);
+            const fresh: TaskState = {
+              partnerTaskId: yield* random.uuidV4(),
+              threadId,
+              anchorRunId: anchor,
+              implementerFixUsed: 0,
+              reviewUsed: 0,
+              entries: {},
+            };
+            yield* sql`
+            INSERT INTO model_partner_tasks (
+              partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
+            )
+            VALUES (
+              ${fresh.partnerTaskId}, ${threadId}, ${anchor},
+              ${yield* encodeState(fresh).pipe(Effect.mapError(storeError))}, ${now}, ${now}
+            )
+            ON CONFLICT (thread_id, anchor_run_id) DO NOTHING
+          `.pipe(Effect.asVoid, Effect.mapError(storeError));
+            // Another process made the row first: its counts stand.
+            state = yield* loadByAnchor(threadId, anchor);
+            if (state === undefined) return yield* storeError(new Error("No row after insert."));
+          } else if (Object.values(state.entries).some((entry) => entry.state === "reserved")) {
+            const settled = yield* reconcile(state);
+            if (settled !== state) {
+              state = settled;
+              yield* save(state);
+            }
+          }
+          // A request delivered twice pays once.
+          if (Object.hasOwn(state.entries, input.entryKey)) return undefined;
+          // Only an accepted review starts the fix stage: a review still in flight does not turn
+          // parallel first implementations into fix rounds.
+          const hasAcceptedReview = Object.values(state.entries).some(
+            (entry) => entry.purpose === "review" && entry.state === "accepted",
+          );
+          const purpose: ModelPartnerDelegationPurpose =
+            matched === "implementation"
+              ? hasAcceptedReview
+                ? "implementer_fix"
+                : "implement"
+              : matched;
+          // A preset without a policy keeps its reviews unlimited.
+          const reviewLimit = resolveModelPartnerPolicy(partner).maxReviewRounds;
+          const budget =
+            purpose === "implementer_fix"
+              ? { purpose, used: state.implementerFixUsed, limit: partner.maxFixRounds }
+              : purpose === "review" && reviewLimit !== null
+                ? { purpose, used: state.reviewUsed, limit: reviewLimit }
+                : null;
+          if (budget !== null && budget.used >= budget.limit) {
+            return yield* new ModelPartnerBudgetExhausted(budget);
+          }
+          const next: TaskState = {
+            ...state,
+            implementerFixUsed: state.implementerFixUsed + (purpose === "implementer_fix" ? 1 : 0),
+            reviewUsed: state.reviewUsed + (purpose === "review" ? 1 : 0),
+            entries: {
+              ...state.entries,
+              [input.entryKey]: {
+                purpose,
+                state: "reserved",
+                taskId: null,
+                commandId: input.commandId,
+              },
+            },
+          };
+          yield* save(next);
+          const { partnerTaskId } = next;
+          const ownerKey = ownEntryKey(partnerTaskId, input.entryKey);
+          ownEntries.add(ownerKey);
+          // The task exists by the time these run, so a failed write only costs bookkeeping: the
+          // entry says `reserved`, which a restart settles by its command's receipt or returns.
+          const settle = (effect: Effect.Effect<void, ModelPartnerTaskStoreError>) =>
+            lock
+              .withPermits(1)(effect.pipe(Effect.uninterruptible))
+              .pipe(
+                Effect.onExit(() => Effect.sync(() => ownEntries.delete(ownerKey))),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("model-partner-task.settle-failed", {
+                    partnerTaskId: next.partnerTaskId,
+                    entryKey: input.entryKey,
+                    cause,
+                  }),
+                ),
+              );
+          const reservation: ModelPartnerReservation = {
+            purpose,
+            confirm: (taskId) =>
+              settle(
+                updateReserved(partnerTaskId, input.entryKey, (current, entry) => ({
+                  ...current,
+                  entries: {
+                    ...current.entries,
+                    [input.entryKey]: { ...entry, state: "accepted", taskId },
+                  },
+                })),
+              ),
+            release: () =>
+              settle(
+                updateReserved(partnerTaskId, input.entryKey, (current) =>
+                  withoutEntry(current, input.entryKey),
+                ),
+              ),
+          };
+          return reservation;
+        }),
+      )
+      .pipe(
+        // A caller stopped mid-reservation must not leave a unit it never gets to confirm or release.
+        Effect.uninterruptible,
+      );
+  });
+
+  return ModelPartnerTaskService.of({ reserve });
+});
+
+export const layer: Layer.Layer<
+  ModelPartnerTaskService,
+  never,
+  SqlClient.SqlClient | ProjectionStore.ProjectionStoreV2 | SecureRandom.SecureRandom
+> = Layer.effect(ModelPartnerTaskService, make);

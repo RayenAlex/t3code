@@ -7,7 +7,9 @@ import {
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  type ModelPartnerDelegationPurpose,
   type ModelPartnerPreset,
+  RECOMMENDED_MODEL_PARTNER_POLICY,
   ModelPartnerPresetId,
   type ModelPartnerRoleTarget,
   type ThreadModelPartnerBinding,
@@ -29,8 +31,10 @@ import {
   formatModelSelectionOptionSummary,
   latestUserTurnRunIds,
   matchModelPartnerPreset,
+  type PartnerTurnActivity,
   type PartnerTurnSubagent,
   parsePartnerSlashCommand,
+  partnerTurnActivity,
   partnerTurnHasCodeChanges,
   partnerTurnSubagentsOf,
   resolveModelPartnerTargetLabel,
@@ -79,7 +83,14 @@ const subagent = (
   role: string | null,
   status: string,
   modelSelection: ModelSelection | null = null,
-) => ({ threadId: ThreadId.make(threadId), role, status, modelSelection });
+  partnerPurpose?: ModelPartnerDelegationPurpose,
+) => ({
+  threadId: ThreadId.make(threadId),
+  role,
+  status,
+  modelSelection,
+  ...(partnerPurpose === undefined ? {} : { partnerPurpose }),
+});
 
 const stepStates = (progress: {
   readonly steps: ReadonlyArray<{ readonly id: string; readonly status: string }>;
@@ -461,6 +472,215 @@ describe("deriveTurnPartnerProgress", () => {
       ["fix", "idle"],
     ]);
   });
+
+  it("reads the purpose the server gave each task, so a later implementation is not a fix round", () => {
+    const progress = deriveTurnPartnerProgress({
+      activePartner: binding({ reviewer: model(opus) }),
+      subagents: [
+        subagent("impl-1", "implementation", "completed", sonnet, "implement"),
+        subagent("review-1", "review", "completed", opus, "review"),
+        subagent("fix-1", "implementation", "completed", sonnet, "implementer_fix"),
+        subagent("impl-2", "implementation", "running", sonnet, "implement"),
+      ],
+      hasCodeChanges: true,
+      isTurnRunning: true,
+    });
+    expect(stepStates(progress)).toEqual([
+      ["implement", "running"],
+      ["review", "done"],
+      ["fix", "done"],
+    ]);
+    // The fix round is the task the server sent back; the implement step follows the latest implementation.
+    expect(progress.steps[0]?.subagentThreadId).toBe(ThreadId.make("impl-2"));
+    expect(progress.steps[2]?.subagentThreadId).toBe(ThreadId.make("fix-1"));
+    expect(progress.fixCount).toBe(1);
+    expect(progress.reviewCount).toBe(1);
+    // A review the server stamped is the partner's own, whatever model it ran on.
+    expect(
+      deriveTurnPartnerProgress({
+        activePartner: binding({ reviewer: model(opus) }),
+        subagents: [
+          subagent("impl-1", "implementation", "completed", sonnet, "implement"),
+          subagent("review-1", "review", "completed", sonnet, "review"),
+        ],
+        ...ended,
+      }),
+    ).toMatchObject({ needsManualReviewFallback: false, reviewCount: 1, fixCount: 0 });
+  });
+
+  it("keeps an implementation another model ran off the implementer's steps", () => {
+    const progress = deriveTurnPartnerProgress({
+      activePartner: binding({ reviewer: model(opus) }),
+      subagents: [
+        subagent("impl-1", "implementation", "completed", sonnet),
+        subagent("review-1", "review", "completed", opus),
+        subagent("extra-1", "implementation", "running", leadSelection),
+      ],
+      ...ended,
+    });
+    expect(stepStates(progress)).toEqual([
+      ["implement", "done"],
+      ["review", "done"],
+      ["fix", "idle"],
+    ]);
+    expect(progress.steps[0]?.subagentThreadId).toBe(ThreadId.make("impl-1"));
+    expect(progress.steps[2]?.subagentThreadId).toBeUndefined();
+    expect(progress.fixCount).toBe(0);
+    // A task recorded without its model is still read the way it was before.
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ reviewer: model(opus) }),
+          subagents: [
+            subagent("impl-1", "implementation", "completed", sonnet),
+            subagent("review-1", "review", "completed", opus),
+            subagent("old-1", "implementation", "completed", null),
+          ],
+          ...ended,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "done"],
+      ["review", "done"],
+      ["fix", "done"],
+    ]);
+  });
+
+  it("shows a plan step only where the planner is not the lead planning in its own turn", () => {
+    const highEffort = createModelSelection(codex, "gpt-5.4", [
+      { id: "reasoningEffort", value: "high" },
+    ]);
+    const progress = (
+      planner: ModelPartnerRoleTarget,
+      plan: PartnerTurnSubagent,
+      lead: ModelSelection | null = leadSelection,
+    ) =>
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ planner, reviewer: model(opus) }),
+          subagents: [plan, subagent("impl-1", "implementation", "completed", sonnet)],
+          ...(lead === null ? {} : { leadSelection: lead }),
+          ...ended,
+        }),
+      );
+    const withoutPlan = [
+      ["implement", "done"],
+      ["review", "warn"],
+      ["fix", "idle"],
+    ];
+    // The planner is the lead's own model, so research on it is the lead's own and gets no step.
+    expect(
+      progress(model(leadSelection), subagent("plan-1", "research", "completed", leadSelection)),
+    ).toEqual(withoutPlan);
+    // Another effort makes it another planner.
+    expect(
+      progress(model(highEffort), subagent("plan-1", "research", "completed", highEffort)),
+    ).toEqual([["plan", "done"], ...withoutPlan]);
+    // A plan the server started for the partner still shows, unless it ran as the lead's own model.
+    expect(
+      progress(model(leadSelection), subagent("plan-1", "design", "completed", opus, "plan")),
+    ).toEqual([["plan", "done"], ...withoutPlan]);
+    expect(
+      progress(
+        model(leadSelection),
+        subagent("plan-1", "design", "completed", leadSelection, "plan"),
+      ),
+    ).toEqual(withoutPlan);
+    // Without the lead's model nothing sets the planner apart.
+    expect(
+      progress(
+        model(leadSelection),
+        subagent("plan-1", "research", "completed", leadSelection),
+        null,
+      ),
+    ).toEqual([["plan", "done"], ...withoutPlan]);
+  });
+
+  it("shows the lead's own fix in place of the implementer's once it changed code after the review", () => {
+    const implemented = subagent("impl-1", "implementation", "completed", sonnet);
+    const reviewed = [implemented, subagent("review-1", "review", "completed", opus)];
+    const afterLeadEdit = {
+      hasCodeChanges: true,
+      turnActivity: [
+        { threadId: ThreadId.make("review-1") },
+        { fileChange: true },
+      ] satisfies Array<PartnerTurnActivity>,
+    };
+    const taken = deriveTurnPartnerProgress({
+      activePartner: binding({ reviewer: model(opus), maxFixRounds: 0 }),
+      subagents: reviewed,
+      ...afterLeadEdit,
+      isTurnRunning: false,
+    });
+    expect(stepStates(taken)).toEqual([
+      ["implement", "done"],
+      ["review", "done"],
+      ["lead_fix", "done"],
+    ]);
+    expect(taken.steps[2]).toEqual({ id: "lead_fix", status: "done", roleTarget: lead });
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ reviewer: model(opus) }),
+          subagents: reviewed,
+          ...afterLeadEdit,
+          isTurnRunning: true,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "done"],
+      ["review", "done"],
+      ["lead_fix", "running"],
+    ]);
+    // Without the lead's edit the fix step shows as before.
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ reviewer: model(opus) }),
+          subagents: reviewed,
+          hasCodeChanges: true,
+          isTurnRunning: false,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "done"],
+      ["review", "done"],
+      ["fix", "idle"],
+    ]);
+    // An implementer sent back keeps its own step.
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ reviewer: model(opus) }),
+          subagents: [
+            ...reviewed,
+            subagent("fix-1", "implementation", "running", sonnet, "implementer_fix"),
+          ],
+          ...afterLeadEdit,
+          isTurnRunning: true,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "done"],
+      ["review", "done"],
+      ["fix", "running"],
+    ]);
+    // Until a review has run, the lead's edit is nothing the review asked for.
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ reviewer: model(opus) }),
+          subagents: [implemented],
+          ...afterLeadEdit,
+          isTurnRunning: false,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "done"],
+      ["review", "warn"],
+      ["fix", "idle"],
+    ]);
+  });
 });
 
 describe("detectSavablePartnerFromTurn", () => {
@@ -506,6 +726,7 @@ describe("detectSavablePartnerFromTurn", () => {
       reviewer: model(opus),
       reviewTrigger: "on-code-change",
       maxFixRounds: 1,
+      policy: RECOMMENDED_MODEL_PARTNER_POLICY,
     });
     expect(
       detectSavablePartnerFromTurn({
@@ -521,6 +742,7 @@ describe("detectSavablePartnerFromTurn", () => {
       reviewer: lead,
       reviewTrigger: "on-code-change",
       maxFixRounds: 1,
+      policy: RECOMMENDED_MODEL_PARTNER_POLICY,
     });
     expect(
       detectSavablePartnerFromTurn({
@@ -533,6 +755,7 @@ describe("detectSavablePartnerFromTurn", () => {
       reviewer: null,
       reviewTrigger: "on-code-change",
       maxFixRounds: 0,
+      policy: RECOMMENDED_MODEL_PARTNER_POLICY,
     });
     // A role that ran in a linked environment keeps that environment, even on the lead's own model.
     const remote = EnvironmentId.make("env-laptop");
@@ -552,6 +775,7 @@ describe("detectSavablePartnerFromTurn", () => {
       reviewer: null,
       reviewTrigger: "on-code-change",
       maxFixRounds: 0,
+      policy: RECOMMENDED_MODEL_PARTNER_POLICY,
     });
 
     // A completed research/design subagent with a distinct model populates planner alongside implementation/review.
@@ -571,6 +795,7 @@ describe("detectSavablePartnerFromTurn", () => {
       reviewer: model(opus),
       reviewTrigger: "on-code-change",
       maxFixRounds: 1,
+      policy: RECOMMENDED_MODEL_PARTNER_POLICY,
     });
 
     // Research/design alone without implementation or review does not prompt to save a partner.
@@ -597,6 +822,7 @@ describe("detectSavablePartnerFromTurn", () => {
       reviewer: model(opus),
       reviewTrigger: "on-code-change",
       maxFixRounds: 1,
+      policy: RECOMMENDED_MODEL_PARTNER_POLICY,
     });
 
     // Pre-execution research is kept even if a later research or design subagent ran after implementation.
@@ -620,6 +846,7 @@ describe("detectSavablePartnerFromTurn", () => {
       reviewer: null,
       reviewTrigger: "on-code-change",
       maxFixRounds: 0,
+      policy: RECOMMENDED_MODEL_PARTNER_POLICY,
     });
   });
 });
@@ -786,6 +1013,7 @@ describe("reading a turn for the partner strip", () => {
     role?: "implementation" | "review";
     status?: OrchestrationV2Subagent["status"];
     origin?: OrchestrationV2Subagent["origin"];
+    purpose?: ModelPartnerDelegationPurpose;
   }) => ({
     runId: RunId.make(input.runId),
     origin: input.origin ?? "app_owned",
@@ -793,6 +1021,7 @@ describe("reading a turn for the partner strip", () => {
     title: null,
     status: input.status ?? "completed",
     ...(input.role === undefined ? {} : { role: input.role }),
+    ...(input.purpose === undefined ? {} : { partnerPurpose: input.purpose }),
   });
 
   it("names a preset by id or full name in any casing, and refuses a partial name", () => {
@@ -901,14 +1130,26 @@ describe("reading a turn for the partner strip", () => {
     expect(manualResumed && [...manualResumed].sort()).toEqual(["run:2", "run:3"]);
   });
 
-  it("keeps the child threads the turn's runs delegated to, with each one's role", () => {
+  it("keeps the child threads the turn's runs delegated to, with each one's role and partner purpose", () => {
     const remoteEnvironment = EnvironmentId.make("env-laptop");
     const tasks = partnerTurnSubagentsOf(
       [
         task({ runId: "run:old", child: "thread:old", role: "review" }),
-        task({ runId: "run:2", child: "thread:impl", role: "implementation", status: "running" }),
+        task({
+          runId: "run:2",
+          child: "thread:impl",
+          role: "implementation",
+          status: "running",
+          purpose: "implement",
+        }),
         task({ runId: "run:2", child: null, role: "review" }),
         task({ runId: "run:3", child: "thread:review", role: "review", status: "idle" }),
+        task({
+          runId: "run:3",
+          child: "thread:fix",
+          role: "implementation",
+          purpose: "implementer_fix",
+        }),
         {
           ...task({ runId: "run:3", child: null, role: "review" }),
           remoteChild: {
@@ -922,9 +1163,20 @@ describe("reading a turn for the partner strip", () => {
       new Set([RunId.make("run:2"), RunId.make("run:3")]),
     );
     expect(tasks).toEqual([
-      { threadId: ThreadId.make("thread:impl"), role: "implementation", status: "running" },
+      {
+        threadId: ThreadId.make("thread:impl"),
+        role: "implementation",
+        status: "running",
+        partnerPurpose: "implement",
+      },
       // A parked child reads as waiting, as it does everywhere else.
       { threadId: ThreadId.make("thread:review"), role: "review", status: "idle" },
+      {
+        threadId: ThreadId.make("thread:fix"),
+        role: "implementation",
+        status: "completed",
+        partnerPurpose: "implementer_fix",
+      },
       // A task with no child here ran in a linked environment, which the step needs to open it there.
       {
         threadId: ThreadId.make("thread:remote"),
@@ -935,6 +1187,51 @@ describe("reading a turn for the partner strip", () => {
       },
     ]);
     expect(partnerTurnSubagentsOf([], new Set())).toEqual([]);
+  });
+
+  it("shows lead_fix only when the lead edits after the partner's own review", () => {
+    const reviewerTarget = model(opus);
+    const active = binding({ reviewer: reviewerTarget, maxFixRounds: 1 });
+    const stepsOf = (
+      subagents: PartnerTurnSubagent[],
+      turnActivity: Parameters<typeof deriveTurnPartnerProgress>[0]["turnActivity"],
+    ) =>
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: active,
+          subagents,
+          hasCodeChanges: true,
+          isTurnRunning: false,
+          leadSelection,
+          turnActivity,
+        }),
+      ).map(([id]) => id);
+
+    const partnerReview = subagent("review-partner", "review", "completed", opus);
+    const partnerRow = { threadId: ThreadId.make("review-partner") };
+    expect(stepsOf([partnerReview], [partnerRow, { fileChange: true }])).toContain("lead_fix");
+    expect(stepsOf([partnerReview], [{ fileChange: true }, partnerRow])).not.toContain("lead_fix");
+    expect(stepsOf([partnerReview], [partnerRow])).not.toContain("lead_fix");
+
+    // A review by another model followed by edits is not a fix of the partner's review.
+    const otherReview = subagent("review-other", "review", "completed", sonnet);
+    const otherRow = { threadId: ThreadId.make("review-other") };
+    const interleaved = [otherReview, partnerReview];
+    const interleavedActivity: Array<PartnerTurnActivity> = [
+      otherRow,
+      { fileChange: true },
+      partnerRow,
+    ];
+    expect(stepsOf(interleaved, interleavedActivity)).not.toContain("lead_fix");
+    expect(stepsOf(interleaved, [...interleavedActivity, { fileChange: true }])).toContain(
+      "lead_fix",
+    );
+
+    // A server-stamped review anchors even without its model recorded on the task.
+    const stamped = subagent("review-stamped", "review", "completed", null, "review");
+    expect(
+      stepsOf([stamped], [{ threadId: ThreadId.make("review-stamped") }, { fileChange: true }]),
+    ).toContain("lead_fix");
   });
 
   it("sees code changes in the turn's checkpoint, which covers a delegated implementer's edits", () => {
@@ -960,5 +1257,65 @@ describe("reading a turn for the partner strip", () => {
     expect(
       partnerTurnHasCodeChanges([{ type: "file_change", runId: RunId.make("run:2") }], turn),
     ).toBe(true);
+  });
+});
+
+describe("partnerTurnActivity with lead_fix", () => {
+  it("anchors lead_fix on remote review items through remoteChild.threadId as well as local ones", () => {
+    const active = binding({ reviewer: model(opus), maxFixRounds: 0 });
+    const remoteReviewThread = ThreadId.make("thread:remote-review");
+    const localReviewThread = ThreadId.make("thread:local-review");
+    const runIds = new Set([RunId.make("run:2")]);
+    const rawItems = [
+      {
+        type: "subagent",
+        runId: RunId.make("run:2"),
+        childThreadId: null,
+        remoteChild: { threadId: remoteReviewThread },
+      },
+      { type: "file_change", runId: RunId.make("run:2") },
+    ] as unknown as Parameters<typeof partnerTurnActivity>[0];
+    const activity = partnerTurnActivity(rawItems, runIds);
+
+    const remoteReview = {
+      ...subagent("unused-local", "review", "completed", opus, "review"),
+      threadId: remoteReviewThread,
+    };
+    expect(partnerTurnActivity(rawItems, runIds)).toEqual([
+      { threadId: remoteReviewThread },
+      { fileChange: true },
+    ]);
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: active,
+          subagents: [remoteReview],
+          hasCodeChanges: true,
+          isTurnRunning: false,
+          turnActivity: activity,
+        }),
+      ).map(([id]) => id),
+    ).toContain("lead_fix");
+
+    const localReview = subagent("thread:local-review", "review", "completed", opus);
+    const localItems = [
+      { type: "subagent", runId: RunId.make("run:2"), childThreadId: localReviewThread },
+      { type: "file_change", runId: RunId.make("run:2") },
+    ] as unknown as Parameters<typeof partnerTurnActivity>[0];
+    expect(partnerTurnActivity(localItems, runIds)).toEqual([
+      { threadId: localReviewThread },
+      { fileChange: true },
+    ]);
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: active,
+          subagents: [localReview],
+          hasCodeChanges: true,
+          isTurnRunning: false,
+          turnActivity: partnerTurnActivity(localItems, runIds),
+        }),
+      ).map(([id]) => id),
+    ).toContain("lead_fix");
   });
 });

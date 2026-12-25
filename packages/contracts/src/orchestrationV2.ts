@@ -67,7 +67,7 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { ThreadModelPartnerBinding } from "./modelPartner.ts";
+import { ModelPartnerDelegationPurpose, ThreadModelPartnerBinding } from "./modelPartner.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -1240,6 +1240,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
   /** The role the caller asked this task to play. Absent on tasks recorded before it was kept. */
   role: Schema.optionalKey(DelegatedTaskRole),
+  /** Model partner purpose stamped by the server at delegation time; absent for non-partner tasks. */
+  partnerPurpose: Schema.optionalKey(ModelPartnerDelegationPurpose),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
@@ -4227,6 +4229,7 @@ export const OrchestrationV2Command = Schema.Union([
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
     role: Schema.optionalKey(DelegatedTaskRole),
+    partnerPurpose: Schema.optionalKey(ModelPartnerDelegationPurpose),
     modelSelection: ModelSelection,
     runtimeMode: RuntimeMode,
     interactionMode: ProviderInteractionMode,
@@ -4416,6 +4419,7 @@ const OrchestrationV2InternalCommand = Schema.Union([
     task: TrimmedNonEmptyString,
     title: Schema.optional(TrimmedNonEmptyString),
     role: Schema.optionalKey(DelegatedTaskRole),
+    partnerPurpose: Schema.optionalKey(ModelPartnerDelegationPurpose),
     driver: ProviderDriverKind,
     modelSelection: ModelSelection,
     remoteChild: OrchestrationV2RemoteTaskChild,

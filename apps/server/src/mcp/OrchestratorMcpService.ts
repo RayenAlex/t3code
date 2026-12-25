@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import type { ModelPartnerRoleTarget } from "@t3tools/contracts/modelPartner";
 import {
   sideChatContextThreadId,
   idleCompactionOf,
@@ -124,6 +125,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
 import * as ContextHandoffService from "../orchestration-v2/ContextHandoffService.ts";
+import * as ModelPartnerTaskService from "../orchestration-v2/ModelPartnerTaskService.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
 import {
   SUBAGENT_RESULT_TURN_ITEM_TYPES,
@@ -1719,6 +1721,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const partnerTasks = yield* ModelPartnerTaskService.ModelPartnerTaskService;
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2270,6 +2273,22 @@ const make = Effect.gen(function* () {
 
   const requestKey = (clientRequestId: string | undefined): Effect.Effect<string> =>
     clientRequestId === undefined ? random.uuidV4() : Effect.succeed(clientRequestId);
+
+  const reservePartnerBudget = (
+    input: Parameters<ModelPartnerTaskService.ModelPartnerTaskService["Service"]["reserve"]>[0],
+  ) =>
+    partnerTasks
+      .reserve(input)
+      .pipe(
+        Effect.mapError((error): OrchestratorMcpFailure =>
+          error._tag === "ModelPartnerBudgetExhausted"
+            ? failure("partner_budget_exhausted", error.message)
+            : failure(
+                "orchestration_error",
+                `${error.message} No task was delegated; do the work directly instead.`,
+              ),
+        ),
+      );
 
   const taskNotFound = Effect.fn("OrchestratorMcpService.taskNotFound")(function* (
     scope: McpThreadInvocationScope,
@@ -3477,12 +3496,42 @@ const make = Effect.gen(function* () {
       if (input.target !== undefined && environmentId !== undefined) {
         yield* requireCapability(callerScope);
         const scope = yield* requireThreadScope(callerScope, "delegate_task");
-        // The task's child runs as an ordinary thread there; this thread keeps the task.
-        const { taskId } = yield* remoteDelegation.delegate(scope, {
-          ...input,
-          ...(title === undefined ? {} : { title }),
-          target: { ...input.target, environmentId },
-        });
+        const key = yield* requestKey(input.clientRequestId);
+        const remoteCommandId = RemoteDelegation.delegateCommandId(scope, key);
+        // The task's child runs as an ordinary thread there; this thread keeps the task. Its budget
+        // is taken once the model that will run there is known, and before the task starts.
+        const { taskId } = yield* remoteDelegation.delegate(
+          scope,
+          {
+            ...input,
+            ...(title === undefined ? {} : { title }),
+            target: { ...input.target, environmentId },
+            clientRequestId: key,
+          },
+          {
+            gate: ({ parentThread, parentRun, resolvedTarget }) =>
+              reservePartnerBudget({
+                thread: parentThread,
+                run: parentRun,
+                role: input.role,
+                target: resolvedTarget,
+                leadSelection: parentThread.modelSelection,
+                partnerInitiated: input.partnerInitiated,
+                entryKey: String(remoteCommandId),
+                commandId: remoteCommandId,
+              }).pipe(
+                Effect.map((reservation) =>
+                  reservation === undefined
+                    ? undefined
+                    : {
+                        partnerPurpose: reservation.purpose,
+                        confirm: reservation.confirm,
+                        release: reservation.release(),
+                      },
+                ),
+              ),
+          },
+        );
         return yield* input.mode === "wait"
           ? awaitTask(scope, taskId, taskId, input.timeoutMs)
           : readTask(scope, taskId, false, true);
@@ -3619,10 +3668,27 @@ const make = Effect.gen(function* () {
         };
       }
       const parentNodeId = parentRun.rootNodeId;
+      const partnerTarget: ModelPartnerRoleTarget =
+        input.target === undefined
+          ? { kind: "lead" }
+          : { kind: "model", selection: target.modelSelection };
       // The command commits the child's preparing run, which only this call
       // prepares, so a caller that goes away must not stop it in between.
       return yield* Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          // A replay returns the task its first attempt made, whose budget that attempt took.
+          const reservation = isRetryOfAcceptedDelegation
+            ? undefined
+            : yield* reservePartnerBudget({
+                thread: parent.thread,
+                run: parentRun,
+                role: input.role,
+                target: partnerTarget,
+                leadSelection: parent.thread.modelSelection,
+                partnerInitiated: input.partnerInitiated,
+                entryKey: String(commandId),
+                commandId,
+              });
           // ThreadManagementService.dispatch is the chokepoint for this command
           // type's own enablement check, using the same command id and its
           // receipt-replay exemption, so no separate assert runs here.
@@ -3638,6 +3704,7 @@ const make = Effect.gen(function* () {
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               ...(input.role === undefined ? {} : { role: input.role }),
+              ...(reservation === undefined ? {} : { partnerPurpose: reservation.purpose }),
               modelSelection: target.modelSelection,
               runtimeMode,
               interactionMode,
@@ -3656,6 +3723,7 @@ const make = Effect.gen(function* () {
                       `Unable to create delegated task: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
                     ),
               ),
+              Effect.onError(() => reservation?.release() ?? Effect.void),
             );
           const taskEvent = result.storedEvents.find(
             (stored) =>
@@ -3663,12 +3731,14 @@ const make = Effect.gen(function* () {
               stored.event.payload.origin === "app_owned",
           );
           if (taskEvent?.event.type !== "subagent.updated") {
+            yield* reservation?.release() ?? Effect.void;
             return yield* failure(
               "orchestration_error",
               "Delegated task command did not produce a task projection.",
             );
           }
           const taskId = taskEvent.event.payload.id;
+          yield* reservation?.confirm(taskId) ?? Effect.void;
           const childThreadId = taskEvent.event.payload.childThreadId;
           const childRunEvent = result.storedEvents.find(
             (stored) =>
@@ -4785,4 +4855,5 @@ export const layer: Layer.Layer<
   | SecretRequests.SecretRequests
   | ServerSettings.ServerSettingsService
   | RemoteDelegation.RemoteDelegation
+  | ModelPartnerTaskService.ModelPartnerTaskService
 > = Layer.effect(OrchestratorMcpService, make);

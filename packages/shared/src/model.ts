@@ -11,6 +11,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   resolveModelPartnerImplementationPolicy,
   resolveModelPartnerPlanner,
+  resolveModelPartnerPolicy,
   type ModelPartnerRoleTarget,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
@@ -161,6 +162,39 @@ export function isSameModelPartnerTarget(
   );
 }
 
+function sameSelectionWithOptions(left: ModelSelection, right: ModelSelection): boolean {
+  if (normalizePartnerModelIdentity(left) !== normalizePartnerModelIdentity(right)) return false;
+  const leftOptions = canonicalModelSelectionOptions(left);
+  const rightOptions = canonicalModelSelectionOptions(right);
+  return (
+    leftOptions.length === rightOptions.length &&
+    leftOptions.every(
+      ([id, value], index) => id === rightOptions[index]?.[0] && value === rightOptions[index]?.[1],
+    )
+  );
+}
+
+/** Stricter than `isSameModelPartnerTarget`: also compares options such as reasoning effort. */
+export function isSameModelPartnerTargetWithOptions(
+  a: ModelPartnerRoleTarget,
+  b: ModelPartnerRoleTarget,
+  leadSelection: ModelSelection | null,
+): boolean {
+  if (a.kind === "lead" && b.kind === "lead") return true;
+  if (a.kind === "model" && b.kind === "model") {
+    return (
+      a.environmentId === b.environmentId && sameSelectionWithOptions(a.selection, b.selection)
+    );
+  }
+  const model = a.kind === "model" ? a : b.kind === "model" ? b : null;
+  return (
+    model !== null &&
+    model.environmentId === undefined &&
+    leadSelection !== null &&
+    sameSelectionWithOptions(model.selection, leadSelection)
+  );
+}
+
 function modelPartnerRoleTargetsEqual(
   left: ModelPartnerRoleTarget,
   right: ModelPartnerRoleTarget,
@@ -195,7 +229,23 @@ export function modelPartnerBindingsEqual(
       resolveModelPartnerImplementationPolicy(right) &&
     left.reviewTrigger === right.reviewTrigger &&
     left.maxFixRounds === right.maxFixRounds &&
-    left.focusNote === right.focusNote
+    left.focusNote === right.focusNote &&
+    modelPartnerPoliciesEqual(left.policy, right.policy)
+  );
+}
+
+function modelPartnerPoliciesEqual(
+  left: ThreadModelPartnerBinding["policy"],
+  right: ThreadModelPartnerBinding["policy"],
+): boolean {
+  const a = resolveModelPartnerPolicy({ policy: left });
+  const b = resolveModelPartnerPolicy({ policy: right });
+  return (
+    a.planningPolicy === b.planningPolicy &&
+    a.executionPreference === b.executionPreference &&
+    a.maxLeadFixRounds === b.maxLeadFixRounds &&
+    a.maxReviewRounds === b.maxReviewRounds &&
+    a.maxStalledRounds === b.maxStalledRounds
   );
 }
 

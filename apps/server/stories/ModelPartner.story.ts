@@ -3,6 +3,7 @@ import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import {
   type ModelPartnerPreset,
   ModelPartnerPresetId,
+  RECOMMENDED_MODEL_PARTNER_POLICY,
   toThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
@@ -110,6 +111,29 @@ describe("Spec: Model partner", () => {
       Story.runs(thread, ["completed"]),
     );
   });
+
+  it.effect(
+    "starts a turn for a partner with a policy, naming its caps and who enforces them",
+    () => {
+      const thread = Thread.ref("policy");
+      const guided: ModelPartnerPreset = {
+        ...preset,
+        id: ModelPartnerPresetId.make("guided"),
+        name: "Guided",
+        policy: RECOMMENDED_MODEL_PARTNER_POLICY,
+      };
+      return withDefault(
+        Story.when(Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(guided) })),
+        Story.when(Thread.send(thread, "ship it")),
+        Story.turnStarts(
+          thread,
+          /<t3_model_partner preset="Guided">\n[\s\S]*- Review: always, fix<=1, reviews<=4, leadFix<=2, stalled<=2\n[\s\S]*3\. Review: fresh delegate_task\(role="review"\) per trigger[\s\S]*Lead takes over small fixes for at most 2 rounds; after 2 stalled rounds on one issue[\s\S]*fix and review caps are server-enforced[\s\S]*ship it$/,
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed"]),
+      );
+    },
+  );
 
   it.effect("records on the server when a thread binds a preset, once a minute at most", () => {
     const thread = Thread.ref("touch");

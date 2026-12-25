@@ -18,6 +18,7 @@ import {
   withImplicitFastModeDefault,
   checkModelPartnerAvailability,
   isSameModelPartnerTarget,
+  isSameModelPartnerTargetWithOptions,
   type ModelPartnerAvailableInstance,
   type ModelPartnerLinkedEnvironment,
   normalizePartnerModelIdentity,
@@ -252,6 +253,33 @@ describe("model partner identity", () => {
     } as const;
     expect(isSameModelPartnerTarget(lead, remoteCodex, codex)).toBe(false);
     expect(isSameModelPartnerTarget(remoteCodex, model(codex), null)).toBe(false);
+  });
+
+  it("distinguishes reasoning options and instances when checking identical planner targets", () => {
+    const lead = { kind: "lead" } as const;
+    expect(
+      isSameModelPartnerTargetWithOptions(model(codex), model(sameCodexHigherEffort), null),
+    ).toBe(false);
+    expect(isSameModelPartnerTargetWithOptions(lead, model(codex), codex)).toBe(true);
+    expect(isSameModelPartnerTargetWithOptions(lead, model(sameCodexHigherEffort), codex)).toBe(
+      false,
+    );
+    expect(
+      isSameModelPartnerTargetWithOptions(
+        model(codex),
+        {
+          kind: "model",
+          selection: createModelSelection(ProviderInstanceId.make("codex-alt"), "gpt-5.5"),
+        },
+        codex,
+      ),
+    ).toBe(false);
+    const sameOptionsRemote = {
+      kind: "model",
+      selection: codex,
+      environmentId: EnvironmentId.make("remote"),
+    } as const;
+    expect(isSameModelPartnerTargetWithOptions(lead, sameOptionsRemote, codex)).toBe(false);
   });
 });
 
@@ -526,6 +554,22 @@ describe("modelPartnerBindingsEqual", () => {
         ...base,
         implementationPolicy: "always",
       }),
+    ).toBe(false);
+  });
+
+  it("compares policy fields by resolved values so omitted defaults match explicit defaults", () => {
+    expect(modelPartnerBindingsEqual(base, { ...base, policy: {} })).toBe(true);
+    expect(
+      modelPartnerBindingsEqual({ ...base, policy: { executionPreference: "balanced" } }, base),
+    ).toBe(true);
+    expect(modelPartnerBindingsEqual(base, { ...base, policy: { maxReviewRounds: 4 } })).toBe(
+      false,
+    );
+    expect(
+      modelPartnerBindingsEqual(
+        { ...base, policy: { maxLeadFixRounds: 2 } },
+        { ...base, policy: { maxLeadFixRounds: 1 } },
+      ),
     ).toBe(false);
   });
 });
