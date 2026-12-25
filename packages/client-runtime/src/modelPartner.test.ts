@@ -3,11 +3,15 @@ import {
   EventId,
   MessageId,
   NodeId,
+  ProviderThreadId,
+  ProviderTurnId,
+  RunAttemptId,
   RunId,
   ScheduledTaskId,
   ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import {
+  type ModelPartnerAcceptanceSnapshot,
   type ModelPartnerDelegationPurpose,
   type ModelPartnerPreset,
   RECOMMENDED_MODEL_PARTNER_POLICY,
@@ -16,8 +20,13 @@ import {
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
-import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type {
+  OrchestrationV2ProviderTurn,
+  OrchestrationV2Run,
+  OrchestrationV2RunAttempt,
+  OrchestrationV2Subagent,
+} from "@t3tools/contracts/orchestrationV2";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { createModelSelection } from "@t3tools/shared/model";
 import * as DateTime from "effect/DateTime";
 import { describe, expect, it } from "vite-plus/test";
@@ -25,6 +34,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildManualReviewPrompt,
   buildModelPartnerAvailableInstances,
+  buildModelPartnerReport,
   checkModelPartnerAvailability,
   deriveTurnPartnerProgress,
   detectSavablePartnerFromTurn,
@@ -1422,4 +1432,535 @@ it("partnerAcceptanceOfSubagents picks the latest updatedAt rather than the late
   };
   expect(partnerAcceptanceOfSubagents([a, b])).toEqual(newerUnmet);
   expect(partnerAcceptanceOfSubagents([b, a])).toEqual(newerUnmet);
+});
+
+describe("buildModelPartnerReport", () => {
+  const mainThread = ThreadId.make("thread:main");
+  const epoch = (ms: number) => DateTime.makeUnsafe(ms);
+
+  const reportRun = (input: {
+    id: string;
+    threadId?: ThreadId;
+    startedMs?: number | null;
+    completedMs?: number | null;
+    delegatedTaskId?: OrchestrationV2Run["delegatedTaskId"];
+  }): OrchestrationV2Run => {
+    const start = input.startedMs ?? null;
+    return {
+      id: RunId.make(input.id),
+      threadId: input.threadId ?? mainThread,
+      ordinal: 1,
+      providerInstanceId: codex,
+      modelSelection: leadSelection,
+      providerThreadId: null,
+      userMessageId: MessageId.make(`msg:${input.id}`),
+      rootNodeId: null,
+      activeAttemptId: null,
+      status: start === null ? "queued" : input.completedMs == null ? "running" : "completed",
+      requestedAt: epoch(start ?? 0),
+      startedAt: start === null ? null : epoch(start),
+      completedAt: input.completedMs == null ? null : epoch(input.completedMs),
+      checkpointId: null,
+      contextHandoffId: null,
+      ...(input.delegatedTaskId === undefined ? {} : { delegatedTaskId: input.delegatedTaskId }),
+    };
+  };
+
+  const reportSubagent = (input: {
+    id: string;
+    runId: string | null;
+    childThreadId?: string | null;
+    role?: OrchestrationV2Subagent["role"];
+    partnerPurpose?: ModelPartnerDelegationPurpose;
+    createdBy?: OrchestrationV2Subagent["createdBy"];
+    startedMs?: number | null;
+    completedMs?: number | null;
+  }): OrchestrationV2Subagent => ({
+    id: NodeId.make(`node:${input.id}`),
+    threadId: mainThread,
+    runId: input.runId === null ? null : RunId.make(input.runId),
+    parentNodeId: NodeId.make(`node:parent:${input.id}`),
+    origin: "app_owned",
+    createdBy: input.createdBy ?? "agent",
+    driver: ProviderDriverKind.make("codex"),
+    providerInstanceId: codex,
+    providerThreadId: null,
+    childThreadId: input.childThreadId ? ThreadId.make(input.childThreadId) : null,
+    nativeTaskRef: null,
+    ...(input.role === undefined ? {} : { role: input.role }),
+    ...(input.partnerPurpose === undefined ? {} : { partnerPurpose: input.partnerPurpose }),
+    prompt: "task",
+    title: null,
+    model: null,
+    status: "completed",
+    result: null,
+    startedAt: input.startedMs == null ? null : epoch(input.startedMs),
+    completedAt: input.completedMs == null ? null : epoch(input.completedMs),
+    updatedAt: epoch(0),
+  });
+
+  const reportAttempt = (id: string, runId: string): OrchestrationV2RunAttempt => ({
+    id: RunAttemptId.make(`attempt:${id}`),
+    runId: RunId.make(runId),
+    attemptOrdinal: 1,
+    rootNodeId: NodeId.make(`root:${id}`),
+    providerInstanceId: codex,
+    providerThreadId: ProviderThreadId.make(`pt:${id}`),
+    providerTurnId: null,
+    reason: "initial",
+    status: "completed",
+    startedAt: epoch(0),
+    completedAt: epoch(100),
+  });
+
+  const reportTurn = (
+    id: string,
+    runAttemptId: string | null,
+    tokenUsage?: NonNullable<OrchestrationV2ProviderTurn["tokenUsage"]>,
+    ordinal = 1,
+    turnTokenUsage?: NonNullable<OrchestrationV2ProviderTurn["turnTokenUsage"]>,
+  ): OrchestrationV2ProviderTurn => ({
+    id: ProviderTurnId.make(`turn:${id}`),
+    providerThreadId: ProviderThreadId.make(`pt:${id}`),
+    nodeId: NodeId.make(`node:turn:${id}`),
+    runAttemptId: runAttemptId === null ? null : RunAttemptId.make(`attempt:${runAttemptId}`),
+    nativeTurnRef: null,
+    ordinal,
+    status: "completed",
+    startedAt: epoch(0),
+    completedAt: epoch(100),
+    ...(tokenUsage === undefined ? {} : { tokenUsage }),
+    ...(turnTokenUsage === undefined ? {} : { turnTokenUsage }),
+  });
+
+  const roleEntry = (report: ReturnType<typeof buildModelPartnerReport>, role: string) =>
+    report.roleBreakdown.find((entry) => entry.role === role);
+
+  it("merges overlapping, nested, and touching intervals by union rather than summing", () => {
+    const runs = [
+      reportRun({ id: "r-lead", startedMs: 0, completedMs: 100 }),
+      reportRun({
+        id: "r-impl-a",
+        threadId: ThreadId.make("child:a"),
+        startedMs: 50,
+        completedMs: 150,
+      }),
+      reportRun({
+        id: "r-impl-b",
+        threadId: ThreadId.make("child:b"),
+        startedMs: 80,
+        completedMs: 120,
+      }),
+      reportRun({
+        id: "r-review",
+        threadId: ThreadId.make("child:review"),
+        startedMs: 150,
+        completedMs: 200,
+      }),
+    ];
+    const subagents = [
+      reportSubagent({
+        id: "s-a",
+        runId: "r-lead",
+        childThreadId: "child:a",
+        partnerPurpose: "implement",
+      }),
+      reportSubagent({
+        id: "s-b",
+        runId: "r-lead",
+        childThreadId: "child:b",
+        partnerPurpose: "implement",
+      }),
+      reportSubagent({
+        id: "s-r",
+        runId: "r-lead",
+        childThreadId: "child:review",
+        partnerPurpose: "review",
+      }),
+    ];
+    const report = buildModelPartnerReport({
+      runIds: [RunId.make("r-lead")],
+      runs,
+      subagents,
+      attempts: [],
+      providerTurns: [],
+    });
+    // Implement runs overlap ([50,150] and [80,120]) -> union 100ms, never 140ms.
+    expect(roleEntry(report, "implement")).toEqual({
+      role: "implement",
+      count: 2,
+      activeMs: 100,
+    });
+    expect(roleEntry(report, "review")).toEqual({ role: "review", count: 1, activeMs: 50 });
+    // Lead excludes child runs: lead is [0,100] -> 100ms; overall union [0,200] -> 200ms.
+    expect(roleEntry(report, "lead")).toEqual({ role: "lead", count: 1, activeMs: 100 });
+    expect(report.activeWorkMs).toBe(200);
+    expect(report.spanMs).toBe(200);
+    expect(report.startedAt).toBe("1970-01-01T00:00:00.000Z");
+    expect(report.endedAt).toBe("1970-01-01T00:00:00.200Z");
+
+    // Nested + touching intervals [0,100], [20,40], [100,150] merge to [0,150] = 150ms.
+    const touching = buildModelPartnerReport({
+      runIds: [RunId.make("n1"), RunId.make("n2"), RunId.make("n3")],
+      runs: [
+        reportRun({ id: "n1", startedMs: 0, completedMs: 100 }),
+        reportRun({ id: "n2", startedMs: 20, completedMs: 40 }),
+        reportRun({ id: "n3", startedMs: 100, completedMs: 150 }),
+      ],
+      subagents: [],
+      attempts: [],
+      providerTurns: [],
+    });
+    expect(touching.activeWorkMs).toBe(150);
+    expect(touching.spanMs).toBe(150);
+  });
+
+  it("handles unfinished runs only when nowMs bounds them and end >= start", () => {
+    const unfinished = reportRun({ id: "u1", startedMs: 100, completedMs: null });
+    const base = {
+      runIds: [RunId.make("u1")],
+      runs: [unfinished],
+      subagents: [],
+      attempts: [],
+      providerTurns: [],
+    };
+    expect(buildModelPartnerReport(base)).toMatchObject({
+      activeWorkMs: 0,
+      startedAt: DateTime.formatIso(epoch(100)),
+      endedAt: null,
+      spanMs: null,
+    });
+    expect(buildModelPartnerReport({ ...base, nowMs: 160 }).activeWorkMs).toBe(60);
+    expect(buildModelPartnerReport({ ...base, nowMs: 50 })).toMatchObject({
+      activeWorkMs: 0,
+      endedAt: null,
+      spanMs: null,
+    });
+    expect(
+      buildModelPartnerReport({
+        runIds: [],
+        runs: [],
+        subagents: [],
+        attempts: [],
+        providerTurns: [],
+      }),
+    ).toMatchObject({
+      startedAt: null,
+      endedAt: null,
+      spanMs: null,
+      activeWorkMs: 0,
+    });
+  });
+
+  it("separates implement, fix, review, plan, unstamped, and user-created tasks with role unions", () => {
+    const subagents = [
+      reportSubagent({ id: "p1", runId: "r1", role: "design" }),
+      reportSubagent({ id: "p2", runId: "r1", role: "research", partnerPurpose: "plan" }),
+      reportSubagent({
+        id: "i1",
+        runId: "r1",
+        role: "implementation",
+        partnerPurpose: "implement",
+      }),
+      reportSubagent({
+        id: "f1",
+        runId: "r1",
+        role: "implementation",
+        partnerPurpose: "implementer_fix",
+      }),
+      reportSubagent({ id: "r1v", runId: "r1", role: "review" }),
+      reportSubagent({ id: "r2v", runId: "r1", role: "general", partnerPurpose: "review" }),
+      reportSubagent({ id: "u1", runId: "r1", role: "implementation" }),
+      reportSubagent({ id: "by-user", runId: "r1", role: "general", createdBy: "user" }),
+      // Delegated by a run outside runIds -> excluded everywhere.
+      reportSubagent({ id: "other", runId: "r-other", partnerPurpose: "implement" }),
+    ];
+    const runs = [
+      reportRun({ id: "r1", startedMs: 0, completedMs: 500 }),
+      reportRun({ id: "r-other", startedMs: 0, completedMs: 900 }),
+    ];
+    const report = buildModelPartnerReport({
+      runIds: [RunId.make("r1")],
+      runs,
+      subagents,
+      attempts: [],
+      providerTurns: [],
+    });
+    expect(report.delegations).toEqual({
+      plan: 2,
+      implement: 1,
+      implementerFix: 1,
+      review: 2,
+      unstamped: 1,
+      userCreated: 1,
+    });
+    expect(report.roleBreakdown.map((entry) => entry.role)).toEqual([
+      "plan",
+      "implement",
+      "implementer_fix",
+      "review",
+      "lead",
+      "unstamped",
+    ]);
+    expect(report.review.count).toBe(2);
+  });
+
+  it("sums only defined token fields for runIds-linked turns, leaving missing fields and cost null", () => {
+    const runs = [reportRun({ id: "r1" }), reportRun({ id: "r-other" })];
+    const attempts = [reportAttempt("a1", "r1"), reportAttempt("a-other", "r-other")];
+    const base = { runIds: [RunId.make("r1")], runs, subagents: [], attempts };
+    const partial = buildModelPartnerReport({
+      ...base,
+      providerTurns: [
+        reportTurn(
+          "t1",
+          "a1",
+          { usedTokens: 100, inputTokens: 60, cachedInputTokens: 20, updatedAt: "x" },
+          1,
+        ),
+        reportTurn("t2", "a1", { usedTokens: 50, inputTokens: 30, updatedAt: "x" }, 2),
+        // Turns on other runs or without a runAttemptId must never leak into this turn.
+        reportTurn(
+          "t3",
+          "a-other",
+          { usedTokens: 999, inputTokens: 999, outputTokens: 999, updatedAt: "x" },
+          1,
+        ),
+        reportTurn("t4", null, { usedTokens: 888, outputTokens: 888, updatedAt: "x" }, 1),
+      ],
+    });
+    expect(partial.tokens).toEqual({
+      totalTokens: 150,
+      inputTokens: 90,
+      cachedInputTokens: 20,
+      outputTokens: null,
+      reasoningOutputTokens: null,
+      partial: true,
+    });
+    expect(partial.costUsd).toBeNull();
+
+    const noTurns = buildModelPartnerReport({ ...base, providerTurns: [] });
+    expect(noTurns.tokens).toEqual({
+      totalTokens: null,
+      inputTokens: null,
+      cachedInputTokens: null,
+      outputTokens: null,
+      reasoningOutputTokens: null,
+    });
+    expect(noTurns.costUsd).toBeNull();
+  });
+
+  it("computes acceptance criteria, UI-verified counts, and open blockers; defaults without acceptance", () => {
+    const acceptance: ModelPartnerAcceptanceSnapshot = {
+      items: [
+        {
+          id: "R1",
+          text: "a",
+          origin: "user",
+          requiredLevel: "L3",
+          status: "pass",
+          evidenceLevel: "L3",
+        },
+        {
+          id: "R2",
+          text: "b",
+          origin: "user",
+          requiredLevel: "L4",
+          status: "pass",
+          evidenceLevel: "L4",
+        },
+        {
+          id: "R3",
+          text: "c",
+          origin: "user",
+          requiredLevel: "L2",
+          status: "pass",
+          evidenceLevel: "L2",
+        },
+        {
+          id: "R4",
+          text: "d",
+          origin: "user",
+          requiredLevel: "L3",
+          status: "fail",
+          evidenceLevel: "L3",
+        },
+        { id: "R5", text: "e", origin: "user", requiredLevel: "L1", status: "pending" },
+      ],
+      findings: [
+        { summary: "b1", severity: "blocking", dimension: "code", status: "open" },
+        { summary: "b2", severity: "blocking", dimension: "code", status: "open" },
+        { summary: "resolved", severity: "blocking", dimension: "code", status: "resolved" },
+        { summary: "minor", severity: "non_blocking", dimension: "visual", status: "open" },
+      ],
+      independentReviewPassed: false,
+      reviewVerdict: "changes_needed",
+      updatedAt: "2026-12-25T07:00:00.000Z",
+    };
+    const withAcceptance = buildModelPartnerReport({
+      runIds: [],
+      runs: [],
+      subagents: [],
+      attempts: [],
+      providerTurns: [],
+      acceptance,
+    });
+    expect(withAcceptance.verifiedCriteria).toBe(3);
+    expect(withAcceptance.totalCriteria).toBe(5);
+    expect(withAcceptance.uiVerifiedCriteria).toBe(2);
+    expect(withAcceptance.review).toEqual({ count: 0, openBlocking: 2, verdict: "changes_needed" });
+    expect(withAcceptance.acceptance).toEqual(acceptance);
+
+    const without = buildModelPartnerReport({
+      runIds: [],
+      runs: [],
+      subagents: [],
+      attempts: [],
+      providerTurns: [],
+    });
+    expect(without.acceptance).toBeNull();
+    expect(without.verifiedCriteria).toBe(0);
+    expect(without.totalCriteria).toBe(0);
+    expect(without.uiVerifiedCriteria).toBe(0);
+    expect(without.review).toEqual({ count: 0, openBlocking: 0, verdict: null });
+  });
+
+  it("marks tokens partial when a child has provider turns without tokenUsage, and complete once usage is present", () => {
+    const main = reportRun({
+      id: "main-run",
+      threadId: mainThread,
+      startedMs: 0,
+      completedMs: 10_000,
+    });
+    const childRun = reportRun({
+      id: "child-run",
+      threadId: ThreadId.make("child-thread"),
+      startedMs: 1_000,
+      completedMs: 8_000,
+    });
+    const child = reportSubagent({
+      id: "child-task",
+      runId: "main-run",
+      childThreadId: "child-thread",
+      partnerPurpose: "implement",
+    });
+    const attempts = [
+      reportAttempt("att-main", "main-run"),
+      reportAttempt("att-child", "child-run"),
+    ];
+    const mainTurn = reportTurn(
+      "t-main",
+      "att-main",
+      {
+        usedTokens: 100,
+        inputTokens: 60,
+        outputTokens: 40,
+        updatedAt: "2026-12-25T00:00:00.000Z",
+      },
+      1,
+      {
+        usageStatus: "complete",
+        usageScope: "main_agent",
+        inputTokens: 60,
+        outputTokens: 40,
+        hasSubagents: false,
+      },
+    );
+    const childTurnNoUsage = reportTurn("t-child-empty", "att-child", undefined);
+
+    const withoutUsage = buildModelPartnerReport({
+      runIds: [RunId.make("main-run"), RunId.make("child-run")],
+      runs: [main, childRun],
+      subagents: [child],
+      attempts,
+      providerTurns: [mainTurn, childTurnNoUsage],
+    });
+    expect(withoutUsage.tokens.totalTokens).toBe(100);
+    expect(withoutUsage.tokens.partial).toBe(true);
+
+    const withUsage = buildModelPartnerReport({
+      runIds: [RunId.make("main-run"), RunId.make("child-run")],
+      runs: [main, childRun],
+      subagents: [child],
+      attempts,
+      providerTurns: [
+        mainTurn,
+        reportTurn(
+          "t-child-used",
+          "att-child",
+          {
+            usedTokens: 900,
+            inputTokens: 700,
+            outputTokens: 200,
+            updatedAt: "2026-12-25T00:00:00.000Z",
+          },
+          1,
+          {
+            usageStatus: "complete",
+            usageScope: "main_agent",
+            inputTokens: 700,
+            outputTokens: 200,
+            hasSubagents: false,
+          },
+        ),
+      ],
+    });
+    expect(withUsage.tokens.totalTokens).toBe(1000);
+    expect(withUsage.tokens.partial).toBeUndefined();
+  });
+
+  it("prefers the cumulative turnTokenUsage ledger over the last-snapshot usedTokens", () => {
+    const run = reportRun({ id: "run-l", startedMs: 0, completedMs: 1000 });
+    const report = buildModelPartnerReport({
+      runIds: [RunId.make("run-l")],
+      runs: [run],
+      subagents: [],
+      attempts: [reportAttempt("a-l", "run-l")],
+      providerTurns: [
+        reportTurn(
+          "t-l",
+          "a-l",
+          { usedTokens: 999, inputTokens: 999, outputTokens: 999, updatedAt: "x" },
+          1,
+          {
+            usageStatus: "complete",
+            usageScope: "main_agent",
+            inputTokens: 80,
+            outputTokens: 20,
+            hasSubagents: false,
+          },
+        ),
+      ],
+    });
+    expect(report.tokens.totalTokens).toBe(100);
+    expect(report.tokens.inputTokens).toBe(80);
+    expect(report.tokens.outputTokens).toBe(20);
+    expect(report.tokens.partial).toBeUndefined();
+  });
+
+  it("includes fallback subagent intervals in total active work and marks child token totals partial when unseen", () => {
+    const main = reportRun({ id: "main-run", startedMs: 0, completedMs: 10_000 });
+    const child = reportSubagent({
+      id: "child-task",
+      runId: "main-run",
+      childThreadId: "child-thread",
+      partnerPurpose: "implement",
+      startedMs: 5_000,
+      completedMs: 30_000,
+    });
+    // The child thread's runs do not live in this thread's projection (runs contains only main).
+    const report = buildModelPartnerReport({
+      runIds: [RunId.make("main-run")],
+      runs: [main],
+      subagents: [child],
+      attempts: [],
+      providerTurns: [],
+    });
+    expect(report.activeWorkMs).toBe(30_000);
+    expect(report.spanMs).toBe(30_000);
+    const implRole = report.roleBreakdown.find((r) => r.role === "implement");
+    expect(implRole?.activeMs).toBe(25_000);
+    expect(report.tokens.partial).toBe(true);
+    expect(report.tokens.totalTokens).toBeNull();
+  });
 });

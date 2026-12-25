@@ -1,6 +1,10 @@
 import { CommandId, NodeId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
+  ModelPartnerControlError,
+  ModelPartnerControlState,
   ModelPartnerDelegationPurpose,
+  type ModelPartnerInterventionAction,
+  emptyModelPartnerControlState,
   isModelPartnerEligibleThread,
   resolveModelPartnerPlanner,
   resolveModelPartnerPolicy,
@@ -24,6 +28,7 @@ import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectionStore from "./ProjectionStore.ts";
+import { isActiveRun } from "./ThreadManagementService.ts";
 
 export class ModelPartnerBudgetExhausted extends Schema.TaggedError<ModelPartnerBudgetExhausted>()(
   "ModelPartnerBudgetExhausted",
@@ -59,10 +64,28 @@ export class ModelPartnerDelegationInFlight extends Schema.TaggedError<ModelPart
   }
 }
 
+/** A user intervention on the thread holds back automatic partner delegations. */
+export class ModelPartnerInterventionBlocked extends Schema.TaggedError<ModelPartnerInterventionBlocked>()(
+  "ModelPartnerInterventionBlocked",
+  { reason: Schema.Literals(["paused", "stopped", "review_skipped"]) },
+) {
+  override get message(): string {
+    switch (this.reason) {
+      case "paused":
+        return "Model partner is paused by the user. Do not delegate subagents; continue the work yourself or wait for the user to resume.";
+      case "stopped":
+        return "Model partner automatic delegation is stopped by the user. Complete the remaining work yourself and report honestly to the user.";
+      case "review_skipped":
+        return "This independent review was skipped at the user's request. Do not claim independent review passed; report verification status honestly.";
+    }
+  }
+}
+
 export type ModelPartnerTaskError =
   | ModelPartnerBudgetExhausted
   | ModelPartnerTaskStoreError
-  | ModelPartnerDelegationInFlight;
+  | ModelPartnerDelegationInFlight
+  | ModelPartnerInterventionBlocked;
 
 type PartnerThread = Pick<
   OrchestrationV2AppThread,
@@ -93,7 +116,23 @@ export interface ModelPartnerTaskServiceShape {
     /** Null when no retry can name the command, so a restart cannot look up whether it was accepted. */
     readonly commandId: CommandId | null;
   }) => Effect.Effect<ModelPartnerReservation | undefined, ModelPartnerTaskError>;
+
+  readonly getControl: (
+    threadId: ThreadId,
+  ) => Effect.Effect<ModelPartnerControlResult, ModelPartnerControlFailure>;
+  readonly intervene: (
+    threadId: ThreadId,
+    action: ModelPartnerInterventionAction,
+  ) => Effect.Effect<ModelPartnerControlResult, ModelPartnerControlFailure>;
 }
+
+export interface ModelPartnerControlResult {
+  readonly threadId: ThreadId;
+  readonly active: boolean;
+  readonly control: ModelPartnerControlState;
+}
+
+export type ModelPartnerControlFailure = ModelPartnerControlError | ModelPartnerTaskStoreError;
 
 export class ModelPartnerTaskService extends Context.Service<
   ModelPartnerTaskService,
@@ -156,6 +195,7 @@ const TaskState = Schema.Struct({
   implementerFixUsed: Schema.Number,
   reviewUsed: Schema.Number,
   entries: Schema.Record(Schema.String, Entry),
+  control: Schema.optionalKey(ModelPartnerControlState),
 });
 type TaskState = typeof TaskState.Type;
 
@@ -173,6 +213,33 @@ const MAX_ANCESTOR_HOPS = 64;
 
 /** How many of a thread's tasks are kept; older ones go as new ones arrive. */
 const MODEL_PARTNER_TASKS_KEEP_PER_THREAD = 20;
+
+/** Intervention log cap (`ModelPartnerControlState` enforces the same bound). */
+const MAX_CONTROL_INTERVENTIONS = 100;
+
+const applyControlAction = (
+  previous: ModelPartnerControlState,
+  action: ModelPartnerInterventionAction,
+  now: string,
+): ModelPartnerControlState => {
+  const base: ModelPartnerControlState =
+    action === "pause"
+      ? { ...previous, paused: true }
+      : action === "resume"
+        ? { ...previous, paused: false, stopped: false }
+        : action === "stop"
+          ? { ...previous, stopped: true, paused: false }
+          : action === "add_fix_budget"
+            ? { ...previous, bonusFixBudget: previous.bonusFixBudget + 1 }
+            : { ...previous, skipReviewCount: previous.skipReviewCount + 1 };
+  return {
+    ...base,
+    interventions: [...previous.interventions, { action, at: now }].slice(
+      -MAX_CONTROL_INTERVENTIONS,
+    ),
+    updatedAt: now,
+  };
+};
 
 type TaskEntry = TaskState["entries"][string];
 type ReservedEntry = TaskEntry & { readonly state: "reserved" };
@@ -256,6 +323,35 @@ const make = Effect.gen(function* () {
       Effect.flatMap(readState),
       Effect.map(Option.getOrUndefined),
       Effect.mapError(storeError),
+    );
+
+  const insertTaskRow = Effect.fn("ModelPartnerTaskService.insertTaskRow")(function* (
+    state: TaskState,
+  ) {
+    const now = DateTime.formatIso(yield* DateTime.now);
+    yield* sql`
+      INSERT INTO model_partner_tasks (
+        partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
+      )
+      VALUES (
+        ${state.partnerTaskId}, ${state.threadId}, ${state.anchorRunId},
+        ${yield* encodeState(state).pipe(Effect.mapError(storeError))}, ${now}, ${now}
+      )
+      ON CONFLICT (thread_id, anchor_run_id) DO NOTHING
+    `.pipe(Effect.asVoid, Effect.mapError(storeError));
+  });
+
+  const findThreadOrFail = (threadId: ThreadId) =>
+    projections.findThread(threadId).pipe(
+      Effect.mapError(storeError),
+      Effect.filterOrElse(
+        (thread) => thread !== null,
+        () =>
+          new ModelPartnerControlError({
+            code: "thread_not_found",
+            message: `Thread ${threadId} was not found.`,
+          }),
+      ),
     );
 
   const save = Effect.fn("ModelPartnerTaskService.save")(function* (state: TaskState) {
@@ -360,7 +456,6 @@ const make = Effect.gen(function* () {
           }
           let state = yield* loadByAnchor(threadId, anchor);
           if (state === undefined) {
-            const now = DateTime.formatIso(yield* DateTime.now);
             const fresh: TaskState = {
               partnerTaskId: yield* random.uuidV4(),
               threadId,
@@ -369,16 +464,7 @@ const make = Effect.gen(function* () {
               reviewUsed: 0,
               entries: {},
             };
-            yield* sql`
-            INSERT INTO model_partner_tasks (
-              partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
-            )
-            VALUES (
-              ${fresh.partnerTaskId}, ${threadId}, ${anchor},
-              ${yield* encodeState(fresh).pipe(Effect.mapError(storeError))}, ${now}, ${now}
-            )
-            ON CONFLICT (thread_id, anchor_run_id) DO NOTHING
-          `.pipe(Effect.asVoid, Effect.mapError(storeError));
+            yield* insertTaskRow(fresh);
             // Housekeeping must never cost the caller its delegation.
             yield* pruneSettled(threadId, anchor).pipe(
               Effect.catchCause((cause) =>
@@ -402,6 +488,24 @@ const make = Effect.gen(function* () {
             : undefined;
           if (isReserved(entry)) return yield* new ModelPartnerDelegationInFlight({});
           if (entry !== undefined) return undefined;
+          // User interventions hold back the partner's own delegations, never the user's own work.
+          const control = state.control;
+          if (control?.paused)
+            return yield* new ModelPartnerInterventionBlocked({ reason: "paused" });
+          if (control?.stopped) {
+            return yield* new ModelPartnerInterventionBlocked({ reason: "stopped" });
+          }
+          if (
+            matched === "review" &&
+            (control?.skipReviewCount ?? 0) > 0 &&
+            control !== undefined
+          ) {
+            yield* save({
+              ...state,
+              control: { ...control, skipReviewCount: control.skipReviewCount - 1 },
+            });
+            return yield* new ModelPartnerInterventionBlocked({ reason: "review_skipped" });
+          }
           // Only an accepted review starts the fix stage: a review still in flight does not turn
           // parallel first implementations into fix rounds.
           const hasAcceptedReview = Object.values(state.entries).some(
@@ -415,9 +519,10 @@ const make = Effect.gen(function* () {
               : matched;
           // A preset without a policy keeps its reviews unlimited.
           const reviewLimit = resolveModelPartnerPolicy(partner).maxReviewRounds;
+          const effectiveMaxFix = partner.maxFixRounds + (state.control?.bonusFixBudget ?? 0);
           const budget =
             purpose === "implementer_fix"
-              ? { purpose, used: state.implementerFixUsed, limit: partner.maxFixRounds }
+              ? { purpose, used: state.implementerFixUsed, limit: effectiveMaxFix }
               : purpose === "review" && reviewLimit !== null
                 ? { purpose, used: state.reviewUsed, limit: reviewLimit }
                 : null;
@@ -504,7 +609,82 @@ const make = Effect.gen(function* () {
       );
   });
 
-  return ModelPartnerTaskService.of({ reserve });
+  // getControl, intervene and reserve must resolve the same task row: the active turn's anchor
+  // (`queued` runs are not running yet and must not steal controls from the running turn).
+  const resolveCurrentTaskAnchor = Effect.fn("ModelPartnerTaskService.resolveCurrentTaskAnchor")(
+    function* (threadId: ThreadId) {
+      const { runs } = yield* projections
+        .getThreadRecords(threadId, ["runs"])
+        .pipe(Effect.mapError(storeError));
+      const byOrdinalDesc = [...runs].sort((a, b) => b.ordinal - a.ordinal);
+      const current = byOrdinalDesc.find((run) => isActiveRun(run)) ?? byOrdinalDesc[0];
+      if (current === undefined) return undefined;
+      return yield* anchorRunId(threadId, current);
+    },
+  );
+
+  const getControl: ModelPartnerTaskServiceShape["getControl"] = Effect.fn(
+    "ModelPartnerTaskService.getControl",
+  )(function* (threadId) {
+    const thread = yield* findThreadOrFail(threadId);
+    const now = DateTime.formatIso(yield* DateTime.now);
+    const anchor = yield* resolveCurrentTaskAnchor(threadId);
+    const loaded = anchor === undefined ? undefined : yield* loadByAnchor(threadId, anchor);
+    return {
+      threadId,
+      active:
+        thread.modelPartner != null && isModelPartnerEligibleThread(thread) && anchor !== undefined,
+      control: loaded?.control ?? emptyModelPartnerControlState(now),
+    };
+  });
+
+  const intervene: ModelPartnerTaskServiceShape["intervene"] = Effect.fn(
+    "ModelPartnerTaskService.intervene",
+  )(function* (threadId, action) {
+    return yield* lock
+      .withPermits(1)(
+        Effect.gen(function* () {
+          const thread = yield* findThreadOrFail(threadId);
+          if (!isModelPartnerEligibleThread(thread) || thread.modelPartner == null) {
+            return yield* new ModelPartnerControlError({
+              code: "not_eligible",
+              message: `Thread ${threadId} has no active model partner; partner controls do not apply.`,
+            });
+          }
+          const anchor = yield* resolveCurrentTaskAnchor(threadId);
+          if (anchor === undefined) {
+            return yield* new ModelPartnerControlError({
+              code: "not_eligible",
+              message: `Thread ${threadId} has no run yet for partner controls to attach to.`,
+            });
+          }
+          let state = yield* loadByAnchor(threadId, anchor);
+          if (state === undefined) {
+            state = {
+              partnerTaskId: yield* random.uuidV4(),
+              threadId,
+              anchorRunId: anchor,
+              implementerFixUsed: 0,
+              reviewUsed: 0,
+              entries: {},
+            };
+            yield* insertTaskRow(state);
+            state = (yield* loadByAnchor(threadId, anchor)) ?? state;
+          }
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const control = applyControlAction(
+            state.control ?? emptyModelPartnerControlState(now),
+            action,
+            now,
+          );
+          yield* save({ ...state, control });
+          return { threadId, active: true, control };
+        }),
+      )
+      .pipe(Effect.uninterruptible);
+  });
+
+  return ModelPartnerTaskService.of({ reserve, getControl, intervene });
 });
 
 export const layer: Layer.Layer<

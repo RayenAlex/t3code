@@ -6,6 +6,7 @@ import {
   partnerAcceptanceOfSubagents,
   partnerTurnHasCodeChanges,
   partnerTurnSubagentsOf,
+  buildModelPartnerReport,
   type ModelPartnerTurnStep,
   type PartnerTurnActivity,
   type PartnerTurnSubagent,
@@ -15,6 +16,7 @@ import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type {
   ModelPartnerAcceptanceSnapshot,
+  ModelPartnerReport,
   ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 
@@ -35,6 +37,8 @@ export interface TurnModelPartnerState {
   readonly savablePartner: ModelPartnerPresetDraft | null;
   /** Acceptance snapshot from the latest partner review task, when the server recorded one. */
   readonly acceptance?: ModelPartnerAcceptanceSnapshot | null;
+  /** End-of-turn partner summary, computed only once the turn stops running. */
+  readonly report?: ModelPartnerReport | null;
 }
 
 /** A thread that cannot run a partner, or has no turn of its own yet: nothing to show for it. */
@@ -58,6 +62,11 @@ export interface TurnPartnerSource {
   /** The turn's review and file-change rows in order, for locating the partner's review. */
   readonly turnActivity: ReadonlyArray<PartnerTurnActivity>;
   readonly acceptance: ModelPartnerAcceptanceSnapshot | null;
+  readonly turnRunIds: ReadonlyArray<RunId>;
+  readonly runs: ThreadStructure["runs"];
+  readonly fullSubagents: ThreadStructure["subagents"];
+  readonly attempts: ThreadStructure["attempts"];
+  readonly providerTurns: ThreadStructure["providerTurns"];
 }
 
 /**
@@ -65,7 +74,10 @@ export interface TurnPartnerSource {
  * while a tool starts or finishes, so a selector over the structure can hold it.
  */
 export function deriveTurnPartnerSource(
-  projection: Pick<ThreadStructure, "runs" | "messages" | "subagents" | "turnItems"> | null,
+  projection: Pick<
+    ThreadStructure,
+    "runs" | "messages" | "subagents" | "turnItems" | "attempts" | "providerTurns"
+  > | null,
 ): TurnPartnerSource | null {
   if (projection === null) return null;
   const runIds = latestUserTurnRunIds(projection);
@@ -85,6 +97,11 @@ export function deriveTurnPartnerSource(
     hasCodeChanges: partnerTurnHasCodeChanges(projection.turnItems, runIds),
     turnActivity: partnerTurnActivity(projection.turnItems, runIds),
     acceptance: partnerAcceptanceOfSubagents(subagents),
+    turnRunIds: [...runIds],
+    runs: projection.runs,
+    fullSubagents: projection.subagents,
+    attempts: projection.attempts,
+    providerTurns: projection.providerTurns,
   };
 }
 
@@ -92,7 +109,7 @@ export function deriveTurnPartnerSource(
 export function deriveTurnModelPartnerState(input: {
   readonly projection: Pick<
     ThreadStructure,
-    "runs" | "messages" | "subagents" | "turnItems"
+    "runs" | "messages" | "subagents" | "turnItems" | "attempts" | "providerTurns"
   > | null;
   readonly activePartner: ThreadModelPartnerBinding | null;
   readonly leadSelection: ModelSelection | null;
@@ -134,7 +151,36 @@ export function turnPartnerStateFromSource(
       leadSelection: input.leadSelection,
     }),
     acceptance: source.acceptance,
+    report: buildTurnEndPartnerReport(source, input.activePartner, input.isTurnRunning),
   };
+}
+
+function buildTurnEndPartnerReport(
+  source: TurnPartnerSource,
+  activePartner: ThreadModelPartnerBinding | null,
+  isTurnRunning: boolean,
+): ModelPartnerReport | null {
+  if (isTurnRunning || activePartner === null || source.turnId === null) return null;
+  const rootIds = new Set(source.turnRunIds);
+  const reportIds = new Set<RunId>(source.turnRunIds);
+  const linkedChildThreads = new Set(
+    source.fullSubagents.flatMap((subagent) =>
+      subagent.runId !== null && rootIds.has(subagent.runId) && subagent.childThreadId !== null
+        ? [subagent.childThreadId]
+        : [],
+    ),
+  );
+  for (const run of source.runs) {
+    if (linkedChildThreads.has(run.threadId)) reportIds.add(run.id);
+  }
+  return buildModelPartnerReport({
+    runIds: [...reportIds],
+    runs: source.runs,
+    subagents: source.fullSubagents,
+    attempts: source.attempts,
+    providerTurns: source.providerTurns,
+    acceptance: source.acceptance,
+  });
 }
 
 export type TurnPartnerNotice = "save" | "review" | "progress";

@@ -147,6 +147,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectMemoryExportMarkdown]: AuthOrchestrationReadScope,
   [WS_METHODS.projectMemoryImportMarkdown]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectMemorySubscribeEvents]: AuthOrchestrationReadScope,
+  [WS_METHODS.modelPartnerGetControl]: AuthOrchestrationReadScope,
+  [WS_METHODS.modelPartnerIntervene]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

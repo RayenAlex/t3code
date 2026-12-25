@@ -11,11 +11,14 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import {
   ModelPartnerPresetId,
+  type ModelPartnerControlState,
+  type ModelPartnerInterventionAction,
   type ModelPartnerRoleTarget,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type {
+  OrchestrationV2AppThread,
   OrchestrationV2ConversationMessage,
   OrchestrationV2Run,
 } from "@t3tools/contracts/orchestrationV2";
@@ -108,6 +111,7 @@ const makeMessage = (
 class History {
   readonly runs = new Map<RunId, OrchestrationV2Run>();
   readonly messages = new Map<MessageId, OrchestrationV2ConversationMessage>();
+  readonly threads = new Map<ThreadId, OrchestrationV2AppThread>();
   constructor(runs: ReadonlyArray<OrchestrationV2Run>) {
     for (const run of runs) this.runs.set(run.id, run);
   }
@@ -120,6 +124,12 @@ const historyLayers = (history: History) =>
         const message = history.runs.get(runId)?.userMessageId;
         return message === undefined ? undefined : history.messages.get(message);
       }),
+    findThread: (threadId) => Effect.sync(() => history.threads.get(threadId) ?? null),
+    getThreadRecords: (threadId) =>
+      Effect.sync(() => ({
+        thread: history.threads.get(threadId),
+        runs: [...history.runs.values()].filter((run) => run.threadId === threadId),
+      })),
   } as Partial<ProjectionStore.ProjectionStoreV2Shape> as ProjectionStore.ProjectionStoreV2Shape);
 
 const insertAcceptedReceipt = (commandId: CommandId) =>
@@ -167,6 +177,7 @@ interface StoredState {
   readonly implementerFixUsed: number;
   readonly reviewUsed: number;
   readonly entries: Readonly<Record<string, StoredEntry>>;
+  readonly control?: ModelPartnerControlState;
 }
 const stored = Effect.fn("stored partner tasks")(function* (
   thread: Thread,
@@ -228,6 +239,29 @@ const singleRun = () => {
   const thread = newThread();
   const run = makeRun(thread, RunId.make("run:root"));
   return { thread, run, history: new History([run]) };
+};
+
+const bindInHistory = (
+  thread: Thread,
+  history: History,
+  binding: ThreadModelPartnerBinding | null,
+) => {
+  history.threads.set(thread.id, { ...thread, modelPartner: binding } as OrchestrationV2AppThread);
+};
+
+const getControlOf = (threadId: ThreadId) =>
+  Effect.flatMap(ModelPartnerTaskService.ModelPartnerTaskService, (service) =>
+    service.getControl(threadId),
+  );
+
+const interveneOn = (threadId: ThreadId, action: ModelPartnerInterventionAction) =>
+  Effect.flatMap(ModelPartnerTaskService.ModelPartnerTaskService, (service) =>
+    service.intervene(threadId, action),
+  );
+
+const blockedReason = (error: ModelPartnerTaskService.ModelPartnerTaskError) => {
+  assert.strictEqual(error._tag, "ModelPartnerInterventionBlocked");
+  return error._tag === "ModelPartnerInterventionBlocked" ? error.reason : undefined;
 };
 
 describe("ModelPartnerTaskService", () => {
@@ -973,6 +1007,268 @@ describe("ModelPartnerTaskService", () => {
           const afterC = (yield* stored(thread))[0];
           assert.isDefined(afterC?.entries["rel-c"]);
           assert.strictEqual(afterC?.entries["rel-c"]?.state, "accepted");
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+  });
+
+  it.layer(
+    SqlitePersistence.layerMemory.pipe(
+      Layer.provideMerge(NodeServices.layer),
+      Layer.provide(NodeCrypto.layer),
+    ),
+  )("interventions", (it) => {
+    it.effect(
+      "pauses partner implement and review delegations without blocking user or non-partner work, until resume",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner();
+        bindInHistory(thread, history, binding);
+        const { reserve, review } = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const paused = yield* interveneOn(thread.id, "pause");
+          assert.isTrue(paused.control.paused);
+          assert.isTrue(paused.active);
+          assert.strictEqual(blockedReason(yield* reserve().pipe(Effect.flip)), "paused");
+          assert.strictEqual(blockedReason(yield* review().pipe(Effect.flip)), "paused");
+          // The user explicitly asking for a task, or a model the partner does not pay for, still runs.
+          assert.isUndefined(yield* reserve({ partnerInitiated: false }));
+          assert.isUndefined(
+            yield* reserve({
+              role: "review",
+              target: { kind: "model", selection: { instanceId: codex, model: "other-model" } },
+            }),
+          );
+          const resumed = yield* interveneOn(thread.id, "resume");
+          assert.isFalse(resumed.control.paused);
+          assert.strictEqual((yield* reserve())?.purpose, "implement");
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect("stops partner auto delegation and resumes it again without a one-way door", () => {
+      const { thread, run, history } = singleRun();
+      const binding = partner();
+      bindInHistory(thread, history, binding);
+      const { reserve, review } = caller(thread, history, run, binding);
+      return Effect.gen(function* () {
+        const stopped = yield* interveneOn(thread.id, "stop");
+        assert.include(stopped.control, { stopped: true, paused: false });
+        assert.strictEqual(blockedReason(yield* reserve().pipe(Effect.flip)), "stopped");
+        assert.strictEqual(blockedReason(yield* review().pipe(Effect.flip)), "stopped");
+        const resumed = yield* interveneOn(thread.id, "resume");
+        assert.include(resumed.control, { stopped: false, paused: false });
+        assert.strictEqual((yield* reserve())?.purpose, "implement");
+        assert.strictEqual((yield* review())?.purpose, "review");
+      }).pipe(Effect.provide(serviceLayer(history)));
+    });
+
+    it.effect("adds one fix budget on top of maxFixRounds 0 and refuses the next fix", () => {
+      const { thread, run, history } = singleRun();
+      const binding = partner({ maxFixRounds: 0 });
+      bindInHistory(thread, history, binding);
+      const { reserve, review } = caller(thread, history, run, binding);
+      return Effect.gen(function* () {
+        const firstReview = yield* review({ entryKey: "fix-budget-review" });
+        yield* confirmed("node:fix-budget-review")(firstReview);
+        // Without the bonus, even the first fix after an accepted review is over budget.
+        exhausted(
+          yield* reserve({ entryKey: "fix-before-bonus" }).pipe(Effect.flip),
+          "implementer_fix",
+          0,
+          0,
+        );
+        const funded = yield* interveneOn(thread.id, "add_fix_budget");
+        assert.strictEqual(funded.control.bonusFixBudget, 1);
+        const fix = yield* reserve({ entryKey: "fix-with-bonus" });
+        assert.strictEqual(fix?.purpose, "implementer_fix");
+        yield* confirmed("node:fix-with-bonus")(fix);
+        exhausted(
+          yield* reserve({ entryKey: "fix-over-bonus" }).pipe(Effect.flip),
+          "implementer_fix",
+          1,
+          1,
+        );
+      }).pipe(Effect.provide(serviceLayer(history)));
+    });
+
+    it.effect(
+      "skips one partner review once, spends no review budget on it, then allows review",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner({ policy: { maxReviewRounds: 1 } });
+        bindInHistory(thread, history, binding);
+        const { review } = caller(thread, history, run, binding);
+        return Effect.gen(function* () {
+          const queued = yield* interveneOn(thread.id, "skip_review_once");
+          assert.strictEqual(queued.control.skipReviewCount, 1);
+          assert.strictEqual(blockedReason(yield* review().pipe(Effect.flip)), "review_skipped");
+          const afterSkip = yield* getControlOf(thread.id);
+          assert.strictEqual(afterSkip.control.skipReviewCount, 0);
+          assert.strictEqual(afterSkip.control.interventions.at(-1)?.action, "skip_review_once");
+          assert.strictEqual((yield* review())?.purpose, "review");
+          exhausted(yield* review().pipe(Effect.flip), "review", 1, 1);
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect("persists intervention flags and counters across a fresh service instance", () => {
+      const { thread, run, history } = singleRun();
+      const binding = partner();
+      bindInHistory(thread, history, binding);
+      const beforeRestart = Effect.gen(function* () {
+        yield* interveneOn(thread.id, "pause");
+        yield* interveneOn(thread.id, "add_fix_budget");
+        yield* interveneOn(thread.id, "add_fix_budget");
+        yield* interveneOn(thread.id, "skip_review_once");
+      });
+      const afterRestart = Effect.gen(function* () {
+        const { control, active } = yield* getControlOf(thread.id);
+        assert.isTrue(active);
+        assert.include(control, {
+          paused: true,
+          stopped: false,
+          bonusFixBudget: 2,
+          skipReviewCount: 1,
+        });
+        assert.deepEqual(
+          control.interventions.map((entry) => entry.action),
+          ["pause", "add_fix_budget", "add_fix_budget", "skip_review_once"],
+        );
+        const { reserve } = caller(thread, history, run, binding);
+        assert.strictEqual(blockedReason(yield* reserve().pipe(Effect.flip)), "paused");
+      });
+      return Effect.gen(function* () {
+        yield* beforeRestart.pipe(Effect.provide(serviceLayer(history)));
+        yield* afterRestart.pipe(Effect.provide(serviceLayer(history)));
+      });
+    });
+
+    it.effect(
+      "rejects intervene on threads without an eligible partner and defaults getControl",
+      () => {
+        const { thread, history } = singleRun();
+        bindInHistory(thread, history, null);
+        const missingId = ThreadId.make(`thread:missing-${thread.id}`);
+        return Effect.gen(function* () {
+          const noRows = yield* getControlOf(thread.id);
+          assert.isFalse(noRows.active);
+          assert.deepEqual(
+            {
+              paused: noRows.control.paused,
+              stopped: noRows.control.stopped,
+              skipReviewCount: noRows.control.skipReviewCount,
+              bonusFixBudget: noRows.control.bonusFixBudget,
+              interventions: noRows.control.interventions,
+            },
+            {
+              paused: false,
+              stopped: false,
+              skipReviewCount: 0,
+              bonusFixBudget: 0,
+              interventions: [],
+            },
+          );
+          assert.strictEqual((yield* stored(thread)).length, 0);
+
+          const denied = yield* interveneOn(thread.id, "pause").pipe(Effect.flip);
+          assert.strictEqual(denied._tag, "ModelPartnerControlError");
+          if (denied._tag === "ModelPartnerControlError")
+            assert.strictEqual(denied.code, "not_eligible");
+
+          const missingGet = yield* getControlOf(missingId).pipe(Effect.flip);
+          assert.strictEqual(missingGet._tag, "ModelPartnerControlError");
+          if (missingGet._tag === "ModelPartnerControlError") {
+            assert.strictEqual(missingGet.code, "thread_not_found");
+          }
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "applies controls written before a new task's first reservation to that task's anchor, not the prior task row",
+      () => {
+        const { thread, run: runA, history } = singleRun();
+        const binding = partner({ maxFixRounds: 0 });
+        bindInHistory(thread, history, binding);
+        const runB: OrchestrationV2Run = {
+          ...makeRun(thread, RunId.make("run:task-b")),
+          ordinal: 2,
+          status: "running",
+          completedAt: null,
+        };
+        history.runs.set(runB.id, runB);
+        return Effect.gen(function* () {
+          // Task A already reserved a task row earlier.
+          const a = caller(thread, history, runA, binding);
+          const firstA = yield* a.reserve({ entryKey: "a-first" });
+          yield* confirmed("node:a-impl")(firstA);
+          const tasksBefore = yield* stored(thread);
+          assert.strictEqual(tasksBefore.length, 1);
+          assert.strictEqual(tasksBefore[0]?.anchorRunId, runA.id);
+
+          // User starts task B (active run B) and pauses before B's first delegation.
+          yield* interveneOn(thread.id, "pause");
+          const b = caller(thread, history, runB, binding);
+          assert.strictEqual(
+            blockedReason(yield* b.reserve({ entryKey: "b-impl" }).pipe(Effect.flip)),
+            "paused",
+          );
+          // The pause row is attached to anchor B, and task A's row was left untouched.
+          const afterPause = yield* stored(thread);
+          const rowB = afterPause.find((t) => t.anchorRunId === runB.id);
+          assert.isDefined(rowB);
+          assert.strictEqual(rowB?.control?.paused, true);
+          assert.strictEqual(
+            afterPause.find((t) => t.anchorRunId === runA.id)?.control?.paused,
+            undefined,
+          );
+
+          // Resume B and attach bonus + skip quota before B's first review is ever reserved.
+          yield* interveneOn(thread.id, "resume");
+          yield* interveneOn(thread.id, "add_fix_budget");
+          yield* interveneOn(thread.id, "skip_review_once");
+          assert.strictEqual(blockedReason(yield* b.review().pipe(Effect.flip)), "review_skipped");
+          // Next review is allowed again after the single skip quota was consumed.
+          const rev = yield* b.review();
+          yield* confirmed("node:b-review")(rev);
+          // With maxFixRounds 0 plus 1 bonus fix, B gets exactly one fix.
+          const fix = yield* b.reserve({ entryKey: "b-fix-1" });
+          assert.strictEqual(fix?.purpose, "implementer_fix");
+          yield* confirmed("node:b-fix")(fix);
+          const secondFixError = yield* b.reserve({ entryKey: "b-fix-2" }).pipe(Effect.flip);
+          assert.strictEqual(secondFixError._tag, "ModelPartnerBudgetExhausted");
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "pauses the running turn rather than a later queued run when intervening during a run",
+      () => {
+        const { thread, run: runA, history } = singleRun();
+        const runningA: OrchestrationV2Run = { ...runA, status: "running", completedAt: null };
+        const queuedB: OrchestrationV2Run = {
+          ...makeRun(thread, RunId.make("run:queued-b")),
+          ordinal: 2,
+          status: "queued",
+          completedAt: null,
+        };
+        history.runs.set(runningA.id, runningA);
+        history.runs.set(queuedB.id, queuedB);
+        const binding = partner({ maxFixRounds: 1 });
+        bindInHistory(thread, history, binding);
+        return Effect.gen(function* () {
+          yield* interveneOn(thread.id, "pause");
+          const a = caller(thread, history, runningA, binding);
+          assert.strictEqual(
+            blockedReason(yield* a.reserve({ entryKey: "a-run-blocked" }).pipe(Effect.flip)),
+            "paused",
+          );
+          const tasks = yield* stored(thread);
+          assert.strictEqual(tasks.length, 1);
+          assert.strictEqual(tasks[0]?.anchorRunId, runningA.id);
+          assert.strictEqual(tasks[0]?.control?.paused, true);
+          assert.isUndefined(tasks.find((t) => t.anchorRunId === queuedB.id));
         }).pipe(Effect.provide(serviceLayer(history)));
       },
     );

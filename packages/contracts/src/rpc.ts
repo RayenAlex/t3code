@@ -601,6 +601,13 @@ import {
   ProjectMemorySubscribeEventsInput,
   ProjectMemorySummary,
 } from "./projectMemory.ts";
+import {
+  ModelPartnerControlError,
+  ModelPartnerGetControlInput,
+  ModelPartnerGetControlResult,
+  ModelPartnerInterveneInput,
+  ModelPartnerInterveneResult,
+} from "./modelPartner.ts";
 
 export const WS_METHODS = {
   projectsListEntries: "projects.listEntries",
@@ -627,6 +634,8 @@ export const WS_METHODS = {
   projectMemoryExportMarkdown: "projectMemory.exportMarkdown",
   projectMemoryImportMarkdown: "projectMemory.importMarkdown",
   projectMemorySubscribeEvents: "projectMemory.subscribeEvents",
+  modelPartnerGetControl: "modelPartner.getControl",
+  modelPartnerIntervene: "modelPartner.intervene",
 
   shellOpenInEditor: "shell.openInEditor",
 
@@ -2977,6 +2986,23 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
 
 const ProjectMemoryRpcError = Schema.Union([ProjectMemoryError, EnvironmentAuthorizationError]);
 
+const ModelPartnerControlRpcError = Schema.Union([
+  ModelPartnerControlError,
+  EnvironmentAuthorizationError,
+]);
+
+const WsModelPartnerGetControlRpc = Rpc.make(WS_METHODS.modelPartnerGetControl, {
+  payload: ModelPartnerGetControlInput,
+  success: ModelPartnerGetControlResult,
+  error: ModelPartnerControlRpcError,
+});
+
+const WsModelPartnerInterveneRpc = Rpc.make(WS_METHODS.modelPartnerIntervene, {
+  payload: ModelPartnerInterveneInput,
+  success: ModelPartnerInterveneResult,
+  error: ModelPartnerControlRpcError,
+});
+
 const WsProjectMemoryGetSummaryRpc = Rpc.make(WS_METHODS.projectMemoryGetSummary, {
   payload: ProjectMemoryGetSummaryInput,
   success: ProjectMemorySummary,
@@ -3244,6 +3270,8 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
+  WsModelPartnerGetControlRpc,
+  WsModelPartnerInterveneRpc,
   WsProjectMemoryGetSummaryRpc,
   WsProjectMemoryListEntriesRpc,
   WsProjectMemoryGetFrozenSnapshotRpc,

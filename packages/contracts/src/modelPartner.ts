@@ -1,6 +1,13 @@
 import * as Schema from "effect/Schema";
 
-import { EnvironmentId, IsoDateTime, TrimmedNonEmptyString, TrimmedString } from "./baseSchemas.ts";
+import {
+  EnvironmentId,
+  IsoDateTime,
+  NonNegativeInt,
+  ThreadId,
+  TrimmedNonEmptyString,
+  TrimmedString,
+} from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import type {
   OrchestrationV2AppThreadLineage,
@@ -243,3 +250,127 @@ export const isModelPartnerEligibleThread = (thread: {
   thread.lineage.relationshipToParent !== "subagent" &&
   thread.lineage.sideChat !== true &&
   thread.lineage.workflowStep !== true;
+
+export const ModelPartnerInterventionAction = Schema.Literals([
+  "pause",
+  "resume",
+  "add_fix_budget",
+  "skip_review_once",
+  "stop",
+]);
+export type ModelPartnerInterventionAction = typeof ModelPartnerInterventionAction.Type;
+
+export const ModelPartnerControlState = Schema.Struct({
+  paused: Schema.Boolean,
+  stopped: Schema.Boolean,
+  skipReviewCount: NonNegativeInt,
+  bonusFixBudget: NonNegativeInt,
+  interventions: Schema.Array(
+    Schema.Struct({ action: ModelPartnerInterventionAction, at: IsoDateTime }),
+  ).check(Schema.isMaxLength(100)),
+  updatedAt: IsoDateTime,
+});
+export type ModelPartnerControlState = typeof ModelPartnerControlState.Type;
+
+export const emptyModelPartnerControlState = (
+  updatedAt: string = "1970-01-01T00:00:00.000Z",
+): ModelPartnerControlState => ({
+  paused: false,
+  stopped: false,
+  skipReviewCount: 0,
+  bonusFixBudget: 0,
+  interventions: [],
+  updatedAt: updatedAt as ModelPartnerControlState["updatedAt"],
+});
+
+export const ModelPartnerControlErrorCode = Schema.Literals([
+  "thread_not_found",
+  "not_eligible",
+  "invalid_action",
+]);
+export type ModelPartnerControlErrorCode = typeof ModelPartnerControlErrorCode.Type;
+
+export class ModelPartnerControlError extends Schema.TaggedError<ModelPartnerControlError>()(
+  "ModelPartnerControlError",
+  {
+    code: ModelPartnerControlErrorCode,
+    message: Schema.String,
+  },
+) {}
+
+export const ModelPartnerGetControlInput = Schema.Struct({ threadId: ThreadId });
+export type ModelPartnerGetControlInput = typeof ModelPartnerGetControlInput.Type;
+
+export const ModelPartnerGetControlResult = Schema.Struct({
+  threadId: ThreadId,
+  active: Schema.Boolean,
+  control: ModelPartnerControlState,
+});
+export type ModelPartnerGetControlResult = typeof ModelPartnerGetControlResult.Type;
+
+export const ModelPartnerInterveneInput = Schema.Struct({
+  threadId: ThreadId,
+  action: ModelPartnerInterventionAction,
+});
+export type ModelPartnerInterveneInput = typeof ModelPartnerInterveneInput.Type;
+
+export const ModelPartnerInterveneResult = Schema.Struct({
+  threadId: ThreadId,
+  active: Schema.Boolean,
+  control: ModelPartnerControlState,
+});
+export type ModelPartnerInterveneResult = typeof ModelPartnerInterveneResult.Type;
+
+export const ModelPartnerReportUsage = Schema.Struct({
+  totalTokens: Schema.NullOr(NonNegativeInt),
+  inputTokens: Schema.NullOr(NonNegativeInt),
+  cachedInputTokens: Schema.NullOr(NonNegativeInt),
+  outputTokens: Schema.NullOr(NonNegativeInt),
+  reasoningOutputTokens: Schema.NullOr(NonNegativeInt),
+  partial: Schema.optionalKey(Schema.Boolean),
+});
+export type ModelPartnerReportUsage = typeof ModelPartnerReportUsage.Type;
+
+export const ModelPartnerReportRoleKey = Schema.Literals([
+  "plan",
+  "implement",
+  "implementer_fix",
+  "review",
+  "lead",
+  "unstamped",
+]);
+export type ModelPartnerReportRoleKey = typeof ModelPartnerReportRoleKey.Type;
+
+export const ModelPartnerReport = Schema.Struct({
+  startedAt: Schema.NullOr(IsoDateTime),
+  endedAt: Schema.NullOr(IsoDateTime),
+  spanMs: Schema.NullOr(NonNegativeInt),
+  activeWorkMs: NonNegativeInt,
+  delegations: Schema.Struct({
+    plan: NonNegativeInt,
+    implement: NonNegativeInt,
+    implementerFix: NonNegativeInt,
+    review: NonNegativeInt,
+    unstamped: NonNegativeInt,
+    userCreated: NonNegativeInt,
+  }),
+  roleBreakdown: Schema.Array(
+    Schema.Struct({
+      role: ModelPartnerReportRoleKey,
+      count: NonNegativeInt,
+      activeMs: NonNegativeInt,
+    }),
+  ),
+  review: Schema.Struct({
+    count: NonNegativeInt,
+    openBlocking: NonNegativeInt,
+    verdict: Schema.NullOr(Schema.Literals(["pass", "changes_needed", "unavailable"])),
+  }),
+  acceptance: Schema.NullOr(ModelPartnerAcceptanceSnapshot),
+  verifiedCriteria: NonNegativeInt,
+  totalCriteria: NonNegativeInt,
+  uiVerifiedCriteria: NonNegativeInt,
+  tokens: ModelPartnerReportUsage,
+  costUsd: Schema.NullOr(Schema.Number),
+});
+export type ModelPartnerReport = typeof ModelPartnerReport.Type;

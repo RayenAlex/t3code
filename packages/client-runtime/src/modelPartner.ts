@@ -1,7 +1,9 @@
 import {
   orchestrationV2SubagentDisplayStatus,
   type OrchestrationV2ConversationMessage,
+  type OrchestrationV2ProviderTurn,
   type OrchestrationV2Run,
+  type OrchestrationV2RunAttempt,
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
@@ -9,6 +11,9 @@ import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
   type ModelPartnerAcceptanceSnapshot,
   type ModelPartnerDelegationPurpose,
+  type ModelPartnerReport,
+  type ModelPartnerReportRoleKey,
+  type ModelPartnerReportUsage,
   RECOMMENDED_MODEL_PARTNER_POLICY,
   resolveModelPartnerPlanner,
   type ModelPartnerPreset,
@@ -19,6 +24,7 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import * as DateTime from "effect/DateTime";
 import {
   DEFAULT_VARIANT_CHOICE_ID,
   formatModelSlugName,
@@ -943,4 +949,287 @@ export function partnerAcceptanceOfSubagents(
     }
   }
   return latest;
+}
+
+type ReportIntervalMs = { readonly start: number; readonly end: number };
+
+function unionDurationMs(intervals: ReadonlyArray<ReportIntervalMs>): number {
+  const sorted = intervals
+    .filter((interval) => interval.end > interval.start)
+    .sort((left, right) => left.start - right.start || left.end - right.end);
+  let total = 0;
+  let merged: ReportIntervalMs | null = null;
+  for (const interval of sorted) {
+    if (merged === null) {
+      merged = { ...interval };
+    } else if (interval.start <= merged.end) {
+      merged = { start: merged.start, end: Math.max(merged.end, interval.end) };
+    } else {
+      total += merged.end - merged.start;
+      merged = { ...interval };
+    }
+  }
+  return merged === null ? total : total + (merged.end - merged.start);
+}
+
+function reportIntervalOf(
+  startAt: DateTime.Utc | null,
+  endAt: DateTime.Utc | null,
+  nowMs: number | undefined,
+): ReportIntervalMs | null {
+  if (startAt === null) return null;
+  const start = DateTime.toEpochMillis(startAt);
+  const end =
+    endAt !== null
+      ? DateTime.toEpochMillis(endAt)
+      : nowMs !== undefined && nowMs >= start
+        ? nowMs
+        : null;
+  return end === null || end < start ? null : { start, end };
+}
+
+type PartnerSubRole = Exclude<ModelPartnerReportRoleKey, "lead">;
+
+const REPORT_FIRST_SUB_ROLES = ["plan", "implement", "implementer_fix", "review"] as const;
+
+function partnerSubRoleOf(subagent: OrchestrationV2Subagent): PartnerSubRole | null {
+  if (subagent.partnerPurpose !== undefined) return subagent.partnerPurpose;
+  if (subagent.role === "design" || subagent.role === "research") return "plan";
+  if (subagent.role === "review") return "review";
+  if (subagent.role === "implementation") return "unstamped";
+  return null;
+}
+
+function runsOfSubagent(
+  subagent: OrchestrationV2Subagent,
+  runs: ReadonlyArray<OrchestrationV2Run>,
+): ReadonlyArray<OrchestrationV2Run> {
+  return runs.filter(
+    (run) =>
+      (subagent.childThreadId !== null && run.threadId === subagent.childThreadId) ||
+      (run.delegatedTaskId !== undefined && run.delegatedTaskId === subagent.id) ||
+      (subagent.remoteResultRunId !== undefined && run.id === subagent.remoteResultRunId) ||
+      (subagent.remoteChild?.runId !== undefined && run.id === subagent.remoteChild.runId),
+  );
+}
+
+/**
+ * Aggregates one turn's partner report. Parallel intervals are merged by union, never summed twice.
+ * Token sums only count provider turns linked via an attempt to `runIds`; a field absent everywhere stays null.
+ */
+export function buildModelPartnerReport(input: {
+  readonly runIds: ReadonlyArray<RunId>;
+  readonly runs: ReadonlyArray<OrchestrationV2Run>;
+  readonly subagents: ReadonlyArray<OrchestrationV2Subagent>;
+  readonly attempts: ReadonlyArray<OrchestrationV2RunAttempt>;
+  readonly providerTurns: ReadonlyArray<OrchestrationV2ProviderTurn>;
+  readonly acceptance?: ModelPartnerAcceptanceSnapshot | null;
+  readonly nowMs?: number;
+}): ModelPartnerReport {
+  const ids = new Set(input.runIds);
+  const taskRuns = input.runs.filter((run) => ids.has(run.id));
+  // `subagent.runId` is the run that delegated the task (same link `partnerTurnSubagentsOf` uses).
+  const linkedSubagents = input.subagents.filter(
+    (subagent) => subagent.runId !== null && ids.has(subagent.runId),
+  );
+
+  const subagentRunIds = new Set<RunId>();
+  const fallbackIntervals: Array<ReportIntervalMs> = [];
+  const intervalsByRole = new Map<PartnerSubRole, Array<ReportIntervalMs>>();
+  const runsByRole = new Map<PartnerSubRole, Set<RunId>>();
+  for (const subagent of linkedSubagents) {
+    const ownRuns = runsOfSubagent(subagent, input.runs);
+    for (const run of ownRuns) subagentRunIds.add(run.id);
+    const role = partnerSubRoleOf(subagent);
+    if (role === null) continue;
+    const intervals = intervalsByRole.get(role) ?? [];
+    const roleRunIds = runsByRole.get(role) ?? new Set<RunId>();
+    intervalsByRole.set(role, intervals);
+    runsByRole.set(role, roleRunIds);
+    for (const run of ownRuns) {
+      if (roleRunIds.has(run.id)) continue;
+      roleRunIds.add(run.id);
+      const interval = reportIntervalOf(run.startedAt, run.completedAt, input.nowMs);
+      if (interval !== null) intervals.push(interval);
+    }
+    // Fall back to the task's own timestamps only when none of its runs are in scope.
+    if (ownRuns.length === 0) {
+      const fallback = reportIntervalOf(subagent.startedAt, subagent.completedAt, input.nowMs);
+      if (fallback !== null) {
+        intervals.push(fallback);
+        fallbackIntervals.push(fallback);
+      }
+    }
+  }
+
+  const allInScopeRuns = new Map<RunId, OrchestrationV2Run>();
+  for (const run of input.runs) {
+    if (ids.has(run.id) || subagentRunIds.has(run.id)) allInScopeRuns.set(run.id, run);
+  }
+  const allIntervals: Array<ReportIntervalMs> = [...fallbackIntervals];
+  for (const run of allInScopeRuns.values()) {
+    const interval = reportIntervalOf(run.startedAt, run.completedAt, input.nowMs);
+    if (interval !== null) allIntervals.push(interval);
+  }
+
+  const startMsList = [...allInScopeRuns.values()].flatMap((run) =>
+    run.startedAt === null ? [] : [DateTime.toEpochMillis(run.startedAt)],
+  );
+  for (const interval of fallbackIntervals) startMsList.push(interval.start);
+  const endMsList = allIntervals.map((interval) => interval.end);
+  const startMs = startMsList.length > 0 ? Math.min(...startMsList) : null;
+  const endMs = endMsList.length > 0 ? Math.max(...endMsList) : null;
+  const startedAt = startMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(startMs));
+
+  // Lead runs are `taskRuns` not owned by any linked subagent; count is run count, activeMs their union.
+  const leadRuns = taskRuns.filter((run) => !subagentRunIds.has(run.id));
+  const leadIntervals = leadRuns.flatMap((run) => {
+    const interval = reportIntervalOf(run.startedAt, run.completedAt, input.nowMs);
+    return interval === null ? [] : [interval];
+  });
+  const countForRole = (role: PartnerSubRole): number =>
+    linkedSubagents.filter((subagent) => partnerSubRoleOf(subagent) === role).length;
+  const delegations = {
+    plan: countForRole("plan"),
+    implement: countForRole("implement"),
+    implementerFix: countForRole("implementer_fix"),
+    review: countForRole("review"),
+    unstamped: countForRole("unstamped"),
+    userCreated: linkedSubagents.filter((subagent) => subagent.createdBy === "user").length,
+  };
+  const roleBreakdown: ModelPartnerReport["roleBreakdown"] = [
+    ...REPORT_FIRST_SUB_ROLES.map((role) => ({
+      role,
+      count: delegations[role === "implementer_fix" ? "implementerFix" : role],
+      activeMs: unionDurationMs(intervalsByRole.get(role) ?? []),
+    })),
+    {
+      role: "lead",
+      count: leadRuns.length,
+      activeMs: unionDurationMs(leadIntervals),
+    },
+    {
+      role: "unstamped",
+      count: delegations.unstamped,
+      activeMs: unionDurationMs(intervalsByRole.get("unstamped") ?? []),
+    },
+  ];
+
+  const acceptance = input.acceptance ?? null;
+  const items = acceptance?.items ?? [];
+  const attemptRunIds = new Map(input.attempts.map((attempt) => [attempt.id, attempt.runId]));
+  // Only provider turns whose runAttemptId resolves through an attempt to `runIds` are counted.
+  const matchedTurns = input.providerTurns.filter((turn) => {
+    if (turn.runAttemptId === null) return false;
+    const runId = attemptRunIds.get(turn.runAttemptId);
+    return runId !== undefined && ids.has(runId);
+  });
+  // Child threads' provider turns do not live in this thread's projection; mark partial totals
+  // whenever a linked subagent has no visible provider turn of its own accounted for here.
+  const hasUncoveredSubagentTokens = linkedSubagents.some((subagent) => {
+    const ownRunIds = new Set(runsOfSubagent(subagent, input.runs).map((run) => run.id));
+    if (ownRunIds.size === 0) return true;
+    return !matchedTurns.some((turn) => {
+      if (
+        turn.runAttemptId === null ||
+        (turn.turnTokenUsage === undefined && turn.tokenUsage?.usedTokens === undefined)
+      ) {
+        return false;
+      }
+      const turnRunId = attemptRunIds.get(turn.runAttemptId);
+      return turnRunId !== undefined && ownRunIds.has(turnRunId);
+    });
+  });
+  // Prefer the per-turn cumulative ledger (`turnTokenUsage`); `tokenUsage` is the last context snapshot.
+  let usedSnapshotFallback = false;
+  let ledgerIncomplete = false;
+  const sumLedgerOrSnapshot = (
+    pickLedger: (
+      u: NonNullable<OrchestrationV2ProviderTurn["turnTokenUsage"]>,
+    ) => number | undefined,
+    pickSnapshot: (u: NonNullable<OrchestrationV2ProviderTurn["tokenUsage"]>) => number | undefined,
+  ): number | null => {
+    let sum = 0;
+    let seen = false;
+    for (const turn of matchedTurns) {
+      let value: number | undefined;
+      if (turn.turnTokenUsage !== undefined) {
+        value = pickLedger(turn.turnTokenUsage);
+        if (turn.turnTokenUsage.usageStatus !== "complete") ledgerIncomplete = true;
+      } else {
+        value = turn.tokenUsage === undefined ? undefined : pickSnapshot(turn.tokenUsage);
+        if (value !== undefined) usedSnapshotFallback = true;
+      }
+      if (value !== undefined) {
+        sum += value;
+        seen = true;
+      }
+    }
+    return seen ? sum : null;
+  };
+  const inputTokens = sumLedgerOrSnapshot(
+    (u) => u.inputTokens,
+    (u) => u.inputTokens,
+  );
+  const outputTokens = sumLedgerOrSnapshot(
+    (u) => u.outputTokens,
+    (u) => u.outputTokens,
+  );
+  const cachedInputTokens = sumLedgerOrSnapshot(
+    (u) => u.cachedInputTokens,
+    (u) => u.cachedInputTokens,
+  );
+  const reasoningOutputTokens = sumLedgerOrSnapshot(
+    (u) => u.reasoningTokens,
+    (u) => u.reasoningOutputTokens,
+  );
+  let totalTokens = 0;
+  let totalSeen = false;
+  for (const turn of matchedTurns) {
+    const input = turn.turnTokenUsage?.inputTokens;
+    const output = turn.turnTokenUsage?.outputTokens;
+    if (turn.turnTokenUsage !== undefined && input !== undefined && output !== undefined) {
+      totalTokens += input + output;
+      totalSeen = true;
+    } else if (turn.turnTokenUsage === undefined && turn.tokenUsage?.usedTokens !== undefined) {
+      totalTokens += turn.tokenUsage.usedTokens;
+      totalSeen = true;
+    }
+  }
+  const tokens: ModelPartnerReportUsage = {
+    totalTokens: totalSeen ? totalTokens : null,
+    inputTokens,
+    cachedInputTokens,
+    outputTokens,
+    reasoningOutputTokens,
+    ...(hasUncoveredSubagentTokens || usedSnapshotFallback || ledgerIncomplete
+      ? { partial: true }
+      : {}),
+  };
+
+  return {
+    startedAt,
+    endedAt: endMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(endMs)),
+    spanMs: startMs !== null && endMs !== null ? endMs - startMs : null,
+    activeWorkMs: unionDurationMs(allIntervals),
+    delegations,
+    roleBreakdown,
+    review: {
+      count: delegations.review,
+      openBlocking:
+        acceptance?.findings.filter(
+          (finding) => finding.severity === "blocking" && finding.status === "open",
+        ).length ?? 0,
+      verdict: acceptance?.reviewVerdict ?? null,
+    },
+    acceptance,
+    verifiedCriteria: items.filter((item) => item.status === "pass").length,
+    totalCriteria: items.length,
+    uiVerifiedCriteria: items.filter(
+      (item) =>
+        item.status === "pass" && (item.evidenceLevel === "L3" || item.evidenceLevel === "L4"),
+    ).length,
+    tokens,
+    costUsd: null,
+  };
 }

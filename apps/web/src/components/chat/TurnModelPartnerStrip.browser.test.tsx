@@ -1,4 +1,5 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { emptyModelPartnerControlState } from "@t3tools/contracts/modelPartner";
 import { mSource } from "gt-react";
 import { expect, it, vi } from "vite-plus/test";
 
@@ -306,4 +307,87 @@ it("hides the acceptance block when no review task carries a snapshot", async ()
   await using screen = await render(strip({ notice: "progress" }));
   await expect.element(screen.getByText("Review")).toBeInTheDocument();
   expect(document.querySelector('[data-partner-acceptance="true"]')).toBeNull();
+});
+
+it("calls onIntervene with each intervention action when its button is clicked", async () => {
+  const onIntervene = vi.fn();
+  await using screen = await render(
+    strip({ control: { ...emptyModelPartnerControlState(), bonusFixBudget: 2 }, onIntervene }),
+  );
+
+  const clicks = [
+    ["Pause partner", "pause"],
+    ["Add fix budget", "add_fix_budget"],
+    ["Skip next review", "skip_review_once"],
+    ["Stop auto mode", "stop"],
+  ] as const;
+  for (const [index, [name, action]] of clicks.entries()) {
+    const button = screen.getByRole("button", { name, exact: true });
+    expect(button.element().getAttribute("data-partner-intervention")).toBe(action);
+    await button.click();
+    expect(onIntervene).toHaveBeenCalledTimes(index + 1);
+    expect(onIntervene).toHaveBeenLastCalledWith(action);
+  }
+  await expect.element(screen.getByText("+2")).toBeInTheDocument();
+  expect(screen.container.querySelector('[data-partner-intervention="resume"]')).toBeNull();
+});
+
+it("offers resume instead of pause while paused, and resume when stopped", async () => {
+  const pausedIntervene = vi.fn();
+  await using paused = await render(
+    strip({
+      control: { ...emptyModelPartnerControlState(), paused: true },
+      onIntervene: pausedIntervene,
+    }),
+  );
+  await expect.element(paused.getByText("Partner paused")).toBeInTheDocument();
+  expect(paused.container.querySelector('[data-partner-intervention="pause"]')).toBeNull();
+  await paused.getByRole("button", { name: "Resume partner", exact: true }).click();
+  expect(pausedIntervene).toHaveBeenCalledTimes(1);
+  expect(pausedIntervene).toHaveBeenCalledWith("resume");
+
+  const stoppedIntervene = vi.fn();
+  await using stopped = await render(
+    strip({
+      control: { ...emptyModelPartnerControlState(), stopped: true },
+      onIntervene: stoppedIntervene,
+    }),
+  );
+  await expect.element(stopped.getByText("Auto mode stopped")).toBeInTheDocument();
+  expect(stopped.container.querySelector('[data-partner-intervention="stop"]')).toBeNull();
+  await stopped.getByRole("button", { name: "Resume partner", exact: true }).click();
+  expect(stoppedIntervene).toHaveBeenCalledTimes(1);
+  expect(stoppedIntervene).toHaveBeenCalledWith("resume");
+});
+
+it("shows the skip notice, disables buttons without permission, and hides without onIntervene", async () => {
+  const onIntervene = vi.fn();
+  await using allowed = await render(
+    strip({
+      control: { ...emptyModelPartnerControlState(), skipReviewCount: 1 },
+      onIntervene,
+    }),
+  );
+  await expect.element(allowed.getByText("Next review will be skipped")).toBeInTheDocument();
+
+  await using gated = await render(
+    strip({
+      control: { ...emptyModelPartnerControlState(), skipReviewCount: 1 },
+      onIntervene,
+      canIntervene: false,
+    }),
+  );
+  const gatedButtons = Array.from(
+    gated.container.querySelectorAll<HTMLButtonElement>("button[data-partner-intervention]"),
+  );
+  expect(gatedButtons.length).toBe(4);
+  for (const button of gatedButtons) expect(button.disabled).toBe(true);
+  for (const name of ["Pause partner", "Add fix budget", "Skip next review", "Stop auto mode"]) {
+    await expect.element(gated.getByRole("button", { name, exact: true })).toBeDisabled();
+  }
+  expect(onIntervene).not.toHaveBeenCalled();
+
+  await using withoutHandler = await render(strip({ control: emptyModelPartnerControlState() }));
+  expect(withoutHandler.container.querySelectorAll("[data-partner-intervention]").length).toBe(0);
+  await expect.element(withoutHandler.getByText("Partner: Night shift")).toBeInTheDocument();
 });

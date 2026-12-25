@@ -237,6 +237,9 @@ import {
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
+import { ModelPartnerControlError } from "@t3tools/contracts/modelPartner";
+import * as ModelPartnerTaskService from "./orchestration-v2/ModelPartnerTaskService.ts";
+import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import {
   ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
   ProjectionStoreThreadNotFoundError,
@@ -4150,6 +4153,7 @@ export const layerWsRpc = (
         const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
         const sessions = yield* SessionStore.SessionStore;
         const projectMemory = yield* ProjectMemoryService.ProjectMemoryService;
+        const partnerTasks = yield* ModelPartnerTaskService.ModelPartnerTaskService;
         const projectMemoryAccessPolicy =
           yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
         const callerScopes = new Set<AuthEnvironmentScope>(currentSession.scopes);
@@ -6265,6 +6269,28 @@ export const layerWsRpc = (
               Effect.andThen(() => projectMemory.importMarkdown(input)),
             ),
           [WS_METHODS.projectMemorySubscribeEvents]: subscribeProjectMemoryEvents,
+          [WS_METHODS.modelPartnerGetControl]: (input) =>
+            partnerTasks.getControl(input.threadId).pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "ModelPartnerControlError"
+                  ? cause
+                  : new ModelPartnerControlError({
+                      code: "invalid_action",
+                      message: cause.message,
+                    }),
+              ),
+            ),
+          [WS_METHODS.modelPartnerIntervene]: (input) =>
+            partnerTasks.intervene(input.threadId, input.action).pipe(
+              Effect.mapError((cause) =>
+                cause._tag === "ModelPartnerControlError"
+                  ? cause
+                  : new ModelPartnerControlError({
+                      code: "invalid_action",
+                      message: cause.message,
+                    }),
+              ),
+            ),
         });
         const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
         const otherHandlers: Pick<typeof handlers, Exclude<RemainingWsRpc, SplitWsRpc>["_tag"]> =
@@ -6524,6 +6550,7 @@ export const layer = Layer.unwrap(
                       ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy,
                       projectMemoryAccessPolicy,
                     ),
+                    ModelPartnerTaskService.layer.pipe(Layer.provide(ProjectionStore.layer)),
                     SourceControlDiscovery.layer.pipe(
                       Layer.provide(
                         SourceControlProviderRegistry.layer.pipe(

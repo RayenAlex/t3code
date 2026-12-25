@@ -2,8 +2,10 @@ import type { ModelPartnerTurnStep } from "@t3tools/client-runtime/state/models"
 import type {
   ModelPartnerAcceptanceItem,
   ModelPartnerAcceptanceSnapshot,
+  ModelPartnerControlState,
   ModelPartnerEvidenceLevel,
   ModelPartnerEvidenceSource,
+  ModelPartnerInterventionAction,
 } from "@t3tools/contracts/modelPartner";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MessageResolver } from "~/i18n/messages";
@@ -15,6 +17,7 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
 import { type ModelPartnerCatalog, modelPartnerSummary } from "./modelPartner.logic";
+import { TurnModelPartnerReport } from "./TurnModelPartnerReport";
 import type { TurnModelPartnerState, TurnPartnerNotice } from "./turnModelPartner.logic";
 
 const STEP_LABELS: Record<ModelPartnerTurnStep["id"], string | Msg> = {
@@ -204,6 +207,88 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
  * The turn's partner notices for the composer's banner lane: the steps a partner ran, the review
  * it owes, or the split a solo turn ran by hand that is worth keeping.
  */
+function PartnerInterventionControls(props: {
+  readonly control: ModelPartnerControlState;
+  readonly onIntervene: (action: ModelPartnerInterventionAction) => void;
+  readonly canIntervene?: boolean;
+}) {
+  const m = useMessages();
+  const { control, onIntervene } = props;
+  const disabled = props.canIntervene === false;
+  const showSkipHint = control.skipReviewCount > 0;
+  return (
+    <div className="grid gap-1 text-2xs text-muted-foreground sm:ms-7">
+      <div className="flex flex-wrap items-center gap-1.5">
+        {control.stopped || control.paused ? (
+          <Button
+            size="micro"
+            variant="outline"
+            data-partner-intervention="resume"
+            disabled={disabled}
+            onClick={() => onIntervene("resume")}
+          >
+            {m(msg("Resume partner"))}
+          </Button>
+        ) : (
+          <Button
+            size="micro"
+            variant="outline"
+            data-partner-intervention="pause"
+            disabled={disabled}
+            onClick={() => onIntervene("pause")}
+          >
+            {m(msg("Pause partner"))}
+          </Button>
+        )}
+        <Button
+          size="micro"
+          variant="outline"
+          data-partner-intervention="add_fix_budget"
+          disabled={disabled}
+          onClick={() => onIntervene("add_fix_budget")}
+        >
+          {m(msg("Add fix budget"))}
+        </Button>
+        <Button
+          size="micro"
+          variant="outline"
+          data-partner-intervention="skip_review_once"
+          disabled={disabled}
+          onClick={() => onIntervene("skip_review_once")}
+        >
+          {m(msg("Skip next review"))}
+        </Button>
+        {!control.stopped ? (
+          <Button
+            size="micro"
+            variant="outline"
+            data-partner-intervention="stop"
+            disabled={disabled}
+            onClick={() => onIntervene("stop")}
+          >
+            {m(msg("Stop auto mode"))}
+          </Button>
+        ) : null}
+      </div>
+      {control.stopped || control.paused || showSkipHint || control.bonusFixBudget > 0 ? (
+        <div className="flex flex-wrap gap-x-3 gap-y-0.5">
+          {control.bonusFixBudget > 0 ? (
+            <span>
+              {m(msg("Bonus fix budget:"))} <span>+{control.bonusFixBudget}</span>
+            </span>
+          ) : null}
+          {control.stopped ? (
+            <span>{m(msg("Auto mode stopped"))}</span>
+          ) : control.paused ? (
+            <span>{m(msg("Partner paused"))}</span>
+          ) : null}
+          {showSkipHint ? <span>{m(msg("Next review will be skipped"))}</span> : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function turnModelPartnerBannerItems(input: {
   readonly state: TurnModelPartnerState;
   readonly notice: TurnPartnerNotice | null;
@@ -217,6 +302,9 @@ export function turnModelPartnerBannerItems(input: {
   readonly onSavePartner: () => void;
   readonly onDismiss: () => void;
   readonly resolve: MessageResolver;
+  readonly control?: ModelPartnerControlState | null;
+  readonly onIntervene?: (action: ModelPartnerInterventionAction) => void;
+  readonly canIntervene?: boolean;
 }): ReadonlyArray<ComposerBannerStackItem> {
   const { state, notice } = input;
   const savable = state.savablePartner;
@@ -238,7 +326,12 @@ export function turnModelPartnerBannerItems(input: {
       },
     ];
   }
-  if ((notice === "review" || notice === "progress") && input.partnerName !== null) {
+  if (
+    (notice === "review" ||
+      notice === "progress" ||
+      (notice === null && input.control != null && input.onIntervene != null)) &&
+    input.partnerName !== null
+  ) {
     const review = notice === "review";
     const reviewerUnavailable = input.reviewerUnavailable;
     return [
@@ -296,6 +389,14 @@ export function turnModelPartnerBannerItems(input: {
             {state.acceptance == null ? null : (
               <PartnerAcceptanceSummary acceptance={state.acceptance} />
             )}
+            {state.report == null ? null : <TurnModelPartnerReport report={state.report} />}
+            {input.control != null && input.onIntervene != null ? (
+              <PartnerInterventionControls
+                control={input.control}
+                onIntervene={input.onIntervene}
+                canIntervene={input.canIntervene ?? true}
+              />
+            ) : null}
           </div>
         ),
       },

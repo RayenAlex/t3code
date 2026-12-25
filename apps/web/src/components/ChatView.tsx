@@ -60,7 +60,14 @@ import {
   modelPartnerMissingModels,
   threadCanRunModelPartner,
 } from "./chat/modelPartner.logic";
-import { saveModelPartnerPreset } from "./chat/modelPartnerActions";
+import {
+  interveneModelPartnerCommand,
+  partnerControlSnapshotReader,
+  partnerControlSubscriber,
+  runModelPartnerIntervention,
+  saveModelPartnerPreset,
+} from "./chat/modelPartnerActions";
+import type { ModelPartnerInterventionAction } from "@t3tools/contracts/modelPartner";
 import {
   turnPartnerStateFromSource,
   NO_TURN_PARTNER_STATE,
@@ -213,6 +220,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -3274,6 +3282,30 @@ export default function ChatView(props: ChatViewProps) {
   const partnerEnvironmentState = useModelPartnerEnvironmentStates(
     turnPartnerEligible && threadModelPartner !== null ? [threadModelPartner] : [],
   );
+  const canIntervenePartner = useAtomValue(
+    interveneModelPartnerCommand.permissionAtom(environmentId),
+  );
+  const partnerControl = useSyncExternalStore(
+    partnerControlSubscriber(
+      appAtomRegistry,
+      environmentId,
+      activeThreadId,
+      turnPartnerEligible && threadModelPartner !== null,
+      turnPartnerState.turnId,
+    ),
+    partnerControlSnapshotReader(environmentId, activeThreadId),
+    () => null,
+  );
+  const intervenePartner = useStableCallback((action: ModelPartnerInterventionAction) => {
+    if (activeThreadId === null) return;
+    void runModelPartnerIntervention({
+      registry: appAtomRegistry,
+      environmentId,
+      threadId: activeThreadId,
+      action,
+      resolve: messages,
+    });
+  });
   const openPartnerThread = useStableCallback(
     (threadId: ThreadId, threadEnvironmentId: EnvironmentId | undefined) => {
       // A step that ran in a linked environment is a thread there, not here.
@@ -3336,7 +3368,7 @@ export default function ChatView(props: ChatViewProps) {
     : null;
   // Only a notice names models, so a turn with none to show reads neither the catalog nor availability.
   const turnModelPartnerCatalog: ModelPartnerCatalog | null =
-    turnPartnerNoticeKind === null
+    turnPartnerNoticeKind === null && partnerControl == null
       ? null
       : {
           instanceEntries: providerInstanceEntries,
@@ -3360,12 +3392,15 @@ export default function ChatView(props: ChatViewProps) {
       : MODEL_PARTNER_READY;
   const reviewerMissing = turnPartnerAvailability.missingRoles;
   const turnPartnerItems =
-    turnPartnerNoticeKind === null || turnModelPartnerCatalog === null
+    turnModelPartnerCatalog === null || (turnPartnerNoticeKind === null && partnerControl == null)
       ? []
       : turnModelPartnerBannerItems({
           state: turnPartnerState,
           notice: turnPartnerNoticeKind,
           partnerName: threadModelPartner?.name ?? null,
+          control: partnerControl,
+          onIntervene: intervenePartner,
+          canIntervene: canIntervenePartner,
           catalog: turnModelPartnerCatalog,
           onOpenThread: openPartnerThread,
           onRunReviewer: () => void runPartnerReview(),

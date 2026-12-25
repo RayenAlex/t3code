@@ -2297,10 +2297,12 @@ const make = Effect.gen(function* () {
             ? failure("partner_budget_exhausted", error.message)
             : error._tag === "ModelPartnerDelegationInFlight"
               ? failure("invalid_request", error.message)
-              : failure(
-                  "orchestration_error",
-                  `${error.message} No task was delegated; do the work directly instead.`,
-                ),
+              : error._tag === "ModelPartnerInterventionBlocked"
+                ? failure("orchestration_error", error.message)
+                : failure(
+                    "orchestration_error",
+                    `${error.message} No task was delegated; do the work directly instead.`,
+                  ),
         ),
       );
 

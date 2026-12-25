@@ -1,5 +1,6 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  createEnvironmentRpcCommand,
   isAtomCommandInterrupted,
   runAtomCommand,
   squashAtomCommandFailure,
@@ -8,9 +9,13 @@ import { modelPartnerBindingsEqual } from "@t3tools/shared/model";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   ModelPartnerPresetId,
+  type ModelPartnerControlState,
+  type ModelPartnerGetControlResult,
+  type ModelPartnerInterventionAction,
   type ModelPartnerPreset,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
+import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { ServerSettings, ServerSettingsPatch } from "@t3tools/contracts/settings";
 import * as Equal from "effect/Equal";
 import type * as AtomRegistry from "effect/reactivity/AtomRegistry";
@@ -18,6 +23,7 @@ import { type Msg, msg } from "gt-react";
 
 import type { MessageResolver } from "~/i18n/messages";
 import { type ComposerThreadTarget, useComposerDraftStore } from "../../composerDraftStore";
+import { connectionAtomRuntime } from "../../connection/runtime";
 import { randomUUID } from "../../lib/utils";
 import { serverEnvironment } from "../../state/server";
 import { environmentThreadShells, threadEnvironment } from "../../state/threads";
@@ -373,4 +379,243 @@ export function deleteModelPartnerPreset(input: {
         : {}),
     }),
   ).then(() => undefined);
+}
+
+export const getModelPartnerControlCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "get-model-partner-control",
+  tag: WS_METHODS.modelPartnerGetControl,
+});
+
+export const interveneModelPartnerCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "intervene-model-partner",
+  tag: WS_METHODS.modelPartnerIntervene,
+});
+
+/** Reads a thread's partner intervention state; null when it could not be read. */
+export function fetchModelPartnerControl(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}): Promise<ModelPartnerGetControlResult | null> {
+  return runAtomCommand(
+    input.registry,
+    getModelPartnerControlCommand,
+    { environmentId: input.environmentId, input: { threadId: input.threadId } },
+    { label: "get model partner control", reportFailure: false },
+  ).then((result) => (result._tag === "Success" ? result.value : null));
+}
+
+/** Sends one intervention and resolves with the updated control state, or null if it failed. */
+export function runModelPartnerIntervention(input: {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly action: ModelPartnerInterventionAction;
+  readonly resolve: MessageResolver;
+}): Promise<ModelPartnerControlState | null> {
+  return runAtomCommand(
+    input.registry,
+    interveneModelPartnerCommand,
+    {
+      environmentId: input.environmentId,
+      input: { threadId: input.threadId, action: input.action },
+    },
+    { label: "intervene model partner", reportFailure: false },
+  ).then((result) => {
+    if (result._tag === "Success") {
+      const key = partnerControlCacheKey(input.environmentId, input.threadId);
+      bumpControlVersion(key);
+      writeCacheOnly(key, result.value.control);
+      if (result.value.control.skipReviewCount > 0) {
+        const skipCtx = {
+          registry: input.registry,
+          environmentId: input.environmentId,
+          threadId: input.threadId,
+        };
+        clearSkipRefresh(key);
+        scheduleSkipRefreshAfterTick(skipCtx, 3);
+      } else {
+        clearSkipRefresh(key);
+      }
+      return result.value.control;
+    }
+    if (!isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: input.resolve(msg("Could not update partner controls")),
+        description: thrownErrorMessage(squashAtomCommandFailure(result), input.resolve),
+      });
+    }
+    return null;
+  });
+}
+
+type PartnerControlSubscribe = (onStoreChange: () => void) => () => void;
+type PartnerControlGetSnapshot = () => ModelPartnerControlState | null;
+
+interface StoreContext {
+  readonly registry: AtomRegistry.AtomRegistry;
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+}
+
+const PARTNER_CONTROL_CACHE_MAX_KEYS = 100;
+const partnerControlCache = new Map<string, ModelPartnerControlState | null>();
+const partnerControlListeners = new Map<string, Set<() => void>>();
+const partnerControlInflight = new Map<string, Promise<ModelPartnerControlState | null>>();
+const partnerControlVersions = new Map<string, number>();
+const skipRefreshTimers = new Map<string, { timer: ReturnType<typeof setTimeout>; left: number }>();
+const partnerControlSubscribeFns = new Map<string, PartnerControlSubscribe>();
+const partnerControlGetFns = new Map<string, PartnerControlGetSnapshot>();
+
+function partnerControlCacheKey(environmentId: EnvironmentId, threadId: ThreadId): string {
+  return `${environmentId}:${threadId}`;
+}
+
+function trimStoreMaps(key: string): void {
+  while (partnerControlCache.size > PARTNER_CONTROL_CACHE_MAX_KEYS) {
+    const oldest = partnerControlCache.keys().next().value;
+    if (oldest === undefined) break;
+    partnerControlCache.delete(oldest);
+  }
+  for (const fns of [partnerControlSubscribeFns, partnerControlGetFns]) {
+    while (fns.size > PARTNER_CONTROL_CACHE_MAX_KEYS) {
+      let removed = false;
+      for (const k of fns.keys()) {
+        const plainKey = k.split(":").slice(0, 2).join(":");
+        if (!partnerControlListeners.has(plainKey)) {
+          fns.delete(k);
+          removed = true;
+          break;
+        }
+      }
+      if (!removed) break;
+    }
+  }
+  if (!partnerControlListeners.has(key)) partnerControlVersions.delete(key);
+}
+
+function bumpControlVersion(key: string): number {
+  const next = (partnerControlVersions.get(key) ?? 0) + 1;
+  partnerControlVersions.set(key, next);
+  return next;
+}
+
+function writeCacheOnly(key: string, value: ModelPartnerControlState | null): void {
+  partnerControlCache.delete(key);
+  partnerControlCache.set(key, value);
+  trimStoreMaps(key);
+  for (const listener of partnerControlListeners.get(key) ?? []) listener();
+}
+
+function clearSkipRefresh(key: string): void {
+  const existing = skipRefreshTimers.get(key);
+  if (existing !== undefined) {
+    clearTimeout(existing.timer);
+    skipRefreshTimers.delete(key);
+  }
+}
+
+function scheduleSkipRefreshAfterTick(ctx: StoreContext, left: number): void {
+  const key = partnerControlCacheKey(ctx.environmentId, ctx.threadId);
+  if (left <= 0 || (partnerControlListeners.get(key)?.size ?? 0) === 0) return;
+  const timer = setTimeout(() => {
+    skipRefreshTimers.delete(key);
+    if ((partnerControlListeners.get(key)?.size ?? 0) === 0) return;
+    void pullControlFromServer(ctx).then((control) => {
+      if (control !== null && control.skipReviewCount > 0) {
+        scheduleSkipRefreshAfterTick(ctx, left - 1);
+      }
+    });
+  }, 4_000);
+  skipRefreshTimers.set(key, { timer, left });
+}
+
+function pullControlFromServer(ctx: StoreContext): Promise<ModelPartnerControlState | null> {
+  const key = partnerControlCacheKey(ctx.environmentId, ctx.threadId);
+  const existing = partnerControlInflight.get(key);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const myVersion = bumpControlVersion(key);
+  const pending: Promise<ModelPartnerControlState | null> = fetchModelPartnerControl({
+    registry: ctx.registry,
+    environmentId: ctx.environmentId,
+    threadId: ctx.threadId,
+  })
+    .then((result) => {
+      if (partnerControlVersions.get(key) !== myVersion) {
+        return partnerControlCache.get(key) ?? null;
+      }
+      if (result !== null && result.active) {
+        writeCacheOnly(key, result.control);
+        return result.control;
+      }
+      writeCacheOnly(key, null);
+      return null;
+    })
+    .finally(() => {
+      if (partnerControlInflight.get(key) === pending) {
+        partnerControlInflight.delete(key);
+      }
+    });
+  partnerControlInflight.set(key, pending);
+  return pending;
+}
+
+export function readPartnerControlSnapshot(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): ModelPartnerControlState | null {
+  if (threadId === null) return null;
+  return partnerControlCache.get(partnerControlCacheKey(environmentId, threadId)) ?? null;
+}
+
+export function partnerControlSubscriber(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+  enabled: boolean,
+  turnKey: string | null,
+): PartnerControlSubscribe {
+  const baseKey = threadId === null ? "none" : partnerControlCacheKey(environmentId, threadId);
+  const memoKey = `${baseKey}:${enabled}:${turnKey ?? "none"}`;
+  let subscribe = partnerControlSubscribeFns.get(memoKey);
+  if (subscribe === undefined) {
+    subscribe = (onStoreChange) => {
+      if (!enabled || threadId === null) return () => {};
+      const listeners = partnerControlListeners.get(baseKey) ?? new Set<() => void>();
+      partnerControlListeners.set(baseKey, listeners);
+      listeners.add(onStoreChange);
+      void pullControlFromServer({ registry, environmentId, threadId }).then((control) => {
+        if (control !== null && control.skipReviewCount > 0) {
+          scheduleSkipRefreshAfterTick({ registry, environmentId, threadId }, 3);
+        }
+      });
+      return () => {
+        listeners.delete(onStoreChange);
+        if (listeners.size === 0) {
+          partnerControlListeners.delete(baseKey);
+          clearSkipRefresh(baseKey);
+        }
+      };
+    };
+    partnerControlSubscribeFns.set(memoKey, subscribe);
+    trimStoreMaps(baseKey);
+  }
+  return subscribe;
+}
+
+export function partnerControlSnapshotReader(
+  environmentId: EnvironmentId,
+  threadId: ThreadId | null,
+): PartnerControlGetSnapshot {
+  const memoKey = threadId === null ? "none" : partnerControlCacheKey(environmentId, threadId);
+  let read = partnerControlGetFns.get(memoKey);
+  if (read === undefined) {
+    read = () => readPartnerControlSnapshot(environmentId, threadId);
+    partnerControlGetFns.set(memoKey, read);
+    trimStoreMaps(memoKey);
+  }
+  return read;
 }
