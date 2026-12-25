@@ -11,7 +11,10 @@ import {
 } from "@t3tools/contracts/baseSchemas";
 import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { ModelPartnerRoleTarget } from "@t3tools/contracts/modelPartner";
+import type {
+  ModelPartnerRoleTarget,
+  ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
 import {
   sideChatContextThreadId,
   idleCompactionOf,
@@ -1707,6 +1710,15 @@ function threadListRowsWithinBudget(
   return count;
 }
 
+/** A task the server stamped as the partner's implementation (not an unstamped task that shares its model). */
+function isPartnerImplementation(
+  task: OrchestrationV2Subagent,
+  _partner: ThreadModelPartnerBinding,
+): boolean {
+  if (task.origin !== "app_owned" || task.modelSelection === undefined) return false;
+  return task.partnerPurpose === "implement" || task.partnerPurpose === "implementer_fix";
+}
+
 const make = Effect.gen(function* () {
   const { attachmentsDir } = yield* ServerConfig.ServerConfig;
   const observe = yield* HistoryReads.HistoryReads;
@@ -2283,12 +2295,52 @@ const make = Effect.gen(function* () {
         Effect.mapError((error): OrchestratorMcpFailure =>
           error._tag === "ModelPartnerBudgetExhausted"
             ? failure("partner_budget_exhausted", error.message)
-            : failure(
-                "orchestration_error",
-                `${error.message} No task was delegated; do the work directly instead.`,
-              ),
+            : error._tag === "ModelPartnerDelegationInFlight"
+              ? failure("invalid_request", error.message)
+              : failure(
+                  "orchestration_error",
+                  `${error.message} No task was delegated; do the work directly instead.`,
+                ),
         ),
       );
+
+  /**
+   * Budget for a send that sets a partner implementer back to work on its own child thread: the
+   * unit a fix delegation pays. Only the thread that delegated the task, writing to that child,
+   * continues its partner's work; any other send is someone else's and pays nothing.
+   */
+  const reservePartnerFollowup = Effect.fn("OrchestratorMcpService.reservePartnerFollowup")(
+    function* (
+      scope: McpInvocationScope,
+      parent: Pick<OrchestrationV2ThreadProjection, "thread" | "runs"> | undefined,
+      childThreadId: ThreadId,
+      commandId: CommandId,
+    ) {
+      const binding = parent?.thread.modelPartner;
+      if (scope.thread === undefined || parent === undefined || binding == null) return undefined;
+      const { subagents } = yield* loadThreadRecords(parent.thread.id, ["subagents"], {
+        subagentChildThreadIds: [childThreadId],
+      });
+      const task = subagents.find((candidate) => isPartnerImplementation(candidate, binding));
+      const selection = task?.modelSelection;
+      if (task === undefined || selection === undefined) return undefined;
+      const parentRun =
+        ThreadManagementService.latestActiveRun(parent) ??
+        (yield* backgroundSubagentRun(scope, parent.thread.id));
+      if (parentRun === undefined) return undefined;
+      const reservation = yield* reservePartnerBudget({
+        thread: parent.thread,
+        run: parentRun,
+        role: "implementation",
+        target: { kind: "model", selection },
+        leadSelection: parent.thread.modelSelection,
+        partnerInitiated: undefined,
+        entryKey: String(commandId),
+        commandId,
+      });
+      return reservation === undefined ? undefined : { reservation, taskId: task.id };
+    },
+  );
 
   const taskNotFound = Effect.fn("OrchestratorMcpService.taskNotFound")(function* (
     scope: McpThreadInvocationScope,
@@ -4559,47 +4611,80 @@ const make = Effect.gen(function* () {
 
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
+      // The same command names the send here and in the budget it may take, so a restart settles
+      // one by the other's receipt.
+      const commandId = stableCommandId({ scope, requestKey: key, operation: "thread-send" });
       const messageId = stableOperationMessageId({
         scope,
         requestKey: key,
         operation: "thread-send",
       });
-      const result = yield* threadManagement
-        .sendToThread({
-          projectId: target.thread.projectId,
-          commandId: stableCommandId({
-            scope,
-            requestKey: key,
-            operation: "thread-send",
-          }),
-          threadId: input.threadId,
-          ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
-          // A linked environment's agent has no thread here; the link names it.
-          ...(parent === undefined && scope.client?.senderThread !== undefined
-            ? { linkedSender: scope.client.senderThread }
-            : {}),
-          messageId,
-          text: input.message,
-          attachments: [],
-          mode,
-          ...(input.freshContext ? { freshContext: true } : {}),
-          ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
-          createdBy: "agent",
-          creationSource: "mcp",
-        })
-        .pipe(
-          Effect.mapError((error) =>
-            isThreadManagementError(error)
-              ? threadManagementFailure(error)
-              : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
-                  error._tag === "OrchestratorSubagentThreadReadOnlyError"
-                ? failure("thread_not_sendable", error.message)
-                : failure(
-                    "orchestration_error",
-                    `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
-                  ),
-          ),
-        );
+      const openReservation = yield* Ref.make<
+        ModelPartnerTaskService.ModelPartnerReservation | undefined
+      >(undefined);
+      const result = yield* Effect.uninterruptibleMask((restore) =>
+        Effect.gen(function* () {
+          // Track the reservation in Ref inside the mask until it is confirmed or released.
+          const budget = yield* reservePartnerFollowup(scope, parent, input.threadId, commandId);
+          yield* Ref.set(openReservation, budget?.reservation);
+          const deliver = Effect.gen(function* () {
+            const result = yield* threadManagement
+              .sendToThread({
+                projectId: target.thread.projectId,
+                commandId,
+                threadId: input.threadId,
+                ...(parent === undefined ? {} : { senderThreadId: parent.thread.id }),
+                // A linked environment's agent has no thread here; the link names it.
+                ...(parent === undefined && scope.client?.senderThread !== undefined
+                  ? { linkedSender: scope.client.senderThread }
+                  : {}),
+                messageId,
+                text: input.message,
+                attachments: [],
+                mode,
+                ...(input.freshContext ? { freshContext: true } : {}),
+                ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
+                createdBy: "agent",
+                creationSource: "mcp",
+              })
+              .pipe(
+                Effect.mapError((error) =>
+                  isThreadManagementError(error)
+                    ? threadManagementFailure(error)
+                    : error._tag === "OrchestratorSteerBlockedByQuestionError" ||
+                        error._tag === "OrchestratorSubagentThreadReadOnlyError"
+                      ? failure("thread_not_sendable", error.message)
+                      : failure(
+                          "orchestration_error",
+                          `Unable to send to thread ${input.threadId}: ${userFacingDispatchErrorMessage(error) ?? errorMessage(error)}`,
+                        ),
+                ),
+              );
+            // The message is in the child's thread from here on: its budget is spent, on the task the
+            // send made when it made one, else on the task it joined.
+            const recorded = result.dispatch.storedEvents.find(
+              ({ event }) =>
+                event.type === "subagent.updated" &&
+                event.payload.origin === "app_owned" &&
+                event.payload.childThreadId === input.threadId,
+            )?.event;
+            yield* budget === undefined
+              ? Effect.void
+              : budget.reservation.confirm(
+                  recorded?.type === "subagent.updated" ? recorded.payload.id : budget.taskId,
+                );
+            yield* Ref.set(openReservation, undefined);
+            return result;
+          });
+          return yield* restore(deliver);
+        }),
+      ).pipe(
+        // Outside the mask so interrupts in reserve or at restore also settle; release is idempotent
+        // and never refunds a command that already reached an accepted receipt.
+        Effect.onError(() =>
+          Ref.get(openReservation).pipe(Effect.flatMap((open) => open?.release() ?? Effect.void)),
+        ),
+      );
       // The key alone names the send, so a replay under it would drop a different message unseen.
       // Compare with what the first send stored, not the message a user may since have edited;
       // with its events pruned, the replay stands.

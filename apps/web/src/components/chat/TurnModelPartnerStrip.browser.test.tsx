@@ -215,3 +215,95 @@ it("says nothing about a turn with nothing to show", async () => {
   await using screen = await render(strip({ state: idleTurn, notice: null, partnerName: null }));
   expect(screen.container.textContent).toBe("");
 });
+
+it("shows open acceptance failures with evidence levels and sources instead of a pass", async () => {
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+        acceptance: {
+          items: [
+            {
+              id: "R1",
+              text: "Delete button works",
+              origin: "user",
+              requiredLevel: "L3",
+              status: "fail",
+              evidenceLevel: "L3",
+              evidenceSource: "reviewer_self",
+            },
+            {
+              id: "R2",
+              text: "Button stays visible at narrow widths",
+              origin: "engineering",
+              requiredLevel: "L3",
+              status: "unverified",
+              evidenceLevel: "L1",
+              evidenceSource: "implementer_report",
+            },
+          ],
+          findings: [
+            {
+              summary: "Delete missing",
+              severity: "blocking",
+              dimension: "requirements",
+              status: "open",
+            },
+          ],
+          independentReviewPassed: false,
+          reviewVerdict: "changes_needed",
+          updatedAt: "2026-12-25T07:00:00.000Z",
+        },
+      },
+    }),
+  );
+
+  await expect.element(screen.getByText("Acceptance not yet met")).toBeInTheDocument();
+  expect(document.querySelector('[data-partner-acceptance-status="passed"]')).toBeNull();
+  await expect.element(screen.getByText("Independent review passed")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Added check")).toBeInTheDocument();
+  await expect.element(screen.getByText("Implementer report")).toBeInTheDocument();
+  await expect.element(screen.getByText("Delete missing")).toBeInTheDocument();
+  expect(document.querySelector('[data-partner-criterion="R2"]')?.getAttribute("data-status")).toBe(
+    "unverified",
+  );
+});
+
+it("shows independent review passed only when the server marks it passed, and hides when absent", async () => {
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+        acceptance: {
+          items: [
+            {
+              id: "R1",
+              text: "Delete button works",
+              origin: "user",
+              requiredLevel: "L3",
+              status: "pass",
+              evidenceLevel: "L3",
+              evidenceSource: "reviewer_self",
+            },
+          ],
+          findings: [],
+          independentReviewPassed: true,
+          reviewVerdict: "pass",
+          updatedAt: "2026-12-25T07:00:00.000Z",
+        },
+      },
+    }),
+  );
+  await expect.element(screen.getByText("Independent review passed")).toBeInTheDocument();
+  expect(document.querySelector('[data-partner-acceptance-status="passed"]')).not.toBeNull();
+});
+
+it("hides the acceptance block when no review task carries a snapshot", async () => {
+  await using screen = await render(strip({ notice: "progress" }));
+  await expect.element(screen.getByText("Review")).toBeInTheDocument();
+  expect(document.querySelector('[data-partner-acceptance="true"]')).toBeNull();
+});

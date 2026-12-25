@@ -49,7 +49,20 @@ export class ModelPartnerTaskStoreError extends Schema.TaggedError<ModelPartnerT
   }
 }
 
-export type ModelPartnerTaskError = ModelPartnerBudgetExhausted | ModelPartnerTaskStoreError;
+/** The same request is still being dispatched by this process, so sending it again would run it twice. */
+export class ModelPartnerDelegationInFlight extends Schema.TaggedError<ModelPartnerDelegationInFlight>()(
+  "ModelPartnerDelegationInFlight",
+  {},
+) {
+  override get message(): string {
+    return "An identical delegation request is still being processed. Wait for its result instead of sending it again.";
+  }
+}
+
+export type ModelPartnerTaskError =
+  | ModelPartnerBudgetExhausted
+  | ModelPartnerTaskStoreError
+  | ModelPartnerDelegationInFlight;
 
 type PartnerThread = Pick<
   OrchestrationV2AppThread,
@@ -157,6 +170,9 @@ const continuationOf = (run: OrchestrationV2Run) =>
 
 /** A longer chain is a cycle or a runaway; the budget then restarts at its end. */
 const MAX_ANCESTOR_HOPS = 64;
+
+/** How many of a thread's tasks are kept; older ones go as new ones arrive. */
+const MODEL_PARTNER_TASKS_KEEP_PER_THREAD = 20;
 
 type TaskEntry = TaskState["entries"][string];
 type ReservedEntry = TaskEntry & { readonly state: "reserved" };
@@ -302,6 +318,31 @@ const make = Effect.gen(function* () {
     yield* save(update(current, entry));
   });
 
+  /**
+   * Tasks past the kept ones with nothing reserved: a unit still held may yet be confirmed. The
+   * row `anchor` names stays whatever its place, as the caller is about to charge it.
+   */
+  const pruneSettled = Effect.fn("ModelPartnerTaskService.pruneSettled")(function* (
+    threadId: ThreadId,
+    anchor: RunId,
+  ): Effect.fn.Return<void, ModelPartnerTaskStoreError> {
+    yield* sql`
+      DELETE FROM model_partner_tasks
+      WHERE thread_id = ${threadId}
+        AND anchor_run_id <> ${anchor}
+        AND partner_task_id NOT IN (
+          SELECT partner_task_id FROM model_partner_tasks
+          WHERE thread_id = ${threadId}
+          ORDER BY updated_at DESC, rowid DESC
+          LIMIT ${MODEL_PARTNER_TASKS_KEEP_PER_THREAD}
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM json_each(json_extract(state_json, '$.entries')) AS entry
+          WHERE json_extract(entry.value, '$.state') = 'reserved'
+        )
+    `.pipe(Effect.asVoid, Effect.mapError(storeError));
+  });
+
   const reserve: ModelPartnerTaskServiceShape["reserve"] = Effect.fn(
     "ModelPartnerTaskService.reserve",
   )(function* (input) {
@@ -338,6 +379,12 @@ const make = Effect.gen(function* () {
             )
             ON CONFLICT (thread_id, anchor_run_id) DO NOTHING
           `.pipe(Effect.asVoid, Effect.mapError(storeError));
+            // Housekeeping must never cost the caller its delegation.
+            yield* pruneSettled(threadId, anchor).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("model-partner-task.prune-failed", { threadId, cause }),
+              ),
+            );
             // Another process made the row first: its counts stand.
             state = yield* loadByAnchor(threadId, anchor);
             if (state === undefined) return yield* storeError(new Error("No row after insert."));
@@ -348,8 +395,13 @@ const make = Effect.gen(function* () {
               yield* save(state);
             }
           }
-          // A request delivered twice pays once.
-          if (Object.hasOwn(state.entries, input.entryKey)) return undefined;
+          // A request delivered twice pays once. Left `reserved` past `reconcile`, it is the first
+          // delivery of a request this process is still dispatching: a second one would run it twice.
+          const entry = Object.hasOwn(state.entries, input.entryKey)
+            ? state.entries[input.entryKey]
+            : undefined;
+          if (isReserved(entry)) return yield* new ModelPartnerDelegationInFlight({});
+          if (entry !== undefined) return undefined;
           // Only an accepted review starts the fix stage: a review still in flight does not turn
           // parallel first implementations into fix rounds.
           const hasAcceptedReview = Object.values(state.entries).some(
@@ -419,9 +471,28 @@ const make = Effect.gen(function* () {
               ),
             release: () =>
               settle(
-                updateReserved(partnerTaskId, input.entryKey, (current) =>
-                  withoutEntry(current, input.entryKey),
-                ),
+                Effect.gen(function* () {
+                  // A command that already reached an accepted receipt may be running even if a
+                  // later read failed; refunding it would let the same work run for free again.
+                  if (input.commandId !== null) {
+                    const accepted = yield* hasAcceptedReceiptStrict(input.commandId).pipe(
+                      Effect.orElseSucceed(() => true),
+                    );
+                    if (accepted) {
+                      yield* updateReserved(partnerTaskId, input.entryKey, (current, entry) => ({
+                        ...current,
+                        entries: {
+                          ...current.entries,
+                          [input.entryKey]: { ...entry, state: "accepted" },
+                        },
+                      }));
+                      return;
+                    }
+                  }
+                  yield* updateReserved(partnerTaskId, input.entryKey, (current) =>
+                    withoutEntry(current, input.entryKey),
+                  );
+                }),
               ),
           };
           return reservation;

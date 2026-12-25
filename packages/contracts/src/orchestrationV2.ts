@@ -67,7 +67,11 @@ import {
   OrchestrationGetTurnDiffResult,
 } from "./checkpointDiff.ts";
 import { ModelSelection } from "./modelSelection.ts";
-import { ModelPartnerDelegationPurpose, ThreadModelPartnerBinding } from "./modelPartner.ts";
+import {
+  ModelPartnerAcceptanceSnapshot,
+  ModelPartnerDelegationPurpose,
+  ThreadModelPartnerBinding,
+} from "./modelPartner.ts";
 import { ThreadIssueKey, ThreadIssueLink, ThreadIssueLinkSource } from "./issue.ts";
 import {
   ThreadLinkedPullRequest,
@@ -1242,6 +1246,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   role: Schema.optionalKey(DelegatedTaskRole),
   /** Model partner purpose stamped by the server at delegation time; absent for non-partner tasks. */
   partnerPurpose: Schema.optionalKey(ModelPartnerDelegationPurpose),
+  /** Acceptance and evidence snapshot on a partner review task, written by server-internal command. */
+  partnerAcceptance: Schema.optionalKey(ModelPartnerAcceptanceSnapshot),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
@@ -4279,6 +4285,15 @@ export type OrchestrationV2Command = typeof OrchestrationV2Command.Type;
 
 // Excluded from dispatchCommand so only the server can send these.
 const OrchestrationV2InternalCommand = Schema.Union([
+  // Issued only by the server after checking the caller is the task's own reviewer.
+  Schema.Struct({
+    type: Schema.Literal("partner.acceptance.record"),
+    commandId: CommandId,
+    threadId: ThreadId,
+    subagentId: NodeId,
+    acceptance: ModelPartnerAcceptanceSnapshot,
+    createdAt: Schema.optional(Schema.DateTimeUtc),
+  }),
   // The server issues this after checking the value against the run's declared schema.
   Schema.Struct({
     type: Schema.Literal("run.output.submit"),

@@ -1,7 +1,12 @@
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import type { RunId } from "@t3tools/contracts/baseSchemas";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpPartnerTaskInput,
+} from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorToolkit } from "./tools.ts";
 import * as Effect from "effect/Effect";
 
+import * as ModelPartnerAcceptanceService from "../../../orchestration-v2/ModelPartnerAcceptanceService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
@@ -25,6 +30,15 @@ const UNMATCHED_WAIT_CODES = {
   finished: "task_not_found_finished",
   never_listed: "task_not_found_never_listed",
 } as const;
+
+export const partnerTaskHandler = McpToolAccess.actsAsCaller(
+  (input: OrchestratorMcpPartnerTaskInput, activeRunId: RunId | null) =>
+    Effect.gen(function* () {
+      const scope = yield* McpInvocationContext.McpInvocationContext;
+      const service = yield* ModelPartnerAcceptanceService.ModelPartnerAcceptanceService;
+      return yield* service.handle(scope, input, activeRunId);
+    }),
+);
 
 const handlers = {
   orchestrator_capabilities: McpToolAccess.reads((input) =>
@@ -55,6 +69,7 @@ const handlers = {
       return yield* service.cancelTask(scope, input);
     }),
   ),
+  t3_partner_task: partnerTaskHandler,
   t3_workflow_stop: McpToolAccess.writesThreads(
     (input) => [input.threadId],
     (input) =>

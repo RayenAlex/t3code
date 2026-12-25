@@ -1,4 +1,10 @@
 import type { ModelPartnerTurnStep } from "@t3tools/client-runtime/state/models";
+import type {
+  ModelPartnerAcceptanceItem,
+  ModelPartnerAcceptanceSnapshot,
+  ModelPartnerEvidenceLevel,
+  ModelPartnerEvidenceSource,
+} from "@t3tools/contracts/modelPartner";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MessageResolver } from "~/i18n/messages";
 import { type Msg, msg, useMessages } from "gt-react";
@@ -81,6 +87,115 @@ function TurnPartnerSteps(props: {
           </Fragment>
         );
       })}
+    </div>
+  );
+}
+
+const CRITERION_STATUS_LABELS: Record<ModelPartnerAcceptanceItem["status"], string | Msg> = {
+  pass: msg("Passed"),
+  fail: msg("Failed"),
+  unverified: msg("Unverified"),
+  pending: msg("Pending"),
+};
+
+const EVIDENCE_SOURCE_LABELS: Record<ModelPartnerEvidenceSource, string | Msg> = {
+  reviewer_self: msg("Reviewer checked"),
+  lead_report: msg("Lead report"),
+  implementer_report: msg("Implementer report"),
+};
+
+const EVIDENCE_LEVEL_SHORT_LABELS: Record<ModelPartnerEvidenceLevel, string | Msg> = {
+  L0: msg("L0 claim"),
+  L1: msg("L1 code"),
+  L2: msg("L2 tests"),
+  L3: msg("L3 UI"),
+  L4: msg("L4 e2e"),
+};
+
+/** What the partner's acceptance list and its latest review evidence say, never masking open work. */
+function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcceptanceSnapshot }) {
+  const m = useMessages();
+  const { acceptance } = props;
+  const unmetItems = acceptance.items.filter((item) => item.status !== "pass");
+  const openBlockers = acceptance.findings.filter(
+    (finding) => finding.severity === "blocking" && finding.status === "open",
+  );
+  const passed = acceptance.independentReviewPassed;
+  const unmet =
+    !passed &&
+    (unmetItems.length > 0 ||
+      openBlockers.length > 0 ||
+      acceptance.reviewVerdict === "changes_needed");
+  const statusKind = passed ? "passed" : unmet ? "unmet" : "in_progress";
+  const heading = passed
+    ? m(msg("Independent review passed"))
+    : unmet
+      ? m(msg("Acceptance not yet met"))
+      : m(msg("Acceptance pending"));
+
+  return (
+    <div
+      className="mx-0 mt-1 grid gap-1 rounded-md border border-border/60 bg-card/40 px-2.5 py-2 text-xs sm:ms-7"
+      data-partner-acceptance="true"
+      data-partner-acceptance-status={statusKind}
+    >
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-medium text-foreground">
+        <span className="inline-flex items-center gap-1">
+          {passed ? (
+            <CheckIcon aria-hidden="true" className="size-3.5 text-success-foreground" />
+          ) : null}
+          {unmet ? (
+            <TriangleAlertIcon aria-hidden="true" className="size-3.5 text-warning-foreground" />
+          ) : null}
+          <span>{heading}</span>
+        </span>
+        {unmet && (unmetItems.length > 0 || openBlockers.length > 0) ? (
+          <span className="font-normal text-muted-foreground">
+            {unmetItems.length > 0 ? `${m(msg("Unmet items:"))} ${unmetItems.length}` : null}
+            {unmetItems.length > 0 && openBlockers.length > 0 ? " · " : null}
+            {openBlockers.length > 0 ? `${m(msg("Open blockers:"))} ${openBlockers.length}` : null}
+          </span>
+        ) : null}
+      </div>
+      {acceptance.items.length > 0 ? (
+        <ul className="grid gap-0.5 text-muted-foreground">
+          {acceptance.items.map((item) => (
+            <li
+              key={item.id}
+              className="flex items-center justify-between gap-2"
+              data-partner-criterion={item.id}
+              data-status={item.status}
+            >
+              <span className="min-w-0 truncate">
+                <span className="text-foreground/80">{item.id}</span> {item.text}
+                {item.origin === "engineering" ? (
+                  <span className="ms-1.5 rounded bg-muted px-1 text-3xs">
+                    {m(msg("Added check"))}
+                  </span>
+                ) : null}
+              </span>
+              <span className="flex shrink-0 items-center gap-1.5 text-2xs">
+                {item.evidenceLevel === undefined ? null : (
+                  <span>{m(EVIDENCE_LEVEL_SHORT_LABELS[item.evidenceLevel])}</span>
+                )}
+                {item.evidenceSource === undefined ? null : (
+                  <span>{m(EVIDENCE_SOURCE_LABELS[item.evidenceSource])}</span>
+                )}
+                <span
+                  className={item.status === "pass" ? "text-foreground" : "text-warning-foreground"}
+                >
+                  {m(CRITERION_STATUS_LABELS[item.status])}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {openBlockers.length > 0 ? (
+        <div className="text-warning-foreground" data-partner-open-blockers="true">
+          {openBlockers.map((finding) => finding.summary).join("; ")}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -175,7 +290,14 @@ export function turnModelPartnerBannerItems(input: {
                 ),
               }
             : {}),
-        children: <TurnPartnerSteps steps={state.steps} onOpenThread={input.onOpenThread} />,
+        children: (
+          <div className="grid gap-1">
+            <TurnPartnerSteps steps={state.steps} onOpenThread={input.onOpenThread} />
+            {state.acceptance == null ? null : (
+              <PartnerAcceptanceSummary acceptance={state.acceptance} />
+            )}
+          </div>
+        ),
       },
     ];
   }

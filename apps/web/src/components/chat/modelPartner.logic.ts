@@ -33,12 +33,14 @@ import type { ProviderOptionChoice, ProviderOptionDescriptor } from "@t3tools/co
 import {
   DEFAULT_MODEL_PARTNER_EXECUTION_PREFERENCE,
   DEFAULT_MODEL_PARTNER_PLANNING_POLICY,
+  DEFAULT_MODEL_PARTNER_REVIEW_DIMENSIONS,
   isModelPartnerEligibleThread,
   type ModelPartnerExecutionPreference,
   type ModelPartnerImplementationPolicy,
   type ModelPartnerPlanningPolicy,
   type ModelPartnerPolicy,
   type ModelPartnerPreset,
+  type ModelPartnerReviewDimension,
   type ModelPartnerReviewTrigger,
   type ModelPartnerRoleTarget,
   RECOMMENDED_MODEL_PARTNER_POLICY,
@@ -267,6 +269,48 @@ export interface ModelPartnerPolicyForm {
   readonly maxLeadFixRounds: number | null;
   readonly maxReviewRounds: number | null;
   readonly maxStalledRounds: number | null;
+  readonly reviewDimensions: ReadonlyArray<ModelPartnerReviewDimension>;
+}
+
+export const MODEL_PARTNER_REVIEW_DIMENSION_CHOICES: ReadonlyArray<ModelPartnerReviewDimension> = [
+  "code",
+  "requirements",
+  "visual",
+  "interaction",
+];
+
+export const MODEL_PARTNER_REVIEW_DIMENSION_LABELS: Record<
+  ModelPartnerReviewDimension,
+  string | Msg
+> = {
+  code: msg("Code"),
+  requirements: msg("Requirements"),
+  visual: msg("Visual"),
+  interaction: msg("Interaction"),
+};
+
+function isDefaultReviewDimensions(
+  dimensions: ReadonlyArray<ModelPartnerReviewDimension>,
+): boolean {
+  return (
+    dimensions.length === DEFAULT_MODEL_PARTNER_REVIEW_DIMENSIONS.length &&
+    DEFAULT_MODEL_PARTNER_REVIEW_DIMENSIONS.every((d) => dimensions.includes(d))
+  );
+}
+
+/** Toggles one review dimension; the last selected one stays so the list is never empty. */
+export function toggleModelPartnerReviewDimension(
+  form: ModelPartnerPolicyForm,
+  dimension: ModelPartnerReviewDimension,
+): ModelPartnerPolicyForm {
+  const has = form.reviewDimensions.includes(dimension);
+  const next = has
+    ? form.reviewDimensions.filter((candidate) => candidate !== dimension)
+    : MODEL_PARTNER_REVIEW_DIMENSION_CHOICES.filter(
+        (candidate) => candidate === dimension || form.reviewDimensions.includes(candidate),
+      );
+  if (next.length === 0) return form;
+  return { ...form, reviewDimensions: next };
 }
 
 export type ModelPartnerPolicyLimit = Extract<
@@ -281,6 +325,7 @@ function policyFormOf(policy: ModelPartnerPolicy | undefined): ModelPartnerPolic
     maxLeadFixRounds: policy?.maxLeadFixRounds ?? null,
     maxReviewRounds: policy?.maxReviewRounds ?? null,
     maxStalledRounds: policy?.maxStalledRounds ?? null,
+    reviewDimensions: policy?.reviewDimensions ?? DEFAULT_MODEL_PARTNER_REVIEW_DIMENSIONS,
   };
 }
 
@@ -341,6 +386,9 @@ export function buildModelPartnerPolicy(
     ...(form.maxLeadFixRounds === null ? {} : { maxLeadFixRounds: form.maxLeadFixRounds }),
     ...(form.maxReviewRounds === null ? {} : { maxReviewRounds: form.maxReviewRounds }),
     ...(form.maxStalledRounds === null ? {} : { maxStalledRounds: form.maxStalledRounds }),
+    ...(isDefaultReviewDimensions(form.reviewDimensions)
+      ? {}
+      : { reviewDimensions: form.reviewDimensions }),
   };
   return Object.keys(policy).length === 0 ? undefined : policy;
 }

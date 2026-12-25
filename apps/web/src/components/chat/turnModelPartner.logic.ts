@@ -3,6 +3,7 @@ import {
   detectSavablePartnerFromTurn,
   latestUserTurnRunIds,
   partnerTurnActivity,
+  partnerAcceptanceOfSubagents,
   partnerTurnHasCodeChanges,
   partnerTurnSubagentsOf,
   type ModelPartnerTurnStep,
@@ -12,7 +13,10 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
-import type { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
+import type {
+  ModelPartnerAcceptanceSnapshot,
+  ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
 
 import type { ModelPartnerPresetDraft } from "./modelPartner.logic";
 
@@ -29,6 +33,8 @@ export interface TurnModelPartnerState {
   readonly canRequestManualReview?: boolean;
   /** The split a solo turn ran by hand, worth keeping as a preset. */
   readonly savablePartner: ModelPartnerPresetDraft | null;
+  /** Acceptance snapshot from the latest partner review task, when the server recorded one. */
+  readonly acceptance?: ModelPartnerAcceptanceSnapshot | null;
 }
 
 /** A thread that cannot run a partner, or has no turn of its own yet: nothing to show for it. */
@@ -51,6 +57,7 @@ export interface TurnPartnerSource {
   readonly hasCodeChanges: boolean;
   /** The turn's review and file-change rows in order, for locating the partner's review. */
   readonly turnActivity: ReadonlyArray<PartnerTurnActivity>;
+  readonly acceptance: ModelPartnerAcceptanceSnapshot | null;
 }
 
 /**
@@ -71,11 +78,13 @@ export function deriveTurnPartnerSource(
       turnId = run.id;
     }
   }
+  const subagents = partnerTurnSubagentsOf(projection.subagents, runIds);
   return {
     turnId,
-    subagents: partnerTurnSubagentsOf(projection.subagents, runIds),
+    subagents,
     hasCodeChanges: partnerTurnHasCodeChanges(projection.turnItems, runIds),
     turnActivity: partnerTurnActivity(projection.turnItems, runIds),
+    acceptance: partnerAcceptanceOfSubagents(subagents),
   };
 }
 
@@ -124,6 +133,7 @@ export function turnPartnerStateFromSource(
       subagents,
       leadSelection: input.leadSelection,
     }),
+    acceptance: source.acceptance,
   };
 }
 

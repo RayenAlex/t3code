@@ -571,5 +571,11 @@ describe("modelPartnerBindingsEqual", () => {
         { ...base, policy: { maxLeadFixRounds: 1 } },
       ),
     ).toBe(false);
+    expect(
+      modelPartnerBindingsEqual(
+        { ...base, policy: { reviewDimensions: ["code", "visual"] } },
+        { ...base, policy: { reviewDimensions: ["code"] } },
+      ),
+    ).toBe(false);
   });
 });

@@ -49,6 +49,19 @@ export type ModelPartnerPlanningPolicy = typeof ModelPartnerPlanningPolicy.Type;
 export const ModelPartnerExecutionPreference = Schema.Literals(["speed", "balanced", "quota"]);
 export type ModelPartnerExecutionPreference = typeof ModelPartnerExecutionPreference.Type;
 
+export const ModelPartnerReviewDimension = Schema.Literals([
+  "code",
+  "requirements",
+  "visual",
+  "interaction",
+]);
+export type ModelPartnerReviewDimension = typeof ModelPartnerReviewDimension.Type;
+
+const reviewDimensionsField = Schema.Array(ModelPartnerReviewDimension).check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(4),
+);
+
 const policyRounds = (minimum: number, maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 
@@ -58,6 +71,7 @@ export const ModelPartnerPolicy = Schema.Struct({
   maxLeadFixRounds: Schema.optionalKey(policyRounds(0, 3)),
   maxReviewRounds: Schema.optionalKey(policyRounds(1, 6)),
   maxStalledRounds: Schema.optionalKey(policyRounds(1, 3)),
+  reviewDimensions: Schema.optionalKey(reviewDimensionsField),
 });
 export type ModelPartnerPolicy = typeof ModelPartnerPolicy.Type;
 
@@ -67,11 +81,16 @@ export interface ResolvedModelPartnerPolicy {
   readonly maxLeadFixRounds: number | null;
   readonly maxReviewRounds: number | null;
   readonly maxStalledRounds: number | null;
+  readonly reviewDimensions: ReadonlyArray<ModelPartnerReviewDimension>;
 }
 
 export const DEFAULT_MODEL_PARTNER_PLANNING_POLICY: ModelPartnerPlanningPolicy = "smart";
 export const DEFAULT_MODEL_PARTNER_EXECUTION_PREFERENCE: ModelPartnerExecutionPreference =
   "balanced";
+export const DEFAULT_MODEL_PARTNER_REVIEW_DIMENSIONS: ReadonlyArray<ModelPartnerReviewDimension> = [
+  "code",
+  "requirements",
+];
 
 export const RECOMMENDED_MODEL_PARTNER_POLICY: ModelPartnerPolicy = {
   planningPolicy: "smart",
@@ -91,7 +110,62 @@ export const resolveModelPartnerPolicy = (partner: {
   maxLeadFixRounds: partner.policy?.maxLeadFixRounds ?? null,
   maxReviewRounds: partner.policy?.maxReviewRounds ?? null,
   maxStalledRounds: partner.policy?.maxStalledRounds ?? null,
+  reviewDimensions: partner.policy?.reviewDimensions ?? [
+    ...DEFAULT_MODEL_PARTNER_REVIEW_DIMENSIONS,
+  ],
 });
+
+export const ModelPartnerEvidenceLevel = Schema.Literals(["L0", "L1", "L2", "L3", "L4"]);
+export type ModelPartnerEvidenceLevel = typeof ModelPartnerEvidenceLevel.Type;
+
+export const ModelPartnerEvidenceSource = Schema.Literals([
+  "reviewer_self",
+  "implementer_report",
+  "lead_report",
+]);
+export type ModelPartnerEvidenceSource = typeof ModelPartnerEvidenceSource.Type;
+
+export const ModelPartnerCriterionStatus = Schema.Literals([
+  "pending",
+  "pass",
+  "fail",
+  "unverified",
+]);
+export type ModelPartnerCriterionStatus = typeof ModelPartnerCriterionStatus.Type;
+
+export const ModelPartnerCriterionOrigin = Schema.Literals(["user", "engineering"]);
+export type ModelPartnerCriterionOrigin = typeof ModelPartnerCriterionOrigin.Type;
+
+export const ModelPartnerAcceptanceItem = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(24)),
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+  origin: ModelPartnerCriterionOrigin,
+  verifyBy: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(200))),
+  requiredLevel: ModelPartnerEvidenceLevel,
+  status: ModelPartnerCriterionStatus,
+  evidenceLevel: Schema.optionalKey(ModelPartnerEvidenceLevel),
+  evidenceSource: Schema.optionalKey(ModelPartnerEvidenceSource),
+  note: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(300))),
+});
+export type ModelPartnerAcceptanceItem = typeof ModelPartnerAcceptanceItem.Type;
+
+export const ModelPartnerFindingItem = Schema.Struct({
+  summary: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+  severity: Schema.Literals(["blocking", "non_blocking"]),
+  dimension: ModelPartnerReviewDimension,
+  status: Schema.Literals(["open", "resolved"]),
+});
+export type ModelPartnerFindingItem = typeof ModelPartnerFindingItem.Type;
+
+export const ModelPartnerAcceptanceSnapshot = Schema.Struct({
+  items: Schema.Array(ModelPartnerAcceptanceItem).check(Schema.isMaxLength(40)),
+  findings: Schema.Array(ModelPartnerFindingItem).check(Schema.isMaxLength(60)),
+  independentReviewPassed: Schema.Boolean,
+  reviewVerdict: Schema.optionalKey(Schema.Literals(["pass", "changes_needed", "unavailable"])),
+  prototypeNote: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(300))),
+  updatedAt: IsoDateTime,
+});
+export type ModelPartnerAcceptanceSnapshot = typeof ModelPartnerAcceptanceSnapshot.Type;
 
 export const ModelPartnerDelegationPurpose = Schema.Literals([
   "plan",

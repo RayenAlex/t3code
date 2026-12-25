@@ -2,6 +2,7 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   RunId,
   ScheduledTaskId,
   ThreadId,
@@ -34,6 +35,7 @@ import {
   type PartnerTurnActivity,
   type PartnerTurnSubagent,
   parsePartnerSlashCommand,
+  partnerAcceptanceOfSubagents,
   partnerTurnActivity,
   partnerTurnHasCodeChanges,
   partnerTurnSubagentsOf,
@@ -1318,4 +1320,106 @@ describe("partnerTurnActivity with lead_fix", () => {
       ).map(([id]) => id),
     ).toContain("lead_fix");
   });
+});
+
+describe("partnerAcceptanceOfSubagents", () => {
+  const snapshot = {
+    items: [
+      {
+        id: "R1",
+        text: "Edit button clickable",
+        origin: "user" as const,
+        requiredLevel: "L3" as const,
+        status: "pass" as const,
+        evidenceLevel: "L3" as const,
+        evidenceSource: "reviewer_self" as const,
+      },
+    ],
+    findings: [],
+    independentReviewPassed: true,
+    updatedAt: "2026-12-25T07:00:00.000Z",
+  };
+
+  it("returns the latest review task's stamped snapshot and passes it through partnerTurnSubagentsOf", () => {
+    const first = {
+      ...subagent("review-1", "review", "completed", opus, "review"),
+      partnerAcceptance: snapshot,
+    };
+    const secondSnapshot = { ...snapshot, independentReviewPassed: false };
+    const second = {
+      ...subagent("review-2", "review", "completed", opus, "review"),
+      partnerAcceptance: secondSnapshot,
+    };
+    const implementation = {
+      ...subagent("impl-1", "implementation", "completed", sonnet, "implement"),
+      partnerAcceptance: secondSnapshot, // non-review stamps are ignored by the selector
+    };
+    expect(partnerAcceptanceOfSubagents([first, implementation])).toEqual(snapshot);
+    expect(partnerAcceptanceOfSubagents([first, second])).toEqual(secondSnapshot);
+    expect(partnerAcceptanceOfSubagents([implementation])).toBeNull();
+    expect(partnerAcceptanceOfSubagents([])).toBeNull();
+
+    const raw = [
+      {
+        id: NodeId.make("node:r1"),
+        threadId: ThreadId.make("thread-p"),
+        runId: RunId.make("run:p"),
+        parentNodeId: NodeId.make("node:p"),
+        origin: "app_owned" as const,
+        createdBy: "agent" as const,
+        driver: "codex" as const,
+        providerInstanceId: codex,
+        providerThreadId: null,
+        nativeTaskRef: null,
+        childThreadId: ThreadId.make("thread:review-1"),
+        model: null,
+        status: "completed" as const,
+        prompt: "review",
+        title: null,
+        result: null,
+        startedAt: null,
+        completedAt: null,
+        updatedAt: DateTime.makeUnsafe("2026-12-25T07:00:00.000Z"),
+        partnerPurpose: "review" as const,
+        partnerAcceptance: snapshot,
+      },
+    ];
+    const passedThrough = partnerTurnSubagentsOf(raw, new Set([RunId.make("run:p")]));
+    expect(passedThrough[0]?.partnerAcceptance).toEqual(snapshot);
+    expect(partnerAcceptanceOfSubagents(passedThrough)).toEqual(snapshot);
+  });
+});
+
+it("partnerAcceptanceOfSubagents picks the latest updatedAt rather than the latest-dispatched task", () => {
+  const newerUnmet = {
+    items: [],
+    findings: [
+      {
+        summary: "late blocker",
+        severity: "blocking" as const,
+        dimension: "code" as const,
+        status: "open" as const,
+      },
+    ],
+    independentReviewPassed: false,
+    reviewVerdict: "changes_needed" as const,
+    updatedAt: "2026-12-25T08:10:00.000Z",
+  };
+  const olderPass = {
+    items: [],
+    findings: [],
+    independentReviewPassed: true,
+    reviewVerdict: "pass" as const,
+    updatedAt: "2026-12-25T08:05:00.000Z",
+  };
+  const a = {
+    ...subagent("task-A", "review", "completed", opus, "review"),
+    partnerAcceptance: newerUnmet,
+  };
+  const b = {
+    ...subagent("task-B", "review", "completed", opus, "review"),
+    partnerAcceptance: olderPass,
+  };
+  expect(partnerAcceptanceOfSubagents([a, b])).toEqual(newerUnmet);
+  expect(partnerAcceptanceOfSubagents([b, a])).toEqual(newerUnmet);
 });

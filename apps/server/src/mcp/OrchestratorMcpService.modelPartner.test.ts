@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
+  NodeId,
   ProjectId,
   RunId,
   ThreadId,
@@ -27,6 +28,7 @@ import type { ServerProvider } from "@t3tools/contracts/server";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
@@ -119,6 +121,9 @@ interface EnvironmentOptions {
     real: RemoteDelegation.RemoteDelegation["Service"],
     orchestrator: Orchestrator.OrchestratorV2["Service"],
   ) => RemoteDelegation.RemoteDelegation["Service"];
+  readonly wrapPartnerTasks?: (
+    real: ModelPartnerTaskService.ModelPartnerTaskService["Service"],
+  ) => ModelPartnerTaskService.ModelPartnerTaskService["Service"];
 }
 /** A real orchestrator, thread management, projection store and budget gate over one in-memory database. */
 const layerEnvironment = (options: EnvironmentOptions) => {
@@ -176,9 +181,18 @@ const layerEnvironment = (options: EnvironmentOptions) => {
   );
   const wrapThreads = options.wrapThreads;
   const wrapRemote = options.wrapRemoteDelegation;
+  const wrapPartnerTasks = options.wrapPartnerTasks;
   return OrchestratorMcpService.layer.pipe(
     Layer.provide(ProviderRegistryMock.layer([provider()])),
     Layer.provide(layerAdapters),
+    Layer.provide(
+      wrapPartnerTasks === undefined
+        ? Layer.empty
+        : Layer.effect(
+            ModelPartnerTaskService.ModelPartnerTaskService,
+            Effect.map(ModelPartnerTaskService.ModelPartnerTaskService, wrapPartnerTasks),
+          ),
+    ),
     Layer.provide(
       wrapThreads === undefined
         ? Layer.empty
@@ -222,7 +236,7 @@ const scopeFor = (threadId: ThreadId): McpInvocationScope => ({
 const startThread = (
   orchestrator: Orchestrator.OrchestratorV2["Service"],
   threadId: ThreadId,
-  binding: ThreadModelPartnerBinding,
+  binding: ThreadModelPartnerBinding | null,
 ) =>
   Effect.gen(function* () {
     yield* orchestrator.dispatch({
@@ -278,7 +292,12 @@ interface StoredState {
   readonly entries: Readonly<
     Record<
       string,
-      { readonly purpose: string; readonly state: string; readonly commandId: string | null }
+      {
+        readonly purpose: string;
+        readonly state: string;
+        readonly taskId: string | null;
+        readonly commandId: string | null;
+      }
     >
   >;
 }
@@ -1202,5 +1221,602 @@ describe("OrchestratorMcpService delegate_task with a model partner", () => {
         );
         assert.lengthOf(yield* subagents(orchestrator, threadId), 3);
       }).pipe(Effect.provide(layerEnvironment({ name: "partner-sessions" }))),
+  );
+});
+
+/** A partner thread with a first implementation, so a child thread to follow up on, then a paid review. */
+const implementedThenReviewed = (
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  service: OrchestratorMcpService.OrchestratorMcpService["Service"],
+  threadId: ThreadId,
+  binding: ThreadModelPartnerBinding | null,
+  /** Names the two requests: a caller's command ids are its own, so each use takes a fresh one. */
+  requestKey = "a",
+) =>
+  Effect.gen(function* () {
+    yield* startThread(orchestrator, threadId, binding);
+    const implemented = yield* delegate(service, threadId, {
+      task: "Implement the parser.",
+      role: "implementation",
+      target: implementerTarget,
+      clientRequestId: `${requestKey}-impl`,
+    });
+    const reviewed = yield* delegate(service, threadId, {
+      task: "Review the change.",
+      role: "review",
+      target: reviewerTarget,
+      clientRequestId: `${requestKey}-review`,
+    });
+    const tasks = yield* subagents(orchestrator, threadId);
+    const childOf = (taskId: NodeId | undefined) => {
+      const childThreadId = tasks.find((task) => task.id === taskId)?.childThreadId;
+      assert.isDefined(childThreadId);
+      return childThreadId!;
+    };
+    return {
+      implemented: implemented.taskId,
+      implementerChild: childOf(implemented.taskId),
+      reviewerChild: childOf(reviewed.taskId),
+    };
+  });
+
+/** What a child thread holds: a refused send leaves both exactly as they were. */
+const childRecords = (
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  childThreadId: ThreadId,
+) =>
+  orchestrator.getThreadRecords(childThreadId, ["runs", "messages"]).pipe(
+    Effect.map(({ runs, messages }) => ({ runs, messages })),
+    Effect.orDie,
+  );
+
+/** The lead's follow-up to `childThreadId`, sent as the agent driving `threadId`. */
+const followUp = (
+  service: OrchestratorMcpService.OrchestratorMcpService["Service"],
+  threadId: ThreadId,
+  childThreadId: ThreadId,
+  clientRequestId: string,
+) =>
+  service.sendToThread(scopeFor(threadId), {
+    threadId: childThreadId,
+    message: "Fix what review found.",
+    clientRequestId,
+  });
+
+/** The command the send above is accepted under, which is the one its budget is kept by. */
+const sendCommandId = (threadId: ThreadId, clientRequestId: string) =>
+  OrchestratorMcpService.stableCommandId({
+    scope: scopeFor(threadId),
+    requestKey: clientRequestId,
+    operation: "thread-send",
+  });
+
+const entryOf = (state: StoredState | undefined, commandId: CommandId) =>
+  state?.entries[String(commandId)];
+
+/** Ends the task as a finished child does, so a later send starts a follow-up task of its own. */
+const settleTask = (
+  projections: ProjectionStore.ProjectionStoreV2["Service"],
+  orchestrator: Orchestrator.OrchestratorV2["Service"],
+  threadId: ThreadId,
+  taskId: NodeId,
+) =>
+  Effect.gen(function* () {
+    const running = (yield* subagents(orchestrator, threadId)).find((task) => task.id === taskId);
+    const now = DateTime.nowUnsafe();
+    yield* projections.apply({
+      id: EventId.make(`event:settled:${taskId}`),
+      type: "subagent.updated",
+      threadId,
+      ...(running?.runId == null ? {} : { runId: running.runId }),
+      driver,
+      providerInstanceId: codexInstanceId,
+      occurredAt: now,
+      payload: {
+        ...(running as OrchestrationV2Subagent),
+        status: "completed",
+        result: "Parser implemented.",
+        completedAt: now,
+        updatedAt: now,
+      },
+    });
+  });
+
+describe("OrchestratorMcpService t3_thread_send with a model partner", () => {
+  it.effect(
+    "refuses a follow-up to the implementer once its review is paid and no fix is allowed, and sends nothing",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const threadId = ThreadId.make("thread:followup-no-fix");
+        const { implementerChild } = yield* implementedThenReviewed(
+          orchestrator,
+          service,
+          threadId,
+          partner({ maxFixRounds: 0 }),
+        );
+        const before = yield* childRecords(orchestrator, implementerChild);
+
+        const refusedFollowUp = yield* followUp(
+          service,
+          threadId,
+          implementerChild,
+          "followup-1",
+        ).pipe(Effect.flip);
+        refused(refusedFollowUp, "partner_budget_exhausted");
+        assert.strictEqual(
+          refusedFollowUp.message,
+          "Implementer fix budget exhausted (0/0). Do not delegate another implementer fix; Lead should fix remaining targeted blockers directly or report them honestly to the user.",
+        );
+        // Nothing reached the child: no message, no run, and no receipt for the send.
+        assert.deepEqual(yield* childRecords(orchestrator, implementerChild), before);
+        assert.isFalse(yield* threads.hasReceipt(sendCommandId(threadId, "followup-1")));
+        const [task] = yield* stored(threadId);
+        assert.include(task, { implementerFixUsed: 0, reviewUsed: 1 });
+        assert.isUndefined(entryOf(task, sendCommandId(threadId, "followup-1")));
+      }).pipe(Effect.provide(layerEnvironment({ name: "partner-followup-no-fix" }))),
+  );
+
+  it.effect(
+    "charges a follow-up to the implementer as a fix under the send's own command, and replays it unpaid",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const threadId = ThreadId.make("thread:followup-one-fix");
+        const { implemented, implementerChild } = yield* implementedThenReviewed(
+          orchestrator,
+          service,
+          threadId,
+          partner({ maxFixRounds: 1 }),
+        );
+
+        const first = yield* followUp(service, threadId, implementerChild, "followup-1");
+        assert.strictEqual(first.delivery, "queued");
+        // The task is still open, so the send joins it: charged on that task, by the command that
+        // accepted the send, as a restart reads it back.
+        const commandId = sendCommandId(threadId, "followup-1");
+        assert.isTrue(yield* threads.hasAcceptedReceipt(commandId));
+        const [task] = yield* stored(threadId);
+        assert.include(task, { implementerFixUsed: 1, reviewUsed: 1 });
+        assert.include(entryOf(task, commandId), {
+          purpose: "implementer_fix",
+          state: "accepted",
+          taskId: implemented,
+          commandId,
+        });
+        // Delivered again, it is the same send, and takes no second budget.
+        assert.deepEqual(yield* followUp(service, threadId, implementerChild, "followup-1"), first);
+        assert.include((yield* stored(threadId))[0], { implementerFixUsed: 1 });
+        refused(
+          yield* followUp(service, threadId, implementerChild, "followup-2").pipe(Effect.flip),
+          "partner_budget_exhausted",
+        );
+        assert.lengthOf((yield* childRecords(orchestrator, implementerChild)).messages, 2);
+      }).pipe(Effect.provide(layerEnvironment({ name: "partner-followup-one-fix" }))),
+  );
+
+  it.effect(
+    "leaves a send to the reviewer's thread, to a task the partner does not fill, and a thread without a partner, uncharged",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threadId = ThreadId.make("thread:followup-uncharged");
+        const { implementerChild, reviewerChild } = yield* implementedThenReviewed(
+          orchestrator,
+          service,
+          threadId,
+          partner({ maxFixRounds: 0 }),
+        );
+        // A clarification for the reviewer is neither a fix round nor a review.
+        yield* followUp(service, threadId, reviewerChild, "ask-reviewer");
+        // Nor is a message to a task on a role the partner has no model for.
+        const tested = yield* delegate(service, threadId, {
+          task: "Write the tests.",
+          role: "test",
+          clientRequestId: "tests",
+        });
+        const testedChild = (yield* subagents(orchestrator, threadId)).find(
+          (task) => task.id === tested.taskId,
+        )?.childThreadId;
+        assert.isDefined(testedChild);
+        yield* followUp(service, threadId, testedChild!, "ask-tests");
+        const [task] = yield* stored(threadId);
+        assert.include(task, { implementerFixUsed: 0, reviewUsed: 1 });
+        assert.lengthOf(Object.keys(task?.entries ?? {}), 2);
+        // Each went through: its child has the message.
+        assert.lengthOf((yield* childRecords(orchestrator, reviewerChild)).messages, 2);
+        assert.lengthOf((yield* childRecords(orchestrator, testedChild!)).messages, 2);
+
+        // Another thread writing to the implementer is not the partner's lead going on with its work.
+        const otherThreadId = ThreadId.make("thread:followup-other");
+        yield* startThread(orchestrator, otherThreadId, partner({ maxFixRounds: 0 }));
+        yield* service.sendToThread(scopeFor(otherThreadId), {
+          threadId: implementerChild,
+          message: "Status?",
+          clientRequestId: "from-elsewhere",
+        });
+        assert.deepEqual((yield* stored(threadId))[0], task);
+
+        // A partner whose implementer is the lead's own model has no implementer to send back to work.
+        const selfImplementedId = ThreadId.make("thread:followup-self-implemented");
+        yield* startThread(
+          orchestrator,
+          selfImplementedId,
+          partner({ implementer: { kind: "lead" }, maxFixRounds: 0 }),
+        );
+        const selfImplemented = yield* delegate(service, selfImplementedId, {
+          task: "Implement the parser myself.",
+          role: "implementation",
+          clientRequestId: "self-impl",
+        });
+        yield* delegate(service, selfImplementedId, {
+          task: "Review the change.",
+          role: "review",
+          target: reviewerTarget,
+          clientRequestId: "self-review",
+        });
+        const selfChild = (yield* subagents(orchestrator, selfImplementedId)).find(
+          (task) => task.id === selfImplemented.taskId,
+        )?.childThreadId;
+        assert.isDefined(selfChild);
+        yield* followUp(service, selfImplementedId, selfChild!, "self-followup");
+        const [selfTask] = yield* stored(selfImplementedId);
+        assert.include(selfTask, { implementerFixUsed: 0, reviewUsed: 1 });
+        assert.isUndefined(entryOf(selfTask, sendCommandId(selfImplementedId, "self-followup")));
+        assert.lengthOf((yield* childRecords(orchestrator, selfChild!)).messages, 2);
+
+        // A thread with no partner has no budget to take, whatever model its task runs on.
+        const plainThreadId = ThreadId.make("thread:followup-plain");
+        const { implementerChild: plainChild } = yield* implementedThenReviewed(
+          orchestrator,
+          service,
+          plainThreadId,
+          null,
+          "plain",
+        );
+        yield* followUp(service, plainThreadId, plainChild, "followup-plain");
+        assert.lengthOf(yield* stored(plainThreadId), 0);
+        assert.lengthOf((yield* childRecords(orchestrator, plainChild)).messages, 2);
+      }).pipe(Effect.provide(layerEnvironment({ name: "partner-followup-uncharged" }))),
+  );
+
+  it.effect("returns the follow-up's budget when the send fails, so it can be sent again", () => {
+    let failures = 1;
+    return Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+      const threadId = ThreadId.make("thread:followup-failed");
+      const { implementerChild } = yield* implementedThenReviewed(
+        orchestrator,
+        service,
+        threadId,
+        partner({ maxFixRounds: 1 }),
+      );
+
+      const failed = yield* followUp(service, threadId, implementerChild, "followup-failed").pipe(
+        Effect.flip,
+      );
+      refused(failed, "thread_not_sendable");
+      assert.strictEqual(failures, 0);
+      // Nothing reached the child, and the attempt keeps no budget.
+      assert.lengthOf((yield* childRecords(orchestrator, implementerChild)).messages, 1);
+      const [task] = yield* stored(threadId);
+      assert.include(task, { implementerFixUsed: 0, reviewUsed: 1 });
+      assert.isUndefined(entryOf(task, sendCommandId(threadId, "followup-failed")));
+
+      const retried = yield* followUp(service, threadId, implementerChild, "followup-retried");
+      assert.strictEqual(retried.delivery, "queued");
+      assert.include((yield* stored(threadId))[0], { implementerFixUsed: 1 });
+    }).pipe(
+      Effect.provide(
+        layerEnvironment({
+          name: "partner-followup-failed",
+          wrapThreads: (real) =>
+            ThreadManagementService.ThreadManagementService.of({
+              ...real,
+              sendToThread: (input) =>
+                failures > 0
+                  ? Effect.fail(
+                      new ThreadManagementService.ThreadManagementThreadArchivedError({
+                        threadId: input.threadId,
+                      }),
+                    ).pipe(Effect.tapError(() => Effect.sync(() => (failures -= 1))))
+                  : real.sendToThread(input),
+            }),
+        }),
+      ),
+    );
+  });
+
+  it.effect(
+    "keeps a follow-up's budget across a restart when the send was accepted before the stop",
+    () => {
+      // The process stops after the send is accepted and before its budget is confirmed.
+      const stopBeforeConfirm: EnvironmentOptions["wrapPartnerTasks"] = (real) =>
+        ModelPartnerTaskService.ModelPartnerTaskService.of({
+          ...real,
+          reserve: (input) =>
+            Effect.map(real.reserve(input), (reservation) =>
+              reservation !== undefined && input.entryKey.includes(":thread-send:")
+                ? { ...reservation, confirm: () => Effect.void }
+                : reservation,
+            ),
+        });
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const threadId = ThreadId.make("thread:followup-restart");
+        const { implementerChild } = yield* implementedThenReviewed(
+          orchestrator,
+          service,
+          threadId,
+          partner({ maxFixRounds: 1 }),
+        );
+        yield* followUp(service, threadId, implementerChild, "followup-1");
+        // What the stopped process left: the send accepted, its unit only reserved, under that send's command.
+        const commandId = sendCommandId(threadId, "followup-1");
+        assert.isTrue(yield* threads.hasAcceptedReceipt(commandId));
+        assert.include(entryOf((yield* stored(threadId))[0], commandId), {
+          purpose: "implementer_fix",
+          state: "reserved",
+          commandId,
+        });
+
+        yield* Effect.gen(function* () {
+          // The same database, and a budget service that remembers none of the reservations above.
+          const partnerTasks = Context.get(
+            yield* Layer.build(Layer.fresh(ModelPartnerTaskService.layer)).pipe(Effect.orDie),
+            ModelPartnerTaskService.ModelPartnerTaskService,
+          );
+          const { thread, runs } = yield* orchestrator
+            .getThreadRecords(threadId, ["runs"])
+            .pipe(Effect.orDie);
+          const reserve = (entryKey: string) =>
+            partnerTasks.reserve({
+              thread,
+              run: runs[0]!,
+              role: "implementation",
+              target: role("gpt-5.4-coder"),
+              leadSelection: thread.modelSelection,
+              partnerInitiated: undefined,
+              entryKey,
+              commandId: null,
+            });
+          // The receipt says the send ran, so its unit stays spent: another follow-up is past the cap.
+          const afterRestart = yield* reserve("followup-2").pipe(Effect.flip);
+          assert.strictEqual(afterRestart._tag, "ModelPartnerBudgetExhausted");
+          assert.include(afterRestart, { purpose: "implementer_fix", used: 1, limit: 1 });
+          assert.include(entryOf((yield* stored(threadId))[0], commandId), {
+            state: "accepted",
+            commandId,
+          });
+        }).pipe(Effect.scoped);
+      }).pipe(
+        Effect.provide(
+          layerEnvironment({
+            name: "partner-followup-restart",
+            wrapPartnerTasks: stopBeforeConfirm,
+          }),
+        ),
+      );
+    },
+  );
+
+  it.effect(
+    "does not charge a follow-up to an unstamped task even on the implementer's model",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:followup-unstamped");
+        yield* startThread(orchestrator, threadId, partner({ maxFixRounds: 1 }));
+        // The caller explicitly said this implementation is not the partner's: never budget it.
+        const implemented = yield* delegate(service, threadId, {
+          task: "Implement the parser.",
+          role: "implementation",
+          target: implementerTarget,
+          partnerInitiated: false,
+          clientRequestId: "impl",
+        });
+        yield* delegate(service, threadId, {
+          task: "Review the change.",
+          role: "review",
+          target: reviewerTarget,
+          clientRequestId: "review",
+        });
+        const childThreadId = (yield* subagents(orchestrator, threadId)).find(
+          (task) => task.id === implemented.taskId,
+        )?.childThreadId;
+        assert.isDefined(childThreadId);
+        yield* settleTask(projections, orchestrator, threadId, implemented.taskId!);
+
+        const sent = yield* followUp(service, threadId, childThreadId!, "followup-1");
+        assert.isDefined(sent.taskId);
+        assert.include((yield* stored(threadId))[0], { implementerFixUsed: 0 });
+        // Only the review entry exists; the unstamped follow-up paid nothing.
+        assert.lengthOf(Object.keys((yield* stored(threadId))[0]?.entries ?? {}), 1);
+      }).pipe(Effect.provide(layerEnvironment({ name: "partner-followup-unstamped" }))),
+  );
+
+  it.effect(
+    "keeps charging consecutive follow-ups to a stamped implementer child until its fix budget runs out",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:followup-twice-stamped");
+        yield* startThread(orchestrator, threadId, partner({ maxFixRounds: 2 }));
+        const implemented = yield* delegate(service, threadId, {
+          task: "Implement the parser.",
+          role: "implementation",
+          target: implementerTarget,
+          clientRequestId: "impl",
+        });
+        yield* delegate(service, threadId, {
+          task: "Review the change.",
+          role: "review",
+          target: reviewerTarget,
+          clientRequestId: "review",
+        });
+        const childThreadId = (yield* subagents(orchestrator, threadId)).find(
+          (task) => task.id === implemented.taskId,
+        )?.childThreadId;
+        assert.isDefined(childThreadId);
+        yield* settleTask(projections, orchestrator, threadId, implemented.taskId!);
+
+        // First follow-up is charged; its own follow-up subagent record is unstamped, so the next
+        // follow-up must still find the original stamped task rather than lose track of the child.
+        const first = yield* followUp(service, threadId, childThreadId!, "followup-1");
+        assert.isDefined(first.taskId);
+        yield* settleTask(projections, orchestrator, threadId, first.taskId!);
+
+        const second = yield* followUp(service, threadId, childThreadId!, "followup-2");
+        assert.isDefined(second.taskId);
+        assert.include((yield* stored(threadId))[0], { implementerFixUsed: 2 });
+
+        refused(
+          yield* followUp(service, threadId, childThreadId!, "followup-3").pipe(Effect.flip),
+          "partner_budget_exhausted",
+        );
+      }).pipe(Effect.provide(layerEnvironment({ name: "partner-followup-twice-stamped" }))),
+  );
+
+  it.effect(
+    "refuses a second copy of a delegation still being dispatched, so the request makes one task",
+    () =>
+      Effect.gen(function* () {
+        const dispatchEntered = yield* Deferred.make<void>();
+        const releaseDispatch = yield* Deferred.make<void>();
+        let hold = false;
+        const holdDispatch: EnvironmentOptions["wrapThreads"] = (real) =>
+          ThreadManagementService.ThreadManagementService.of({
+            ...real,
+            dispatch: (command) =>
+              command.type === "delegated_task.request" && hold
+                ? Deferred.succeed(dispatchEntered, undefined).pipe(
+                    Effect.andThen(Deferred.await(releaseDispatch)),
+                    Effect.andThen(real.dispatch(command)),
+                  )
+                : real.dispatch(command),
+          });
+        yield* Effect.gen(function* () {
+          const orchestrator = yield* Orchestrator.OrchestratorV2;
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const threadId = ThreadId.make("thread:in-flight");
+          yield* startThread(orchestrator, threadId, partner({ maxFixRounds: 1 }));
+          yield* delegate(service, threadId, {
+            task: "Review the change.",
+            role: "review",
+            target: reviewerTarget,
+            clientRequestId: "review",
+          });
+          const request = {
+            task: "Fix what review found.",
+            role: "implementation" as const,
+            target: implementerTarget,
+            clientRequestId: "fix",
+          };
+          hold = true;
+          const first = yield* delegate(service, threadId, request).pipe(Effect.forkChild);
+          // The first copy has its budget and sits in its dispatch when the second arrives.
+          yield* Deferred.await(dispatchEntered);
+          const second = yield* delegate(service, threadId, request).pipe(Effect.flip);
+          refused(second, "invalid_request");
+          assert.strictEqual(
+            second.message,
+            "An identical delegation request is still being processed. Wait for its result instead of sending it again.",
+          );
+          yield* Deferred.succeed(releaseDispatch, undefined);
+          const created = yield* Fiber.join(first);
+          assert.isDefined(created.taskId);
+          // One task, paid once.
+          assert.deepEqual(purposes(yield* subagents(orchestrator, threadId)), [
+            "implementer_fix",
+            "review",
+          ]);
+          assert.include((yield* stored(threadId))[0], { implementerFixUsed: 1, reviewUsed: 1 });
+          // Through, the request is answered as that task rather than refused.
+          assert.deepEqual(yield* delegate(service, threadId, request), created);
+        }).pipe(
+          Effect.ensuring(Deferred.succeed(releaseDispatch, undefined)),
+          Effect.provide(
+            layerEnvironment({ name: "partner-in-flight", wrapThreads: holdDispatch }),
+          ),
+        );
+      }),
+  );
+
+  it.effect(
+    "settles a reserved follow-up budget when a pending interrupt fires at resume, leaving no in-flight lock",
+    () => {
+      let injected = false;
+      const interruptOnceOnFollowup: EnvironmentOptions["wrapPartnerTasks"] = (real) =>
+        ModelPartnerTaskService.ModelPartnerTaskService.of({
+          ...real,
+          reserve: (input) =>
+            Effect.flatMap(real.reserve(input), (reservation) => {
+              // Fire the interrupt inside the uninterruptible reserve: it becomes pending for restore().
+              if (
+                !injected &&
+                reservation !== undefined &&
+                input.entryKey.includes(":thread-send:")
+              ) {
+                injected = true;
+                // Deliver an async interrupt signal (deferred by uninterruptible until restore).
+                return Effect.as(
+                  Effect.withFiber((fiber) => Effect.sync(() => fiber.interruptUnsafe(fiber.id))),
+                  reservation,
+                );
+              }
+              return Effect.succeed(reservation);
+            }),
+        });
+      return Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const threadId = ThreadId.make("thread:followup-pending-interrupt");
+        const { implementerChild } = yield* implementedThenReviewed(
+          orchestrator,
+          service,
+          threadId,
+          partner({ maxFixRounds: 1 }),
+        );
+
+        const firstExit = yield* Effect.forkChild(
+          followUp(service, threadId, implementerChild, "followup-int"),
+        ).pipe(Effect.flatMap((fiber) => Fiber.await(fiber)));
+        assert.isTrue(Exit.isFailure(firstExit));
+
+        // The reservation was released and no ownEntries lock remains: budget back to 0, no orphan entry.
+        const stateAfterInterrupt = (yield* stored(threadId))[0];
+        assert.include(stateAfterInterrupt, { implementerFixUsed: 0 });
+        assert.isUndefined(entryOf(stateAfterInterrupt, sendCommandId(threadId, "followup-int")));
+
+        // Retrying with the very same clientRequestId is not refused as "in flight" and succeeds.
+        const retry = yield* followUp(service, threadId, implementerChild, "followup-int");
+        assert.isDefined(retry.messageId);
+        const afterRetry = (yield* stored(threadId))[0];
+        assert.include(afterRetry, { implementerFixUsed: 1 });
+        assert.strictEqual(
+          entryOf(afterRetry, sendCommandId(threadId, "followup-int"))?.state,
+          "accepted",
+        );
+      }).pipe(
+        Effect.provide(
+          layerEnvironment({
+            name: "partner-followup-pending-interrupt",
+            wrapPartnerTasks: interruptOnceOnFollowup,
+          }),
+        ),
+      );
+    },
   );
 });

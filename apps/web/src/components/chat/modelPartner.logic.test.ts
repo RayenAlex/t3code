@@ -52,6 +52,7 @@ import {
   resolveModelPartnerReasoningSelect,
   resolvePartnerSlashAction,
   threadCanRunModelPartner,
+  toggleModelPartnerReviewDimension,
   withModelPartnerPolicyLimit,
   withModelPartnerReasoningOption,
   withRecommendedModelPartnerPolicyBudget,
@@ -800,6 +801,7 @@ describe("Model Partner v3 advanced policy form", () => {
       maxLeadFixRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxLeadFixRounds,
       maxReviewRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxReviewRounds,
       maxStalledRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxStalledRounds,
+      reviewDimensions: ["code", "requirements"],
     });
     expect(buildModelPartnerPolicy(parseModelPartnerPolicyForm(null))).toEqual({
       maxLeadFixRounds: 2,
@@ -858,6 +860,7 @@ describe("Model Partner v3 advanced policy form", () => {
       maxLeadFixRounds: 0,
       maxReviewRounds: null,
       maxStalledRounds: 3,
+      reviewDimensions: ["code"],
     };
     const filled = withRecommendedModelPartnerPolicyBudget(custom);
     expect(filled).toEqual({
@@ -866,6 +869,7 @@ describe("Model Partner v3 advanced policy form", () => {
       maxLeadFixRounds: 2,
       maxReviewRounds: 4,
       maxStalledRounds: 2,
+      reviewDimensions: ["code"],
     });
     expect(custom).toEqual({
       planningPolicy: "manual",
@@ -873,6 +877,7 @@ describe("Model Partner v3 advanced policy form", () => {
       maxLeadFixRounds: 0,
       maxReviewRounds: null,
       maxStalledRounds: 3,
+      reviewDimensions: ["code"],
     });
     expect(withModelPartnerPolicyLimit(filled, "maxLeadFixRounds", 0)).toEqual({
       ...filled,
@@ -954,5 +959,33 @@ describe("Model Partner v3 advanced policy form", () => {
     ).toBe(false);
     expect(modelPartnerTargetIsLead({ kind: "model", selection: reviewer }, gpt)).toBe(false);
     expect(modelPartnerTargetIsLead({ kind: "model", selection: gpt }, null)).toBe(false);
+  });
+});
+
+describe("reviewDimensions policy form", () => {
+  it("omits the default dimensions, saves non-default ones, and never allows an empty selection", () => {
+    const base = parseModelPartnerPolicyForm({ policy: { maxReviewRounds: 2 } });
+    expect(base.reviewDimensions).toEqual(["code", "requirements"]);
+    expect(buildModelPartnerPolicy(base)?.reviewDimensions).toBeUndefined();
+
+    const withVisual = toggleModelPartnerReviewDimension(base, "visual");
+    expect(withVisual.reviewDimensions).toEqual(["code", "requirements", "visual"]);
+    expect(buildModelPartnerPolicy(withVisual)?.reviewDimensions).toEqual([
+      "code",
+      "requirements",
+      "visual",
+    ]);
+
+    // Re-parsing a saved policy keeps its dimensions.
+    const reparsed = parseModelPartnerPolicyForm({
+      policy: buildModelPartnerPolicy(withVisual) ?? {},
+    });
+    expect(reparsed.reviewDimensions).toEqual(["code", "requirements", "visual"]);
+
+    // Removing everything down to one item cannot empty the list.
+    let single = toggleModelPartnerReviewDimension(withVisual, "code");
+    single = toggleModelPartnerReviewDimension(single, "requirements");
+    single = toggleModelPartnerReviewDimension(single, "visual"); // no-op on sole selected
+    expect(single.reviewDimensions).toEqual(["visual"]);
   });
 });

@@ -25,6 +25,8 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpListScheduledTasksInput,
   OrchestratorMcpListScheduledTasksResult,
+  OrchestratorMcpPartnerTaskInput,
+  OrchestratorMcpPartnerTaskResult,
   OrchestratorMcpSaveScheduledTaskInput,
   OrchestratorMcpScheduleTaskResult,
   OrchestratorMcpTaskCancelInput,
@@ -52,6 +54,7 @@ import * as Toolkit from "effect/ai/Toolkit";
 import * as Schema from "effect/Schema";
 import * as Struct from "effect/Struct";
 
+import * as ModelPartnerAcceptanceService from "../../../orchestration-v2/ModelPartnerAcceptanceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinkRequests from "../../../peer/PeerLinkRequests.ts";
@@ -77,6 +80,12 @@ const linkingDependencies = [
 ];
 /** A send there may record a follow-up to a remote task. */
 const sendDependencies = [...dependencies, RemoteDelegation.RemoteDelegation];
+/** Acceptance of a model partner's work, which the server checks and stores itself. */
+const partnerTaskDependencies = [
+  McpInvocationContext.McpInvocationContext,
+  ThreadManagementService.ThreadManagementService,
+  ModelPartnerAcceptanceService.ModelPartnerAcceptanceService,
+];
 const threadMetadataDependencies = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
@@ -137,6 +146,19 @@ const TaskCancelTool = Tool.make("task_cancel", {
 })
   .annotate(Tool.Title, "Cancel delegated task")
   .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
+export const PartnerTaskTool = Tool.make("t3_partner_task", {
+  description:
+    "Model-partner acceptance. Lead: set_acceptance (items), record_evidence (itemId,status,evidenceLevel). Partner review task only: record_review (verdict, reviewItems, findings). Pass needs evidence >= requiredLevel else unverified. reviewer_self only for checks you ran yourself; L3/L4 need real UI checks, never static code reads.",
+  parameters: OrchestratorMcpPartnerTaskInput,
+  success: OrchestratorMcpPartnerTaskResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies: partnerTaskDependencies,
+})
+  .annotate(Tool.Title, "Track model-partner acceptance")
+  .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const WorkflowStopTool = Tool.make("t3_workflow_stop", {
@@ -407,6 +429,7 @@ export const OrchestratorToolkit = Toolkit.make(
   DelegateTaskTool,
   TaskStatusTool,
   TaskCancelTool,
+  PartnerTaskTool,
   WorkflowStopTool,
   BackgroundWaitTool,
   ScheduleTaskTool,

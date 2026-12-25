@@ -26,6 +26,7 @@ import * as EventSink from "../src/orchestration-v2/EventSink.ts";
 import * as EventStore from "../src/orchestration-v2/EventStore.ts";
 import * as LegacyV1ThreadImporter from "../src/orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as ModelPartnerTaskService from "../src/orchestration-v2/ModelPartnerTaskService.ts";
+import * as ModelPartnerAcceptanceService from "../src/orchestration-v2/ModelPartnerAcceptanceService.ts";
 import * as ProjectionStore from "../src/orchestration-v2/ProjectionStore.ts";
 import * as ProjectStore from "../src/orchestration-v2/ProjectStore.ts";
 import * as ProviderAdapterRegistry from "../src/orchestration-v2/ProviderAdapterRegistry.ts";
@@ -167,6 +168,7 @@ export const layerMcpToolkitSupport = ScheduledTaskService.layer.pipe(
   Layer.provideMerge(layerLaunch),
   // delegate_task's model-partner budget gate, which reads the same threads and receipts.
   Layer.provideMerge(ModelPartnerTaskService.layer),
+  Layer.provideMerge(ModelPartnerAcceptanceService.layer),
 );
 
 const defaultEnvironmentDescriptor: ExecutionEnvironmentDescriptor = {

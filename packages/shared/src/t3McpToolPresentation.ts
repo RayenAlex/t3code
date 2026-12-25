@@ -241,6 +241,7 @@ const T3_MCP_TOOL_DEFINITIONS = {
     ["Cancel", "Canceling", "Requested cancellation of", "a delegated task"],
     "task-cancel",
   ),
+  t3_partner_task: tool(["Update", "Updating", "Updated", "model partner acceptance"], null),
   schedule_task: tool(["Schedule", "Scheduling", "Scheduled", "a task"], "schedule-create"),
   list_scheduled_tasks: tool(["List", "Listing", "Listed", "scheduled tasks"], "schedule-list"),
   update_scheduled_task: tool(

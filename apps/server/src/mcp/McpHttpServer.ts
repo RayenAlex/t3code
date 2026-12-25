@@ -49,6 +49,7 @@ import * as HtmlRender from "../htmlRender/HtmlRender.ts";
 import * as MilestoneEvents from "../milestones/MilestoneEvents.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ModelPartnerTaskService from "../orchestration-v2/ModelPartnerTaskService.ts";
+import * as ModelPartnerAcceptanceService from "../orchestration-v2/ModelPartnerAcceptanceService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
@@ -1659,6 +1660,7 @@ export const layerOrchestratorToolkit = servedToolkitRegistration(
   Layer.provide(OrchestratorMcpService.layer),
   // The budget gate delegate_task asks before a model-partner delegation.
   Layer.provide(ModelPartnerTaskService.layer),
+  Layer.provide(ModelPartnerAcceptanceService.layer),
   Layer.provide(ThreadMetadataMcpService.layer),
 );
 

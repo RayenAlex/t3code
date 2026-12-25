@@ -430,6 +430,13 @@ export function buildModelPartnerTurnContext(input: {
       policy === "smart" && implementer.kind === "model" && implementerMissing === undefined
         ? PREFERENCE_NOTES[budget.executionPreference]
         : undefined;
+    const dimensionNote =
+      partner.policy !== undefined &&
+      reviewer !== null &&
+      reviewer.kind === "model" &&
+      reviewerMissing === undefined
+        ? `; review dimensions: ${budget.reviewDimensions.join("/")}; track acceptance via t3_partner_task`
+        : undefined;
     const planExtraNote =
       partner.policy !== undefined &&
       planner.kind === "model" &&
@@ -441,6 +448,7 @@ export function buildModelPartnerTurnContext(input: {
       // What a turn can least do without comes first: long model ids leave less room than all of
       // these need, so they drop in this order rather than the name and focus note, or the turn.
       planExtraNote === undefined ? undefined : { at: 0, kind: "sentence", text: planExtraNote },
+      dimensionNote === undefined ? undefined : { at: 2, kind: "clauses", text: dimensionNote },
       markerNote === undefined ? undefined : { at: 0, kind: "rule", text: markerNote },
       reviewNotes.conduct === undefined
         ? undefined

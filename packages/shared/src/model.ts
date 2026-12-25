@@ -245,7 +245,9 @@ function modelPartnerPoliciesEqual(
     a.executionPreference === b.executionPreference &&
     a.maxLeadFixRounds === b.maxLeadFixRounds &&
     a.maxReviewRounds === b.maxReviewRounds &&
-    a.maxStalledRounds === b.maxStalledRounds
+    a.maxStalledRounds === b.maxStalledRounds &&
+    a.reviewDimensions.length === b.reviewDimensions.length &&
+    a.reviewDimensions.every((dimension, index) => dimension === b.reviewDimensions[index])
   );
 }
 

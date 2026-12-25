@@ -1,5 +1,11 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import {
+  ModelPartnerEvidenceLevel,
+  ModelPartnerEvidenceSource,
+  ModelPartnerReviewDimension,
+  ModelPartnerAcceptanceSnapshot,
+} from "./modelPartner.ts";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
 
@@ -1276,3 +1282,61 @@ export class OrchestratorMcpFailure extends Schema.TaggedError<OrchestratorMcpFa
     message: Schema.String,
   },
 ) {}
+
+export const OrchestratorMcpPartnerDraftItem = Schema.Struct({
+  id: Schema.String.annotate({ description: "Short id like R1" }),
+  text: Schema.String.annotate({ description: "Acceptance condition (max 300 chars)" }),
+  origin: Schema.Literals(["user", "engineering"]).annotate({
+    description: "user = explicit ask, engineering = added check",
+  }),
+  verifyBy: Schema.optional(Schema.String).annotate({ description: "How to verify" }),
+  requiredLevel: ModelPartnerEvidenceLevel.annotate({
+    description: "L1 code, L2 tests, L3 UI interaction, L4 e2e",
+  }),
+});
+export type OrchestratorMcpPartnerDraftItem = typeof OrchestratorMcpPartnerDraftItem.Type;
+
+export const OrchestratorMcpPartnerReviewItem = Schema.Struct({
+  id: Schema.String,
+  status: Schema.Literals(["pass", "fail", "unverified"]),
+  evidenceLevel: ModelPartnerEvidenceLevel,
+  source: ModelPartnerEvidenceSource.annotate({
+    description: "reviewer_self only if you ran it yourself",
+  }),
+  note: Schema.optional(Schema.String),
+});
+
+export const OrchestratorMcpPartnerFinding = Schema.Struct({
+  summary: Schema.String,
+  severity: Schema.Literals(["blocking", "non_blocking"]),
+  dimension: ModelPartnerReviewDimension,
+});
+
+export const OrchestratorMcpPartnerTaskInput = Schema.Struct({
+  action: Schema.Literals(["set_acceptance", "record_evidence", "record_review", "get"]).annotate({
+    description:
+      "Lead: set_acceptance, record_evidence. Partner review task only: record_review. Any caller: get.",
+  }),
+  items: Schema.optional(Schema.Array(OrchestratorMcpPartnerDraftItem)),
+  itemId: Schema.optional(Schema.String),
+  status: Schema.optional(Schema.Literals(["pass", "fail", "unverified"])),
+  evidenceLevel: Schema.optional(ModelPartnerEvidenceLevel),
+  source: Schema.optional(ModelPartnerEvidenceSource),
+  note: Schema.optional(Schema.String),
+  verdict: Schema.optional(Schema.Literals(["pass", "changes_needed"])),
+  reviewItems: Schema.optional(Schema.Array(OrchestratorMcpPartnerReviewItem)),
+  findings: Schema.optional(Schema.Array(OrchestratorMcpPartnerFinding)),
+  prototypeNote: Schema.optional(Schema.String).annotate({
+    description: "Confirmed prototype reference",
+  }),
+});
+export type OrchestratorMcpPartnerTaskInput = typeof OrchestratorMcpPartnerTaskInput.Type;
+
+export const OrchestratorMcpPartnerTaskResult = Schema.Struct({
+  partnerTaskId: Schema.String,
+  snapshot: Schema.NullOr(ModelPartnerAcceptanceSnapshot),
+  notes: Schema.optional(Schema.Array(Schema.String)).annotate({
+    description: "Why the server adjusted a status",
+  }),
+});
+export type OrchestratorMcpPartnerTaskResult = typeof OrchestratorMcpPartnerTaskResult.Type;

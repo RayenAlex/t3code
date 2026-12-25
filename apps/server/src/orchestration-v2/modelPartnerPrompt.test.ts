@@ -631,6 +631,22 @@ describe("model partner turn context", () => {
     expect(solo).not.toContain("partnerInitiated");
   });
 
+  it("lists the resolved review dimensions for default, code-only, and interaction-only policies", () => {
+    const withPolicy = (policy: ModelPartnerPolicy) =>
+      contextOf({ thread: { ...ownThread, modelPartner: { ...partner, policy } } });
+    const def = withPolicy({});
+    expect(def).toContain("review dimensions: code/requirements");
+    expect(def).toContain("track acceptance via t3_partner_task");
+    const onlyCode = withPolicy({ reviewDimensions: ["code"] });
+    expect(onlyCode).toContain("review dimensions: code; track acceptance via t3_partner_task");
+    expect(onlyCode).not.toContain("review dimensions: code/requirements");
+    const onlyInteraction = withPolicy({ reviewDimensions: ["interaction"] });
+    expect(onlyInteraction).toContain("review dimensions: interaction");
+    expect(onlyInteraction).not.toContain("review dimensions: code");
+    // Legacy presets without policy keep no dimension clause so the compact budget holds.
+    expect(contextOf({})).not.toContain("t3_partner_task");
+  });
+
   it("keeps a turn with three remote roles and a full policy within 1,800 bytes", () => {
     const remote = (prefix: string): ModelPartnerRoleTarget => ({
       kind: "model",

@@ -7,6 +7,7 @@ import {
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
+  type ModelPartnerAcceptanceSnapshot,
   type ModelPartnerDelegationPurpose,
   RECOMMENDED_MODEL_PARTNER_POLICY,
   resolveModelPartnerPlanner,
@@ -221,6 +222,8 @@ export interface PartnerTurnSubagent {
   readonly title?: string | null | undefined;
   /** What the server started the task for, once a partner asked for it; a task the lead asked for itself has none. */
   readonly partnerPurpose?: ModelPartnerDelegationPurpose | undefined;
+  /** Acceptance snapshot stamped on a partner review task by the server. */
+  readonly partnerAcceptance?: ModelPartnerAcceptanceSnapshot | undefined;
 }
 
 const NO_PARTNER_PROGRESS: ModelPartnerTurnProgress = {
@@ -750,6 +753,7 @@ export function partnerTurnSubagentsOf(
       | "parked"
       | "role"
       | "partnerPurpose"
+      | "partnerAcceptance"
       | "modelSelection"
       | "title"
     >
@@ -784,6 +788,9 @@ export function partnerTurnSubagentsOf(
         ...(subagent.partnerPurpose === undefined
           ? {}
           : { partnerPurpose: subagent.partnerPurpose }),
+        ...(subagent.partnerAcceptance === undefined
+          ? {}
+          : { partnerAcceptance: subagent.partnerAcceptance }),
       },
     ];
   });
@@ -921,4 +928,19 @@ export function partnerTurnActivity(
     }
   }
   return activity;
+}
+
+/** The most recent acceptance snapshot (by updatedAt) stamped on a partner review task, if any. */
+export function partnerAcceptanceOfSubagents(
+  subagents: ReadonlyArray<Pick<PartnerTurnSubagent, "partnerPurpose" | "partnerAcceptance">>,
+): ModelPartnerAcceptanceSnapshot | null {
+  let latest: ModelPartnerAcceptanceSnapshot | null = null;
+  for (const subagent of subagents) {
+    if (subagent.partnerPurpose !== "review" || subagent.partnerAcceptance === undefined) continue;
+    // ISO UTC timestamps compare lexically; equal timestamps keep the later task in order.
+    if (latest === null || subagent.partnerAcceptance.updatedAt >= latest.updatedAt) {
+      latest = subagent.partnerAcceptance;
+    }
+  }
+  return latest;
 }

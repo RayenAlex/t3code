@@ -543,6 +543,7 @@ const migrationEntries = [
   ],
   [189, "RefreshEscapeSearchText", () => import("./Migrations/189_RefreshEscapeSearchText.ts")],
   [190, "ModelPartnerTasks", () => import("./Migrations/190_ModelPartnerTasks.ts")],
+  [191, "ModelPartnerAcceptance", () => import("./Migrations/191_ModelPartnerAcceptance.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);

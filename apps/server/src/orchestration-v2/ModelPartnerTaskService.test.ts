@@ -345,8 +345,18 @@ describe("ModelPartnerTaskService", () => {
       return Effect.gen(function* () {
         yield* review().pipe(Effect.flatMap(confirmed("node:review")));
         const request = { entryKey: "same-request", commandId: CommandId.make("command:1") };
-        assert.strictEqual((yield* reserve(request))?.purpose, "implementer_fix");
-        // The retry is neither charged nor refused: it already paid.
+        const first = yield* reserve(request);
+        assert.strictEqual(first?.purpose, "implementer_fix");
+        // Delivered again while its first delivery is still out, the retry is refused: sent on, it
+        // would be dispatched twice, with no budget of its own.
+        const racing = yield* reserve(request).pipe(Effect.flip);
+        assert.strictEqual(racing._tag, "ModelPartnerDelegationInFlight");
+        assert.strictEqual(
+          racing.message,
+          "An identical delegation request is still being processed. Wait for its result instead of sending it again.",
+        );
+        // Once accepted, the retry is neither charged nor refused: it already paid.
+        yield* confirmed("node:fix")(first);
         assert.isUndefined(yield* reserve(request));
         exhausted(
           yield* reserve({ entryKey: "another-request" }).pipe(Effect.flip),
@@ -356,6 +366,148 @@ describe("ModelPartnerTaskService", () => {
         );
       }).pipe(Effect.provide(serviceLayer(history)));
     });
+
+    it.effect(
+      "refuses the second of two identical requests that race, and frees the key once the first is released",
+      () => {
+        const { thread, run, history } = singleRun();
+        const { reserve, review } = caller(thread, history, run, partner({ maxFixRounds: 2 }));
+        const request = { entryKey: "same-request", commandId: CommandId.make("command:1") };
+        const attempt = reserve(request).pipe(Effect.result);
+        return Effect.gen(function* () {
+          yield* review().pipe(Effect.flatMap(confirmed("node:review")));
+          const outcome = yield* Effect.all([attempt, attempt], { concurrency: 2 });
+          const taken = outcome.filter(Result.isSuccess);
+          const refused = outcome.filter(Result.isFailure);
+          assert.lengthOf(taken, 1);
+          assert.lengthOf(refused, 1);
+          assert.strictEqual(taken[0]?.success?.purpose, "implementer_fix");
+          const racing = refused[0]?.failure;
+          assert.strictEqual(racing?._tag, "ModelPartnerDelegationInFlight");
+          // The loser took nothing: the one unit is the winner's.
+          assert.strictEqual((yield* stored(thread))[0]?.implementerFixUsed, 1);
+          // The winner never ran: its unit comes back, and the key is free for a later delivery.
+          yield* released(taken[0]?.success);
+          assert.strictEqual((yield* stored(thread))[0]?.implementerFixUsed, 0);
+          assert.strictEqual((yield* reserve(request))?.purpose, "implementer_fix");
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "keeps a thread's twenty newest tasks and lets older settled ones go as new ones arrive",
+      () => {
+        const thread = newThread();
+        const anchors = Array.from({ length: 22 }, (_, index) =>
+          makeRun(thread, RunId.make(`run:anchor-${index + 1}`), { ordinal: index + 1 }),
+        );
+        const history = new History(anchors);
+        return Effect.gen(function* () {
+          for (const run of anchors) {
+            const { reserve } = caller(thread, history, run, partner());
+            yield* reserve().pipe(Effect.flatMap(confirmed(`node:${run.id}`)));
+          }
+          const kept = (yield* stored(thread)).map((task) => task.anchorRunId).toSorted();
+          assert.deepEqual(
+            kept,
+            anchors
+              .slice(2)
+              .map((run) => run.id)
+              .toSorted(),
+          );
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "keeps an old task that still holds a reservation, and leaves other threads' tasks alone",
+      () => {
+        const thread = newThread();
+        const other = newThread();
+        const run = makeRun(thread, RunId.make("run:new"));
+        const history = new History([run]);
+        /** A stored task as an earlier process left it: one entry, settled or still held. */
+        const insert = (row: {
+          readonly id: string;
+          readonly thread: Thread;
+          readonly updatedAt: string;
+          readonly entryState: "reserved" | "accepted";
+        }) =>
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const stateJson = JSON.stringify({
+              partnerTaskId: row.id,
+              threadId: row.thread.id,
+              anchorRunId: `run:${row.id}`,
+              implementerFixUsed: 0,
+              reviewUsed: 0,
+              entries: {
+                only: {
+                  purpose: "implement",
+                  state: row.entryState,
+                  taskId: null,
+                  commandId: null,
+                },
+              },
+            });
+            yield* sql`
+            INSERT INTO model_partner_tasks (
+              partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
+            )
+            VALUES (
+              ${row.id}, ${row.thread.id}, ${`run:${row.id}`},
+              ${stateJson}, ${row.updatedAt}, ${row.updatedAt}
+            )
+          `.pipe(Effect.orDie);
+          });
+        const ids = (owner: Thread) =>
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const rows = yield* sql<{ readonly partnerTaskId: string }>`
+            SELECT partner_task_id AS "partnerTaskId" FROM model_partner_tasks
+            WHERE thread_id = ${owner.id}
+          `.pipe(Effect.orDie);
+            return rows.map((row) => row.partnerTaskId).toSorted();
+          });
+        const oneBased = (length: number) => Array.from({ length }, (_, i) => i + 1);
+        return Effect.gen(function* () {
+          // Dated before the clock's epoch, so the row the reserve adds below is the newest.
+          // Oldest of all, and still waiting on a process that may yet confirm it.
+          yield* insert({
+            id: "held",
+            thread,
+            updatedAt: "1969-01-01T00:00:00.000Z",
+            entryState: "reserved",
+          });
+          for (const index of oneBased(21)) {
+            yield* insert({
+              id: `settled-${index}`,
+              thread,
+              updatedAt: `1969-02-01T00:00:${String(index).padStart(2, "0")}.000Z`,
+              entryState: "accepted",
+            });
+          }
+          for (const index of oneBased(25)) {
+            yield* insert({
+              id: `elsewhere-${index}`,
+              thread: other,
+              updatedAt: "1969-03-01T00:00:00.000Z",
+              entryState: "accepted",
+            });
+          }
+          // A new task arrives: the two oldest settled ones are past the twenty kept, the held one stays.
+          const { reserve } = caller(thread, history, run, partner());
+          yield* reserve().pipe(Effect.flatMap(confirmed("node:new")));
+          const remaining = yield* ids(thread);
+          assert.lengthOf(remaining, 21);
+          assert.include(remaining, "held");
+          assert.notInclude(remaining, "settled-1");
+          assert.notInclude(remaining, "settled-2");
+          assert.include(remaining, "settled-3");
+          assert.lengthOf(yield* ids(other), 25);
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
 
     it.effect("lets exactly one of two delegations racing for the last fix take it", () => {
       const { thread, run, history } = singleRun();
@@ -772,5 +924,57 @@ describe("ModelPartnerTaskService", () => {
         assert.include((yield* stored(thread))[0], { implementerFixUsed: 0 });
       }).pipe(Effect.provide(serviceLayer(history)));
     });
+
+    it.effect(
+      "never refunds on release once a command has an accepted receipt or receipts cannot be read",
+      () => {
+        const { thread, run, history } = singleRun();
+        const binding = partner({ maxFixRounds: 2 });
+        return Effect.gen(function* () {
+          const { reserve } = caller(thread, history, run, binding);
+          const a = yield* reserve({
+            entryKey: "rel-a",
+            commandId: CommandId.make("command:rel-a"),
+          });
+          const b = yield* reserve({
+            entryKey: "rel-b",
+            commandId: CommandId.make("command:rel-b"),
+          });
+          assert.strictEqual(a?.purpose, "implement");
+
+          // a's command was accepted before a downstream read failed: release must keep its budget.
+          yield* insertAcceptedReceipt(CommandId.make("command:rel-a"));
+          yield* released(a);
+          const afterA = (yield* stored(thread))[0];
+          assert.isDefined(afterA?.entries["rel-a"]);
+          assert.strictEqual(afterA?.entries["rel-a"]?.state, "accepted");
+
+          // b has no receipt yet, so a normal failure refund returns its budget cleanly.
+          yield* released(b);
+          assert.isUndefined((yield* stored(thread))[0]?.entries["rel-b"]);
+
+          // c: simulate receipt store read failure during release: budget is kept, never refunded.
+          const c = yield* reserve({
+            entryKey: "rel-c",
+            commandId: CommandId.make("command:rel-c"),
+          });
+          assert.strictEqual(c?.purpose, "implement");
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`ALTER TABLE orchestration_command_receipts RENAME TO receipts_rel_paused`.pipe(
+            Effect.orDie,
+          );
+          yield* (c?.release() ?? Effect.void).pipe(
+            Effect.ensuring(
+              sql`ALTER TABLE receipts_rel_paused RENAME TO orchestration_command_receipts`.pipe(
+                Effect.orDie,
+              ),
+            ),
+          );
+          const afterC = (yield* stored(thread))[0];
+          assert.isDefined(afterC?.entries["rel-c"]);
+          assert.strictEqual(afterC?.entries["rel-c"]?.state, "accepted");
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
   });
 });

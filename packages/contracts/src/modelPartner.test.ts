@@ -4,15 +4,21 @@ import * as Schema from "effect/Schema";
 
 import { EnvironmentId, ThreadId } from "./baseSchemas.ts";
 import {
+  OrchestratorMcpPartnerTaskInput,
+  OrchestratorMcpPartnerTaskResult,
+} from "./orchestratorMcp.ts";
+import {
   isKnownOrchestrationV2EventType,
   OrchestrationV2Command,
   OrchestrationV2DomainEvent,
   OrchestrationV2DomainEventJson,
+  OrchestrationV2SubagentJson,
 } from "./orchestrationV2.ts";
 import {
   DEFAULT_MODEL_PARTNER_IMPLEMENTATION_POLICY,
   DEFAULT_MODEL_PARTNER_PLANNER,
   isModelPartnerEligibleThread,
+  ModelPartnerAcceptanceSnapshot,
   ModelPartnerImplementationPolicy,
   ModelPartnerPreset,
   RECOMMENDED_MODEL_PARTNER_POLICY,
@@ -36,6 +42,8 @@ const decodeBinding = Schema.decodeUnknownSync(ThreadModelPartnerBinding);
 const decodeCommand = Schema.decodeUnknownSync(Schema.toCodecJson(OrchestrationV2Command));
 const decodeEvent = Schema.decodeUnknownSync(OrchestrationV2DomainEvent);
 const decodeEventJson = Schema.decodeUnknownSync(OrchestrationV2DomainEventJson);
+const decodePartnerTaskInput = Schema.decodeUnknownSync(OrchestratorMcpPartnerTaskInput);
+const decodePartnerTaskResult = Schema.decodeUnknownSync(OrchestratorMcpPartnerTaskResult);
 
 const codex = ProviderInstanceId.make("codex");
 const selection = { instanceId: codex, model: "gpt-5.4" };
@@ -290,6 +298,7 @@ describe("ModelPartnerPolicy", () => {
       maxLeadFixRounds: null,
       maxReviewRounds: null,
       maxStalledRounds: null,
+      reviewDimensions: ["code", "requirements"],
     });
   });
 
@@ -297,7 +306,10 @@ describe("ModelPartnerPolicy", () => {
     const preset = decodePreset({ ...validPreset, policy: RECOMMENDED_MODEL_PARTNER_POLICY });
     const binding = toThreadModelPartnerBinding(preset);
     expect(binding.policy).toEqual(RECOMMENDED_MODEL_PARTNER_POLICY);
-    expect(resolveModelPartnerPolicy(binding)).toEqual(RECOMMENDED_MODEL_PARTNER_POLICY);
+    expect(resolveModelPartnerPolicy(binding)).toEqual({
+      ...RECOMMENDED_MODEL_PARTNER_POLICY,
+      reviewDimensions: ["code", "requirements"],
+    });
   });
 
   it("rejects out-of-range policy rounds", () => {
@@ -326,5 +338,99 @@ describe("ModelPartnerDelegationPurpose wire fields", () => {
       interactionMode: "default",
     };
     expect(decodeCommand(command)).toEqual(command);
+  });
+});
+
+describe("ModelPartnerAcceptance wire and internal command boundary", () => {
+  const snapshot = {
+    items: [
+      {
+        id: "R1",
+        text: "Edit button stays clickable with long preset names",
+        origin: "user",
+        requiredLevel: "L3",
+        status: "unverified",
+      },
+    ],
+    findings: [],
+    independentReviewPassed: false,
+    updatedAt: "2026-12-25T05:30:00.000Z",
+  };
+
+  it("round-trips acceptance snapshots through JSON subagent payloads", () => {
+    const decodeSnapshot = Schema.decodeUnknownSync(ModelPartnerAcceptanceSnapshot);
+    expect(decodeSnapshot(snapshot)).toEqual(snapshot);
+
+    // Same codec ProjectionStore uses for the subagents payload_json column.
+    const payloadCodec = Schema.fromJsonString(OrchestrationV2SubagentJson);
+    const decodeRow = Schema.decodeUnknownSync(payloadCodec);
+    const encodeRow = Schema.encodeSync(Schema.fromJsonString(OrchestrationV2SubagentJson));
+    const subagentRow = {
+      id: "node:review-1",
+      threadId: "thread-parent",
+      runId: "run-1",
+      parentNodeId: "node-root",
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: "codex",
+      providerInstanceId: "codex",
+      providerThreadId: null,
+      nativeTaskRef: null,
+      childThreadId: "thread-review-child",
+      model: "review-model",
+      modelSelection: { instanceId: "codex", model: "review-model" },
+      prompt: "review",
+      title: null,
+      status: "completed",
+      result: "done",
+      startedAt: "2026-12-25T05:29:00.000Z",
+      completedAt: "2026-12-25T05:30:00.000Z",
+      updatedAt: "2026-12-25T05:30:00.000Z",
+      partnerPurpose: "review",
+      partnerAcceptance: snapshot,
+    };
+    const jsonText = JSON.stringify(subagentRow);
+    const decoded = decodeRow(jsonText);
+    expect(decoded.partnerAcceptance).toEqual(decodeSnapshot(snapshot));
+    const reDecoded = decodeRow(encodeRow(decoded));
+    expect(reDecoded.partnerAcceptance).toEqual(decodeSnapshot(snapshot));
+  });
+
+  it("resolves explicit reviewDimensions and compares them in bindings", () => {
+    const binding = decodeBinding({
+      ...validPreset,
+      presetId: null,
+      policy: { reviewDimensions: ["code", "visual", "interaction"] },
+    });
+    expect(resolveModelPartnerPolicy(binding).reviewDimensions).toEqual([
+      "code",
+      "visual",
+      "interaction",
+    ]);
+  });
+
+  it("keeps partner.acceptance.record out of the public command schema", () => {
+    const internalCommand = {
+      type: "partner.acceptance.record",
+      commandId: "cmd-accept-1",
+      threadId: "thread-parent",
+      subagentId: "node:review-1",
+      acceptance: snapshot,
+    };
+    expect(() => decodeCommand(internalCommand)).toThrow();
+  });
+
+  it("round-trips t3_partner_task input and result schemas", () => {
+    const input = {
+      action: "record_review",
+      verdict: "changes_needed",
+      reviewItems: [
+        { id: "R1", status: "fail", evidenceLevel: "L3", source: "reviewer_self", note: "clipped" },
+      ],
+      findings: [{ summary: "Edit button clipped", severity: "blocking", dimension: "visual" }],
+    };
+    expect(decodePartnerTaskInput(input)).toEqual(input);
+    const result = { partnerTaskId: "pt-1", snapshot, notes: ["downgraded R1"] };
+    expect(decodePartnerTaskResult(result)).toEqual(result);
   });
 });

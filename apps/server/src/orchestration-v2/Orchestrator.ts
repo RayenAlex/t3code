@@ -938,6 +938,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "link_request.record":
     case "feedback_request.record":
     case "handoff_request.record":
+    case "partner.acceptance.record":
       return command.threadId;
     case "thread.fork":
     case "thread.merge_back":
@@ -12354,8 +12355,12 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const now = message.createdAt;
     const adapter = yield* providerAdapters.get(run.providerInstanceId);
     const taskId = idAllocator.derive.delegatedTaskNode({ commandId: command.commandId });
-    // A follow-up runs new work on the old thread, so it must not inherit the first task's purpose tag.
-    const { partnerPurpose: _inheritedPurpose, ...originalForFollowup } = original;
+    // A follow-up runs new work on the old thread, so it must not inherit the first task's tags.
+    const {
+      partnerPurpose: _inheritedPurpose,
+      partnerAcceptance: _inheritedAcceptance,
+      ...originalForFollowup
+    } = original;
     const task: OrchestrationV2Subagent = {
       ...originalForFollowup,
       createdBy: command.createdBy,
@@ -12517,6 +12522,59 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     },
   );
+
+  /**
+   * Shows a model-partner acceptance snapshot on the review task, for its clients. Only the
+   * server sends this, after checking who wrote the snapshot; the task must be the partner's
+   * own review, and nothing else about it changes.
+   */
+  const dispatchPartnerAcceptanceRecord = Effect.fn(
+    "orchestrationV2.dispatch.partnerAcceptanceRecord",
+  )(function* (
+    command: Extract<
+      OrchestrationV2InternalCommand,
+      { readonly type: "partner.acceptance.record" }
+    >,
+    events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+  ) {
+    const projection = yield* projectionStore
+      .getThreadRecords(command.threadId, ["subagents"], { subagentIds: [command.subagentId] })
+      .pipe(
+        Effect.mapError(
+          (cause) => new OrchestratorProjectionError({ threadId: command.threadId, cause }),
+        ),
+      );
+    const subagent = projection.subagents.find((task) => task.id === command.subagentId);
+    const reject = (cause: string) =>
+      new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause,
+      });
+    if (projection.thread.deletedAt !== null) {
+      return yield* reject(`Thread ${command.threadId} is deleted.`);
+    }
+    if (subagent === undefined) {
+      return yield* reject(`Subagent ${command.subagentId} was not found.`);
+    }
+    if (subagent.partnerPurpose !== "review") {
+      return yield* reject(`Subagent ${command.subagentId} is not a model partner review task.`);
+    }
+    const now = command.createdAt ?? (yield* DateTime.now);
+    yield* emit(
+      events,
+      command,
+    )({
+      type: "subagent.updated",
+      threadId: command.threadId,
+      ...(subagent.runId === null ? {} : { runId: subagent.runId }),
+      nodeId: subagent.id,
+      driver: subagent.driver,
+      providerInstanceId: subagent.providerInstanceId,
+      occurredAt: now,
+      payload: { ...subagent, partnerAcceptance: command.acceptance, updatedAt: now },
+    });
+  });
 
   /** Moves a thread through a handoff to a linked environment; see the command. */
   const dispatchThreadHandoffUpdate = Effect.fn("orchestrationV2.dispatch.threadHandoffUpdate")(
@@ -19865,6 +19923,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         break;
       case "link_request.record":
         yield* dispatchLinkRequestRecord(command, events, effects);
+        break;
+      case "partner.acceptance.record":
+        yield* dispatchPartnerAcceptanceRecord(command, events);
         break;
       default:
         return yield* dispatchUnsupported(command);

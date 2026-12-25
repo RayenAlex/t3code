@@ -35,6 +35,8 @@ import {
   MODEL_PARTNER_IMPLEMENTATION_POLICY_LABELS,
   MODEL_PARTNER_LEAD_FIX_ROUND_CHOICES,
   MODEL_PARTNER_PLANNING_POLICY_LABELS,
+  MODEL_PARTNER_REVIEW_DIMENSION_CHOICES,
+  MODEL_PARTNER_REVIEW_DIMENSION_LABELS,
   MODEL_PARTNER_REVIEW_ROUND_CHOICES,
   MODEL_PARTNER_REVIEW_TRIGGER_LABELS,
   MODEL_PARTNER_STALLED_ROUND_CHOICES,
@@ -47,6 +49,7 @@ import {
   modelPartnerTargetIsLead,
   parseModelPartnerPolicyForm,
   resolveModelPartnerReasoningSelect,
+  toggleModelPartnerReviewDimension,
   withModelPartnerPolicyLimit,
   withModelPartnerReasoningOption,
   withRecommendedModelPartnerPolicyBudget,
@@ -559,6 +562,39 @@ export function ModelPartnerPresetEditor(props: {
                       </ToggleGroupItem>
                     ))}
                   </ToggleGroup>
+                </div>
+              ) : null}
+              {reviewer !== null ? (
+                <div
+                  className="grid min-w-0 gap-1"
+                  data-model-partner-policy-choice="reviewDimensions"
+                >
+                  <Label>{gt`Review dimensions`}</Label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {MODEL_PARTNER_REVIEW_DIMENSION_CHOICES.map((dimension) => {
+                      const selected = policyForm.reviewDimensions.includes(dimension);
+                      return (
+                        <Button
+                          key={dimension}
+                          type="button"
+                          size="xs"
+                          variant={selected ? "secondary" : "outline"}
+                          aria-pressed={selected}
+                          onClick={() =>
+                            setPolicyForm(toggleModelPartnerReviewDimension(policyForm, dimension))
+                          }
+                        >
+                          {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[dimension])}
+                        </Button>
+                      );
+                    })}
+                  </div>
+                  <p className="text-2xs text-muted-foreground">
+                    <T>
+                      Visual and interaction checks use real UI evidence from t3_partner_task; at
+                      least one dimension stays on.
+                    </T>
+                  </p>
                 </div>
               ) : null}
               {roundLimitSection({
