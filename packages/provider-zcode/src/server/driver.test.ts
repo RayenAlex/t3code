@@ -17,18 +17,27 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
-import { resolveProviderMaintenanceCapabilitiesEffect } from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  createProviderVersionAdvisory,
+  makeTargetedProviderUpdateAction,
+  resolveProviderMaintenanceCapabilitiesEffect,
+  type ProviderMaintenanceResolutionContext,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
@@ -44,7 +53,11 @@ import {
   zcodePermissionDisposition,
 } from "./acpSupport.ts";
 import { makeZcodeAdapterV2, makeZcodeAdapterV2Driver, zcodePromptFailure } from "./adapter.ts";
-import { ZcodeDriver, ZcodeMaintenanceResolver } from "./driver.ts";
+import { ZcodeDriver } from "./driver.ts";
+import {
+  resolveZcodeMaintenanceCapabilitiesEffect,
+  ZcodeMaintenanceResolver,
+} from "./maintenance.ts";
 import {
   checkZcodeProviderStatus,
   isIncompatibleZcodeBridgeVersion,
@@ -863,6 +876,433 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
       }),
   );
 
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "offers in-place --prefix updates for dedicated local ZCode bridge directories and keeps unsafe node_modules manual",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-zcode-local-prefix-" });
+        const prefix = path.join(tempDir, "local", "share", "zcode-acp-0.95.1");
+        const pkgDir = path.join(prefix, "node_modules", "zcode-acp-server");
+        const cliPath = path.join(pkgDir, "dist", "cli.js");
+        const binDir = path.join(tempDir, "bin");
+        const binPath = path.join(binDir, "zcode-acp-server");
+        const npmPath = path.join(binDir, "npm");
+        const wrapperPath = path.join(prefix, "zcode-acp-wsl.sh");
+        const emptyBinDir = path.join(tempDir, "empty-bin");
+        const projectDir = path.join(tempDir, "my-app");
+        const projectCli = path.join(
+          projectDir,
+          "node_modules",
+          "zcode-acp-server",
+          "dist",
+          "cli.js",
+        );
+        const pnpmCli = path.join(
+          projectDir,
+          "node_modules",
+          ".pnpm",
+          "zcode-acp-server@0.95.1",
+          "node_modules",
+          "zcode-acp-server",
+          "dist",
+          "cli.js",
+        );
+
+        for (const dir of [path.dirname(cliPath), binDir, emptyBinDir]) {
+          yield* fs.makeDirectory(dir, { recursive: true });
+        }
+        yield* fs.writeFileString(
+          path.join(pkgDir, "package.json"),
+          JSON.stringify({ name: "zcode-acp-server", version: "0.95.1" }),
+        );
+        yield* fs.writeFileString(cliPath, "#!/usr/bin/env node\n");
+        yield* fs.chmod(cliPath, 0o755);
+        yield* fs.symlink(cliPath, binPath);
+        const npmCallsPath = path.join(tempDir, "npm-calls.jsonl");
+        const fakeNpm = [
+          `#!${process.execPath}`,
+          'import fs from "node:fs";',
+          "const args = process.argv.slice(2);",
+          `fs.appendFileSync(${JSON.stringify(npmCallsPath)}, JSON.stringify({ cwd: process.cwd(), args }) + "\\n");`,
+          'if (args[0] === "view") process.stdout.write(JSON.stringify("0.119.0"));',
+          "process.exit(0);",
+        ].join("\n");
+        yield* fs.writeFileString(npmPath, fakeNpm);
+        yield* fs.chmod(npmPath, 0o755);
+        yield* fs.writeFileString(
+          wrapperPath,
+          `#!/usr/bin/env bash\nexec node "${cliPath}" "$@"\n`,
+        );
+        yield* fs.chmod(wrapperPath, 0o755);
+
+        for (const [target, manifestName] of [
+          [projectCli, "zcode-acp-server"],
+          [pnpmCli, "zcode-acp-server"],
+        ] as const) {
+          yield* fs.makeDirectory(path.dirname(target), { recursive: true });
+          yield* fs.writeFileString(target, "#!/usr/bin/env node\n");
+          yield* fs.writeFileString(
+            path.join(path.dirname(path.dirname(target)), "package.json"),
+            JSON.stringify({ name: manifestName, version: "0.95.1" }),
+          );
+        }
+
+        const makeContext = (
+          overrides: Partial<ProviderMaintenanceResolutionContext>,
+        ): ProviderMaintenanceResolutionContext => ({
+          binaryPath: "zcode-acp-server",
+          resolvedCommandPath: binPath,
+          realCommandPath: cliPath,
+          env: { PATH: binDir },
+          platform: "linux",
+          ...overrides,
+        });
+
+        const symlinkCaps = yield* ZcodeMaintenanceResolver.resolve(makeContext({}));
+        assert.isNotNull(symlinkCaps.update);
+        assert.equal(symlinkCaps.update?.executable, "npm");
+        const args = symlinkCaps.update?.args ?? [];
+        assert.deepEqual(
+          args,
+          [
+            "install",
+            "--global=false",
+            "--prefix",
+            prefix,
+            "--allow-scripts=zcode-acp-server",
+            "zcode-acp-server@latest",
+          ],
+          "update must target the local prefix in non-global mode so dist/cli.js is replaced in place",
+        );
+        assert.notInclude(args, "-g");
+        assert.notInclude(args, "--global");
+        assert.include(args, "zcode-acp-server@latest");
+
+        const advisory = createProviderVersionAdvisory({
+          driver: ZcodeDriver.driverKind,
+          currentVersion: "0.95.1",
+          latestVersion: "0.119.0",
+          maintenanceCapabilities: symlinkCaps,
+        });
+        assert.equal(advisory.status, "behind_latest");
+        assert.isTrue(advisory.canUpdate);
+        assert.isTrue(advisory.canInstallVersion);
+        assert.notInclude(advisory.message ?? "", "update it with the app");
+        assert.deepEqual(makeTargetedProviderUpdateAction(symlinkCaps, "0.119.0")?.args, [
+          "install",
+          "--global=false",
+          "--prefix",
+          prefix,
+          "--allow-scripts=zcode-acp-server",
+          "zcode-acp-server@0.119.0",
+        ]);
+
+        assert.isDefined(symlinkCaps.lookupLatestVersion);
+        const lookedUp = yield* symlinkCaps.lookupLatestVersion!;
+        assert.equal(lookedUp, "0.119.0");
+        const npmCalls = (yield* fs.readFileString(npmCallsPath))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { cwd: string; args: string[] });
+        assert.isAbove(npmCalls.length, 0);
+        const viewCall = npmCalls[0]!;
+        assert.notInclude(viewCall.args, "--global");
+        assert.notInclude(viewCall.args, "-g");
+        assert.include(viewCall.args, "--global=false");
+        assert.equal(yield* fs.realPath(viewCall.cwd), yield* fs.realPath(prefix));
+
+        const wrapperCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({
+            binaryPath: wrapperPath,
+            resolvedCommandPath: wrapperPath,
+            realCommandPath: wrapperPath,
+          }),
+        );
+        assert.isNull(wrapperCaps.update);
+
+        const explicitProjectCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({
+            binaryPath: projectCli,
+            resolvedCommandPath: projectCli,
+            realCommandPath: projectCli,
+          }),
+        );
+        assert.isNull(explicitProjectCaps.update);
+
+        const relativeBinaryCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({
+            binaryPath: "./node_modules/zcode-acp-server/dist/cli.js",
+          }),
+        );
+        assert.isNull(relativeBinaryCaps.update);
+
+        const projectCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({
+            resolvedCommandPath: projectCli,
+            realCommandPath: projectCli,
+          }),
+        );
+        assert.isNull(projectCaps.update);
+
+        const pnpmCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({
+            resolvedCommandPath: pnpmCli,
+            realCommandPath: pnpmCli,
+          }),
+        );
+        assert.isNull(pnpmCaps.update);
+
+        const noNpmCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({ env: { PATH: emptyBinDir } }),
+        );
+        assert.isNull(noNpmCaps.update);
+
+        const crossInstallShim = path.join(pkgDir, "..", ".bin", "zcode-acp-server");
+        yield* fs.makeDirectory(path.dirname(crossInstallShim), { recursive: true });
+        yield* fs.symlink(projectCli, crossInstallShim);
+        const crossLinkCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({
+            binaryPath: crossInstallShim,
+            resolvedCommandPath: crossInstallShim,
+            realCommandPath: projectCli,
+          }),
+        );
+        assert.isNull(crossLinkCaps.update);
+
+        for (const collidingName of ["zcode-acp-server", "zcode-acp-demo"]) {
+          const collisionPrefix = path.join(tempDir, collidingName);
+          const collisionPkg = path.join(collisionPrefix, "node_modules", "zcode-acp-server");
+          yield* fs.makeDirectory(path.join(collisionPkg, "dist"), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(collisionPkg, "package.json"),
+            JSON.stringify({ name: "zcode-acp-server", version: "0.95.1" }),
+          );
+          yield* fs.writeFileString(
+            path.join(collisionPkg, "dist", "cli.js"),
+            "#!/usr/bin/env node\n",
+          );
+          const collisionCaps = yield* ZcodeMaintenanceResolver.resolve(
+            makeContext({
+              resolvedCommandPath: path.join(collisionPkg, "dist", "cli.js"),
+              realCommandPath: path.join(collisionPkg, "dist", "cli.js"),
+            }),
+          );
+          assert.isNull(
+            collisionCaps.update,
+            `${collidingName} must not be treated as a dedicated prefix`,
+          );
+        }
+
+        const businessPrefix = path.join(tempDir, "zcode-acp-9.9.9");
+        const businessPkg = path.join(businessPrefix, "node_modules", "zcode-acp-server");
+        yield* fs.makeDirectory(path.join(businessPkg, "dist"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(businessPkg, "package.json"),
+          JSON.stringify({ name: "zcode-acp-server", version: "0.95.1" }),
+        );
+        const businessCli = path.join(businessPkg, "dist", "cli.js");
+        yield* fs.writeFileString(businessCli, "#!/usr/bin/env node\n");
+        yield* fs.writeFileString(
+          path.join(businessPrefix, "package.json"),
+          JSON.stringify({ dependencies: { "zcode-acp-server": "^0.95.1", lodash: "^4.17.0" } }),
+        );
+        const businessCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({ resolvedCommandPath: businessCli, realCommandPath: businessCli }),
+        );
+        assert.isNull(businessCaps.update);
+
+        yield* fs.writeFileString(
+          path.join(prefix, "package.json"),
+          JSON.stringify({ dependencies: { "zcode-acp-server": "0.95.1" } }),
+        );
+        const pureManifestCaps = yield* ZcodeMaintenanceResolver.resolve(makeContext({}));
+        assert.isNotNull(pureManifestCaps.update);
+
+        const winRelativeCaps = yield* ZcodeMaintenanceResolver.resolve(
+          makeContext({ platform: "win32", binaryPath: "a/foo" }),
+        );
+        assert.isNull(winRelativeCaps.update);
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "resolves one-click maintenance for non-executable explicit .js bridge paths only in dedicated prefixes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-zcode-0644-js-" });
+        const dedicatedPrefix = path.join(tempDir, "share", "zcode-acp-0.95.1");
+        const dedicatedCli = path.join(
+          dedicatedPrefix,
+          "node_modules",
+          "zcode-acp-server",
+          "dist",
+          "cli.js",
+        );
+        const projectPrefix = path.join(tempDir, "client-project");
+        const projectCli = path.join(
+          projectPrefix,
+          "node_modules",
+          "zcode-acp-server",
+          "dist",
+          "cli.js",
+        );
+        const binDir = path.join(tempDir, "bin");
+
+        for (const cli of [dedicatedCli, projectCli]) {
+          yield* fs.makeDirectory(path.dirname(cli), { recursive: true });
+          yield* fs.writeFileString(
+            path.join(path.dirname(path.dirname(cli)), "package.json"),
+            JSON.stringify({ name: "zcode-acp-server", version: "0.95.1" }),
+          );
+          yield* fs.writeFileString(cli, "#!/usr/bin/env node\n");
+          yield* fs.chmod(cli, 0o644);
+        }
+        yield* fs.makeDirectory(binDir, { recursive: true });
+        yield* fs.writeFileString(path.join(binDir, "npm"), "#!/bin/sh\nexit 0\n");
+        yield* fs.chmod(path.join(binDir, "npm"), 0o755);
+
+        const dedicatedCaps = yield* resolveZcodeMaintenanceCapabilitiesEffect({
+          binaryPath: dedicatedCli,
+          env: { PATH: binDir },
+        });
+        assert.isNotNull(dedicatedCaps.update);
+        assert.deepEqual(dedicatedCaps.update?.args, [
+          "install",
+          "--global=false",
+          "--prefix",
+          yield* fs.realPath(dedicatedPrefix),
+          "--allow-scripts=zcode-acp-server",
+          "zcode-acp-server@latest",
+        ]);
+        assert.notInclude(dedicatedCaps.update?.args ?? [], "-g");
+
+        const projectCaps = yield* resolveZcodeMaintenanceCapabilitiesEffect({
+          binaryPath: projectCli,
+          env: { PATH: binDir },
+        });
+        assert.isNull(projectCaps.update);
+
+        yield* fs.chmod(dedicatedCli, 0o755);
+        yield* fs.symlink(dedicatedCli, path.join(binDir, "cli.js"));
+        const bareScriptCaps = yield* resolveZcodeMaintenanceCapabilitiesEffect({
+          binaryPath: "cli.js",
+          env: { PATH: binDir },
+        });
+        assert.isNull(bareScriptCaps.update);
+        assert.isUndefined(bareScriptCaps.managedUpdate);
+      }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "runs the resolved local-prefix update command against the bridge PATH actually spawns and upgrades it",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-zcode-prefix-e2e-" });
+        const prefix = path.join(tempDir, ".local", "share", "zcode-acp-0.95.1");
+        const pkgDir = path.join(prefix, "node_modules", "zcode-acp-server");
+        const cliPath = path.join(pkgDir, "dist", "cli.js");
+        const binDir = path.join(tempDir, "bin");
+        const binPath = path.join(binDir, "zcode-acp-server");
+        const fakeNpmPath = path.join(binDir, "npm");
+
+        yield* fs.makeDirectory(path.dirname(cliPath), { recursive: true });
+        yield* fs.makeDirectory(binDir, { recursive: true });
+
+        const peerCli = (version: string) =>
+          [
+            `#!${process.execPath}`,
+            'import { createInterface } from "node:readline";',
+            "for await (const line of createInterface({ input: process.stdin })) {",
+            "  const { id, method } = JSON.parse(line);",
+            "  if (id === undefined) continue;",
+            '  if (method === "initialize") {',
+            `    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentInfo: { name: "zcode-acp-server", version: ${JSON.stringify(version)} } } }) + "\\n");`,
+            '  } else if (method === "session/new") {',
+            '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId: "zcode-prefix-sess" } }) + "\\n");',
+            "  } else {",
+            '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }) + "\\n");',
+            "  }",
+            "}",
+          ].join("\n");
+
+        const fakeNpm = [
+          `#!${process.execPath}`,
+          'import fs from "node:fs";',
+          'import path from "node:path";',
+          "const args = process.argv.slice(2);",
+          'if (args[0] === "view") { process.stdout.write(JSON.stringify("0.119.0")); process.exit(0); }',
+          'const prefixIndex = args.indexOf("--prefix");',
+          "const prefix = prefixIndex >= 0 ? args[prefixIndex + 1] : null;",
+          'if (args[0] === "install" && prefix) {',
+          '  const forceLocal = args.includes("--global=false");',
+          '  const globalRequested = args.includes("-g") || args.includes("--global") || process.env.npm_config_global === "true";',
+          '  const root = !forceLocal && globalRequested ? path.join(prefix, "lib", "node_modules") : path.join(prefix, "node_modules");',
+          '  const targetPkg = path.join(root, "zcode-acp-server");',
+          '  fs.mkdirSync(path.join(targetPkg, "dist"), { recursive: true });',
+          '  fs.writeFileSync(path.join(targetPkg, "package.json"), JSON.stringify({ name: "zcode-acp-server", version: "0.119.0" }));',
+          `  fs.writeFileSync(path.join(targetPkg, "dist", "cli.js"), ${JSON.stringify(peerCli("0.119.0"))}, { mode: 0o755 });`,
+          "}",
+          "process.exit(0);",
+        ].join("\n");
+
+        yield* fs.writeFileString(
+          path.join(pkgDir, "package.json"),
+          JSON.stringify({ name: "zcode-acp-server", version: "0.95.1" }),
+        );
+        yield* fs.writeFileString(cliPath, peerCli("0.95.1"));
+        yield* fs.chmod(cliPath, 0o755);
+        yield* fs.symlink(cliPath, binPath);
+        yield* fs.writeFileString(fakeNpmPath, fakeNpm);
+        yield* fs.chmod(fakeNpmPath, 0o755);
+
+        const instance = yield* ZcodeDriver.create({
+          instanceId: ProviderInstanceId.make("zcode-local-prefix-e2e"),
+          displayName: undefined,
+          enabled: true,
+          environment: [],
+          config: decodeSettings({}),
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, { PATH: binDir, HOME: tempDir }),
+          Effect.provideService(HostProcess.HomeDirectory, tempDir),
+        );
+
+        const before = yield* instance.snapshot.refresh;
+        assert.equal(before.version, "0.95.1");
+        assert.equal(before.versionAdvisory?.status, "behind_latest");
+        assert.isTrue(before.versionAdvisory?.canUpdate);
+
+        const maintenance = yield* instance.snapshot.resolveMaintenance();
+        const update = maintenance.update;
+        assert.isNotNull(update);
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const exitCode = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const child = yield* spawner.spawn(
+              ChildProcess.make(update!.executable, update!.args, {
+                env: { ...(update?.env ?? { PATH: binDir }), npm_config_global: "true" },
+                extendEnv: true,
+                stdin: "ignore",
+              }),
+            );
+            yield* Effect.forkScoped(Stream.runDrain(child.stdout));
+            yield* Effect.forkScoped(Stream.runDrain(child.stderr));
+            return yield* child.exitCode;
+          }),
+        );
+        assert.equal(Number(exitCode), 0);
+
+        const after = yield* instance.snapshot.refresh;
+        assert.equal(after.version, "0.119.0");
+        assert.equal(after.versionAdvisory?.status, "current");
+      }),
+  );
+
   it.effect(
     "projects live TodoWrite progress as todo_list without tool rows and injects task reporting instructions once",
     () =>
@@ -1090,3 +1530,63 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
       }),
   );
 });
+
+it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+  "force-kills an unresponsive npm view child when the lookup is interrupted",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-zcode-kill-npm-" });
+      const prefix = path.join(tempDir, "zcode-acp-0.95.1");
+      const pkgDir = path.join(prefix, "node_modules", "zcode-acp-server");
+      const cliPath = path.join(pkgDir, "dist", "cli.js");
+      const binDir = path.join(tempDir, "bin");
+      const pidFile = path.join(tempDir, "npm.pid");
+
+      yield* fs.makeDirectory(path.dirname(cliPath), { recursive: true });
+      yield* fs.makeDirectory(binDir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(pkgDir, "package.json"),
+        JSON.stringify({ name: "zcode-acp-server", version: "0.95.1" }),
+      );
+      yield* fs.writeFileString(cliPath, "#!/usr/bin/env node\n");
+      yield* fs.chmod(cliPath, 0o755);
+      yield* fs.writeFileString(
+        path.join(binDir, "npm"),
+        [
+          `#!${process.execPath}`,
+          'import fs from "node:fs";',
+          'process.on("SIGTERM", () => {});',
+          `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));`,
+          "setInterval(() => {}, 1000);",
+        ].join("\n"),
+      );
+      yield* fs.chmod(path.join(binDir, "npm"), 0o755);
+
+      const caps = yield* ZcodeMaintenanceResolver.resolve({
+        binaryPath: "zcode-acp-server",
+        resolvedCommandPath: cliPath,
+        realCommandPath: cliPath,
+        env: { PATH: binDir },
+        platform: "linux",
+      });
+      assert.isDefined(caps.lookupLatestVersion);
+
+      const result = yield* caps.lookupLatestVersion!.pipe(
+        Effect.timeoutOption(Duration.millis(500)),
+      );
+      assert.isTrue(Option.isNone(result));
+
+      const pid = Number(yield* fs.readFileString(pidFile));
+      const isAlive = yield* Effect.sync(() => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch (error) {
+          return (error as NodeJS.ErrnoException).code !== "ESRCH";
+        }
+      });
+      assert.isFalse(isAlive, "timed-out npm child process must be terminated");
+    }).pipe(Effect.scoped, Effect.provide(layerTest)),
+);

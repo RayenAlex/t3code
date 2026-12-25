@@ -24,8 +24,6 @@ import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIden
 import {
   enrichProviderSnapshotWithVersionAdvisory,
   makeCachedProviderMaintenanceResolution,
-  makePackageManagedProviderMaintenanceResolver,
-  resolveProviderMaintenanceCapabilitiesEffect,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import {
@@ -37,17 +35,13 @@ import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textG
 import { configuredZcodeBridgePath, ZCODE_DRIVER_KIND } from "./acpSupport.ts";
 import { makeZcodeAdapterV2Driver, type ZcodeAdapterV2DriverEnv } from "./adapter.ts";
 import { buildInitialZcodeProviderSnapshot, checkZcodeProviderStatus } from "./status.ts";
+import {
+  resolveZcodeMaintenanceCapabilitiesEffect,
+  ZCODE_NPM_PACKAGE_NAME,
+} from "./maintenance.ts";
 import { zcodeUsageReader, type ZcodeUsageReaderEnv } from "./usage.ts";
 
 const decodeZcodeSettings = Schema.decodeSync(ZcodeSettings);
-
-const ZCODE_NPM_PACKAGE_NAME = "zcode-acp-server";
-
-export const ZcodeMaintenanceResolver = makePackageManagedProviderMaintenanceResolver({
-  provider: ZCODE_DRIVER_KIND,
-  npmPackageName: ZCODE_NPM_PACKAGE_NAME,
-  nativeUpdate: null,
-});
 
 const unsupportedTextGeneration: ProviderTextGeneration = (() => {
   const unsupported = (operation: string) =>
@@ -128,7 +122,7 @@ export const ZcodeDriver: ProviderDriver<ZcodeSettings, ZcodeDriverEnv, ZcodeUsa
     const bridgeBinaryPath =
       configuredZcodeBridgePath(effectiveConfig, processEnv) || ZCODE_NPM_PACKAGE_NAME;
     const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
-      resolveProviderMaintenanceCapabilitiesEffect(ZcodeMaintenanceResolver, {
+      resolveZcodeMaintenanceCapabilitiesEffect({
         binaryPath: bridgeBinaryPath,
         env: processEnv,
         npmCacheDir: path.join(host.paths.providerStatusCacheDir, "npm"),
