@@ -59,7 +59,6 @@ import { WORKFLOW_TONE_CLASS, WorkflowChip } from "./WorkflowsScreen";
 import { useWorkflowSubjectOpener, workflowSubjectLine } from "./WorkflowSubject";
 import { WorkflowTimeline } from "./WorkflowTimeline";
 import * as Crypto from "expo-crypto";
-import { PRD_DISCUSSION_WORKFLOW_NAME } from "./prdDiscussion";
 
 export type WorkflowRunParams = {
   readonly environmentId: string;
@@ -596,27 +595,6 @@ function RunBody(props: { readonly environmentId: EnvironmentId; readonly node: 
           </Pressable>
         )}
       </View>
-      {run.workflow === PRD_DISCUSSION_WORKFLOW_NAME ? (
-        <Card>
-          <Text className="font-t3-medium text-sm text-foreground">{gt`PRD Discussion Room`}</Text>
-          <Text className="text-xs text-foreground-secondary">
-            {gt`View the single-column debate stream, filter issues, interject, or submit the gate verdict.`}
-          </Text>
-          <Button
-            size="compact"
-            tone="primary"
-            label={gt`Open discussion room`}
-            onPress={() =>
-              navigation.dispatch(
-                StackActions.push("PrdDiscussionRoom", {
-                  environmentId,
-                  runId: run.runId,
-                }),
-              )
-            }
-          />
-        </Card>
-      ) : null}
       {run.workflow === CHIEF_STEWARD_WORKFLOW_NAME ? (
         <StewardControlCard
           environmentId={environmentId}

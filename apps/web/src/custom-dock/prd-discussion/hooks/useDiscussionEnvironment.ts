@@ -11,7 +11,6 @@ import {
 import { useEnvironmentQuery } from "../../../state/query";
 import { serverEnvironment } from "../../../state/server";
 import { useEnvironmentScope } from "../../../state/session";
-import { PRD_DISCUSSION_WORKFLOW_NAME } from "../schemas";
 import {
   CHIEF_STEWARD_LATEST_VERSION,
   CHIEF_STEWARD_WORKFLOW_NAME,
@@ -23,10 +22,6 @@ export interface DiscussionEnvironmentState {
   readonly activeEnvironment: EnvironmentPresentation | null;
   readonly activeEnvironmentId: EnvironmentId | null;
   readonly workflowsEnabled: boolean;
-  readonly installed: boolean;
-  readonly installedVersion: number | null;
-  readonly runs: ReadonlyArray<WorkflowRun>;
-  readonly openQuestions: ReadonlyArray<WorkflowQuestion>;
   readonly stewardInstalled: boolean;
   readonly stewardInstalledVersion: number | null;
   readonly stewardCurrentInstalled: boolean;
@@ -39,14 +34,14 @@ export interface DiscussionEnvironmentState {
 }
 
 export function useDiscussionEnvironment(
-  preferredEnvironmentId?: EnvironmentId | null,
+  preferredEnvironmentId: EnvironmentId | null,
 ): DiscussionEnvironmentState {
   const { environments } = useEnvironments();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const workflowEnvironmentIds = useWorkflowEnvironmentIds();
 
   const preferredMatch =
-    preferredEnvironmentId != null
+    preferredEnvironmentId !== null
       ? environments.find((env) => env.environmentId === preferredEnvironmentId)
       : undefined;
   const primaryMatch =
@@ -84,24 +79,6 @@ export function useDiscussionEnvironment(
   );
 
   const snapshot = live.data;
-  const prdVersions = (snapshot?.workflows ?? [])
-    .filter(
-      (workflow) =>
-        workflow.name === PRD_DISCUSSION_WORKFLOW_NAME &&
-        Number.isSafeInteger(workflow.version) &&
-        workflow.version > 0,
-    )
-    .map((workflow) => workflow.version);
-  const installed = prdVersions.length > 0;
-  const installedVersion = prdVersions.length > 0 ? Math.max(...prdVersions) : null;
-  const runs = (snapshot?.runs ?? []).filter(
-    (run) => run.workflow === PRD_DISCUSSION_WORKFLOW_NAME,
-  );
-  const runIds = new Set(runs.map((run) => run.runId));
-  const openQuestions = (snapshot?.questions ?? []).filter((question) =>
-    runIds.has(question.runId),
-  );
-
   const stewardVersions = (snapshot?.workflows ?? [])
     .filter(
       (workflow) =>
@@ -136,10 +113,6 @@ export function useDiscussionEnvironment(
     activeEnvironment,
     activeEnvironmentId,
     workflowsEnabled,
-    installed,
-    installedVersion,
-    runs,
-    openQuestions,
     stewardInstalled,
     stewardInstalledVersion,
     stewardCurrentInstalled,

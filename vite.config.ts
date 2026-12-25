@@ -986,7 +986,6 @@ export default defineConfig({
         files: [
           "apps/server/src/provider/antigravityExternal/**/*.test.ts",
           "apps/server/src/safeData/**/*.test.ts",
-          "apps/server/src/usage/AgyMonitor*.test.ts",
           "apps/server/src/usage/MagpieGlmQuota*.test.ts",
         ],
         rules: {

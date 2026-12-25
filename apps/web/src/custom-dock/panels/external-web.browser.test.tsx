@@ -1,11 +1,6 @@
 import { createMemoryHistory } from "@tanstack/react-router";
-import { AuthOrchestrationReadScope, AuthTerminalOperateScope } from "@t3tools/contracts/auth";
-import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { WS_METHODS } from "@t3tools/contracts/rpc";
-import type { AgyMonitorStatus } from "@t3tools/contracts/agyMonitor";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
-import * as Effect from "effect/Effect";
 import { expect, it, vi } from "vite-plus/test";
 import { page } from "vite-plus/test/browser";
 
@@ -13,12 +8,9 @@ import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
-import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { getRouter } from "~/router";
-import { environmentSession } from "~/state/session";
 
 import {
-  answerRpc,
   ENVIRONMENT_ID,
   installFakeEnvironment,
   threadWithHistory,
@@ -27,8 +19,8 @@ import {
 import fixtureUrl from "../../../test/fixtures/external-panel.html?url";
 import { render } from "../../../test/render";
 import { externalPanelDocument } from "../host/externalUrl";
-import { DockRuntime, dockPreferences } from "../host/panelContext";
-import { AGY_MONITOR_PANEL_ID, ExternalPanelFrame } from "./external-web";
+import { dockPreferences } from "../host/panelContext";
+import { ExternalPanelFrame } from "./external-web";
 
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -58,103 +50,19 @@ function resetDockState(): Disposable {
   const prevOpen = dock.drawerOpen;
   const prevPanel = dock.activePanelId;
   const prevPanels = dock.externalPanels;
-  const prevPort = dock.agyMonitorPort;
-  const prevPath = dock.agyMonitorPath;
   dock.setDrawerOpen(false);
   dock.setActivePanelId(null);
-  dock.setAgyMonitorConfig({ port: 8787, path: "" });
   for (const panel of prevPanels) dock.removeExternalPanel(panel.id);
   return {
     [Symbol.dispose]: () => {
       const state = dockPreferences.getState();
       for (const panel of state.externalPanels) state.removeExternalPanel(panel.id);
       for (const panel of prevPanels) state.upsertExternalPanel(panel);
-      state.setAgyMonitorConfig({ port: prevPort, path: prevPath });
       state.setActivePanelId(prevPanel);
       state.setDrawerOpen(prevOpen);
     },
   };
 }
-
-it("starts and stops AGY-Monitor from a loopback browser without opening a host link", async () => {
-  using _style = installStyles();
-  using _dock = resetDockState();
-  await page.viewport(1400, 900);
-
-  let currentState: AgyMonitorStatus = {
-    status: "stopped",
-    managed: false,
-    port: 8787,
-    discoveredPath: "/Volumes/MAC/Project/ts/AGY-Monitor/sidecars/panel/standalone.mjs",
-    pid: null,
-    errorReason: null,
-  };
-  const starts: Array<{ readonly port?: number; readonly standalonePath?: string }> = [];
-  const stops: Array<{ readonly port?: number }> = [];
-
-  using _status = answerRpc(WS_METHODS.serverGetAgyMonitorStatus, (input: { port?: number }) =>
-    Effect.succeed({ ...currentState, port: input.port ?? currentState.port }),
-  );
-  using _start = answerRpc(
-    WS_METHODS.serverStartAgyMonitor,
-    (input: { readonly port?: number; readonly standalonePath?: string }) => {
-      starts.push(input);
-      currentState = {
-        status: "running",
-        managed: true,
-        port: input.port ?? 8787,
-        discoveredPath:
-          input.standalonePath ??
-          "/Volumes/MAC/Project/ts/AGY-Monitor/sidecars/panel/standalone.mjs",
-        pid: 4242,
-        errorReason: null,
-      };
-      return Effect.succeed(currentState);
-    },
-  );
-  using _stop = answerRpc(WS_METHODS.serverStopAgyMonitor, (input: { readonly port?: number }) => {
-    stops.push(input);
-    currentState = {
-      status: "stopped",
-      managed: false,
-      port: input.port ?? 8787,
-      discoveredPath: currentState.discoveredPath,
-      pid: null,
-      errorReason: null,
-    };
-    return Effect.succeed(currentState);
-  });
-
-  const sample = threadWithHistory("external-web-agy", 1);
-  using _environment = installFakeEnvironment([sample]);
-  const router = getRouter(
-    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${sample.id}`] }),
-  );
-  await router.load();
-  await using screen = await render(<AppRoot router={router} />, { router: false });
-
-  await screen.getByRole("button", { name: "Open Custom Dock" }).click();
-  const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
-  await drawer.getByRole("tab", { name: "External Web" }).click();
-
-  await expect.element(drawer.getByText("Stopped", { exact: true })).toBeVisible();
-  const quickStart = drawer.getByRole("button", { name: "Start", exact: true });
-  await expect.element(quickStart).toBeEnabled();
-  await quickStart.click();
-
-  const openTab = drawer.getByRole("button", { name: "Open tab" });
-  await expect.element(openTab).toBeDisabled();
-  expect(starts).toEqual([{ port: 8787 }]);
-  expect(
-    dockPreferences.getState().externalPanels.find((panel) => panel.id === AGY_MONITOR_PANEL_ID),
-  ).toBeUndefined();
-  await expect.element(drawer.getByText(/Open AGY-Monitor from the T3 desktop app/u)).toBeVisible();
-  const inlineStop = drawer.getByRole("button", { name: "Stop", exact: true });
-  await inlineStop.click();
-
-  expect(stops).toEqual([{ port: 8787 }]);
-  await expect.element(drawer.getByText("Stopped", { exact: true })).toBeVisible();
-});
 
 it("retains the external origin inside a frame restricted by CSP", async () => {
   using _style = installStyles();
@@ -228,97 +136,4 @@ it("gives an external document access to its storage and blocks app-origin navig
   child?.contentWindow?.postMessage("navigate-to-fixture", url.origin);
   await navigated.promise;
   expect(child?.contentDocument).toBeNull();
-});
-
-it("disables AGY-Monitor loopback links before a remote thread snapshot is loaded", async () => {
-  using _environment = installFakeEnvironment([]);
-  await using screen = await render(
-    <DockRuntime
-      value={{
-        environmentId: EnvironmentId.make("remote-without-snapshot"),
-        snapshot: null,
-        runOrdinal: null,
-        runStartedAtMs: null,
-        cwd: undefined,
-      }}
-    >
-      <ExternalPanelFrame
-        config={{
-          id: AGY_MONITOR_PANEL_ID,
-          title: "AGY-Monitor",
-          url: "http://127.0.0.1:8787/",
-        }}
-      />
-    </DockRuntime>,
-  );
-
-  await expect.element(screen.getByRole("button", { name: "Open in browser" })).toBeDisabled();
-  await expect.element(screen.getByText(/Open AGY-Monitor from the T3 desktop app/u)).toBeVisible();
-});
-it("disables AGY-Monitor quick start without terminal permission and persists custom port/path", async () => {
-  using _style = installStyles();
-  using _dock = resetDockState();
-  await page.viewport(1400, 900);
-
-  using _status = answerRpc(WS_METHODS.serverGetAgyMonitorStatus, () =>
-    Effect.succeed({
-      status: "stopped",
-      managed: false,
-      port: 8787,
-      discoveredPath: null,
-      pid: null,
-      errorReason: null,
-    }),
-  );
-
-  const sample = threadWithHistory("external-web-perm", 1);
-  using _environment = installFakeEnvironment([sample]);
-  const baseFetch = globalThis.fetch;
-  globalThis.fetch = async (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : String(input), window.location.href);
-    if (url.pathname === "/api/auth/session") {
-      return new Response(
-        JSON.stringify({
-          authenticated: true,
-          auth: { policy: "local-only", bootstrapMethods: ["desktop-ipc"] },
-          scopes: [AuthOrchestrationReadScope],
-          sessionMethod: "browser-session-cookie",
-          expiresAt: "2099-01-01T00:00:00.000Z",
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      );
-    }
-    return baseFetch(input, init);
-  };
-  using _restoreFetch = {
-    [Symbol.dispose]: () => {
-      globalThis.fetch = baseFetch;
-    },
-  };
-  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
-  await router.load();
-  appAtomRegistry.refresh(environmentSession.sessionStateAtom(ENVIRONMENT_ID));
-  await using screen = await render(<AppRoot router={router} />, { router: false });
-
-  await screen.getByRole("button", { name: "Open Custom Dock" }).click();
-  const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
-  await drawer.getByRole("tab", { name: "External Web" }).click();
-
-  await expect.element(drawer.getByRole("button", { name: "Start", exact: true })).toBeDisabled();
-  await expect
-    .element(drawer.getByText("Terminal permission is required to start or stop AGY-Monitor."))
-    .toBeVisible();
-
-  await drawer.getByRole("button", { name: "Path & port" }).click();
-  await drawer.getByLabelText("Port").fill("9876");
-  await drawer
-    .getByLabelText("standalone.mjs path (optional)")
-    .fill("/custom/agy-monitor/sidecars/panel/standalone.mjs");
-  await drawer.getByRole("button", { name: "Save" }).click();
-
-  expect(dockPreferences.getState().agyMonitorPort).toBe(9876);
-  expect(dockPreferences.getState().agyMonitorPath).toBe(
-    "/custom/agy-monitor/sidecars/panel/standalone.mjs",
-  );
-  expect(AuthTerminalOperateScope).toBe("terminal:operate");
 });

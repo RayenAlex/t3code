@@ -39,7 +39,7 @@ import enCopy from "../../copy/en.json";
 import { useComposerDraftStore } from "../../../composerDraftStore";
 import { appAtomRegistry } from "../../../rpc/atomRegistry";
 import { render } from "../../../../test/render";
-import { chunkJsonForView, PRD_DISCUSSION_WORKFLOW_NAME } from "../schemas";
+import { chunkJsonForView } from "../schemas";
 import {
   closeDiscussionShell,
   discussionShellStore,
@@ -677,7 +677,7 @@ function resetTestEnv(): Disposable {
   hoisted.workflowsEnabled = true;
   hoisted.snapshot = {
     workflows: [
-      { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+      { name: "other-workflow", version: 1, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
       { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
@@ -748,12 +748,12 @@ function expectNoLeak(root: Element, secrets: ReadonlyArray<string>): void {
 }
 
 describe("Chief Steward Workbench", () => {
-  it("opens in Chief Steward mode, switches to the PRD Debate Room and back, and installs its workflow", async () => {
+  it("opens in Chief Steward mode and installs its workflow", async () => {
     using _env = resetTestEnv();
     await using _viewport = await desktop();
     hoisted.snapshot = {
       ...hoisted.snapshot,
-      workflows: [{ name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] }],
+      workflows: [{ name: "other-workflow", version: 1, triggers: [] }],
     };
     const router = { navigate: vi.fn() } as unknown as ShellRouter;
     await using screen = await render(shellElement(router));
@@ -768,17 +768,7 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(header.querySelector("h1"))).toBe(enCopy.stewardTitle);
     expect(textOf(header)).toContain(enCopy.stewardHeaderBadgeNotInstalled);
     expect(shell().parentElement?.className).toContain("no-drag");
-    for (const [tab, label] of [
-      ["steward", enCopy.stewardModeLabel],
-      ["debate", enCopy.debateModeLabel],
-    ] as const) {
-      const button = must(
-        header.querySelector<HTMLButtonElement>(`[data-shell-mode-tab="${tab}"]`),
-      );
-      expect(textOf(button)).toBe(label);
-      expect(button.disabled).toBe(false);
-      expect(button.closest('[class*="no-drag"]')).not.toBeNull();
-    }
+    expect(header.querySelector('[data-shell-mode-tab="debate"]')).toBeNull();
 
     await expect
       .element(must(screen.container.querySelector("[data-steward-workbench]")))
@@ -787,20 +777,6 @@ describe("Chief Steward Workbench", () => {
     expect(textOf(screen.container.querySelector("[data-steward-align-composer]"))).toContain(
       enCopy.stewardAlignInstallHint.replace("{file}", CHIEF_STEWARD_BUNDLE.filename),
     );
-
-    await userEvent.click(must(header.querySelector('[data-shell-mode-tab="debate"]')));
-    await shellShows(enCopy.prdDiscussionTitle);
-    expect(shell().getAttribute("data-shell-mode")).toBe("debate");
-    await expect.element(screen.getByText(enCopy.prdDebateEmptyTitle)).toBeVisible();
-    expect(screen.container.querySelector("[data-steward-workbench]")).toBeNull();
-    expect(screen.container.querySelector("[data-steward-align-composer]")).toBeNull();
-    expect(screen.container.querySelector("[data-prd-open-new-discussion]")).not.toBeNull();
-
-    await userEvent.click(must(header.querySelector('[data-shell-mode-tab="steward"]')));
-    await shellShows(enCopy.stewardTitle);
-    expect(shell().getAttribute("data-shell-mode")).toBe("steward");
-    expect(screen.container.querySelector("[data-steward-workbench]")).not.toBeNull();
-    expect(screen.container.querySelector("[data-prd-open-new-discussion]")).toBeNull();
     expect(screen.container.querySelectorAll('[role="tab"]')).toHaveLength(0);
 
     const installButton = () =>
@@ -833,7 +809,7 @@ describe("Chief Steward Workbench", () => {
     hoisted.snapshot = {
       ...hoisted.snapshot,
       workflows: [
-        { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: "other-workflow", version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
@@ -881,7 +857,7 @@ describe("Chief Steward Workbench", () => {
     ] as unknown as ReadonlyArray<EnvironmentProject>;
     const router = { navigate: vi.fn() } as unknown as ShellRouter;
     await using screen = await render(shellElement(router));
-    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    openDiscussionShell({ environmentId: ENVIRONMENT_ID });
     await shellShows(enCopy.stewardTitle);
 
     const composer = () => must(screen.container.querySelector("[data-steward-align-composer]"));
@@ -1155,7 +1131,6 @@ describe("Chief Steward Workbench", () => {
       ],
     });
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -1495,7 +1470,6 @@ describe("Chief Steward Workbench", () => {
       steps: firstCycleSteps,
     });
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -1700,7 +1674,6 @@ describe("Chief Steward Workbench", () => {
       ],
     });
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -1904,7 +1877,6 @@ describe("Chief Steward Workbench", () => {
     const refresh = () => screen.rerender(shellElement(router));
     setScene(scene(recoveries[0], recoverData(recoveries[0], {})));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -2050,7 +2022,7 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
 
-    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    openDiscussionShell({ environmentId: ENVIRONMENT_ID });
     await shellShows(enCopy.stewardTitle);
     expect(screen.container.querySelector("[data-steward-align-composer]")).not.toBeNull();
     expect(talkInput().disabled).toBe(true);
@@ -2201,7 +2173,6 @@ describe("Chief Steward Workbench", () => {
       ],
     });
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -2400,7 +2371,6 @@ describe("Chief Steward Workbench", () => {
       ],
     });
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -2517,7 +2487,7 @@ describe("Chief Steward Workbench", () => {
     ];
     const router = { navigate: vi.fn() } as unknown as ShellRouter;
     await using screen = await render(shellElement(router));
-    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    openDiscussionShell({ environmentId: ENVIRONMENT_ID });
     await shellShows(enCopy.stewardTitle);
 
     const composer = () => must(screen.container.querySelector("[data-steward-align-composer]"));
@@ -2650,7 +2620,7 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
 
-    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    openDiscussionShell({ environmentId: ENVIRONMENT_ID });
     await shellShows(enCopy.stewardTitle);
 
     for (const legacyVersion of [1, 2] as const) {
@@ -2991,7 +2961,6 @@ describe("Chief Steward Workbench", () => {
       steward: v3UnverifiedSteward,
     });
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -3086,7 +3055,6 @@ describe("Chief Steward Workbench", () => {
     ]);
 
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -3178,7 +3146,6 @@ describe("Chief Steward Workbench", () => {
       steps: [resultStep("run/init", { reviewerIds: ["arch-a"] }), stoppedCases[0]!.step],
     });
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -3384,7 +3351,7 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
 
-    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID });
+    openDiscussionShell({ environmentId: ENVIRONMENT_ID });
     await shellShows(enCopy.stewardTitle);
 
     const header = () => must(shell().querySelector(":scope > header"));
@@ -3475,7 +3442,7 @@ describe("Chief Steward Workbench", () => {
     hoisted.snapshot = {
       ...hoisted.snapshot,
       workflows: [
-        { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: "other-workflow", version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 8, triggers: [] },
       ],
     };
@@ -3528,7 +3495,7 @@ describe("Chief Steward Workbench", () => {
     hoisted.snapshot = {
       ...hoisted.snapshot,
       workflows: [
-        { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: "other-workflow", version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
@@ -3577,7 +3544,7 @@ describe("Chief Steward Workbench", () => {
     hoisted.snapshot = {
       ...hoisted.snapshot,
       workflows: [
-        { name: PRD_DISCUSSION_WORKFLOW_NAME, version: 1, triggers: [] },
+        { name: "other-workflow", version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 1, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 2, triggers: [] },
         { name: CHIEF_STEWARD_WORKFLOW_NAME, version: 3, triggers: [] },
@@ -3703,7 +3670,6 @@ describe("Chief Steward Workbench", () => {
     const refresh = () => screen.rerender(shellElement(router));
 
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: run.runId,
     });
@@ -3859,7 +3825,6 @@ describe("Chief Steward Workbench", () => {
 
     await using screen = await render(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -4010,7 +3975,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -4232,7 +4196,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -4513,7 +4476,6 @@ describe("Chief Steward Workbench", () => {
 
     await using screen = await render(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -4814,7 +4776,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -4980,7 +4941,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -5148,7 +5108,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -5594,7 +5553,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -5717,7 +5675,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -5872,7 +5829,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -6006,7 +5962,6 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
     openDiscussionShell({
-      mode: "steward",
       environmentId: ENVIRONMENT_ID,
       stewardRunId: STEWARD_RUN_ID,
     });
@@ -6359,7 +6314,7 @@ describe("Chief Steward Workbench", () => {
     await using screen = await render(shellElement(router));
     const refresh = () => screen.rerender(shellElement(router));
 
-    openDiscussionShell({ mode: "steward", environmentId: ENVIRONMENT_ID, runId: STEWARD_RUN_ID });
+    openDiscussionShell({ environmentId: ENVIRONMENT_ID, stewardRunId: STEWARD_RUN_ID });
     await shellShows(enCopy.stewardTitle);
 
     expect(

@@ -465,12 +465,6 @@ import {
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
-import {
-  AgyMonitorStartInput,
-  AgyMonitorStatus,
-  AgyMonitorStatusInput,
-  AgyMonitorStopInput,
-} from "./agyMonitor.ts";
 import { MagpieGlmQuota, MagpieGlmQuotaInput } from "./magpieGlmQuota.ts";
 import {
   StorageCleanupReport,
@@ -796,9 +790,6 @@ export const WS_METHODS = {
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
   serverReadMagpieGlmQuota: "server.readMagpieGlmQuota",
-  serverGetAgyMonitorStatus: "server.getAgyMonitorStatus",
-  serverStartAgyMonitor: "server.startAgyMonitor",
-  serverStopAgyMonitor: "server.stopAgyMonitor",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   workflowsSubscribe: "workflows.subscribe",
@@ -1468,24 +1459,6 @@ const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
 const WsServerReadMagpieGlmQuotaRpc = Rpc.make(WS_METHODS.serverReadMagpieGlmQuota, {
   payload: MagpieGlmQuotaInput,
   success: MagpieGlmQuota,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsServerGetAgyMonitorStatusRpc = Rpc.make(WS_METHODS.serverGetAgyMonitorStatus, {
-  payload: AgyMonitorStatusInput,
-  success: AgyMonitorStatus,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsServerStartAgyMonitorRpc = Rpc.make(WS_METHODS.serverStartAgyMonitor, {
-  payload: AgyMonitorStartInput,
-  success: AgyMonitorStatus,
-  error: EnvironmentAuthorizationError,
-});
-
-const WsServerStopAgyMonitorRpc = Rpc.make(WS_METHODS.serverStopAgyMonitor, {
-  payload: AgyMonitorStopInput,
-  success: AgyMonitorStatus,
   error: EnvironmentAuthorizationError,
 });
 
@@ -3172,9 +3145,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
   WsServerReadMagpieGlmQuotaRpc,
-  WsServerGetAgyMonitorStatusRpc,
-  WsServerStartAgyMonitorRpc,
-  WsServerStopAgyMonitorRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,

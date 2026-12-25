@@ -20,7 +20,7 @@ import { serverEnvironment } from "../../../state/server";
 import { useEnvironmentScope } from "../../../state/session";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import {
-  PRD_DISCUSSION_BUNDLE,
+  CHIEF_STEWARD_BUNDLE,
   type BundledWorkflowSpec,
   inspectWorkflowInstallTarget,
   verifyInstalledReadback,
@@ -116,7 +116,7 @@ export function useWorkflowInstaller(options: {
   readonly enabled: boolean;
   readonly target?: BundledWorkflowSpec | undefined;
 }) {
-  const target = options.target ?? PRD_DISCUSSION_BUNDLE;
+  const target = options.target ?? CHIEF_STEWARD_BUNDLE;
   const registry = useContext(RegistryContext);
   const canReadDefinitions = useEnvironmentScope(options.environmentId, AuthFilesystemReadScope);
   const canOperateTerminalScope = useEnvironmentScope(

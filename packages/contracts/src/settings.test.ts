@@ -7,7 +7,6 @@ import {
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
   AuthProvidersManageScope,
-  AuthTerminalOperateScope,
   AuthSettingsWriteScope,
 } from "./auth.ts";
 import { CLIENT_GUARDED_RPC_SCOPES, clientRpcRequiredScopes } from "./clientRpcPermissions.ts";
@@ -508,18 +507,9 @@ describe("project memory settings, contracts, and client RPC scopes", () => {
     ).toThrow();
   });
 
-  it("guards MCP sign-in completion and local monitor commands", () => {
+  it("guards MCP sign-in completion", () => {
     expect(clientRpcRequiredScopes(WS_METHODS.providerMcpSignInComplete, undefined)).toEqual([
       AuthProvidersManageScope,
-    ]);
-    expect(clientRpcRequiredScopes(WS_METHODS.serverGetAgyMonitorStatus, undefined)).toEqual([
-      AuthOrchestrationReadScope,
-    ]);
-    expect(clientRpcRequiredScopes(WS_METHODS.serverStartAgyMonitor, undefined)).toEqual([
-      AuthTerminalOperateScope,
-    ]);
-    expect(clientRpcRequiredScopes(WS_METHODS.serverStopAgyMonitor, undefined)).toEqual([
-      AuthTerminalOperateScope,
     ]);
   });
 

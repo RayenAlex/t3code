@@ -68,3 +68,38 @@ it("drops duplicated composer metrics from saved preferences while keeping the o
   upgraded.getState().setVisibleMetrics(["context", "output-rate"]);
   expect(createDockStore(storage).getState().visibleMetrics).toEqual([]);
 });
+
+it("drops the removed agy-monitor panel and migrates prd-discussion active tab to chief-steward", () => {
+  const values = new Map<string, string>([
+    [
+      "t3.custom-dock.v1",
+      JSON.stringify({
+        activePanelId: "agy-monitor",
+        externalPanels: [
+          { id: "agy-monitor", title: "AGY-Monitor", url: "http://127.0.0.1:8787/" },
+          { id: "external-keep", title: "Metrics", url: "https://metrics.example/" },
+        ],
+        agyMonitorPort: 9876,
+        agyMonitorPath: "/custom/standalone.mjs",
+      }),
+    ],
+  ]);
+  const storage: Storage = {
+    get length() {
+      return values.size;
+    },
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => void values.set(key, value),
+    removeItem: (key) => void values.delete(key),
+    key: (index) => [...values.keys()][index] ?? null,
+    clear: () => values.clear(),
+  };
+  const restored = createDockStore(storage);
+  expect(restored.getState().activePanelId).toBeNull();
+  expect(restored.getState().externalPanels).toEqual([
+    { id: "external-keep", title: "Metrics", url: "https://metrics.example/" },
+  ]);
+
+  values.set("t3.custom-dock.v1", JSON.stringify({ activePanelId: "prd-discussion" }));
+  expect(createDockStore(storage).getState().activePanelId).toBe("chief-steward");
+});

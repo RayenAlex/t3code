@@ -59,7 +59,6 @@ import {
 import {
   CHIEF_STEWARD_BUNDLE,
   CHIEF_STEWARD_WORKFLOW_SOURCE,
-  PRD_DISCUSSION_BUNDLE,
   inspectWorkflowInstallTarget,
   verifyInstalledReadback,
   workflowTemplateRevision,
@@ -369,7 +368,6 @@ describe("chief-steward steps, view reassembly, audit independence, and team con
       "chief-steward@7",
     ]);
     expect(workflowTemplateRevision(CHIEF_STEWARD_WORKFLOW_SOURCE)).toBe(9);
-    expect(PRD_DISCUSSION_BUNDLE.targetVersions).toEqual(["prd-discussion@1", "prd-discussion@2"]);
     const installed = {
       directory: "/workflows",
       single: false,

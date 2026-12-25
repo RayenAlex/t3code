@@ -402,7 +402,6 @@ import * as GitCommitPanel from "./git/GitCommitPanel.ts";
 import * as GitRemoteAuthService from "./git/GitRemoteAuthService.ts";
 import * as ProjectMemoryAccessPolicy from "./projectMemory/ProjectMemoryAccessPolicy.ts";
 import * as ProjectMemoryService from "./projectMemory/ProjectMemoryService.ts";
-import * as AgyMonitorService from "./usage/AgyMonitorService.ts";
 import * as MagpieGlmQuota from "./usage/MagpieGlmQuota.ts";
 
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
@@ -3964,24 +3963,12 @@ export const layerWsRpc = (
         // The service's messages are built from its own attributes, so they are safe to send.
         const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
           new WorkflowRequestError({ message: error.message });
-        const WS_ALLOWED_START_WORKFLOWS = new Set(["prd-discussion", "chief-steward"]);
-        const PRD_DISCUSSION_WORKFLOW_NAME = "prd-discussion";
         const CHIEF_STEWARD_WORKFLOW_NAME = "chief-steward";
+        const WS_ALLOWED_START_WORKFLOWS = new Set([CHIEF_STEWARD_WORKFLOW_NAME]);
         const WS_SIGNAL_CHANNEL_PREFIXES: Readonly<Record<string, string>> = {
-          [PRD_DISCUSSION_WORKFLOW_NAME]: "prd-discussion:interject:",
           [CHIEF_STEWARD_WORKFLOW_NAME]: "chief-steward:interject:",
         };
-        const WS_ALLOWED_STORE_PREFIXES = ["prd-discussion/", "chief-steward/"] as const;
-        const PRD_DISCUSSION_RESERVED_STORE_PREFIX = "prd-discussion/release-state/";
-        const PRD_DISCUSSION_ALLOWED_MODES = new Set([
-          "discuss",
-          "discussion",
-          "discuss_only",
-          "execute",
-          "plan_and_execute",
-          "controlled",
-        ]);
-        const PRD_DISCUSSION_EXECUTION_MODES = new Set(["execute", "plan_and_execute"]);
+        const WS_ALLOWED_STORE_PREFIXES = ["chief-steward/"] as const;
         const ensurePrdStorePrefix = (prefix: string): Effect.Effect<void, WorkflowRequestError> =>
           WS_ALLOWED_STORE_PREFIXES.some((allowed) => prefix.startsWith(allowed))
             ? Effect.void
@@ -3996,13 +3983,6 @@ export const layerWsRpc = (
             return Effect.fail(
               new WorkflowRequestError({
                 message: `Workflow store writes over WebSocket RPC require a non-empty key under ${WS_ALLOWED_STORE_PREFIXES.join(" or ")}.`,
-              }),
-            );
-          }
-          if (key.startsWith(PRD_DISCUSSION_RESERVED_STORE_PREFIX)) {
-            return Effect.fail(
-              new WorkflowRequestError({
-                message: `Workflow store key "${key}" is reserved for server-managed release state.`,
               }),
             );
           }
@@ -4076,21 +4056,6 @@ export const layerWsRpc = (
               }
             }
             if (!currentSession.scopes.includes(AuthSourceControlWriteScope)) {
-              return yield* rpcAuthorizationError(AuthSourceControlWriteScope);
-            }
-          } else if (payload.mode !== undefined) {
-            if (
-              typeof payload.mode !== "string" ||
-              !PRD_DISCUSSION_ALLOWED_MODES.has(payload.mode)
-            ) {
-              return yield* new WorkflowRequestError({
-                message: `Unsupported mode "${String(payload.mode)}" for workflow "${input.workflow}".`,
-              });
-            }
-            if (
-              PRD_DISCUSSION_EXECUTION_MODES.has(payload.mode) &&
-              !currentSession.scopes.includes(AuthSourceControlWriteScope)
-            ) {
               return yield* rpcAuthorizationError(AuthSourceControlWriteScope);
             }
           }
@@ -4388,7 +4353,6 @@ export const layerWsRpc = (
         );
         const processDiagnostics = yield* ProcessDiagnostics.ProcessDiagnostics;
         const triage = yield* TriageService.TriageService;
-        const agyMonitor = yield* AgyMonitorService.AgyMonitorService;
         const hostResources = yield* HostResources.HostResources;
         const processResourceMonitor = yield* ProcessResourceMonitor.ProcessResourceMonitor;
         const relayClient = yield* RelayClient.RelayClient;
@@ -5406,9 +5370,6 @@ export const layerWsRpc = (
           [WS_METHODS.serverGetUsageSummary]: (input) => usage.readSummary(input),
           [WS_METHODS.serverReadMagpieGlmQuota]: (input) =>
             magpieGlmQuota?.read(input) ?? Effect.succeed({ status: "notConfigured" } as const),
-          [WS_METHODS.serverGetAgyMonitorStatus]: (input) => agyMonitor.status(input),
-          [WS_METHODS.serverStartAgyMonitor]: (input) => agyMonitor.start(input),
-          [WS_METHODS.serverStopAgyMonitor]: (input) => agyMonitor.stop(input),
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
@@ -6450,7 +6411,6 @@ export const makeWsRoute = <E, R>(
 export const layer = Layer.unwrap(
   Effect.gen(function* () {
     const serverBrowser = yield* ServerBrowser.ServerBrowser;
-    const agyMonitor = yield* AgyMonitorService.AgyMonitorService;
     const magpieGlmQuota = yield* MagpieGlmQuota.MagpieGlmQuota;
     const serverSelfUpdate = yield* ServerSelfUpdate.ServerSelfUpdate;
     const providerMaintenanceRunner = yield* ProviderMaintenanceRunner.ProviderMaintenanceRunner;
@@ -6529,7 +6489,6 @@ export const layer = Layer.unwrap(
                     ),
                     Layer.succeed(NpmRelease.NpmRelease, npmRelease),
                     Layer.succeed(ServerSelfUpdate.ServerSelfUpdate, serverSelfUpdate),
-                    Layer.succeed(AgyMonitorService.AgyMonitorService, agyMonitor),
                     // Share server-lifetime PR caches so WS mutations invalidate every client's HTTP diffs.
                     Layer.succeed(PullRequestService.PullRequestService, pullRequests),
                     Layer.succeed(IssueService.IssueService, issues),

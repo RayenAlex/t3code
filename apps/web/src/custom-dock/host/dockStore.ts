@@ -1,4 +1,3 @@
-import { AGY_MONITOR_DEFAULT_PORT } from "@t3tools/contracts/agyMonitor";
 import * as Schema from "effect/Schema";
 import { createStore } from "zustand/vanilla";
 
@@ -14,6 +13,7 @@ export const composerMetricKeys = ["tokens", "cache"] as const;
 type MetricKey = (typeof composerMetricKeys)[number];
 
 const KEY = ["t3", "custom-dock", "v1"].join(".");
+const REMOVED_EXTERNAL_PANEL_IDS = new Set(["agy-monitor"]);
 const MIN_WIDTH = 280;
 const MAX_WIDTH = 560;
 
@@ -46,12 +46,6 @@ function panelConfig(value: unknown): ExternalWebPanelConfig | null {
 
 function metrics(values: readonly unknown[]): MetricKey[] {
   return composerMetricKeys.filter((key) => values.includes(key));
-}
-
-function agyPort(value: unknown): number {
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 65535
-    ? value
-    : AGY_MONITOR_DEFAULT_PORT;
 }
 
 function width(value: number): number {
@@ -91,12 +85,21 @@ function readPreferences(storage: Storage | null | undefined) {
     ),
   );
   const panels = Array.isArray(state?.externalPanels)
-    ? state.externalPanels.flatMap((entry: unknown) => panelConfig(entry) ?? [])
+    ? state.externalPanels.flatMap((entry: unknown) => {
+        const parsed = panelConfig(entry);
+        return parsed && !REMOVED_EXTERNAL_PANEL_IDS.has(parsed.id) ? [parsed] : [];
+      })
     : [];
+  const activePanelId =
+    typeof state?.activePanelId === "string" && !REMOVED_EXTERNAL_PANEL_IDS.has(state.activePanelId)
+      ? state.activePanelId === "prd-discussion"
+        ? "chief-steward"
+        : state.activePanelId
+      : null;
   return {
     drawerOpen: state?.drawerOpen === true,
     drawerWidth: typeof state?.drawerWidth === "number" ? width(state.drawerWidth) : 360,
-    activePanelId: typeof state?.activePanelId === "string" ? state.activePanelId : null,
+    activePanelId,
     composerBarEnabled: state?.composerBarEnabled !== false,
     composerModelPickerEnabled: state?.composerModelPickerEnabled !== false,
     collapsedByThreadKey: collapsed as Record<string, boolean>,
@@ -104,8 +107,6 @@ function readPreferences(storage: Storage | null | undefined) {
       ? metrics(state.visibleMetrics)
       : [...composerMetricKeys],
     externalPanels: [...new Map(panels.map((panel) => [panel.id, panel])).values()],
-    agyMonitorPort: agyPort(state?.agyMonitorPort),
-    agyMonitorPath: typeof state?.agyMonitorPath === "string" ? state.agyMonitorPath.trim() : "",
   };
 }
 
@@ -120,7 +121,6 @@ interface DockState extends Preferences {
   setVisibleMetrics(values: readonly string[]): void;
   upsertExternalPanel(panel: ExternalWebPanelConfig): void;
   removeExternalPanel(id: string): void;
-  setAgyMonitorConfig(patch: { readonly port?: number; readonly path?: string }): void;
 }
 
 export function createDockStore(storage?: Storage | null) {
@@ -163,11 +163,6 @@ export function createDockStore(storage?: Storage | null) {
       set((state) => ({
         externalPanels: state.externalPanels.filter((entry) => entry.id !== id),
         activePanelId: state.activePanelId === id ? null : state.activePanelId,
-      })),
-    setAgyMonitorConfig: (patch) =>
-      set((state) => ({
-        agyMonitorPort: patch.port === undefined ? state.agyMonitorPort : agyPort(patch.port),
-        agyMonitorPath: patch.path === undefined ? state.agyMonitorPath : patch.path.trim(),
       })),
   }));
   if (storage !== null) {

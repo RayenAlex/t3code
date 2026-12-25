@@ -95,7 +95,7 @@ const EMPTY_USAGE_LIMIT_SOURCES: UsageLimitSourceSnapshots = [];
 const GLANCE = "session-glance";
 const EXTERNAL = "external-web";
 const PROTOTYPE = "prototype-studio";
-const PRD_DISCUSSION = "prd-discussion";
+const CHIEF_STEWARD = "chief-steward";
 const DATA_WORKBENCH = "data-workbench";
 const DRAWER = "t3-custom-dock-drawer";
 const COMPOSER_STACK = '[data-chat-composer-stack="true"]';
@@ -183,7 +183,7 @@ function dockPanels(
 function panelTitle(panel: CustomDockPanelDefinition, copy: ReturnType<typeof useDockCopy>) {
   if (panel.id === GLANCE) return copy.glance;
   if (panel.id === EXTERNAL) return copy.external;
-  if (panel.id === PRD_DISCUSSION) return copy.prdDiscussionTitle;
+  if (panel.id === CHIEF_STEWARD) return copy.stewardTitle;
   if (panel.id === DATA_WORKBENCH) return copy.dataWorkbench;
   return panel.id === PROTOTYPE ? copy.prototypes : panel.title;
 }
@@ -438,11 +438,11 @@ function Launcher({
       <Button
         size="sm-pill"
         variant="ghost"
-        aria-label={copy.prdOpenStudio}
+        aria-label={copy.stewardDockOpenBtn}
         onClick={() => openDiscussionShell()}
       >
         <MessagesSquare />
-        {copy.prdDiscussionShort}
+        {copy.stewardModeLabel}
       </Button>
       {restore && (
         <Button size="xs" variant="ghost" onClick={onRestore}>

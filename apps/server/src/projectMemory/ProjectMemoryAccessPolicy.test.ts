@@ -162,7 +162,6 @@ import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as TerminalManager from "../terminal/Manager.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as TriageService from "../triage/TriageService.ts";
-import * as AgyMonitorService from "../usage/AgyMonitorService.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as UsageService from "../usage/UsageService.ts";
 import * as VcsProvisioningService from "../vcs/VcsProvisioningService.ts";
@@ -1215,7 +1214,6 @@ it.effect(
         Layer.mock(TriageService.TriageService)({}),
         Layer.mock(CheckpointStore.CheckpointStore)({}),
         Layer.mock(HomeWidgets.HomeWidgetService)({}),
-        Layer.mock(AgyMonitorService.AgyMonitorService)({}),
         Layer.mock(TextGenerators.TextGenerators)({}),
         Layer.mock(ProjectFaviconResolver.ProjectFaviconResolver)({}),
         Layer.mock(ProjectEnrichment.ProjectEnrichmentService)({}),

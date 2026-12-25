@@ -81,14 +81,9 @@ describe("RPC authorization scopes", () => {
       WS_METHODS.terminalClear,
       WS_METHODS.terminalClose,
       WS_METHODS.previewStopLocalServer,
-      WS_METHODS.serverStartAgyMonitor,
-      WS_METHODS.serverStopAgyMonitor,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthTerminalOperateScope);
     }
-    expect(requiredScopeForRpcMethod(WS_METHODS.serverGetAgyMonitorStatus)).toBe(
-      AuthOrchestrationReadScope,
-    );
   });
 
   it("still lets readers load settings the way installed Swift clients ask", () => {

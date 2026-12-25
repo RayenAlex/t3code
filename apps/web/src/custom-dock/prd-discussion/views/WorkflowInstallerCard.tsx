@@ -16,7 +16,7 @@ import { cn } from "../../../lib/utils";
 import { useDockCopy } from "../../host/panelContext";
 import { useWorkflowInstaller, type WorkflowInstallerState } from "../hooks/useWorkflowInstaller";
 import {
-  PRD_DISCUSSION_BUNDLE,
+  CHIEF_STEWARD_BUNDLE,
   type BundledWorkflowSpec,
   computeLineDiff,
   highestWorkflowVersion,
@@ -71,7 +71,7 @@ export function WorkflowInstallerCard({
   compact = false,
   target,
 }: WorkflowInstallerCardProps) {
-  const activeTarget = target ?? PRD_DISCUSSION_BUNDLE;
+  const activeTarget = target ?? CHIEF_STEWARD_BUNDLE;
   const copy = useDockCopy();
   const installer = useWorkflowInstaller({
     environmentId,

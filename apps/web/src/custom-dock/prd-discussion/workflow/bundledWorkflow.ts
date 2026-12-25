@@ -9,7 +9,6 @@ import domesticChecklistPromptMd from "../steward/prompts/domestic-checklist.md?
 import domesticExploratoryPromptMd from "../steward/prompts/domestic-exploratory.md?raw";
 import frontierPromptMd from "../steward/prompts/frontier.md?raw";
 import chiefStewardWorkflowTemplate from "./chief-steward.template.txt?raw";
-import prdDiscussionWorkflowTemplate from "./prd-discussion.template.txt?raw";
 import chiefStewardV5HostVerifierRaw from "./v5/hostVerifier.ts?raw";
 import chiefStewardV5KernelRaw from "./v5/kernel.ts?raw";
 import chiefStewardV5OrchestratorTemplate from "./v5/chiefStewardV5.template.txt?raw";
@@ -26,19 +25,6 @@ export interface BundledWorkflowSpec {
   readonly targetVersions: ReadonlyArray<string>;
   readonly source: string;
 }
-
-export const PRD_DISCUSSION_WORKFLOW_FILENAME = "prd-discussion.ts";
-const PRD_DISCUSSION_TARGET_VERSIONS: ReadonlyArray<string> = [
-  "prd-discussion@1",
-  "prd-discussion@2",
-];
-export const PRD_DISCUSSION_WORKFLOW_SOURCE = prdDiscussionWorkflowTemplate;
-export const PRD_DISCUSSION_BUNDLE: BundledWorkflowSpec = {
-  id: "prd-discussion",
-  filename: PRD_DISCUSSION_WORKFLOW_FILENAME,
-  targetVersions: PRD_DISCUSSION_TARGET_VERSIONS,
-  source: PRD_DISCUSSION_WORKFLOW_SOURCE,
-};
 
 const PROMPT_PACK_PLACEHOLDERS: ReadonlyArray<readonly [placeholder: string, rawMarkdown: string]> =
   [
@@ -316,14 +302,14 @@ export interface ReadbackVerificationResult {
 
 function hasTargetWorkflowVersions(
   workflows: ReadonlyArray<string>,
-  targetVersions: ReadonlyArray<string> = PRD_DISCUSSION_TARGET_VERSIONS,
+  targetVersions: ReadonlyArray<string> = CHIEF_STEWARD_TARGET_VERSIONS,
 ): boolean {
   return targetVersions.every((version) => workflows.includes(version));
 }
 
 export function inspectWorkflowInstallTarget(
   filesResult: WorkflowDefinitionFiles,
-  target: BundledWorkflowSpec = PRD_DISCUSSION_BUNDLE,
+  target: BundledWorkflowSpec = CHIEF_STEWARD_BUNDLE,
 ): WorkflowInstallInspection {
   const { filename: targetFilename, targetVersions } = target;
   const { sourceStatus } = workflowInstallStatus(filesResult, target);
@@ -389,7 +375,7 @@ export function inspectWorkflowInstallTarget(
 
 export function verifyInstalledReadback(
   filesResult: WorkflowDefinitionFiles,
-  target: BundledWorkflowSpec = PRD_DISCUSSION_BUNDLE,
+  target: BundledWorkflowSpec = CHIEF_STEWARD_BUNDLE,
 ): ReadbackVerificationResult {
   const { filename: targetFilename, targetVersions } = target;
   const file = filesResult.files.find((entry) => entry.name === targetFilename);
