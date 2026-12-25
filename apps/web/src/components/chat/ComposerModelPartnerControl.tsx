@@ -3,19 +3,13 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { type ModelPartnerPreset, ModelPartnerPresetId } from "@t3tools/contracts/modelPartner";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { T, useGT, useMessages, Var } from "gt-react";
-import {
-  ArrowLeftIcon,
-  CheckIcon,
-  HandshakeIcon,
-  PencilIcon,
-  PlusIcon,
-  Trash2Icon,
-} from "lucide-react";
+import { CheckIcon, HandshakeIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, type Ref, useContext, useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { COLUMN_ROW } from "./ComposerModelEffort";
 import { ModelPartnerPresetEditor } from "./ModelPartnerPresetEditor";
@@ -31,7 +25,10 @@ import {
 import { deleteModelPartnerPreset, saveModelPartnerPreset } from "./modelPartnerActions";
 import type { ComposerModelPartner } from "./useComposerModelPartner";
 
-type EditingPresetState = { readonly preset: ModelPartnerPreset | null } | null;
+type EditingPresetState = {
+  readonly key: number;
+  readonly preset: ModelPartnerPreset | null;
+} | null;
 
 /** Where focus goes once the control that takes it is drawn again. */
 type FocusRequest =
@@ -166,39 +163,32 @@ function ModelPartnerPickerBody(props: {
   readonly environmentId: EnvironmentId;
   readonly partner: ComposerModelPartner;
   readonly catalog: ModelPartnerCatalog;
-  readonly leadSelection: ModelSelection | null;
   readonly canEditPresets: boolean;
-  readonly editing: EditingPresetState;
-  readonly onEditingChange: (next: EditingPresetState) => void;
+  readonly onOpenEditor: (preset: ModelPartnerPreset | null) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
   const m = useMessages();
   const registry = useContext(RegistryContext);
-  const { editing, partner } = props;
+  const { partner } = props;
   const [confirmDeleteId, setConfirmDeleteId] = useState<ModelPartnerPresetId | null>(null);
-  // True while a change is on its way to the server. Until it settles, starting another or
-  // leaving the editor waits, so it cannot resolve against a preset shown since.
+  // True while a removal is on its way to the server so list actions wait for it to settle.
   const [writing, setWriting] = useState(false);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
-  // Null only once this picker has closed: the list and the editor swap within one commit, so a
-  // handler, or a change that settles, never finds it null otherwise.
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
-  // A confirmation left open belongs to the row it names, not to whatever the picker shows next.
-  // A change that settles after the picker closed must not move the one opened since.
-  const onEditingChange = (next: EditingPresetState) => {
+  const onOpenEditor = (preset: ModelPartnerPreset | null) => {
     if (rootRef.current === null) return;
     setConfirmDeleteId(null);
-    props.onEditingChange(next);
+    props.onOpenEditor(preset);
   };
   const onClose = () => {
     if (rootRef.current === null) return;
     setConfirmDeleteId(null);
     props.onClose();
   };
-  // Focus asked for is given as the control that takes it is drawn: the list an editor's delete
-  // returns to, or the Delete button that a cancelled question put back.
+  // Focus asked for is given as the control that takes it is drawn: the Delete button that a
+  // cancelled question put back, or the first row after a removal.
   const focusListWhenDrawn = (node: HTMLElement | null) => {
     if (node === null || focusRequest?.kind !== "list") return;
     setFocusRequest(null);
@@ -223,32 +213,8 @@ function ModelPartnerPickerBody(props: {
   const detached =
     detachedPartner === null ? null : describeModelPartner(detachedPartner, props.catalog, m);
 
-  const save = (draft: ModelPartnerPresetDraft) => {
-    const previous = editing?.preset ?? null;
-    setWriting(true);
-    return saveModelPartnerPreset({
-      registry,
-      environmentId: props.environmentId,
-      previous,
-      draft,
-      resolve: m,
-    }).then(
-      (saved) => {
-        setWriting(false);
-        if (previous === null) partner.selectPreset(saved);
-        onClose();
-      },
-      // The toast said why; the form stays open for another try.
-      (error: unknown) => {
-        setWriting(false);
-        return Promise.reject(error);
-      },
-    );
-  };
-
   /** Removes `preset`, then tells the view that asked, unless another has taken its place. */
   const remove = (preset: ModelPartnerPreset, onRemoved: () => void): Promise<void> => {
-    // The list or editor that asked. It can close, or make room for another, while the change is out.
     const view = rootRef.current;
     // The control that asked is about to wait disabled. Left focused, the browser drops focus to
     // the page as it is disabled, and the popover then takes focus back on the next frame, over
@@ -275,50 +241,6 @@ function ModelPartnerPickerBody(props: {
     );
   };
 
-  const editingPreset = editing?.preset ?? null;
-  if (editing !== null) {
-    return (
-      <div
-        ref={rootRef}
-        className="grid w-full min-w-0 max-h-[min(78vh,40rem)] grid-cols-1 gap-3 overflow-y-auto p-3"
-      >
-        <div className="flex items-center gap-1.5 border-border/60 border-b pb-2">
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={gt`Back`}
-            disabled={writing}
-            onClick={() => onEditingChange(null)}
-          >
-            <ArrowLeftIcon />
-          </Button>
-          <span className="min-w-0 truncate font-medium text-sm">
-            {editing.preset === null ? gt`New model partner` : gt`Edit model partner`}
-          </span>
-        </div>
-        <ModelPartnerPresetEditor
-          catalog={props.catalog}
-          leadSelection={props.leadSelection}
-          initial={editing.preset}
-          environmentId={props.environmentId}
-          onCancel={() => onEditingChange(null)}
-          onSave={save}
-          {...(props.canEditPresets && editingPreset !== null
-            ? {
-                // An editor whose preset is gone has nothing left to show, so the list takes its
-                // place, and the focus.
-                onDelete: () =>
-                  remove(editingPreset, () => {
-                    setFocusRequest({ kind: "list" });
-                    onEditingChange(null);
-                  }),
-              }
-            : {})}
-        />
-      </div>
-    );
-  }
-
   return (
     <div
       ref={rootRef}
@@ -335,7 +257,7 @@ function ModelPartnerPickerBody(props: {
             variant="ghost"
             aria-label={gt`New model partner`}
             disabled={writing}
-            onClick={() => onEditingChange({ preset: null })}
+            onClick={() => onOpenEditor(null)}
           >
             <PlusIcon />
           </Button>
@@ -431,7 +353,7 @@ function ModelPartnerPickerBody(props: {
               }}
               {...(props.canEditPresets
                 ? {
-                    onEdit: () => onEditingChange({ preset }),
+                    onEdit: () => onOpenEditor(preset),
                     editLabel: gt`Edit ${{ name: preset.name }}`,
                     onDelete: () => setConfirmDeleteId(preset.id),
                     deleteLabel: gt`Delete ${{ name: preset.name }}`,
@@ -462,7 +384,7 @@ function ModelPartnerPickerBody(props: {
   );
 }
 
-/** The composer's model partner trigger, and the list and editor its popup holds. */
+/** The composer's model partner trigger, its picker popup, and its centered preset editor dialog. */
 export function ComposerModelPartnerControl(props: {
   readonly environmentId: EnvironmentId;
   readonly size: ComposerControlSize;
@@ -481,7 +403,11 @@ export function ComposerModelPartnerControl(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  const registry = useContext(RegistryContext);
   const floating = useComposerMenuProps();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const editorSessionRef = useRef(0);
+  const activeEditorKeyRef = useRef<number | null>(null);
   const [editing, setEditing] = useState<EditingPresetState>(null);
   const { partner } = props;
   const activePartner = partner.activePartner;
@@ -489,64 +415,140 @@ export function ComposerModelPartnerControl(props: {
     activePartner === null ? gt`Partner` : modelPartnerSummary(activePartner, props.catalog, m);
   const unavailable = partner.availability.status === "unavailable";
 
+  const openEditor = (preset: ModelPartnerPreset | null) => {
+    const key = editorSessionRef.current + 1;
+    editorSessionRef.current = key;
+    activeEditorKeyRef.current = key;
+    setEditing({ key, preset });
+    props.onOpenChange(false);
+  };
+
+  const closeEditor = (expectedKey?: number) => {
+    if (expectedKey !== undefined && activeEditorKeyRef.current !== expectedKey) return;
+    activeEditorKeyRef.current = null;
+    setEditing(null);
+  };
+
+  const saveFromDialog = (
+    session: NonNullable<EditingPresetState>,
+    draft: ModelPartnerPresetDraft,
+  ) =>
+    saveModelPartnerPreset({
+      registry,
+      environmentId: props.environmentId,
+      previous: session.preset,
+      draft,
+      resolve: m,
+    }).then((saved) => {
+      if (session.preset === null) partner.selectPreset(saved);
+      closeEditor(session.key);
+    });
+
+  const removeFromDialog = (sessionKey: number, preset: ModelPartnerPreset): Promise<void> =>
+    deleteModelPartnerPreset({
+      registry,
+      environmentId: props.environmentId,
+      preset,
+      resolve: m,
+    }).then(() => {
+      closeEditor(sessionKey);
+    });
+
   return (
-    <Popover
-      modal
-      open={props.open}
-      onOpenChange={(next) => {
-        if (next && props.disabled) return;
-        if (!next) setEditing(null);
-        props.onOpenChange(next);
-      }}
-    >
-      <PopoverTrigger
-        render={
-          <ComposerControl
-            data-composer-shortcut="composer.partner"
-            data-chat-composer-model-partner="true"
-            size={props.size}
-            disabled={props.disabled}
-            aria-pressed={activePartner !== null}
-            aria-label={gt`Model partner: ${{ partner: triggerLabel }}`}
-            className={cn(
-              "min-w-0 shrink",
-              unavailable && "text-warning-foreground hover:text-warning-foreground",
-              props.triggerClassName,
-            )}
-          >
-            <ComposerControlIcon icon={HandshakeIcon} size={props.size} />
-            {props.iconOnly ? null : (
-              <span data-composer-control-label className="max-w-48 truncate">
-                {triggerLabel}
-              </span>
-            )}
-          </ComposerControl>
-        }
-      />
-      <PopoverPopup
-        {...floating}
-        side="top"
-        align={props.popupAlign}
-        collisionAvoidance={{ side: "shift", align: "shift" }}
-        touchBackdrop
-        padding="none"
-        width={editing !== null ? "lg" : "md"}
-        className="before:hidden"
+    <>
+      <Popover
+        modal
+        open={props.open}
+        onOpenChange={(next) => {
+          if (next && props.disabled) return;
+          props.onOpenChange(next);
+        }}
       >
-        <ModelPartnerPickerBody
-          environmentId={props.environmentId}
-          partner={partner}
-          catalog={props.catalog}
-          leadSelection={props.leadSelection}
-          canEditPresets={props.canEditPresets}
-          editing={editing}
-          onEditingChange={setEditing}
-          onClose={() => {
-            setEditing(null);
-            props.onOpenChange(false);
-          }}
+        <PopoverTrigger
+          render={
+            <ComposerControl
+              ref={triggerRef}
+              data-composer-shortcut="composer.partner"
+              data-chat-composer-model-partner="true"
+              size={props.size}
+              disabled={props.disabled}
+              aria-pressed={activePartner !== null}
+              aria-label={gt`Model partner: ${{ partner: triggerLabel }}`}
+              className={cn(
+                "min-w-0 shrink",
+                unavailable && "text-warning-foreground hover:text-warning-foreground",
+                props.triggerClassName,
+              )}
+            >
+              <ComposerControlIcon icon={HandshakeIcon} size={props.size} />
+              {props.iconOnly ? null : (
+                <span data-composer-control-label className="max-w-48 truncate">
+                  {triggerLabel}
+                </span>
+              )}
+            </ComposerControl>
+          }
         />
-      </PopoverPopup>
-    </Popover>
+        <PopoverPopup
+          {...floating}
+          // When closing to open the centered editor dialog, do not steal focus back to the composer.
+          finalFocus={editing !== null ? false : floating.finalFocus}
+          side="top"
+          align={props.popupAlign}
+          collisionAvoidance={{ side: "shift", align: "shift" }}
+          touchBackdrop
+          padding="none"
+          width="md"
+          className="before:hidden"
+        >
+          <ModelPartnerPickerBody
+            environmentId={props.environmentId}
+            partner={partner}
+            catalog={props.catalog}
+            canEditPresets={props.canEditPresets}
+            onOpenEditor={openEditor}
+            onClose={() => props.onOpenChange(false)}
+          />
+        </PopoverPopup>
+      </Popover>
+      <Dialog
+        open={editing !== null}
+        onOpenChange={(next) => {
+          if (!next) closeEditor();
+        }}
+      >
+        <DialogPopup
+          {...floating}
+          finalFocus={floating.finalFocus ?? triggerRef}
+          className="max-h-[min(82dvh,42rem)] overflow-hidden sm:max-w-lg"
+          data-model-partner-editor-dialog="true"
+        >
+          {editing !== null ? (
+            <>
+              <DialogHeader className="shrink-0">
+                <DialogTitle>
+                  {editing.preset === null ? gt`New model partner` : gt`Edit model partner`}
+                </DialogTitle>
+              </DialogHeader>
+              <ModelPartnerPresetEditor
+                key={editing.key}
+                layout="dialog"
+                catalog={props.catalog}
+                leadSelection={props.leadSelection}
+                initial={editing.preset}
+                environmentId={props.environmentId}
+                onCancel={() => closeEditor(editing.key)}
+                onSave={(draft) => saveFromDialog(editing, draft)}
+                {...(props.canEditPresets && editing.preset !== null
+                  ? {
+                      onDelete: () => removeFromDialog(editing.key, editing.preset!),
+                    }
+                  : {})}
+              />
+            </>
+          ) : null}
+        </DialogPopup>
+      </Dialog>
+    </>
   );
 }

@@ -508,7 +508,7 @@ it("configures planner, implementer with policy, reviewer, and reasoning efforts
   );
 });
 
-it("fits the full 3-role v2 preset editor and action buttons inside the popover without horizontal clipping in Chinese", async () => {
+it("fits the full 3-role v2 preset editor in the centered dialog within viewport bounds with pinned header and footer in Chinese", async () => {
   const reasoningCatalog = makeReasoningCatalog();
   const fullPreset: ModelPartnerPreset = {
     id: ModelPartnerPresetId.make("full-team"),
@@ -542,6 +542,11 @@ it("fits the full 3-role v2 preset editor and action buttons inside the popover 
     maxFixRounds: 2,
   };
   const partner = makePartner({ presets: [fullPreset], defaultPresetId: fullPreset.id });
+  const originalViewport = { width: window.innerWidth, height: window.innerHeight };
+  await using _restoreViewport = {
+    [Symbol.asyncDispose]: () => page.viewport(originalViewport.width, originalViewport.height),
+  };
+  await page.viewport(1280, 620);
   const container = document.createElement("div");
   container.style.paddingTop = "70vh";
   await using screen = await render(<Harness partner={partner} catalog={reasoningCatalog} />, {
@@ -551,25 +556,53 @@ it("fits the full 3-role v2 preset editor and action buttons inside the popover 
   await screen.getByRole("button", { name: /模型搭档/ }).click();
   await page.getByRole("button", { name: /编辑 Full Team/ }).click();
 
-  const popup = document.querySelector<HTMLElement>("[data-slot='popover-popup']");
-  const editor = document.querySelector<HTMLElement>("[data-model-partner-editor='true']");
+  const dialog = document.querySelector<HTMLElement>("[data-model-partner-editor-dialog='true']");
+  const header = dialog?.querySelector<HTMLElement>("[data-slot='dialog-header']") ?? null;
+  const footer = dialog?.querySelector<HTMLElement>("[data-slot='dialog-footer']") ?? null;
+  const viewport = dialog?.querySelector<HTMLElement>("[data-slot='scroll-area-viewport']") ?? null;
+  const editor = dialog?.querySelector<HTMLElement>("[data-model-partner-editor='true']") ?? null;
   const saveButton = page.getByRole("button", { name: "保存" });
   const cancelButton = page.getByRole("button", { name: "取消" });
 
   await expect.element(saveButton).toBeInTheDocument();
   await expect.element(cancelButton).toBeInTheDocument();
-  expect(popup).not.toBeNull();
+  expect(dialog).not.toBeNull();
+  expect(header).not.toBeNull();
+  expect(footer).not.toBeNull();
+  expect(viewport).not.toBeNull();
   expect(editor).not.toBeNull();
-  expect(document.querySelector("[data-model-partner-role='planner']")).not.toBeNull();
-  expect(document.querySelector("[data-model-partner-role='implementer']")).not.toBeNull();
-  expect(document.querySelector("[data-model-partner-role='reviewer']")).not.toBeNull();
+  expect(dialog!.querySelector("[data-model-partner-role='planner']")).not.toBeNull();
+  expect(dialog!.querySelector("[data-model-partner-role='implementer']")).not.toBeNull();
+  expect(dialog!.querySelector("[data-model-partner-role='reviewer']")).not.toBeNull();
 
-  const popupRect = popup!.getBoundingClientRect();
+  // Expand advanced policy so the body genuinely overflows on a short desktop window.
+  await page.getByRole("button", { name: "高级策略" }).click();
+  await expect.poll(() => viewport!.scrollHeight > viewport!.clientHeight).toBe(true);
+
+  await expect
+    .poll(() => {
+      const rect = dialog!.getBoundingClientRect();
+      return rect.top >= 16 && rect.bottom <= window.innerHeight - 16;
+    })
+    .toBe(true);
+
+  const dialogRect = dialog!.getBoundingClientRect();
+  const headerRectBefore = header!.getBoundingClientRect();
+  const footerRectBefore = footer!.getBoundingClientRect();
   const editorRect = editor!.getBoundingClientRect();
   const saveRect = (await saveButton.element()).getBoundingClientRect();
-  expect(editorRect.right).toBeLessThanOrEqual(popupRect.right + 1);
-  expect(saveRect.right).toBeLessThanOrEqual(popupRect.right + 1);
+  expect(editorRect.right).toBeLessThanOrEqual(dialogRect.right + 1);
+  expect(saveRect.right).toBeLessThanOrEqual(dialogRect.right + 1);
   expect(saveRect.width).toBeGreaterThan(20);
+  expect(headerRectBefore.top).toBeGreaterThanOrEqual(dialogRect.top - 1);
+  expect(footerRectBefore.bottom).toBeLessThanOrEqual(dialogRect.bottom + 1);
+
+  viewport!.scrollTop = viewport!.scrollHeight;
+  expect(viewport!.scrollTop).toBeGreaterThan(0);
+  expect(Math.abs(header!.getBoundingClientRect().top - headerRectBefore.top)).toBeLessThan(1);
+  expect(Math.abs(footer!.getBoundingClientRect().bottom - footerRectBefore.bottom)).toBeLessThan(
+    1,
+  );
 });
 
 it("isolates remote same-name models from local reasoning capabilities and clears environmentId when switching to local", async () => {
@@ -799,7 +832,7 @@ it("asks before removing a preset: Cancel keeps it, Remove deletes it with the d
   await expect.poll(() => document.activeElement?.hasAttribute("data-partner-row")).toBe(true);
 });
 
-it("removes the preset from inside its editor and returns to the list", async () => {
+it("removes the preset from inside its editor dialog and closes cleanly", async () => {
   await using fixture = await settingsFixture([preset, idle]);
   await fixture.mountPicker();
   await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
@@ -809,13 +842,18 @@ it("removes the preset from inside its editor and returns to the list", async ()
   await expect.element(page.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
   await page.getByRole("button", { name: "Confirm delete" }).click();
   await expect.poll(() => fixture.writes.length).toBe(1);
-  await expect.element(page.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
-  await expect.element(page.getByRole("radiogroup", { name: "Model partner" })).toBeInTheDocument();
-  // The button that asked went with the editor, so the list takes the focus once it is drawn.
-  await expect.poll(() => document.activeElement?.hasAttribute("data-partner-row")).toBe(true);
+  await expect
+    .poll(() => document.querySelector("[data-model-partner-editor-dialog='true']"))
+    .toBeNull();
+  await expect
+    .poll(() => document.activeElement?.getAttribute("data-chat-composer-model-partner"))
+    .toBe("true");
+  await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  await expect.element(page.getByRole("radio", { name: /^Night Shift/ })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("radio", { name: /^Idle/ })).toBeInTheDocument();
 });
 
-it("keeps the editor on its preset while its removal is out, then hands focus to the list", async () => {
+it("keeps the editor dialog open while its removal is out, then closes and restores focus", async () => {
   await using fixture = await settingsFixture([preset, idle]);
   const answer = fixture.holdReplies();
   await fixture.mountPicker();
@@ -824,16 +862,20 @@ it("keeps the editor on its preset while its removal is out, then hands focus to
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await page.getByRole("button", { name: "Confirm delete" }).click();
   await expect.poll(() => fixture.writes.length).toBe(1);
-  // Still on Night Shift: leaving for the list, where another preset could be opened, waits.
   await expect.element(page.getByText("Edit model partner")).toBeInTheDocument();
-  await expect.element(page.getByRole("button", { name: "Back" })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Confirm delete" })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Cancel", exact: true })).toBeDisabled();
 
   answer();
-  await expect.element(page.getByRole("radiogroup", { name: "Model partner" })).toBeInTheDocument();
-  await expect.poll(() => document.activeElement?.hasAttribute("data-partner-row")).toBe(true);
+  await expect
+    .poll(() => document.querySelector("[data-model-partner-editor-dialog='true']"))
+    .toBeNull();
+  await expect
+    .poll(() => document.activeElement?.getAttribute("data-chat-composer-model-partner"))
+    .toBe("true");
 });
 
-it("lets a removal answered after its picker closed leave the editor opened since alone", async () => {
+it("lets a removal answered after its editor closed leave the editor opened since alone", async () => {
   await using fixture = await settingsFixture([preset, idle]);
   const answer = fixture.holdReplies();
   await fixture.mountPicker();
@@ -842,10 +884,12 @@ it("lets a removal answered after its picker closed leave the editor opened sinc
   await page.getByRole("button", { name: "Delete", exact: true }).click();
   await page.getByRole("button", { name: "Confirm delete" }).click();
   await expect.poll(() => fixture.writes.length).toBe(1);
-  // The popover does not wait for it. Only once its exit is over is the picker shown anew.
+  // Closing the dialog early must not let the first removal close a later editor.
   await userEvent.keyboard("{Escape}");
   await expect
-    .poll(() => document.querySelector("[data-slot='popover-popup']"), { timeout: 5000 })
+    .poll(() => document.querySelector("[data-model-partner-editor-dialog='true']"), {
+      timeout: 5000,
+    })
     .toBeNull();
   await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
   await page.getByRole("button", { name: "Edit Idle" }).click();

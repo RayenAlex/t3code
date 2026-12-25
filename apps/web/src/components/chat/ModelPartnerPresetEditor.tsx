@@ -23,6 +23,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { DialogFooter, DialogPanel } from "../ui/dialog";
 import { Input } from "../ui/input";
 import { Label } from "../ui/label";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -108,6 +109,8 @@ export function ModelPartnerPresetEditor(props: {
   readonly environmentId?: EnvironmentId | null | undefined;
   /** Removes the preset being edited; a rejection keeps the form open for another try. */
   readonly onDelete?: (() => Promise<void>) | undefined;
+  /** In dialog mode, the body scrolls inside DialogPanel while actions stay pinned in DialogFooter. */
+  readonly layout?: "inline" | "dialog";
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -351,7 +354,8 @@ export function ModelPartnerPresetEditor(props: {
     );
   };
 
-  return (
+  const isDialog = props.layout === "dialog";
+  const formBody = (
     <div className="grid w-full min-w-0 grid-cols-1 gap-2.5" data-model-partner-editor="true">
       <div
         className="grid min-w-0 gap-0.5 rounded-md border border-border/60 bg-muted/40 px-2.5 py-2"
@@ -718,92 +722,100 @@ export function ModelPartnerPresetEditor(props: {
           </CollapsiblePanel>
         </Collapsible>
       </div>
-      <div className="grid min-w-0 gap-1">
-        <Label htmlFor={`${id}-name`}>{gt`Name`}</Label>
-        <Input
-          id={`${id}-name`}
-          size="sm"
-          value={nameEdited ? typedName : summary}
-          aria-invalid={nameTooLong || nameLength === 0}
-          placeholder={summary}
-          onChange={(event) => {
-            setTypedName(event.target.value);
-            setNameEdited(true);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
+      <div className={cn("grid min-w-0 grid-cols-1 gap-2.5", isDialog && "sm:grid-cols-2")}>
+        <div className="grid min-w-0 gap-1">
+          <Label htmlFor={`${id}-name`}>{gt`Name`}</Label>
+          <Input
+            id={`${id}-name`}
+            size="sm"
+            value={nameEdited ? typedName : summary}
+            aria-invalid={nameTooLong || nameLength === 0}
+            placeholder={summary}
+            onChange={(event) => {
+              setTypedName(event.target.value);
+              setNameEdited(true);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                submit();
+              }
+            }}
+          />
+        </div>
+        <div className="grid min-w-0 gap-1">
+          <Label htmlFor={`${id}-focus`}>{gt`Focus (optional)`}</Label>
+          <Input
+            id={`${id}-focus`}
+            size="sm"
+            value={focusNote}
+            maxLength={FOCUS_NOTE_MAX_LENGTH}
+            placeholder={gt`What the partner should watch for`}
+            onChange={(event) => setFocusNote(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                submit();
+              }
+            }}
+          />
+        </div>
       </div>
-      <div className="grid min-w-0 gap-1">
-        <Label htmlFor={`${id}-focus`}>{gt`Focus (optional)`}</Label>
-        <Input
-          id={`${id}-focus`}
+    </div>
+  );
+
+  const footerActions = confirmDelete ? (
+    // The footer asks only this until answered, so its own Cancel cannot be mistaken for it.
+    <>
+      <Button size="sm" variant="destructive" disabled={saving || deleting} onClick={remove}>
+        <T>Confirm delete</T>
+      </Button>
+      <Button
+        size="sm"
+        variant="ghost"
+        disabled={saving || deleting}
+        onClick={() => setConfirmDelete(false)}
+      >
+        <T>Cancel</T>
+      </Button>
+    </>
+  ) : (
+    <>
+      {props.initial !== null && props.onDelete !== undefined ? (
+        <Button
           size="sm"
-          value={focusNote}
-          maxLength={FOCUS_NOTE_MAX_LENGTH}
-          placeholder={gt`What the partner should watch for`}
-          onChange={(event) => setFocusNote(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
-      </div>
+          variant="ghost-destructive"
+          disabled={saving}
+          onClick={() => setConfirmDelete(true)}
+        >
+          <Trash2Icon />
+          <T>Delete</T>
+        </Button>
+      ) : null}
+      <span className={isDialog ? "hidden flex-1 sm:block" : "flex-1"} />
+      <Button size="sm" variant="ghost" disabled={saving || deleting} onClick={props.onCancel}>
+        <T>Cancel</T>
+      </Button>
+      <Button size="sm" disabled={!canSave} onClick={submit}>
+        {saving ? <T>Saving…</T> : props.initial === null ? <T>Create partner</T> : <T>Save</T>}
+      </Button>
+    </>
+  );
+
+  if (isDialog) {
+    return (
+      <>
+        <DialogPanel>{formBody}</DialogPanel>
+        <DialogFooter className="shrink-0 sm:items-center">{footerActions}</DialogFooter>
+      </>
+    );
+  }
+
+  return (
+    <div className="grid w-full min-w-0 grid-cols-1 gap-2.5">
+      {formBody}
       <div className="flex items-center gap-2 border-border/60 border-t pt-2.5">
-        {confirmDelete ? (
-          // The footer asks only this until answered, so its own Cancel cannot be mistaken for it.
-          <>
-            <Button size="sm" variant="destructive" disabled={saving || deleting} onClick={remove}>
-              <T>Confirm delete</T>
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={saving || deleting}
-              onClick={() => setConfirmDelete(false)}
-            >
-              <T>Cancel</T>
-            </Button>
-          </>
-        ) : (
-          <>
-            {props.initial !== null && props.onDelete !== undefined ? (
-              <Button
-                size="sm"
-                variant="ghost-destructive"
-                disabled={saving}
-                onClick={() => setConfirmDelete(true)}
-              >
-                <Trash2Icon />
-                <T>Delete</T>
-              </Button>
-            ) : null}
-            <span className="flex-1" />
-            <Button
-              size="sm"
-              variant="ghost"
-              disabled={saving || deleting}
-              onClick={props.onCancel}
-            >
-              <T>Cancel</T>
-            </Button>
-            <Button size="sm" disabled={!canSave} onClick={submit}>
-              {saving ? (
-                <T>Saving…</T>
-              ) : props.initial === null ? (
-                <T>Create partner</T>
-              ) : (
-                <T>Save</T>
-              )}
-            </Button>
-          </>
-        )}
+        {footerActions}
       </div>
     </div>
   );
