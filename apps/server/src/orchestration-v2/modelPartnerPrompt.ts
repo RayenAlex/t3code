@@ -20,6 +20,12 @@ import {
   type ModelPartnerUnavailableReason,
   type ModelPartnerUnverifiedRole,
 } from "@t3tools/shared/model";
+import {
+  fallbackPromptTarget,
+  fallbackPromptTargetJson,
+  modelPartnerUnavailableImplementRule,
+  modelPartnerUnavailablePolicyNote,
+} from "./modelPartnerUnavailablePolicyPrompt.ts";
 
 // Leaves room under the handoff budget for three model targets and a full-width focus note.
 const MODEL_PARTNER_CONTEXT_MAX_BYTES = 1_800;
@@ -144,10 +150,11 @@ function delegateTarget(
 function unavailableTargetLine(
   target: Extract<ModelPartnerRoleTarget, { readonly kind: "model" }>,
   missing: ModelPartnerMissingRole,
+  advice = "do not delegate or substitute",
 ): string {
   const reason =
     missing.reason === undefined ? "unavailable" : UNAVAILABLE_REASON_SUMMARY[missing.reason];
-  return `UNAVAILABLE (${reason}) for ${delegateTarget(target)}; do not delegate or substitute`;
+  return `UNAVAILABLE (${reason}) for ${delegateTarget(target)}; ${advice}`;
 }
 
 function formatPlannerLine(
@@ -164,9 +171,18 @@ function formatImplementerLine(
   policy: ModelPartnerImplementationPolicy,
   missing: ModelPartnerMissingRole | undefined,
   planMode: boolean,
+  unavailablePolicy?: "pause" | "wait" | "lead" | "fallback",
 ): string {
   if (implementer.kind === "lead") return "- Implementer: current lead model";
-  if (missing !== undefined) return `- Implementer: ${unavailableTargetLine(implementer, missing)}`;
+  if (missing !== undefined) {
+    const advice =
+      unavailablePolicy === "fallback" ||
+      unavailablePolicy === "lead" ||
+      unavailablePolicy === "wait"
+        ? `apply ${unavailablePolicy} policy below`
+        : undefined;
+    return `- Implementer: ${unavailableTargetLine(implementer, missing, advice)}`;
+  }
   if (planMode) {
     return `- Implementer: ${delegateTarget(implementer)} [policy: ${policy}; inactive in plan mode]`;
   }
@@ -236,6 +252,9 @@ function reviewBudgetNotes(budget: ResolvedModelPartnerPolicy): {
     conduct: conduct.length === 0 ? undefined : `; ${conduct.join("; ")}`,
   };
 }
+
+const PROTOTYPE_VISUAL_NOTE =
+  "Prototype check: missing sections or dead/clipped controls block; major layout change needs reason; small spacing/type diffs are minor; report prototypeReview via t3_partner_task.";
 
 type Rules = ReadonlyArray<string>;
 
@@ -328,15 +347,24 @@ export function buildModelPartnerTurnContext(input: {
       : []),
   ];
 
+  const promptFallback = fallbackPromptTarget(partner);
   const settings = [
     "- Lead: current model (owns requirements, prototypes, decisions, acceptance)",
     formatPlannerLine(planner, plannerMissing),
-    formatImplementerLine(implementer, policy, implementerMissing, planMode),
+    formatImplementerLine(
+      implementer,
+      policy,
+      implementerMissing,
+      planMode,
+      budget.unavailablePolicy,
+    ),
     formatReviewerLine(reviewer, reviewerMissing, planMode),
     ...(activeUnverifiedRoles.length === 0
       ? []
       : [
-          `- Remote catalog unverified (${activeUnverifiedRoles.join(", ")}): check orchestrator_capabilities before delegating; do not substitute if unavailable.`,
+          promptFallback !== null
+            ? `- Remote catalog unverified (${activeUnverifiedRoles.join(", ")}): check orchestrator_capabilities before delegating; if implementer limited, apply the fallback rule below.`
+            : `- Remote catalog unverified (${activeUnverifiedRoles.join(", ")}): check orchestrator_capabilities before delegating; do not substitute if unavailable.`,
         ]),
   ];
   const render = (preset: string, focus: string, rules: Rules) =>
@@ -394,11 +422,14 @@ export function buildModelPartnerTurnContext(input: {
       implementer.kind === "lead"
         ? "Implement: Lead edits directly."
         : implementerMissing !== undefined
-          ? policy === "always"
-            ? "Implement (always): Implementer is unavailable; do not delegate or substitute; inform the user and stop/wait unless explicitly overridden."
-            : policy === "smart"
-              ? "Implement (smart): Lead edits located local work; for larger work do not delegate or substitute; report Implementer unavailable and stop/wait."
-              : "Implement (manual): Lead edits directly by default; if asked to delegate, report Implementer unavailable instead of substituting."
+          ? modelPartnerUnavailableImplementRule(
+              partner,
+              policy === "always"
+                ? "Implement (always): Implementer is unavailable; do not delegate or substitute; inform the user and stop/wait unless explicitly overridden."
+                : policy === "smart"
+                  ? "Implement (smart): Lead edits located local work; for larger work do not delegate or substitute; report Implementer unavailable and stop/wait."
+                  : "Implement (manual): Lead edits directly by default; if asked to delegate, report Implementer unavailable instead of substituting.",
+            )
           : policy === "smart"
             ? "Implement (smart): Lead edits diagnosed small fixes, UI/copy tweaks, residuals; delegate bounded work with clear acceptance; continuations keep implementer."
             : policy === "always"
@@ -416,11 +447,18 @@ export function buildModelPartnerTurnContext(input: {
               (partner.maxFixRounds === 0
                 ? "report blocking findings only (0 fix rounds)."
                 : `send blockers to responsible implementer (max ${partner.maxFixRounds} rounds); Lead may close tiny residuals unless pinned.`);
+    const fallbackRule =
+      promptFallback !== null
+        ? `On implementer limit/unavailable (fallback): delegate with role="implementation" to target=${fallbackPromptTargetJson(promptFallback)} in place of the implementer, and report that the fallback model was used.`
+        : null;
     rules = [
       planRule,
       implementRule,
+      ...(fallbackRule !== null ? [fallbackRule] : []),
       reviewRule,
-      "Override: user instructions win; never substitute an unavailable role; report it and stop/wait if needed.",
+      promptFallback !== null
+        ? "Override: user instructions win; implementer fallback per policy allowed; never substitute review or other roles."
+        : "Override: user instructions win; never substitute an unavailable role; report it and stop/wait if needed.",
     ];
     // A partner with no role to delegate to has no marker a delegation could pass.
     const markerNote = settings.some((line) => line.includes("delegate_task("))
@@ -444,16 +482,24 @@ export function buildModelPartnerTurnContext(input: {
       budget.planningPolicy === "smart"
         ? "Fixes that keep failing and cross-module, migration or permission work warrant it too."
         : undefined;
+    const unavailableNote = modelPartnerUnavailablePolicyNote(partner);
+    const prototypeVisualNote = budget.reviewDimensions.includes("visual")
+      ? PROTOTYPE_VISUAL_NOTE
+      : undefined;
     const notes: ReadonlyArray<OptionalNote | undefined> = [
       // What a turn can least do without comes first: long model ids leave less room than all of
       // these need, so they drop in this order rather than the name and focus note, or the turn.
       planExtraNote === undefined ? undefined : { at: 0, kind: "sentence", text: planExtraNote },
       dimensionNote === undefined ? undefined : { at: 2, kind: "clauses", text: dimensionNote },
+      prototypeVisualNote === undefined
+        ? undefined
+        : { at: 2, kind: "sentence", text: prototypeVisualNote },
       markerNote === undefined ? undefined : { at: 0, kind: "rule", text: markerNote },
       reviewNotes.conduct === undefined
         ? undefined
         : { at: 2, kind: "clauses", text: reviewNotes.conduct },
       preferenceNote === undefined ? undefined : { at: 1, kind: "sentence", text: preferenceNote },
+      unavailableNote === "" ? undefined : { at: 1, kind: "sentence", text: unavailableNote },
       reviewNotes.enforced === undefined
         ? undefined
         : { at: 2, kind: "clauses", text: reviewNotes.enforced },

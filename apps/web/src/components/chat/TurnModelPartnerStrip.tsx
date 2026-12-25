@@ -6,6 +6,7 @@ import type {
   ModelPartnerEvidenceLevel,
   ModelPartnerEvidenceSource,
   ModelPartnerInterventionAction,
+  ModelPartnerPrototypeVerdict,
 } from "@t3tools/contracts/modelPartner";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MessageResolver } from "~/i18n/messages";
@@ -115,6 +116,13 @@ const EVIDENCE_LEVEL_SHORT_LABELS: Record<ModelPartnerEvidenceLevel, string | Ms
   L4: msg("L4 e2e"),
 };
 
+const PROTOTYPE_VERDICT_LABELS: Record<ModelPartnerPrototypeVerdict, string | Msg> = {
+  match: msg("Prototype match"),
+  minor_diff: msg("Minor prototype differences"),
+  major_mismatch: msg("Prototype mismatch"),
+  unverified: msg("Prototype not compared"),
+};
+
 /** What the partner's acceptance list and its latest review evidence say, never masking open work. */
 function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcceptanceSnapshot }) {
   const m = useMessages();
@@ -199,6 +207,36 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
           {openBlockers.map((finding) => finding.summary).join("; ")}
         </div>
       ) : null}
+      {acceptance.prototypeReview === undefined ? null : (
+        <div
+          className="grid min-w-0 gap-0.5 border-t border-border/40 pt-1"
+          data-partner-prototype-verdict={acceptance.prototypeReview.verdict}
+        >
+          <span
+            className={
+              acceptance.prototypeReview.verdict === "major_mismatch"
+                ? "font-medium text-warning-foreground"
+                : "text-foreground/80"
+            }
+          >
+            {m(PROTOTYPE_VERDICT_LABELS[acceptance.prototypeReview.verdict])}
+          </span>
+          {acceptance.prototypeReview.mismatches.length > 0 ? (
+            <ul className="grid min-w-0 gap-0.5 text-2xs text-muted-foreground">
+              {acceptance.prototypeReview.mismatches.slice(0, 3).map((mismatch) => (
+                <li
+                  key={`${mismatch.blocking}:${mismatch.description}`}
+                  className={
+                    mismatch.blocking ? "min-w-0 truncate font-medium" : "min-w-0 truncate"
+                  }
+                >
+                  {mismatch.blocking ? `• ${mismatch.description}` : mismatch.description}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

@@ -1272,5 +1272,110 @@ describe("ModelPartnerTaskService", () => {
         }).pipe(Effect.provide(serviceLayer(history)));
       },
     );
+
+    it.effect(
+      "counts a fallback model's implementation delegations under the implementer fix budget, never as review",
+      () => {
+        const { thread, run, history } = singleRun();
+        const fallbackTarget: ModelPartnerRoleTarget = {
+          kind: "model",
+          selection: { instanceId: codex, model: "gpt-5.4-fallback" },
+        };
+        const binding = partner({
+          maxFixRounds: 1,
+          policy: { unavailablePolicy: "fallback", fallbackTarget },
+        });
+        const { reserve, review } = caller(thread, history, run, binding);
+        const reserveFallback = (input: Partial<ReserveInput> = {}) =>
+          reserve({ target: fallbackTarget, ...input });
+        return Effect.gen(function* () {
+          // A review delegated to the fallback model is not the partner's reviewer.
+          const notReview = yield* reserveFallback({ role: "review" });
+          assert.isUndefined(notReview);
+
+          const first = yield* reserveFallback();
+          assert.strictEqual(first?.purpose, "implement");
+          yield* confirmed("node:fallback-first")(first);
+          const [afterFirst] = yield* stored(thread);
+          assert.include(afterFirst, { reviewUsed: 0, implementerFixUsed: 0 });
+          const firstEntry = Object.values(afterFirst?.entries ?? {}).find(
+            (entry) => entry.taskId === "node:fallback-first",
+          );
+          assert.include(firstEntry, { purpose: "implement", state: "accepted" });
+
+          yield* review().pipe(Effect.flatMap(confirmed("node:review")));
+          const fix = yield* reserveFallback();
+          assert.strictEqual(fix?.purpose, "implementer_fix");
+          yield* confirmed("node:fallback-fix")(fix);
+          exhausted(yield* reserveFallback().pipe(Effect.flip), "implementer_fix", 1, 1);
+          const [task] = yield* stored(thread);
+          assert.include(task, { reviewUsed: 1, implementerFixUsed: 1 });
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "ignores fallbackTarget for implementation unless unavailablePolicy is fallback on a model target",
+      () => {
+        const { thread, run, history } = singleRun();
+        const fallbackTarget: ModelPartnerRoleTarget = {
+          kind: "model",
+          selection: { instanceId: codex, model: "gpt-5.4-fallback" },
+        };
+        return Effect.gen(function* () {
+          let call = 0;
+          for (const unavailablePolicy of ["pause", "wait", "lead"] as const) {
+            const { reserve } = caller(
+              thread,
+              history,
+              run,
+              partner({ maxFixRounds: 1, policy: { unavailablePolicy, fallbackTarget } }),
+            );
+            assert.isUndefined(
+              yield* reserve({
+                role: "implementation",
+                target: fallbackTarget,
+                entryKey: `ignored-${(call += 1)}`,
+              }),
+            );
+          }
+          const unsetPolicy = caller(
+            thread,
+            history,
+            run,
+            partner({ maxFixRounds: 1, policy: { fallbackTarget } }),
+          );
+          assert.isUndefined(
+            yield* unsetPolicy.reserve({
+              role: "implementation",
+              target: fallbackTarget,
+              entryKey: `ignored-${(call += 1)}`,
+            }),
+          );
+          // A `lead` fallback target matching the lead's own model is not an implementer role either.
+          const leadFallback = caller(
+            thread,
+            history,
+            run,
+            partner({
+              maxFixRounds: 1,
+              policy: {
+                unavailablePolicy: "fallback",
+                fallbackTarget: { kind: "lead" },
+              },
+            }),
+          );
+          assert.isUndefined(
+            yield* leadFallback.reserve({
+              role: "implementation",
+              target: { kind: "lead" },
+              entryKey: `ignored-${(call += 1)}`,
+            }),
+          );
+          const tasks = yield* stored(thread);
+          assert.strictEqual(tasks.length, 0);
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
   });
 });

@@ -9,9 +9,13 @@ import {
   mergeDraftItems,
   mergeFindings,
   readFinding,
+  readPrototypeReview,
 } from "./ModelPartnerAcceptanceRules.ts";
 
-import type { ModelPartnerAcceptanceItem } from "@t3tools/contracts/modelPartner";
+import type {
+  ModelPartnerAcceptanceItem,
+  ModelPartnerPrototypeReview,
+} from "@t3tools/contracts/modelPartner";
 
 const item = (overrides: Partial<ModelPartnerAcceptanceItem> & { readonly id: string }) => ({
   text: `Check ${overrides.id}`,
@@ -193,6 +197,86 @@ describe("model partner acceptance rules", () => {
         updatedAt: "2026-12-25T00:00:00.000Z",
       }),
     ).toBeNull();
+  });
+
+  it("gates independent review on prototype verdict and blocking mismatches when given", () => {
+    const pass = item({ id: "R1", status: "pass", evidenceLevel: "L1" });
+    const base = {
+      reviewer,
+      reviewVerdict: "pass" as const,
+      findings: [],
+      items: [pass],
+    };
+    const proto = (
+      verdict: ModelPartnerPrototypeReview["verdict"],
+      mismatches: ReadonlyArray<{ blocking: boolean; description: string }> = [],
+    ): ModelPartnerPrototypeReview => ({
+      verdict,
+      mismatches: [...mismatches],
+      checkedAt: "2026-12-25T00:00:00.000Z",
+    });
+
+    expect(computeIndependentReviewPassed(base)).toBe(true);
+    expect(computeIndependentReviewPassed({ ...base, prototypeReview: proto("match") })).toBe(true);
+    expect(
+      computeIndependentReviewPassed({
+        ...base,
+        prototypeReview: proto("minor_diff", [
+          { blocking: false, description: "4px spacing difference" },
+        ]),
+      }),
+    ).toBe(true);
+    expect(
+      computeIndependentReviewPassed({
+        ...base,
+        prototypeReview: proto("minor_diff", [{ blocking: true, description: "Clipped button" }]),
+      }),
+    ).toBe(false);
+    expect(
+      computeIndependentReviewPassed({
+        ...base,
+        prototypeReview: proto("match", [{ blocking: true, description: "Missing control" }]),
+      }),
+    ).toBe(false);
+    expect(
+      computeIndependentReviewPassed({ ...base, prototypeReview: proto("major_mismatch") }),
+    ).toBe(false);
+    expect(computeIndependentReviewPassed({ ...base, prototypeReview: proto("unverified") })).toBe(
+      false,
+    );
+  });
+
+  it("clips prototype mismatch and note text safely and refuses blank descriptions", () => {
+    const mixed = readPrototypeReview(
+      {
+        verdict: "minor_diff",
+        mismatches: [{ blocking: true, description: "a".repeat(299) + "😀" }],
+        note: "n".repeat(320),
+      },
+      "2026-12-25T01:02:03.000Z",
+    );
+    expect(mixed.ok).toBe(true);
+    if (!mixed.ok) return;
+    expect(mixed.shortened).toBe(true);
+    expect(mixed.review.checkedAt).toBe("2026-12-25T01:02:03.000Z");
+    expect(mixed.review.mismatches[0]?.description).toBe("a".repeat(299));
+    expect(mixed.review.mismatches[0]?.blocking).toBe(true);
+    expect(mixed.review.note).toBe("n".repeat(300));
+
+    const emojis = readPrototypeReview(
+      {
+        verdict: "major_mismatch",
+        mismatches: [{ blocking: false, description: "😀".repeat(200) }],
+      },
+      "2026-12-25T01:02:03.000Z",
+    );
+    expect(emojis.ok && emojis.review.mismatches[0]?.description.length).toBe(300);
+
+    const blank = readPrototypeReview(
+      { verdict: "match", mismatches: [{ blocking: false, description: "   " }] },
+      "2026-12-25T01:02:03.000Z",
+    );
+    expect(blank.ok).toBe(false);
   });
 
   it("recognizes only a local task the server started as the partner's review", () => {

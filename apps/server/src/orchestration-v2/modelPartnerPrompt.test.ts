@@ -647,6 +647,30 @@ describe("model partner turn context", () => {
     expect(contextOf({})).not.toContain("t3_partner_task");
   });
 
+  it("adds the prototype visual grading note only when review dimensions include visual", () => {
+    const grading =
+      "Prototype check: missing sections or dead/clipped controls block; major layout change needs reason; small spacing/type diffs are minor; report prototypeReview via t3_partner_task.";
+    expect(grading.length).toBeLessThanOrEqual(230);
+    const withVisual = contextOf({
+      thread: {
+        ...ownThread,
+        modelPartner: {
+          ...partner,
+          policy: { reviewDimensions: ["code", "visual"] },
+        },
+      },
+    });
+    expect(withVisual).toContain("review dimensions: code/visual");
+    expect(withVisual).toContain(grading);
+    expect(byteLength(withVisual)).toBeLessThanOrEqual(1_800);
+
+    const defaultDims = contextOf({
+      thread: { ...ownThread, modelPartner: { ...partner, policy: {} } },
+    });
+    expect(defaultDims).not.toContain("prototypeReview");
+    expect(contextOf({})).not.toContain("prototypeReview");
+  });
+
   it("keeps a turn with three remote roles and a full policy within 1,800 bytes", () => {
     const remote = (prefix: string): ModelPartnerRoleTarget => ({
       kind: "model",

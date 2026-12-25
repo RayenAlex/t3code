@@ -247,7 +247,11 @@ function modelPartnerPoliciesEqual(
     a.maxReviewRounds === b.maxReviewRounds &&
     a.maxStalledRounds === b.maxStalledRounds &&
     a.reviewDimensions.length === b.reviewDimensions.length &&
-    a.reviewDimensions.every((dimension, index) => dimension === b.reviewDimensions[index])
+    a.reviewDimensions.every((dimension, index) => dimension === b.reviewDimensions[index]) &&
+    a.unavailablePolicy === b.unavailablePolicy &&
+    (a.fallbackTarget === null || b.fallbackTarget === null
+      ? a.fallbackTarget === b.fallbackTarget
+      : modelPartnerRoleTargetsEqual(a.fallbackTarget, b.fallbackTarget))
   );
 }
 

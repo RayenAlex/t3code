@@ -6,7 +6,10 @@ import {
   ModelPartnerAcceptanceItem,
   ModelPartnerAcceptanceSnapshot,
   ModelPartnerFindingItem,
+  ModelPartnerPrototypeReview,
   type ModelPartnerEvidenceLevel,
+  type ModelPartnerPrototypeMismatch,
+  type ModelPartnerPrototypeReviewInput,
   type ModelPartnerRoleTarget,
 } from "@t3tools/contracts/modelPartner";
 import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
@@ -28,6 +31,7 @@ export const MAX_ACCEPTANCE_FINDINGS = 60;
 const isAcceptanceItem = Schema.is(ModelPartnerAcceptanceItem);
 const isFindingItem = Schema.is(ModelPartnerFindingItem);
 const isSnapshot = Schema.is(ModelPartnerAcceptanceSnapshot);
+const isPrototypeReview = Schema.is(ModelPartnerPrototypeReview);
 
 /** A pass needs evidence of the level the item asks for; none or L0 never passes. */
 export function applyEvidenceGate(
@@ -167,13 +171,61 @@ export function mergeFindings(
       });
 }
 
+/** A prototype comparison clipped to 300 UTF-16 units without dropping or splitting a mismatch. */
+export function readPrototypeReview(
+  input: ModelPartnerPrototypeReviewInput,
+  checkedAt: string,
+):
+  | {
+      readonly ok: true;
+      readonly review: ModelPartnerPrototypeReview;
+      readonly shortened: boolean;
+    }
+  | { readonly ok: false; readonly message: string } {
+  let shortened = false;
+  const clip = (text: string): string => {
+    let clipped = text.slice(0, 300);
+    if (/[\uD800-\uDBFF]$/.test(clipped)) clipped = clipped.slice(0, -1);
+    return clipped.trim();
+  };
+  const mismatches: Array<ModelPartnerPrototypeMismatch> = [];
+  for (const mismatch of input.mismatches) {
+    const description = clip(mismatch.description);
+    if (description === "") {
+      return {
+        ok: false,
+        message: "Each prototype mismatch needs a non-empty description (at most 300 characters).",
+      };
+    }
+    if (description !== mismatch.description) shortened = true;
+    mismatches.push({ blocking: mismatch.blocking, description });
+  }
+  const note = input.note === undefined ? undefined : clip(input.note);
+  if (input.note !== undefined && note !== input.note) shortened = true;
+  const review: ModelPartnerPrototypeReview = {
+    verdict: input.verdict,
+    mismatches,
+    ...(note === undefined || note === "" ? {} : { note }),
+    checkedAt,
+  };
+  return isPrototypeReview(review)
+    ? { ok: true, review, shortened }
+    : { ok: false, message: "Invalid prototype review." };
+}
+
 /** True only when an independent model reviewer passed the whole list with nothing blocking left. */
 export function computeIndependentReviewPassed(input: {
   readonly reviewer: ModelPartnerRoleTarget | null;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly items: ReadonlyArray<ModelPartnerAcceptanceItem>;
+  readonly prototypeReview?: ModelPartnerPrototypeReview | undefined;
 }): boolean {
+  const prototype = input.prototypeReview;
+  const prototypePassed =
+    prototype === undefined ||
+    ((prototype.verdict === "match" || prototype.verdict === "minor_diff") &&
+      !prototype.mismatches.some((mismatch) => mismatch.blocking));
   return (
     input.reviewer?.kind === "model" &&
     input.reviewVerdict === "pass" &&
@@ -181,7 +233,8 @@ export function computeIndependentReviewPassed(input: {
       (finding) => finding.severity === "blocking" && finding.status === "open",
     ) &&
     input.items.length > 0 &&
-    input.items.every((item) => item.status === "pass")
+    input.items.every((item) => item.status === "pass") &&
+    prototypePassed
   );
 }
 
@@ -191,6 +244,7 @@ export function buildSnapshot(input: {
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
   readonly prototypeNote: string | undefined;
+  readonly prototypeReview?: ModelPartnerPrototypeReview | undefined;
   readonly reviewer: ModelPartnerRoleTarget | null;
   readonly updatedAt: string;
 }): ModelPartnerAcceptanceSnapshot | null {
@@ -202,9 +256,11 @@ export function buildSnapshot(input: {
       reviewVerdict: input.reviewVerdict,
       findings: input.findings,
       items: input.items,
+      ...(input.prototypeReview === undefined ? {} : { prototypeReview: input.prototypeReview }),
     }),
     ...(input.reviewVerdict === undefined ? {} : { reviewVerdict: input.reviewVerdict }),
     ...(input.prototypeNote === undefined ? {} : { prototypeNote: input.prototypeNote }),
+    ...(input.prototypeReview === undefined ? {} : { prototypeReview: input.prototypeReview }),
     updatedAt: input.updatedAt,
   };
   return isSnapshot(snapshot) ? snapshot : null;

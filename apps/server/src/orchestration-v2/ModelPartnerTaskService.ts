@@ -173,7 +173,14 @@ function matchModelPartnerDelegation(input: {
       : undefined;
   }
   if (input.role === "implementation") {
-    return partner.implementer.kind === "model" && matches(partner.implementer)
+    if (partner.implementer.kind === "model" && matches(partner.implementer)) {
+      return "implementation";
+    }
+    // A fallback model stands in for the implementer only; it never counts as the reviewer.
+    const policy = resolveModelPartnerPolicy(partner);
+    return policy.unavailablePolicy === "fallback" &&
+      policy.fallbackTarget?.kind === "model" &&
+      matches(policy.fallbackTarget)
       ? "implementation"
       : undefined;
   }

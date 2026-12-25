@@ -299,6 +299,8 @@ describe("ModelPartnerPolicy", () => {
       maxReviewRounds: null,
       maxStalledRounds: null,
       reviewDimensions: ["code", "requirements"],
+      unavailablePolicy: "pause",
+      fallbackTarget: null,
     });
   });
 
@@ -309,6 +311,8 @@ describe("ModelPartnerPolicy", () => {
     expect(resolveModelPartnerPolicy(binding)).toEqual({
       ...RECOMMENDED_MODEL_PARTNER_POLICY,
       reviewDimensions: ["code", "requirements"],
+      unavailablePolicy: "pause",
+      fallbackTarget: null,
     });
   });
 

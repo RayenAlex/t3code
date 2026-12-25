@@ -8,6 +8,7 @@ import {
   type ModelPartnerPlanningPolicy,
   type ModelPartnerReviewTrigger,
   type ModelPartnerRoleTarget,
+  type ModelPartnerUnavailablePolicy,
   resolveModelPartnerImplementationPolicy,
   resolveModelPartnerPlanner,
   type ThreadModelPartnerBinding,
@@ -15,7 +16,7 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { T, useGT, useMessages } from "gt-react";
+import { msg, T, useGT, useMessages } from "gt-react";
 import { ChevronDownIcon, TriangleAlertIcon, Trash2Icon } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 
@@ -40,6 +41,7 @@ import {
   MODEL_PARTNER_REVIEW_ROUND_CHOICES,
   MODEL_PARTNER_REVIEW_TRIGGER_LABELS,
   MODEL_PARTNER_STALLED_ROUND_CHOICES,
+  MODEL_PARTNER_UNAVAILABLE_POLICY_LABELS,
   type ModelPartnerCatalog,
   type ModelPartnerPolicyForm,
   type ModelPartnerPolicyLimit,
@@ -75,6 +77,12 @@ const EXECUTION_PREFERENCES: ReadonlyArray<ModelPartnerExecutionPreference> = [
   "speed",
   "balanced",
   "quota",
+];
+const UNAVAILABLE_POLICIES: ReadonlyArray<ModelPartnerUnavailablePolicy> = [
+  "pause",
+  "wait",
+  "lead",
+  "fallback",
 ];
 const REVIEW_TRIGGERS: ReadonlyArray<ModelPartnerReviewTrigger> = [
   "on-code-change",
@@ -140,7 +148,15 @@ export function ModelPartnerPresetEditor(props: {
   const name = (nameEdited ? typedName : summary).trim();
   const nameLength = Array.from(name).length;
   const nameTooLong = nameLength > NAME_MAX_LENGTH;
-  const canSave = nameLength > 0 && !nameTooLong && !saving && !deleting && !confirmDelete;
+  const fallbackTargetMissing =
+    policyForm.unavailablePolicy === "fallback" && policyForm.fallbackTarget?.kind !== "model";
+  const canSave =
+    nameLength > 0 &&
+    !nameTooLong &&
+    !saving &&
+    !deleting &&
+    !confirmDelete &&
+    !fallbackTargetMissing;
   const sameModelWarning = checkModelPartnerAvailability({
     partner: { planner, implementer, reviewer },
     availableInstances: NO_INSTANCES,
@@ -625,6 +641,63 @@ export function ModelPartnerPresetEditor(props: {
                   </T>
                 ),
               })}
+              <div
+                className="grid min-w-0 gap-1"
+                data-model-partner-policy-choice="unavailablePolicy"
+              >
+                <Label id={`${id}-unavailable-policy-label`}>{gt`Model unavailable policy`}</Label>
+                <Select
+                  value={policyForm.unavailablePolicy}
+                  onValueChange={(value) => {
+                    const picked = UNAVAILABLE_POLICIES.find((policy) => policy === value);
+                    if (picked !== undefined) {
+                      setPolicyForm({ ...policyForm, unavailablePolicy: picked });
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    id={`${id}-unavailable-policy`}
+                    size="sm"
+                    className="w-full min-w-0"
+                    aria-labelledby={`${id}-unavailable-policy-label`}
+                  >
+                    <SelectValue>
+                      {() =>
+                        m(MODEL_PARTNER_UNAVAILABLE_POLICY_LABELS[policyForm.unavailablePolicy])
+                      }
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectPopup align="start" alignItemWithTrigger={false}>
+                    {UNAVAILABLE_POLICIES.map((policy) => (
+                      <SelectItem key={policy} value={policy}>
+                        {m(MODEL_PARTNER_UNAVAILABLE_POLICY_LABELS[policy])}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                <p className="text-2xs leading-snug text-muted-foreground">
+                  {m(msg("Policy when a role's model hits a limit or is unavailable."))}
+                </p>
+              </div>
+              {policyForm.unavailablePolicy === "fallback"
+                ? roleSection({
+                    label: gt`Fallback target`,
+                    field: "fallbackTarget",
+                    value: policyForm.fallbackTarget,
+                    initialRemote: modelPartnerRemoteTarget(policyForm.fallbackTarget),
+                    allowNone: true,
+                    onChange: (target) =>
+                      setPolicyForm({
+                        ...policyForm,
+                        fallbackTarget: target?.kind === "model" ? target : null,
+                      }),
+                    children: fallbackTargetMissing ? (
+                      <p className="text-2xs leading-snug text-muted-foreground">
+                        {m(msg("Pick a fallback model to enable fallback."))}
+                      </p>
+                    ) : undefined,
+                  })
+                : null}
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   size="xs"

@@ -5,6 +5,7 @@ import {
   type ModelPartnerAcceptanceSnapshot,
   type ModelPartnerEvidenceSource,
   type ModelPartnerFindingItem,
+  type ModelPartnerPrototypeReview,
   type ModelPartnerRoleTarget,
 } from "@t3tools/contracts/modelPartner";
 import * as DateTime from "effect/DateTime";
@@ -16,6 +17,7 @@ import {
   mergeDraftItems,
   mergeFindings,
   readFinding,
+  readPrototypeReview,
 } from "./ModelPartnerAcceptanceRules.ts";
 
 interface SnapshotFields {
@@ -23,6 +25,7 @@ interface SnapshotFields {
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
   readonly prototypeNote: string | undefined;
+  readonly prototypeReview: ModelPartnerPrototypeReview | undefined;
   readonly reviewer: ModelPartnerRoleTarget | null;
 }
 
@@ -62,6 +65,10 @@ export const setAcceptance = Effect.fn("ModelPartnerAcceptance.setAcceptance")(f
     notes,
   });
   if (!merged.ok) return yield* refusal(merged.message);
+  const prototypeNote = orKept(input.prototypeNote, current?.prototypeNote);
+  // A new prototype reference invalidates the earlier comparison against the old one.
+  const prototypeReview =
+    prototypeNote === current?.prototypeNote ? current?.prototypeReview : undefined;
   return {
     notes,
     snapshot: yield* assemble({
@@ -69,7 +76,8 @@ export const setAcceptance = Effect.fn("ModelPartnerAcceptance.setAcceptance")(f
       findings: current?.findings ?? [],
       // The Lead changed the list: an earlier review pass no longer applies to it.
       reviewVerdict: undefined,
-      prototypeNote: orKept(input.prototypeNote, current?.prototypeNote),
+      prototypeNote,
+      prototypeReview,
       reviewer,
     }),
   };
@@ -120,6 +128,7 @@ export const recordEvidence = Effect.fn("ModelPartnerAcceptance.recordEvidence")
       // Evidence the Lead recorded itself is not the reviewer's pass; the reviewer must confirm again.
       reviewVerdict: undefined,
       prototypeNote: current.prototypeNote,
+      prototypeReview: current.prototypeReview,
       reviewer,
     }),
   };
@@ -179,13 +188,28 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
   } else {
     notes.push("No findings list given; existing findings are unchanged.");
   }
+  const nextPrototypeNote = orKept(input.prototypeNote, current.prototypeNote);
+  if (input.prototypeReview === undefined && nextPrototypeNote !== current.prototypeNote) {
+    return yield* refusal("Changing prototypeNote requires a matching prototypeReview.");
+  }
+  let nextPrototypeReview = current.prototypeReview;
+  if (input.prototypeReview !== undefined) {
+    const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    const parsed = readPrototypeReview(input.prototypeReview, checkedAt);
+    if (!parsed.ok) return yield* refusal(parsed.message);
+    if (parsed.shortened) {
+      notes.push("Long prototype review text was shortened to fit 300 characters and kept.");
+    }
+    nextPrototypeReview = parsed.review;
+  }
   return {
     notes,
     snapshot: yield* assemble({
       items,
       findings: nextFindings,
       reviewVerdict: verdict,
-      prototypeNote: orKept(input.prototypeNote, current.prototypeNote),
+      prototypeNote: nextPrototypeNote,
+      prototypeReview: nextPrototypeReview,
       reviewer,
     }),
   };

@@ -309,6 +309,93 @@ it("hides the acceptance block when no review task carries a snapshot", async ()
   expect(document.querySelector('[data-partner-acceptance="true"]')).toBeNull();
 });
 
+it("shows a prototype mismatch with its differences instead of an independent pass", async () => {
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+        acceptance: {
+          items: [
+            {
+              id: "R1",
+              text: "Delete button works",
+              origin: "user",
+              requiredLevel: "L3",
+              status: "pass",
+              evidenceLevel: "L3",
+              evidenceSource: "reviewer_self",
+            },
+          ],
+          findings: [],
+          independentReviewPassed: false,
+          reviewVerdict: "pass",
+          prototypeReview: {
+            verdict: "major_mismatch",
+            mismatches: [{ blocking: true, description: "Delete button missing" }],
+            checkedAt: "2026-12-25T07:00:00.000Z",
+          },
+          updatedAt: "2026-12-25T07:00:00.000Z",
+        },
+      },
+    }),
+  );
+
+  await expect.element(screen.getByText("Prototype mismatch")).toBeInTheDocument();
+  await expect.element(screen.getByText(/Delete button missing/)).toBeInTheDocument();
+  await expect.element(screen.getByText("Independent review passed")).not.toBeInTheDocument();
+  expect(
+    document.querySelector('[data-partner-prototype-verdict="major_mismatch"]'),
+  ).not.toBeNull();
+});
+
+it("shows Prototype match when the prototype matches and review passed, and hides when absent", async () => {
+  const baseAcceptance = {
+    items: [
+      {
+        id: "R1",
+        text: "Delete button works",
+        origin: "user" as const,
+        requiredLevel: "L3" as const,
+        status: "pass" as const,
+        evidenceLevel: "L3" as const,
+        evidenceSource: "reviewer_self" as const,
+      },
+    ],
+    findings: [],
+    independentReviewPassed: true,
+    reviewVerdict: "pass" as const,
+    updatedAt: "2026-12-25T07:00:00.000Z",
+  };
+  await using matched = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        acceptance: {
+          ...baseAcceptance,
+          prototypeReview: {
+            verdict: "match",
+            mismatches: [],
+            checkedAt: "2026-12-25T07:00:00.000Z",
+          },
+        },
+      },
+    }),
+  );
+  await expect.element(matched.getByText("Prototype match")).toBeInTheDocument();
+  expect(document.querySelector('[data-partner-prototype-verdict="match"]')).not.toBeNull();
+
+  await using absent = await render(
+    strip({
+      notice: "progress",
+      state: { ...reviewedTurn, acceptance: baseAcceptance },
+    }),
+  );
+  expect(absent.container.querySelector("[data-partner-prototype-verdict]")).toBeNull();
+});
+
 it("calls onIntervene with each intervention action when its button is clicked", async () => {
   const onIntervene = vi.fn();
   await using screen = await render(

@@ -5,6 +5,7 @@ import {
   ModelPartnerEvidenceSource,
   ModelPartnerReviewDimension,
   ModelPartnerAcceptanceSnapshot,
+  ModelPartnerPrototypeReviewInput,
 } from "./modelPartner.ts";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import * as Struct from "effect/Struct";
@@ -1329,6 +1330,7 @@ export const OrchestratorMcpPartnerTaskInput = Schema.Struct({
   prototypeNote: Schema.optional(Schema.String).annotate({
     description: "Confirmed prototype reference",
   }),
+  prototypeReview: Schema.optional(ModelPartnerPrototypeReviewInput),
 });
 export type OrchestratorMcpPartnerTaskInput = typeof OrchestratorMcpPartnerTaskInput.Type;
 

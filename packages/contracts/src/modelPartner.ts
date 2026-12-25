@@ -72,6 +72,9 @@ const reviewDimensionsField = Schema.Array(ModelPartnerReviewDimension).check(
 const policyRounds = (minimum: number, maximum: number) =>
   Schema.Int.check(Schema.isBetween({ minimum, maximum }));
 
+export const ModelPartnerUnavailablePolicy = Schema.Literals(["pause", "wait", "lead", "fallback"]);
+export type ModelPartnerUnavailablePolicy = typeof ModelPartnerUnavailablePolicy.Type;
+
 export const ModelPartnerPolicy = Schema.Struct({
   planningPolicy: Schema.optionalKey(ModelPartnerPlanningPolicy),
   executionPreference: Schema.optionalKey(ModelPartnerExecutionPreference),
@@ -79,6 +82,8 @@ export const ModelPartnerPolicy = Schema.Struct({
   maxReviewRounds: Schema.optionalKey(policyRounds(1, 6)),
   maxStalledRounds: Schema.optionalKey(policyRounds(1, 3)),
   reviewDimensions: Schema.optionalKey(reviewDimensionsField),
+  unavailablePolicy: Schema.optionalKey(ModelPartnerUnavailablePolicy),
+  fallbackTarget: Schema.optionalKey(ModelPartnerRoleTarget),
 });
 export type ModelPartnerPolicy = typeof ModelPartnerPolicy.Type;
 
@@ -89,6 +94,8 @@ export interface ResolvedModelPartnerPolicy {
   readonly maxReviewRounds: number | null;
   readonly maxStalledRounds: number | null;
   readonly reviewDimensions: ReadonlyArray<ModelPartnerReviewDimension>;
+  readonly unavailablePolicy: ModelPartnerUnavailablePolicy;
+  readonly fallbackTarget: ModelPartnerRoleTarget | null;
 }
 
 export const DEFAULT_MODEL_PARTNER_PLANNING_POLICY: ModelPartnerPlanningPolicy = "smart";
@@ -120,6 +127,8 @@ export const resolveModelPartnerPolicy = (partner: {
   reviewDimensions: partner.policy?.reviewDimensions ?? [
     ...DEFAULT_MODEL_PARTNER_REVIEW_DIMENSIONS,
   ],
+  unavailablePolicy: partner.policy?.unavailablePolicy ?? "pause",
+  fallbackTarget: partner.policy?.fallbackTarget ?? null,
 });
 
 export const ModelPartnerEvidenceLevel = Schema.Literals(["L0", "L1", "L2", "L3", "L4"]);
@@ -164,6 +173,41 @@ export const ModelPartnerFindingItem = Schema.Struct({
 });
 export type ModelPartnerFindingItem = typeof ModelPartnerFindingItem.Type;
 
+export const ModelPartnerPrototypeVerdict = Schema.Literals([
+  "match",
+  "minor_diff",
+  "major_mismatch",
+  "unverified",
+]);
+export type ModelPartnerPrototypeVerdict = typeof ModelPartnerPrototypeVerdict.Type;
+
+export const ModelPartnerPrototypeMismatch = Schema.Struct({
+  blocking: Schema.Boolean,
+  description: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
+});
+export type ModelPartnerPrototypeMismatch = typeof ModelPartnerPrototypeMismatch.Type;
+
+export const ModelPartnerPrototypeMismatchInput = Schema.Struct({
+  blocking: Schema.Boolean,
+  description: TrimmedNonEmptyString.check(Schema.isMaxLength(2000)),
+});
+export type ModelPartnerPrototypeMismatchInput = typeof ModelPartnerPrototypeMismatchInput.Type;
+
+export const ModelPartnerPrototypeReviewInput = Schema.Struct({
+  verdict: ModelPartnerPrototypeVerdict,
+  mismatches: Schema.Array(ModelPartnerPrototypeMismatchInput).check(Schema.isMaxLength(20)),
+  note: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(1000))),
+});
+export type ModelPartnerPrototypeReviewInput = typeof ModelPartnerPrototypeReviewInput.Type;
+
+export const ModelPartnerPrototypeReview = Schema.Struct({
+  verdict: ModelPartnerPrototypeVerdict,
+  mismatches: Schema.Array(ModelPartnerPrototypeMismatch).check(Schema.isMaxLength(20)),
+  note: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(300))),
+  checkedAt: IsoDateTime,
+});
+export type ModelPartnerPrototypeReview = typeof ModelPartnerPrototypeReview.Type;
+
 export const ModelPartnerAcceptanceSnapshot = Schema.Struct({
   items: Schema.Array(ModelPartnerAcceptanceItem).check(Schema.isMaxLength(40)),
   findings: Schema.Array(ModelPartnerFindingItem).check(Schema.isMaxLength(60)),
@@ -171,6 +215,7 @@ export const ModelPartnerAcceptanceSnapshot = Schema.Struct({
   reviewVerdict: Schema.optionalKey(Schema.Literals(["pass", "changes_needed", "unavailable"])),
   prototypeNote: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(300))),
   updatedAt: IsoDateTime,
+  prototypeReview: Schema.optionalKey(ModelPartnerPrototypeReview),
 });
 export type ModelPartnerAcceptanceSnapshot = typeof ModelPartnerAcceptanceSnapshot.Type;
 

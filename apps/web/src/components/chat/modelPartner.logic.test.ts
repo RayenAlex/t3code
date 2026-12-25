@@ -802,6 +802,8 @@ describe("Model Partner v3 advanced policy form", () => {
       maxReviewRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxReviewRounds,
       maxStalledRounds: RECOMMENDED_MODEL_PARTNER_POLICY.maxStalledRounds,
       reviewDimensions: ["code", "requirements"],
+      unavailablePolicy: "pause",
+      fallbackTarget: null,
     });
     expect(buildModelPartnerPolicy(parseModelPartnerPolicyForm(null))).toEqual({
       maxLeadFixRounds: 2,
@@ -861,6 +863,8 @@ describe("Model Partner v3 advanced policy form", () => {
       maxReviewRounds: null,
       maxStalledRounds: 3,
       reviewDimensions: ["code"],
+      unavailablePolicy: "pause",
+      fallbackTarget: null,
     };
     const filled = withRecommendedModelPartnerPolicyBudget(custom);
     expect(filled).toEqual({
@@ -870,6 +874,8 @@ describe("Model Partner v3 advanced policy form", () => {
       maxReviewRounds: 4,
       maxStalledRounds: 2,
       reviewDimensions: ["code"],
+      unavailablePolicy: "pause",
+      fallbackTarget: null,
     });
     expect(custom).toEqual({
       planningPolicy: "manual",
@@ -878,6 +884,8 @@ describe("Model Partner v3 advanced policy form", () => {
       maxReviewRounds: null,
       maxStalledRounds: 3,
       reviewDimensions: ["code"],
+      unavailablePolicy: "pause",
+      fallbackTarget: null,
     });
     expect(withModelPartnerPolicyLimit(filled, "maxLeadFixRounds", 0)).toEqual({
       ...filled,
@@ -987,5 +995,82 @@ describe("reviewDimensions policy form", () => {
     single = toggleModelPartnerReviewDimension(single, "requirements");
     single = toggleModelPartnerReviewDimension(single, "visual"); // no-op on sole selected
     expect(single.reviewDimensions).toEqual(["visual"]);
+  });
+});
+
+describe("unavailablePolicy policy form", () => {
+  const fallbackModel = {
+    kind: "model" as const,
+    selection: { instanceId: codex, model: "gpt-5.4-coder-mini" },
+  };
+
+  it("defaults to pause with no fallback target and omits both from a saved policy", () => {
+    expect(LEGACY_MODEL_PARTNER_POLICY_FORM.unavailablePolicy).toBe("pause");
+    expect(LEGACY_MODEL_PARTNER_POLICY_FORM.fallbackTarget).toBeNull();
+    expect(buildModelPartnerPolicy(LEGACY_MODEL_PARTNER_POLICY_FORM)).toBeUndefined();
+    const explicitPause = buildModelPartnerPolicy({
+      ...LEGACY_MODEL_PARTNER_POLICY_FORM,
+      unavailablePolicy: "pause",
+    });
+    expect(explicitPause).toBeUndefined();
+    expect(parseModelPartnerPolicyForm({ policy: { maxReviewRounds: 2 } })).toMatchObject({
+      unavailablePolicy: "pause",
+      fallbackTarget: null,
+    });
+  });
+
+  it("serializes non-default policies, round-trips fallbackTarget, and drops it when not fallback", () => {
+    expect(
+      buildModelPartnerPolicy({ ...LEGACY_MODEL_PARTNER_POLICY_FORM, unavailablePolicy: "wait" }),
+    ).toEqual({
+      unavailablePolicy: "wait",
+    });
+    expect(
+      buildModelPartnerPolicy({ ...LEGACY_MODEL_PARTNER_POLICY_FORM, unavailablePolicy: "lead" }),
+    ).toEqual({
+      unavailablePolicy: "lead",
+    });
+
+    const fallbackForm = parseModelPartnerPolicyForm({
+      policy: { unavailablePolicy: "fallback", fallbackTarget: fallbackModel },
+    });
+    expect(fallbackForm.unavailablePolicy).toBe("fallback");
+    expect(fallbackForm.fallbackTarget).toEqual(fallbackModel);
+    const built = buildModelPartnerPolicy(fallbackForm);
+    expect(built).toEqual({
+      unavailablePolicy: "fallback",
+      fallbackTarget: fallbackModel,
+    });
+    if (built === undefined) throw new Error("Expected a serialized fallback policy.");
+    expect(parseModelPartnerPolicyForm({ policy: built })).toEqual(fallbackForm);
+
+    // Switching back to pause (or any non-fallback policy) never leaves fallbackTarget behind.
+    const backToPause = { ...fallbackForm, unavailablePolicy: "pause" as const };
+    expect(buildModelPartnerPolicy(backToPause)).toBeUndefined();
+    const switchedToWait = { ...fallbackForm, unavailablePolicy: "wait" as const };
+    expect(buildModelPartnerPolicy(switchedToWait)).toEqual({ unavailablePolicy: "wait" });
+  });
+
+  it("omits fallbackTarget when fallback has none yet, and reset restores pause + null", () => {
+    expect(
+      buildModelPartnerPolicy({
+        ...LEGACY_MODEL_PARTNER_POLICY_FORM,
+        unavailablePolicy: "fallback",
+        fallbackTarget: null,
+      }),
+    ).toEqual({ unavailablePolicy: "fallback" });
+
+    const dirty = parseModelPartnerPolicyForm({
+      policy: { unavailablePolicy: "fallback", fallbackTarget: fallbackModel, maxReviewRounds: 5 },
+    });
+    const reset = {
+      ...dirty,
+      unavailablePolicy: LEGACY_MODEL_PARTNER_POLICY_FORM.unavailablePolicy,
+      fallbackTarget: LEGACY_MODEL_PARTNER_POLICY_FORM.fallbackTarget,
+    };
+    expect(reset.unavailablePolicy).toBe("pause");
+    expect(reset.fallbackTarget).toBeNull();
+    expect(buildModelPartnerPolicy(reset)).toEqual({ maxReviewRounds: 5 });
+    expect(buildModelPartnerPolicy(LEGACY_MODEL_PARTNER_POLICY_FORM)).toBeUndefined();
   });
 });

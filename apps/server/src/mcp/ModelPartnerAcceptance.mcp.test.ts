@@ -28,6 +28,7 @@ import * as McpServer from "effect/ai/McpServer";
 import * as Toolkit from "effect/ai/Toolkit";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as ProviderReplayHarness from "../../testkit/ProviderReplayHarness.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
@@ -82,6 +83,7 @@ const stubAdapter = (): ProviderAdapter.ProviderAdapter["Service"] => ({
 });
 
 const toolkit = Toolkit.make(PartnerTaskTool);
+const decodePartnerTaskInputEffect = Schema.decodeUnknownEffect(PartnerTaskTool.parametersSchema);
 
 /** `t3_partner_task` through the server's own registration and access checks. */
 const layerPartnerTool = McpHttpServer.toolkitRegistration(
@@ -900,5 +902,288 @@ describe("t3_partner_task", () => {
       assert.isNotNull(got.snapshot);
       assert.strictEqual(got.snapshot?.independentReviewPassed, false);
     }).pipe(Effect.provide(layerEnvironment("partner-acceptance-no-active-run"))),
+  );
+
+  it.effect(
+    "gates independent review on the prototype review and keeps or clears it by prototype",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threadId = ThreadId.make("thread:prototype-gate");
+        yield* startThread(orchestrator, threadId, partner());
+        const leadScope = scopeFor(threadId);
+        yield* call(leadScope, { action: "set_acceptance", items: requirements });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "review",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewer = scopeFor(review.childThreadId!, true);
+
+        // Verdict and items all pass, but one prototype mismatch is blocking: still not passed.
+        const clipped = resultOf(
+          yield* call(
+            reviewer,
+            reviewPass({
+              prototypeReview: {
+                verdict: "match",
+                mismatches: [{ blocking: true, description: "Edit button still clipped" }],
+              },
+            }),
+          ),
+        );
+        assert.strictEqual(clipped.snapshot?.independentReviewPassed, false);
+        const storedPrototype = clipped.snapshot?.prototypeReview;
+        assert.strictEqual(storedPrototype?.verdict, "match");
+        assert.strictEqual(
+          storedPrototype?.mismatches[0]?.description,
+          "Edit button still clipped",
+        );
+        assert.isString(storedPrototype?.checkedAt);
+        const tasksAfter = yield* subagentsOf(orchestrator, threadId);
+        assert.deepStrictEqual(
+          tasksAfter.find((task) => task.id === review.id)?.partnerAcceptance,
+          clipped.snapshot,
+        );
+
+        // A major mismatch blocks too, while a clean match passes.
+        const major = resultOf(
+          yield* call(
+            reviewer,
+            reviewPass({ prototypeReview: { verdict: "major_mismatch", mismatches: [] } }),
+          ),
+        );
+        assert.strictEqual(major.snapshot?.independentReviewPassed, false);
+
+        const clean = resultOf(
+          yield* call(
+            reviewer,
+            reviewPass({ prototypeReview: { verdict: "match", mismatches: [] } }),
+          ),
+        );
+        assert.strictEqual(clean.snapshot?.independentReviewPassed, true);
+        const cleanPrototype = clean.snapshot?.prototypeReview;
+        assert.isDefined(cleanPrototype);
+
+        // A later review that omits prototypeReview keeps the stored one.
+        const omitted = resultOf(yield* call(reviewer, reviewPass()));
+        assert.strictEqual(omitted.snapshot?.independentReviewPassed, true);
+        assert.deepStrictEqual(omitted.snapshot?.prototypeReview, cleanPrototype);
+
+        // Lead evidence updates keep prototypeReview too, even though reviewVerdict resets.
+        const evidenced = resultOf(
+          yield* call(leadScope, {
+            action: "record_evidence",
+            itemId: "R1",
+            status: "pass",
+            evidenceLevel: "L4",
+          }),
+        );
+        assert.deepStrictEqual(evidenced.snapshot?.prototypeReview, cleanPrototype);
+
+        // Changing prototypeNote clears the stale comparison; keeping it unchanged preserves it.
+        const changedNote = resultOf(
+          yield* call(leadScope, {
+            action: "set_acceptance",
+            items: requirements,
+            prototypeNote: "Prototype B layout",
+          }),
+        );
+        assert.strictEqual(changedNote.snapshot?.prototypeReview, undefined);
+
+        const reviewedB = resultOf(
+          yield* call(
+            reviewer,
+            reviewPass({ prototypeReview: { verdict: "minor_diff", mismatches: [] } }),
+          ),
+        );
+        const keptNote = resultOf(
+          yield* call(leadScope, {
+            action: "set_acceptance",
+            items: requirements,
+            prototypeNote: "Prototype B layout",
+          }),
+        );
+        assert.strictEqual(keptNote.snapshot?.prototypeReview?.verdict, "minor_diff");
+        assert.strictEqual(
+          keptNote.snapshot?.prototypeReview?.checkedAt,
+          reviewedB.snapshot?.prototypeReview?.checkedAt,
+        );
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-prototype-gate"))),
+  );
+
+  it.effect("clips an overlong emoji prototype mismatch description without dropping it", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const service = yield* ModelPartnerAcceptanceService.ModelPartnerAcceptanceService;
+      const threadId = ThreadId.make("thread:prototype-clip");
+      yield* startThread(orchestrator, threadId, partner());
+      yield* call(scopeFor(threadId), { action: "set_acceptance", items: requirements });
+      const review = yield* startTask(
+        orchestrator,
+        threadId,
+        "review",
+        "gpt-5.4-reviewer",
+        "review",
+      );
+      const childThreadId = review.childThreadId!;
+      const shell = yield* threads.getThreadShell(childThreadId).pipe(Effect.orDie);
+      const activeRunId = shell?.activeRunId ?? null;
+      assert.isNotNull(activeRunId);
+
+      // 299 ASCII + emoji (301 UTF-16 units) straddles the cut: half a surrogate is dropped.
+      const longDescription = `${"a".repeat(299)}😀${" trailing details on the clipped sidebar".repeat(5)}`;
+      const passingItems = requirements.map(({ id }) => ({
+        id,
+        status: "pass" as const,
+        evidenceLevel: "L4" as const,
+        source: "reviewer_self" as const,
+      }));
+      const recorded = yield* service.handle(
+        scopeFor(childThreadId, true),
+        {
+          action: "record_review",
+          verdict: "pass",
+          reviewItems: passingItems,
+          prototypeReview: {
+            verdict: "minor_diff",
+            mismatches: [{ blocking: false, description: longDescription }],
+          },
+        },
+        activeRunId,
+      );
+      const reviewPrototype = recorded.snapshot?.prototypeReview;
+      assert.isDefined(reviewPrototype);
+      assert.lengthOf(reviewPrototype?.mismatches ?? [], 1);
+      const keptDescription = reviewPrototype?.mismatches[0]?.description ?? "";
+      assert.isAtMost(keptDescription.length, 300);
+      assert.isAbove(keptDescription.length, 0);
+      assert.strictEqual(keptDescription, "a".repeat(299));
+      // Non-blocking minor_diff still passes once description is clipped and stored.
+      assert.strictEqual(recorded.snapshot?.independentReviewPassed, true);
+
+      // A blank description is refused outright with invalid_request, never silently dropped.
+      const blank = yield* service
+        .handle(
+          scopeFor(childThreadId, true),
+          {
+            action: "record_review",
+            verdict: "pass",
+            reviewItems: passingItems,
+            prototypeReview: {
+              verdict: "match",
+              mismatches: [{ blocking: true, description: "   " }],
+            },
+          },
+          activeRunId,
+        )
+        .pipe(Effect.flip);
+      assert.strictEqual(blank.code, "invalid_request");
+    }).pipe(Effect.provide(layerEnvironment("partner-acceptance-prototype-clip"))),
+  );
+
+  it.effect("refuses a reviewer changing prototypeNote without a matching prototypeReview", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const threadId = ThreadId.make("thread:proto-note-guard");
+      yield* startThread(orchestrator, threadId, partner());
+      const leadScope = scopeFor(threadId);
+      yield* call(leadScope, { action: "set_acceptance", items: requirements });
+      const review = yield* startTask(
+        orchestrator,
+        threadId,
+        "review",
+        "gpt-5.4-reviewer",
+        "review",
+      );
+      const reviewer = scopeFor(review.childThreadId!, true);
+
+      const first = resultOf(
+        yield* call(
+          reviewer,
+          reviewPass({ prototypeReview: { verdict: "match", mismatches: [] } }),
+        ),
+      );
+      assert.strictEqual(first.snapshot?.independentReviewPassed, true);
+
+      // Reviewer alone swaps prototypeNote; old match must not carry over to the new prototype.
+      const bad = yield* call(
+        reviewer,
+        reviewPass({ prototypeNote: "Prototype B different layout" }),
+      );
+      const reason = failureOf(bad);
+      assert.isDefined(reason);
+      assert.strictEqual(reason?.code, "invalid_request");
+      assert.include(reason?.message ?? "", "prototypeReview");
+
+      // State unchanged: still prototype A's snapshot, no B-with-A-match leak.
+      const read = resultOf(yield* call(leadScope, { action: "get" }));
+      assert.strictEqual(read.snapshot?.prototypeNote, undefined);
+      assert.strictEqual(read.snapshot?.prototypeReview?.verdict, "match");
+
+      // Changing both together is allowed and uses the new comparison result.
+      const both = resultOf(
+        yield* call(
+          reviewer,
+          reviewPass({
+            prototypeNote: "Prototype B different layout",
+            prototypeReview: { verdict: "major_mismatch", mismatches: [] },
+          }),
+        ),
+      );
+      assert.strictEqual(both.snapshot?.prototypeNote, "Prototype B different layout");
+      assert.strictEqual(both.snapshot?.independentReviewPassed, false);
+    }).pipe(Effect.provide(layerEnvironment("partner-acceptance-proto-note-guard"))),
+  );
+
+  it.effect(
+    "decodes >300-char prototype descriptions through real tool parametersSchema and keeps them truncated",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const threads = yield* ThreadManagementService.ThreadManagementService;
+        const service = yield* ModelPartnerAcceptanceService.ModelPartnerAcceptanceService;
+        const threadId = ThreadId.make("thread:proto-schema-decode");
+        yield* startThread(orchestrator, threadId, partner());
+        yield* call(scopeFor(threadId), { action: "set_acceptance", items: requirements });
+        const review = yield* startTask(
+          orchestrator,
+          threadId,
+          "review",
+          "gpt-5.4-reviewer",
+          "review",
+        );
+        const reviewer = scopeFor(review.childThreadId!, true);
+
+        const longDesc = "\uD83D\uDE00".repeat(180) + "\u5c3e"; // 361 UTF-16 units
+        const rawArgs = {
+          action: "record_review",
+          verdict: "pass",
+          reviewItems: passes(),
+          prototypeReview: {
+            verdict: "match",
+            mismatches: [{ blocking: true, description: longDesc }],
+          },
+        };
+        // Real MCP tool parameters schema must decode this input (old maxLength 300 rejected it here).
+        const decoded = yield* decodePartnerTaskInputEffect(rawArgs);
+        const shell = yield* threads.getThreadShell(review.childThreadId!);
+        const activeRunId = shell?.activeRunId ?? null;
+        const result = yield* service.handle(
+          reviewer,
+          decoded as Parameters<typeof service.handle>[1],
+          activeRunId,
+        );
+        assert.strictEqual(result.snapshot?.independentReviewPassed, false);
+        const stored = result.snapshot?.prototypeReview?.mismatches[0];
+        assert.strictEqual(stored?.blocking, true);
+        assert.isAtMost(stored?.description.length ?? 0, 300);
+        const len = stored?.description.length ?? 0;
+        const lastCode = len > 0 ? stored!.description.charCodeAt(len - 1) : 0;
+        assert.isFalse(lastCode >= 0xd800 && lastCode <= 0xdbff);
+      }).pipe(Effect.provide(layerEnvironment("partner-acceptance-proto-schema-decode"))),
   );
 });

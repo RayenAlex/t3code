@@ -43,6 +43,7 @@ import {
   type ModelPartnerReviewDimension,
   type ModelPartnerReviewTrigger,
   type ModelPartnerRoleTarget,
+  type ModelPartnerUnavailablePolicy,
   RECOMMENDED_MODEL_PARTNER_POLICY,
   resolveModelPartnerImplementationPolicy,
   type ThreadModelPartnerBinding,
@@ -270,7 +271,19 @@ export interface ModelPartnerPolicyForm {
   readonly maxReviewRounds: number | null;
   readonly maxStalledRounds: number | null;
   readonly reviewDimensions: ReadonlyArray<ModelPartnerReviewDimension>;
+  readonly unavailablePolicy: ModelPartnerUnavailablePolicy;
+  readonly fallbackTarget: ModelPartnerRoleTarget | null;
 }
+
+export const MODEL_PARTNER_UNAVAILABLE_POLICY_LABELS: Record<
+  ModelPartnerUnavailablePolicy,
+  string | Msg
+> = {
+  pause: msg("Pause and report"),
+  wait: msg("Wait for reset"),
+  lead: msg("Lead takes over"),
+  fallback: msg("Use fallback model"),
+};
 
 export const MODEL_PARTNER_REVIEW_DIMENSION_CHOICES: ReadonlyArray<ModelPartnerReviewDimension> = [
   "code",
@@ -326,6 +339,8 @@ function policyFormOf(policy: ModelPartnerPolicy | undefined): ModelPartnerPolic
     maxReviewRounds: policy?.maxReviewRounds ?? null,
     maxStalledRounds: policy?.maxStalledRounds ?? null,
     reviewDimensions: policy?.reviewDimensions ?? DEFAULT_MODEL_PARTNER_REVIEW_DIMENSIONS,
+    unavailablePolicy: policy?.unavailablePolicy ?? "pause",
+    fallbackTarget: policy?.fallbackTarget ?? null,
   };
 }
 
@@ -389,6 +404,10 @@ export function buildModelPartnerPolicy(
     ...(isDefaultReviewDimensions(form.reviewDimensions)
       ? {}
       : { reviewDimensions: form.reviewDimensions }),
+    ...(form.unavailablePolicy === "pause" ? {} : { unavailablePolicy: form.unavailablePolicy }),
+    ...(form.unavailablePolicy === "fallback" && form.fallbackTarget !== null
+      ? { fallbackTarget: form.fallbackTarget }
+      : {}),
   };
   return Object.keys(policy).length === 0 ? undefined : policy;
 }
