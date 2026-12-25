@@ -1,14 +1,17 @@
 import { TextGenerationError } from "@t3tools/contracts/git";
 import { ZcodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { causeErrorTag } from "@t3tools/shared/observability";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import type * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
@@ -18,7 +21,12 @@ import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
 import { mergeProviderInstanceEnvironment } from "@t3tools/provider-core/server/instanceEnvironment";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
-import { makeManualOnlyProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
+import {
+  enrichProviderSnapshotWithVersionAdvisory,
+  makeCachedProviderMaintenanceResolution,
+  makePackageManagedProviderMaintenanceResolver,
+  resolveProviderMaintenanceCapabilitiesEffect,
+} from "@t3tools/provider-core/server/maintenanceResolver";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import {
   haveProviderSnapshotSettingsChanged,
@@ -26,16 +34,19 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
-import { ZCODE_DRIVER_KIND } from "./acpSupport.ts";
+import { configuredZcodeBridgePath, ZCODE_DRIVER_KIND } from "./acpSupport.ts";
 import { makeZcodeAdapterV2Driver, type ZcodeAdapterV2DriverEnv } from "./adapter.ts";
 import { buildInitialZcodeProviderSnapshot, checkZcodeProviderStatus } from "./status.ts";
 import { zcodeUsageReader, type ZcodeUsageReaderEnv } from "./usage.ts";
 
 const decodeZcodeSettings = Schema.decodeSync(ZcodeSettings);
 
-const MAINTENANCE = makeManualOnlyProviderMaintenanceCapabilities({
+const ZCODE_NPM_PACKAGE_NAME = "zcode-acp-server";
+
+export const ZcodeMaintenanceResolver = makePackageManagedProviderMaintenanceResolver({
   provider: ZCODE_DRIVER_KIND,
-  packageName: null,
+  npmPackageName: ZCODE_NPM_PACKAGE_NAME,
+  nativeUpdate: null,
 });
 
 const unsupportedTextGeneration: ProviderTextGeneration = (() => {
@@ -63,6 +74,8 @@ export type ZcodeDriverEnv =
   | ChildProcessSpawner.ChildProcessSpawner
   | SecureRandom.SecureRandom
   | FileSystem.FileSystem
+  | HttpClient.HttpClient
+  | ProviderLatestVersions.ProviderLatestVersions
   | Path.Path
   | ProviderHost.ProviderHost;
 
@@ -87,6 +100,9 @@ export const ZcodeDriver: ProviderDriver<ZcodeSettings, ZcodeDriverEnv, ZcodeUsa
     const crypto = yield* SecureRandom.SecureRandom;
     const fileSystem = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const httpClient = yield* HttpClient.HttpClient;
+    const latestVersions = yield* ProviderLatestVersions.ProviderLatestVersions;
+    const host = yield* ProviderHost.ProviderHost;
     const homeDirectory = yield* HostProcess.HomeDirectory;
     const processEnv = yield* mergeProviderInstanceEnvironment(
       environment,
@@ -109,9 +125,22 @@ export const ZcodeDriver: ProviderDriver<ZcodeSettings, ZcodeDriverEnv, ZcodeUsa
       bridgePath: expandHomePath(config.bridgePath, homeDirectory),
       binaryPath: expandHomePath(config.binaryPath, homeDirectory),
     } satisfies ZcodeSettings;
+    const bridgeBinaryPath =
+      configuredZcodeBridgePath(effectiveConfig, processEnv) || ZCODE_NPM_PACKAGE_NAME;
+    const resolveMaintenance = yield* makeCachedProviderMaintenanceResolution(
+      resolveProviderMaintenanceCapabilitiesEffect(ZcodeMaintenanceResolver, {
+        binaryPath: bridgeBinaryPath,
+        env: processEnv,
+        npmCacheDir: path.join(host.paths.providerStatusCacheDir, "npm"),
+      }).pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
+    );
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const snapshot = yield* makeManagedServerProvider<ProviderSnapshotSettings<ZcodeSettings>>({
-      resolveMaintenance: () => Effect.succeed(MAINTENANCE),
+      resolveMaintenance,
       getSettings: snapshotSettings.getSettings,
       streamSettings: snapshotSettings.streamSettings,
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
@@ -124,6 +153,23 @@ export const ZcodeDriver: ProviderDriver<ZcodeSettings, ZcodeDriverEnv, ZcodeUsa
         Effect.provideService(FileSystem.FileSystem, fileSystem),
         Effect.provideService(Path.Path, path),
       ),
+      awaitEnrichmentOnRefresh: true,
+      enrichSnapshot: ({ settings, snapshot: currentSnapshot, publishSnapshot }) =>
+        resolveMaintenance().pipe(
+          Effect.flatMap((maintenanceCapabilities) =>
+            enrichProviderSnapshotWithVersionAdvisory(currentSnapshot, maintenanceCapabilities, {
+              enableProviderUpdateChecks: settings.enableProviderUpdateChecks,
+            }),
+          ),
+          Effect.flatMap(publishSnapshot),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("ZCode version advisory enrichment failed", {
+              errorTag: causeErrorTag(cause),
+            }),
+          ),
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+          Effect.provideService(ProviderLatestVersions.ProviderLatestVersions, latestVersions),
+        ),
     }).pipe(
       Effect.mapError(
         (cause) =>

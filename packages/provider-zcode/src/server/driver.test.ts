@@ -16,6 +16,8 @@ import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
+import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
+import { resolveProviderMaintenanceCapabilitiesEffect } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSelfInvocation } from "@t3tools/shared/nodeRuntime";
@@ -26,6 +28,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import * as HttpClient from "effect/http/HttpClient";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as EffectAcpErrors from "effect-acp/errors";
 
@@ -41,7 +44,7 @@ import {
   zcodePermissionDisposition,
 } from "./acpSupport.ts";
 import { makeZcodeAdapterV2, makeZcodeAdapterV2Driver, zcodePromptFailure } from "./adapter.ts";
-import { ZcodeDriver } from "./driver.ts";
+import { ZcodeDriver, ZcodeMaintenanceResolver } from "./driver.ts";
 import {
   checkZcodeProviderStatus,
   isIncompatibleZcodeBridgeVersion,
@@ -608,6 +611,13 @@ const layerTest = TestProviderHost.layer({ runBackgroundWork: false }).pipe(
   ),
   Layer.provideMerge(IdAllocator.layer.pipe(Layer.provide(NodeCrypto.layerSecureRandom))),
   Layer.provideMerge(McpProviderSessions.layer),
+  Layer.provideMerge(ProviderLatestVersions.layer),
+  Layer.provideMerge(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("Unexpected HTTP")),
+    ),
+  ),
   Layer.provideMerge(
     Layer.succeed(
       ProviderEventLoggers.ProviderEventLoggers,
@@ -758,6 +768,99 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
       assert.equal(snapshot.status, "disabled");
       assert.include(snapshot.message ?? "", "disabled");
     }),
+  );
+
+  it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
+    "resolves package-managed one-click update capabilities for npm-global zcode-acp-server and enriches versionAdvisory",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tempDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-zcode-maint-" });
+        const npmPrefix = path.join(tempDir, "npm-global");
+        const binDir = path.join(npmPrefix, "bin");
+        const pkgDir = path.join(npmPrefix, "lib", "node_modules", "zcode-acp-server");
+        const cliDir = path.join(pkgDir, "dist");
+        const cliPath = path.join(cliDir, "cli.js");
+        const binPath = path.join(binDir, "zcode-acp-server");
+        const customBinPath = path.join(tempDir, "custom-zcode-acp");
+        const fakeNpmPath = path.join(binDir, "npm");
+
+        yield* fs.makeDirectory(binDir, { recursive: true });
+        yield* fs.makeDirectory(cliDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(pkgDir, "package.json"),
+          JSON.stringify({ name: "zcode-acp-server", version: "0.95.1" }),
+        );
+        const peerCli = [
+          `#!${process.execPath}`,
+          'import { createInterface } from "node:readline";',
+          "for await (const line of createInterface({ input: process.stdin })) {",
+          "  const { id, method } = JSON.parse(line);",
+          "  if (id === undefined) continue;",
+          '  if (method === "initialize") {',
+          '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { protocolVersion: 1, agentInfo: { name: "zcode-acp-server", version: "0.95.1" } } }) + "\\n");',
+          '  } else if (method === "session/new") {',
+          '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result: { sessionId: "zcode-maint-sess" } }) + "\\n");',
+          "  } else {",
+          '    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32601, message: "Method not found" } }) + "\\n");',
+          "  }",
+          "}",
+        ].join("\n");
+        const fakeNpm = [
+          `#!${process.execPath}`,
+          'process.stdout.write(JSON.stringify({ "zcode-acp-server": { current: "0.95.1", wanted: "0.118.5", latest: "0.118.5" } }));',
+          "process.exit(1);",
+        ].join("\n");
+        yield* fs.writeFileString(cliPath, peerCli);
+        yield* fs.chmod(cliPath, 0o755);
+        yield* fs.symlink(cliPath, binPath);
+        yield* fs.writeFileString(customBinPath, peerCli);
+        yield* fs.chmod(customBinPath, 0o755);
+        yield* fs.writeFileString(fakeNpmPath, fakeNpm);
+        yield* fs.chmod(fakeNpmPath, 0o755);
+
+        const customCapabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          ZcodeMaintenanceResolver,
+          { binaryPath: customBinPath, env: { PATH: binDir } },
+        );
+        assert.isNull(customCapabilities.update);
+        assert.equal(customCapabilities.packageName, "zcode-acp-server");
+
+        const npmCapabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+          ZcodeMaintenanceResolver,
+          { binaryPath: "zcode-acp-server", env: { PATH: binDir } },
+        );
+        assert.isNotNull(npmCapabilities.update);
+        assert.equal(npmCapabilities.update?.executable, "npm");
+        assert.include(npmCapabilities.update?.args ?? [], "zcode-acp-server@latest");
+        assert.include(npmCapabilities.update?.command ?? "", "--allow-scripts=zcode-acp-server");
+
+        const instance = yield* ZcodeDriver.create({
+          instanceId: ProviderInstanceId.make("zcode-upgradable"),
+          displayName: undefined,
+          enabled: true,
+          environment: [],
+          config: decodeSettings({}),
+        }).pipe(
+          Effect.provideService(HostProcess.Environment, { PATH: binDir, HOME: tempDir }),
+          Effect.provideService(HostProcess.HomeDirectory, tempDir),
+        );
+
+        const capabilities = yield* instance.snapshot.resolveMaintenance();
+        assert.isNotNull(capabilities.update);
+        assert.equal(capabilities.update?.executable, "npm");
+
+        const refreshed = yield* instance.snapshot.refresh;
+        assert.isTrue(refreshed.installed);
+        assert.equal(refreshed.status, "ready");
+        assert.equal(refreshed.version, "0.95.1");
+        assert.equal(refreshed.versionAdvisory?.status, "behind_latest");
+        assert.equal(refreshed.versionAdvisory?.latestVersion, "0.118.5");
+        assert.isTrue(refreshed.versionAdvisory?.canUpdate);
+        assert.isTrue(refreshed.versionAdvisory?.canInstallVersion);
+        assert.include(refreshed.versionAdvisory?.updateCommand ?? "", "zcode-acp-server@latest");
+      }),
   );
 
   it.effect(

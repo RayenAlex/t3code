@@ -284,7 +284,7 @@ export const checkZcodeProviderStatus = Effect.fn("checkZcodeProviderStatus")(fu
       status: "error",
       auth: { status: "unknown" },
       message: missing
-        ? "ZCode ACP bridge (`zcode-acp-server`) is not installed or not on PATH. Install `zcode-acp-server@0.95.1` or set ACP bridge path in settings."
+        ? "ZCode ACP bridge (`zcode-acp-server`) is not installed or not on PATH. Install `zcode-acp-server` or set ACP bridge path in settings."
         : "Failed to start the ZCode ACP bridge.",
     });
   }
