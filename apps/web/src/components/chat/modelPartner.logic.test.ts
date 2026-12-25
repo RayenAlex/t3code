@@ -1,4 +1,5 @@
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
   type ModelPartnerPreset,
   ModelPartnerPresetId,
@@ -8,31 +9,37 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { DEFAULT_UNIFIED_SETTINGS } from "@t3tools/contracts/settings";
+import { mSource } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 
+import { buildModelPartnerInstancesFromProviders } from "@t3tools/client-runtime/state/models";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import {
   commonModelPartnerPresets,
   createModelPartnerChangeTracker,
+  decodeModelPartnerRoleTarget,
+  describeModelPartner,
+  encodeModelPartnerRoleTarget,
   isModelPartnerPresetActive,
   type ModelPartnerCatalog,
   modelPartnerAvailability,
-  modelPartnerSendBlock,
+  modelPartnerEnvironmentIds,
+  modelPartnerMissingModels,
+  modelPartnerModelLabel,
+  modelPartnerSummary,
+  type PartnerEnvironmentState,
   partnerSlashCommandOfPrompt,
+  pickModelPartnerRoleTarget,
   resolveDraftModelPartner,
+  resolveModelPartnerReasoningSelect,
   resolvePartnerSlashAction,
   threadCanRunModelPartner,
+  withModelPartnerReasoningOption,
 } from "./modelPartner.logic";
 
 const lead = { kind: "lead" } as const;
 const claude = ProviderInstanceId.make("claudeAgent");
 const reviewer: ModelSelection = { instanceId: claude, model: "claude-opus-4-6" };
-const unavailable = {
-  status: "unavailable",
-  missingRoles: [{ role: "reviewer", selection: reviewer }],
-  sameModelWarning: false,
-} as const;
-const ready = { status: "ready", missingRoles: [], sameModelWarning: false } as const;
 const partner: ThreadModelPartnerBinding = {
   presetId: null,
   name: "Night shift",
@@ -55,50 +62,36 @@ const settings = {
   projectSettingsOverrides: {},
 };
 
-describe("modelPartnerSendBlock", () => {
-  it("refuses a send while the partner names a model that is off, instead of running on another", () => {
-    expect(
-      modelPartnerSendBlock({
-        enabled: true,
-        partner,
-        availability: unavailable,
-        interactionMode: "default",
-      }),
-    ).toBe(unavailable);
-  });
-
-  it("lets the send through in plan mode, without a partner, with one that is ready, or where no partner can be picked", () => {
-    const blocked = modelPartnerSendBlock({
-      enabled: true,
-      partner,
-      availability: unavailable,
-      interactionMode: "plan",
+describe("encodeModelPartnerRoleTarget / pickModelPartnerRoleTarget", () => {
+  it("keeps remote and local same-name models distinct and clears environmentId when switching to local", () => {
+    const remoteEnv = EnvironmentId.make("environment:remote");
+    const remoteTarget = {
+      kind: "model" as const,
+      environmentId: remoteEnv,
+      selection: {
+        instanceId: claude,
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      },
+    };
+    const localTarget = {
+      kind: "model" as const,
+      selection: { instanceId: claude, model: "claude-opus-4-6" },
+    };
+    const encodedRemote = encodeModelPartnerRoleTarget(remoteTarget);
+    const encodedLocal = encodeModelPartnerRoleTarget(localTarget);
+    expect(encodedRemote).not.toBe(encodedLocal);
+    expect(decodeModelPartnerRoleTarget(encodedRemote)).toEqual({
+      kind: "model",
+      environmentId: remoteEnv,
+      selection: { instanceId: claude, model: "claude-opus-4-6" },
     });
-    expect(blocked).toBeNull();
-    expect(
-      modelPartnerSendBlock({
-        enabled: true,
-        partner: null,
-        availability: unavailable,
-        interactionMode: "default",
-      }),
-    ).toBeNull();
-    expect(
-      modelPartnerSendBlock({
-        enabled: true,
-        partner,
-        availability: ready,
-        interactionMode: "default",
-      }),
-    ).toBeNull();
-    expect(
-      modelPartnerSendBlock({
-        enabled: false,
-        partner,
-        availability: unavailable,
-        interactionMode: "default",
-      }),
-    ).toBeNull();
+    expect(decodeModelPartnerRoleTarget(encodedLocal)).toEqual(localTarget);
+    // Picking the same remote target preserves its options; picking same-name local drops environmentId and remote options.
+    expect(pickModelPartnerRoleTarget(encodedRemote, remoteTarget)).toBe(remoteTarget);
+    expect(pickModelPartnerRoleTarget(encodedLocal, remoteTarget)).toEqual(localTarget);
+    // Switching back to the preserved initial remote target restores its options.
+    expect(pickModelPartnerRoleTarget(encodedRemote, localTarget, remoteTarget)).toBe(remoteTarget);
   });
 });
 
@@ -231,7 +224,7 @@ describe("modelPartnerAvailability", () => {
     partner: Parameters<typeof modelPartnerAvailability>[0]["partner"];
     settings?: typeof DEFAULT_UNIFIED_SETTINGS;
     catalog?: ModelPartnerCatalog | null;
-    environmentState?: (environmentId: EnvironmentId) => "connected" | "disconnected" | "unknown";
+    environmentState?: (environmentId: EnvironmentId) => PartnerEnvironmentState;
   }) =>
     modelPartnerAvailability({
       partner: input.partner,
@@ -246,11 +239,13 @@ describe("modelPartnerAvailability", () => {
     expect(available({ partner: reviewed })).toEqual({
       status: "ready",
       missingRoles: [],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
     expect(available({ partner: reviewed, settings: withProjectClaudeOff })).toEqual({
       status: "unavailable",
       missingRoles: [{ role: "reviewer", selection: opus.selection, reason: "disabled" }],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
   });
@@ -262,6 +257,7 @@ describe("modelPartnerAvailability", () => {
     ).toEqual({
       status: "unavailable",
       missingRoles: [{ role: "reviewer", selection: opus.selection, reason: "model" }],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
     expect(available({ partner: { implementer: lead, reviewer: sonnet } }).missingRoles).toEqual([
@@ -300,10 +296,58 @@ describe("modelPartnerAvailability", () => {
     expect(notInstalled.missingRoles[0]?.reason).toBe("not-ready");
   });
 
-  it("flags a role on a linked environment this client sees disconnected", () => {
+  it("flags a role on a linked environment this client sees disconnected or with a bad remote catalog", () => {
     const laptop = EnvironmentId.make("environment:laptop");
     const partner = { implementer: lead, reviewer: { ...opus, environmentId: laptop } };
-    expect(available({ partner, environmentState: () => "connected" }).status).toBe("ready");
+    // Connected without a loaded remote catalog is unverified (non-blocking), not silently verified ready.
+    expect(available({ partner, environmentState: () => "connected" })).toEqual({
+      status: "unverified",
+      missingRoles: [],
+      unverifiedRoles: [
+        {
+          role: "reviewer",
+          selection: opus.selection,
+          environmentId: laptop,
+          reason: "remote-catalog-unverified",
+        },
+      ],
+      sameModelWarning: false,
+    });
+    // Once the remote catalog is loaded, signed-out/disabled/missing models are flagged unavailable.
+    expect(
+      available({
+        partner,
+        environmentState: () => ({
+          status: "connected",
+          instances: buildModelPartnerInstancesFromProviders([
+            provider({ instanceId: claude, models: ["claude-opus-4-6"], authenticated: false }),
+          ]),
+        }),
+      }),
+    ).toEqual({
+      status: "unavailable",
+      missingRoles: [
+        {
+          role: "reviewer",
+          selection: opus.selection,
+          environmentId: laptop,
+          reason: "not-ready",
+        },
+      ],
+      unverifiedRoles: [],
+      sameModelWarning: false,
+    });
+    expect(
+      available({
+        partner,
+        environmentState: () => ({
+          status: "connected",
+          instances: buildModelPartnerInstancesFromProviders([
+            provider({ instanceId: claude, models: ["claude-opus-4-6"] }),
+          ]),
+        }),
+      }).status,
+    ).toBe("ready");
     expect(available({ partner, environmentState: () => "disconnected" })).toEqual({
       status: "unavailable",
       missingRoles: [
@@ -314,6 +358,7 @@ describe("modelPartnerAvailability", () => {
           reason: "environment-unreachable",
         },
       ],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
   });
@@ -345,6 +390,7 @@ describe("modelPartnerAvailability", () => {
           reason: "environment-unreachable",
         },
       ],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
   });
@@ -475,5 +521,235 @@ describe("createModelPartnerChangeTracker", () => {
     expect(tracker.desired(target, solo)).toBe(partner);
     const cleared: ThreadModelPartnerBinding = { ...partner, reviewer: null };
     expect(tracker.desired(target, cleared)).toBe(cleared);
+  });
+});
+
+describe("Model Partner v2 planner, effort, and execution policy helpers", () => {
+  const reasoningDescriptor: ProviderOptionDescriptor = {
+    id: "reasoningEffort",
+    type: "select",
+    label: "Effort",
+    role: "reasoning",
+    options: [
+      { id: "low", label: "Low" },
+      { id: "medium", label: "Medium", isDefault: true },
+      { id: "high", label: "High" },
+    ],
+  };
+  const codexProvider: ServerProvider = {
+    ...provider({ instanceId: codex, models: ["gpt-5.4"] }),
+    driver: ProviderDriverKind.make("codex"),
+    models: [
+      {
+        slug: "gpt-5.4",
+        name: "GPT-5.4",
+        isCustom: false,
+        capabilities: { optionDescriptors: [reasoningDescriptor] },
+      },
+    ],
+  };
+  const claudeProvider = provider({ instanceId: claude, models: ["claude-opus-4-6"] });
+  const v2Catalog = catalogOf([codexProvider, claudeProvider]);
+  const gptHigh: ModelSelection = {
+    instanceId: codex,
+    model: "gpt-5.4",
+    options: [{ id: "reasoningEffort", value: "high" }],
+  };
+  const opusMed: ModelSelection = {
+    instanceId: claude,
+    model: "claude-opus-4-6",
+    options: [{ id: "effort", value: "medium" }],
+  };
+
+  it("collects planner environment IDs alongside implementer and reviewer", () => {
+    const plannerEnv = EnvironmentId.make("environment:planner");
+    const reviewEnv = EnvironmentId.make("environment:review");
+    expect(
+      modelPartnerEnvironmentIds({
+        planner: { kind: "model", selection: opusMed, environmentId: plannerEnv },
+        implementer: lead,
+        reviewer: { kind: "model", selection: gptHigh, environmentId: reviewEnv },
+      }),
+    ).toEqual([plannerEnv, reviewEnv]);
+  });
+
+  it("formats configured reasoning effort in model labels, summaries, and missing role lists", () => {
+    expect(modelPartnerModelLabel(v2Catalog, gptHigh)).toBe("gpt-5.4 (High)");
+    expect(modelPartnerModelLabel(v2Catalog, gptHigh, { includeOptions: false })).toBe("gpt-5.4");
+    expect(
+      modelPartnerSummary(
+        {
+          planner: { kind: "model", selection: opusMed },
+          implementer: { kind: "model", selection: gptHigh },
+          reviewer: { kind: "model", selection: opusMed },
+        },
+        v2Catalog,
+        mSource,
+      ),
+    ).toBe("claude-opus-4-6 (Medium) · gpt-5.4 (High) → claude-opus-4-6 (Medium)");
+    expect(
+      modelPartnerMissingModels(
+        {
+          status: "unavailable",
+          missingRoles: [{ role: "planner", selection: opusMed, reason: "disabled" }],
+          unverifiedRoles: [],
+          sameModelWarning: false,
+        },
+        v2Catalog,
+        mSource,
+      ),
+    ).toBe("planner (claude-opus-4-6 (Medium))");
+  });
+
+  it("isolates remote model labels from local catalog names and effort descriptors on same-name models", () => {
+    const remoteEnv = EnvironmentId.make("environment:remote-label");
+    const customLocalProvider: ServerProvider = {
+      ...codexProvider,
+      models: [
+        {
+          slug: "gpt-5.4",
+          name: "Local Codex 5.4",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                type: "select",
+                label: "Effort",
+                role: "reasoning",
+                options: [
+                  { id: "medium", label: "Medium", isDefault: true },
+                  { id: "high", label: "Local Turbo High" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    };
+    const customCatalog = catalogOf([customLocalProvider]);
+    expect(modelPartnerModelLabel(customCatalog, gptHigh)).toBe("gpt-5.4 (Local Turbo High)");
+    expect(modelPartnerModelLabel(customCatalog, gptHigh, { remote: true })).toBe("GPT-5.4 (High)");
+    expect(
+      modelPartnerSummary(
+        {
+          implementer: { kind: "model", selection: gptHigh, environmentId: remoteEnv },
+          reviewer: { kind: "model", selection: gptHigh },
+        },
+        customCatalog,
+        mSource,
+      ),
+    ).toBe("GPT-5.4 (High) → gpt-5.4 (Local Turbo High)");
+    expect(
+      modelPartnerMissingModels(
+        {
+          status: "unavailable",
+          missingRoles: [
+            {
+              role: "implementer",
+              selection: gptHigh,
+              environmentId: remoteEnv,
+              reason: "environment-unreachable",
+            },
+          ],
+          unverifiedRoles: [],
+          sameModelWarning: false,
+        },
+        customCatalog,
+        mSource,
+      ),
+    ).toBe("implementer (GPT-5.4 (High))");
+  });
+
+  it("includes implementationPolicy in describeModelPartner only when implementer is a separate model", () => {
+    expect(
+      describeModelPartner(
+        {
+          planner: { kind: "model", selection: opusMed },
+          implementer: { kind: "model", selection: gptHigh },
+          reviewer: { kind: "model", selection: opusMed },
+          implementationPolicy: "manual",
+          reviewTrigger: "on-code-change",
+          maxFixRounds: 1,
+        },
+        v2Catalog,
+        mSource,
+      ).detail,
+    ).toBe("On request · Reviews when code changed · 1 fix round");
+    expect(
+      describeModelPartner(
+        {
+          implementer: lead,
+          reviewer: null,
+          implementationPolicy: "always",
+          reviewTrigger: "manual",
+          maxFixRounds: 0,
+        },
+        v2Catalog,
+        mSource,
+      ).detail,
+    ).toBe("No review step");
+  });
+
+  it("scopes availability checks to requested roles so an unavailable planner does not disable reviewer", () => {
+    const partnerWithOffPlanner = {
+      planner: { kind: "model" as const, selection: opusMed },
+      implementer: lead,
+      reviewer: { kind: "model" as const, selection: gptHigh },
+    };
+    const all = modelPartnerAvailability({
+      partner: partnerWithOffPlanner,
+      settings: withProjectClaudeOff,
+      projectId: project,
+      catalog: v2Catalog,
+      leadSelection: null,
+    });
+    expect(all.status).toBe("unavailable");
+    expect(all.missingRoles.map((entry) => entry.role)).toEqual(["planner"]);
+
+    const reviewerOnly = modelPartnerAvailability({
+      partner: partnerWithOffPlanner,
+      settings: withProjectClaudeOff,
+      projectId: project,
+      catalog: v2Catalog,
+      leadSelection: null,
+      roles: ["reviewer"],
+    });
+    expect(reviewerOnly.status).toBe("ready");
+    expect(reviewerOnly.missingRoles).toEqual([]);
+  });
+
+  it("resolves reasoning select choices and updates effort while preserving unrelated options", () => {
+    const resolved = resolveModelPartnerReasoningSelect(v2Catalog, {
+      instanceId: codex,
+      model: "gpt-5.4",
+    });
+    expect(resolved?.descriptor.id).toBe("reasoningEffort");
+    expect(resolved?.currentValue).toBe("medium");
+    expect(resolved?.choices.map((choice) => choice.id)).toEqual(["low", "medium", "high"]);
+
+    const updated = withModelPartnerReasoningOption(
+      {
+        kind: "model",
+        selection: {
+          instanceId: codex,
+          model: "gpt-5.4",
+          options: [{ id: "fastMode", value: true }],
+        },
+      },
+      "reasoningEffort",
+      "high",
+    );
+    expect(updated).toEqual({
+      kind: "model",
+      selection: {
+        instanceId: codex,
+        model: "gpt-5.4",
+        options: [
+          { id: "fastMode", value: true },
+          { id: "reasoningEffort", value: "high" },
+        ],
+      },
+    });
   });
 });

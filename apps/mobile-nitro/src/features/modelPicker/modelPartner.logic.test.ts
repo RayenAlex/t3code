@@ -1,3 +1,4 @@
+import { buildModelPartnerInstancesFromProviders } from "@t3tools/client-runtime/state/models";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
@@ -7,14 +8,19 @@ import {
 } from "@t3tools/contracts/modelPartner";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { mSource } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
   createModelPartnerChangeTracker,
   type ModelPartnerCatalog,
   modelPartnerAvailability,
+  modelPartnerEnvironmentIds,
+  modelPartnerMissingModels,
   modelPartnerQuickPickIsActive,
   modelPartnerQuickPicks,
+  modelPartnerSummary,
+  type PartnerEnvironmentState,
   threadCanRunModelPartner,
 } from "./modelPartner.logic.ts";
 
@@ -140,9 +146,7 @@ const available = (input: {
   readonly catalog?: ModelPartnerCatalog | null;
   /** Undefined reads the environment's settings without any project override. */
   readonly settings?: typeof DEFAULT_SERVER_SETTINGS | null;
-  readonly environmentState?: (
-    environmentId: EnvironmentId,
-  ) => "connected" | "disconnected" | "unknown";
+  readonly environmentState?: (environmentId: EnvironmentId) => PartnerEnvironmentState;
 }) =>
   modelPartnerAvailability({
     partner: input.partner,
@@ -166,11 +170,13 @@ describe("modelPartnerAvailability", () => {
     expect(available({ partner: reviewed })).toEqual({
       status: "ready",
       missingRoles: [],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
     expect(available({ partner: reviewed, settings: claudeOff })).toEqual({
       status: "unavailable",
       missingRoles: [{ role: "reviewer", selection: opus.selection, reason: "disabled" }],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
   });
@@ -181,6 +187,7 @@ describe("modelPartnerAvailability", () => {
     ).toEqual({
       status: "unavailable",
       missingRoles: [{ role: "reviewer", selection: opus.selection, reason: "model" }],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
     // A catalog still on its way says nothing yet.
@@ -209,6 +216,7 @@ describe("modelPartnerAvailability", () => {
           reason: "environment-unreachable",
         },
       ],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
   });
@@ -224,10 +232,54 @@ describe("modelPartnerAvailability", () => {
     );
   });
 
-  it("flags a role on a linked environment this client sees disconnected", () => {
+  it("flags a role on a linked environment this client sees disconnected or with a bad remote catalog", () => {
     const laptop = EnvironmentId.make("environment:laptop");
     const partner = { implementer: lead, reviewer: { ...opus, environmentId: laptop } };
-    expect(available({ partner, environmentState: () => "connected" }).status).toBe("ready");
+    expect(available({ partner, environmentState: () => "connected" })).toEqual({
+      status: "unverified",
+      missingRoles: [],
+      unverifiedRoles: [
+        {
+          role: "reviewer",
+          selection: opus.selection,
+          environmentId: laptop,
+          reason: "remote-catalog-unverified",
+        },
+      ],
+      sameModelWarning: false,
+    });
+    expect(
+      available({
+        partner,
+        environmentState: () => ({
+          status: "connected",
+          instances: buildModelPartnerInstancesFromProviders([
+            provider({ auth: { status: "unauthenticated" } }),
+          ]),
+        }),
+      }),
+    ).toEqual({
+      status: "unavailable",
+      missingRoles: [
+        {
+          role: "reviewer",
+          selection: opus.selection,
+          environmentId: laptop,
+          reason: "not-ready",
+        },
+      ],
+      unverifiedRoles: [],
+      sameModelWarning: false,
+    });
+    expect(
+      available({
+        partner,
+        environmentState: () => ({
+          status: "connected",
+          instances: buildModelPartnerInstancesFromProviders([provider()]),
+        }),
+      }).status,
+    ).toBe("ready");
     expect(available({ partner, environmentState: () => "disconnected" })).toEqual({
       status: "unavailable",
       missingRoles: [
@@ -238,6 +290,7 @@ describe("modelPartnerAvailability", () => {
           reason: "environment-unreachable",
         },
       ],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
     // One it does not have is left to the server, which holds the links.
@@ -287,5 +340,122 @@ describe("createModelPartnerChangeTracker", () => {
     const tracker = createModelPartnerChangeTracker();
     tracker.begin(target, active, tracker.desired(target, solo))(false);
     expect(tracker.desired(target, solo)).toBe(solo);
+  });
+});
+
+describe("Model Partner v2 planner, effort, and remote catalog parity", () => {
+  it("tracks planner environments, missing planner labels, and effort suffixes in summaries", () => {
+    const plannerEnv = EnvironmentId.make("environment:planner");
+    const opusHigh = {
+      instanceId: claude,
+      model: "claude-opus-4-6",
+      options: [{ id: "effort", value: "high" }],
+    };
+    const partnerWithPlanner = {
+      planner: { kind: "model" as const, selection: opusHigh, environmentId: plannerEnv },
+      implementer: lead,
+      reviewer: opus,
+    };
+    expect(modelPartnerEnvironmentIds(partnerWithPlanner)).toEqual([plannerEnv]);
+    const cat = catalogOf([provider()]);
+    expect(modelPartnerSummary(partnerWithPlanner, cat, mSource)).toBe(
+      "Claude Opus 4.6 (High) · Lead → Claude Opus 4.6",
+    );
+    expect(
+      modelPartnerMissingModels(
+        {
+          status: "unavailable",
+          missingRoles: [{ role: "planner", selection: opusHigh, reason: "disabled" }],
+          unverifiedRoles: [],
+          sameModelWarning: false,
+        },
+        cat,
+        "en",
+        mSource,
+      ),
+    ).toBe("planner (Claude Opus 4.6 (High))");
+  });
+
+  it("formats unavailable warning details for a remote disabled role while keeping status non-blocking", () => {
+    const remoteEnv = EnvironmentId.make("environment:remote");
+    const partnerWithRemoteReviewer = {
+      implementer: lead,
+      reviewer: { kind: "model" as const, selection: opusSelection, environmentId: remoteEnv },
+    };
+    const result = available({
+      partner: partnerWithRemoteReviewer,
+      environmentState: () => ({
+        status: "connected",
+        instances: buildModelPartnerInstancesFromProviders([provider({ enabled: false })]),
+      }),
+    });
+    expect(result.status).toBe("unavailable");
+    expect(modelPartnerMissingModels(result, catalogOf([provider()]), "en", mSource)).toBe(
+      "reviewer (Claude Opus 4.6)",
+    );
+  });
+
+  it("isolates remote model labels from local catalog effort descriptors on same-name models", () => {
+    const remoteEnv = EnvironmentId.make("environment:remote-effort");
+    const opusHigh = {
+      instanceId: claude,
+      model: "claude-opus-4-6",
+      options: [{ id: "effort", value: "high" }],
+    };
+    const customCatalog: ModelPartnerCatalog = {
+      providers: [
+        provider({
+          models: [
+            {
+              slug: "claude-opus-4-6",
+              name: "Local Opus",
+              isCustom: false,
+              capabilities: {
+                optionDescriptors: [
+                  {
+                    id: "effort",
+                    type: "select",
+                    label: "Effort",
+                    role: "reasoning",
+                    options: [{ id: "high", label: "Local Intense" }],
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      ],
+      modelOptions: [],
+    };
+    expect(
+      modelPartnerSummary(
+        {
+          implementer: { kind: "model", selection: opusHigh, environmentId: remoteEnv },
+          reviewer: { kind: "model", selection: opusHigh },
+        },
+        customCatalog,
+        mSource,
+      ),
+    ).toBe("Claude Opus 4.6 (High) → Claude Opus 4.6 (Local Intense)");
+    expect(
+      modelPartnerMissingModels(
+        {
+          status: "unavailable",
+          missingRoles: [
+            {
+              role: "implementer",
+              selection: opusHigh,
+              environmentId: remoteEnv,
+              reason: "environment-unreachable",
+            },
+          ],
+          unverifiedRoles: [],
+          sameModelWarning: false,
+        },
+        customCatalog,
+        "en",
+        mSource,
+      ),
+    ).toBe("implementer (Claude Opus 4.6 (High))");
   });
 });

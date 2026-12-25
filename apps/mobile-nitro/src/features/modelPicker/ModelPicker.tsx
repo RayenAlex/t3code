@@ -198,7 +198,7 @@ export interface ComposerModelPartner {
   readonly availability: ModelPartnerAvailability;
   /** Whether a saved partner can run here now, read as the partner in use is. */
   readonly availabilityOf: (
-    partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null,
+    partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer"> | null,
   ) => ModelPartnerAvailability;
   readonly catalog: ModelPartnerCatalog;
   /** The thread's mode, which decides whether its turns spend the partner's models at all. */
@@ -245,7 +245,7 @@ export function useComposerModelPartner(
     partner: isDraft ? draftPick : (shell?.source.modelPartner ?? null),
   });
   const availabilityOf = (
-    partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null,
+    partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer"> | null,
   ) =>
     // Without the environment's providers nothing is known to be missing.
     modelPartnerAvailability({
@@ -594,7 +594,7 @@ function PartnerRowView(props: MainRowMap["partnerRow"]) {
                 </View>
               ) : null}
               {props.unavailable ? (
-                <Text fontSize={11} fontWeight="semibold" color={theme.danger}>
+                <Text fontSize={11} fontWeight="semibold" color={theme.warningForeground}>
                   {m(msg({ context: "model partner whose models are switched off" })`Unavailable`)}
                 </Text>
               ) : null}

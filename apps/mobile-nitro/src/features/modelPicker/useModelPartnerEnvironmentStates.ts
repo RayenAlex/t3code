@@ -1,9 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
+import { buildModelPartnerInstancesFromProviders } from "@t3tools/client-runtime/state/models";
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
 import * as Atom from "effect/reactivity/Atom";
 
 import { environmentPresentations } from "../../state/environments.ts";
+import { serverEnvironment } from "../../state/server.ts";
 import { type PartnerEnvironmentState, modelPartnerEnvironmentIds } from "./modelPartner.logic.ts";
 
 type KnownEnvironmentState = Exclude<PartnerEnvironmentState, "unknown">;
@@ -11,7 +13,7 @@ type EnvironmentStates = ReadonlyMap<EnvironmentId, KnownEnvironmentState>;
 
 const NO_STATES = Atom.make<EnvironmentStates>(new Map());
 
-// It reads each environment's connection alone, so a config change there does not re-render the composer.
+// Reads each environment's connection and loaded provider catalog when present in memory.
 const environmentStatesAtom = Atom.family((key: string) =>
   Atom.make((get) => {
     const states = new Map<EnvironmentId, KnownEnvironmentState>();
@@ -20,7 +22,17 @@ const environmentStatesAtom = Atom.family((key: string) =>
       const phase = get(environmentPresentations.connectionPhaseAtom(environmentId));
       // No connection to read means this client has no such environment.
       if (phase === undefined) continue;
-      states.set(environmentId, phase === "connected" ? "connected" : "disconnected");
+      if (phase !== "connected") {
+        states.set(environmentId, "disconnected");
+        continue;
+      }
+      const providers = get(serverEnvironment.providersValueAtom(environmentId));
+      states.set(
+        environmentId,
+        providers === null
+          ? "connected"
+          : { status: "connected", instances: buildModelPartnerInstancesFromProviders(providers) },
+      );
     }
     return states;
   }).pipe(Atom.withLabel(`nitro-model-partner:environment-states:${key}`)),
@@ -31,7 +43,10 @@ const environmentStatesAtom = Atom.family((key: string) =>
  * environment it does not have reads as unknown, which leaves that role to the server.
  */
 export function useModelPartnerEnvironmentStates(
-  partners: ReadonlyArray<Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null>,
+  partners: ReadonlyArray<Pick<
+    ThreadModelPartnerBinding,
+    "planner" | "implementer" | "reviewer"
+  > | null>,
 ): (environmentId: EnvironmentId) => PartnerEnvironmentState {
   const key = [
     ...new Set(

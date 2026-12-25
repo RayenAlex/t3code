@@ -101,7 +101,7 @@ import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 import type { McpInvocationScope } from "./McpInvocationContext.ts";
 import { idleThreadProjection, liveThreadShell } from "./McpToolAccess.testkit.ts";
 import * as OrchestratorMcpService from "./OrchestratorMcpService.ts";
-import { resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
+import { resolveInteractionMode, resolveRuntimeMode, taskPrompt } from "./delegatedTaskModes.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 
 const decodeTarget = Schema.decodeUnknownEffect(OrchestratorMcpTarget);
@@ -4651,6 +4651,98 @@ it.layer(layerMcpSupportBase)("OrchestratorMcpService provider resolution", (it)
       }),
     );
   });
+
+  describe("resolveInteractionMode", () => {
+    it.effect(
+      "defaults research and design roles to read-only plan mode unless explicitly overridden",
+      () =>
+        Effect.gen(function* () {
+          assert.equal(yield* resolveInteractionMode("default", undefined, "research"), "plan");
+          assert.equal(yield* resolveInteractionMode("default", "inherit", "design"), "plan");
+          assert.equal(yield* resolveInteractionMode("plan", undefined, "research"), "plan");
+          assert.equal(yield* resolveInteractionMode("default", "default", "research"), "default");
+          assert.equal(
+            yield* resolveInteractionMode("default", undefined, "implementation"),
+            "default",
+          );
+          const escalated = yield* resolveInteractionMode("plan", "default", "research").pipe(
+            Effect.flip,
+          );
+          assert.equal(escalated.code, "interaction_mode_escalation_denied");
+        }),
+    );
+  });
+
+  it.effect(
+    "delegateTask runs research and design subagents in plan mode under both default and plan parents",
+    () =>
+      Effect.gen(function* () {
+        for (const [parentMode, role] of [
+          ["default", "research"],
+          ["default", "design"],
+          ["plan", "research"],
+          ["plan", "design"],
+        ] as const) {
+          const commands: Array<OrchestrationV2ServerCommand> = [];
+          const task = makeSubagent({
+            id: taskId,
+            threadId: parentThreadId,
+            childThreadId,
+            providerInstanceId: codexInstanceId,
+            driver: ProviderDriverKind.make("codex"),
+            model: "gpt-5.4",
+            status: "running",
+          });
+          const parent = () => {
+            const base = parentProjection(commands.length > 0 ? [task] : []);
+            return { ...base, thread: { ...base.thread, interactionMode: parentMode } };
+          };
+          yield* Effect.gen(function* () {
+            const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+            yield* service.delegateTask(scope, {
+              task: "Investigate architecture.",
+              role,
+              mode: "async",
+              clientRequestId: `plan-mode-${parentMode}-${role}`,
+            });
+          }).pipe(
+            Effect.provide(
+              layerOrchestratorMcp({
+                providers: [
+                  providerSnapshot({
+                    instanceId: codexInstanceId,
+                    driver: ProviderDriverKind.make("codex"),
+                    model: "gpt-5.4",
+                  }),
+                ],
+                adapterInstanceIds: [codexInstanceId],
+                wrapThreads: (real) =>
+                  ThreadManagementService.ThreadManagementService.of({
+                    ...real,
+                    hasReceipt: () => Effect.succeed(false),
+                    assertProviderInstanceEnabled: () => Effect.void,
+                    getThreadRecords: (threadId) =>
+                      Effect.succeed(threadId === parentThreadId ? parent() : childProjection),
+                    dispatch: (command) =>
+                      Effect.sync(() => {
+                        commands.push(command);
+                        return {
+                          sequence: 1,
+                          storedEvents: [subagentUpdatedEvent(1, task)],
+                        };
+                      }),
+                  }),
+              }),
+            ),
+          );
+          assert.equal(
+            (commands[0] as { interactionMode?: string }).interactionMode,
+            "plan",
+            `expected ${parentMode}/${role} to dispatch in plan mode`,
+          );
+        }
+      }),
+  );
 
   describe("taskPrompt", () => {
     // Providers run a prompt as a native slash command only when it starts with one.

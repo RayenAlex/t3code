@@ -21,8 +21,10 @@ export interface TurnModelPartnerState {
   readonly subagents: ReadonlyArray<PartnerTurnSubagent>;
   readonly steps: ReadonlyArray<ModelPartnerTurnStep>;
   readonly hasCodeChanges: boolean;
-  /** The turn changed code and ended without the review its partner asks for. */
+  /** The turn changed code and ended without its independent model reviewer running. */
   readonly needsManualReview: boolean;
+  /** The turn changed code and ended without a review subagent, so the user can request one. */
+  readonly canRequestManualReview?: boolean;
   /** The split a solo turn ran by hand, worth keeping as a preset. */
   readonly savablePartner: ModelPartnerPresetDraft | null;
 }
@@ -34,6 +36,7 @@ export const NO_TURN_PARTNER_STATE: TurnModelPartnerState = {
   steps: [],
   hasCodeChanges: false,
   needsManualReview: false,
+  canRequestManualReview: false,
   savablePartner: null,
 };
 
@@ -95,7 +98,7 @@ export function turnPartnerStateFromSource(
 ): TurnModelPartnerState {
   if (source === null) return NO_TURN_PARTNER_STATE;
   const { subagents, hasCodeChanges } = source;
-  const { steps, needsManualReviewFallback } = deriveTurnPartnerProgress({
+  const { steps, needsManualReviewFallback, canRequestManualReview } = deriveTurnPartnerProgress({
     activePartner: input.activePartner,
     subagents,
     hasCodeChanges,
@@ -109,6 +112,7 @@ export function turnPartnerStateFromSource(
     steps,
     hasCodeChanges,
     needsManualReview: needsManualReviewFallback,
+    canRequestManualReview,
     savablePartner: detectSavablePartnerFromTurn({
       activePartner: input.activePartner,
       subagents,

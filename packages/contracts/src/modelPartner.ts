@@ -25,6 +25,13 @@ export const ModelPartnerRoleTarget = Schema.Union([
 ]);
 export type ModelPartnerRoleTarget = typeof ModelPartnerRoleTarget.Type;
 
+export const ModelPartnerImplementationPolicy = Schema.Literals(["smart", "always", "manual"]);
+export type ModelPartnerImplementationPolicy = typeof ModelPartnerImplementationPolicy.Type;
+
+export const DEFAULT_MODEL_PARTNER_PLANNER: ModelPartnerRoleTarget = { kind: "lead" };
+export const DEFAULT_MODEL_PARTNER_IMPLEMENTATION_POLICY: ModelPartnerImplementationPolicy =
+  "smart";
+
 export const ModelPartnerReviewTrigger = Schema.Literals(["on-code-change", "always", "manual"]);
 export type ModelPartnerReviewTrigger = typeof ModelPartnerReviewTrigger.Type;
 
@@ -41,8 +48,10 @@ const ModelPartnerName = TrimmedNonEmptyString.check(Schema.isMaxLength(80));
 export const ModelPartnerPreset = Schema.Struct({
   id: ModelPartnerPresetId,
   name: ModelPartnerName,
+  planner: Schema.optionalKey(ModelPartnerRoleTarget),
   implementer: ModelPartnerRoleTarget,
   reviewer: Schema.NullOr(ModelPartnerRoleTarget),
+  implementationPolicy: Schema.optionalKey(ModelPartnerImplementationPolicy),
   reviewTrigger: ModelPartnerReviewTrigger,
   maxFixRounds: ModelPartnerMaxFixRounds,
   focusNote: Schema.optionalKey(ModelPartnerFocusNote),
@@ -54,13 +63,24 @@ export type ModelPartnerPreset = typeof ModelPartnerPreset.Type;
 export const ThreadModelPartnerBinding = Schema.Struct({
   presetId: Schema.NullOr(ModelPartnerPresetId),
   name: ModelPartnerName,
+  planner: Schema.optionalKey(ModelPartnerRoleTarget),
   implementer: ModelPartnerRoleTarget,
   reviewer: Schema.NullOr(ModelPartnerRoleTarget),
+  implementationPolicy: Schema.optionalKey(ModelPartnerImplementationPolicy),
   reviewTrigger: ModelPartnerReviewTrigger,
   maxFixRounds: ModelPartnerMaxFixRounds,
   focusNote: Schema.optionalKey(ModelPartnerFocusNote),
 });
 export type ThreadModelPartnerBinding = typeof ThreadModelPartnerBinding.Type;
+
+export const resolveModelPartnerPlanner = (
+  partner: Pick<ThreadModelPartnerBinding, "planner">,
+): ModelPartnerRoleTarget => partner.planner ?? DEFAULT_MODEL_PARTNER_PLANNER;
+
+export const resolveModelPartnerImplementationPolicy = (
+  partner: Pick<ThreadModelPartnerBinding, "implementationPolicy">,
+): ModelPartnerImplementationPolicy =>
+  partner.implementationPolicy ?? DEFAULT_MODEL_PARTNER_IMPLEMENTATION_POLICY;
 
 export const toThreadModelPartnerBinding = (
   preset: ModelPartnerPreset,
@@ -77,7 +97,7 @@ export const toThreadModelPartnerBinding = (
 export const isModelPartnerEligibleThread = (thread: {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom | null | undefined;
   readonly launchedFrom?: OrchestrationV2ThreadReference | undefined;
-  readonly workflowRun?: OrchestrationV2WorkflowOrigin | undefined;
+  readonly workflowRun?: OrchestrationV2WorkflowOrigin | null | undefined;
   readonly lineage: Pick<
     OrchestrationV2AppThreadLineage,
     "relationshipToParent" | "sideChat" | "workflowStep"

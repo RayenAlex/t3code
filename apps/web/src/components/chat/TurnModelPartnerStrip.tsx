@@ -12,6 +12,7 @@ import { type ModelPartnerCatalog, modelPartnerSummary } from "./modelPartner.lo
 import type { TurnModelPartnerState, TurnPartnerNotice } from "./turnModelPartner.logic";
 
 const STEP_LABELS: Record<ModelPartnerTurnStep["id"], string | Msg> = {
+  plan: msg("Plan"),
   implement: msg("Implement"),
   review: msg("Review"),
   fix: msg("Fix"),
@@ -159,7 +160,20 @@ export function turnModelPartnerBannerItems(input: {
               dismissLabel: input.resolve(msg("Dismiss")),
               onDismiss: input.onDismiss,
             }
-          : {}),
+          : state.canRequestManualReview === true
+            ? {
+                actions: (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    disabled={reviewerUnavailable !== null}
+                    onClick={input.onRunReviewer}
+                  >
+                    {input.resolve(msg("Run reviewer"))}
+                  </Button>
+                ),
+              }
+            : {}),
         children: <TurnPartnerSteps steps={state.steps} onOpenThread={input.onOpenThread} />,
       },
     ];

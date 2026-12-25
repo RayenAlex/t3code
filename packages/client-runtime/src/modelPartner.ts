@@ -5,22 +5,30 @@ import {
   type OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type {
-  ModelPartnerPreset,
-  ModelPartnerPresetId,
-  ModelPartnerRoleTarget,
-  ThreadModelPartnerBinding,
+import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import {
+  resolveModelPartnerPlanner,
+  type ModelPartnerPreset,
+  type ModelPartnerPresetId,
+  type ModelPartnerRoleTarget,
+  type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
 import {
+  DEFAULT_VARIANT_CHOICE_ID,
   formatModelSlugName,
+  getModelSelectionBooleanOptionValue,
+  getModelSelectionStringOptionValue,
   isSameModelPartnerTarget,
+  modelSelectionOptionsToRecord,
+  withLegacyUltracodeEffort,
   type ModelPartnerAvailableInstance,
+  type ModelPartnerLinkedEnvironment,
 } from "@t3tools/shared/model";
 
 export { toThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
-// The server refuses a turn on the same reading before it starts.
 export { checkModelPartnerAvailability } from "@t3tools/shared/model";
 export type {
   ModelPartnerAvailability,
@@ -29,27 +37,107 @@ export type {
   ModelPartnerMissingRole,
   ModelPartnerRole,
   ModelPartnerUnavailableReason,
+  ModelPartnerUnverifiedReason,
+  ModelPartnerUnverifiedRole,
 } from "@t3tools/shared/model";
 
 const LEAD_LABEL = "Lead";
+const RESEARCH_ROLE = "research";
+const DESIGN_ROLE = "design";
 const IMPLEMENTATION_ROLE = "implementation";
 const REVIEW_ROLE = "review";
 const MODEL_PARTNER_NAME_MAX_LENGTH = 80;
 
-export function resolveModelPartnerTargetLabel(
-  target: ModelPartnerRoleTarget,
-  resolveModelLabel: (selection: ModelSelection) => string,
-  leadLabel: string,
-): string {
-  return target.kind === "lead" ? leadLabel : resolveModelLabel(target.selection);
+const EFFORT_OPTION_IDS: ReadonlyArray<string> = [
+  "reasoningEffort",
+  "effort",
+  "reasoning",
+  "variant",
+  "reasoning_effort",
+  "thinking_level",
+  "thought_level",
+  "thinking",
+];
+
+const EFFORT_LABELS: Record<string, string> = {
+  minimal: "Minimal",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  xhigh: "Extra High",
+  max: "Max",
+};
+
+/** Summarizes explicit model selection options (e.g. effort or fast mode) for compact labels. */
+export function formatModelSelectionOptionSummary(
+  selection: ModelSelection,
+  descriptors: ReadonlyArray<ProviderOptionDescriptor> = [],
+): string | null {
+  const rawOptions = selection.options;
+  if (!rawOptions || rawOptions.length === 0) return null;
+  const options = withLegacyUltracodeEffort(descriptors, rawOptions);
+  const normalized: ModelSelection = options ? { ...selection, options } : selection;
+  const parts: Array<string> = [];
+  const effortIds = [
+    ...descriptors.flatMap((descriptor) =>
+      descriptor.type === "select" && descriptor.role === "reasoning" ? [descriptor.id] : [],
+    ),
+    ...EFFORT_OPTION_IDS,
+  ];
+  for (const id of effortIds) {
+    const value = getModelSelectionStringOptionValue(normalized, id);
+    if (!value || value === DEFAULT_VARIANT_CHOICE_ID) continue;
+    const descriptor = descriptors.find((candidate) => candidate.id === id);
+    const label =
+      descriptor?.type === "select"
+        ? (descriptor.options.find((option) => option.id === value)?.label ??
+          EFFORT_LABELS[value.toLowerCase()] ??
+          value)
+        : (EFFORT_LABELS[value.toLowerCase()] ?? value);
+    parts.push(label);
+    break;
+  }
+  const serviceTier = getModelSelectionStringOptionValue(normalized, "serviceTier");
+  const fastMode = getModelSelectionBooleanOptionValue(normalized, "fastMode");
+  if (serviceTier === "fast" || serviceTier === "priority" || fastMode === true) {
+    const tierDescriptor = descriptors.find(
+      (candidate) => candidate.id === "serviceTier" && candidate.type === "select",
+    );
+    const fastLabel =
+      tierDescriptor?.type === "select" && serviceTier !== undefined
+        ? (tierDescriptor.options.find((option) => option.id === serviceTier)?.label ?? "Fast")
+        : "Fast";
+    parts.push(fastLabel);
+  }
+  if (getModelSelectionBooleanOptionValue(normalized, "ultracode") === true) {
+    parts.push("Ultracode");
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-/** `implementer → reviewer`, as in "Lead → Opus 4.6"; a thread without a reviewer shows its implementer alone. */
+export function resolveModelPartnerTargetLabel(
+  target: ModelPartnerRoleTarget,
+  resolveModelLabel: (
+    selection: ModelSelection,
+    environmentId?: EnvironmentId | undefined,
+  ) => string,
+  leadLabel: string,
+): string {
+  return target.kind === "lead"
+    ? leadLabel
+    : resolveModelLabel(target.selection, target.environmentId);
+}
+
+/** `implementer → reviewer`, optionally prefixed by a separate planner as `planner · implementer → reviewer`. */
 export function formatModelPartnerCompactLabel(
-  partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer" | "name">,
-  resolveModelLabel: (selection: ModelSelection) => string,
+  partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer" | "name">,
+  resolveModelLabel: (
+    selection: ModelSelection,
+    environmentId?: EnvironmentId | undefined,
+  ) => string,
   leadLabel: string = LEAD_LABEL,
 ): string {
+  const planner = resolveModelPartnerPlanner(partner);
   const implementer = resolveModelPartnerTargetLabel(
     partner.implementer,
     resolveModelLabel,
@@ -59,8 +147,14 @@ export function formatModelPartnerCompactLabel(
     partner.reviewer === null
       ? null
       : resolveModelPartnerTargetLabel(partner.reviewer, resolveModelLabel, leadLabel);
-  if (reviewer === null || reviewer === implementer) return implementer || partner.name;
-  return `${implementer} → ${reviewer}`;
+  const execution =
+    reviewer === null || reviewer === implementer
+      ? implementer || partner.name
+      : `${implementer} → ${reviewer}`;
+  if (planner.kind !== "model") return execution;
+  const plannerLabel = resolveModelPartnerTargetLabel(planner, resolveModelLabel, leadLabel);
+  if (!plannerLabel) return execution;
+  return execution ? `${plannerLabel} · ${execution}` : plannerLabel;
 }
 
 /** The default preset first, then the rest by last use, newest first; never-used presets follow by name. */
@@ -90,7 +184,7 @@ export function sortModelPartnerPresetsByMru(
 export type ModelPartnerStepStatus = "done" | "running" | "warn" | "idle";
 
 export interface ModelPartnerTurnStep {
-  readonly id: "implement" | "review" | "fix";
+  readonly id: "plan" | "implement" | "review" | "fix";
   readonly status: ModelPartnerStepStatus;
   readonly roleTarget: ModelPartnerRoleTarget | null;
   readonly subagentThreadId?: ThreadId;
@@ -100,8 +194,10 @@ export interface ModelPartnerTurnStep {
 
 export interface ModelPartnerTurnProgress {
   readonly steps: ReadonlyArray<ModelPartnerTurnStep>;
-  /** The turn changed code and ended without a review, so the UI can offer to run one. */
+  /** The turn changed code and ended without its independent model reviewer running, so the UI warns. */
   readonly needsManualReviewFallback: boolean;
+  /** The turn changed code and ended without a review subagent, so the UI can offer to request one. */
+  readonly canRequestManualReview: boolean;
 }
 
 /**
@@ -120,6 +216,7 @@ export interface PartnerTurnSubagent {
 const NO_PARTNER_PROGRESS: ModelPartnerTurnProgress = {
   steps: [],
   needsManualReviewFallback: false,
+  canRequestManualReview: false,
 };
 
 const isCompletedStatus = (status: string): boolean => status === "completed";
@@ -184,25 +281,36 @@ export function deriveTurnPartnerProgress(input: {
   const partner = input.activePartner;
   if (partner === null) return NO_PARTNER_PROGRESS;
   const subagents = input.subagents;
+  const planner = resolveModelPartnerPlanner(partner);
   const reviewer = partner.reviewer;
   const leadSelection = input.leadSelection ?? null;
-  const isPartnersReview = (subagent: PartnerTurnSubagent): boolean => {
-    if (reviewer === null) return true;
-    const expectedEnvironmentId = reviewer.kind === "model" ? reviewer.environmentId : undefined;
+  const isPartnersTarget = (
+    expected: ModelPartnerRoleTarget,
+    subagent: PartnerTurnSubagent,
+    allowMissingModelSelection: boolean,
+  ): boolean => {
+    const expectedEnvironmentId = expected.kind === "model" ? expected.environmentId : undefined;
     if (subagent.environmentId !== expectedEnvironmentId) return false;
-    // A task kept before its model, or a lead review with no lead model to compare, cannot be told apart.
-    if (
-      subagent.modelSelection == null ||
-      (reviewer.kind === "lead" && input.leadSelection == null)
-    ) {
+    if (subagent.modelSelection == null) {
+      return allowMissingModelSelection;
+    }
+    if (expected.kind === "lead" && input.leadSelection == null) {
       return true;
     }
     const ran = subagentTarget(subagent);
-    return ran !== null && isSameModelPartnerTarget(reviewer, ran, leadSelection);
+    return ran !== null && isSameModelPartnerTarget(expected, ran, leadSelection);
   };
+  const isPartnersReview = (subagent: PartnerTurnSubagent): boolean =>
+    reviewer === null ? true : isPartnersTarget(reviewer, subagent, true);
+  // Independent planner matching requires a verifiable model selection so unidentified tasks cannot spoof it.
+  const isPartnersPlan = (subagent: PartnerTurnSubagent): boolean =>
+    planner.kind === "model" && isPartnersTarget(planner, subagent, false);
   const isReview = (subagent: PartnerTurnSubagent) =>
     subagent.role === REVIEW_ROLE && isPartnersReview(subagent);
   const isImplementation = (subagent: PartnerTurnSubagent) => subagent.role === IMPLEMENTATION_ROLE;
+  const isPlan = (subagent: PartnerTurnSubagent) =>
+    (subagent.role === RESEARCH_ROLE || subagent.role === DESIGN_ROLE) && isPartnersPlan(subagent);
+  const plans = subagents.filter(isPlan);
   const reviews = subagents.filter(isReview);
   const firstReviewIndex = subagents.findIndex(isReview);
   const implementations =
@@ -214,11 +322,28 @@ export function deriveTurnPartnerProgress(input: {
   const reviewRan = reviews.some(
     (subagent) => isCompletedStatus(subagent.status) || isActiveStatus(subagent.status),
   );
-  const needsManualReviewFallback =
+  const canRequestManualReview =
     !input.isTurnRunning && partner.reviewer !== null && input.hasCodeChanges && !reviewRan;
+  const needsManualReviewFallback = canRequestManualReview && partner.reviewer?.kind === "model";
 
   const implementer = partner.implementer;
-  const steps: Array<ModelPartnerTurnStep> = [
+  const steps: Array<ModelPartnerTurnStep> = [];
+  let planRunning = false;
+  if (planner.kind === "model" && plans.length > 0) {
+    const planStatus = subagentStepStatus(plans, "idle");
+    planRunning = planStatus === "running";
+    steps.push(
+      withSubagent(
+        {
+          id: "plan",
+          status: planStatus,
+          roleTarget: planner,
+        },
+        plans.at(-1),
+      ),
+    );
+  }
+  steps.push(
     implementer.kind === "lead"
       ? {
           id: "implement",
@@ -228,12 +353,15 @@ export function deriveTurnPartnerProgress(input: {
       : withSubagent(
           {
             id: "implement",
-            status: subagentStepStatus(implementations, input.isTurnRunning ? "running" : "idle"),
+            status: subagentStepStatus(
+              implementations,
+              input.isTurnRunning && !planRunning ? "running" : "idle",
+            ),
             roleTarget: implementer,
           },
           implementations.at(-1),
         ),
-  ];
+  );
   if (reviewer !== null) {
     const reviewed = subagentStepStatus(reviews, "idle");
     steps.push(
@@ -258,7 +386,7 @@ export function deriveTurnPartnerProgress(input: {
       );
     }
   }
-  return { steps, needsManualReviewFallback };
+  return { steps, needsManualReviewFallback, canRequestManualReview };
 }
 
 const LEAD_TARGET: ModelPartnerRoleTarget = { kind: "lead" };
@@ -268,9 +396,15 @@ const modelSlugLabel = (selection: ModelSelection): string => formatModelSlugNam
 function draftPresetName(
   implementer: ModelPartnerRoleTarget,
   reviewer: ModelPartnerRoleTarget | null,
+  planner?: ModelPartnerRoleTarget,
 ): string {
   const name = formatModelPartnerCompactLabel(
-    { implementer, reviewer, name: LEAD_LABEL },
+    {
+      ...(planner === undefined ? {} : { planner }),
+      implementer,
+      reviewer,
+      name: LEAD_LABEL,
+    },
     modelSlugLabel,
   );
   return Array.from(name).slice(0, MODEL_PARTNER_NAME_MAX_LENGTH).join("");
@@ -291,11 +425,23 @@ export function detectSavablePartnerFromTurn(input: {
     subagent: PartnerTurnSubagent,
   ): subagent is PartnerTurnSubagent & { readonly modelSelection: ModelSelection } =>
     subagent.modelSelection != null;
-  const completed = input.subagents
-    .filter((subagent) => isCompletedStatus(subagent.status))
-    .filter(hasModelSelection);
-  const implementation = completed.findLast((subagent) => subagent.role === IMPLEMENTATION_ROLE);
-  const review = completed.findLast((subagent) => subagent.role === REVIEW_ROLE);
+  const indexedCompleted = input.subagents.flatMap((subagent, index) =>
+    isCompletedStatus(subagent.status) && hasModelSelection(subagent) ? [{ subagent, index }] : [],
+  );
+  const firstExecutionIndex = input.subagents.findIndex(
+    (subagent) => subagent.role === IMPLEMENTATION_ROLE || subagent.role === REVIEW_ROLE,
+  );
+  const plan = indexedCompleted.findLast(
+    ({ subagent, index }) =>
+      (subagent.role === DESIGN_ROLE || subagent.role === RESEARCH_ROLE) &&
+      (firstExecutionIndex === -1 || index < firstExecutionIndex),
+  )?.subagent;
+  const implementation = indexedCompleted.findLast(
+    ({ subagent }) => subagent.role === IMPLEMENTATION_ROLE,
+  )?.subagent;
+  const review = indexedCompleted.findLast(
+    ({ subagent }) => subagent.role === REVIEW_ROLE,
+  )?.subagent;
   // A model is the lead's only when it ran in this environment; the same one elsewhere is another target.
   const ownTarget = ({
     modelSelection,
@@ -310,6 +456,7 @@ export function detectSavablePartnerFromTurn(input: {
     };
     return isSameModelPartnerTarget(LEAD_TARGET, target, input.leadSelection) ? null : target;
   };
+  const planTarget = plan === undefined ? null : ownTarget(plan);
   const implementationTarget = implementation === undefined ? null : ownTarget(implementation);
   const reviewTarget = review === undefined ? null : ownTarget(review);
   if (
@@ -323,7 +470,8 @@ export function detectSavablePartnerFromTurn(input: {
   const reviewer: ModelPartnerRoleTarget | null =
     review === undefined ? null : (reviewTarget ?? LEAD_TARGET);
   return {
-    name: draftPresetName(implementer, reviewer),
+    name: draftPresetName(implementer, reviewer, planTarget ?? undefined),
+    ...(planTarget === null ? {} : { planner: planTarget }),
     implementer,
     reviewer,
     reviewTrigger: "on-code-change",
@@ -340,10 +488,11 @@ export function buildManualReviewPrompt(partner: ThreadModelPartnerBinding): str
   const reviewer = partner.reviewer;
   if (reviewer?.kind === "model") {
     // The same target the partner's turn context names, so the review reaches that exact model.
+    const options = modelSelectionOptionsToRecord(reviewer.selection.options);
     const target = JSON.stringify({
       providerInstanceId: reviewer.selection.instanceId,
       model: reviewer.selection.model,
-      ...(reviewer.selection.options === undefined ? {} : { options: reviewer.selection.options }),
+      ...(options === undefined ? {} : { options }),
       ...(reviewer.environmentId === undefined ? {} : { environmentId: reviewer.environmentId }),
     });
     lines.push(`Review with delegate_task(role="review", target=${target}) when it is available.`);
@@ -422,6 +571,93 @@ export function buildModelPartnerAvailableInstances(
       ];
     }),
   );
+}
+
+/** What this client can say of an environment a partner's role runs in. */
+export type PartnerEnvironmentState =
+  | "connected"
+  | "disconnected"
+  | "unknown"
+  | {
+      readonly status: "connected";
+      readonly instances?:
+        | ReadonlyMap<ProviderInstanceId, ModelPartnerAvailableInstance>
+        | undefined;
+    };
+
+/** The environments a partner's model roles run in, each once. */
+export function modelPartnerEnvironmentIds(
+  partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer">,
+): ReadonlyArray<EnvironmentId> {
+  const environmentIds = new Set<EnvironmentId>();
+  for (const target of [partner.planner, partner.implementer, partner.reviewer]) {
+    if (target?.kind === "model" && target.environmentId !== undefined) {
+      environmentIds.add(target.environmentId);
+    }
+  }
+  return [...environmentIds];
+}
+
+/** Builds the availability map for an environment from its ServerProvider snapshots. */
+export function buildModelPartnerInstancesFromProviders(
+  providers: ReadonlyArray<
+    Pick<
+      ServerProvider,
+      | "instanceId"
+      | "enabled"
+      | "installed"
+      | "availability"
+      | "auth"
+      | "status"
+      | "modelsPending"
+      | "models"
+    >
+  >,
+): ReadonlyMap<ProviderInstanceId, ModelPartnerAvailableInstance> {
+  return buildModelPartnerAvailableInstances(
+    providers.map((provider) => ({
+      instanceId: provider.instanceId,
+      enabled: provider.enabled,
+      ready:
+        provider.installed &&
+        provider.availability !== "unavailable" &&
+        provider.auth.status !== "unauthenticated",
+      status: provider.status,
+      modelsPending: provider.modelsPending,
+    })),
+    new Map(providers.map((provider) => [provider.instanceId, provider.models])),
+  );
+}
+
+/**
+ * The environments a partner's roles run in, as far as this client can vouch for them. It speaks
+ * only for environments it has: one it is connected to runs (and checks its loaded catalog when
+ * present), one it is not does not. A partner that names one it does not have is left to the server.
+ */
+export function modelPartnerLinkedEnvironments(
+  partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer">,
+  environmentState: (environmentId: EnvironmentId) => PartnerEnvironmentState,
+): ReadonlyMap<EnvironmentId, ModelPartnerLinkedEnvironment> | undefined {
+  const environmentIds = modelPartnerEnvironmentIds(partner);
+  if (environmentIds.length === 0) return undefined;
+  const linked = new Map<EnvironmentId, ModelPartnerLinkedEnvironment>();
+  for (const environmentId of environmentIds) {
+    const state = environmentState(environmentId);
+    linked.set(
+      environmentId,
+      state === "connected"
+        ? { connected: true }
+        : state === "unknown"
+          ? { connected: false, deferred: true }
+          : state === "disconnected"
+            ? { connected: false, reason: "unreachable" }
+            : {
+                connected: true,
+                ...(state.instances === undefined ? {} : { instances: state.instances }),
+              },
+    );
+  }
+  return linked;
 }
 
 /**

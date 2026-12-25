@@ -1,7 +1,7 @@
 import { sortModelPartnerPresetsByMru } from "@t3tools/client-runtime/state/models";
 import { resolveDefaultModelPartnerId } from "@t3tools/shared/projectSettings";
 import { ModelPartnerPresetId, type ModelPartnerPreset } from "@t3tools/contracts/modelPartner";
-import type { ProjectId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ServerSettingsPatch } from "@t3tools/contracts/settings";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
@@ -35,6 +35,8 @@ export function ModelPartnerPresetsList(input: {
   readonly settings: UnifiedSettings;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly projectId: ProjectId | null;
+  /** Whose favorites the preset editor's model picker stars. */
+  readonly environmentId?: EnvironmentId | null | undefined;
   readonly editable: boolean;
   /** Why the list cannot be changed here. */
   readonly readOnlyReason: ReactNode;
@@ -121,6 +123,7 @@ export function ModelPartnerPresetsList(input: {
                   catalog={catalog}
                   leadSelection={null}
                   initial={editing.preset}
+                  environmentId={input.environmentId}
                   onCancel={() => setEditing(null)}
                   onSave={save}
                 />
@@ -165,7 +168,7 @@ export function ModelPartnerPresetsList(input: {
                           </Badge>
                         ) : null}
                         {availability.status === "unavailable" ? (
-                          <Badge variant="error" size="sm">
+                          <Badge variant="warning" size="sm">
                             <T>Unavailable</T>
                           </Badge>
                         ) : null}

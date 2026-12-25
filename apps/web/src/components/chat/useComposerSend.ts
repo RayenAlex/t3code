@@ -648,12 +648,6 @@ export function useComposerSend(input: ComposerSendInput) {
       );
       return;
     }
-    // The partner names a model that is off. The composer says which and offers solo; a send
-    // would spend the turn on another model, which the user did not ask for.
-    if (sendCtx?.modelPartnerSendBlocked === true) {
-      notifyDirectAnnotationAttached();
-      return;
-    }
     const heldForImages = directAnnotation ? null : holdComposerSend(composerDraftTarget);
     if (heldForImages) {
       if ((await heldForImages).status === "cancelled") return;

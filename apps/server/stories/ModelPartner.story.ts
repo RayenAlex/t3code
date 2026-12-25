@@ -194,30 +194,34 @@ describe("Spec: Model partner", () => {
     );
   });
 
-  it.effect("refuses a turn whose partner model is missing before the lead starts", () => {
-    const thread = Thread.ref("unavailable");
-    const gone: ModelPartnerPreset = {
-      ...preset,
-      id: ModelPartnerPresetId.make("gone"),
-      name: "Gone",
-      reviewer: {
-        kind: "model",
-        selection: { instanceId: ProviderInstanceId.make("partner-gone"), model: "m" },
-      },
-    };
-    return Story.make({ name: "model-partner-unavailable" })(
-      Story.when(Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(gone) })),
-      Story.when(Thread.send(thread, "ship it")),
-      Story.runs(thread, ["failed"]),
-      refuseTurn(
-        thread,
-        'Model partner "Gone" needs reviewer partner-gone/m, which this environment has no provider for. Pick another model for that role. Then send the message again.',
-      ),
-    );
-  });
+  it.effect(
+    "starts a lead turn with an explicit UNAVAILABLE notice when a partner model's provider is missing",
+    () => {
+      const thread = Thread.ref("unavailable");
+      const gone: ModelPartnerPreset = {
+        ...preset,
+        id: ModelPartnerPresetId.make("gone"),
+        name: "Gone",
+        reviewer: {
+          kind: "model",
+          selection: { instanceId: ProviderInstanceId.make("partner-gone"), model: "m" },
+        },
+      };
+      return Story.make({ name: "model-partner-unavailable" })(
+        Story.when(Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(gone) })),
+        Story.when(Thread.send(thread, "ship it")),
+        Story.turnStarts(
+          thread,
+          /<t3_model_partner preset="Gone">[\s\S]*- Reviewer: UNAVAILABLE \(provider missing\)[\s\S]*do not delegate or substitute[\s\S]*ship it$/,
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed"]),
+      );
+    },
+  );
 
   it.effect(
-    "refuses a turn whose partner runs on another environment this server cannot check",
+    "starts a lead turn with an explicit UNAVAILABLE notice when a partner runs on an unchecked remote environment",
     () => {
       const thread = Thread.ref("remote");
       const elsewhere: ModelPartnerPreset = {
@@ -231,17 +235,18 @@ describe("Spec: Model partner", () => {
       return Story.make({ name: "partner-remote" })(
         Story.when(Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(elsewhere) })),
         Story.when(Thread.send(thread, "ship it")),
-        Story.runs(thread, ["failed"]),
-        refuseTurn(
+        Story.turnStarts(
           thread,
-          'Model partner "Lead → Partner" needs reviewer codex/partner-model on environment env-laptop, on an environment this server cannot check the link to. Link that environment again in Settings, or pick a model on this environment for that role. Then send the message again.',
+          /<t3_model_partner preset="Lead → Partner">[\s\S]*- Reviewer: UNAVAILABLE \(environment link unchecked\)[\s\S]*"environmentId":"env-laptop"[\s\S]*ship it$/,
         ),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed"]),
       );
     },
   );
 
   it.effect(
-    "refuses a turn whose partner provider is switched off for the project, though it is on here",
+    "annotates a partner provider switched off for the project as UNAVAILABLE without blocking lead chat",
     () => {
       const thread = Thread.ref("project-off");
       const projectId = ProjectId.make("project:partner-project-off");
@@ -258,11 +263,12 @@ describe("Spec: Model partner", () => {
           Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(reviewedByClaude) }),
         ),
         Story.when(Thread.send(thread, "ship it")),
-        Story.runs(thread, ["failed"]),
-        refuseTurn(
+        Story.turnStarts(
           thread,
-          'Model partner "Lead → Partner" needs reviewer claude/claude-opus-4-6, whose provider is switched off. Turn its provider on, for this project too if it is off there, or pick another model for that role. Then send the message again.',
+          /<t3_model_partner preset="Lead → Partner">[\s\S]*- Reviewer: UNAVAILABLE \(provider disabled\)[\s\S]*ship it$/,
         ),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed"]),
       );
     },
   );
@@ -274,32 +280,39 @@ describe("Spec: Model partner", () => {
         Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(reviewedByClaude) }),
       ),
       Story.when(Thread.send(thread, "ship it")),
-      Story.turnStarts(thread, /<t3_model_partner[\s\S]*ship it$/),
+      Story.turnStarts(
+        thread,
+        /<t3_model_partner[\s\S]*- Reviewer: delegate_task\(role="review"[\s\S]*ship it$/,
+      ),
       Story.emit(Provider.turnCompleted(thread)),
       Story.runs(thread, ["completed"]),
     );
   });
 
   for (const [name, reported, why] of [
-    ["failed its last check", { status: "error" }, /whose provider failed its last check/],
-    ["lists no models", { models: [] }, /a model its provider does not list/],
+    ["failed its last check", { status: "error" }, /UNAVAILABLE \(provider check failed\)/],
+    ["lists no models", { models: [] }, /UNAVAILABLE \(model not in catalog\)/],
     [
       "is signed out",
       { auth: { status: "unauthenticated" } },
-      /whose provider is signed out, not installed, or unavailable right now/,
+      /UNAVAILABLE \(provider not ready\)/,
     ],
   ] as const) {
-    it.effect(`refuses a turn whose partner provider ${name}, as the registry reports`, () => {
-      const thread = Thread.ref("reported");
-      return registryStory(name, serverProvider(reported))(
-        Story.when(
-          Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(reviewedByClaude) }),
-        ),
-        Story.when(Thread.send(thread, "ship it")),
-        Story.runs(thread, ["failed"]),
-        refuseTurn(thread, why),
-      );
-    });
+    it.effect(
+      `annotates a partner provider that ${name} as UNAVAILABLE without blocking lead`,
+      () => {
+        const thread = Thread.ref("reported");
+        return registryStory(name, serverProvider(reported))(
+          Story.when(
+            Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(reviewedByClaude) }),
+          ),
+          Story.when(Thread.send(thread, "ship it")),
+          Story.turnStarts(thread, why),
+          Story.emit(Provider.turnCompleted(thread)),
+          Story.runs(thread, ["completed"]),
+        );
+      },
+    );
   }
 
   it.effect("runs a partner whose provider the registry reports ready with its model", () => {
@@ -309,11 +322,43 @@ describe("Spec: Model partner", () => {
         Thread.create(thread, { modelPartner: toThreadModelPartnerBinding(reviewedByClaude) }),
       ),
       Story.when(Thread.send(thread, "ship it")),
-      Story.turnStarts(thread, /<t3_model_partner[\s\S]*ship it$/),
+      Story.turnStarts(
+        thread,
+        /<t3_model_partner[\s\S]*- Reviewer: delegate_task\(role="review"[\s\S]*ship it$/,
+      ),
       Story.emit(Provider.turnCompleted(thread)),
       Story.runs(thread, ["completed"]),
     );
   });
+
+  it.effect(
+    "allows read-only planner delegation in plan mode when an independent planner is ready",
+    () => {
+      const thread = Thread.ref("plan-with-planner");
+      const plannedByClaude: ModelPartnerPreset = {
+        ...preset,
+        id: ModelPartnerPresetId.make("planner-team"),
+        name: "Opus Planner",
+        planner: { kind: "model", selection: { instanceId: claude, model: opusModel } },
+        reviewer: null,
+      };
+      return registryStory("plan-ready", serverProvider({}))(
+        Story.when(
+          Thread.create(thread, {
+            interactionMode: "plan",
+            modelPartner: toThreadModelPartnerBinding(plannedByClaude),
+          }),
+        ),
+        Story.when(Thread.send(thread, "design the architecture")),
+        Story.turnStarts(
+          thread,
+          /<t3_model_partner preset="Opus Planner">[\s\S]*Plan mode is active: you may delegate read-only research \(role="research"\) or architecture design \(role="design"\) to Planner; never delegate implementation\.[\s\S]*- Planner: delegate_task\(role="research"\|"design", interactionMode="plan"[\s\S]*design the architecture$/,
+        ),
+        Story.emit(Provider.turnCompleted(thread)),
+        Story.runs(thread, ["completed"]),
+      );
+    },
+  );
 
   it.effect("refuses a turn whose partner cannot be described within its prompt budget", () => {
     const thread = Thread.ref("huge");

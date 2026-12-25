@@ -8,9 +8,11 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type {
-  ModelPartnerRoleTarget,
-  ThreadModelPartnerBinding,
+import {
+  resolveModelPartnerImplementationPolicy,
+  resolveModelPartnerPlanner,
+  type ModelPartnerRoleTarget,
+  type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -84,6 +86,20 @@ export function getModelSelectionBooleanOptionValue(
   id: string,
 ): boolean | undefined {
   return getProviderOptionBooleanSelectionValue(modelSelection?.options, id);
+}
+
+/** Converts selection option entries to the key-value map MCP tools advertise. */
+export function modelSelectionOptionsToRecord(
+  options: ReadonlyArray<ProviderOptionSelection> | null | undefined,
+): Readonly<Record<string, string | boolean>> | undefined {
+  if (!options || options.length === 0) return undefined;
+  const record: Record<string, string | boolean> = {};
+  for (const option of options) {
+    if (!Object.prototype.hasOwnProperty.call(record, option.id)) {
+      record[option.id] = option.value;
+    }
+  }
+  return record;
 }
 
 function canonicalModelSelectionOptions(
@@ -167,17 +183,23 @@ export function modelPartnerBindingsEqual(
   return (
     left.presetId === right.presetId &&
     left.name === right.name &&
+    modelPartnerRoleTargetsEqual(
+      resolveModelPartnerPlanner(left),
+      resolveModelPartnerPlanner(right),
+    ) &&
     modelPartnerRoleTargetsEqual(left.implementer, right.implementer) &&
     (left.reviewer === null || right.reviewer === null
       ? left.reviewer === right.reviewer
       : modelPartnerRoleTargetsEqual(left.reviewer, right.reviewer)) &&
+    resolveModelPartnerImplementationPolicy(left) ===
+      resolveModelPartnerImplementationPolicy(right) &&
     left.reviewTrigger === right.reviewTrigger &&
     left.maxFixRounds === right.maxFixRounds &&
     left.focusNote === right.focusNote
   );
 }
 
-export type ModelPartnerRole = "implementer" | "reviewer";
+export type ModelPartnerRole = "planner" | "implementer" | "reviewer";
 
 /** Why a role cannot run now. */
 export type ModelPartnerUnavailableReason =
@@ -204,9 +226,19 @@ export interface ModelPartnerMissingRole {
   readonly environmentId?: EnvironmentId | undefined;
 }
 
+export type ModelPartnerUnverifiedReason = "remote-catalog-unverified";
+
+export interface ModelPartnerUnverifiedRole {
+  readonly role: ModelPartnerRole;
+  readonly selection: ModelSelection;
+  readonly reason: ModelPartnerUnverifiedReason;
+  readonly environmentId: EnvironmentId;
+}
+
 export interface ModelPartnerAvailability {
-  readonly status: "ready" | "unavailable";
+  readonly status: "ready" | "unavailable" | "unverified";
   readonly missingRoles: ReadonlyArray<ModelPartnerMissingRole>;
+  readonly unverifiedRoles: ReadonlyArray<ModelPartnerUnverifiedRole>;
   readonly sameModelWarning: boolean;
 }
 
@@ -255,24 +287,31 @@ const unavailableReason = (
  * is held to `linkedEnvironments` when given, and never reported missing without it.
  */
 export function checkModelPartnerAvailability(input: {
-  readonly partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer">;
+  readonly partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer">;
   readonly availableInstances: ReadonlyMap<ProviderInstanceId, ModelPartnerAvailableInstance>;
   readonly leadSelection: ModelSelection | null;
   readonly linkedEnvironments?:
     | ReadonlyMap<EnvironmentId, ModelPartnerLinkedEnvironment>
     | undefined;
+  readonly roles?: ReadonlyArray<ModelPartnerRole> | undefined;
 }): ModelPartnerAvailability {
-  const roles: ReadonlyArray<{
+  const allRoles: ReadonlyArray<{
     readonly role: ModelPartnerRole;
     readonly target: ModelPartnerRoleTarget;
-  }> =
-    input.partner.reviewer === null
-      ? [{ role: "implementer", target: input.partner.implementer }]
-      : [
-          { role: "implementer", target: input.partner.implementer },
-          { role: "reviewer", target: input.partner.reviewer },
-        ];
+  }> = [
+    ...(input.partner.planner === undefined
+      ? []
+      : [{ role: "planner" as const, target: input.partner.planner }]),
+    { role: "implementer" as const, target: input.partner.implementer },
+    ...(input.partner.reviewer === null
+      ? []
+      : [{ role: "reviewer" as const, target: input.partner.reviewer }]),
+  ];
+  const allowedRoles = input.roles === undefined ? null : new Set(input.roles);
+  const roles =
+    allowedRoles === null ? allRoles : allRoles.filter(({ role }) => allowedRoles.has(role));
   const missingRoles: Array<ModelPartnerMissingRole> = [];
+  const unverifiedRoles: Array<ModelPartnerUnverifiedRole> = [];
   for (const { role, target } of roles) {
     if (target.kind !== "model") continue;
     const { instanceId, model } = target.selection;
@@ -294,23 +333,33 @@ export function checkModelPartnerAvailability(input: {
       });
       continue;
     }
-    const reason =
-      linked.instances === undefined
-        ? null
-        : unavailableReason(linked.instances.get(instanceId), model);
+    if (linked.instances === undefined) {
+      unverifiedRoles.push({
+        role,
+        selection: target.selection,
+        environmentId,
+        reason: "remote-catalog-unverified",
+      });
+      continue;
+    }
+    const reason = unavailableReason(linked.instances.get(instanceId), model);
     if (reason !== null) {
       missingRoles.push({ role, selection: target.selection, environmentId, reason });
     }
   }
-  const targets = roles.map(({ target }) => target);
-  const sameModelWarning = targets.some((target, index) =>
-    targets
-      .slice(index + 1)
-      .some((other) => isSameModelPartnerTarget(target, other, input.leadSelection)),
-  );
+  // Only implementer vs reviewer independence matters; sharing a model between planner and reviewer is intentional.
+  const sameModelWarning =
+    input.partner.reviewer !== null &&
+    isSameModelPartnerTarget(
+      input.partner.implementer,
+      input.partner.reviewer,
+      input.leadSelection,
+    );
   return {
-    status: missingRoles.length === 0 ? "ready" : "unavailable",
+    status:
+      missingRoles.length > 0 ? "unavailable" : unverifiedRoles.length > 0 ? "unverified" : "ready",
     missingRoles,
+    unverifiedRoles,
     sameModelWarning,
   };
 }

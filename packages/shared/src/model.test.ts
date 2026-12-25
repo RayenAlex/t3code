@@ -11,6 +11,8 @@ import {
   createModelSelection,
   getProviderOptionDescriptors,
   readCustomModelEntries,
+  modelPartnerBindingsEqual,
+  modelSelectionOptionsToRecord,
   modelSelectionsEqual,
   pickModelSelection,
   withImplicitFastModeDefault,
@@ -315,10 +317,10 @@ describe("checkModelPartnerAvailability", () => {
         availableInstances: new Map(),
         leadSelection: null,
         ...(linkedEnvironments === undefined ? {} : { linkedEnvironments }),
-      }).missingRoles;
+      });
     // Without link state a client cannot tell, so it leaves the call to the server.
-    expect(check()).toEqual([]);
-    expect(check(new Map())).toEqual([
+    expect(check().missingRoles).toEqual([]);
+    expect(check(new Map()).missingRoles).toEqual([
       {
         role: "implementer",
         selection: sonnet,
@@ -327,12 +329,27 @@ describe("checkModelPartnerAvailability", () => {
       },
     ]);
     expect(
-      check(new Map([[remote, { connected: false, reason: "unreachable" }]]))?.[0]?.reason,
+      check(new Map([[remote, { connected: false, reason: "unreachable" }]])).missingRoles?.[0]
+        ?.reason,
     ).toBe("environment-unreachable");
-    expect(check(new Map([[remote, { connected: false, reason: "unchecked" }]]))?.[0]?.reason).toBe(
-      "environment-unchecked",
-    );
-    expect(check(new Map([[remote, { connected: true }]]))).toEqual([]);
+    expect(
+      check(new Map([[remote, { connected: false, reason: "unchecked" }]])).missingRoles?.[0]
+        ?.reason,
+    ).toBe("environment-unchecked");
+    // Connected without a loaded catalog is explicitly unverified, not silently verified ready.
+    expect(check(new Map([[remote, { connected: true }]]))).toEqual({
+      status: "unverified",
+      missingRoles: [],
+      unverifiedRoles: [
+        {
+          role: "implementer",
+          selection: sonnet,
+          environmentId: remote,
+          reason: "remote-catalog-unverified",
+        },
+      ],
+      sameModelWarning: false,
+    });
     expect(
       check(
         new Map([
@@ -344,7 +361,171 @@ describe("checkModelPartnerAvailability", () => {
             },
           ],
         ]),
-      )?.[0]?.reason,
+      ).missingRoles?.[0]?.reason,
     ).toBe("model");
+    expect(
+      check(
+        new Map([
+          [
+            remote,
+            {
+              connected: true,
+              instances: new Map([
+                [claude, { enabled: true, ready: false, models: [sonnet.model] }],
+              ]),
+            },
+          ],
+        ]),
+      ).missingRoles?.[0]?.reason,
+    ).toBe("not-ready");
+    expect(
+      check(
+        new Map([
+          [
+            remote,
+            {
+              connected: true,
+              instances: new Map([[claude, { enabled: false, models: [sonnet.model] }]]),
+            },
+          ],
+        ]),
+      ).missingRoles?.[0]?.reason,
+    ).toBe("disabled");
+    expect(
+      check(
+        new Map([
+          [
+            remote,
+            {
+              connected: true,
+              instances: new Map([
+                [claude, { enabled: true, ready: true, models: [sonnet.model], modelsKnown: true }],
+              ]),
+            },
+          ],
+        ]),
+      ),
+    ).toEqual({
+      status: "ready",
+      missingRoles: [],
+      unverifiedRoles: [],
+      sameModelWarning: false,
+    });
+  });
+
+  it("checks planner availability, supports role filtering, and restricts sameModelWarning to implementer vs reviewer", () => {
+    const codexId = ProviderInstanceId.make("codex");
+    const gpt = createModelSelection(codexId, "gpt-5.4");
+    const instances = new Map<ProviderInstanceId, ModelPartnerAvailableInstance>([
+      [claude, { enabled: true, models: [opus.model], modelsKnown: true }],
+      [codexId, { enabled: false }],
+    ]);
+
+    const filtered = checkModelPartnerAvailability({
+      partner: { planner: role(sonnet), implementer: role(gpt), reviewer: role(opus) },
+      availableInstances: instances,
+      leadSelection: null,
+      roles: ["planner"],
+    });
+    expect(filtered).toEqual({
+      status: "unavailable",
+      missingRoles: [{ role: "planner", selection: sonnet, reason: "model" }],
+      unverifiedRoles: [],
+      sameModelWarning: false,
+    });
+
+    const allChecked = checkModelPartnerAvailability({
+      partner: { planner: role(sonnet), implementer: role(gpt), reviewer: role(opus) },
+      availableInstances: instances,
+      leadSelection: null,
+    });
+    expect(allChecked.missingRoles.map(({ role: r, reason }) => [r, reason])).toEqual([
+      ["planner", "model"],
+      ["implementer", "disabled"],
+    ]);
+
+    // Sharing a model between planner and reviewer is intentional and must not warn.
+    const plannerEqualsReviewer = checkModelPartnerAvailability({
+      partner: { planner: role(opus), implementer: role(sonnet), reviewer: role(opus) },
+      availableInstances: new Map([
+        [claude, { enabled: true, models: [opus.model, sonnet.model], modelsKnown: true }],
+      ]),
+      leadSelection: gpt,
+    });
+    expect(plannerEqualsReviewer).toEqual({
+      status: "ready",
+      missingRoles: [],
+      unverifiedRoles: [],
+      sameModelWarning: false,
+    });
+
+    const plannerEqualsReviewerWithLeadImplementer = checkModelPartnerAvailability({
+      partner: { planner: role(opus), implementer: { kind: "lead" }, reviewer: role(opus) },
+      availableInstances: new Map([
+        [claude, { enabled: true, models: [opus.model], modelsKnown: true }],
+      ]),
+      leadSelection: gpt,
+    });
+    expect(plannerEqualsReviewerWithLeadImplementer.sameModelWarning).toBe(false);
+
+    // Implementer and reviewer sharing a model still warns.
+    const implEqualsReviewer = checkModelPartnerAvailability({
+      partner: { planner: role(gpt), implementer: role(opus), reviewer: role(opus) },
+      availableInstances: new Map([
+        [claude, { enabled: true, models: [opus.model], modelsKnown: true }],
+        [codexId, { enabled: true, models: [gpt.model], modelsKnown: true }],
+      ]),
+      leadSelection: null,
+    });
+    expect(implEqualsReviewer.sameModelWarning).toBe(true);
+  });
+});
+
+describe("modelSelectionOptionsToRecord", () => {
+  it("converts option arrays into MCP object maps and preserves first-entry precedence", () => {
+    expect(modelSelectionOptionsToRecord(undefined)).toBeUndefined();
+    expect(modelSelectionOptionsToRecord([])).toBeUndefined();
+    expect(
+      modelSelectionOptionsToRecord([
+        { id: "effort", value: "high" },
+        { id: "fastMode", value: true },
+        { id: "effort", value: "low" },
+      ]),
+    ).toEqual({ effort: "high", fastMode: true });
+  });
+});
+
+describe("modelPartnerBindingsEqual", () => {
+  const claude = ProviderInstanceId.make("claudeAgent");
+  const opus = createModelSelection(claude, "claude-opus-4-6");
+  const base = {
+    presetId: null,
+    name: "Team",
+    implementer: { kind: "lead" as const },
+    reviewer: { kind: "model" as const, selection: opus },
+    reviewTrigger: "on-code-change" as const,
+    maxFixRounds: 1,
+  };
+
+  it("treats omitted planner and implementationPolicy as equal to their defaults", () => {
+    expect(
+      modelPartnerBindingsEqual(base, {
+        ...base,
+        planner: { kind: "lead" },
+        implementationPolicy: "smart",
+      }),
+    ).toBe(true);
+    expect(
+      modelPartnerBindingsEqual(base, {
+        ...base,
+        planner: { kind: "model", selection: opus },
+      }),
+    ).toBe(false);
+    expect(
+      modelPartnerBindingsEqual(base, {
+        ...base,
+        implementationPolicy: "always",
+      }),
+    ).toBe(false);
   });
 });

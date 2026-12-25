@@ -5,12 +5,11 @@ import { Notice } from "../../components/ui/Notice";
 
 /**
  * The partner the next turns run with, above the composer. One in use names itself and clears to
- * solo in one step. One whose models are off is an error that holds the send: falling back to
- * another model would spend the turn on work the user did not ask for.
+ * solo in one step. One whose roles are unavailable warns without blocking sends to the lead model.
  */
 export function ComposerModelPartnerNotice(props: {
   readonly name: string;
-  /** `Implementer → Reviewer`. */
+  /** `Planner · Implementer → Reviewer`. */
   readonly summary: string;
   /** The off models an unavailable partner needs, when it needs any. */
   readonly unavailableModels: string | null;
@@ -22,10 +21,10 @@ export function ComposerModelPartnerNotice(props: {
       <View className="px-1 pb-2">
         <Notice
           floating
-          tone="danger"
-          icon="exclamationmark.circle"
-          title={gt`Model partner unavailable`}
-          message={gt`${{ partner: props.name }} needs ${{ models: props.unavailableModels }}. Sending is paused until you switch to solo.`}
+          tone="warning"
+          icon="exclamationmark.triangle"
+          title={gt`Model partner role unavailable`}
+          message={gt`${{ partner: props.name }} is missing ${{ models: props.unavailableModels }}. You can still chat with the lead model.`}
           action={{ label: gt`Switch to solo`, onPress: props.onSwitchToSolo }}
         />
       </View>

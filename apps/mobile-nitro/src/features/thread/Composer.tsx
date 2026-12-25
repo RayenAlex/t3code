@@ -100,7 +100,6 @@ import {
 } from "../modelPicker/modelOptions.ts";
 import {
   modelPartnerMissingModels,
-  modelPartnerSendBlock,
   modelPartnerSummary,
 } from "../modelPicker/modelPartner.logic.ts";
 import { ProviderIcon } from "../modelPicker/ProviderIcon.tsx";
@@ -467,14 +466,19 @@ function ComposerNotice(props: {
   readonly icon: string;
   readonly text: string;
   readonly detail?: string;
-  readonly tone?: "danger";
+  readonly tone?: "danger" | "warning";
   /** The one step a notice asks for, named in its own words. */
   readonly action?: { readonly title: string; readonly onPress: () => void };
   readonly onDismiss?: () => void;
 }) {
   const theme = useTheme();
   const m = useMessages();
-  const color = props.tone === "danger" ? theme.danger : theme.muted;
+  const color =
+    props.tone === "danger"
+      ? theme.danger
+      : props.tone === "warning"
+        ? theme.warningForeground
+        : theme.muted;
   const action = props.action;
   const onDismiss = props.onDismiss;
   return (
@@ -901,16 +905,6 @@ export const Composer = memo(function Composer(props: {
     canChange: !operateDenied && queuedEdit === null,
     catalogKnown: connected && picks.config != null,
   });
-  // The partner names a model that is off. The composer says which and offers solo; a send would
-  // spend the turn on another model, which the user did not ask for.
-  const partnerSendBlocked =
-    modelPartner !== null &&
-    modelPartnerSendBlock({
-      enabled: true,
-      partner: modelPartner.state.activePartner,
-      availability: modelPartner.availability,
-      interactionMode: modelPartner.interactionMode,
-    }) !== null;
   const attachments = useDraftAttachments(draftKey);
   const [loadingPaste, setLoadingPaste] = useState(false);
   const loadingPasteRef = useRef(false);
@@ -1197,11 +1191,7 @@ export const Composer = memo(function Composer(props: {
     (queuedEdit === null && reviewCommentCount > 0);
   const workspaceBlocked = props.workspaceMissing === true && queuedEdit === null;
   const sendBlocked =
-    workspaceBlocked ||
-    attachmentBlock !== null ||
-    operateDenied ||
-    modelUnavailable ||
-    partnerSendBlocked;
+    workspaceBlocked || attachmentBlock !== null || operateDenied || modelUnavailable;
   const sendOpen = !sendBlocked && !importsPending && canEdit && !sendInFlight && !savingPaste;
   const canSend = hasContent && sendOpen && !dictating;
   // Send stops the microphone. Check the draft again once the recording or transcript lands.
@@ -2015,12 +2005,12 @@ export const Composer = memo(function Composer(props: {
         </Pressable>
       ) : null}
       {modelPartner !== null && modelPartner.state.activePartner !== null ? (
-        partnerSendBlocked ? (
+        modelPartner.availability.status === "unavailable" ? (
           <ComposerNotice
-            icon="exclamationmark.circle"
-            tone="danger"
+            icon="exclamationmark.triangle"
+            tone="warning"
             text={m(
-              msg`${{ partner: modelPartner.state.activePartner.name }} needs ${{ models: modelPartnerMissingModels(modelPartner.availability, modelPartner.catalog, locale, m) }}. Sending is paused until you switch to solo.`,
+              msg`${{ partner: modelPartner.state.activePartner.name }} is missing ${{ models: modelPartnerMissingModels(modelPartner.availability, modelPartner.catalog, locale, m) }}. You can still chat with the lead model.`,
             )}
             action={{ title: m(msg("Switch to solo")), onPress: () => modelPartner.select(null) }}
           />

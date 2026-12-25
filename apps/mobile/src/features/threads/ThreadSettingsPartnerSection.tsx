@@ -48,7 +48,7 @@ function PartnerChoiceRow(props: { readonly choice: ThreadSettingsPartnerChoice 
               </View>
             ) : null}
             {choice.unavailable ? (
-              <Text className="text-xs text-danger-foreground">
+              <Text className="text-xs text-warning-foreground">
                 {gt({ context: "model partner whose models are switched off" })`Unavailable`}
               </Text>
             ) : null}

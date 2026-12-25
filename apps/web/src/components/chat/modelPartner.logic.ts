@@ -2,28 +2,44 @@ import {
   buildModelPartnerAvailableInstances,
   checkModelPartnerAvailability,
   formatModelPartnerCompactLabel,
+  formatModelSelectionOptionSummary,
   matchModelPartnerPreset,
+  modelPartnerEnvironmentIds,
+  modelPartnerLinkedEnvironments,
   type ModelPartnerSlashCommand,
+  type PartnerEnvironmentState,
   parsePartnerSlashCommand,
   toThreadModelPartnerBinding,
 } from "@t3tools/client-runtime/state/models";
 import { formatConjunctionList } from "@t3tools/client-runtime/list-format";
 import {
+  isReasoningSelect,
+  selectableProviderOptionChoices,
+} from "@t3tools/client-runtime/model-traits";
+import {
+  createModelSelection,
+  DEFAULT_VARIANT_CHOICE_ID,
   formatModelSlugName,
+  getProviderOptionCurrentValue,
+  getProviderOptionDescriptors,
   type ModelPartnerAvailability,
-  type ModelPartnerLinkedEnvironment,
+  type ModelPartnerRole,
   modelPartnerBindingsEqual,
 } from "@t3tools/shared/model";
 import { resolveEffectiveModelPartnerPreset } from "@t3tools/shared/projectSettings";
-import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import { EnvironmentId, type ProjectId, type ThreadId } from "@t3tools/contracts/baseSchemas";
+import type { ProviderOptionChoice, ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
   isModelPartnerEligibleThread,
+  type ModelPartnerImplementationPolicy,
   type ModelPartnerPreset,
   type ModelPartnerReviewTrigger,
+  type ModelPartnerRoleTarget,
+  resolveModelPartnerImplementationPolicy,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   resolveProjectProviderInstanceEnabled,
   type ServerSettings,
@@ -31,6 +47,7 @@ import {
 import { getLocale, type M, type Msg, msg, part, plural } from "gt-react";
 
 import type { ProviderInstanceEntry } from "../../providerInstances";
+import { getProviderModelCapabilities } from "../../providerModels";
 import { getTriggerDisplayModelName, type ModelEsque } from "./providerIconUtils";
 
 /** A preset as its editor holds it, before it has an id or a recorded last use. */
@@ -41,6 +58,26 @@ export interface ModelPartnerCatalog {
   readonly modelOptionsByInstance: ReadonlyMap<ProviderInstanceId, ReadonlyArray<ModelEsque>>;
 }
 
+export const MODEL_PARTNER_IMPLEMENTATION_POLICY_LABELS: Record<
+  ModelPartnerImplementationPolicy,
+  string | Msg
+> = {
+  smart: msg({ context: "model partner implementation policy" })`Smart`,
+  always: msg({ context: "model partner implementation policy" })`Always`,
+  manual: msg({ context: "model partner implementation policy" })`On request`,
+};
+
+export const MODEL_PARTNER_IMPLEMENTATION_POLICY_DESCRIPTIONS: Record<
+  ModelPartnerImplementationPolicy,
+  string | Msg
+> = {
+  smart: msg(
+    "Lead handles small 1–5 file edits directly; substantial work goes to the implementer.",
+  ),
+  always: msg("Delegate all code changes to the implementer."),
+  manual: msg("Lead implements by default; delegates only when you ask."),
+};
+
 export const MODEL_PARTNER_REVIEW_TRIGGER_LABELS: Record<ModelPartnerReviewTrigger, string | Msg> =
   {
     "on-code-change": msg("Reviews when code changed"),
@@ -48,11 +85,132 @@ export const MODEL_PARTNER_REVIEW_TRIGGER_LABELS: Record<ModelPartnerReviewTrigg
     manual: msg("Reviews only when asked"),
   };
 
+const MODEL_PARTNER_ROLE_LABELS: Record<ModelPartnerRole, string | Msg> = {
+  planner: msg("planner"),
+  implementer: msg("implementer"),
+  reviewer: msg("reviewer"),
+};
+
+export interface ModelPartnerReasoningSelect {
+  readonly descriptor: Extract<ProviderOptionDescriptor, { type: "select" }>;
+  readonly choices: ReadonlyArray<ProviderOptionChoice>;
+  readonly currentValue: string;
+}
+
+/** The primary reasoning select descriptor for a model target, or null when the model exposes none. */
+export function resolveModelPartnerReasoningSelect(
+  catalog: ModelPartnerCatalog,
+  selection: ModelSelection,
+): ModelPartnerReasoningSelect | null {
+  const entry = catalog.instanceEntries.find(
+    (candidate) => candidate.instanceId === selection.instanceId,
+  );
+  if (entry === undefined) return null;
+  const caps = getProviderModelCapabilities(entry.models, selection.model, entry.driverKind, false);
+  const descriptors = getProviderOptionDescriptors({ caps, selections: selection.options });
+  const descriptor = descriptors.find(isReasoningSelect);
+  if (descriptor === undefined) return null;
+  const choices = selectableProviderOptionChoices(descriptor);
+  if (choices.length === 0) return null;
+  const rawCurrent = getProviderOptionCurrentValue(descriptor, selection);
+  const currentValue =
+    typeof rawCurrent === "string" && choices.some((choice) => choice.id === rawCurrent)
+      ? rawCurrent
+      : (choices.find((choice) => choice.isDefault)?.id ?? choices[0]?.id ?? null);
+  if (currentValue === null) return null;
+  return { descriptor, choices, currentValue };
+}
+
+/** Updates one reasoning option on a model target while preserving all other options on its selection. */
+export function withModelPartnerReasoningOption(
+  target: ModelPartnerRoleTarget,
+  descriptorId: string,
+  value: string,
+): ModelPartnerRoleTarget {
+  if (target.kind !== "model") return target;
+  const rest = (target.selection.options ?? []).filter((option) => option.id !== descriptorId);
+  const nextOptions =
+    descriptorId === "variant" && value === DEFAULT_VARIANT_CHOICE_ID
+      ? rest
+      : [...rest, { id: descriptorId, value }];
+  return {
+    ...target,
+    selection: createModelSelection(
+      target.selection.instanceId,
+      target.selection.model,
+      nextOptions,
+    ),
+  };
+}
+
 export const MODEL_PARTNER_READY: ModelPartnerAvailability = {
   status: "ready",
   missingRoles: [],
+  unverifiedRoles: [],
   sameModelWarning: false,
 };
+
+const ROLE_NONE_VALUE = "none";
+const ROLE_LEAD_VALUE = "lead";
+const ROLE_MODEL_PREFIX = "model";
+const ROLE_VALUE_SEPARATOR = "\u0000";
+const ROLE_LEAD_TARGET: ModelPartnerRoleTarget = { kind: "lead" };
+
+/** Encodes a partner role target into a select value, keeping remote and local same-name models distinct. */
+export function encodeModelPartnerRoleTarget(target: ModelPartnerRoleTarget | null): string {
+  if (target === null) return ROLE_NONE_VALUE;
+  if (target.kind === "lead") return ROLE_LEAD_VALUE;
+  return [
+    ROLE_MODEL_PREFIX,
+    target.environmentId ?? "",
+    target.selection.instanceId,
+    target.selection.model,
+  ].join(ROLE_VALUE_SEPARATOR);
+}
+
+/** Decodes a select value produced by `encodeModelPartnerRoleTarget`. */
+export function decodeModelPartnerRoleTarget(value: string): ModelPartnerRoleTarget | null {
+  if (value === ROLE_NONE_VALUE) return null;
+  if (value === ROLE_LEAD_VALUE) return ROLE_LEAD_TARGET;
+  const [kind, environmentId, instanceId, ...modelParts] = value.split(ROLE_VALUE_SEPARATOR);
+  const model = modelParts.join(ROLE_VALUE_SEPARATOR);
+  if (kind !== ROLE_MODEL_PREFIX || environmentId === undefined || !instanceId || !model) {
+    return ROLE_LEAD_TARGET;
+  }
+  return {
+    kind: "model",
+    selection: createModelSelection(ProviderInstanceId.make(instanceId), model),
+    ...(environmentId === "" ? {} : { environmentId: EnvironmentId.make(environmentId) }),
+  };
+}
+
+function sameRoleTargetIdentity(
+  left: ModelPartnerRoleTarget | null | undefined,
+  right: Extract<ModelPartnerRoleTarget, { readonly kind: "model" }>,
+): left is Extract<ModelPartnerRoleTarget, { readonly kind: "model" }> {
+  return (
+    left?.kind === "model" &&
+    left.environmentId === right.environmentId &&
+    left.selection.instanceId === right.selection.instanceId &&
+    left.selection.model === right.selection.model
+  );
+}
+
+/**
+ * Resolves a role select pick, preserving options only when the exact same environment, instance,
+ * and model identity was picked again.
+ */
+export function pickModelPartnerRoleTarget(
+  value: string,
+  previous: ModelPartnerRoleTarget | null,
+  preserved?: ModelPartnerRoleTarget | null,
+): ModelPartnerRoleTarget | null {
+  const next = decodeModelPartnerRoleTarget(value);
+  if (next === null || next.kind === "lead") return next;
+  if (sameRoleTargetIdentity(previous, next)) return previous;
+  if (sameRoleTargetIdentity(preserved, next)) return preserved;
+  return next;
+}
 
 type PartnerEligibleThread = Parameters<typeof isModelPartnerEligibleThread>[0];
 
@@ -138,47 +296,7 @@ interface PendingPartnerChange {
   readonly settled: boolean;
 }
 
-/** What this client can say of an environment a partner's role runs in. */
-export type PartnerEnvironmentState = "connected" | "disconnected" | "unknown";
-
-/** The environments a partner's model roles run in, each once. */
-export function modelPartnerEnvironmentIds(
-  partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer">,
-): ReadonlyArray<EnvironmentId> {
-  const environmentIds = new Set<EnvironmentId>();
-  for (const target of [partner.implementer, partner.reviewer]) {
-    if (target?.kind === "model" && target.environmentId !== undefined) {
-      environmentIds.add(target.environmentId);
-    }
-  }
-  return [...environmentIds];
-}
-
-/**
- * The environments a partner's roles run in, as far as this client can vouch for them. It speaks
- * only for environments it has: one it is connected to runs, one it is not does not. A partner
- * that names one it does not have is left to the server, which holds the links.
- */
-export function modelPartnerLinkedEnvironments(
-  partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer">,
-  environmentState: (environmentId: EnvironmentId) => PartnerEnvironmentState,
-): ReadonlyMap<EnvironmentId, ModelPartnerLinkedEnvironment> | undefined {
-  const environmentIds = modelPartnerEnvironmentIds(partner);
-  if (environmentIds.length === 0) return undefined;
-  const linked = new Map<EnvironmentId, ModelPartnerLinkedEnvironment>();
-  for (const environmentId of environmentIds) {
-    const state = environmentState(environmentId);
-    linked.set(
-      environmentId,
-      state === "connected"
-        ? { connected: true }
-        : state === "unknown"
-          ? { connected: false, deferred: true }
-          : { connected: false, reason: "unreachable" },
-    );
-  }
-  return linked;
-}
+export { modelPartnerEnvironmentIds, type PartnerEnvironmentState };
 
 /**
  * Whether a partner's models can run now, read as the server reads it before a turn: an instance
@@ -187,7 +305,7 @@ export function modelPartnerLinkedEnvironments(
  * known to be missing: the server checks again before a turn starts.
  */
 export function modelPartnerAvailability(input: {
-  readonly partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null;
+  readonly partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer"> | null;
   readonly settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">;
   readonly projectId: ProjectId | null;
   readonly catalog: ModelPartnerCatalog | null;
@@ -196,6 +314,7 @@ export function modelPartnerAvailability(input: {
   readonly environmentState?:
     | ((environmentId: EnvironmentId) => PartnerEnvironmentState)
     | undefined;
+  readonly roles?: ReadonlyArray<ModelPartnerRole> | undefined;
 }): ModelPartnerAvailability {
   const { partner, catalog } = input;
   if (partner === null || catalog === null) return MODEL_PARTNER_READY;
@@ -222,6 +341,7 @@ export function modelPartnerAvailability(input: {
     ),
     leadSelection: input.leadSelection,
     ...(linkedEnvironments === undefined ? {} : { linkedEnvironments }),
+    ...(input.roles === undefined ? {} : { roles: input.roles }),
   });
 }
 
@@ -257,11 +377,20 @@ export function commonModelPartnerPresets(
   });
 }
 
-/** Names a model the way the model picker does; one its provider no longer lists shows its slug. */
+/** Names a model the way the model picker does; remote or unlisted models avoid local catalog descriptors. */
 export function modelPartnerModelLabel(
   catalog: ModelPartnerCatalog,
   selection: ModelSelection,
+  options?: { readonly includeOptions?: boolean; readonly remote?: boolean },
 ): string {
+  if (options?.remote === true) {
+    const baseLabel = formatModelSlugName(selection.model);
+    if (options.includeOptions === false || !selection.options || selection.options.length === 0) {
+      return baseLabel;
+    }
+    const optionSummary = formatModelSelectionOptionSummary(selection);
+    return optionSummary ? `${baseLabel} (${optionSummary})` : baseLabel;
+  }
   const entry = catalog.instanceEntries.find(
     (candidate) => candidate.instanceId === selection.instanceId,
   );
@@ -271,12 +400,29 @@ export function modelPartnerModelLabel(
       (candidate) =>
         candidate.slug === selection.model || candidate.aliases?.includes(selection.model),
     );
-  return option
+  const baseLabel = option
     ? getTriggerDisplayModelName(option, entry?.driverKind)
     : formatModelSlugName(selection.model);
+  if (options?.includeOptions === false || !selection.options || selection.options.length === 0) {
+    return baseLabel;
+  }
+  const descriptors =
+    entry === undefined
+      ? []
+      : getProviderOptionDescriptors({
+          caps: getProviderModelCapabilities(
+            entry.models,
+            selection.model,
+            entry.driverKind,
+            false,
+          ),
+          selections: selection.options,
+        });
+  const optionSummary = formatModelSelectionOptionSummary(selection, descriptors);
+  return optionSummary ? `${baseLabel} (${optionSummary})` : baseLabel;
 }
 
-export function modelPartnerFixRoundsLabel(rounds: number, resolve: M): string {
+function modelPartnerFixRoundsLabel(rounds: number, resolve: M): string {
   if (rounds === 0) return resolve(msg("No fix rounds"));
   return resolve(
     msg`${plural(
@@ -286,39 +432,68 @@ export function modelPartnerFixRoundsLabel(rounds: number, resolve: M): string {
   );
 }
 
-/** `Implementer → Reviewer`; a partner without a reviewer shows its implementer alone. */
+/** `Planner · Implementer → Reviewer`; a partner without a separate planner or reviewer omits them. */
 export function modelPartnerSummary(
-  partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer">,
+  partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer">,
   catalog: ModelPartnerCatalog,
   resolve: M,
 ): string {
   return formatModelPartnerCompactLabel(
-    { implementer: partner.implementer, reviewer: partner.reviewer, name: "" },
-    (selection) => modelPartnerModelLabel(catalog, selection),
+    {
+      ...(partner.planner === undefined ? {} : { planner: partner.planner }),
+      implementer: partner.implementer,
+      reviewer: partner.reviewer,
+      name: "",
+    },
+    (selection, environmentId) =>
+      modelPartnerModelLabel(catalog, selection, { remote: environmentId !== undefined }),
     resolve(msg({ context: "the thread's own model, which a partner role can name" })`Lead`),
   );
 }
 
 export interface ModelPartnerDescription {
   readonly summary: string;
-  /** When the reviewer runs and how many fix rounds follow. */
+  /** Execution policy (when implementer is separate), review trigger, and fix rounds. */
   readonly detail: string;
+}
+
+export function modelPartnerDetail(
+  partner: Pick<
+    ThreadModelPartnerBinding,
+    "implementer" | "reviewer" | "implementationPolicy" | "reviewTrigger" | "maxFixRounds"
+  >,
+  resolve: M,
+): string {
+  const parts: Array<string> = [];
+  if (partner.implementer.kind === "model") {
+    const policy = resolveModelPartnerImplementationPolicy(partner);
+    parts.push(resolve(MODEL_PARTNER_IMPLEMENTATION_POLICY_LABELS[policy]));
+  }
+  if (partner.reviewer === null) {
+    parts.push(resolve(msg("No review step")));
+  } else {
+    parts.push(resolve(MODEL_PARTNER_REVIEW_TRIGGER_LABELS[partner.reviewTrigger]));
+    parts.push(modelPartnerFixRoundsLabel(partner.maxFixRounds, resolve));
+  }
+  return parts.join(" · ");
 }
 
 export function describeModelPartner(
   partner: Pick<
     ThreadModelPartnerBinding,
-    "implementer" | "reviewer" | "reviewTrigger" | "maxFixRounds"
+    | "planner"
+    | "implementer"
+    | "reviewer"
+    | "implementationPolicy"
+    | "reviewTrigger"
+    | "maxFixRounds"
   >,
   catalog: ModelPartnerCatalog,
   resolve: M,
 ): ModelPartnerDescription {
   return {
     summary: modelPartnerSummary(partner, catalog, resolve),
-    detail:
-      partner.reviewer === null
-        ? resolve(msg("No review step"))
-        : `${resolve(MODEL_PARTNER_REVIEW_TRIGGER_LABELS[partner.reviewTrigger])} · ${modelPartnerFixRoundsLabel(partner.maxFixRounds, resolve)}`,
+    detail: modelPartnerDetail(partner, resolve),
   };
 }
 
@@ -329,9 +504,9 @@ export function modelPartnerMissingModels(
   resolve: M,
 ): string {
   return formatConjunctionList(
-    availability.missingRoles.map(({ role, selection }) =>
+    availability.missingRoles.map(({ role, selection, environmentId }) =>
       resolve(
-        msg`${{ role: resolve(role === "implementer" ? msg("implementer") : msg("reviewer")) }} (${{ model: modelPartnerModelLabel(catalog, selection) }})`,
+        msg`${{ role: resolve(MODEL_PARTNER_ROLE_LABELS[role]) }} (${{ model: modelPartnerModelLabel(catalog, selection, { remote: environmentId !== undefined }) }})`,
       ),
     ),
     getLocale(),
@@ -376,23 +551,4 @@ export function resolvePartnerSlashAction(
 export function partnerSlashCommandOfPrompt(prompt: string): ModelPartnerSlashCommand | null {
   const text = prompt.trim();
   return text.includes("\n") ? null : parsePartnerSlashCommand(text);
-}
-
-/** Why a send must be refused, or null: the partner names a model this environment cannot run now. */
-export function modelPartnerSendBlock(input: {
-  readonly enabled: boolean;
-  readonly partner: ThreadModelPartnerBinding | null;
-  readonly availability: ModelPartnerAvailability;
-  /** Plan mode keeps planning solo, so it never spends the partner's models. */
-  readonly interactionMode: string | null | undefined;
-}): ModelPartnerAvailability | null {
-  if (
-    !input.enabled ||
-    input.partner === null ||
-    input.interactionMode === "plan" ||
-    input.availability.status !== "unavailable"
-  ) {
-    return null;
-  }
-  return input.availability;
 }

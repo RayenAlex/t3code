@@ -25,9 +25,8 @@ import {
   type CommandPaletteSubmenuItem,
 } from "./CommandPalette.logic";
 import {
-  MODEL_PARTNER_REVIEW_TRIGGER_LABELS,
   isModelPartnerPresetActive,
-  modelPartnerFixRoundsLabel,
+  modelPartnerDetail,
   resolveDraftModelPartner,
   threadCanRunModelPartner,
 } from "./chat/modelPartner.logic";
@@ -119,10 +118,7 @@ export function useCommandPaletteModelPartnerItems(input: {
     kind: "action",
     value: `model-partner:${preset.id}`,
     title: preset.name,
-    description:
-      preset.reviewer === null
-        ? gt`No review step`
-        : `${m(MODEL_PARTNER_REVIEW_TRIGGER_LABELS[preset.reviewTrigger])} · ${modelPartnerFixRoundsLabel(preset.maxFixRounds, m)}`,
+    description: modelPartnerDetail(preset, m),
     searchTerms: [preset.name, ...PARTNER_SEARCH_TERMS],
     icon: <HandshakeIcon className={ITEM_ICON_CLASS} />,
     titleTrailingContent: current(isModelPartnerPresetActive(preset, activePartner)),

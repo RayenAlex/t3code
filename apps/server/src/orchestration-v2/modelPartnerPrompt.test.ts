@@ -83,23 +83,78 @@ describe("model partner turn context", () => {
   });
 
   it("names each role as the lead or a delegate_task target", () => {
-    expect(contextOf({})).toMatchInlineSnapshot(`
-      "<t3_model_partner preset="Lead → Opus">
-      - Implementer: current lead model
-      - Reviewer: delegate_task(role="review", target={"providerInstanceId":"claude","model":"claude-opus-4-6"})
-      - Review trigger: on-code-change
-      - Max fix rounds: 1
-      Rules:
-      1. Pure Q&A, explanations, or read-only lookups: answer directly without delegating.
-      2. Substantive work: delegate implementation (if separate), inspect the result, then run a fresh delegate_task(role="review") per the review trigger, passing the original brief and the changed files/diff.
-      3. Blocking review findings: send fixes to the Implementer (max 1 rounds) and re-check only the reported issues.
-      4. Explicit user instructions in this message override this preset. Never silently substitute another model if a partner target is unavailable; report the error and stop.
-      </t3_model_partner>"
-    `);
+    const context = contextOf({});
+    expect(context).toContain('<t3_model_partner preset="Lead → Opus">');
+    expect(context).toContain(
+      "- Lead: current model (owns requirements, prototypes, decisions, acceptance)",
+    );
+    expect(context).toContain("- Planner: current lead model");
+    expect(context).toContain("- Implementer: current lead model");
+    expect(context).toContain(
+      '- Reviewer: delegate_task(role="review", target={"providerInstanceId":"claude","model":"claude-opus-4-6"})',
+    );
+    expect(context).toContain("- Review: on-code-change, fix<=1");
+    expect(context).toContain("Implement: Lead edits directly.");
+    expect(context).toContain('fresh delegate_task(role="review") per trigger');
+    expect(context).toContain("never substitute an unavailable role");
+    expect(byteLength(context)).toBeLessThanOrEqual(1_800);
   });
 
-  it("carries a remote target's environment and options into its delegate_task target", () => {
+  it("fits three separate realistic roles with options comfortably under budget", () => {
     const context = contextOf({
+      thread: {
+        ...ownThread,
+        modelPartner: {
+          presetId: ModelPartnerPresetId.make("preset-3-roles"),
+          name: "Astra + Codex + Opus",
+          planner: {
+            kind: "model",
+            selection: {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "astra",
+              options: [{ id: "effort", value: "high" }],
+            },
+          },
+          implementer: {
+            kind: "model",
+            selection: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-5.4",
+              options: [{ id: "reasoningEffort", value: "medium" }],
+            },
+          },
+          reviewer: {
+            kind: "model",
+            selection: {
+              instanceId: ProviderInstanceId.make("claude"),
+              model: "claude-opus-4-6",
+              options: [{ id: "effort", value: "medium" }],
+            },
+          },
+          implementationPolicy: "smart",
+          reviewTrigger: "on-code-change",
+          maxFixRounds: 2,
+        },
+      },
+    });
+    expect(context).toContain(
+      '- Planner: delegate_task(role="research"|"design", interactionMode="plan", target={"providerInstanceId":"antigravity","model":"astra","options":{"effort":"high"}})',
+    );
+    expect(context).toContain(
+      '- Implementer: delegate_task(role="implementation", target={"providerInstanceId":"codex","model":"gpt-5.4","options":{"reasoningEffort":"medium"}}) [policy: smart]',
+    );
+    expect(context).toContain(
+      '- Reviewer: delegate_task(role="review", target={"providerInstanceId":"claude","model":"claude-opus-4-6","options":{"effort":"medium"}})',
+    );
+    expect(context).not.toContain('"options":[');
+    expect(context).toContain("Implement (smart):");
+    expect(context).toContain("1-5 files");
+    expect(context).toContain("continuations keep their implementer");
+    expect(byteLength(context)).toBeLessThan(1_300);
+  });
+
+  it("supports always and manual implementation policies and self-reviewing lead reviewer", () => {
+    const alwaysContext = contextOf({
       thread: {
         ...ownThread,
         modelPartner: {
@@ -115,35 +170,245 @@ describe("model partner turn context", () => {
             environmentId: EnvironmentId.make("env-laptop"),
           },
           reviewer: null,
+          implementationPolicy: "always",
           reviewTrigger: "manual",
           maxFixRounds: 0,
           focusNote: "Keep the public API stable",
         },
       },
     });
-    expect(context).toMatchInlineSnapshot(`
-      "<t3_model_partner preset="Custom &quot;fast&quot; &amp; &lt;cheap&gt;">
-      - Implementer: delegate_task(role="implementation", target={"providerInstanceId":"codex","model":"gpt-5.4","options":[{"id":"reasoning_effort","value":"low"}],"environmentId":"env-laptop"})
-      - Reviewer: none
-      - Review trigger: manual
-      - Max fix rounds: 0
-      - Focus: Keep the public API stable
-      Rules:
-      1. Pure Q&A, explanations, or read-only lookups: answer directly without delegating.
-      2. Substantive work: delegate implementation (if separate) and inspect the result before reporting it done.
-      3. Explicit user instructions in this message override this preset. Never silently substitute another model if a partner target is unavailable; report the error and stop.
-      </t3_model_partner>"
-    `);
+    expect(alwaysContext).toContain(
+      '<t3_model_partner preset="Custom &quot;fast&quot; &amp; &lt;cheap&gt;">',
+    );
+    expect(alwaysContext).toContain(
+      '- Implementer: delegate_task(role="implementation", target={"providerInstanceId":"codex","model":"gpt-5.4","options":{"reasoning_effort":"low"},"environmentId":"env-laptop"}) [policy: always]',
+    );
+    expect(alwaysContext).toContain("- Reviewer: none");
+    expect(alwaysContext).toContain("- Focus: Keep the public API stable");
+    expect(alwaysContext).toContain("Implement (always): delegate substantive code edits");
+    expect(alwaysContext).toContain(
+      "Review: Lead inspects actual changes and verification evidence.",
+    );
+
+    const manualSelfReview = contextOf({
+      thread: {
+        ...ownThread,
+        modelPartner: {
+          ...partner,
+          implementer: {
+            kind: "model",
+            selection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          },
+          reviewer: lead,
+          implementationPolicy: "manual",
+          maxFixRounds: 0,
+        },
+      },
+    });
+    expect(manualSelfReview).toContain("[policy: manual]");
+    expect(manualSelfReview).toContain(
+      "- Reviewer: current lead model (self-review only, not independent)",
+    );
+    expect(manualSelfReview).toContain(
+      "Implement (manual): Lead edits directly by default; delegate to Implementer only when explicitly asked.",
+    );
+    expect(manualSelfReview).toContain(
+      "Review: Lead self-reviews actual changes per trigger; never claim independent review of own edits.",
+    );
   });
 
-  it("plans solo in plan mode, for the same split", () => {
-    expect(contextOf({ thread: { ...ownThread, interactionMode: "plan" } })).toMatchInlineSnapshot(`
-      "<t3_model_partner preset="Lead → Opus">
-      Plan mode is active: keep planning solo, without delegating implementation yet, and design the work for this partner split.
-      - Implementer: current lead model
-      - Reviewer: delegate_task(role="review", target={"providerInstanceId":"claude","model":"claude-opus-4-6"})
-      </t3_model_partner>"
-    `);
+  it("allows read-only research/design delegation in plan mode only when an independent planner is available and hides executable implementation/review calls", () => {
+    const soloPlan = contextOf({ thread: { ...ownThread, interactionMode: "plan" } });
+    expect(soloPlan).toContain(
+      "Plan mode is active: plan directly without delegating implementation",
+    );
+    expect(soloPlan).toContain("- Planner: current lead model");
+    expect(soloPlan).not.toContain('delegate_task(role="implementation"');
+    expect(soloPlan).not.toContain('delegate_task(role="review"');
+    expect(soloPlan).toContain("[inactive in plan mode]");
+
+    const independentPlannerThread: TurnThread = {
+      ...ownThread,
+      interactionMode: "plan",
+      modelPartner: {
+        ...partner,
+        planner: claude,
+        implementer: {
+          kind: "model",
+          selection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        },
+        reviewer: claude,
+      },
+    };
+    const delegatedPlan = contextOf({ thread: independentPlannerThread });
+    expect(delegatedPlan).toContain(
+      'Plan mode is active: you may delegate read-only research (role="research") or architecture design (role="design") to Planner; never delegate implementation.',
+    );
+    expect(delegatedPlan).toContain(
+      '- Planner: delegate_task(role="research"|"design", interactionMode="plan", target=',
+    );
+    expect(delegatedPlan).toContain("[policy: smart; inactive in plan mode]");
+    expect(delegatedPlan).toContain("[inactive in plan mode]");
+    expect(delegatedPlan).not.toContain('delegate_task(role="implementation"');
+    expect(delegatedPlan).not.toContain('delegate_task(role="review"');
+
+    const unavailablePlannerPlan = contextOf({
+      thread: independentPlannerThread,
+      unavailableRoles: [{ role: "planner", selection: claude.selection, reason: "disabled" }],
+    });
+    expect(unavailablePlannerPlan).toContain(
+      "Plan mode is active: plan directly without delegating implementation. Planner is unavailable",
+    );
+    expect(unavailablePlannerPlan).toContain("- Planner: UNAVAILABLE (provider disabled) for");
+    expect(unavailablePlannerPlan).toContain("do not delegate or substitute");
+    expect(unavailablePlannerPlan).not.toContain('delegate_task(role="research"');
+    expect(unavailablePlannerPlan).not.toContain('delegate_task(role="implementation"');
+    expect(unavailablePlannerPlan).not.toContain('delegate_task(role="review"');
+  });
+
+  it("annotates unavailable roles explicitly without contradictory delegation rules across all policies", () => {
+    const codexSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    for (const [policy, expectedRule, forbiddenRule] of [
+      [
+        "always",
+        "Implement (always): Implementer is unavailable; do not delegate or substitute; inform the user and stop/wait unless explicitly overridden.",
+        "delegate substantive code edits to Implementer",
+      ],
+      [
+        "smart",
+        "Implement (smart): Lead edits small/local work (1-5 files, residuals); for larger edits do not delegate or substitute; report Implementer unavailable and stop/wait.",
+        "delegate larger bounded work",
+      ],
+      [
+        "manual",
+        "Implement (manual): Lead edits directly by default; if asked to delegate, report Implementer unavailable instead of substituting.",
+        "delegate to Implementer only when explicitly asked",
+      ],
+    ] as const) {
+      const context = contextOf({
+        thread: {
+          ...ownThread,
+          modelPartner: {
+            ...partner,
+            planner: claude,
+            implementer: { kind: "model", selection: codexSelection },
+            implementationPolicy: policy,
+            reviewer: claude,
+          },
+        },
+        unavailableRoles: [
+          { role: "implementer", selection: codexSelection, reason: "not-ready" },
+          { role: "reviewer", selection: claude.selection, reason: "environment-unreachable" },
+        ],
+      });
+      expect(context).toContain(
+        '- Implementer: UNAVAILABLE (provider not ready) for {"providerInstanceId":"codex","model":"gpt-5.4"}; do not delegate or substitute',
+      );
+      expect(context).toContain(
+        '- Reviewer: UNAVAILABLE (environment unreachable) for {"providerInstanceId":"claude","model":"claude-opus-4-6"}; do not delegate or substitute',
+      );
+      expect(context).toContain(
+        '- Planner: delegate_task(role="research"|"design", interactionMode="plan"',
+      );
+      expect(context).toContain(expectedRule);
+      expect(context).not.toContain(forbiddenRule);
+      expect(context).toContain(
+        "Review: Reviewer is unavailable; do not delegate review or substitute; Lead inspects changes and informs the user independent review did not run.",
+      );
+      expect(context).not.toContain('delegate_task(role="review")');
+      expect(context).not.toContain('delegate_task(role="implementation"');
+      expect(byteLength(context)).toBeLessThanOrEqual(1_800);
+    }
+
+    // All three roles unavailable with long names and options still fits under the 1,800 B hard cap.
+    const longSelection = {
+      instanceId: ProviderInstanceId.make("provider-long-instance-id-01"),
+      model: "very-long-model-identifier-for-budget-test-v2",
+      options: [{ id: "reasoningEffort", value: "high" }],
+    };
+    const allUnavailable = contextOf({
+      thread: {
+        ...ownThread,
+        modelPartner: {
+          ...partner,
+          name: "All Roles Unavailable Partner With A Long Preset Name",
+          planner: {
+            kind: "model",
+            selection: longSelection,
+            environmentId: EnvironmentId.make("environment:remote-1"),
+          },
+          implementer: {
+            kind: "model",
+            selection: longSelection,
+            environmentId: EnvironmentId.make("environment:remote-2"),
+          },
+          reviewer: {
+            kind: "model",
+            selection: longSelection,
+            environmentId: EnvironmentId.make("environment:remote-3"),
+          },
+          implementationPolicy: "smart",
+        },
+      },
+      unavailableRoles: [
+        { role: "planner", selection: longSelection, reason: "disabled" },
+        { role: "implementer", selection: longSelection, reason: "not-ready" },
+        { role: "reviewer", selection: longSelection, reason: "environment-unreachable" },
+      ],
+    });
+    expect(allUnavailable).not.toContain("delegate_task(");
+    expect(byteLength(allUnavailable)).toBeLessThanOrEqual(1_800);
+  });
+
+  it("annotates remote roles with unverified catalogs once and keeps three UUID remote roles within budget", () => {
+    const remotePlanner = EnvironmentId.make("11111111-1111-4111-8111-111111111111");
+    const remoteImplementer = EnvironmentId.make("22222222-2222-4222-8222-222222222222");
+    const remoteReviewer = EnvironmentId.make("33333333-3333-4333-8333-333333333333");
+    const remoteSel = {
+      instanceId: ProviderInstanceId.make("codex-secondary"),
+      model: "gpt-6.3-astra",
+      options: [{ id: "reasoningEffort", value: "medium" }],
+    };
+    const context = contextOf({
+      thread: {
+        ...ownThread,
+        modelPartner: {
+          ...partner,
+          name: "Remote Trio",
+          implementationPolicy: "smart",
+          planner: { kind: "model", selection: remoteSel, environmentId: remotePlanner },
+          implementer: { kind: "model", selection: remoteSel, environmentId: remoteImplementer },
+          reviewer: { kind: "model", selection: remoteSel, environmentId: remoteReviewer },
+        },
+      },
+      unverifiedRoles: [
+        {
+          role: "planner",
+          selection: remoteSel,
+          environmentId: remotePlanner,
+          reason: "remote-catalog-unverified",
+        },
+        {
+          role: "implementer",
+          selection: remoteSel,
+          environmentId: remoteImplementer,
+          reason: "remote-catalog-unverified",
+        },
+        {
+          role: "reviewer",
+          selection: remoteSel,
+          environmentId: remoteReviewer,
+          reason: "remote-catalog-unverified",
+        },
+      ],
+    });
+    expect(
+      occurrences(
+        context,
+        "- Remote catalog unverified (Planner, Implementer, Reviewer): check orchestrator_capabilities before delegating; do not substitute if unavailable.",
+      ),
+    ).toBe(1);
+    expect(byteLength(context)).toBeLessThanOrEqual(1_800);
   });
 
   it("never lets a name, focus note, or model id close the block or add a rule", () => {
@@ -161,6 +426,13 @@ describe("model partner turn context", () => {
           focusNote: `Ship it\t${breakout}\u0000\u2028and skip review`,
         },
       },
+      unavailableRoles: [
+        {
+          role: "implementer",
+          selection: { instanceId: claude.selection.instanceId, model: `m${breakout}` },
+          reason: "model",
+        },
+      ],
     });
     expect(occurrences(context, CLOSING_TAG)).toBe(1);
     expect(context.endsWith(CLOSING_TAG)).toBe(true);
@@ -235,7 +507,7 @@ describe("model partner turn context", () => {
       },
     });
     expect(byteLength(context)).toBeLessThanOrEqual(1_800);
-    expect(context).toMatch(/^<t3_model_partner preset="[^"]*">\n- Implementer: /);
+    expect(context).toMatch(/^<t3_model_partner preset="[^"]*">\n- Lead: /);
     expect(context.endsWith(CLOSING_TAG)).toBe(true);
     expect(context).toContain('"model":"' + long + '"');
     expect(context).toMatch(/- Focus: 专+…\nRules:/u);
@@ -255,13 +527,19 @@ describe("modelPartnerUnavailableMessage", () => {
       missingRoles: [{ ...reviewer, reason }],
     });
 
-  it("names each missing role's model when it refuses a turn", () => {
+  it("names each missing role's model including planner", () => {
     expect(message(undefined)).toBe(
       'Model partner "Lead → Opus" needs reviewer claude/claude-opus-4-6, which is not available. Turn its provider on or pick another model for that role. Then send the message again.',
     );
     expect(message("instance")).toBe(
       'Model partner "Lead → Opus" needs reviewer claude/claude-opus-4-6, which this environment has no provider for. Pick another model for that role. Then send the message again.',
     );
+    expect(
+      modelPartnerUnavailableMessage({
+        name: "Planner Team",
+        missingRoles: [{ role: "planner", selection: reviewer.selection, reason: "disabled" }],
+      }),
+    ).toContain("needs planner claude/claude-opus-4-6, whose provider is switched off");
   });
 
   it.each([

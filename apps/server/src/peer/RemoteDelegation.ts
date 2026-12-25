@@ -363,10 +363,17 @@ const make = Effect.gen(function* () {
         input.runtimeMode === undefined || input.runtimeMode === "inherit"
           ? undefined
           : yield* resolveRuntimeMode(parent.thread.runtimeMode, input.runtimeMode);
+      const isPlanningRole = input.role === "research" || input.role === "design";
       const interactionMode =
         input.interactionMode === undefined || input.interactionMode === "inherit"
-          ? undefined
-          : yield* resolveInteractionMode(parent.thread.interactionMode, input.interactionMode);
+          ? isPlanningRole
+            ? ("plan" as const)
+            : undefined
+          : yield* resolveInteractionMode(
+              parent.thread.interactionMode,
+              input.interactionMode,
+              input.role,
+            );
       const projectId = yield* resolveRemoteProject(
         scope,
         target.environmentId,

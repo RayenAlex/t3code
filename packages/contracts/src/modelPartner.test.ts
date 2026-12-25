@@ -10,13 +10,23 @@ import {
   OrchestrationV2DomainEventJson,
 } from "./orchestrationV2.ts";
 import {
+  DEFAULT_MODEL_PARTNER_IMPLEMENTATION_POLICY,
+  DEFAULT_MODEL_PARTNER_PLANNER,
   isModelPartnerEligibleThread,
+  ModelPartnerImplementationPolicy,
   ModelPartnerPreset,
+  resolveModelPartnerImplementationPolicy,
+  resolveModelPartnerPlanner,
   ThreadModelPartnerBinding,
   toThreadModelPartnerBinding,
 } from "./modelPartner.ts";
 // `settings` re-exports the preset schema; the test checks both paths are one schema.
-import { ModelPartnerPreset as ModelPartnerPresetFromSettings } from "./settings.ts";
+import {
+  ModelPartnerImplementationPolicy as ModelPartnerImplementationPolicyFromSettings,
+  ModelPartnerPreset as ModelPartnerPresetFromSettings,
+  resolveModelPartnerImplementationPolicy as resolvePolicyFromSettings,
+  resolveModelPartnerPlanner as resolvePlannerFromSettings,
+} from "./settings.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 const decodePreset = Schema.decodeUnknownSync(ModelPartnerPreset);
@@ -79,7 +89,33 @@ describe("ModelPartnerPreset", () => {
     });
   });
 
-  it("rejects blank or oversized text, out-of-range fix rounds, and unknown triggers or roles", () => {
+  it("decodes v1 presets without planner or implementationPolicy and resolves v2 defaults", () => {
+    const decoded = decodePreset(validPreset);
+    expect(decoded).toEqual(validPreset);
+    expect(decoded).not.toHaveProperty("planner");
+    expect(decoded).not.toHaveProperty("implementationPolicy");
+    expect(resolveModelPartnerPlanner(decoded)).toEqual(DEFAULT_MODEL_PARTNER_PLANNER);
+    expect(resolveModelPartnerImplementationPolicy(decoded)).toBe(
+      DEFAULT_MODEL_PARTNER_IMPLEMENTATION_POLICY,
+    );
+
+    const v2 = decodePreset({
+      ...validPreset,
+      planner: { kind: "model", selection },
+      implementationPolicy: "always",
+    });
+    expect(v2.planner).toEqual({ kind: "model", selection });
+    expect(v2.implementationPolicy).toBe("always");
+    expect(resolveModelPartnerPlanner(v2)).toEqual({ kind: "model", selection });
+    expect(resolveModelPartnerImplementationPolicy(v2)).toBe("always");
+
+    const v2Snapshot = toThreadModelPartnerBinding(v2);
+    expect(decodeBinding(v2Snapshot)).toEqual(v2Snapshot);
+    expect(v2Snapshot.planner).toEqual({ kind: "model", selection });
+    expect(v2Snapshot.implementationPolicy).toBe("always");
+  });
+
+  it("rejects blank or oversized text, out-of-range fix rounds, and unknown triggers, policies, or roles", () => {
     const unreadable = [
       { name: "   " },
       { name: "n".repeat(81) },
@@ -89,6 +125,9 @@ describe("ModelPartnerPreset", () => {
       { maxFixRounds: -1 },
       { maxFixRounds: 1.5 },
       { reviewTrigger: "sometimes" },
+      { implementationPolicy: "auto" },
+      { planner: { kind: "agent" } },
+      { planner: { kind: "model" } },
       { implementer: { kind: "agent" } },
       { implementer: { kind: "model" } },
     ];
@@ -108,8 +147,11 @@ describe("isModelPartnerEligibleThread", () => {
   const own = { lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: root } };
   const elsewhere = { environmentId: EnvironmentId.make("env-1"), threadId: root, title: "Thread" };
 
-  it("allows a person's own thread and its forks", () => {
+  it("allows a person's own thread, null shell origins, and its forks", () => {
     expect(isModelPartnerEligibleThread(own)).toBe(true);
+    expect(isModelPartnerEligibleThread({ ...own, delegatedFrom: null, workflowRun: null })).toBe(
+      true,
+    );
     expect(
       isModelPartnerEligibleThread({
         lineage: { ...own.lineage, relationshipToParent: "fork" },
@@ -145,8 +187,11 @@ describe("toThreadModelPartnerBinding", () => {
 });
 
 describe("model partner on the orchestration wire", () => {
-  it("reaches clients through the settings entry point as well as the index", () => {
+  it("reaches clients through the settings entry point as well as the modelPartner entry point", () => {
     expect(ModelPartnerPresetFromSettings).toBe(ModelPartnerPreset);
+    expect(ModelPartnerImplementationPolicyFromSettings).toBe(ModelPartnerImplementationPolicy);
+    expect(resolvePlannerFromSettings).toBe(resolveModelPartnerPlanner);
+    expect(resolvePolicyFromSettings).toBe(resolveModelPartnerImplementationPolicy);
   });
 
   it("thread.partner.set carries a binding or null, with an optional creation time", () => {

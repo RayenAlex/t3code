@@ -336,6 +336,7 @@ export function ProjectDefaultsSettings({ category }: { category: ProjectSetting
           settings={settings}
           providers={providers}
           projectId={target?.projectId ?? null}
+          environmentId={target?.environmentId ?? null}
           editable={presetsEditable}
           readOnlyReason={
             scope.kind === "all"

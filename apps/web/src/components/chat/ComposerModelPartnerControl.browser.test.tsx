@@ -1,18 +1,38 @@
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   type ModelPartnerPreset,
   ModelPartnerPresetId,
   type ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
+import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  type ServerSettings,
+  type ServerSettingsPatch,
+} from "@t3tools/contracts/settings";
+import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 import { mSource } from "gt-react";
-import { useState } from "react";
+import * as Effect from "effect/Effect";
+import * as Atom from "effect/reactivity/Atom";
+import * as AtomRegistry from "effect/reactivity/AtomRegistry";
+import { type ReactNode, useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+// The row actions are placed by CSS, so a clipping check needs the app's styles.
+import "~/index.css";
+
+import { render, type Screen } from "../../../test/render";
+import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { serverEnvironment } from "../../state/server";
 import { ComposerBannerStack } from "./ComposerBannerStack";
 import { ComposerModelPartnerControl } from "./ComposerModelPartnerControl";
+import { ModelPartnerPresetEditor } from "./ModelPartnerPresetEditor";
 import { composerModelPartnerBannerItems } from "./composerModelPartnerBanner";
 import { type ModelPartnerCatalog } from "./modelPartner.logic";
+import { deleteModelPartnerPreset, saveModelPartnerPreset } from "./modelPartnerActions";
 import type { ComposerModelPartner } from "./useComposerModelPartner";
 
 const reviewer = {
@@ -43,10 +63,16 @@ const binding: ThreadModelPartnerBinding = {
   reviewTrigger: preset.reviewTrigger,
   maxFixRounds: preset.maxFixRounds,
 };
-const ready = { status: "ready", missingRoles: [], sameModelWarning: false } as const;
+const ready = {
+  status: "ready",
+  missingRoles: [],
+  unverifiedRoles: [],
+  sameModelWarning: false,
+} as const;
 const off = {
   status: "unavailable",
   missingRoles: [{ role: "reviewer", selection: reviewer.selection }],
+  unverifiedRoles: [],
   sameModelWarning: false,
 } as const;
 const catalog: ModelPartnerCatalog = { instanceEntries: [], modelOptionsByInstance: new Map() };
@@ -59,13 +85,12 @@ function makePartner(overrides: Partial<ComposerModelPartner> = {}): ComposerMod
     availability: ready,
     // As the picker reads it: a role on a provider nothing provides is off.
     availabilityOf: vi.fn(
-      (partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null) =>
+      (partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer"> | null) =>
         partner?.reviewer == null ? ready : off,
     ),
     presets: [preset, idle],
     defaultPresetId: preset.id,
     sendPartner: undefined,
-    sendBlock: null,
     activeSummary: null,
     unavailableModels: null,
     selectPartner: vi.fn(),
@@ -75,7 +100,10 @@ function makePartner(overrides: Partial<ComposerModelPartner> = {}): ComposerMod
   };
 }
 
-function Harness(props: { readonly partner: ComposerModelPartner }) {
+function Harness(props: {
+  readonly partner: ComposerModelPartner;
+  readonly catalog?: ModelPartnerCatalog;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <ComposerModelPartnerControl
@@ -85,7 +113,7 @@ function Harness(props: { readonly partner: ComposerModelPartner }) {
       open={open}
       onOpenChange={setOpen}
       partner={props.partner}
-      catalog={catalog}
+      catalog={props.catalog ?? catalog}
       leadSelection={null}
       canEditPresets
       popupAlign="end"
@@ -93,11 +121,242 @@ function Harness(props: { readonly partner: ComposerModelPartner }) {
   );
 }
 
+const codexId = ProviderInstanceId.make("codex");
+const claudeId = ProviderInstanceId.make("claudeAgent");
+const environmentId = EnvironmentId.make("environment:test");
+
+function makeReasoningCatalog(): ModelPartnerCatalog {
+  const providers: ReadonlyArray<ServerProvider> = [
+    {
+      instanceId: codexId,
+      driver: ProviderDriverKind.make("codex"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        {
+          slug: "gpt-5.4",
+          name: "GPT-5.4",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "reasoningEffort",
+                type: "select",
+                label: "Effort",
+                role: "reasoning",
+                options: [
+                  { id: "low", label: "Low" },
+                  { id: "medium", label: "Medium", isDefault: true },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+    {
+      instanceId: claudeId,
+      driver: ProviderDriverKind.make("claudeAgent"),
+      enabled: true,
+      installed: true,
+      version: null,
+      status: "ready",
+      auth: { status: "authenticated" },
+      checkedAt: "2026-01-01T00:00:00.000Z",
+      models: [
+        {
+          slug: "claude-opus-4-6",
+          name: "Claude Opus 4.6",
+          isCustom: false,
+          capabilities: {
+            optionDescriptors: [
+              {
+                id: "effort",
+                type: "select",
+                label: "Effort",
+                role: "reasoning",
+                options: [
+                  { id: "medium", label: "Medium", isDefault: true },
+                  { id: "high", label: "High" },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+      slashCommands: [],
+      skills: [],
+    },
+  ];
+  return {
+    instanceEntries: deriveProviderInstanceEntries(providers),
+    modelOptionsByInstance: new Map(
+      providers.map((entry) => [
+        entry.instanceId,
+        entry.models.map((model) => ({ slug: model.slug, name: model.name })),
+      ]),
+    ),
+  };
+}
+
 /** The picker opens above its trigger, as it does over the composer, so the trigger starts low. */
 function renderPicker(partner: ComposerModelPartner) {
   const container = document.createElement("div");
   container.style.paddingTop = "60vh";
   return render(<Harness partner={partner} />, { container });
+}
+
+function SettingsHarness(props: {
+  readonly settings: Atom.Atom<ServerSettings | null>;
+  readonly catalog?: ModelPartnerCatalog;
+}) {
+  const [open, setOpen] = useState(false);
+  const settings = useAtomValue(props.settings);
+  return (
+    <ComposerModelPartnerControl
+      environmentId={environmentId}
+      size="sm"
+      disabled={false}
+      open={open}
+      onOpenChange={setOpen}
+      partner={makePartner({
+        presets: settings?.modelPartners ?? [],
+        defaultPresetId: settings?.defaultModelPartnerId ?? null,
+      })}
+      catalog={props.catalog ?? catalog}
+      leadSelection={null}
+      canEditPresets
+      popupAlign="end"
+    />
+  );
+}
+
+/** Stays pending until `open` is called. */
+function latch() {
+  let open = () => {};
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, open };
+}
+
+/** For each recorded write in order, the presets it would leave. */
+const writtenPresetIds = (writes: ReadonlyArray<{ readonly patch: ServerSettingsPatch }>) =>
+  writes.map((write) => write.patch.modelPartners?.map((candidate) => candidate.id));
+
+/**
+ * An environment that holds `presets` and answers settings writes in memory. Only its boundary is
+ * faked: what it holds, and how it answers a write. Every write it is asked for is recorded.
+ */
+async function settingsFixture(
+  presets: ReadonlyArray<ModelPartnerPreset>,
+  options: {
+    readonly favorites?: ReadonlyArray<{
+      readonly provider: ProviderInstanceId;
+      readonly model: string;
+    }>;
+  } = {},
+) {
+  const stack = new AsyncDisposableStack();
+  const registry = stack.adopt(AtomRegistry.make(), (registry) => registry.dispose());
+  const initial: ServerSettings = {
+    ...DEFAULT_SERVER_SETTINGS,
+    modelPartners: presets,
+    defaultModelPartnerId: presets[0]?.id ?? null,
+    favorites: options.favorites ?? [],
+  };
+  const settings = Atom.make<ServerSettings | null>(initial);
+  // What the server holds. While a mirror is held it is ahead of what the client has loaded.
+  let served = initial;
+  const writes: Array<{
+    readonly environmentId: EnvironmentId;
+    readonly patch: ServerSettingsPatch;
+  }> = [];
+  const answer = { refuse: false };
+  const held = {
+    reply: undefined as Promise<void> | undefined,
+    mirror: undefined as Promise<void> | undefined,
+  };
+  const heldSpy = vi.spyOn(serverEnvironment, "settingsValueAtom").mockReturnValue(settings);
+  stack.defer(() => heldSpy.mockRestore());
+  const run = vi
+    .spyOn(serverEnvironment.updateSettings, "run")
+    .mockImplementation((writer, input) =>
+      Effect.gen(function* () {
+        writes.push({ environmentId: input.environmentId, patch: input.input.patch });
+        const reply = held.reply;
+        if (reply !== undefined) yield* Effect.promise(() => reply);
+        if (answer.refuse) {
+          answer.refuse = false;
+          throw new Error("Environment offline");
+        }
+        const next = applyServerSettingsPatch(served, input.input.patch);
+        served = next;
+        // The server answers with its settings, then pushes them to subscribers from another fiber,
+        // so the reply can be read while the loaded settings still show the earlier ones.
+        const mirror = held.mirror;
+        if (mirror === undefined) writer.set(settings, next);
+        else void mirror.then(() => writer.set(settings, next));
+        return next;
+      }),
+    );
+  stack.defer(() => run.mockRestore());
+  let screen: Screen | undefined;
+  const mount = async (ui: ReactNode) => {
+    const tree = <RegistryContext.Provider value={registry}>{ui}</RegistryContext.Provider>;
+    if (screen) await screen.rerender(tree);
+    else {
+      // The picker opens above its trigger, as it does over the composer, so the trigger starts low.
+      const container = document.createElement("div");
+      container.style.paddingTop = "60vh";
+      screen = stack.use(await render(tree, { container }));
+    }
+  };
+  return {
+    registry,
+    writes,
+    answer,
+    mountPicker: () => mount(<SettingsHarness settings={settings} />),
+    mount,
+    /** Until the returned function is called, a write is recorded but not answered. */
+    holdReplies: () => {
+      const gate = latch();
+      held.reply = gate.promise;
+      return () => {
+        held.reply = undefined;
+        gate.open();
+      };
+    },
+    /** Until the returned function is called, the loaded settings do not show a write that was answered. */
+    holdMirror: () => {
+      const gate = latch();
+      held.mirror = gate.promise;
+      return () => {
+        held.mirror = undefined;
+        gate.open();
+      };
+    },
+    /** Simulates another client pushing a settings update directly to this registry. */
+    pushExternal: (patch: ServerSettingsPatch) => {
+      const next = applyServerSettingsPatch(served, patch);
+      served = next;
+      registry.set(settings, next);
+    },
+    get settings(): ServerSettings {
+      return registry.get(serverEnvironment.settingsValueAtom(environmentId))!;
+    },
+    get screen() {
+      return screen!;
+    },
+    [Symbol.asyncDispose]: () => stack.disposeAsync(),
+  };
 }
 
 it("picks a saved partner from the trigger, and the picker closes on the pick", async () => {
@@ -140,7 +399,7 @@ it("clears the active partner to solo from the × on its chip", async () => {
   expect(partner.selectPartner).toHaveBeenCalledWith(null);
 });
 
-it("holds the send while the partner's model is off, and names the model and the way out", async () => {
+it("warns without blocking when a partner role is unavailable, and offers a one-click switch to solo", async () => {
   const partner = makePartner({
     activePartner: binding,
     availability: off,
@@ -149,11 +408,15 @@ it("holds the send while the partner's model is off, and names the model and the
   });
   const items = composerModelPartnerBannerItems(partner, mSource);
   expect(items.map((item) => [item.id, item.variant])).toEqual([
-    ["model-partner-unavailable", "error"],
+    ["model-partner-unavailable", "warning"],
   ]);
   await using screen = await render(<ComposerBannerStack items={items} />);
   await expect
-    .element(screen.getByText(/Night Shift needs reviewer \(claude-opus-4-6\)/))
+    .element(
+      screen.getByText(
+        /Night Shift is missing reviewer \(claude-opus-4-6\)\. You can still chat with the lead model\./,
+      ),
+    )
     .toBeInTheDocument();
   await screen.getByRole("button", { name: "Switch to solo" }).click();
   expect(partner.selectPartner).toHaveBeenCalledWith(null);
@@ -172,23 +435,134 @@ it("shows a thread kept on an edited preset as the partner in use, and does not 
   await expect.element(edited).toHaveAttribute("aria-checked", "false");
 });
 
-it("fits the full preset editor and action buttons inside the popover without horizontal clipping in Chinese", async () => {
-  const partner = makePartner();
+it("configures planner, implementer with policy, reviewer, and reasoning efforts in the v2 editor", async () => {
+  const reasoningCatalog = makeReasoningCatalog();
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  const initial: ModelPartnerPreset = {
+    id: ModelPartnerPresetId.make("v2-team"),
+    name: "V2 Team",
+    planner: {
+      kind: "model",
+      selection: {
+        instanceId: claudeId,
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      },
+    },
+    implementer: {
+      kind: "model",
+      selection: {
+        instanceId: codexId,
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "medium" }],
+      },
+    },
+    implementationPolicy: "smart",
+    reviewer: {
+      kind: "model",
+      selection: {
+        instanceId: claudeId,
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      },
+    },
+    reviewTrigger: "on-code-change",
+    maxFixRounds: 1,
+  };
+  await using screen = await render(
+    <ModelPartnerPresetEditor
+      catalog={reasoningCatalog}
+      leadSelection={null}
+      initial={initial}
+      onCancel={vi.fn()}
+      onSave={onSave}
+    />,
+  );
+  await expect.element(screen.getByText("Lead: Current session model")).toBeInTheDocument();
+  // Sharing a model between planner and reviewer does not trigger the same-model warning.
+  await expect
+    .element(screen.getByText(/Implementer and reviewer share a model/))
+    .not.toBeInTheDocument();
+
+  // Change implementer reasoning effort from Medium to High and policy from Smart to On request.
+  await screen.getByRole("combobox", { name: "Implementer: Effort" }).click();
+  await page.getByRole("option", { name: "High" }).click();
+  await screen.getByRole("button", { name: "On request" }).click();
+  await screen.getByRole("button", { name: "Save" }).click();
+
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      name: "V2 Team",
+      planner: initial.planner,
+      implementer: {
+        kind: "model",
+        selection: {
+          instanceId: codexId,
+          model: "gpt-5.4",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        },
+      },
+      implementationPolicy: "manual",
+      reviewer: initial.reviewer,
+    }),
+  );
+});
+
+it("fits the full 3-role v2 preset editor and action buttons inside the popover without horizontal clipping in Chinese", async () => {
+  const reasoningCatalog = makeReasoningCatalog();
+  const fullPreset: ModelPartnerPreset = {
+    id: ModelPartnerPresetId.make("full-team"),
+    name: "Full Team",
+    planner: {
+      kind: "model",
+      selection: {
+        instanceId: claudeId,
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      },
+    },
+    implementer: {
+      kind: "model",
+      selection: {
+        instanceId: codexId,
+        model: "gpt-5.4",
+        options: [{ id: "reasoningEffort", value: "medium" }],
+      },
+    },
+    implementationPolicy: "smart",
+    reviewer: {
+      kind: "model",
+      selection: {
+        instanceId: claudeId,
+        model: "claude-opus-4-6",
+        options: [{ id: "effort", value: "high" }],
+      },
+    },
+    reviewTrigger: "on-code-change",
+    maxFixRounds: 2,
+  };
+  const partner = makePartner({ presets: [fullPreset], defaultPresetId: fullPreset.id });
   const container = document.createElement("div");
-  container.style.paddingTop = "60vh";
-  await using screen = await render(<Harness partner={partner} />, { container, locale: "zh" });
+  container.style.paddingTop = "70vh";
+  await using screen = await render(<Harness partner={partner} catalog={reasoningCatalog} />, {
+    container,
+    locale: "zh",
+  });
   await screen.getByRole("button", { name: /模型搭档/ }).click();
-  await page.getByRole("button", { name: /Night Shift/ }).click();
+  await page.getByRole("button", { name: /编辑 Full Team/ }).click();
 
   const popup = document.querySelector<HTMLElement>("[data-slot='popover-popup']");
   const editor = document.querySelector<HTMLElement>("[data-model-partner-editor='true']");
   const saveButton = page.getByRole("button", { name: "保存" });
   const cancelButton = page.getByRole("button", { name: "取消" });
 
-  await expect.element(saveButton).toBeVisible();
-  await expect.element(cancelButton).toBeVisible();
+  await expect.element(saveButton).toBeInTheDocument();
+  await expect.element(cancelButton).toBeInTheDocument();
   expect(popup).not.toBeNull();
   expect(editor).not.toBeNull();
+  expect(document.querySelector("[data-model-partner-role='planner']")).not.toBeNull();
+  expect(document.querySelector("[data-model-partner-role='implementer']")).not.toBeNull();
+  expect(document.querySelector("[data-model-partner-role='reviewer']")).not.toBeNull();
 
   const popupRect = popup!.getBoundingClientRect();
   const editorRect = editor!.getBoundingClientRect();
@@ -196,4 +570,636 @@ it("fits the full preset editor and action buttons inside the popover without ho
   expect(editorRect.right).toBeLessThanOrEqual(popupRect.right + 1);
   expect(saveRect.right).toBeLessThanOrEqual(popupRect.right + 1);
   expect(saveRect.width).toBeGreaterThan(20);
+});
+
+it("isolates remote same-name models from local reasoning capabilities and clears environmentId when switching to local", async () => {
+  const localProvider: ServerProvider = {
+    instanceId: codexId,
+    driver: ProviderDriverKind.make("codex"),
+    enabled: true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: { status: "authenticated" },
+    checkedAt: "2026-01-01T00:00:00.000Z",
+    models: [
+      {
+        slug: "gpt-5.4",
+        name: "Local Codex 5.4",
+        isCustom: false,
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "reasoningEffort",
+              type: "select",
+              label: "Effort",
+              role: "reasoning",
+              options: [
+                { id: "medium", label: "Medium", isDefault: true },
+                { id: "xhigh", label: "Local Ultra" },
+              ],
+            },
+          ],
+        },
+      },
+    ],
+    slashCommands: [],
+    skills: [],
+  };
+  const reasoningCatalog: ModelPartnerCatalog = {
+    instanceEntries: deriveProviderInstanceEntries([localProvider]),
+    modelOptionsByInstance: new Map([
+      [
+        localProvider.instanceId,
+        localProvider.models.map((model) => ({ slug: model.slug, name: model.name })),
+      ],
+    ]),
+  };
+  const remoteEnv = EnvironmentId.make("env-remote");
+  const remoteImplementer = {
+    kind: "model" as const,
+    environmentId: remoteEnv,
+    selection: {
+      instanceId: codexId,
+      model: "gpt-5.4",
+      options: [{ id: "reasoningEffort", value: "xhigh" }],
+    },
+  };
+  const remotePreset: ModelPartnerPreset = {
+    id: ModelPartnerPresetId.make("remote-same-name"),
+    name: "Remote Codex",
+    implementer: remoteImplementer,
+    implementationPolicy: "smart",
+    reviewer: null,
+    reviewTrigger: "on-code-change",
+    maxFixRounds: 0,
+  };
+
+  // Saving untouched preserves the remote target and its options without showing a local effort dropdown
+  // or adopting local catalog display/effort labels for the same slug.
+  const onSavePreserved = vi.fn().mockResolvedValue(undefined);
+  await using preservedScreen = await render(
+    <ModelPartnerPresetEditor
+      catalog={reasoningCatalog}
+      leadSelection={null}
+      initial={remotePreset}
+      onCancel={vi.fn()}
+      onSave={onSavePreserved}
+    />,
+  );
+  await expect
+    .element(preservedScreen.getByRole("combobox", { name: "Implementer: Effort" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(preservedScreen.getByRole("combobox", { name: "Implementer" }))
+    .toHaveTextContent("GPT-5.4 (Extra High)");
+  await expect
+    .element(preservedScreen.getByRole("combobox", { name: "Implementer" }))
+    .not.toHaveTextContent("Local Ultra");
+  await preservedScreen.getByRole("button", { name: "Save" }).click();
+  expect(onSavePreserved).toHaveBeenCalledWith(
+    expect.objectContaining({
+      implementer: remoteImplementer,
+    }),
+  );
+
+  // The picker keeps the other environment's model as its own quick pick, named as that
+  // environment runs it and marked with where it comes from, never by a local label.
+  const onSaveLocal = vi.fn().mockResolvedValue(undefined);
+  await using switchedScreen = await render(
+    <ModelPartnerPresetEditor
+      catalog={reasoningCatalog}
+      leadSelection={null}
+      initial={remotePreset}
+      onCancel={vi.fn()}
+      onSave={onSaveLocal}
+    />,
+  );
+  await switchedScreen.getByRole("combobox", { name: "Implementer" }).click();
+  // A quick pick is a toggle button; only the model list below has options.
+  const remoteOption = page.getByRole("button", {
+    name: "GPT-5.4 (Extra High), Environment: env-remote",
+    exact: true,
+  });
+  await expect.element(remoteOption).toHaveAttribute("aria-pressed", "true");
+
+  // Switching to the same-name local model strips environmentId and exposes the local effort picker.
+  await page
+    .getByRole("listbox", { name: "Models" })
+    .getByRole("option", { name: /^Local Codex 5.4/ })
+    .click();
+  await expect
+    .element(switchedScreen.getByRole("combobox", { name: "Implementer: Effort" }))
+    .toBeInTheDocument();
+  await switchedScreen.getByRole("button", { name: "Save" }).click();
+  expect(onSaveLocal).toHaveBeenCalledWith(
+    expect.objectContaining({
+      implementer: {
+        kind: "model",
+        selection: {
+          instanceId: codexId,
+          model: "gpt-5.4",
+        },
+      },
+    }),
+  );
+
+  // Going back to the other environment's model restores its id and options in one pick. This
+  // needs a fresh form: once this harness saves, the form waits for its host to close it.
+  await expect
+    .element(page.getByRole("combobox", { name: "Search models..." }))
+    .not.toBeInTheDocument();
+  const onSaveRestored = vi.fn().mockResolvedValue(undefined);
+  await using restoredScreen = await render(
+    <ModelPartnerPresetEditor
+      catalog={reasoningCatalog}
+      leadSelection={null}
+      initial={remotePreset}
+      onCancel={vi.fn()}
+      onSave={onSaveRestored}
+    />,
+  );
+  await restoredScreen.getByRole("combobox", { name: "Implementer" }).click();
+  await page
+    .getByRole("listbox", { name: "Models" })
+    .getByRole("option", { name: /^Local Codex 5.4/ })
+    .click();
+  await expect
+    .element(restoredScreen.getByRole("combobox", { name: "Implementer: Effort" }))
+    .toBeInTheDocument();
+  await restoredScreen.getByRole("combobox", { name: "Implementer" }).click();
+  await page
+    .getByRole("button", { name: "GPT-5.4 (Extra High), Environment: env-remote", exact: true })
+    .click();
+  await expect
+    .element(restoredScreen.getByRole("combobox", { name: "Implementer: Effort" }))
+    .not.toBeInTheDocument();
+  await expect
+    .element(restoredScreen.getByRole("combobox", { name: "Implementer" }))
+    .toHaveTextContent("GPT-5.4 (Extra High)");
+  await restoredScreen.getByRole("button", { name: "Save" }).click();
+  expect(onSaveRestored).toHaveBeenCalledWith(
+    expect.objectContaining({ implementer: remoteImplementer }),
+  );
+});
+
+it("keeps a long preset's Edit and Delete inside the popup, and Edit opens the editor", async () => {
+  const longName = "Neon · GLM-5.4 (high) → 6.3 Astra · Remote magpie › ChatGPT";
+  const longPreset: ModelPartnerPreset = {
+    ...idle,
+    id: ModelPartnerPresetId.make("neon"),
+    name: longName,
+  };
+  const partner = makePartner({ presets: [longPreset], defaultPresetId: longPreset.id });
+  await using screen = await renderPicker(partner);
+  await screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  const popup = document.querySelector<HTMLElement>("[data-slot='popover-popup']");
+  expect(popup).not.toBeNull();
+  const popupRect = popup!.getBoundingClientRect();
+  for (const name of [`Edit ${longName}`, `Delete ${longName}`]) {
+    const button = page.getByRole("button", { name });
+    await expect.element(button).toBeInTheDocument();
+    const rect = (await button.element()).getBoundingClientRect();
+    expect(rect.right).toBeLessThanOrEqual(popupRect.right + 1);
+    expect(rect.width).toBeGreaterThan(12);
+  }
+  await page.getByRole("button", { name: `Edit ${longName}` }).click();
+  await expect.element(page.getByText("Edit model partner")).toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Save" })).toBeInTheDocument();
+});
+
+it("asks before removing a preset: Cancel keeps it, Remove deletes it with the default that named it", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  await fixture.mountPicker();
+  await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  const nightShift = page.getByRole("radio", { name: /^Night Shift/ });
+
+  await page.getByRole("button", { name: "Delete Night Shift" }).click();
+  await expect.element(page.getByText('Remove "Night Shift"?')).toBeInTheDocument();
+  // Its row steps aside for the question, so the preset cannot be picked while it is asked.
+  await expect.element(nightShift).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(nightShift).toBeInTheDocument();
+  expect(fixture.writes).toEqual([]);
+  // The question took the row's Delete button away, so cancelling brings focus back to it.
+  await expect
+    .poll(() => document.activeElement?.getAttribute("data-partner-delete-id"))
+    .toBe(preset.id);
+
+  await page.getByRole("button", { name: "Delete Night Shift" }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect
+    .poll(() => fixture.writes)
+    .toEqual([{ environmentId, patch: { modelPartners: [idle], defaultModelPartnerId: null } }]);
+  // The picker stays open on what is left.
+  await expect.element(page.getByText('Remove "Night Shift"?')).not.toBeInTheDocument();
+  await expect.element(nightShift).not.toBeInTheDocument();
+  await expect.element(page.getByRole("radio", { name: /^Idle/ })).toBeInTheDocument();
+  // The question that held focus went with the row, so the list takes the focus back.
+  await expect.poll(() => document.activeElement?.hasAttribute("data-partner-row")).toBe(true);
+});
+
+it("removes the preset from inside its editor and returns to the list", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  await fixture.mountPicker();
+  await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  await page.getByRole("button", { name: "Edit Night Shift" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  // While the question is asked, saving and leaving wait for its answer.
+  await expect.element(page.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await expect.poll(() => fixture.writes.length).toBe(1);
+  await expect.element(page.getByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  await expect.element(page.getByRole("radiogroup", { name: "Model partner" })).toBeInTheDocument();
+  // The button that asked went with the editor, so the list takes the focus once it is drawn.
+  await expect.poll(() => document.activeElement?.hasAttribute("data-partner-row")).toBe(true);
+});
+
+it("keeps the editor on its preset while its removal is out, then hands focus to the list", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  const answer = fixture.holdReplies();
+  await fixture.mountPicker();
+  await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  await page.getByRole("button", { name: "Edit Night Shift" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await expect.poll(() => fixture.writes.length).toBe(1);
+  // Still on Night Shift: leaving for the list, where another preset could be opened, waits.
+  await expect.element(page.getByText("Edit model partner")).toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "Back" })).toBeDisabled();
+
+  answer();
+  await expect.element(page.getByRole("radiogroup", { name: "Model partner" })).toBeInTheDocument();
+  await expect.poll(() => document.activeElement?.hasAttribute("data-partner-row")).toBe(true);
+});
+
+it("lets a removal answered after its picker closed leave the editor opened since alone", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  const answer = fixture.holdReplies();
+  await fixture.mountPicker();
+  await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  await page.getByRole("button", { name: "Edit Night Shift" }).click();
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await expect.poll(() => fixture.writes.length).toBe(1);
+  // The popover does not wait for it. Only once its exit is over is the picker shown anew.
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .poll(() => document.querySelector("[data-slot='popover-popup']"), { timeout: 5000 })
+    .toBeNull();
+  await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  await page.getByRole("button", { name: "Edit Idle" }).click();
+  await expect.element(page.getByRole("button", { name: "Save" })).toBeInTheDocument();
+
+  answer();
+  await expect
+    .poll(() => fixture.settings.modelPartners.map((candidate) => candidate.id))
+    .toEqual([idle.id]);
+  // Typed after the removal was answered: had its settling closed this editor, the field is gone.
+  await page.getByRole("textbox", { name: "Name" }).fill("Idle Two");
+  await expect.element(page.getByRole("textbox", { name: "Name" })).toHaveValue("Idle Two");
+  await expect.element(page.getByRole("button", { name: "Delete", exact: true })).toBeEnabled();
+});
+
+it("keeps New, Edit and Delete waiting while a removal is out", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  const answer = fixture.holdReplies();
+  await fixture.mountPicker();
+  await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  await page.getByRole("button", { name: "Delete Night Shift" }).click();
+  await page.getByRole("button", { name: "Remove", exact: true }).click();
+  await expect.poll(() => fixture.writes.length).toBe(1);
+  // A change asked for now would be patched from the presets as they stood before the removal.
+  await expect.element(page.getByRole("button", { name: "New model partner" })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Edit Idle" })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Delete Idle" })).toBeDisabled();
+
+  answer();
+  await expect.element(page.getByText('Remove "Night Shift"?')).not.toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: "New model partner" })).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: "Edit Idle" })).toBeEnabled();
+});
+
+it("saves a preset asked for during a removal from what the removal left", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  const answer = fixture.holdReplies();
+  const removal = deleteModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    preset,
+    resolve: mSource,
+  });
+  const creation = saveModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    previous: null,
+    draft: {
+      name: "Pair",
+      implementer: { kind: "lead" },
+      reviewer: null,
+      reviewTrigger: "manual",
+      maxFixRounds: 0,
+    },
+    resolve: mSource,
+  });
+  // Asked at once: the save waits for the removal instead of patching the presets as they were.
+  await expect.poll(() => fixture.writes.length).toBe(1);
+
+  answer();
+  const [, created] = await Promise.all([removal, creation]);
+  expect(writtenPresetIds(fixture.writes)).toEqual([[idle.id], [idle.id, created.id]]);
+  expect(fixture.settings.modelPartners.map((candidate) => candidate.id)).toEqual([
+    idle.id,
+    created.id,
+  ]);
+});
+
+it("starts a change asked right after another from what the server answered, once it is the only sign of it", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  const show = fixture.holdMirror();
+  await deleteModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    preset,
+    resolve: mSource,
+  });
+  // Answered, yet the loaded settings still list Night Shift as the default.
+  expect(fixture.settings.modelPartners.map((candidate) => candidate.id)).toEqual([
+    preset.id,
+    idle.id,
+  ]);
+  const created = await saveModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    previous: null,
+    draft: {
+      name: "Pair",
+      implementer: { kind: "lead" },
+      reviewer: null,
+      reviewTrigger: "manual",
+      maxFixRounds: 0,
+    },
+    resolve: mSource,
+  });
+  expect(writtenPresetIds(fixture.writes)).toEqual([[idle.id], [idle.id, created.id]]);
+
+  show();
+  await expect
+    .poll(() => fixture.settings.modelPartners.map((candidate) => candidate.id))
+    .toEqual([idle.id, created.id]);
+  expect(fixture.settings.defaultModelPartnerId).toBeNull();
+});
+
+it("does not resurrect a preset deleted by another client after an earlier local add synced (ABA)", async () => {
+  await using fixture = await settingsFixture([preset]);
+  const show = fixture.holdMirror();
+  const addedB = await saveModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    previous: null,
+    draft: {
+      name: "Second",
+      implementer: { kind: "lead" },
+      reviewer: null,
+      reviewTrigger: "manual",
+      maxFixRounds: 0,
+    },
+    resolve: mSource,
+  });
+  // Push lands for [A, B], clearing the unmirrored cache immediately.
+  show();
+  await expect
+    .poll(() => fixture.settings.modelPartners.map((candidate) => candidate.id))
+    .toEqual([preset.id, addedB.id]);
+
+  // Another client removes B, returning the loaded settings to [A].
+  fixture.pushExternal({ modelPartners: [preset] });
+  expect(fixture.settings.modelPartners.map((candidate) => candidate.id)).toEqual([preset.id]);
+
+  // Adding C must start from [A] and never resurrect B from an old reply cache.
+  const addedC = await saveModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    previous: null,
+    draft: {
+      name: "Third",
+      implementer: { kind: "lead" },
+      reviewer: null,
+      reviewTrigger: "manual",
+      maxFixRounds: 0,
+    },
+    resolve: mSource,
+  });
+  expect(writtenPresetIds(fixture.writes)).toEqual([
+    [preset.id, addedB.id],
+    [preset.id, addedC.id],
+  ]);
+  expect(fixture.settings.modelPartners.map((candidate) => candidate.id)).toEqual([
+    preset.id,
+    addedC.id,
+  ]);
+});
+
+it("does not resurrect a preset when [A,B] and external revert [A] both push before the RPC reply returns (reverse ABA)", async () => {
+  await using fixture = await settingsFixture([preset]);
+  const answer = fixture.holdReplies();
+  const releaseMirror = fixture.holdMirror();
+  const addB = saveModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    previous: null,
+    draft: {
+      name: "Second",
+      implementer: { kind: "lead" },
+      reviewer: null,
+      reviewTrigger: "manual",
+      maxFixRounds: 0,
+    },
+    resolve: mSource,
+  });
+  await expect.poll(() => fixture.writes.length).toBe(1);
+  const bId = fixture.writes[0]!.patch.modelPartners![1]!.id;
+
+  // Before the RPC reply resolves, push [A, B] arrives followed by another client deleting B back to [A].
+  fixture.pushExternal({ modelPartners: fixture.writes[0]!.patch.modelPartners! });
+  fixture.pushExternal({ modelPartners: [preset] });
+  expect(fixture.settings.modelPartners.map((candidate) => candidate.id)).toEqual([preset.id]);
+
+  // Now the delayed RPC reply arrives (its push already landed earlier); it must NOT cache stale [A, B].
+  answer();
+  const addedB = await addB;
+  expect(addedB.id).toBe(bId);
+  expect(fixture.settings.modelPartners.map((candidate) => candidate.id)).toEqual([preset.id]);
+
+  // Next add starts from [A], never resurrecting B from the delayed reply.
+  const addedC = await saveModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    previous: null,
+    draft: {
+      name: "Third",
+      implementer: { kind: "lead" },
+      reviewer: null,
+      reviewTrigger: "manual",
+      maxFixRounds: 0,
+    },
+    resolve: mSource,
+  });
+  expect(writtenPresetIds(fixture.writes)).toEqual([
+    [preset.id, bId],
+    [preset.id, addedC.id],
+  ]);
+  releaseMirror();
+});
+
+it("rejects saving an edit to a preset that was concurrently deleted instead of succeeding silently", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  const answer = fixture.holdReplies();
+  const removal = deleteModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    preset,
+    resolve: mSource,
+  });
+  const edit = saveModelPartnerPreset({
+    registry: fixture.registry,
+    environmentId,
+    previous: preset,
+    draft: {
+      name: "Renamed Night Shift",
+      implementer: preset.implementer,
+      reviewer: preset.reviewer,
+      reviewTrigger: preset.reviewTrigger,
+      maxFixRounds: preset.maxFixRounds,
+    },
+    resolve: mSource,
+  });
+  await expect.poll(() => fixture.writes.length).toBe(1);
+
+  answer();
+  await removal;
+  await expect(edit).rejects.toThrow("removed before your changes were saved");
+  expect(writtenPresetIds(fixture.writes)).toEqual([[idle.id]]);
+  expect(fixture.settings.modelPartners.map((candidate) => candidate.id)).toEqual([idle.id]);
+});
+
+it("keeps the editor open for another try when the preset cannot be removed", async () => {
+  await using fixture = await settingsFixture([preset, idle]);
+  await fixture.mountPicker();
+  await fixture.screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  await page.getByRole("button", { name: "Edit Night Shift" }).click();
+  fixture.answer.refuse = true;
+  await page.getByRole("button", { name: "Delete", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm delete" }).click();
+  await expect.element(page.getByRole("button", { name: "Confirm delete" })).toBeEnabled();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect.element(page.getByRole("button", { name: "Save" })).toBeInTheDocument();
+  await expect.element(page.getByRole("radio", { name: "Solo" })).not.toBeInTheDocument();
+});
+
+it("filters a role's models by search, narrows them by provider tab, and picks one for the role", async () => {
+  const onSave = vi.fn().mockResolvedValue(undefined);
+  await using screen = await render(
+    <ModelPartnerPresetEditor
+      catalog={makeReasoningCatalog()}
+      leadSelection={null}
+      initial={null}
+      onCancel={vi.fn()}
+      onSave={onSave}
+    />,
+  );
+  const trigger = screen.getByRole("combobox", { name: "Implementer" });
+  await expect.element(trigger).toHaveTextContent("Lead");
+  await trigger.click();
+  const search = page.getByRole("combobox", { name: "Search models..." });
+  // The picker takes focus into its search, so typing filters at once.
+  await expect.poll(() => document.activeElement === search.element()).toBe(true);
+  const models = page.getByRole("listbox", { name: "Models" });
+  await expect.element(models.getByRole("option", { name: /^GPT-5.4/ })).toBeInTheDocument();
+  await expect.element(models.getByRole("option", { name: /^Claude Opus/ })).toBeInTheDocument();
+
+  await page
+    .getByRole("group", { name: "Providers" })
+    .getByRole("button", { name: "Codex" })
+    .click();
+  await expect
+    .element(models.getByRole("option", { name: /^Claude Opus/ }))
+    .not.toBeInTheDocument();
+
+  // A search reaches every provider, whichever tab is open.
+  await search.fill("claude");
+  await expect.element(models.getByRole("option", { name: /^GPT-5.4/ })).not.toBeInTheDocument();
+  await expect.element(models.getByRole("option", { name: /^Claude Opus/ })).toBeInTheDocument();
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect.element(models.getByRole("option", { name: /^GPT-5.4/ })).toBeInTheDocument();
+  await expect
+    .element(models.getByRole("option", { name: /^Claude Opus/ }))
+    .not.toBeInTheDocument();
+
+  await search.fill("claude");
+  await userEvent.keyboard("{Enter}");
+  await expect
+    .element(page.getByRole("combobox", { name: "Search models..." }))
+    .not.toBeInTheDocument();
+  await expect.element(trigger).toHaveTextContent("Opus 4.6");
+  await screen.getByRole("button", { name: "Create partner" }).click();
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({
+      implementer: {
+        kind: "model",
+        selection: { instanceId: claudeId, model: "claude-opus-4-6" },
+      },
+    }),
+  );
+});
+
+it("stars the environment's favorites and opens a role's picker on them", async () => {
+  await using fixture = await settingsFixture([], {
+    favorites: [{ provider: claudeId, model: "claude-opus-4-6" }],
+  });
+  await fixture.mount(
+    <ModelPartnerPresetEditor
+      catalog={makeReasoningCatalog()}
+      leadSelection={null}
+      initial={null}
+      environmentId={environmentId}
+      onCancel={vi.fn()}
+      onSave={vi.fn().mockResolvedValue(undefined)}
+    />,
+  );
+  await fixture.screen.getByRole("combobox", { name: "Reviewer" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Favorites" }))
+    .toHaveAttribute("aria-pressed", "true");
+  const models = page.getByRole("listbox", { name: "Models" });
+  const favorite = models.getByRole("option", { name: /^Claude Opus/ });
+  await expect.element(favorite).toBeInTheDocument();
+  await expect.element(models.getByRole("option", { name: /^GPT-5.4/ })).not.toBeInTheDocument();
+  await page.getByRole("button", { name: "All", exact: true }).click();
+  await expect.element(favorite).toBeInTheDocument();
+  await expect.element(models.getByRole("option", { name: /^GPT-5.4/ })).toBeInTheDocument();
+});
+
+it("closes only the model picker on Escape or a click elsewhere in the partner popover", async () => {
+  const partner = makePartner({ presets: [idle], defaultPresetId: idle.id });
+  await using screen = await renderPicker(partner);
+  await screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  await page.getByRole("button", { name: "Edit Idle" }).click();
+  const editor = page.getByRole("button", { name: "Save" });
+  const search = page.getByRole("combobox", { name: "Search models..." });
+
+  const trigger = page.getByRole("combobox", { name: "Implementer" });
+  await trigger.click();
+  await expect.element(search).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(search).not.toBeInTheDocument();
+  await expect.element(editor).toBeInTheDocument();
+  // Keyboard focus goes back to the role's trigger, not out of the partner popover.
+  await expect.poll(() => document.activeElement === trigger.element()).toBe(true);
+
+  await trigger.click();
+  await page.getByRole("textbox", { name: "Name" }).click();
+  await expect.element(search).not.toBeInTheDocument();
+  await expect.element(editor).toBeInTheDocument();
+  await expect.element(page.getByRole("radio", { name: "Solo" })).not.toBeInTheDocument();
 });

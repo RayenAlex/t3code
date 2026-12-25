@@ -73,12 +73,23 @@ export function resolveRuntimeMode(
   );
 }
 
-/** The same, for interaction modes. */
+const READ_ONLY_PLANNING_ROLES = new Set<OrchestratorMcpDelegateTaskInput["role"]>([
+  "research",
+  "design",
+]);
+
+/** The same, for interaction modes. Planning roles (`research`/`design`) default to read-only `plan` unless explicitly overridden. */
 export function resolveInteractionMode(
   parentMode: ProviderInteractionMode,
   requested: OrchestratorMcpInteractionMode | undefined,
+  role?: OrchestratorMcpDelegateTaskInput["role"],
 ): Effect.Effect<ProviderInteractionMode, OrchestratorMcpFailure> {
-  const resolved = requested === undefined || requested === "inherit" ? parentMode : requested;
+  const inherited = requested === undefined || requested === "inherit";
+  const resolved: ProviderInteractionMode = inherited
+    ? role !== undefined && READ_ONLY_PLANNING_ROLES.has(role)
+      ? "plan"
+      : parentMode
+    : requested;
   return interactionModeRank(resolved) > interactionModeRank(parentMode)
     ? Effect.fail(
         new OrchestratorMcpFailure({

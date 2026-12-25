@@ -118,7 +118,6 @@ import {
   type ModelPartnerCatalog,
   modelPartnerAvailability,
   modelPartnerMissingModels,
-  modelPartnerSendBlock,
   modelPartnerSummary,
   resolveDraftModelPartner,
   threadCanRunModelPartner,
@@ -520,12 +519,6 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     projectId: props.selectedThread.projectId,
     environmentState: partnerEnvironmentState,
   });
-  const modelPartnerSendBlocked = modelPartnerSendBlock({
-    enabled: canSelectModelPartner,
-    partner: activeModelPartner,
-    availability: modelPartnerAvailable,
-    interactionMode: props.selectedThread.interactionMode,
-  });
   const supportsPastedSecretFiles = useAtomValue(
     serverEnvironment.configValueAtom(props.environmentId),
     (config) => config?.pastedSecretFiles === true,
@@ -766,8 +759,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
     (queuedEdit?.saving === true ? gt`Saving…` : null) ??
     props.sendBlockedReason ??
     (pendingPastedTextAttachmentCount > 0 ? gt`Attaching pasted text` : null) ??
-    attachmentBlockReason ??
-    (modelPartnerSendBlocked === null ? null : gt`Model partner unavailable`);
+    attachmentBlockReason;
   // Dictation adds the content and lifts its own lock before the queued send runs.
   const canSendAfterDictation =
     (props.canOperateThread || props.connectionState !== "connected") &&
@@ -1147,9 +1139,9 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             name={activeModelPartner.name}
             summary={modelPartnerSummary(activeModelPartner, modelPartnerCatalog, messages)}
             unavailableModels={
-              modelPartnerSendBlocked === null
-                ? null
-                : modelPartnerMissingModels(modelPartnerSendBlocked, modelPartnerCatalog, messages)
+              modelPartnerAvailable.status === "unavailable"
+                ? modelPartnerMissingModels(modelPartnerAvailable, modelPartnerCatalog, messages)
+                : null
             }
             onSwitchToSolo={() =>
               props.isDraft

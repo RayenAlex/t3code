@@ -534,8 +534,6 @@ export interface ChatComposerHandle {
     shownPendingApprovalIds: ReadonlyArray<RuntimeRequestId>;
     /** The partner the send must bind as its turn starts; undefined leaves the thread's as is. */
     modelPartner: ThreadModelPartnerBinding | null | undefined;
-    /** The partner names a model that is off, so the send is refused rather than run on another. */
-    modelPartnerSendBlocked: boolean;
   };
   validateProviderInput: (providerInput: string) => boolean;
   setMultipleModelSelections: (selections: ReadonlyArray<ModelSelection>) => void;
@@ -1497,7 +1495,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     settings,
     catalog: modelPartnerCatalog,
     leadSelection: selectedModelSelection,
-    interactionMode: activeThread?.interactionMode,
     canSelect:
       canOperateThread &&
       threadCanRunModelPartner(activeThread) &&
@@ -5026,7 +5023,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         selectedModel,
         selectedProviderModels,
         modelPartner: composerModelPartner.sendPartner,
-        modelPartnerSendBlocked: composerModelPartner.sendBlock !== null,
       }),
       setMultipleModelSelections,
       validateProviderInput: (providerInput: string) => {

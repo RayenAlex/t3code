@@ -18,6 +18,7 @@ const idleTurn: TurnModelPartnerState = {
   steps: [],
   hasCodeChanges: false,
   needsManualReview: false,
+  canRequestManualReview: false,
   savablePartner: null,
 };
 const reviewedTurn: TurnModelPartnerState = {
@@ -125,6 +126,57 @@ it("opens a step that ran in a linked environment as a thread there", async () =
   );
   await screen.getByRole("button", { name: "Review" }).click();
   expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("thread:review"), laptop);
+});
+
+it("renders a plan step and opens its child thread when clicked", async () => {
+  const onOpenThread = vi.fn();
+  const planThreadId = ThreadId.make("thread:plan");
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      onOpenThread,
+      state: {
+        ...reviewedTurn,
+        steps: [
+          {
+            id: "plan",
+            status: "done",
+            roleTarget: { kind: "model", selection: reviewerSelection },
+            subagentThreadId: planThreadId,
+          },
+          ...reviewedTurn.steps,
+        ],
+      },
+    }),
+  );
+  await screen.getByRole("button", { name: "Plan" }).click();
+  expect(onOpenThread).toHaveBeenCalledWith(planThreadId, undefined);
+});
+
+it("keeps lead self-review turns neutral with an optional manual review button and no warning", async () => {
+  const onRunReviewer = vi.fn();
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      onRunReviewer,
+      state: {
+        ...idleTurn,
+        hasCodeChanges: true,
+        needsManualReview: false,
+        canRequestManualReview: true,
+        steps: [
+          { id: "implement", status: "done", roleTarget: { kind: "lead" } },
+          { id: "review", status: "idle", roleTarget: { kind: "lead" } },
+        ],
+      },
+    }),
+  );
+  await expect.element(screen.getByText("Partner: Night shift")).toBeInTheDocument();
+  await expect
+    .element(screen.getByText("Code changed, but no review ran."))
+    .not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Run reviewer" }).click();
+  expect(onRunReviewer).toHaveBeenCalledTimes(1);
 });
 
 it("says nothing about a turn with nothing to show", async () => {

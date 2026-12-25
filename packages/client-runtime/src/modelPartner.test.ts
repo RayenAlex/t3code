@@ -26,6 +26,7 @@ import {
   deriveTurnPartnerProgress,
   detectSavablePartnerFromTurn,
   formatModelPartnerCompactLabel,
+  formatModelSelectionOptionSummary,
   latestUserTurnRunIds,
   matchModelPartnerPreset,
   type PartnerTurnSubagent,
@@ -100,6 +101,7 @@ describe("checkModelPartnerAvailability", () => {
     expect(check({ implementer: model(opus), reviewer: lead })).toEqual({
       status: "ready",
       missingRoles: [],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
     // Without a model list only the instance's switch can be checked.
@@ -112,6 +114,7 @@ describe("checkModelPartnerAvailability", () => {
     expect(check({ implementer: model(sonnet), reviewer: null })).toEqual({
       status: "unavailable",
       missingRoles: [{ role: "implementer", selection: sonnet, reason: "model" }],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
     expect(check({ implementer: model(gone), reviewer: null }).missingRoles).toEqual([
@@ -175,6 +178,7 @@ describe("deriveTurnPartnerProgress", () => {
     expect(deriveTurnPartnerProgress({ activePartner: null, subagents: [], ...ended })).toEqual({
       steps: [],
       needsManualReviewFallback: false,
+      canRequestManualReview: false,
     });
   });
 
@@ -229,11 +233,12 @@ describe("deriveTurnPartnerProgress", () => {
 
   it("offers a manual review when a code-changing turn ended without one", () => {
     const skipped = deriveTurnPartnerProgress({
-      activePartner: binding(),
+      activePartner: binding({ reviewer: model(opus) }),
       subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
       ...ended,
     });
     expect(skipped.needsManualReviewFallback).toBe(true);
+    expect(skipped.canRequestManualReview).toBe(true);
     expect(stepStates(skipped)).toEqual([
       ["implement", "done"],
       ["review", "warn"],
@@ -241,36 +246,50 @@ describe("deriveTurnPartnerProgress", () => {
     ]);
     // A review the user asked for is not a missed one, and neither is a turn still running.
     const manual = deriveTurnPartnerProgress({
-      activePartner: binding({ reviewTrigger: "manual" }),
+      activePartner: binding({ reviewer: model(opus), reviewTrigger: "manual" }),
       subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
       ...ended,
     });
     expect(manual.needsManualReviewFallback).toBe(true);
+    expect(manual.canRequestManualReview).toBe(true);
     expect(stepStates(manual)[1]).toEqual(["review", "idle"]);
+    // A lead self-review does not delegate a review subagent, so it stays neutral without warning.
+    const leadSelfReview = deriveTurnPartnerProgress({
+      activePartner: binding({ reviewer: lead }),
+      subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
+      ...ended,
+    });
+    expect(leadSelfReview.needsManualReviewFallback).toBe(false);
+    expect(leadSelfReview.canRequestManualReview).toBe(true);
+    expect(stepStates(leadSelfReview)).toEqual([
+      ["implement", "done"],
+      ["review", "idle"],
+      ["fix", "idle"],
+    ]);
     expect(
       deriveTurnPartnerProgress({
-        activePartner: binding({ reviewTrigger: "always" }),
+        activePartner: binding({ reviewer: model(opus), reviewTrigger: "always" }),
         subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
         hasCodeChanges: false,
         isTurnRunning: false,
       }),
-    ).toMatchObject({ needsManualReviewFallback: false });
+    ).toMatchObject({ needsManualReviewFallback: false, canRequestManualReview: false });
     expect(
       deriveTurnPartnerProgress({
-        activePartner: binding(),
+        activePartner: binding({ reviewer: model(opus) }),
         subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
         hasCodeChanges: true,
         isTurnRunning: true,
       }),
-    ).toMatchObject({ needsManualReviewFallback: false });
+    ).toMatchObject({ needsManualReviewFallback: false, canRequestManualReview: false });
   });
 
   it("marks a review that failed instead of completing", () => {
     const progress = deriveTurnPartnerProgress({
-      activePartner: binding(),
+      activePartner: binding({ reviewer: model(opus) }),
       subagents: [
         subagent("impl-1", "implementation", "completed", sonnet),
-        subagent("review-1", "review", "failed", sonnet),
+        subagent("review-1", "review", "failed", opus),
       ],
       ...ended,
     });
@@ -331,9 +350,116 @@ describe("deriveTurnPartnerProgress", () => {
       subagentEnvironmentId: remote,
     });
     expect(progress(elsewhere(opus, remote), reviewed(opus)).needsManualReviewFallback).toBe(true);
-    // A lead reviewer is whichever task ran the thread's own model.
-    expect(progress(lead, reviewed(sonnet)).needsManualReviewFallback).toBe(true);
+    // A lead reviewer self-reviews without triggering the missing-review warning fallback.
+    expect(progress(lead, reviewed(sonnet)).needsManualReviewFallback).toBe(false);
+    expect(progress(lead, reviewed(sonnet)).canRequestManualReview).toBe(true);
     expect(progress(lead, reviewed(leadSelection)).needsManualReviewFallback).toBe(false);
+    expect(progress(lead, reviewed(leadSelection)).canRequestManualReview).toBe(false);
+  });
+
+  it("prepends a plan step only when a separate planner is configured and a matching research or design subagent ran", () => {
+    const remote = EnvironmentId.make("env-laptop");
+    const withPlanner = binding({
+      planner: model(opus),
+      implementer: model(sonnet),
+      reviewer: model(opus),
+    });
+    const withRemotePlanner = binding({
+      planner: { kind: "model", selection: opus, environmentId: remote },
+      implementer: model(sonnet),
+      reviewer: model(opus),
+    });
+
+    // Without research/design subagents, steps match v1.
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: withPlanner,
+          subagents: [subagent("impl-1", "implementation", "completed", sonnet)],
+          ...ended,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "done"],
+      ["review", "warn"],
+      ["fix", "idle"],
+    ]);
+
+    // Unrelated research on another model, another environment, or missing model identity must not bind to plan.
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: withPlanner,
+          subagents: [
+            subagent("wrong-model", "research", "completed", sonnet),
+            { ...subagent("wrong-env", "research", "completed", opus), environmentId: remote },
+            subagent("missing-model", "research", "completed", null),
+            subagent("impl-1", "implementation", "completed", sonnet),
+          ],
+          ...ended,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "done"],
+      ["review", "warn"],
+      ["fix", "idle"],
+    ]);
+
+    // While a matching remote research subagent runs, plan is running and implement stays idle until started.
+    const planning = deriveTurnPartnerProgress({
+      activePartner: withRemotePlanner,
+      subagents: [{ ...subagent("plan-1", "research", "running", opus), environmentId: remote }],
+      hasCodeChanges: false,
+      isTurnRunning: true,
+    });
+    expect(stepStates(planning)).toEqual([
+      ["plan", "running"],
+      ["implement", "idle"],
+      ["review", "idle"],
+      ["fix", "idle"],
+    ]);
+    expect(planning.steps[0]).toEqual({
+      id: "plan",
+      status: "running",
+      roleTarget: { kind: "model", selection: opus, environmentId: remote },
+      subagentThreadId: ThreadId.make("plan-1"),
+      subagentEnvironmentId: remote,
+    });
+
+    // Completed design + implementation + review yields all four steps.
+    const full = deriveTurnPartnerProgress({
+      activePartner: withPlanner,
+      subagents: [
+        subagent("design-1", "design", "completed", opus),
+        subagent("impl-1", "implementation", "completed", sonnet),
+        subagent("review-1", "review", "completed", opus),
+      ],
+      ...ended,
+    });
+    expect(stepStates(full)).toEqual([
+      ["plan", "done"],
+      ["implement", "done"],
+      ["review", "done"],
+      ["fix", "idle"],
+    ]);
+
+    // When planner is lead, research subagents do not add a separate plan step.
+    expect(
+      stepStates(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ planner: lead, reviewer: model(opus) }),
+          subagents: [
+            subagent("plan-1", "research", "completed", opus),
+            subagent("impl-1", "implementation", "completed", sonnet),
+          ],
+          ...ended,
+        }),
+      ),
+    ).toEqual([
+      ["implement", "done"],
+      ["review", "warn"],
+      ["fix", "idle"],
+    ]);
   });
 });
 
@@ -427,6 +553,74 @@ describe("detectSavablePartnerFromTurn", () => {
       reviewTrigger: "on-code-change",
       maxFixRounds: 0,
     });
+
+    // A completed research/design subagent with a distinct model populates planner alongside implementation/review.
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [
+          subagent("design-1", "design", "completed", opus),
+          subagent("impl-1", "implementation", "completed", sonnet),
+          subagent("review-1", "review", "completed", opus),
+        ],
+      }),
+    ).toEqual({
+      name: "Claude Opus 4.6 · Claude Sonnet 4.6 → Claude Opus 4.6",
+      planner: model(opus),
+      implementer: model(sonnet),
+      reviewer: model(opus),
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 1,
+    });
+
+    // Research/design alone without implementation or review does not prompt to save a partner.
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [subagent("plan-1", "research", "completed", opus)],
+      }),
+    ).toBeNull();
+
+    // Research that ran after implementation/review is not misattributed as the preset's planner.
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [
+          subagent("impl-1", "implementation", "completed", sonnet),
+          subagent("review-1", "review", "completed", opus),
+          subagent("late-research", "research", "completed", opus),
+        ],
+      }),
+    ).toEqual({
+      name: "Claude Sonnet 4.6 → Claude Opus 4.6",
+      implementer: model(sonnet),
+      reviewer: model(opus),
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 1,
+    });
+
+    // Pre-execution research is kept even if a later research or design subagent ran after implementation.
+    expect(
+      detectSavablePartnerFromTurn({
+        ...solo,
+        subagents: [
+          subagent("early-research", "research", "completed", opus),
+          subagent("impl-1", "implementation", "completed", sonnet),
+          subagent("late-research", "research", "completed", sonnet),
+          subagent("late-design", "design", "completed", {
+            ...opus,
+            model: "claude-haiku-4-5",
+          }),
+        ],
+      }),
+    ).toEqual({
+      name: "Claude Opus 4.6 · Claude Sonnet 4.6",
+      planner: model(opus),
+      implementer: model(sonnet),
+      reviewer: null,
+      reviewTrigger: "on-code-change",
+      maxFixRounds: 0,
+    });
   });
 });
 
@@ -437,6 +631,21 @@ describe("model partner labels and prompt", () => {
     expect(resolveModelPartnerTargetLabel(lead, modelLabel, "Me")).toBe("Me");
     expect(resolveModelPartnerTargetLabel(model(opus), modelLabel, "Me")).toBe("claude-opus-4-6");
     expect(formatModelPartnerCompactLabel(binding(), modelLabel)).toBe("claude-sonnet-4-6 → Lead");
+    expect(formatModelPartnerCompactLabel(binding({ planner: lead }), modelLabel)).toBe(
+      "claude-sonnet-4-6 → Lead",
+    );
+    expect(
+      formatModelPartnerCompactLabel(
+        binding({ planner: model(opus), implementer: model(sonnet), reviewer: model(opus) }),
+        modelLabel,
+      ),
+    ).toBe("claude-opus-4-6 · claude-sonnet-4-6 → claude-opus-4-6");
+    expect(
+      formatModelPartnerCompactLabel(
+        binding({ planner: model(opus), implementer: model(sonnet), reviewer: null }),
+        modelLabel,
+      ),
+    ).toBe("claude-opus-4-6 · claude-sonnet-4-6");
     expect(
       formatModelPartnerCompactLabel(
         binding({ implementer: model(opus), reviewer: null }),
@@ -456,6 +665,28 @@ describe("model partner labels and prompt", () => {
         modelLabel,
       ),
     ).toBe("claude-opus-4-6");
+  });
+
+  it("formats explicit model selection options cleanly", () => {
+    expect(formatModelSelectionOptionSummary(opus)).toBeNull();
+    expect(
+      formatModelSelectionOptionSummary(
+        createModelSelection(claude, "claude-opus-4-6", [{ id: "effort", value: "high" }]),
+      ),
+    ).toBe("High");
+    expect(
+      formatModelSelectionOptionSummary(
+        createModelSelection(codex, "gpt-5.4", [
+          { id: "reasoningEffort", value: "xhigh" },
+          { id: "fastMode", value: true },
+        ]),
+      ),
+    ).toBe("Extra High · Fast");
+    expect(
+      formatModelSelectionOptionSummary(
+        createModelSelection(codex, "gpt-5.4", [{ id: "fastMode", value: false }]),
+      ),
+    ).toBeNull();
   });
 
   it("builds a manual review prompt that names the partner and the reviewer's exact target", () => {
@@ -481,8 +712,9 @@ describe("model partner labels and prompt", () => {
       }),
     );
     expect(configured).toContain(
-      '"options":[{"id":"reasoningEffort","value":"high"}],"environmentId":"env-laptop"',
+      '"options":{"reasoningEffort":"high"},"environmentId":"env-laptop"',
     );
+    expect(configured).not.toContain('"options":[');
     const leadReview = buildManualReviewPrompt(binding());
     expect(leadReview).not.toContain("Review with");
     expect(leadReview).not.toContain("Focus:");
@@ -603,6 +835,7 @@ describe("reading a turn for the partner strip", () => {
     ).toEqual({
       status: "unavailable",
       missingRoles: [{ role: "implementer", selection: leadSelection, reason: "disabled" }],
+      unverifiedRoles: [],
       sameModelWarning: false,
     });
   });

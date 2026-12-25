@@ -3345,6 +3345,7 @@ export default function ChatView(props: ChatViewProps) {
             providerStatuses as ServerProvider[],
           ),
         };
+  // The owed review is the reviewer's to run, so only what it lacks holds the review back.
   const turnPartnerAvailability =
     turnModelPartnerCatalog !== null && threadModelPartner !== null
       ? modelPartnerAvailability({
@@ -3354,12 +3355,10 @@ export default function ChatView(props: ChatViewProps) {
           catalog: turnModelPartnerCatalog,
           leadSelection: activeThreadShell?.modelSelection ?? null,
           environmentState: partnerEnvironmentState,
+          roles: ["reviewer"],
         })
       : MODEL_PARTNER_READY;
-  // The owed review is the reviewer's to run, so only what it lacks holds the review back.
-  const reviewerMissing = turnPartnerAvailability.missingRoles.filter(
-    ({ role }) => role === "reviewer",
-  );
+  const reviewerMissing = turnPartnerAvailability.missingRoles;
   const turnPartnerItems =
     turnPartnerNoticeKind === null || turnModelPartnerCatalog === null
       ? []

@@ -23,7 +23,6 @@ import {
   MODEL_PARTNER_READY,
   modelPartnerMissingModels,
   modelPartnerAvailability,
-  modelPartnerSendBlock,
   modelPartnerSummary,
   resolveDraftModelPartner,
 } from "./modelPartner.logic";
@@ -39,15 +38,13 @@ export interface ComposerModelPartner {
   readonly availability: ModelPartnerAvailability;
   /** Whether a saved partner can run here now, read as the partner in use is. */
   readonly availabilityOf: (
-    partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null,
+    partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer"> | null,
   ) => ModelPartnerAvailability;
   /** Saved presets, the default first, then by last use. */
   readonly presets: ReadonlyArray<ModelPartnerPreset>;
   readonly defaultPresetId: ModelPartnerPresetId | null;
   /** What a send carries: nothing while the thread already runs this partner. */
   readonly sendPartner: ThreadModelPartnerBinding | null | undefined;
-  /** Why a send is refused; null when it may go. */
-  readonly sendBlock: ModelPartnerAvailability | null;
   /** `Implementer → Reviewer` for the partner in use. */
   readonly activeSummary: string | null;
   /** The off models an unavailable partner needs, when it needs any. */
@@ -70,7 +67,6 @@ export function useComposerModelPartner(input: {
   readonly settings: UnifiedSettings;
   readonly catalog: ModelPartnerCatalog;
   readonly leadSelection: ModelSelection | null;
-  readonly interactionMode: string | null | undefined;
   /** Whether this composer may pick a partner at all. */
   readonly canSelect: boolean;
 }): ComposerModelPartner {
@@ -94,7 +90,7 @@ export function useComposerModelPartner(input: {
     selectable ? [activePartner, ...input.settings.modelPartners] : [],
   );
   const availabilityOf = (
-    partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer"> | null,
+    partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer"> | null,
   ) =>
     selectable
       ? modelPartnerAvailability({
@@ -112,12 +108,6 @@ export function useComposerModelPartner(input: {
     : modelPartnerBindingsEqual(activePartner, threadPartner)
       ? undefined
       : activePartner;
-  const sendBlock = modelPartnerSendBlock({
-    enabled: selectable,
-    partner: activePartner,
-    availability,
-    interactionMode: input.interactionMode,
-  });
   const activeSummary =
     activePartner === null ? null : modelPartnerSummary(activePartner, input.catalog, m);
   const unavailableModels =
@@ -152,7 +142,6 @@ export function useComposerModelPartner(input: {
     presets: sortModelPartnerPresetsByMru(input.settings.modelPartners, defaultPresetId),
     defaultPresetId,
     sendPartner,
-    sendBlock,
     activeSummary,
     unavailableModels,
     selectPartner,

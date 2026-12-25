@@ -149,10 +149,7 @@ import { isCorruptedSessionFailure } from "../provider/sessionCorruptionRecovery
 import * as Result from "effect/Result";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as TurnMemoryDelivery from "./TurnMemoryDelivery.ts";
-import {
-  buildModelPartnerTurnContext,
-  modelPartnerUnavailableMessage,
-} from "./modelPartnerPrompt.ts";
+import { buildModelPartnerTurnContext } from "./modelPartnerPrompt.ts";
 
 export class ProviderTurnStartError extends Schema.TaggedError<ProviderTurnStartError>()(
   "ProviderTurnStartError",
@@ -566,7 +563,7 @@ export const layer: Layer.Layer<
     const modelPartnerAvailability = Effect.fn("ProviderTurnStartService.modelPartnerAvailability")(
       function* (input: {
         readonly thread: Pick<OrchestrationV2AppThread, "projectId">;
-        readonly partner: Pick<ThreadModelPartnerBinding, "implementer" | "reviewer">;
+        readonly partner: Pick<ThreadModelPartnerBinding, "planner" | "implementer" | "reviewer">;
         readonly leadSelection: OrchestrationV2Run["modelSelection"];
       }) {
         const settings = yield* serverSettings.getSettings.pipe(Effect.orDie);
@@ -603,7 +600,11 @@ export const layer: Layer.Layer<
                 }),
               );
         const linkedEnvironments = new Map<EnvironmentId, ModelPartnerLinkedEnvironment>();
-        for (const target of [input.partner.implementer, input.partner.reviewer]) {
+        for (const target of [
+          input.partner.planner,
+          input.partner.implementer,
+          input.partner.reviewer,
+        ]) {
           if (target?.kind !== "model" || target.environmentId === undefined) continue;
           if (!linkedEnvironments.has(target.environmentId)) {
             linkedEnvironments.set(
@@ -1399,38 +1400,26 @@ export const layer: Layer.Layer<
           },
         });
       });
+      // Annotate unavailable partner roles in the turn context so Lead never substitutes or wastes calls while chat stays open.
+      const partnerAvailability =
+        activePartner !== null && isTopLevelUserThread && !isGuestShared
+          ? yield* modelPartnerAvailability({
+              thread: projection.thread,
+              partner: activePartner,
+              leadSelection: run.modelSelection,
+            })
+          : null;
       // Every session T3 starts gets the built-in t3-code server, which supplies delegate_task.
       const partnerContext = buildModelPartnerTurnContext({
         thread: projection.thread,
         hasT3Mcp: true,
         isGuestShared,
+        unavailableRoles: partnerAvailability?.missingRoles,
+        unverifiedRoles: partnerAvailability?.unverifiedRoles,
       });
       if (!partnerContext.ok) {
         yield* refusePartner("model-partner-prompt-too-large", partnerContext.message);
         return;
-      }
-      if (
-        activePartner !== null &&
-        isTopLevelUserThread &&
-        !isGuestShared &&
-        projection.thread.interactionMode !== "plan"
-      ) {
-        // Refused before the lead starts: it would spend the turn finding this out itself.
-        const availability = yield* modelPartnerAvailability({
-          thread: projection.thread,
-          partner: activePartner,
-          leadSelection: run.modelSelection,
-        });
-        if (availability.status === "unavailable") {
-          yield* refusePartner(
-            "model-partner-unavailable",
-            modelPartnerUnavailableMessage({
-              name: activePartner.name,
-              missingRoles: availability.missingRoles,
-            }),
-          );
-          return;
-        }
       }
       if (
         expandAssistantCitationsForProvider(providerMessage.text).length >

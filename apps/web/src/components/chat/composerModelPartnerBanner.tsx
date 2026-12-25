@@ -10,8 +10,7 @@ const NO_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 
 /**
  * The partner notices above the composer. A partner in use names itself and clears to solo in one
- * step. One whose models are off is an error that holds the send, since falling back to another
- * model would spend the turn on work the user did not ask for.
+ * step. One whose roles are unavailable warns without blocking sends to the lead model.
  */
 export function composerModelPartnerBannerItems(
   partner: ComposerModelPartner,
@@ -25,11 +24,11 @@ export function composerModelPartnerBannerItems(
     return [
       {
         id: "model-partner-unavailable",
-        variant: "error",
+        variant: "warning",
         icon: <HandshakeIcon />,
-        title: resolve(msg("Model partner unavailable")),
+        title: resolve(msg("Model partner role unavailable")),
         description: resolve(
-          msg`${{ partner: active.name }} needs ${{ models: partner.unavailableModels ?? "" }}. Sending is paused until you switch to solo.`,
+          msg`${{ partner: active.name }} is missing ${{ models: partner.unavailableModels ?? "" }}. You can still chat with the lead model.`,
         ),
         actions: (
           <Button size="xs" variant="ghost" onClick={switchToSolo}>
