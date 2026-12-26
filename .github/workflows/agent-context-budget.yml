@@ -1,8 +1,8 @@
 name: Agent Context Budget
 
-# Fails when a PR raises a value in agentContextBudget.json above main's. AgentContextBudget.test.ts
-# keeps that file equal to the measured context, so the context cannot grow by editing the file.
-# To accept growth on purpose, a maintainer adds the agent-context-increase label.
+# Fails when a PR raises a value in agentContextBudget.json + agentContextBudget.fork.json above main's.
+# AgentContextBudget.test.ts keeps their sum equal to the measured context. To accept growth on purpose,
+# a maintainer adds the agent-context-increase label.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
@@ -18,12 +18,15 @@ jobs:
     timeout-minutes: 5
     env:
       BUDGET: apps/server/src/provider/agentContextBudget.json
+      FORK_BUDGET: apps/server/src/provider/agentContextBudget.fork.json
       ALLOW_INCREASE: ${{ contains(github.event.pull_request.labels.*.name, 'agent-context-increase') }}
     steps:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          sparse-checkout: apps/server/src/provider/agentContextBudget.json
+          sparse-checkout: |
+            apps/server/src/provider/agentContextBudget.json
+            apps/server/src/provider/agentContextBudget.fork.json
           sparse-checkout-cone-mode: false
           fetch-depth: 2
 
@@ -33,16 +36,74 @@ jobs:
         # HEAD is the PR merge commit; its first parent is the main it was built on. A freshly
         # fetched main can hold lower values the PR never saw, which would read as growth.
         run: |
-          if ! git cat-file -e "HEAD^1:$BUDGET" 2>/dev/null; then
+          set -euo pipefail
+
+          for ref in "HEAD^1" "HEAD"; do
+            if ! git rev-parse --verify --quiet "${ref}^{commit}" >/dev/null; then
+              echo "::error file=$BUDGET::Cannot resolve commit $ref for agent context budget comparison."
+              exit 1
+            fi
+          done
+
+          tree_has_file() {
+            local ref="$1"
+            local path="$2"
+            local matched
+            matched=$(git ls-tree --name-only "$ref" -- "$path") || {
+              echo "::error file=$path::Failed to inspect $path at $ref." >&2
+              exit 1
+            }
+            [ -n "$matched" ]
+          }
+
+          compose_budget() {
+            local ref="$1"
+            local out="$2"
+            local allow_missing_fork="$3"
+            if ! tree_has_file "$ref" "$BUDGET"; then
+              echo "::error file=$BUDGET::Missing $BUDGET at $ref."
+              return 1
+            fi
+            git show "$ref:$BUDGET" > "$RUNNER_TEMP/base.json"
+            if tree_has_file "$ref" "$FORK_BUDGET"; then
+              git show "$ref:$FORK_BUDGET" > "$RUNNER_TEMP/fork.json"
+            elif [ "$allow_missing_fork" = "true" ]; then
+              jq 'with_entries(.value = 0)' "$RUNNER_TEMP/base.json" > "$RUNNER_TEMP/fork.json"
+            else
+              echo "::error file=$FORK_BUDGET::Missing $FORK_BUDGET at $ref."
+              return 1
+            fi
+            if ! jq -e --slurpfile fork "$RUNNER_TEMP/fork.json" '
+              (type == "object") and
+              ($fork | length == 1) and
+              ($fork[0] | type == "object") and
+              (keys == ($fork[0] | keys)) and
+              ([.[], $fork[0][]] | all(type == "number" and isfinite and (floor == .))) and
+              ([.[]] | all(. >= 0)) and
+              (to_entries | all((.value + $fork[0][.key]) >= 0))
+            ' "$RUNNER_TEMP/base.json" >/dev/null; then
+              echo "::error file=$FORK_BUDGET::Invalid budget at $ref: $BUDGET and $FORK_BUDGET must be flat integer objects with identical keys, non-negative base values, and non-negative totals."
+              return 1
+            fi
+            jq --slurpfile fork "$RUNNER_TEMP/fork.json" '
+              . as $base | reduce ($base | keys[]) as $k ({}; .[$k] = $base[$k] + $fork[0][$k])
+            ' "$RUNNER_TEMP/base.json" > "$out"
+          }
+
+          compose_budget "HEAD" "$RUNNER_TEMP/head-effective.json" "false"
+
+          if ! tree_has_file "HEAD^1" "$BUDGET"; then
             echo "main has no agent context budget yet."
             exit 0
           fi
-          git show "HEAD^1:$BUDGET" > "$RUNNER_TEMP/main.json"
-          grown=$(jq -r --slurpfile main "$RUNNER_TEMP/main.json" '
+
+          compose_budget "HEAD^1" "$RUNNER_TEMP/main-effective.json" "true"
+
+          grown=$(jq -r --slurpfile main "$RUNNER_TEMP/main-effective.json" '
             to_entries[]
             | select($main[0][.key] != null and .value > $main[0][.key])
             | "\(.key): \($main[0][.key]) -> \(.value) (+\(.value - $main[0][.key]))"
-          ' "$BUDGET")
+          ' "$RUNNER_TEMP/head-effective.json")
           if [ -z "$grown" ]; then
             echo "Agent context is not larger than main."
             exit 0

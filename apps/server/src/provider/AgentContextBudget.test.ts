@@ -114,6 +114,7 @@ import * as ProviderInstallationGate from "./ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderRegistry from "./ProviderRegistry.ts";
 import budget from "./agentContextBudget.json" with { type: "json" };
+import forkBudgetDelta from "./agentContextBudget.fork.json" with { type: "json" };
 
 const layerOfflineHttpClient = Layer.succeed(
   HttpClient.HttpClient,
@@ -325,6 +326,33 @@ const layerAdvertisedTools = McpHttpServer.layerTools.pipe(
 
 const utf8Bytes = (text: string) => Buffer.byteLength(text, "utf8");
 
+const composeEffectiveBudget = (
+  upstream: Readonly<Record<string, number>>,
+  forkDelta: Readonly<Record<string, number>>,
+) => {
+  expect(
+    Object.keys(forkDelta).sort(),
+    "agentContextBudget.fork.json keys must match agentContextBudget.json keys",
+  ).toEqual(Object.keys(upstream).sort());
+
+  const deltas = new Map(Object.entries(forkDelta));
+  const effectiveEntries: Array<[string, number]> = [];
+  for (const [key, baseValue] of Object.entries(upstream)) {
+    const deltaValue = deltas.get(key) ?? 0;
+    expect(
+      Number.isInteger(baseValue) && baseValue >= 0,
+      `${key} base budget must be a non-negative finite integer`,
+    ).toBe(true);
+    expect(Number.isInteger(deltaValue), `${key} fork budget delta must be a finite integer`).toBe(
+      true,
+    );
+    const total = baseValue + deltaValue;
+    expect(total >= 0, `${key} effective budget must be non-negative`).toBe(true);
+    effectiveEntries.push([key, total]);
+  }
+  return Object.fromEntries(effectiveEntries);
+};
+
 const claudeSystemAppend = () => {
   const { systemPrompt } = makeClaudeQueryOptions({
     modelSelection: {
@@ -367,8 +395,8 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
       }),
   );
 
-  // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
-  // needs the agent-context-increase label. Lower the values when the text shrinks.
+  // agentContextBudget.json stays byte-identical to origin/main; fork growth lives as deltas in
+  // agentContextBudget.fork.json. CI rejects growth without the agent-context-increase label.
   it.effect("agent context matches the committed budget", () =>
     Effect.gen(function* () {
       const mcp = yield* McpServer.McpServer;
@@ -396,10 +424,11 @@ it.layer(layerAdvertisedTools)("AgentContextBudget", (it) => {
         ),
       };
 
+      const effectiveBudget = composeEffectiveBudget(budget, forkBudgetDelta);
       expect(
         measured,
-        "Set agentContextBudget.json to the measured values. Before you cut text to fit, run the evals that cover it (evals/README.md).",
-      ).toEqual(budget);
+        "Update agentContextBudget.fork.json to the deltas over origin/main's agentContextBudget.json (keep agentContextBudget.json identical to upstream). Before you cut text to fit, run the evals that cover it (evals/README.md).",
+      ).toEqual(effectiveBudget);
     }),
   );
 

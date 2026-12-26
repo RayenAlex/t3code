@@ -26,6 +26,7 @@ import { cn } from "../../../lib/utils";
 import { serverEnvironment } from "../../../state/server";
 import { useAtomCommand } from "../../../state/use-atom-command";
 import { useDockCopy } from "../../host/panelContext";
+import { formatRecoveryFailureReason } from "../execution/recoveryFormatting";
 import { SeatModelPicker } from "../modals/SeatModelPicker";
 import type { ModelSpec } from "../schemas";
 import {
@@ -38,6 +39,7 @@ import {
   stewardFailureKindLabel,
   stripStewardRetrySuffix,
   type StewardFailureDiagnostic,
+  type StewardFailureKind,
 } from "./stewardDiagnostics";
 import type { StewardThreadOpenTarget } from "./StewardLivePanel";
 import type { StewardFindingCategory, StewardRecoverQuestionData } from "./stewardSchemas";
@@ -83,6 +85,27 @@ function extractCommandFailure(result: {
     if (typeof message === "string" && message.trim() !== "") return message;
   }
   return String(failure);
+}
+
+const RECOVER_AUTO_CONTINUED_PREFIX = "自动续做一次后仍未通过。";
+
+function formatRecoverFailureDetail(
+  kind: StewardFailureKind,
+  detail: string,
+  copy: ReturnType<typeof useDockCopy>,
+  gt: ReturnType<typeof useGT>,
+): string {
+  if (kind !== "timeout" && kind !== "other") {
+    return formatStewardFailureDetail({ kind, detail, copy });
+  }
+  const raw = detail.trim();
+  const autoContinued = raw.startsWith(RECOVER_AUTO_CONTINUED_PREFIX);
+  const inner = autoContinued ? raw.slice(RECOVER_AUTO_CONTINUED_PREFIX.length).trim() : raw;
+  const localized = formatRecoveryFailureReason(inner, gt);
+  const formatted = formatStewardFailureDetail({ kind, detail: localized, copy });
+  return autoContinued
+    ? copy.stewardFailureAutoContinuedPrefix.replace("{detail}", formatted)
+    : formatted;
 }
 
 export function StewardRecoverCard({
@@ -298,12 +321,7 @@ export function StewardRecoverCard({
 
   const formattedReason =
     data !== null && data.failureReason.trim() !== ""
-      ? formatStewardFailureDetail({
-          kind: failureKind,
-          detail: data.failureReason,
-          copy,
-          gt,
-        })
+      ? formatRecoverFailureDetail(failureKind, data.failureReason, copy, gt)
       : copy.stewardRecoverHeading.replace("{stage}", stageLabel);
 
   return (

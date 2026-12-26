@@ -548,16 +548,66 @@ const migrationEntries = [
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
+export const migrationIdByName = (name: string): number => {
+  const entry = migrationEntries.find(([, entryName]) => entryName === name);
+  if (!entry) {
+    throw new Error(`Migration not found by name: ${name}`);
+  }
+  return entry[0];
+};
+
+const migrationIdsByName = (names: ReadonlyArray<string>): ReadonlySet<number> =>
+  new Set(names.map(migrationIdByName));
+
+const LONG_MIGRATION_NAMES = [
+  "ThreadSnapshotWindowIndexes",
+  "ThreadFailureLookupIndex",
+  "CanonicalizeThreadPullRequestLinks",
+  "RepairClientSettlementTimestamps",
+  "ShellStopRequestIndex",
+  "ThreadMessageSearch",
+  "WaitingLinkRequestIndex",
+  "ActiveTurnItemIndexes",
+  "ProjectionMessageSearchText",
+  "TurnItemConversationIndex",
+  "TurnItemCounts",
+  "QueuedTurnInputIndex",
+  "TurnItemTypeStatusIndex",
+  "QueuedTurnInputIndexJsonValid",
+  "TurnItemMessageOrdinalIndex",
+  "TurnItemInlineWorkOutput",
+  "BackgroundRecoveryIndexes",
+  "CleanMessageSearchIndex",
+  "StripStoredToolOutputImageBytes",
+  "RefreshLinkLabelSearchText",
+  "TurnItemFoldPlanningIndexes",
+  "HomeWidgetInlineWorkOutput",
+  "RunUpdatedEventIndex",
+  "TimelineHistoryReadIndexes",
+  "ThreadMessageCjkSearch",
+  "ProviderTurnUsageIndex",
+  "TurnPlanningIndexes",
+  "RefreshEscapeSearchText",
+] as const;
+
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
-const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
-  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 135, 139, 145, 156, 160,
-  168, 170, 172, 175, 189,
-]);
+export const LONG_MIGRATION_IDS: ReadonlySet<number> = migrationIdsByName(LONG_MIGRATION_NAMES);
+
+export const PREFETCH_MIGRATION_NAMES = [
+  "TurnItemFoldPlanningIndexes",
+  "HomeWidgetInlineWorkOutput",
+  "RunUpdatedEventIndex",
+] as const;
+
+export const PREFETCH_MIGRATION_IDS: ReadonlySet<number> =
+  migrationIdsByName(PREFETCH_MIGRATION_NAMES);
 
 // The newest migration that can outlast the fixed 30-minute deadline of older service launchers on
 // a large database. Under one, a remote update refuses a large database with it pending. Move this
 // to a newer migration that rebuilds indexes over every turn item, event, or message.
-export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 139;
+export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = migrationIdByName(
+  "TurnItemFoldPlanningIndexes",
+);
 
 // Node accounts for the process's cgroup limit. Leave room for the WAL and other allocations.
 export const migrationPrefetchBytes = (availableBytes: number) => Math.floor(availableBytes * 0.75);
@@ -738,7 +788,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
     const prefetch =
-      latestRecordedId > 0 && pending.some(([id]) => id === 139 || id === 149 || id === 153)
+      latestRecordedId > 0 && pending.some(([id]) => PREFETCH_MIGRATION_IDS.has(id))
         ? yield* migrationPrefetch()
         : undefined;
     for (const [index, [id, name]] of pending.entries()) {

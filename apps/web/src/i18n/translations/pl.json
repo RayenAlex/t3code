@@ -14676,5 +14676,16 @@
   "e49a330c02f1b923": "Deep 5-Seat Architecture",
   "84527f29dcafb5aa": "Full product, frontend, backend, critique, and audit council.",
   "ca8fed5b053cdb60": "Cannot delete an unsaved built-in role.",
-  "eb91a90d2c0bb1b8": "Cannot delete an unsaved built-in preset."
+  "eb91a90d2c0bb1b8": "Cannot delete an unsaved built-in preset.",
+  "b4a562d4f0fe727b": "; the running turn could not be stopped",
+  "86f8ee4cae306936": ["; follow-up request also failed: ", ["_gt_1"]],
+  "1eac6d0173459240": ["Agent turn stopped: ", ["_gt_1"]],
+  "3ca735da22adf12f": ["Agent turn cut short: ", ["_gt_1"]],
+  "48282c47308199a3": ["Could not start agent: ", ["_gt_1"]],
+  "71b953dbaa09851c": ["Agent output did not match the expected format: ", ["_gt_1"]],
+  "a7a61e67f6c352a5": "Agent finished without submitting an accepted result.",
+  "678cd160beaf2748": "interrupted",
+  "2b7d31f27255f001": "timed out",
+  "d85d8a744ece7e10": ["did not finish within ", ["_gt_1"], "; its turn ended without a result and the agent may still be running"],
+  "c6577e0253ae9afa": ["did not finish within ", ["_gt_1"]]
 }
