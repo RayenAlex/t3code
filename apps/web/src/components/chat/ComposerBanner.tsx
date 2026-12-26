@@ -242,7 +242,12 @@ function Children({ className, render, ...props }: useRender.ComponentProps<"div
     defaultTagName: "div",
     render,
     props: mergeProps<"div">(
-      { className: cn("grid gap-px [&_[data-composer-banner-row]]:min-h-5", className) },
+      {
+        className: cn(
+          "grid min-w-0 grid-cols-1 gap-px [&_[data-composer-banner-row]]:min-h-5",
+          className,
+        ),
+      },
       props,
     ),
   });

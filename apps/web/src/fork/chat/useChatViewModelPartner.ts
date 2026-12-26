@@ -66,6 +66,8 @@ export interface UseChatViewModelPartnerInput {
   readonly canOperateThread: boolean;
   readonly routeThreadDetailRef: ScopedThreadRef | null;
   readonly isTurnRunning: boolean;
+  /** The thread's background work; what the turn left behind keeps its partner turn open. */
+  readonly pendingBackgroundTasks: EnvironmentThreadShell["pendingBackgroundTasks"];
   readonly runtimeMode: RuntimeMode;
   readonly settings: UnifiedSettings;
   readonly providerInstanceEntries: ModelPartnerCatalog["instanceEntries"];
@@ -96,6 +98,7 @@ export function useChatViewModelPartner(input: UseChatViewModelPartnerInput) {
         activePartner: threadModelPartner,
         leadSelection: activeThreadShell?.modelSelection ?? null,
         isTurnRunning: input.isTurnRunning,
+        pendingBackgroundTasks: input.pendingBackgroundTasks,
       })
     : NO_TURN_PARTNER_STATE;
   const [dismissedPartnerNotice, setDismissedPartnerNotice] = useState<{

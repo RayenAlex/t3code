@@ -3237,6 +3237,7 @@ export default function ChatView(props: ChatViewProps) {
     canOperateThread,
     routeThreadDetailRef,
     isTurnRunning: serverRuntime !== null && threadRuntimeIsActive(serverRuntime),
+    pendingBackgroundTasks,
     runtimeMode,
     settings,
     providerInstanceEntries,

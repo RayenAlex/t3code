@@ -38,6 +38,11 @@ import {
   type ModelPartnerAvailableInstance,
   type ModelPartnerLinkedEnvironment,
 } from "@t3tools/shared/model";
+import {
+  backgroundWorkHoldsCompletion,
+  isPullRequestWatchTask,
+  type PendingBackgroundWorkTask,
+} from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 
 export { toThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
 export { checkModelPartnerAvailability } from "@t3tools/shared/model";
@@ -301,11 +306,47 @@ const isReviewTask = (task: {
  */
 export type PartnerTurnActivity = { readonly threadId: ThreadId } | { readonly fileChange: true };
 
+/**
+ * Work the turn left behind that is still at work, beyond the subagents `partnerTurnSubagentsOf`
+ * lists: a subagent, a background task, or a command or monitor the agent said it resumes on. A
+ * pull request watch waits on other people, so it never keeps the turn open. A task is another
+ * turn's when its `runId` says so; one without a `runId` is read as this turn's, not ignored.
+ */
+export function partnerTurnHasPendingBackgroundWork(
+  tasks: ReadonlyArray<Pick<PendingBackgroundWorkTask, "taskId" | "kind" | "awaited" | "runId">>,
+  turnRunIds: ReadonlySet<RunId>,
+): boolean {
+  return tasks.some(
+    (task) =>
+      !isPullRequestWatchTask(task) &&
+      (task.runId === undefined || turnRunIds.has(task.runId)) &&
+      backgroundWorkHoldsCompletion([task]),
+  );
+}
+
+/**
+ * Whether the partner's turn is still at work, so it is not over yet: its run is open, a subagent
+ * it delegated is still at work, or work it left behind holds it.
+ */
+export function isPartnerTurnActive(input: {
+  readonly isTurnRunning: boolean;
+  readonly subagents: ReadonlyArray<Pick<PartnerTurnSubagent, "status">>;
+  readonly hasPendingBackgroundWork?: boolean | undefined;
+}): boolean {
+  return (
+    input.isTurnRunning ||
+    input.hasPendingBackgroundWork === true ||
+    input.subagents.some((subagent) => isActiveStatus(subagent.status))
+  );
+}
+
 export function deriveTurnPartnerProgress(input: {
   readonly activePartner: ThreadModelPartnerBinding | null;
   readonly subagents: ReadonlyArray<PartnerTurnSubagent>;
   readonly hasCodeChanges: boolean;
   readonly isTurnRunning: boolean;
+  /** Whether work the turn left behind is at work, as `partnerTurnHasPendingBackgroundWork` reads it. */
+  readonly hasPendingBackgroundWork?: boolean | undefined;
   /** The thread's own model, which tells a `lead` reviewer apart from another model. */
   readonly leadSelection?: ModelSelection | null | undefined;
   /** The turn's review and edit rows in order; an edit only counts after the partner's own review. */
@@ -314,6 +355,12 @@ export function deriveTurnPartnerProgress(input: {
   const partner = input.activePartner;
   if (partner === null) return NO_PARTNER_PROGRESS;
   const subagents = input.subagents;
+  // The owed review waits for the whole turn; each step shows its own work, by the run alone.
+  const isTurnActive = isPartnerTurnActive({
+    isTurnRunning: input.isTurnRunning,
+    subagents,
+    hasPendingBackgroundWork: input.hasPendingBackgroundWork,
+  });
   const planner = resolveModelPartnerPlanner(partner);
   const reviewer = partner.reviewer;
   const implementer = partner.implementer;
@@ -396,7 +443,7 @@ export function deriveTurnPartnerProgress(input: {
     }
   }
   const canRequestManualReview =
-    !input.isTurnRunning && partner.reviewer !== null && input.hasCodeChanges && !reviewRan;
+    !isTurnActive && partner.reviewer !== null && input.hasCodeChanges && !reviewRan;
   const needsManualReviewFallback = canRequestManualReview && partner.reviewer?.kind === "model";
 
   const steps: Array<ModelPartnerTurnStep> = [];

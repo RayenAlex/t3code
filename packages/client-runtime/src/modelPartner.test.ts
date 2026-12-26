@@ -50,6 +50,7 @@ import {
   partnerAcceptanceOfSubagents,
   partnerTurnActivity,
   partnerTurnHasCodeChanges,
+  partnerTurnHasPendingBackgroundWork,
   partnerTurnSubagentsOf,
   resolveModelPartnerTargetLabel,
   sortModelPartnerPresetsByMru,
@@ -307,6 +308,129 @@ describe("deriveTurnPartnerProgress", () => {
         isTurnRunning: true,
       }),
     ).toMatchObject({ needsManualReviewFallback: false, canRequestManualReview: false });
+    // A subagent that ended any other way ended the turn too, so the review it skipped is owed.
+    for (const status of ["failed", "cancelled", "interrupted"]) {
+      expect(
+        deriveTurnPartnerProgress({
+          activePartner: binding({ reviewer: model(opus) }),
+          subagents: [subagent("impl-1", "implementation", status, sonnet, "implement")],
+          ...ended,
+        }),
+      ).toMatchObject({ needsManualReviewFallback: true, canRequestManualReview: true });
+    }
+  });
+
+  it("keeps the turn open while a subagent it delegated or work it left behind is still at work", () => {
+    const owed = binding({ reviewer: model(opus) });
+    const leadImplementing = binding({ implementer: lead, reviewer: model(opus) });
+    type Waiting = {
+      readonly activePartner: ThreadModelPartnerBinding;
+      readonly subagents: ReadonlyArray<PartnerTurnSubagent>;
+      readonly steps: string;
+      readonly turnActivity?: ReadonlyArray<PartnerTurnActivity> | undefined;
+      /** The work at work is a task the turn left behind, not a subagent of the list. */
+      readonly hasPendingBackgroundWork?: boolean | undefined;
+    };
+    const atWork = ({
+      activePartner,
+      subagents,
+      turnActivity,
+      hasPendingBackgroundWork,
+    }: Waiting) =>
+      deriveTurnPartnerProgress({
+        activePartner,
+        subagents,
+        hasCodeChanges: true,
+        isTurnRunning: false,
+        ...(turnActivity === undefined ? {} : { turnActivity }),
+        ...(hasPendingBackgroundWork === undefined ? {} : { hasPendingBackgroundWork }),
+      });
+    const implemented = subagent("impl-1", "implementation", "completed", sonnet, "implement");
+    const reviewed = subagent("review-1", "review", "completed", opus, "review");
+    const waitingReview = subagent("review-1", "review", "waiting", opus, "review");
+    const stepLine = (progress: Parameters<typeof stepStates>[0]) =>
+      stepStates(progress)
+        .map(([id, status]) => `${id}:${status}`)
+        .join(" ");
+    // The lead's run ended to wait on each of these, so the turn is not over until they are and no
+    // review is owed yet. A step still shows its own work: one that finished does not run again.
+    const waiting: ReadonlyArray<Waiting> = [
+      {
+        activePartner: owed,
+        subagents: [subagent("impl-1", "implementation", "running", sonnet, "implement")],
+        steps: "implement:running review:idle fix:idle",
+      },
+      // A parked task waits for a child of its own, so it is at work too.
+      {
+        activePartner: owed,
+        subagents: [implemented, waitingReview],
+        steps: "implement:done review:running fix:idle",
+      },
+      {
+        activePartner: owed,
+        subagents: [
+          implemented,
+          reviewed,
+          subagent("fix-1", "implementation", "running", sonnet, "implementer_fix"),
+        ],
+        steps: "implement:done review:done fix:running",
+      },
+      {
+        activePartner: binding({
+          planner: model(opus),
+          implementer: model(sonnet),
+          reviewer: model(opus),
+        }),
+        subagents: [subagent("plan-1", "research", "waiting", opus, "plan")],
+        steps: "plan:running implement:idle review:idle fix:idle",
+      },
+      // Only the lead's own edit changed code, so no implementer subagent ever ran.
+      {
+        activePartner: owed,
+        subagents: [waitingReview],
+        steps: "implement:idle review:running fix:idle",
+      },
+      // The lead implemented itself and delegated the review; its own step stays done.
+      {
+        activePartner: leadImplementing,
+        subagents: [waitingReview],
+        steps: "implement:done review:running fix:idle",
+      },
+      // The lead fixed the findings and asked for another review; the fix it made is finished.
+      {
+        activePartner: leadImplementing,
+        subagents: [reviewed, subagent("review-2", "review", "waiting", opus, "review")],
+        turnActivity: [{ threadId: ThreadId.make("review-1") }, { fileChange: true }],
+        steps: "implement:done review:running lead_fix:done",
+      },
+      // A lead that implements itself and left research running: its own work is done, the turn is not.
+      {
+        activePartner: leadImplementing,
+        subagents: [subagent("research-1", "research", "running", leadSelection)],
+        steps: "implement:done review:idle fix:idle",
+      },
+      // A subagent the provider runs itself is not in the list; what the turn left behind still holds it.
+      {
+        activePartner: owed,
+        subagents: [],
+        hasPendingBackgroundWork: true,
+        steps: "implement:idle review:idle fix:idle",
+      },
+      {
+        activePartner: owed,
+        subagents: [implemented],
+        hasPendingBackgroundWork: true,
+        steps: "implement:done review:idle fix:idle",
+      },
+    ];
+    for (const row of waiting) {
+      const progress = atWork(row);
+      expect(stepLine(progress)).toBe(row.steps);
+      expect(progress).toMatchObject({
+        needsManualReviewFallback: false,
+        canRequestManualReview: false,
+      });
+    }
   });
 
   it("marks a review that failed instead of completing", () => {
@@ -694,6 +818,33 @@ describe("deriveTurnPartnerProgress", () => {
       ["review", "warn"],
       ["fix", "idle"],
     ]);
+  });
+});
+
+describe("partnerTurnHasPendingBackgroundWork", () => {
+  const turnRun = RunId.make("run:turn");
+  const turn = new Set([turnRun]);
+  const otherTurnRun = RunId.make("run:old");
+  type Task = Parameters<typeof partnerTurnHasPendingBackgroundWork>[0][number];
+  const task = (
+    taskId: string,
+    kind: Task["kind"],
+    fields: { readonly awaited?: true; readonly runId?: RunId } = {},
+  ): Task => ({ taskId, kind, ...fields });
+  const holds = (tasks: ReadonlyArray<Task>) => partnerTurnHasPendingBackgroundWork(tasks, turn);
+
+  it("reads the work of this turn the agent resumes on, and nothing else", () => {
+    // Without a `runId` a task cannot be tied to another turn, so it is read as this turn's.
+    expect(holds([task("task:native-subagent", "subagent")])).toBe(true);
+    expect(holds([task("task:watch", "background_task", { runId: turnRun })])).toBe(true);
+    expect(holds([task("task:wait", "command", { awaited: true, runId: turnRun })])).toBe(true);
+    // A dev server left running, a pull request watch, and another turn's task hold nothing.
+    expect(holds([task("task:server", "command", { runId: turnRun })])).toBe(false);
+    expect(holds([task("task:watch", "monitor", { runId: turnRun })])).toBe(false);
+    expect(
+      holds([task("pull-request-watch:github.com/a/b#12", "monitor", { awaited: true })]),
+    ).toBe(false);
+    expect(holds([task("task:old-subagent", "subagent", { runId: otherTurnRun })])).toBe(false);
   });
 });
 

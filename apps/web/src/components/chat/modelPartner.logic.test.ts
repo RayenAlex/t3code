@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  MessageId,
+  ProjectId,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import type { ProviderOptionDescriptor } from "@t3tools/contracts/model";
 import {
   ModelPartnerPreset as ModelPartnerPresetSchema,
@@ -18,10 +24,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   buildModelPartnerInstancesFromProviders,
+  type PartnerTurnSubagent,
   toThreadModelPartnerBinding,
 } from "@t3tools/client-runtime/state/models";
+import type { PendingBackgroundWorkTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { createModelSelection, modelPartnerBindingsEqual } from "@t3tools/shared/model";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { makeThreadProjectionFixture } from "../../test-fixtures";
 import {
   buildModelPartnerPolicy,
   commonModelPartnerPresets,
@@ -57,6 +66,12 @@ import {
   withModelPartnerReasoningOption,
   withRecommendedModelPartnerPolicyBudget,
 } from "./modelPartner.logic";
+import {
+  deriveTurnPartnerSource,
+  turnPartnerNotice,
+  turnPartnerStateFromSource,
+  type TurnPartnerSource,
+} from "./turnModelPartner.logic";
 
 const lead = { kind: "lead" } as const;
 const claude = ProviderInstanceId.make("claudeAgent");
@@ -1072,5 +1087,100 @@ describe("unavailablePolicy policy form", () => {
     expect(reset.fallbackTarget).toBeNull();
     expect(buildModelPartnerPolicy(reset)).toEqual({ maxReviewRounds: 5 });
     expect(buildModelPartnerPolicy(LEGACY_MODEL_PARTNER_POLICY_FORM)).toBeUndefined();
+  });
+});
+
+describe("turnPartnerStateFromSource", () => {
+  const turnRun = RunId.make("run:turn");
+  const waitingReview = {
+    threadId: ThreadId.make("thread:review"),
+    role: "review",
+    status: "waiting",
+    modelSelection: reviewer,
+    partnerPurpose: "review" as const,
+  };
+  const source = (subagents: ReadonlyArray<PartnerTurnSubagent>): TurnPartnerSource => ({
+    turnId: turnRun,
+    subagents,
+    hasCodeChanges: true,
+    turnActivity: [],
+    acceptance: null,
+    turnRunIds: [turnRun],
+    runs: [],
+    fullSubagents: [],
+    attempts: [],
+    providerTurns: [],
+  });
+  type Task = Pick<PendingBackgroundWorkTask, "taskId" | "kind" | "awaited" | "runId">;
+  const state = (
+    subagents: ReadonlyArray<PartnerTurnSubagent>,
+    pendingBackgroundTasks: ReadonlyArray<Task> = [],
+  ) =>
+    turnPartnerStateFromSource(source(subagents), {
+      activePartner: partner,
+      leadSelection: null,
+      isTurnRunning: false,
+      pendingBackgroundTasks,
+    });
+  const owed = {
+    needsManualReview: true,
+    canRequestManualReview: true,
+    report: { startedAt: null },
+  };
+  const withheld = { needsManualReview: false, canRequestManualReview: false, report: null };
+
+  it("withholds the owed review and the report while a subagent or the work it left behind runs", () => {
+    // The lead implemented itself and delegated the review; its run ended to wait for it.
+    const atWork: ReadonlyArray<[ReadonlyArray<PartnerTurnSubagent>, ReadonlyArray<Task>]> = [
+      [[waitingReview], []],
+      // Without a `runId` a task cannot be tied to another turn, so it is read as this turn's.
+      [[], [{ taskId: "task:native-subagent", kind: "subagent" }]],
+      [[], [{ taskId: "task:wait", kind: "command", awaited: true, runId: turnRun }]],
+    ];
+    for (const [subagents, tasks] of atWork) {
+      const active = state(subagents, tasks);
+      expect(active).toMatchObject(withheld);
+      expect(turnPartnerNotice(active, null)).toBe("progress");
+    }
+    // A pull request watch and another turn's task hold nothing, so the turn ended without a review.
+    const holdingNothing: ReadonlyArray<ReadonlyArray<Task>> = [
+      [{ taskId: "pull-request-watch:github.com/a/b#12", kind: "monitor", awaited: true }],
+      [{ taskId: "task:old", kind: "subagent", runId: RunId.make("run:old") }],
+    ];
+    for (const tasks of holdingNothing) {
+      const ended = state([], tasks);
+      expect(ended).toMatchObject(owed);
+      expect(turnPartnerNotice(ended, null)).toBe("review");
+    }
+    // A review that failed ended the turn without one as well.
+    expect(state([{ ...waitingReview, status: "failed" }])).toMatchObject(owed);
+  });
+});
+
+describe("deriveTurnPartnerSource", () => {
+  /**
+   * What `sameData` can hold by content: arrays, plain objects, and primitives. It is not exported
+   * from client-runtime, and it reads two native `Set`s as unequal even with the same items.
+   */
+  const isPlainData = (value: unknown): boolean =>
+    typeof value !== "object" ||
+    value === null ||
+    (Array.isArray(value)
+      ? value.every(isPlainData)
+      : [Object.prototype, null].includes(Object.getPrototypeOf(value)) &&
+        Object.values(value).every(isPlainData));
+
+  it("derives plain data, so a re-read of equal rows stays held between tool updates", () => {
+    const turnRun = RunId.make("run:turn");
+    const message = MessageId.make("message:turn");
+    // Only the rows `deriveTurnPartnerSource` reads; the rest of a run is not its to carry over.
+    const projection = {
+      ...makeThreadProjectionFixture(),
+      messages: [{ id: message, role: "user", createdBy: "user" }],
+      runs: [{ id: turnRun, ordinal: 1, userMessageId: message }],
+    } as unknown as Parameters<typeof deriveTurnPartnerSource>[0];
+    const derived = deriveTurnPartnerSource(projection);
+    expect(derived?.turnRunIds).toEqual([turnRun]);
+    expect(isPlainData(derived)).toBe(true);
   });
 });

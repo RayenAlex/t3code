@@ -37,7 +37,7 @@ export function TurnModelPartnerReport(props: { readonly report: ModelPartnerRep
 
   return (
     <div
-      className="grid gap-1 rounded-md border border-border/60 bg-card/40 px-2.5 py-2 text-xs"
+      className="grid min-w-0 grid-cols-1 gap-1 rounded-md border border-border/60 bg-card/40 px-2.5 py-2 text-xs"
       data-partner-report="true"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -70,12 +70,12 @@ export function TurnModelPartnerReport(props: { readonly report: ModelPartnerRep
       </div>
 
       {expanded ? (
-        <div className="grid gap-2 border-t border-border/60 pt-2 text-2xs text-muted-foreground">
-          <ul className="grid gap-0.5" data-partner-report-roles="">
+        <div className="grid min-w-0 grid-cols-1 gap-2 border-t border-border/60 pt-2 text-2xs text-muted-foreground">
+          <ul className="grid min-w-0 grid-cols-1 gap-0.5" data-partner-report-roles="">
             {report.roleBreakdown.map((entry) => (
               <li
                 key={entry.role}
-                className="flex items-center justify-between gap-2"
+                className="flex min-w-0 items-center justify-between gap-2"
                 data-partner-report-role={entry.role}
               >
                 <span>{m(ROLE_LABELS[entry.role])}</span>
@@ -86,7 +86,7 @@ export function TurnModelPartnerReport(props: { readonly report: ModelPartnerRep
             ))}
           </ul>
 
-          <div className="grid gap-0.5" data-partner-report-tokens="true">
+          <div className="grid min-w-0 grid-cols-1 gap-0.5" data-partner-report-tokens="true">
             <div className="font-medium text-foreground">{m(msg("Tokens"))}</div>
             <div className="flex flex-wrap gap-x-3 gap-y-0.5">
               <span>
@@ -134,7 +134,10 @@ export function TurnModelPartnerReport(props: { readonly report: ModelPartnerRep
           {report.acceptance === null ? (
             <div data-partner-report-acceptance="none">{m(msg("No acceptance record"))}</div>
           ) : (
-            <div className="grid gap-0.5" data-partner-report-acceptance="present">
+            <div
+              className="grid min-w-0 grid-cols-1 gap-0.5"
+              data-partner-report-acceptance="present"
+            >
               <div>
                 {m(msg("Verified"))}: {report.verifiedCriteria} / {report.totalCriteria}
               </div>

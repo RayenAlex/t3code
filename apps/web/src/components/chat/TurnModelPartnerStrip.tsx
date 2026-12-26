@@ -153,7 +153,7 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
 
   return (
     <div
-      className="mx-0 mt-1 grid gap-1 rounded-md border border-border/60 bg-card/40 px-2.5 py-2 text-xs sm:ms-7"
+      className="mx-0 mt-1 grid min-w-0 grid-cols-1 gap-1 rounded-md border border-border/60 bg-card/40 px-2.5 py-2 text-xs sm:ms-7"
       data-partner-acceptance="true"
       data-partner-acceptance-status={statusKind}
     >
@@ -176,11 +176,11 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
         ) : null}
       </div>
       {acceptance.items.length > 0 ? (
-        <ul className="grid gap-0.5 text-muted-foreground">
+        <ul className="grid min-w-0 grid-cols-1 gap-0.5 text-muted-foreground">
           {acceptance.items.map((item) => (
             <li
               key={item.id}
-              className="flex items-center justify-between gap-2"
+              className="flex min-w-0 items-center justify-between gap-2"
               data-partner-criterion={item.id}
               data-status={item.status}
             >
@@ -210,8 +210,11 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
         </ul>
       ) : null}
       {openFindings.length > 0 ? (
-        <div className="grid gap-0.5 text-2xs" data-partner-open-blockers="true">
-          <ul className="grid gap-0.5">
+        <div
+          className="grid min-w-0 grid-cols-1 gap-0.5 text-2xs"
+          data-partner-open-blockers="true"
+        >
+          <ul className="grid min-w-0 grid-cols-1 gap-0.5">
             {openFindings.slice(0, 3).map((finding) => (
               <li
                 key={`${finding.dimension}:${finding.summary}`}
@@ -255,7 +258,7 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
       )}
       {acceptance.prototypeReview === undefined ? null : (
         <div
-          className="grid min-w-0 gap-0.5 border-t border-border/40 pt-1"
+          className="grid min-w-0 grid-cols-1 gap-0.5 border-t border-border/40 pt-1"
           data-partner-prototype-verdict={acceptance.prototypeReview.verdict}
         >
           <div className="flex flex-wrap items-center gap-2">
@@ -278,7 +281,7 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
             )}
           </div>
           {acceptance.prototypeReview.mismatches.length > 0 ? (
-            <ul className="grid min-w-0 gap-0.5 text-2xs text-muted-foreground">
+            <ul className="grid min-w-0 grid-cols-1 gap-0.5 text-2xs text-muted-foreground">
               {acceptance.prototypeReview.mismatches.slice(0, 3).map((mismatch) => (
                 <li
                   key={`${mismatch.blocking}:${mismatch.description}`}
@@ -311,7 +314,7 @@ function PartnerInterventionControls(props: {
   const disabled = props.canIntervene === false;
   const showSkipHint = control.skipReviewCount > 0;
   return (
-    <div className="grid gap-1 text-2xs text-muted-foreground sm:ms-7">
+    <div className="grid min-w-0 grid-cols-1 gap-1 text-2xs text-muted-foreground sm:ms-7">
       <div className="flex flex-wrap items-center gap-1.5">
         {control.stopped || control.paused ? (
           <Button
@@ -478,7 +481,7 @@ export function turnModelPartnerBannerItems(input: {
               }
             : {}),
         children: (
-          <div className="grid gap-1">
+          <div className="grid min-w-0 grid-cols-1 gap-1">
             <TurnPartnerSteps steps={state.steps} onOpenThread={input.onOpenThread} />
             {state.acceptance == null ? null : (
               <PartnerAcceptanceSummary acceptance={state.acceptance} />

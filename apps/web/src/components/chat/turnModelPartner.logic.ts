@@ -1,10 +1,12 @@
 import {
   deriveTurnPartnerProgress,
   detectSavablePartnerFromTurn,
+  isPartnerTurnActive,
   latestUserTurnRunIds,
   partnerTurnActivity,
   partnerAcceptanceOfSubagents,
   partnerTurnHasCodeChanges,
+  partnerTurnHasPendingBackgroundWork,
   partnerTurnSubagentsOf,
   buildModelPartnerReport,
   type ModelPartnerTurnStep,
@@ -12,6 +14,7 @@ import {
   type PartnerTurnSubagent,
   type ThreadStructure,
 } from "@t3tools/client-runtime/state/models";
+import type { PendingBackgroundWorkTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type {
@@ -37,7 +40,7 @@ export interface TurnModelPartnerState {
   readonly savablePartner: ModelPartnerPresetDraft | null;
   /** Acceptance snapshot from the latest partner review task, when the server recorded one. */
   readonly acceptance?: ModelPartnerAcceptanceSnapshot | null;
-  /** End-of-turn partner summary, computed only once the turn stops running. */
+  /** End-of-turn partner summary, computed only once the turn is over, subagents and all. */
   readonly report?: ModelPartnerReport | null;
 }
 
@@ -52,6 +55,8 @@ export const NO_TURN_PARTNER_STATE: TurnModelPartnerState = {
   savablePartner: null,
 };
 
+const NO_BACKGROUND_TASKS: ReadonlyArray<PendingBackgroundWorkTask> = [];
+
 /** What the latest turn did, as far as the thread's structure alone says. */
 export interface TurnPartnerSource {
   /** The turn's first run. Notices of the turn are keyed by it, so one dismissal covers its wakes. */
@@ -62,6 +67,7 @@ export interface TurnPartnerSource {
   /** The turn's review and file-change rows in order, for locating the partner's review. */
   readonly turnActivity: ReadonlyArray<PartnerTurnActivity>;
   readonly acceptance: ModelPartnerAcceptanceSnapshot | null;
+  /** An array: `sameData` holds this source by content and reads two `Set`s as unequal. */
   readonly turnRunIds: ReadonlyArray<RunId>;
   readonly runs: ThreadStructure["runs"];
   readonly fullSubagents: ThreadStructure["subagents"];
@@ -114,6 +120,7 @@ export function deriveTurnModelPartnerState(input: {
   readonly activePartner: ThreadModelPartnerBinding | null;
   readonly leadSelection: ModelSelection | null;
   readonly isTurnRunning: boolean;
+  readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundWorkTask> | undefined;
 }): TurnModelPartnerState {
   return turnPartnerStateFromSource(deriveTurnPartnerSource(input.projection), input);
 }
@@ -125,15 +132,29 @@ export function turnPartnerStateFromSource(
     readonly activePartner: ThreadModelPartnerBinding | null;
     readonly leadSelection: ModelSelection | null;
     readonly isTurnRunning: boolean;
+    /** The thread's background work; what this turn left behind keeps its turn open. */
+    readonly pendingBackgroundTasks?: ReadonlyArray<PendingBackgroundWorkTask> | undefined;
   },
 ): TurnModelPartnerState {
   if (source === null) return NO_TURN_PARTNER_STATE;
   const { subagents, hasCodeChanges, turnActivity } = source;
+  const turnRunIdSet = new Set(source.turnRunIds);
+  const hasPendingBackgroundWork = partnerTurnHasPendingBackgroundWork(
+    input.pendingBackgroundTasks ?? NO_BACKGROUND_TASKS,
+    turnRunIdSet,
+  );
+  // The owed review and the report read one verdict on whether the turn ended.
+  const isTurnActive = isPartnerTurnActive({
+    isTurnRunning: input.isTurnRunning,
+    subagents,
+    hasPendingBackgroundWork,
+  });
   const { steps, needsManualReviewFallback, canRequestManualReview } = deriveTurnPartnerProgress({
     activePartner: input.activePartner,
     subagents,
     hasCodeChanges,
     isTurnRunning: input.isTurnRunning,
+    hasPendingBackgroundWork,
     // Tells a review by the thread's own model apart from one the partner's reviewer ran.
     leadSelection: input.leadSelection,
     turnActivity,
@@ -151,18 +172,19 @@ export function turnPartnerStateFromSource(
       leadSelection: input.leadSelection,
     }),
     acceptance: source.acceptance,
-    report: buildTurnEndPartnerReport(source, input.activePartner, input.isTurnRunning),
+    report: buildTurnEndPartnerReport(source, input.activePartner, isTurnActive, turnRunIdSet),
   };
 }
 
 function buildTurnEndPartnerReport(
   source: TurnPartnerSource,
   activePartner: ThreadModelPartnerBinding | null,
-  isTurnRunning: boolean,
+  isTurnActive: boolean,
+  turnRunIds: ReadonlySet<RunId>,
 ): ModelPartnerReport | null {
-  if (isTurnRunning || activePartner === null || source.turnId === null) return null;
-  const rootIds = new Set(source.turnRunIds);
-  const reportIds = new Set<RunId>(source.turnRunIds);
+  if (isTurnActive || activePartner === null || source.turnId === null) return null;
+  const rootIds = turnRunIds;
+  const reportIds = new Set<RunId>(turnRunIds);
   const linkedChildThreads = new Set(
     source.fullSubagents.flatMap((subagent) =>
       subagent.runId !== null && rootIds.has(subagent.runId) && subagent.childThreadId !== null
