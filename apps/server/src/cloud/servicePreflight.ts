@@ -9,7 +9,15 @@ import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { recordedMigrations } from "../persistence/databaseMigrationHead.ts";
+import {
+  recordedForkMigrations,
+  recordedMigrations,
+} from "../persistence/databaseMigrationHead.ts";
+import {
+  checkForkMigrationHistory,
+  forkMigrationEntries,
+  type ForkMigrationEntry,
+} from "../persistence/ForkMigrations.ts";
 import {
   BUILD_MIGRATION_HEAD,
   checkMigrationHistory,
@@ -98,6 +106,7 @@ export function runServicePreflight(input: {
   readonly launcherProtocol: number;
   readonly trial?: ServicePreflightTrial | undefined;
   readonly version?: string;
+  readonly forkMigrationEntries?: ReadonlyArray<ForkMigrationEntry> | undefined;
 }): ServicePreflightResult {
   const version = input.version ?? packageJson.version;
   const { launcherProtocol } = input;
@@ -158,7 +167,26 @@ export function runServicePreflight(input: {
   const { reason, latest = 0 } = checkMigrationHistory(recorded);
   if (reason) return { status: "blocked", version, reason };
 
-  if (trial === undefined || latest >= BUILD_MIGRATION_HEAD) {
+  const recordedFork = recordedForkMigrations(input.databasePath);
+  if (recordedFork === null) {
+    return {
+      status: "blocked",
+      version,
+      reason: `Could not read this database's fork migration history to confirm t3@${version} supports it.`,
+    };
+  }
+  if ("message" in recordedFork)
+    return { status: "blocked", version, reason: recordedFork.message };
+  const forkHistory = checkForkMigrationHistory(
+    recordedFork,
+    input.forkMigrationEntries ?? forkMigrationEntries,
+    BUILD_MIGRATION_HEAD,
+  );
+  if (forkHistory.reason !== undefined)
+    return { status: "blocked", version, reason: forkHistory.reason };
+  const { pendingCount: forkPendingCount } = forkHistory;
+
+  if (trial === undefined || (latest >= BUILD_MIGRATION_HEAD && forkPendingCount === 0)) {
     return { status: "ready", version, launcherProtocol };
   }
   const { launcherVersion, lastUpdate, liveBytes } = trial;

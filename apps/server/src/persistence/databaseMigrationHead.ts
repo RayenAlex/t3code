@@ -67,6 +67,72 @@ export function recordedMigrations(
   }
 }
 
+export function recordedForkMigrations(
+  databasePath: string,
+): ReadonlyArray<{ readonly id: number; readonly name: string }> | Migrator.MigrationError | null {
+  let db: NodeSqlite.DatabaseSync;
+  try {
+    db = new NodeSqlite.DatabaseSync(databasePath, { readOnly: true });
+  } catch {
+    if (NodeFS.existsSync(databasePath)) return null;
+    const error = missingDatabaseError(databasePath);
+    if (error) return error;
+    return NodePath.basename(databasePath) === "statev2.sqlite"
+      ? recordedForkMigrations(NodePath.join(NodePath.dirname(databasePath), "state.sqlite"))
+      : [];
+  }
+  try {
+    const objects = db
+      .prepare(
+        "SELECT type, name FROM sqlite_master WHERE lower(name) = lower('fork_sql_migrations')",
+      )
+      .all();
+    if (objects.length === 0) return [];
+    if (objects.length !== 1 || objects[0]?.type !== "table") {
+      return new Migrator.MigrationError({
+        kind: "BadState",
+        message: `Expected a single table named fork_sql_migrations in sqlite_master, found ${objects.length} matching object(s) or a non-table type.`,
+      });
+    }
+    const recorded: Array<{ readonly id: number; readonly name: string }> = [];
+    const ids = new Set<number>();
+    for (const row of db
+      .prepare(
+        "SELECT migration_id, name, typeof(migration_id) AS id_type, typeof(name) AS name_type FROM fork_sql_migrations ORDER BY migration_id",
+      )
+      .all()) {
+      const { migration_id: id, name, id_type: idType, name_type: nameType } = row;
+      if (idType !== "integer" || typeof id !== "number" || !Number.isInteger(id) || id < 1) {
+        return new Migrator.MigrationError({
+          kind: "BadState",
+          message: "Recorded fork migration id must be a positive integer.",
+        });
+      }
+      if (ids.has(id)) {
+        return new Migrator.MigrationError({
+          kind: "BadState",
+          message: `Duplicate fork migration id ${id} in recorded history.`,
+        });
+      }
+      if (nameType !== "text" || typeof name !== "string" || name.trim().length === 0) {
+        return new Migrator.MigrationError({
+          kind: "BadState",
+          message: `Recorded fork migration ${id} name must be a non-empty string.`,
+        });
+      }
+      ids.add(id);
+      recorded.push({ id, name });
+    }
+    return recorded;
+  } catch {
+    return null;
+  } finally {
+    try {
+      db.close();
+    } catch {}
+  }
+}
+
 /** Highest migration the database holds once this build's startup migrations have run. A newer
  * build may have recorded more than this build knows. Undefined when the database is unreadable. */
 export function databaseMigrationHead(databasePath: string): number | undefined {

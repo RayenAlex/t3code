@@ -9,6 +9,7 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
+import { ForkMigrationEntries, checkForkMigrations, runForkMigrations } from "./ForkMigrations.ts";
 import {
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
@@ -720,24 +721,45 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false };
-  const recorded = yield* sql<MigrationRow>`
-    SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
-  `;
-  const result = checkMigrationHistory(recorded, throughId);
-  if (result.reason !== undefined) {
-    return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
+  let latest = 0;
+  let preview = false;
+  if (tables.length > 0) {
+    const recorded = yield* sql<MigrationRow>`
+      SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
+    `;
+    const result = checkMigrationHistory(recorded, throughId);
+    if (result.reason !== undefined) {
+      return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
+    }
+    const divergent = result.history.flatMap(({ id, name }) => {
+      const expected = manifestNames.get(id);
+      return expected === name ? [] : [`${id}:${name} (this build: ${expected ?? "unknown"})`];
+    });
+    if (divergent.length > 0) {
+      yield* Effect.logWarning(
+        "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
+      ).pipe(Effect.annotateLogs({ divergent }));
+    }
+    latest = result.latest;
+    preview = result.preview;
   }
-  const divergent = result.history.flatMap(({ id, name }) => {
-    const expected = manifestNames.get(id);
-    return expected === name ? [] : [`${id}:${name} (this build: ${expected ?? "unknown"})`];
-  });
-  if (divergent.length > 0) {
-    yield* Effect.logWarning(
-      "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
-    ).pipe(Effect.annotateLogs({ divergent }));
+  if (throughId !== undefined) {
+    return {
+      latest,
+      preview,
+      forkLatest: 0,
+      forkHead: 0,
+      hasPendingMigrations: preview || latest < throughId,
+    };
   }
-  return { latest: result.latest, preview: result.preview };
+  const fork = yield* checkForkMigrations(BUILD_MIGRATION_HEAD);
+  return {
+    latest,
+    preview,
+    forkLatest: fork.latest,
+    forkHead: fork.head,
+    hasPendingMigrations: preview || latest < BUILD_MIGRATION_HEAD || fork.pendingCount > 0,
+  };
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -773,9 +795,14 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
+  const {
+    latest: latestRecordedId,
+    preview,
+    forkLatest,
+    hasPendingMigrations,
+  } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
-  if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
+  if (hasPendingMigrations) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   }
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
@@ -783,10 +810,16 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
   );
+  const pendingForkCount =
+    toMigrationInclusive === undefined
+      ? (yield* ForkMigrationEntries).filter((entry) => entry.id > forkLatest).length
+      : 0;
+  const totalSteps = pending.length + pendingForkCount;
   // One transaction per migration: an index build on a large database can take minutes, and a
   // restart then resumes after the last finished migration instead of rolling all of them back.
+  const sql = yield* SqlClient.SqlClient;
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
-  yield* Effect.gen(function* () {
+  const executedForkMigrations = yield* Effect.gen(function* () {
     const prefetch =
       latestRecordedId > 0 && pending.some(([id]) => PREFETCH_MIGRATION_IDS.has(id))
         ? yield* migrationPrefetch()
@@ -794,7 +827,7 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
     for (const [index, [id, name]] of pending.entries()) {
       const step = {
         current: index + 1,
-        total: pending.length,
+        total: totalSteps,
         ...(LONG_MIGRATION_IDS.has(id) || (index === 0 && prefetch) ? { long: true } : {}),
       };
       if (Option.isSome(progress)) {
@@ -804,18 +837,47 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
         yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
-            progress: `${index + 1} of ${pending.length}`,
+            progress: `${index + 1} of ${totalSteps}`,
           }),
         );
       }
       if (index === 0 && prefetch) yield* prefetch;
-      executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
+      const ran = yield* sql.withTransaction(
+        Effect.gen(function* () {
+          const stepRan = yield* run({ loader: makeMigrationLoader(id) });
+          if ((yield* checkMigrations(id)).latest < id) {
+            return yield* new Migrator.MigrationError({
+              kind: "Failed",
+              message: `Database migration ${id}_${name} was not committed to effect_sql_migrations.`,
+            });
+          }
+          return stepRan;
+        }),
+      );
+      executedMigrations.push(...ran);
     }
+    if (toMigrationInclusive !== undefined) return [];
+    const actualMainLatest = (yield* checkMigrations()).latest;
+    if (pendingForkCount > 0 && actualMainLatest < BUILD_MIGRATION_HEAD) {
+      return yield* new Migrator.MigrationError({
+        kind: "Failed",
+        message: `Main database migration is at ${actualMainLatest}, expected ${BUILD_MIGRATION_HEAD} before running fork migrations.`,
+      });
+    }
+    return yield* runForkMigrations({
+      mainLatest: actualMainLatest,
+      mainBuildHead: BUILD_MIGRATION_HEAD,
+      progressOffset: pending.length,
+      totalSteps,
+    });
   }).pipe(
     Effect.scoped,
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
-  const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);
+  const migrations = [
+    ...executedMigrations.map(([id, name]) => `${id}_${name}`),
+    ...executedForkMigrations.map(([id, name]) => `fork:${id}_${name}`),
+  ];
   yield* migrations.length === 0
     ? Effect.logDebug("Database schema is current")
     : Effect.log(DATABASE_MIGRATIONS_FINISHED_MESSAGE).pipe(Effect.annotateLogs({ migrations }));
