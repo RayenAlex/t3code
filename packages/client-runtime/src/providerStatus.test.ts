@@ -41,7 +41,7 @@ describe("getProviderSummary", () => {
         message: "Run codex login.",
       }),
     ).toEqual({
-      headline: "Not authenticated",
+      headline: "Not signed in",
       detail: "Run codex login.",
     });
   });
@@ -61,7 +61,7 @@ describe("Antigravity with unchecked sign-in", () => {
     for (const auth of [unchecked.auth, { status: "unknown", type: "oauth-personal" }] as const) {
       const candidate = { ...unchecked, auth };
       expect.soft(getProviderSummary(candidate)).toEqual({
-        headline: "Installed · Sign-in not checked",
+        headline: "Sign-in not checked",
         detail: unchecked.message,
       });
       expect(getProviderStatusKey(candidate)).toBe("neutral");
@@ -73,7 +73,7 @@ describe("Antigravity with unchecked sign-in", () => {
       {
         name: "confirmed sign-out",
         change: { auth: { status: "unauthenticated" } },
-        headline: "Not authenticated",
+        headline: "Not signed in",
         status: "warning",
       },
       {
@@ -116,7 +116,7 @@ describe("Antigravity with unchecked sign-in", () => {
       {
         name: "disabled provider",
         change: { enabled: false },
-        headline: "Disabled",
+        headline: "Off",
         status: "disabled",
       },
     ] as const;

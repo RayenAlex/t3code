@@ -34,6 +34,7 @@ import {
   BUILD_MIGRATION_HEAD,
   checkDatabaseFile,
   checkMigrations,
+  migrationIdByName,
   migrationManifest,
   runMigrations,
 } from "./Migrations.ts";
@@ -1092,9 +1093,9 @@ describe("ForkMigrations adversarial SQLite cases", () => {
     () =>
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const stopBefore = BUILD_MIGRATION_HEAD - 2;
+        const ignoredMainId = migrationIdByName("ModelPartnerTasks");
+        const stopBefore = ignoredMainId - 1;
         yield* runMigrations({ toMigrationInclusive: stopBefore });
-        const ignoredMainId = BUILD_MIGRATION_HEAD - 1;
         yield* sql.unsafe(`
         CREATE TRIGGER main_ignore_prev BEFORE INSERT ON effect_sql_migrations
         WHEN NEW.migration_id = ${ignoredMainId}

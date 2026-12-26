@@ -38,6 +38,7 @@ import {
 import type { IssueAddress } from "./WorkflowForge.ts";
 import {
   type AgentLaunch,
+  agentMessageId,
   type AgentModel,
   AgentResult,
   AgentTurn,
@@ -344,6 +345,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         };
   // What the agent's thread touches, its issue and the pull requests it links, is this step's.
   const touches = stepReferences(run.store, run.runId, name);
+  const keyOf = (key: string) => `${run.runId}/${name}/${key}`;
   const start = (
     key: string,
     prompt: string,
@@ -351,7 +353,7 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
     followUp?: StewardFollowUp,
   ) => {
     const input = {
-      key: `${run.runId}/${name}/${key}`,
+      key: keyOf(key),
       origin: { runId: run.runId, workflow: run.workflow, step: name },
       title: options.title ?? `${run.workflow}: ${name}`,
       // Only the step's own `thread` is refused them; a correction on the thread it made is not.
@@ -487,29 +489,32 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
       name,
       `agent/${name}/${round}/start`,
       AgentTurn,
-      Effect.flatMap(run.store.stepStarted(run.runId, name, "agent"), (attempt) => {
-        const started = start(`${round}`, options.brief, options.thread);
-        if (!managed) return started;
-        return started.pipe(
-          Effect.catchIf(
-            (error) =>
-              onFailure === "return" &&
-              error._tag === "WorkflowInputError" &&
-              error.problem === DEVELOPMENT_LIMIT_REASON,
-            () =>
-              Effect.succeed<AgentTurn>({
-                threadId: "",
-                turnId: "",
-                failed: DEVELOPMENT_LIMIT_REASON,
-              }),
-          ),
-          Effect.tapError((error) =>
-            run.store.steward
-              .recordLaunchFailure(run.runId, name, attempt, text(error))
-              .pipe(Effect.ignore),
-          ),
-        );
-      }),
+      Effect.flatMap(
+        run.store.stepStarted(run.runId, name, "agent", agentMessageId(keyOf(`${round}`))),
+        (attempt) => {
+          const started = start(`${round}`, options.brief, options.thread);
+          if (!managed) return started;
+          return started.pipe(
+            Effect.catchIf(
+              (error) =>
+                onFailure === "return" &&
+                error._tag === "WorkflowInputError" &&
+                error.problem === DEVELOPMENT_LIMIT_REASON,
+              () =>
+                Effect.succeed<AgentTurn>({
+                  threadId: "",
+                  turnId: "",
+                  failed: DEVELOPMENT_LIMIT_REASON,
+                }),
+            ),
+            Effect.tapError((error) =>
+              run.store.steward
+                .recordLaunchFailure(run.runId, name, attempt, text(error))
+                .pipe(Effect.ignore),
+            ),
+          );
+        },
+      ),
     );
     // Counted from the step's first turn, so corrections do not buy more time.
     const startedAt = turn.startedAt;
@@ -635,12 +640,19 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         name,
         `agent/${name}/${round}/correct/${correction}`,
         AgentTurn,
-        start(
-          `${round}/correct/${correction}`,
-          misfit === undefined
-            ? "Your turn ended without an accepted result. Do not redo the work: call `t3_submit_output` now with the result of what you did."
-            : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`t3_submit_output\` again with a corrected result.`,
-          threadOf(turn),
+        Effect.andThen(
+          run.store.stepMessage(
+            run.runId,
+            name,
+            agentMessageId(keyOf(`${round}/correct/${correction}`)),
+          ),
+          start(
+            `${round}/correct/${correction}`,
+            misfit === undefined
+              ? "Your turn ended without an accepted result. Do not redo the work: call `t3_submit_output` now with the result of what you did."
+              : `The result you submitted does not fit: ${misfit}\nDo not redo the work: call \`t3_submit_output\` again with a corrected result.`,
+            threadOf(turn),
+          ),
         ),
       );
       if (corrected.failed !== undefined) {
