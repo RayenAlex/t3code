@@ -220,6 +220,7 @@ interface ClaudeTurnOptions {
   readonly appThread?: Partial<OrchestrationV2AppThread>;
   readonly appContext?: ProviderAdapter.ProviderAdapterTurnInput["appContext"];
   readonly inlineContextLength?: number;
+  readonly goalPromptContext?: string;
   readonly createdBy?: ProviderAdapter.ProviderAdapterTurnMessage["createdBy"];
   readonly creationSource?: ProviderAdapter.ProviderAdapterTurnMessage["creationSource"];
 }
@@ -355,6 +356,9 @@ const makeClaudeHarness = Effect.fn("ClaudeAdapter.test.makeHarness")(function* 
         ...(opts.inlineContextLength === undefined
           ? {}
           : { inlineContextLength: opts.inlineContextLength }),
+        ...(opts.goalPromptContext === undefined
+          ? {}
+          : { goalPromptContext: opts.goalPromptContext }),
       } satisfies ProviderAdapter.ProviderAdapterTurnInput;
     });
 
@@ -12742,6 +12746,128 @@ describe("ClaudeAdapter subagents, workflows & native goals", () => {
               assert.isFalse(
                 h.harness.eventsOf("message.updated").some((e) => e.message.role === "assistant"),
               );
+            }),
+          );
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    // What T3's UserPromptSubmit hooks answer to one prompt, as Claude Code would call them.
+    const promptSubmits = (
+      h: ClaudeHarness,
+      prompt: string,
+      input: { readonly agent_id?: string; readonly source?: "sdk" | "system" } = {},
+      signal = new AbortController().signal,
+    ) =>
+      Effect.forEach(
+        (h.claude.latestOptions()?.hooks?.UserPromptSubmit ?? []).flatMap(
+          (matcher) => matcher.hooks,
+        ),
+        (hook) =>
+          Effect.promise(() =>
+            hook(
+              {
+                hook_event_name: "UserPromptSubmit",
+                prompt,
+                session_id: NATIVE_SESSION,
+                transcript_path: "/transcript.jsonl",
+                cwd: "/workspace",
+                ...input,
+              },
+              undefined,
+              { signal },
+            ),
+          ),
+        { concurrency: "unbounded" },
+      );
+    const carrying = (outputs: ReadonlyArray<unknown>, instructions: string) =>
+      outputs.filter((output) => JSON.stringify(output).includes(instructions)).length;
+
+    it.effect(
+      "hands a goal turn's routing instructions to UserPromptSubmit once, and only to T3's own prompt",
+      () =>
+        Effect.gen(function* () {
+          const condition = "all tests pass";
+          const instructions =
+            "Route each change through delegate_task to the partner implementer.";
+          const text = `/goal ${condition}`;
+          const h = yield* makeClaudeHarness();
+          const handedOver = (input: Parameters<typeof promptSubmits>[2], signal?: AbortSignal) =>
+            Effect.map(promptSubmits(h, text, input, signal), (outputs) =>
+              carrying(outputs, instructions),
+            );
+
+          yield* h.startTurn(text, { goalPromptContext: instructions });
+          // Claude reads the command alone: inside the goal text it would change what Claude works toward.
+          assert.equal(h.claude.offers().at(-1)?.message.content, text);
+          // Another prompt, a subagent's, one another entrypoint filed, or a cancelled one takes nothing.
+          assert.equal(
+            carrying(yield* promptSubmits(h, "A steer sent meanwhile"), instructions),
+            0,
+          );
+          assert.deepEqual(
+            yield* Effect.all(
+              [
+                handedOver({ agent_id: "agent-1" }),
+                handedOver({ source: "system" }),
+                handedOver({}, AbortSignal.abort()),
+              ],
+              { concurrency: 1 },
+            ),
+            [0, 0, 0],
+          );
+          // Claude Code 2.1.358 reports no source; one that does files T3's prompts as `sdk`.
+          assert.equal(yield* handedOver({}), 1);
+          assert.equal(yield* handedOver({}), 0);
+          yield* h.finishTurn();
+
+          yield* h.startTurn(text, { goalPromptContext: instructions });
+          assert.equal(yield* handedOver({ source: "sdk" }), 1);
+          assert.equal(yield* handedOver({ source: "sdk" }), 0);
+          yield* h.finishTurn();
+
+          // A later goal turn that was given no instructions carries none.
+          yield* h.startTurn(text);
+          assert.equal(yield* handedOver({}), 0);
+          yield* h.finishTurn();
+        }).pipe(Effect.provide(layerAdapterTest)),
+    );
+
+    it.effect(
+      "releases routing instructions no prompt read when their turn ends or their start fails",
+      () =>
+        Effect.gen(function* () {
+          const condition = "all tests pass";
+          const instructions =
+            "Route each change through delegate_task to the partner implementer.";
+          const text = `/goal ${condition}`;
+
+          // Turn end: no later start has run yet that could clear them instead.
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness();
+              yield* h.startTurn(text, { goalPromptContext: instructions });
+              yield* h.finishTurn();
+              assert.equal(carrying(yield* promptSubmits(h, text), instructions), 0);
+              // A goal turn that follows on the same process still hands over its own.
+              yield* h.startTurn(text, { goalPromptContext: instructions });
+              assert.equal(carrying(yield* promptSubmits(h, text), instructions), 1);
+              yield* h.finishTurn();
+            }),
+          );
+
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const h = yield* makeClaudeHarness({
+                query: {
+                  onOffer: () => Effect.fail(claudeRunnerError("offer", "rejected offer")),
+                },
+              });
+              assert.isTrue(
+                Exit.isFailure(
+                  yield* Effect.exit(h.startTurn(text, { goalPromptContext: instructions })),
+                ),
+              );
+              assert.equal(carrying(yield* promptSubmits(h, text), instructions), 0);
             }),
           );
         }).pipe(Effect.provide(layerAdapterTest)),

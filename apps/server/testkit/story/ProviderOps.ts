@@ -40,6 +40,7 @@ interface ResumeTurnCallView extends CallViewBase {
 }
 
 export interface StartTurnCallView extends CallViewBase {
+  readonly goalPromptContext: string | null;
   readonly runId: RunId;
   readonly messageId: MessageId;
   readonly text: string;

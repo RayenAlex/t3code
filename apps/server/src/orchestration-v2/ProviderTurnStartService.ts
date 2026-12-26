@@ -2060,7 +2060,16 @@ export const layer: Layer.Layer<
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||
         session.providerSession.capabilities.turns.supportsNativeGoals === true;
-      const goalCommand = goalDriver && parseGoalCommand(providerMessage) !== null;
+      const goalCommand = goalDriver ? parseGoalCommand(providerMessage) : null;
+      // Claude reads /goal only as the prompt's opening command, so the routing instructions that
+      // prompt cannot carry go beside it: the adapter hands them over in a hook, to this prompt only.
+      const goalPromptContext =
+        slashCommand &&
+        session.driver === "claudeAgent" &&
+        goalCommand?.type === "set" &&
+        partnerContext.text !== ""
+          ? partnerContext.text
+          : undefined;
       const followUp = resumeSource ?? run;
       const opensThread =
         followUp.ordinal === 1 &&
@@ -2090,7 +2099,7 @@ export const layer: Layer.Layer<
       }).pipe(Effect.provideService(ProjectionStore.ProjectionStoreV2, projectionStore));
       // Part of the user text, so every way a turn starts carries it, after the user's own words.
       const userText =
-        run.outputSchema === undefined || goalCommand || isProviderCommand(providerMessage)
+        run.outputSchema === undefined || goalCommand !== null || isProviderCommand(providerMessage)
           ? promptText
           : `${promptText}\n\n${outputInstructions(run.outputSchema)}`;
       // A scheduled side session can leave the last visible answer outside the conversation we resume.
@@ -3291,6 +3300,7 @@ export const layer: Layer.Layer<
         pendingAttachments(retryHandoff).length > 0 ||
         sideChatHandoffForThread(loadedProviderThread) !== undefined ||
         turnContext !== "" ||
+        goalPromptContext !== undefined ||
         noteContinuation;
       // Pending context turns the resume into a prompted turn, which needs no native resume.
       if (
@@ -3691,6 +3701,7 @@ export const layer: Layer.Layer<
                     ? {}
                     : { inlineContextLength: text.length - userText.length }),
                   ...(delivery.inlineHandoffs.length === 0 ? {} : { onPromptOffer }),
+                  ...(goalPromptContext === undefined ? {} : { goalPromptContext }),
                 });
           yield* operation.pipe(
             // Clear pending handoff markers for refused prompts so the next turn retains the native session.

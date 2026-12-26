@@ -89,9 +89,7 @@ describe("model partner turn context", () => {
   it("names each role as the lead or a delegate_task target", () => {
     const context = contextOf({});
     expect(context).toContain('<t3_model_partner preset="Lead → Opus">');
-    expect(context).toContain(
-      "- Lead: current model (owns requirements, prototypes, decisions, acceptance)",
-    );
+    expect(context).toContain("- Lead: you (requirements, prototypes, decisions, acceptance)");
     expect(context).toContain("- Planner: current lead model");
     expect(context).toContain("- Implementer: current lead model");
     expect(context).toContain(
@@ -152,10 +150,11 @@ describe("model partner turn context", () => {
     );
     expect(context).not.toContain('"options":[');
     expect(context).toContain("Implement (smart):");
-    expect(context).toContain("Lead edits diagnosed small fixes, UI/copy tweaks, residuals");
-    expect(context).toContain("delegate bounded work with clear acceptance");
+    expect(context).toContain("Lead only for diagnosed low-risk small local edits");
+    expect(context).toContain("delegate before edits with tests, even one risky line");
     expect(context).not.toContain("1-5 files");
-    expect(context).toContain("continuations keep implementer");
+    expect(context).toContain("Keep owner");
+    expect(context).toContain("tiny low-risk unpinned fixes only");
     expect(context).toContain("Omit partnerInitiated for partner work; false if user-asked.");
     expect(byteLength(context)).toBeLessThan(1_300);
   });
@@ -307,8 +306,8 @@ describe("model partner turn context", () => {
       ],
       [
         "smart",
-        "Implement (smart): Lead edits located local work; for larger work do not delegate or substitute; report Implementer unavailable and stop/wait.",
-        "delegate bounded",
+        "Implement (smart): Lead only for diagnosed low-risk small local edits; else report Implementer unavailable and stop/wait without substitution.",
+        "delegate before edits",
       ],
       [
         "manual",
@@ -500,7 +499,7 @@ describe("model partner turn context", () => {
       });
     // A preset saved without a policy keeps the compact default planner rule.
     expect(planned(undefined)).toContain(
-      "\n1. Plan: delegate unresolved root-cause/design research to Planner (read-only); keep Q&A, UI prototypes and local fixes with Lead.",
+      "\n1. Plan: delegate unclear causes/design to read-only Planner. Lead handles Q&A/prototypes.",
     );
     expect(planned(undefined)).not.toContain("Plan (smart)");
     expect(planned({ planningPolicy: "smart" })).toContain("\n1. Plan (smart):");
@@ -510,14 +509,12 @@ describe("model partner turn context", () => {
     // Any policy at all is a policy-era preset: its planner rule comes from the resolved defaults.
     const policyWithoutPlanning = planned({ maxReviewRounds: 2 });
     expect(policyWithoutPlanning).toContain(
-      "\n1. Plan (smart): Q&A, UI prototypes and located local fixes stay with Lead; delegate Planner (read-only) for unresolved root cause or design disputes.",
+      "\n1. Plan (smart): Q&A, UI prototypes stay with Lead. Delegate unclear causes/design disputes to read-only Planner.",
     );
     expect(policyWithoutPlanning).toContain(
       "Fixes that keep failing and cross-module, migration or permission work warrant it too.",
     );
-    expect(policyWithoutPlanning).not.toContain(
-      "Plan: delegate unresolved root-cause/design research",
-    );
+    expect(policyWithoutPlanning).not.toContain("Plan: delegate unclear causes/design");
     expect(planned({ planningPolicy: "always" })).toContain(
       "\n1. Plan (always): delegate Planner (read-only) before substantive development; user instructions override.",
     );
@@ -566,17 +563,18 @@ describe("model partner turn context", () => {
           },
         },
       });
-    expect(byPreference("speed")).toContain(
-      " Speed first: fix directly once the cause is known; delegate only standalone chunks.",
-    );
-    expect(byPreference("quota")).toContain(
-      " Quota first: delegate delegable coding and accept longer waits; Lead keeps tiny residuals.",
-    );
-    expect(byPreference("balanced")).not.toContain("first:");
-    expect(byPreference("speed")).not.toContain("Quota first");
-    expect(byPreference("quota")).not.toContain("Speed first");
+    expect(byPreference("speed")).toContain("local edits cheaper than handoff");
+    expect(byPreference("quota")).toContain("tiny residuals");
+    expect(byPreference("balanced")).toContain("small local edits");
 
     for (const executionPreference of ["speed", "balanced", "quota"] as const) {
+      const available = byPreference(executionPreference);
+      expect(available).toContain("diagnosed low-risk");
+      expect(available).toContain("even one risky line");
+      expect(available).toContain(
+        "Size whole task. Parallel only for independent disjoint writes.",
+      );
+      expect(available).toContain("Lead tests a counterexample");
       const context = contextOf({
         thread: {
           ...ownThread,
@@ -589,10 +587,52 @@ describe("model partner turn context", () => {
         unavailableRoles: [{ role: "implementer", selection: codexSelection, reason: "not-ready" }],
       });
       expect(context).toContain(
-        "Implement (smart): Lead edits located local work; for larger work do not delegate or substitute; report Implementer unavailable and stop/wait.",
+        "report Implementer unavailable and stop/wait without substitution",
       );
-      expect(context).not.toContain("first:");
+      expect(context).not.toContain("Parallel only");
+      expect(context).not.toContain("delegate before edits");
     }
+  });
+
+  it("keeps the implementation role and varies verification when only effort differs", () => {
+    const context = contextOf({
+      thread: { ...ownThread, modelPartner: { ...partner, implementer: claude } },
+      leadSelection: { ...claude.selection, options: [{ id: "effort", value: "high" }] },
+    });
+    expect(context).toContain('delegate_task(role="implementation"');
+    expect(context).toContain("Same model: Lead verifies differently");
+    expect(context).not.toContain("Lead tests a counterexample");
+  });
+
+  it("keeps independent verification ahead of parallelism when a focus note squeezes the budget", () => {
+    const render = (focusNote: string) =>
+      contextOf({
+        thread: {
+          ...ownThread,
+          modelPartner: {
+            ...partner,
+            planner: claude,
+            implementer: claude,
+            focusNote,
+            policy: {
+              unavailablePolicy: "wait",
+              reviewDimensions: ["code", "requirements", "visual", "interaction"],
+            },
+          },
+        },
+        leadSelection: claude.selection,
+      });
+    let tight = render("");
+    expect(tight).toContain("Parallel only");
+    for (let length = 10; length <= 240 && tight.includes("Parallel only"); length += 10) {
+      tight = render("测".repeat(length));
+    }
+    expect(byteLength(tight)).toBeLessThanOrEqual(1_800);
+    expect(tight).toContain("even one risky line");
+    expect(tight).toContain("Same model: Lead verifies differently");
+    expect(tight).not.toContain("Parallel only");
+    expect(tight).toContain("Role limited (wait)");
+    expect(render("&".repeat(240))).toContain("Same model: Lead verifies differently");
   });
 
   it("states the policy's review budgets and which side enforces them", () => {
@@ -699,7 +739,9 @@ describe("model partner turn context", () => {
     const bare = contextOf({ thread: trio(RECOMMENDED_MODEL_PARTNER_POLICY) });
     expect(byteLength(bare)).toBeLessThanOrEqual(1_800);
     expect(bare).toContain("\n1. Plan (smart): Q&A, UI prototypes");
-    expect(bare).toContain("\n2. Implement (smart): Lead edits diagnosed small fixes");
+    expect(bare).toContain(
+      "\n2. Implement (smart): Lead only for diagnosed low-risk small local edits",
+    );
     expect(bare).toContain("server-enforced: never claim a review that did not run");
     expect(bare).toContain("\n5. Override: user instructions win");
     // Caps, server enforcement and the marker stay; only the lowest-priority planning note drops.
@@ -712,6 +754,7 @@ describe("model partner turn context", () => {
     });
     expect(byteLength(focused)).toBeLessThanOrEqual(1_800);
     expect(focused).toMatch(/- Focus: 专+…\nRules:/);
+    expect(focused).toContain("even one risky line");
     // The user's own note keeps what room there is.
     expect(focused).not.toContain("server-enforced");
 
@@ -720,9 +763,9 @@ describe("model partner turn context", () => {
       thread: trio({ ...RECOMMENDED_MODEL_PARTNER_POLICY, executionPreference: "speed" }),
     });
     expect(byteLength(speedy)).toBeLessThanOrEqual(1_800);
-    expect(speedy).toContain("Speed first: fix directly once the cause is known");
+    expect(speedy).toContain("local edits cheaper than handoff");
     expect(speedy).toContain("server-enforced");
-    expect(speedy).not.toContain("stalled rounds");
+    expect(speedy).toContain("even one risky line");
   });
 
   it("refuses a turn whose model ids are too long to describe, rather than send a longer block", () => {

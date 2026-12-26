@@ -78,6 +78,29 @@ const registryStory = (name: string, reported: ServerProvider) =>
   });
 
 describe("Spec: Model partner", () => {
+  it.effect.each([
+    [claude, "/goal ship it", /<t3_model_partner preset="Lead → Partner">/],
+    [claude, "/goal clear", null],
+    [codex, "/goal ship it", null],
+  ] as const)(
+    "routes partner context beside %s command %s",
+    ([instanceId, text, goalPromptContext]) => {
+      const thread = Thread.ref("goal");
+      const modelSelection = {
+        instanceId,
+        model: instanceId === claude ? opusModel : "codex-model",
+      };
+      return Story.make({ name: "partner-goal", ...withClaude })(
+        Story.when(Thread.create(thread, { modelSelection, modelPartner: binding })),
+        Story.when(Thread.send(thread, text)),
+        Story.call(Provider.startTurn, { threadId: thread, text, goalPromptContext }),
+        Story.succeed(Provider.startTurn),
+        Story.emit(Provider.turnRunning(thread)),
+        Story.emit(Provider.turnCompleted(thread)),
+      );
+    },
+  );
+
   it.effect("binds the default partner to a thread a person starts, and to no other", () => {
     const person = Thread.ref("person");
     const solo = Thread.ref("solo");

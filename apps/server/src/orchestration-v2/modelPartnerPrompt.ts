@@ -12,6 +12,7 @@ import {
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { OrchestrationV2AppThread } from "@t3tools/contracts/orchestrationV2";
 import {
+  isSameModelPartnerTarget,
   isSameModelPartnerTargetWithOptions,
   modelSelectionOptionsToRecord,
   type ModelPartnerAvailability,
@@ -207,18 +208,25 @@ function formatReviewerLine(
 
 const PLAN_RULES: Record<ModelPartnerPlanningPolicy, string> = {
   smart:
-    "Plan (smart): Q&A, UI prototypes and located local fixes stay with Lead; delegate Planner (read-only) for unresolved root cause or design disputes.",
+    "Plan (smart): Q&A, UI prototypes stay with Lead. Delegate unclear causes/design disputes to read-only Planner.",
   always:
     "Plan (always): delegate Planner (read-only) before substantive development; user instructions override.",
   manual: "Plan (manual): delegate Planner only when the user asks; otherwise plan directly.",
 };
 
-const PREFERENCE_NOTES: Record<ModelPartnerExecutionPreference, string | undefined> = {
-  speed: "Speed first: fix directly once the cause is known; delegate only standalone chunks.",
-  balanced: undefined,
-  quota:
-    "Quota first: delegate delegable coding and accept longer waits; Lead keeps tiny residuals.",
+const LOCAL_EDIT_SCOPE: Record<ModelPartnerExecutionPreference, string> = {
+  speed: "local edits cheaper than handoff",
+  balanced: "small local edits",
+  quota: "tiny residuals",
 };
+
+function smartImplementationRule(preference: ModelPartnerExecutionPreference, available: boolean) {
+  const local = `Lead only for diagnosed low-risk ${LOCAL_EDIT_SCOPE[preference]}`;
+  const route = available
+    ? "else delegate before edits with tests, even one risky line. Keep owner."
+    : "else report Implementer unavailable and stop/wait without substitution.";
+  return `Implement (smart): ${local}; ${route}`;
+}
 
 /** The caps the policy sets, beside the fix rounds: `reviews`, `leadFix` and `stalled` name what each caps. */
 function reviewBudgetTags(budget: ResolvedModelPartnerPolicy): string {
@@ -349,7 +357,7 @@ export function buildModelPartnerTurnContext(input: {
 
   const promptFallback = fallbackPromptTarget(partner);
   const settings = [
-    "- Lead: current model (owns requirements, prototypes, decisions, acceptance)",
+    "- Lead: you (requirements, prototypes, decisions, acceptance)",
     formatPlannerLine(planner, plannerMissing),
     formatImplementerLine(
       implementer,
@@ -417,7 +425,12 @@ export function buildModelPartnerTurnContext(input: {
             ? "Plan: Planner is this model; plan directly, not as an independent Planner, unless the user asks."
             : partner.policy !== undefined
               ? PLAN_RULES[budget.planningPolicy]
-              : "Plan: delegate unresolved root-cause/design research to Planner (read-only); keep Q&A, UI prototypes and local fixes with Lead.";
+              : "Plan: delegate unclear causes/design to read-only Planner. Lead handles Q&A/prototypes.";
+    const smartDispatch =
+      policy === "smart" && implementer.kind === "model" && implementerMissing === undefined;
+    const sameImplementerModel =
+      smartDispatch &&
+      isSameModelPartnerTarget(implementer, { kind: "lead" }, input.leadSelection ?? null);
     const implementRule =
       implementer.kind === "lead"
         ? "Implement: Lead edits directly."
@@ -427,11 +440,11 @@ export function buildModelPartnerTurnContext(input: {
               policy === "always"
                 ? "Implement (always): Implementer is unavailable; do not delegate or substitute; inform the user and stop/wait unless explicitly overridden."
                 : policy === "smart"
-                  ? "Implement (smart): Lead edits located local work; for larger work do not delegate or substitute; report Implementer unavailable and stop/wait."
+                  ? smartImplementationRule(budget.executionPreference, false)
                   : "Implement (manual): Lead edits directly by default; if asked to delegate, report Implementer unavailable instead of substituting.",
             )
           : policy === "smart"
-            ? "Implement (smart): Lead edits diagnosed small fixes, UI/copy tweaks, residuals; delegate bounded work with clear acceptance; continuations keep implementer."
+            ? smartImplementationRule(budget.executionPreference, true)
             : policy === "always"
               ? "Implement (always): delegate substantive code edits to Implementer; Lead coordinates and inspects."
               : "Implement (manual): Lead edits directly by default; delegate to Implementer only when explicitly asked.";
@@ -446,28 +459,26 @@ export function buildModelPartnerTurnContext(input: {
             : 'Review: fresh delegate_task(role="review") per trigger (brief+diff); ' +
               (partner.maxFixRounds === 0
                 ? "report blocking findings only (0 fix rounds)."
-                : `send blockers to responsible implementer (max ${partner.maxFixRounds} rounds); Lead may close tiny residuals unless pinned.`);
+                : `owner fixes blockers (≤${partner.maxFixRounds}); Lead: tiny low-risk unpinned fixes only.`);
     const fallbackRule =
       promptFallback !== null
         ? `On implementer limit/unavailable (fallback): delegate with role="implementation" to target=${fallbackPromptTargetJson(promptFallback)} in place of the implementer, and report that the fallback model was used.`
         : null;
     rules = [
       planRule,
-      implementRule,
+      sameImplementerModel
+        ? `${implementRule} Same model: Lead verifies differently.`
+        : implementRule,
       ...(fallbackRule !== null ? [fallbackRule] : []),
       reviewRule,
       promptFallback !== null
         ? "Override: user instructions win; implementer fallback per policy allowed; never substitute review or other roles."
-        : "Override: user instructions win; never substitute an unavailable role; report it and stop/wait if needed.",
+        : "Override: user instructions win; never substitute an unavailable role; wait if needed.",
     ];
     // A partner with no role to delegate to has no marker a delegation could pass.
     const markerNote = settings.some((line) => line.includes("delegate_task("))
       ? "Omit partnerInitiated for partner work; false if user-asked."
       : undefined;
-    const preferenceNote =
-      policy === "smart" && implementer.kind === "model" && implementerMissing === undefined
-        ? PREFERENCE_NOTES[budget.executionPreference]
-        : undefined;
     const dimensionNote =
       partner.policy !== undefined &&
       reviewer !== null &&
@@ -497,6 +508,16 @@ export function buildModelPartnerTurnContext(input: {
       rateLimitPolicyNote === undefined
         ? undefined
         : { at: 3, kind: "sentence", text: rateLimitPolicyNote },
+      smartDispatch
+        ? {
+            at: 1,
+            kind: "sentence",
+            text: "Size whole task. Parallel only for independent disjoint writes.",
+          }
+        : undefined,
+      smartDispatch && !sameImplementerModel
+        ? { at: 1, kind: "sentence", text: "Lead tests a counterexample." }
+        : undefined,
       dimensionNote === undefined ? undefined : { at: 2, kind: "clauses", text: dimensionNote },
       prototypeVisualNote === undefined
         ? undefined
@@ -505,7 +526,6 @@ export function buildModelPartnerTurnContext(input: {
       reviewNotes.conduct === undefined
         ? undefined
         : { at: 2, kind: "clauses", text: reviewNotes.conduct },
-      preferenceNote === undefined ? undefined : { at: 1, kind: "sentence", text: preferenceNote },
       unavailableNote === "" ? undefined : { at: 1, kind: "sentence", text: unavailableNote },
       reviewNotes.enforced === undefined
         ? undefined

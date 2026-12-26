@@ -34,6 +34,7 @@ import {
   PreviewAutomationUnavailableError,
 } from "@t3tools/contracts/previewAutomation";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
 import { PullRequestOperationError, PullRequestState } from "@t3tools/contracts/pullRequest";
 import { AgentFeedbackMode, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
@@ -75,6 +76,7 @@ import {
   scheduledResponseContext,
   withInlineContext,
 } from "../../apps/server/src/orchestration-v2/ContextHandoffDelivery.ts";
+import { buildModelPartnerTurnContext } from "../../apps/server/src/orchestration-v2/modelPartnerPrompt.ts";
 import { AttachmentToolkit } from "../../apps/server/src/mcp/toolkits/attachment/tools.ts";
 import { DeviceToolkit } from "../../apps/server/src/mcp/toolkits/device/tools.ts";
 import { FeedbackToolkit } from "../../apps/server/src/mcp/toolkits/feedback/tools.ts";
@@ -414,6 +416,7 @@ export const McpToolUseCase = Schema.Struct({
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
+    modelPartner: Schema.optional(ThreadModelPartnerBinding),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** false: the project is on no forge T3 reads, so T3 hides its forge tools. */
@@ -1440,8 +1443,32 @@ export const buildMessages = (sample: Sample) => {
       ? testCase.prompt
       : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
   const scheduled = testCase.setup.precedingScheduledResponse;
+  const partner = testCase.setup.modelPartner;
+  const priorContext =
+    sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled));
+  const partnerContext =
+    partner && role === "top" && !sideChat
+      ? buildModelPartnerTurnContext({
+          thread: {
+            lineage: {
+              rootThreadId: ThreadId.make(uuid(1)),
+              parentThreadId: null,
+              relationshipToParent: null,
+            },
+            interactionMode: "default",
+            modelPartner: partner,
+          },
+          hasT3Mcp: true,
+          isGuestShared: false,
+          leadSelection: {
+            instanceId: ProviderInstanceId.make(base.codex ? "codex" : CLAUDE_PROVIDER),
+            model: base.model,
+          },
+        })
+      : undefined;
+  if (partnerContext && !partnerContext.ok) throw new Error(partnerContext.message);
   const prompt = withInlineContext(
-    sideChatContext ?? (scheduled === undefined ? "" : scheduledResponseContext(scheduled)),
+    [priorContext, partnerContext?.text].filter(Boolean).join("\n\n"),
     userText,
   );
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });

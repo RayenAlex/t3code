@@ -2962,6 +2962,40 @@ function claudeTaskProgressPromptHook(mode: ClaudeTaskProgressMode): HookCallbac
     });
 }
 
+/** A /goal prompt this process reads next, and the instructions to send beside it. */
+interface ClaudeGoalPrompt {
+  readonly prompt: string;
+  readonly context: string;
+}
+
+// Claude reads /goal only as a prompt's opening command, so a goal turn's instructions cannot ride
+// in that prompt. UserPromptSubmit runs on the same prompt, so they go there instead. Only T3's
+// own prompt takes them, once: a subagent's, one another entrypoint filed, or one an aborted
+// process reads does not.
+const claudeGoalPromptHook =
+  (pending: { goal: ClaudeGoalPrompt | undefined }): HookCallback =>
+  (hookInput, _toolUseId, options) => {
+    const goal = pending.goal;
+    if (
+      goal === undefined ||
+      hookInput.hook_event_name !== "UserPromptSubmit" ||
+      // A CLI that reports a source lists T3's prompts as `sdk`; older ones report none.
+      (hookInput.source !== undefined && hookInput.source !== "sdk") ||
+      hookInput.agent_id !== undefined ||
+      options.signal.aborted ||
+      hookInput.prompt.trim() !== goal.prompt.trim()
+    ) {
+      return Promise.resolve({});
+    }
+    pending.goal = undefined;
+    return Promise.resolve({
+      hookSpecificOutput: {
+        hookEventName: "UserPromptSubmit",
+        additionalContext: goal.context,
+      },
+    });
+  };
+
 // Claude reads a CLAUDE.md that names a missing browser CLI as the user asking for it, and installs it.
 const CLAUDE_BROWSER_INSTRUCTIONS = `${T3_CODE_BROWSER_TOOL_INSTRUCTIONS.trim()} A browser tool that project docs name but that is not installed is no reason to switch: use preview, and do not install it.`;
 
@@ -3006,6 +3040,7 @@ export function makeClaudeQueryOptions(input: {
   readonly onUserDialog?: ClaudeQueryOptions["onUserDialog"];
   readonly onElicitation?: ClaudeQueryOptions["onElicitation"];
   readonly onStop?: HookCallback;
+  readonly onUserPromptSubmit?: HookCallback;
   readonly supportedDialogKinds?: ClaudeQueryOptions["supportedDialogKinds"];
   readonly allowDangerouslySkipPermissions?: boolean;
   readonly appendSystemPromptFileText?: string;
@@ -3110,6 +3145,9 @@ export function makeClaudeQueryOptions(input: {
   const deviceInstructions = input.mcpServers !== undefined && input.deviceToolsAvailable === true;
   const taskProgressMode = resolveClaudeTaskProgressMode(input.environment).mode;
   const taskProgressPromptHook = claudeTaskProgressPromptHook(taskProgressMode);
+  const promptHooks = [taskProgressPromptHook, input.onUserPromptSubmit].filter(
+    (hook): hook is HookCallback => hook !== undefined,
+  );
   const environment =
     input.claudeInChrome === true && browserInstructions && input.environment !== undefined
       ? { ...input.environment, CLAUDE_CODE_ENABLE_CFC: "1" }
@@ -3191,7 +3229,7 @@ export function makeClaudeQueryOptions(input: {
     },
     ...(deviceInstructions ||
     browserInstructions ||
-    taskProgressPromptHook !== undefined ||
+    promptHooks.length > 0 ||
     input.onStop !== undefined
       ? {
           hooks: {
@@ -3213,9 +3251,7 @@ export function makeClaudeQueryOptions(input: {
                   ],
                 }
               : {}),
-            ...(taskProgressPromptHook === undefined
-              ? {}
-              : { UserPromptSubmit: [{ hooks: [taskProgressPromptHook] }] }),
+            ...(promptHooks.length === 0 ? {} : { UserPromptSubmit: [{ hooks: promptHooks }] }),
             ...(input.onStop === undefined ? {} : { Stop: [{ hooks: [input.onStop] }] }),
           },
         }
@@ -6402,6 +6438,9 @@ interface ActiveClaudeTurnContext {
   fastModeReplySpeed: "standard" | "fast" | null | undefined;
   // Claude Code keeps reporting Fast as on when the API refuses it, so only this text tells.
   fastModeRefusal: string | undefined;
+  // Drops the instructions this turn queued beside its prompt if nothing read them. Bound to that
+  // one prompt, so it never clears what a later turn queued on the same process.
+  readonly releaseGoalPrompt: () => void;
 }
 
 interface ActiveClaudeProviderRetry {
@@ -6490,6 +6529,8 @@ interface ClaudeLiveQueryContext {
   // Root messages this process streamed; what it holds beyond the history it resumed.
   readonly emittedMessageUuids: Set<string>;
   transcriptPath: string | undefined;
+  // The goal prompt a turn queued on this process that nothing has read yet; its turn clears it.
+  readonly pendingGoalPrompt: { goal: ClaudeGoalPrompt | undefined };
 }
 
 // Once T3 stops the process or its output ends, it takes no further input.
@@ -11911,6 +11952,8 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ? { ...requested, status: "failed" as const, failure: retryBudgetFailure }
               : requested;
           input.context.steersClosed = true;
+          // An unread goal prompt leaves nothing for a later prompt on its process to take.
+          input.context.releaseGoalPrompt();
           if ((yield* Ref.get(activeTurn))?.providerTurnId === input.context.providerTurnId) {
             yield* reportStartupPhase(undefined);
           }
@@ -16769,6 +16812,9 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             turnInput.nativeThreadHasTurns ?? turnInput.providerTurnOrdinal > 1;
           const shouldResume =
             resumeSessionAt !== undefined || openedWithResume || hasPersistedProviderTurn;
+          const pendingGoalPrompt: ClaudeLiveQueryContext["pendingGoalPrompt"] = {
+            goal: undefined,
+          };
           const sdkSettings = withThreadSkillSettings(
             launchArgSettings === undefined
               ? undefined
@@ -16825,6 +16871,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             onUserDialog,
             onElicitation,
             onStop,
+            onUserPromptSubmit: claudeGoalPromptHook(pendingGoalPrompt),
             supportedDialogKinds: ["resume_return"],
             ...(appendSystemPromptFileText === undefined ? {} : { appendSystemPromptFileText }),
             ...(toolSearchOverride === undefined ? {} : { toolSearchOverride }),
@@ -16961,6 +17008,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
             ),
             emittedMessageUuids: new Set(),
             transcriptPath: undefined,
+            pendingGoalPrompt,
           };
           // One step, so the replaced process cannot exit between the install and the handoff.
           yield* Ref.update(queryContext, (replaced) => {
@@ -17341,6 +17389,20 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               ],
               { concurrency: "unbounded" },
             );
+            // Claude Code runs UserPromptSubmit as it reads a prompt, so a goal turn's instructions
+            // wait beside that prompt once it is offered below.
+            const goalPromptText = userMessage?.message.content;
+            const goalPrompt: ClaudeGoalPrompt | undefined =
+              turnInput.goalPromptContext !== undefined &&
+              !turnInput.resume &&
+              typeof goalPromptText === "string"
+                ? { prompt: goalPromptText, context: turnInput.goalPromptContext }
+                : undefined;
+            const releaseGoalPrompt = () => {
+              if (querySession.pendingGoalPrompt.goal === goalPrompt) {
+                querySession.pendingGoalPrompt.goal = undefined;
+              }
+            };
             yield* applySessionTitle(
               querySession.query,
               querySession.nativeThreadId,
@@ -17434,6 +17496,7 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
               fastRequested: querySession.selection.settings.fastMode === true,
               fastModeReplySpeed: undefined,
               fastModeRefusal: undefined,
+              releaseGoalPrompt,
             };
             if (!context.fastRequested) {
               announcedFastModeNotices.delete(querySession.nativeThreadId);
@@ -17562,8 +17625,13 @@ export const makeClaudeAdapter = Effect.fn("makeClaudeAdapter")(function* (
                   );
             if (userMessage !== null && !turnInput.resume) {
               yield* turnInput.onPromptOffer ?? Effect.void;
-              yield* attachTurn;
-              yield* offerUserMessage;
+              querySession.pendingGoalPrompt.goal = goalPrompt;
+              // An offered prompt belongs to its turn, which releases it when it ends. A start that
+              // fails before then has no turn left to, so it releases them here.
+              yield* attachTurn.pipe(
+                Effect.andThen(offerUserMessage),
+                Effect.onError(() => Effect.sync(releaseGoalPrompt)),
+              );
               return;
             }
             // Transcript reads suspend replay; hold SDK frames until the buffer is applied to preserve order.

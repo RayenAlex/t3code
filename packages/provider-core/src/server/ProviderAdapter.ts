@@ -689,6 +689,12 @@ export interface ProviderAdapterTurnInput {
   /** Leading characters of `message.text` that are inline handoff context, not the user's words. */
   readonly inlineContextLength?: number;
   /**
+   * Instructions for a turn that sets a native goal. A prompt the provider reads as a command
+   * cannot carry them inline, so an adapter that can delivers them beside that one prompt; the
+   * others drop them.
+   */
+  readonly goalPromptContext?: string;
+  /**
    * Run right before the prompt can first reach the provider, after every wait that sends nothing.
    * A start interrupted before this delivered nothing, so the native session stays usable. If it
    * fails, fail the start without sending the prompt.
