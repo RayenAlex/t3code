@@ -19,19 +19,21 @@ describe("fork migration name-resolved ids", () => {
     );
   });
 
-  it("resolves prefetch trigger ids to the three upstream large-index migrations", () => {
+  it("resolves prefetch trigger ids to the upstream large-index migrations", () => {
     expect(PREFETCH_MIGRATION_NAMES).toEqual([
       "TurnItemFoldPlanningIndexes",
       "HomeWidgetInlineWorkOutput",
       "RunUpdatedEventIndex",
+      "FewerEventIndexWrites",
     ]);
-    expect(PREFETCH_MIGRATION_IDS.size).toBe(3);
-    expect([...PREFETCH_MIGRATION_IDS].toSorted((a, b) => a - b)).toEqual([145, 156, 160]);
+    expect(PREFETCH_MIGRATION_IDS.size).toBe(4);
+    expect([...PREFETCH_MIGRATION_IDS].toSorted((a, b) => a - b)).toEqual([145, 156, 160, 195]);
     expect(
       [...PREFETCH_MIGRATION_IDS]
         .map((id) => nameById.get(id))
         .toSorted((a, b) => (a ?? "").localeCompare(b ?? "")),
     ).toEqual([
+      "FewerEventIndexWrites",
       "HomeWidgetInlineWorkOutput",
       "RunUpdatedEventIndex",
       "TurnItemFoldPlanningIndexes",
@@ -68,14 +70,17 @@ describe("fork migration name-resolved ids", () => {
       "ProviderTurnUsageIndex",
       "TurnPlanningIndexes",
       "RefreshEscapeSearchText",
+      "LatestAuthoredMessageIndex",
+      "FewerEventIndexWrites",
+      "ResumingMessageIndex",
     ];
-    expect(expectedNames.length).toBe(28);
+    expect(expectedNames.length).toBe(31);
     expect(LONG_MIGRATION_IDS.size).toBe(expectedNames.length);
     const resolvedNames = [...LONG_MIGRATION_IDS].map((id) => nameById.get(id));
     expect(resolvedNames.toSorted()).toEqual(expectedNames.toSorted());
     expect([...LONG_MIGRATION_IDS].toSorted((a, b) => a - b)).toEqual([
       60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 135, 139, 145, 156,
-      160, 168, 170, 172, 175, 189,
+      160, 168, 170, 172, 175, 189, 194, 195, 196,
     ]);
   });
 

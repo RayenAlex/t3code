@@ -545,6 +545,19 @@ const migrationEntries = [
   [189, "RefreshEscapeSearchText", () => import("./Migrations/189_RefreshEscapeSearchText.ts")],
   [190, "ModelPartnerTasks", () => import("./Migrations/190_ModelPartnerTasks.ts")],
   [191, "ModelPartnerAcceptance", () => import("./Migrations/191_ModelPartnerAcceptance.ts")],
+  [192, "WorkflowStepMessage", () => import("./Migrations/192_WorkflowStepMessage.ts")],
+  [
+    193,
+    "DeletedThreadCleanupClaims",
+    () => import("./Migrations/193_DeletedThreadCleanupClaims.ts"),
+  ],
+  [
+    194,
+    "LatestAuthoredMessageIndex",
+    () => import("./Migrations/194_LatestAuthoredMessageIndex.ts"),
+  ],
+  [195, "FewerEventIndexWrites", () => import("./Migrations/195_FewerEventIndexWrites.ts")],
+  [196, "ResumingMessageIndex", () => import("./Migrations/196_ResumingMessageIndex.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -589,6 +602,9 @@ const LONG_MIGRATION_NAMES = [
   "ProviderTurnUsageIndex",
   "TurnPlanningIndexes",
   "RefreshEscapeSearchText",
+  "LatestAuthoredMessageIndex",
+  "FewerEventIndexWrites",
+  "ResumingMessageIndex",
 ] as const;
 
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.
@@ -598,6 +614,7 @@ export const PREFETCH_MIGRATION_NAMES = [
   "TurnItemFoldPlanningIndexes",
   "HomeWidgetInlineWorkOutput",
   "RunUpdatedEventIndex",
+  "FewerEventIndexWrites",
 ] as const;
 
 export const PREFETCH_MIGRATION_IDS: ReadonlySet<number> =

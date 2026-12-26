@@ -5,14 +5,23 @@ import {
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import { T, useGT, useMessages } from "gt-react";
+import {
+  isProviderSignedIn,
+  isProviderSignInActive,
+  providerNames,
+} from "@t3tools/client-runtime/provider-sign-in";
+import {
+  isProviderCheckPending,
+  isProviderSnapshotHealthy,
+} from "@t3tools/client-runtime/state/provider-instance-display";
+import { useGT, useMessages } from "gt-react";
 
 import { useEnvironmentQuery } from "../../state/query";
 import { providersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import { Button } from "../ui/button";
 import { WizardFooter, WizardPanel } from "../ui/wizard";
-import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
-import { ProviderSetupSection, readAntigravityAuthMethod } from "./ProviderSetupSection";
+import { ProviderAuthenticationSection, SignInStatus } from "./ProviderAuthenticationSection";
+import { ProviderSetupSection } from "./ProviderSetupSection";
 import { SettingsGroup } from "./SettingsGroup";
 import { SettingsRow } from "./settingsLayout";
 
@@ -40,13 +49,22 @@ export function ProviderWizardAuthenticationStep({
     useMessages(),
   );
   const auth = query.data;
-  const active =
-    auth?.phase === "starting" || auth?.phase === "waiting" || auth?.phase === "verifying";
-  const signedIn =
-    provider?.auth.status === "authenticated" ||
-    (provider?.auth.status === "unknown" && auth?.phase === "succeeded");
-  const isDiscovering = !signedIn && !query.error && auth?.methods === undefined;
+  const active = isProviderSignInActive(auth);
+  const signedIn = provider !== undefined && isProviderSignedIn(provider, auth);
+  const checking =
+    provider === undefined ||
+    isProviderCheckPending(provider) ||
+    (provider.installed && !signedIn && !query.error && auth?.methods === undefined);
   const canAuthenticate = (auth?.methods?.length ?? 0) > 0;
+  const needsAccount =
+    provider !== undefined &&
+    !checking &&
+    (canAuthenticate ||
+      active ||
+      signedIn ||
+      provider.auth.status === "unauthenticated" ||
+      !isProviderSnapshotHealthy(provider));
+  const done = signedIn || (!checking && !needsAccount);
 
   return (
     <>
@@ -60,11 +78,6 @@ export function ProviderWizardAuthenticationStep({
               instanceId={instanceId}
               provider={provider}
               binaryPath={readProviderConfigText(instanceConfig, "binaryPath") ?? undefined}
-              authMethod={
-                provider.driver === "antigravity"
-                  ? readAntigravityAuthMethod(instanceConfig)
-                  : undefined
-              }
               relayEnabled={
                 provider.driver === "antigravity"
                   ? isAntigravityRelayEnabled(instanceConfig)
@@ -73,10 +86,9 @@ export function ProviderWizardAuthenticationStep({
               managedRuntime={provider.driver === "antigravity"}
               enabled={provider.enabled}
               readOnly={false}
-              onEnable={() => undefined}
               displayName={provider.displayName ?? provider.driver}
             />
-          ) : provider && (canAuthenticate || signedIn) ? (
+          ) : provider && needsAccount ? (
             <ProviderAuthenticationSection
               environmentId={environmentId}
               environmentLabel={environmentLabel}
@@ -86,7 +98,9 @@ export function ProviderWizardAuthenticationStep({
                 setup: {
                   ...provider.setup,
                   canInstall: provider.setup?.canInstall ?? false,
-                  canAuthenticate,
+                  canAuthenticate:
+                    canAuthenticate ||
+                    (auth?.methods === undefined && provider.setup?.canAuthenticate === true),
                 },
               }}
               readOnly={false}
@@ -95,28 +109,11 @@ export function ProviderWizardAuthenticationStep({
             <SettingsRow
               title={gt`Account`}
               description={
-                isDiscovering
-                  ? gt`Discovering sign-in methods…`
-                  : (query.error ??
-                    auth?.message ??
-                    gt`No in-app sign-in advertised. Follow the provider's docs to finish setup.`)
-              }
-              control={
-                isDiscovering ? (
-                  <Button disabled size="sm" variant="outline">
-                    <T>Sign in</T>
-                  </Button>
-                ) : provider?.setup?.documentationUrl ? (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    render={
-                      <a href={provider.setup.documentationUrl} target="_blank" rel="noreferrer" />
-                    }
-                  >
-                    <T>Open docs</T>
-                  </Button>
-                ) : undefined
+                checking ? (
+                  <SignInStatus busy>{gt`Checking how to sign in…`}</SignInStatus>
+                ) : (
+                  gt`No sign-in needed. ${{ provider: providerNames(provider!).name }} is ready.`
+                )
               }
             />
           )}
@@ -125,11 +122,11 @@ export function ProviderWizardAuthenticationStep({
       <WizardFooter>
         <Button
           size="sm"
-          variant={signedIn ? "default" : "outline"}
+          variant={done ? "default" : "outline"}
           disabled={active}
           onClick={onFinish}
         >
-          {signedIn ? gt`Done` : gt`Skip for now`}
+          {done ? gt`Done` : gt`Skip for now`}
         </Button>
       </WizardFooter>
     </>

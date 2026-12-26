@@ -171,6 +171,7 @@ export interface GitVcsForkRemoteDeps {
   readonly classifyGitFailure: (stderr: string) => GitCommandFailureReason | null;
   readonly gitFailureDetail: (reason: GitCommandFailureReason | null) => string;
   readonly fetchFailureDetail: (stderr: string) => string | undefined;
+  readonly pullFailureDetail: (stderr: string) => string;
   readonly isRefLockFailure: (stderr: string) => boolean;
   readonly isHttpTransferFailure: (stderr: string) => boolean;
 }
@@ -209,6 +210,7 @@ export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
     classifyGitFailure,
     gitFailureDetail,
     fetchFailureDetail,
+    pullFailureDetail,
     isRefLockFailure,
     isHttpTransferFailure,
   } = deps;
@@ -1177,7 +1179,7 @@ export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
           result: fetchResult,
           direction: "fetch",
           remoteName: remote,
-          fallbackDetail: fetchFailureDetail(fetchResult.stderr) ?? "git pull failed",
+          fallbackDetail: pullFailureDetail(fetchResult.stderr),
           previousAttemptFailed: execOptions?.previousRemoteAuthAttemptFailed,
         });
       }
@@ -1203,7 +1205,7 @@ export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
             result: fallbackResult,
             direction: "fetch",
             remoteName: remote,
-            fallbackDetail: fetchFailureDetail(fallbackResult.stderr) ?? "git pull failed",
+            fallbackDetail: pullFailureDetail(fallbackResult.stderr),
             previousAttemptFailed: execOptions?.previousRemoteAuthAttemptFailed,
           });
         }
@@ -1297,7 +1299,7 @@ export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
             args: mergeArgs,
           }),
           ...(reason === null ? {} : { reason }),
-          detail: fetchFailureDetail(mergeResult.stderr) ?? "git pull failed",
+          detail: pullFailureDetail(mergeResult.stderr),
           exitCode: mergeResult.exitCode,
           stdoutLength: mergeResult.stdout.length,
           stderrLength: mergeResult.stderr.length,
@@ -1334,7 +1336,7 @@ export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
               args: submoduleUpdateArgs,
             }),
             ...(reason === null ? {} : { reason }),
-            detail: fetchFailureDetail(submoduleUpdateResult.stderr) ?? "git pull failed",
+            detail: pullFailureDetail(submoduleUpdateResult.stderr),
             exitCode: submoduleUpdateResult.exitCode,
             stdoutLength: submoduleUpdateResult.stdout.length,
             stderrLength: submoduleUpdateResult.stderr.length,
@@ -1367,7 +1369,7 @@ export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
           result,
           direction: "fetch",
           remoteName: remote ?? undefined,
-          fallbackDetail: fetchFailureDetail(result.stderr) ?? "git pull failed",
+          fallbackDetail: pullFailureDetail(result.stderr),
           previousAttemptFailed: execOptions?.previousRemoteAuthAttemptFailed,
         });
       }
