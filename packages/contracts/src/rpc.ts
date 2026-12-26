@@ -165,25 +165,10 @@ import {
   WorktreeSetupSubscribeInput,
 } from "./worktreeSetup.ts";
 import {
-  GitPanelApplyInput,
-  GitPanelApplyResult,
-  GitPanelDiff,
-  GitPanelDiffInput,
-  GitPanelLog,
-  GitPanelLogInput,
-  GitPanelSnapshot,
-  GitPanelTarget,
-} from "./gitCommitPanel.ts";
-import {
   GitActionProgressEvent,
   VcsSwitchRefInput,
   VcsSwitchRefResult,
   GitCommandError,
-  GitRemoteAuthCancelInput,
-  GitRemoteAuthCancelResult,
-  GitRemoteAuthPermitError,
-  GitRemoteAuthResumeInput,
-  GitRemoteAuthResumeResult,
   VcsCreateRefInput,
   VcsCreateRefResult,
   VcsCreateWorktreeInput,
@@ -465,7 +450,6 @@ import {
   ProviderConsumeResetCreditResult,
 } from "./providerUsageLimits.ts";
 import { UsagePricing, UsageReadError, UsageSummary, UsageSummaryInput } from "./usage.ts";
-import { MagpieGlmQuota, MagpieGlmQuotaInput } from "./magpieGlmQuota.ts";
 import {
   StorageCleanupReport,
   DatabaseReclaimError,
@@ -480,8 +464,6 @@ import {
 } from "./settings.ts";
 import {
   WorkflowAnswerInput,
-  WorkflowInterjectSignalInput,
-  WorkflowInterjectSignalResult,
   WorkflowRequestError,
   WorkflowDefinitionChangeResult,
   WorkflowDefinitionDeleteInput,
@@ -497,14 +479,6 @@ import {
   WorkflowCounts,
   WorkflowRunsUpdate,
   WorkflowRunsSubscribeInput,
-  WorkflowStartInput,
-  WorkflowStartResult,
-  WorkflowStoreDeleteInput,
-  WorkflowStoreDeleteResult,
-  WorkflowStoreListInput,
-  WorkflowStoreListResult,
-  WorkflowStoreSetInput,
-  WorkflowStoreSetResult,
 } from "./workflow.ts";
 import {
   ScheduledTaskDeleteInput,
@@ -568,44 +542,10 @@ import {
 } from "./sourceControl.ts";
 import { VcsError } from "./vcs.ts";
 import { Project, ProjectMutation, ProjectMutationError } from "./project.ts";
-import {
-  ProjectMemoryArchiveEntryInput,
-  ProjectMemoryArchiveEntryResult,
-  ProjectMemoryClearInput,
-  ProjectMemoryClearResult,
-  ProjectMemoryError,
-  ProjectMemoryEvent,
-  ProjectMemoryExportMarkdownInput,
-  ProjectMemoryExportMarkdownResult,
-  ProjectMemoryGetFrozenSnapshotInput,
-  ProjectMemoryGetFrozenSnapshotResult,
-  ProjectMemoryGetSummaryInput,
-  ProjectMemoryImportMarkdownInput,
-  ProjectMemoryImportMarkdownResult,
-  ProjectMemoryListEntriesInput,
-  ProjectMemoryListEntriesResult,
-  ProjectMemoryPurgeInput,
-  ProjectMemoryPurgeResult,
-  ProjectMemoryRestoreClearedInput,
-  ProjectMemoryRestoreClearedResult,
-  ProjectMemoryRestoreEntryInput,
-  ProjectMemoryRestoreEntryResult,
-  ProjectMemorySetModeInput,
-  ProjectMemorySetModeResult,
-  ProjectMemorySubscribeEventsInput,
-  ProjectMemorySummary,
-} from "./projectMemory.ts";
-import {
-  ModelPartnerControlError,
-  ModelPartnerReportSummaryInput,
-  ModelPartnerReportSummaryResult,
-  ModelPartnerGetControlInput,
-  ModelPartnerGetControlResult,
-  ModelPartnerInterveneInput,
-  ModelPartnerInterveneResult,
-} from "./modelPartner.ts";
+import { ForkWsRpcGroup, FORK_WS_METHODS } from "./fork/rpc.ts";
 
 export const WS_METHODS = {
+  ...FORK_WS_METHODS,
   projectsListEntries: "projects.listEntries",
   projectsListIgnoredFiles: "projects.listIgnoredFiles",
   projectsReadFile: "projects.readFile",
@@ -617,22 +557,6 @@ export const WS_METHODS = {
   projectsCreateNew: "projects.createNew",
   projectsCreateFromThread: "projects.createFromThread",
   threadsMoveWorkspace: "threads.moveWorkspace",
-
-  projectMemoryGetSummary: "projectMemory.getSummary",
-  projectMemoryListEntries: "projectMemory.listEntries",
-  projectMemoryGetFrozenSnapshot: "projectMemory.getFrozenSnapshot",
-  projectMemorySetMode: "projectMemory.setMode",
-  projectMemoryArchiveEntry: "projectMemory.archiveEntry",
-  projectMemoryRestoreEntry: "projectMemory.restoreEntry",
-  projectMemoryClear: "projectMemory.clear",
-  projectMemoryRestoreCleared: "projectMemory.restoreCleared",
-  projectMemoryPurge: "projectMemory.purge",
-  projectMemoryExportMarkdown: "projectMemory.exportMarkdown",
-  projectMemoryImportMarkdown: "projectMemory.importMarkdown",
-  projectMemorySubscribeEvents: "projectMemory.subscribeEvents",
-  modelPartnerGetControl: "modelPartner.getControl",
-  modelPartnerGetReportSummary: "modelPartner.getReportSummary",
-  modelPartnerIntervene: "modelPartner.intervene",
 
   shellOpenInEditor: "shell.openInEditor",
 
@@ -681,10 +605,6 @@ export const WS_METHODS = {
   providerInstallRemove: "provider.install.remove",
 
   vcsPull: "vcs.pull",
-  gitPanelInspect: "gitPanel.inspect",
-  gitPanelLog: "gitPanel.log",
-  gitPanelDiff: "gitPanel.diff",
-  gitPanelApply: "gitPanel.apply",
   vcsRefreshStatus: "vcs.refreshStatus",
   vcsListRefs: "vcs.listRefs",
   vcsCreateWorktree: "vcs.createWorktree",
@@ -696,8 +616,6 @@ export const WS_METHODS = {
   gitRunStackedAction: "git.runStackedAction",
   gitResolvePullRequest: "git.resolvePullRequest",
   gitPreparePullRequestThread: "git.preparePullRequestThread",
-  gitRemoteAuthResume: "git.remoteAuth.resume",
-  gitRemoteAuthCancel: "git.remoteAuth.cancel",
 
   reviewGetBranchCommits: "review.getBranchCommits",
   reviewGetDiffPreview: "review.getDiffPreview",
@@ -792,18 +710,12 @@ export const WS_METHODS = {
   serverSignalProcess: "server.signalProcess",
   serverReportClientActivity: "server.reportClientActivity",
   serverGetUsageSummary: "server.getUsageSummary",
-  serverReadMagpieGlmQuota: "server.readMagpieGlmQuota",
   serverRefreshUsageRates: "server.refreshUsageRates",
 
   workflowsSubscribe: "workflows.subscribe",
   workflowsCounts: "workflows.counts",
   workflowsGet: "workflows.get",
   workflowsAbout: "workflows.about",
-  workflowsStart: "workflows.start",
-  workflowsSignal: "workflows.signal",
-  workflowsStored: "workflows.stored",
-  workflowsStoreSet: "workflows.storeSet",
-  workflowsStoreDelete: "workflows.storeDelete",
   workflowsAnswer: "workflows.answer",
   workflowsResume: "workflows.resume",
   workflowsCancel: "workflows.cancel",
@@ -1457,12 +1369,6 @@ const WsServerGetUsageSummaryRpc = Rpc.make(WS_METHODS.serverGetUsageSummary, {
   payload: UsageSummaryInput,
   success: UsageSummary,
   error: Schema.Union([EnvironmentAuthorizationError, UsageReadError]),
-});
-
-const WsServerReadMagpieGlmQuotaRpc = Rpc.make(WS_METHODS.serverReadMagpieGlmQuota, {
-  payload: MagpieGlmQuotaInput,
-  success: MagpieGlmQuota,
-  error: EnvironmentAuthorizationError,
 });
 
 const WsServerRefreshUsageRatesRpc = Rpc.make(WS_METHODS.serverRefreshUsageRates, {
@@ -2197,29 +2103,6 @@ const WsSubscribeVcsStatusRpc = Rpc.make(WS_METHODS.subscribeVcsStatus, {
   stream: true,
 });
 
-const GitPanelRpcError = Schema.Union([GitCommandError, EnvironmentAuthorizationError]);
-
-const WsGitPanelInspectRpc = Rpc.make(WS_METHODS.gitPanelInspect, {
-  payload: GitPanelTarget,
-  success: GitPanelSnapshot,
-  error: GitPanelRpcError,
-});
-const WsGitPanelLogRpc = Rpc.make(WS_METHODS.gitPanelLog, {
-  payload: GitPanelLogInput,
-  success: GitPanelLog,
-  error: GitPanelRpcError,
-});
-const WsGitPanelDiffRpc = Rpc.make(WS_METHODS.gitPanelDiff, {
-  payload: GitPanelDiffInput,
-  success: GitPanelDiff,
-  error: GitPanelRpcError,
-});
-const WsGitPanelApplyRpc = Rpc.make(WS_METHODS.gitPanelApply, {
-  payload: GitPanelApplyInput,
-  success: GitPanelApplyResult,
-  error: GitPanelRpcError,
-});
-
 const WsVcsPullRpc = Rpc.make(WS_METHODS.vcsPull, {
   payload: VcsPullInput,
   success: VcsPullResult,
@@ -2267,22 +2150,6 @@ const WsGitPreparePullRequestThreadRpc = Rpc.make(WS_METHODS.gitPreparePullReque
   payload: GitPreparePullRequestThreadInput,
   success: GitPreparePullRequestThreadResult,
   error: Schema.Union([GitManagerServiceError, EnvironmentAuthorizationError]),
-});
-
-const WsGitRemoteAuthResumeRpc = Rpc.make(WS_METHODS.gitRemoteAuthResume, {
-  payload: GitRemoteAuthResumeInput,
-  success: GitRemoteAuthResumeResult,
-  error: Schema.Union([
-    GitManagerServiceError,
-    GitRemoteAuthPermitError,
-    EnvironmentAuthorizationError,
-  ]),
-});
-
-const WsGitRemoteAuthCancelRpc = Rpc.make(WS_METHODS.gitRemoteAuthCancel, {
-  payload: GitRemoteAuthCancelInput,
-  success: GitRemoteAuthCancelResult,
-  error: Schema.Union([GitRemoteAuthPermitError, EnvironmentAuthorizationError]),
 });
 
 const WsVcsListRefsRpc = Rpc.make(WS_METHODS.vcsListRefs, {
@@ -2784,36 +2651,6 @@ const WsWorkflowsAboutRpc = Rpc.make(WS_METHODS.workflowsAbout, {
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
 });
 
-const WsWorkflowsStartRpc = Rpc.make(WS_METHODS.workflowsStart, {
-  payload: WorkflowStartInput,
-  success: WorkflowStartResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsSignalRpc = Rpc.make(WS_METHODS.workflowsSignal, {
-  payload: WorkflowInterjectSignalInput,
-  success: WorkflowInterjectSignalResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsStoredRpc = Rpc.make(WS_METHODS.workflowsStored, {
-  payload: WorkflowStoreListInput,
-  success: WorkflowStoreListResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsStoreSetRpc = Rpc.make(WS_METHODS.workflowsStoreSet, {
-  payload: WorkflowStoreSetInput,
-  success: WorkflowStoreSetResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
-const WsWorkflowsStoreDeleteRpc = Rpc.make(WS_METHODS.workflowsStoreDelete, {
-  payload: WorkflowStoreDeleteInput,
-  success: WorkflowStoreDeleteResult,
-  error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
-});
-
 const WsWorkflowsAnswerRpc = Rpc.make(WS_METHODS.workflowsAnswer, {
   payload: WorkflowAnswerInput,
   error: Schema.Union([WorkflowRequestError, EnvironmentAuthorizationError]),
@@ -2960,110 +2797,12 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
   stream: true,
 });
 
-const ProjectMemoryRpcError = Schema.Union([ProjectMemoryError, EnvironmentAuthorizationError]);
-
-const ModelPartnerControlRpcError = Schema.Union([
-  ModelPartnerControlError,
-  EnvironmentAuthorizationError,
-]);
-
-const WsModelPartnerGetControlRpc = Rpc.make(WS_METHODS.modelPartnerGetControl, {
-  payload: ModelPartnerGetControlInput,
-  success: ModelPartnerGetControlResult,
-  error: ModelPartnerControlRpcError,
-});
-
-const WsModelPartnerInterveneRpc = Rpc.make(WS_METHODS.modelPartnerIntervene, {
-  payload: ModelPartnerInterveneInput,
-  success: ModelPartnerInterveneResult,
-  error: ModelPartnerControlRpcError,
-});
-
-const WsModelPartnerGetReportSummaryRpc = Rpc.make(WS_METHODS.modelPartnerGetReportSummary, {
-  payload: ModelPartnerReportSummaryInput,
-  success: ModelPartnerReportSummaryResult,
-  error: ModelPartnerControlRpcError,
-});
-
-const WsProjectMemoryGetSummaryRpc = Rpc.make(WS_METHODS.projectMemoryGetSummary, {
-  payload: ProjectMemoryGetSummaryInput,
-  success: ProjectMemorySummary,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryListEntriesRpc = Rpc.make(WS_METHODS.projectMemoryListEntries, {
-  payload: ProjectMemoryListEntriesInput,
-  success: ProjectMemoryListEntriesResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryGetFrozenSnapshotRpc = Rpc.make(WS_METHODS.projectMemoryGetFrozenSnapshot, {
-  payload: ProjectMemoryGetFrozenSnapshotInput,
-  success: ProjectMemoryGetFrozenSnapshotResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemorySetModeRpc = Rpc.make(WS_METHODS.projectMemorySetMode, {
-  payload: ProjectMemorySetModeInput,
-  success: ProjectMemorySetModeResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryArchiveEntryRpc = Rpc.make(WS_METHODS.projectMemoryArchiveEntry, {
-  payload: ProjectMemoryArchiveEntryInput,
-  success: ProjectMemoryArchiveEntryResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryRestoreEntryRpc = Rpc.make(WS_METHODS.projectMemoryRestoreEntry, {
-  payload: ProjectMemoryRestoreEntryInput,
-  success: ProjectMemoryRestoreEntryResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryClearRpc = Rpc.make(WS_METHODS.projectMemoryClear, {
-  payload: ProjectMemoryClearInput,
-  success: ProjectMemoryClearResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryRestoreClearedRpc = Rpc.make(WS_METHODS.projectMemoryRestoreCleared, {
-  payload: ProjectMemoryRestoreClearedInput,
-  success: ProjectMemoryRestoreClearedResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryPurgeRpc = Rpc.make(WS_METHODS.projectMemoryPurge, {
-  payload: ProjectMemoryPurgeInput,
-  success: ProjectMemoryPurgeResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryExportMarkdownRpc = Rpc.make(WS_METHODS.projectMemoryExportMarkdown, {
-  payload: ProjectMemoryExportMarkdownInput,
-  success: ProjectMemoryExportMarkdownResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemoryImportMarkdownRpc = Rpc.make(WS_METHODS.projectMemoryImportMarkdown, {
-  payload: ProjectMemoryImportMarkdownInput,
-  success: ProjectMemoryImportMarkdownResult,
-  error: ProjectMemoryRpcError,
-});
-
-const WsProjectMemorySubscribeEventsRpc = Rpc.make(WS_METHODS.projectMemorySubscribeEvents, {
-  payload: ProjectMemorySubscribeEventsInput,
-  success: ProjectMemoryEvent,
-  error: ProjectMemoryRpcError,
-  stream: true,
-});
-
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
 ) {}
 
-export const WsRpcGroup = RpcGroup.make(
+const UpstreamWsRpcGroup = RpcGroup.make(
   WsIssuesListRpc,
   WsIssuesSummariesRpc,
   WsIssuesDetailRpc,
@@ -3153,18 +2892,12 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,
-  WsServerReadMagpieGlmQuotaRpc,
   WsServerRefreshUsageRatesRpc,
   WsServerSignalProcessRpc,
   WsWorkflowsSubscribeRpc,
   WsWorkflowsCountsRpc,
   WsWorkflowsGetRpc,
   WsWorkflowsAboutRpc,
-  WsWorkflowsStartRpc,
-  WsWorkflowsSignalRpc,
-  WsWorkflowsStoredRpc,
-  WsWorkflowsStoreSetRpc,
-  WsWorkflowsStoreDeleteRpc,
   WsWorkflowsAnswerRpc,
   WsWorkflowsResumeRpc,
   WsWorkflowsCancelRpc,
@@ -3249,21 +2982,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsThreadsMoveWorkspaceRpc,
   WsProjectsWriteFileRpc,
   WsProjectsMutateRpc,
-  WsModelPartnerGetControlRpc,
-  WsModelPartnerGetReportSummaryRpc,
-  WsModelPartnerInterveneRpc,
-  WsProjectMemoryGetSummaryRpc,
-  WsProjectMemoryListEntriesRpc,
-  WsProjectMemoryGetFrozenSnapshotRpc,
-  WsProjectMemorySetModeRpc,
-  WsProjectMemoryArchiveEntryRpc,
-  WsProjectMemoryRestoreEntryRpc,
-  WsProjectMemoryClearRpc,
-  WsProjectMemoryRestoreClearedRpc,
-  WsProjectMemoryPurgeRpc,
-  WsProjectMemoryExportMarkdownRpc,
-  WsProjectMemoryImportMarkdownRpc,
-  WsProjectMemorySubscribeEventsRpc,
   WsShellOpenInEditorRpc,
   WsFilesystemBrowseRpc,
   WsWorkspaceListFoldersRpc,
@@ -3297,16 +3015,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeWorktreeSetupRpc,
   WsWorktreeSetupCancelRpc,
   WsVcsPullRpc,
-  WsGitPanelInspectRpc,
-  WsGitPanelLogRpc,
-  WsGitPanelDiffRpc,
-  WsGitPanelApplyRpc,
   WsVcsRefreshStatusRpc,
   WsGitRunStackedActionRpc,
   WsGitResolvePullRequestRpc,
   WsGitPreparePullRequestThreadRpc,
-  WsGitRemoteAuthResumeRpc,
-  WsGitRemoteAuthCancelRpc,
   WsVcsListRefsRpc,
   WsVcsCreateWorktreeRpc,
   WsVcsRemoveWorktreeRpc,
@@ -3374,4 +3086,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
-).middleware(RpcScopeAuthorization);
+);
+
+export const WsRpcGroup =
+  UpstreamWsRpcGroup.merge(ForkWsRpcGroup).middleware(RpcScopeAuthorization);

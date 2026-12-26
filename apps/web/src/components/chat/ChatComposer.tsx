@@ -37,11 +37,7 @@ import {
   useQuestionAttachmentPreparation,
 } from "../../questionAttachments";
 import type { AssistantCitation } from "@t3tools/contracts/assistantCitations";
-import {
-  AuthOrchestrationOperateScope,
-  AuthProvidersManageScope,
-  AuthSettingsWriteScope,
-} from "@t3tools/contracts/auth";
+import { AuthOrchestrationOperateScope, AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type {
   EnvironmentId,
   ProjectId,
@@ -76,11 +72,6 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
-import type { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
-import {
-  DEFAULT_SAFE_DATA_SETTINGS,
-  isProtectedSpreadsheetFile,
-} from "@t3tools/contracts/safeData";
 import type {
   EnvironmentConnectionPresentation,
   IndirectUploadRoute,
@@ -325,10 +316,23 @@ import { ComposerPromptLengthValidation } from "./ComposerPromptLengthValidation
 import { notifyIfDraftWorkPending, pendingDraftWork } from "./pendingDraftWork";
 import { importComposerThreadAttachment } from "./composerThreadImport";
 import { observeResize } from "~/lib/observeResize";
-import { intakeSafeSpreadsheets, reportAtFileSpreadsheetBlocked } from "~/safe-xlsx/intake";
-import { SafeDatasetChips } from "~/safe-xlsx/SafeDatasetChips";
-import { SafeRecordsFooterButton, SafeSpreadsheetButton } from "~/safe-xlsx/SafeSpreadsheetButton";
-import { useSafeDatasetStore, type StagedSafeDataset } from "~/safe-xlsx/store";
+import type { ThreadModelPartnerBinding } from "@t3tools/contracts/modelPartner";
+import {
+  DEFAULT_SAFE_DATA_SETTINGS,
+  isProtectedSpreadsheetFile,
+} from "@t3tools/contracts/safeData";
+import { parsePartnerSlashCommand } from "@t3tools/client-runtime/state/models";
+import { reportAtFileSpreadsheetBlocked } from "~/safe-xlsx/intake";
+import { useSafeDatasetStore } from "~/safe-xlsx/store";
+import { composerModelPartnerBannerItems } from "./composerModelPartnerBanner";
+import { partnerSlashCommandOfPrompt, resolvePartnerSlashAction } from "./modelPartner.logic";
+import { useChatComposerModelPartner } from "../../fork/chat/useChatComposerModelPartner";
+import {
+  ChatComposerFooterActions,
+  ChatComposerSafeDataChips,
+  EMPTY_SAFE_DATASETS,
+} from "../../fork/chat/ChatComposerForkControls";
+import { createComposerSurfaceBinder } from "../../fork/chat/composerQuotaSurfaceBinding";
 
 const isEnvironmentRequestInvalidError = Schema.is(EnvironmentRequestInvalidError);
 import { toastManager } from "../ui/toast";
@@ -384,8 +388,6 @@ import {
   useSoftwareKeyboardOpen,
 } from "../../hooks/useSoftwareKeyboardOpen";
 import { useStableCallback } from "../../hooks/useStableCallback";
-import { ComposerContextMeter } from "../../custom-dock/composer-context/ComposerContextMeter";
-import { publishComposerQuotaSelection } from "../../custom-dock/host/composerQuotaSelection";
 import type { TimelineScrollKey } from "./pageScrollController";
 import { usePanelAnimationSettings } from "../../panelAnimations";
 import { readHostEnvironmentId } from "../../state/primaryEnvironment";
@@ -409,14 +411,6 @@ import {
   useProviderRuntimeModeLimits,
 } from "../../state/runtimeModeLimits";
 import { useComposerProviderModel } from "./useComposerProviderModel";
-import { useComposerModelPartner } from "./useComposerModelPartner";
-import { composerModelPartnerBannerItems } from "./composerModelPartnerBanner";
-import { parsePartnerSlashCommand } from "@t3tools/client-runtime/state/models";
-import {
-  partnerSlashCommandOfPrompt,
-  resolvePartnerSlashAction,
-  threadCanRunModelPartner,
-} from "./modelPartner.logic";
 import { useComposerImageGroups } from "./useComposerImageGroups";
 import { type QueuedMessageStashMove, useComposerStash } from "./useComposerStash";
 import { useComposerContextImport } from "./useComposerContextImport";
@@ -707,7 +701,6 @@ const LazyComposerAddProviderDialog = lazy(() =>
 
 const NO_PROVIDER_SKILLS: ServerProvider["skills"] = [];
 const NO_PROVIDER_SLASH_COMMANDS: ServerProvider["slashCommands"] = [];
-const EMPTY_SAFE_DATASETS: ReadonlyArray<StagedSafeDataset> = [];
 
 // Component-local cursor clamp cache: avoids re-tokenizing unchanged prompts on caret moves
 // and reuses already-bounded selections emitted by the Tiptap editor on edits.
@@ -1354,7 +1347,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         : undefined))
     : undefined;
   const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
-  const canEditModelPartners = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   // One object per open, so a late close from an earlier wizard cannot clear a newer one.
   const [addProviderRequest, setAddProviderRequest] = useState<{
     environmentId: EnvironmentId;
@@ -1482,24 +1474,21 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const [isDragOverComposer, setIsDragOverComposer] = useState(false);
   const [isComposerPrimaryActionsCompact, setIsComposerPrimaryActionsCompact] = useState(false);
   const [isComposerModelPickerOpen, setIsComposerModelPickerOpen] = useState(false);
-  const [isComposerModelPartnerOpen, setIsComposerModelPartnerOpen] = useState(false);
-  const modelPartnerCatalog = {
-    instanceEntries: providerInstanceEntries,
-    modelOptionsByInstance,
-  };
-  const composerModelPartner = useComposerModelPartner({
+  const {
+    composerModelPartner,
+    isComposerModelPartnerOpen,
+    setIsComposerModelPartnerOpen,
+    canEditModelPartners,
+  } = useChatComposerModelPartner({
     environmentId,
     composerDraftTarget,
     activeThread,
     projectId: props.activeProjectId,
     settings,
-    catalog: modelPartnerCatalog,
+    providerInstanceEntries,
+    modelOptionsByInstance,
     leadSelection: selectedModelSelection,
-    canSelect:
-      canOperateThread &&
-      threadCanRunModelPartner(activeThread) &&
-      multipleModelSelections === null &&
-      !isEditingQueuedMessage,
+    canPickPartner: canOperateThread && multipleModelSelections === null && !isEditingQueuedMessage,
   });
   const isMobileViewport = useMediaQuery("max-sm");
   const isSoftwareKeyboardOpen = useSoftwareKeyboardOpen();
@@ -1543,22 +1532,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
 
   const backgroundThread = use(BackgroundThreadContext);
   const hiddenThread = use(HiddenThreadContext);
-  const quotaThreadId = routeThreadRef.threadId;
-  const publishQuota = props.publishRightRailQuotaSelection === true && !hiddenThread;
-  const bindComposerSurface = (node: HTMLDivElement | null) => {
-    composerSurfaceRef.current = node;
-    if (node === null) return;
-    const unpublish = publishQuota
-      ? publishComposerQuotaSelection(
-          { environmentId, threadId: quotaThreadId },
-          { instanceId: selectedInstanceId, model: selectedModel },
-        )
-      : undefined;
-    return () => {
-      composerSurfaceRef.current = null;
-      unpublish?.();
-    };
-  };
+  const bindComposerSurface = createComposerSurfaceBinder({
+    surfaceRef: composerSurfaceRef,
+    publishQuota: props.publishRightRailQuotaSelection === true && !hiddenThread,
+    environmentId,
+    threadId: routeThreadRef.threadId,
+    instanceId: selectedInstanceId,
+    model: selectedModel,
+  });
   // The window that shows this composer: a thread pop-out's keys and focus are its own.
   const view = useOwnerWindow();
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to keydown, window blur and the desktop paste-as-text event to arm plain-text paste
@@ -1615,8 +1596,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const stagedSafeDatasets = useSafeDatasetStore(
     (state) => state.datasetsByTargetKey[attachmentTargetKey] ?? EMPTY_SAFE_DATASETS,
   );
-  const [isSafeDatasetUploading, setIsSafeDatasetUploading] = useState(false);
-
   const composerSendState = deriveComposerSendState({
     prompt,
     imageCount: composerImages.length + composerFiles.length,
@@ -4070,27 +4049,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     );
   };
 
-  const handleSafeSpreadsheetPick = (files: File[]) => {
-    if (!activeThreadId || isSafeDatasetUploading) return;
-    setIsSafeDatasetUploading(true);
-    void intakeSafeSpreadsheets({
-      environmentId,
-      targetKey: attachmentTargetKey,
-      files,
-      safeData: safeDataSettings,
-      surface: "safe-button",
-    })
-      .then((result) => {
-        if (result.errorMessage) {
-          setThreadError(activeThreadId, result.errorMessage);
-        }
-      })
-      .finally(() => {
-        setIsSafeDatasetUploading(false);
-        focusComposer();
-      });
-  };
-
   const onComposerCommandKeyStable = useStableCallback(onComposerCommandKey);
   const isPathQueryActiveStable = useStableCallback(
     () => resolveActiveComposerTrigger().trigger?.kind === "path",
@@ -5489,13 +5447,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {composerAttachmentFileList}
               </div>
 
-              {safeDataSettings.enabled ? (
-                <SafeDatasetChips
-                  environmentId={environmentId}
-                  targetKey={attachmentTargetKey}
-                  datasets={stagedSafeDatasets}
-                />
-              ) : null}
+              <ChatComposerSafeDataChips
+                enabled={safeDataSettings.enabled}
+                environmentId={environmentId}
+                targetKey={attachmentTargetKey}
+                datasets={stagedSafeDatasets}
+              />
 
               <div
                 className={cn(
@@ -5664,27 +5621,26 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                     "hidden sm:flex",
                 )}
               >
-                <div className="me-2 flex shrink-0 items-center gap-0.5">
-                  {composerAttachButton}
-                  {safeDataSettings.enabled && !activePendingProgress ? (
-                    <SafeSpreadsheetButton
-                      disabled={!canOperateThread}
-                      busy={isSafeDatasetUploading}
-                      onPickFiles={handleSafeSpreadsheetPick}
-                    />
-                  ) : null}
-                  {safeDataSettings.enabled ? (
-                    <SafeRecordsFooterButton environmentId={environmentId} />
-                  ) : null}
-                  <ComposerContextMeter
-                    key={scopedThreadKey(routeThreadRef)}
-                    scope={routeKind === "server" && !freshSessionArmed ? routeThreadRef : null}
-                    canCompact={canOperateThread && canCompactThreadContext}
-                    modelSelection={selectedModelSelection}
-                    providers={providerStatuses}
-                    onCompact={compactThreadContextStable}
-                  />
-                </div>
+                <ChatComposerFooterActions
+                  attachButton={composerAttachButton}
+                  safeDataEnabled={safeDataSettings.enabled}
+                  showSafeSpreadsheetButton={
+                    safeDataSettings.enabled && activePendingProgress === null
+                  }
+                  safeSpreadsheetDisabled={!canOperateThread}
+                  environmentId={environmentId}
+                  activeThreadId={activeThreadId}
+                  targetKey={attachmentTargetKey}
+                  safeData={safeDataSettings}
+                  onThreadError={setThreadError}
+                  onFocusComposer={focusComposer}
+                  meterKey={scopedThreadKey(routeThreadRef)}
+                  meterScope={routeKind === "server" && !freshSessionArmed ? routeThreadRef : null}
+                  canCompact={canOperateThread && canCompactThreadContext}
+                  modelSelection={selectedModelSelection}
+                  providers={providerStatuses}
+                  onCompact={compactThreadContextStable}
+                />
                 {keys.length > 0 ? (
                   <Button
                     type="button"

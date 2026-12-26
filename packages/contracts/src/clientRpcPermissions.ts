@@ -1,9 +1,5 @@
 import * as Schema from "effect/Schema";
-import {
-  GitPreparePullRequestThreadInput,
-  GitRemoteAuthResumeInput,
-  GitRunStackedActionInput,
-} from "./git.ts";
+import { GitPreparePullRequestThreadInput, GitRunStackedActionInput } from "./git.ts";
 import {
   AuthAccessWriteScope,
   AuthEnvironmentMaintainScope,
@@ -18,9 +14,12 @@ import {
   mcpClientScopes,
 } from "./auth.ts";
 import { PeerLinkLinkPairingInput } from "./peerLink.ts";
-import { ProjectMemoryExportMarkdownInput } from "./projectMemory.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS } from "./rpc.ts";
+import {
+  FORK_CLIENT_GUARDED_RPC_SCOPES,
+  forkClientRpcRequiredScopes,
+} from "./fork/clientRpcPermissions.ts";
 
 /** Incremental client enforcement; the server still authorizes every request. */
 export const CLIENT_GUARDED_RPC_SCOPES = {
@@ -45,7 +44,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   // Listing models spends the stored API key, so only those who can choose a model may.
   [WS_METHODS.serverListTextGeneratorModels]: AuthSettingsWriteScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationReadScope,
-  [WS_METHODS.serverReadMagpieGlmQuota]: AuthProvidersManageScope,
   [WS_METHODS.pullRequestsRunAction]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsUpdate]: AuthSourceControlWriteScope,
   [WS_METHODS.pullRequestsComment]: AuthSourceControlWriteScope,
@@ -81,10 +79,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectCloneRetry]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsPull]: AuthSourceControlWriteScope,
   [WS_METHODS.gitRunStackedAction]: AuthSourceControlWriteScope,
-  [WS_METHODS.gitPanelApply]: AuthSourceControlWriteScope,
   [WS_METHODS.gitPreparePullRequestThread]: AuthSourceControlWriteScope,
-  [WS_METHODS.gitRemoteAuthResume]: AuthSourceControlWriteScope,
-  [WS_METHODS.gitRemoteAuthCancel]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsCreateWorktree]: AuthSourceControlWriteScope,
   [WS_METHODS.vcsRemoveWorktree]: AuthSourceControlWriteScope,
   [WS_METHODS.workspaceAddTaskFolderRepository]: AuthSourceControlWriteScope,
@@ -105,11 +100,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.scheduledTasksRotateWebhookToken]: AuthOrchestrationOperateScope,
   [ORCHESTRATION_V2_WS_METHODS.stopWorkflow]: AuthOrchestrationOperateScope,
   // An answer, a resume and a cancel each decide what a run's agents do next.
-  [WS_METHODS.workflowsStart]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workflowsSignal]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workflowsStored]: AuthOrchestrationReadScope,
-  [WS_METHODS.workflowsStoreSet]: AuthOrchestrationOperateScope,
-  [WS_METHODS.workflowsStoreDelete]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsAnswer]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsResume]: AuthOrchestrationOperateScope,
   [WS_METHODS.workflowsCancel]: AuthOrchestrationOperateScope,
@@ -132,29 +122,13 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.threadHandoffAdopt]: AuthOrchestrationOperateScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
-  [WS_METHODS.projectMemoryGetSummary]: AuthOrchestrationReadScope,
-  [WS_METHODS.projectMemoryListEntries]: AuthOrchestrationReadScope,
-  [WS_METHODS.projectMemoryGetFrozenSnapshot]: AuthOrchestrationReadScope,
-  [WS_METHODS.projectMemorySetMode]: AuthSettingsWriteScope,
-  [WS_METHODS.projectMemoryArchiveEntry]: AuthOrchestrationOperateScope,
-  [WS_METHODS.projectMemoryRestoreEntry]: AuthOrchestrationOperateScope,
-  [WS_METHODS.projectMemoryClear]: AuthOrchestrationOperateScope,
-  [WS_METHODS.projectMemoryRestoreCleared]: AuthOrchestrationOperateScope,
-  [WS_METHODS.projectMemoryPurge]: AuthOrchestrationOperateScope,
-  [WS_METHODS.projectMemoryExportMarkdown]: AuthOrchestrationReadScope,
-  [WS_METHODS.projectMemoryImportMarkdown]: AuthOrchestrationOperateScope,
-  [WS_METHODS.projectMemorySubscribeEvents]: AuthOrchestrationReadScope,
-  [WS_METHODS.modelPartnerGetControl]: AuthOrchestrationReadScope,
-  [WS_METHODS.modelPartnerGetReportSummary]: AuthOrchestrationReadScope,
-  [WS_METHODS.modelPartnerIntervene]: AuthOrchestrationOperateScope,
+  ...FORK_CLIENT_GUARDED_RPC_SCOPES,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 
 const decodePrepareThread = Schema.decodeUnknownSync(GitPreparePullRequestThreadInput);
 const decodeStackedAction = Schema.decodeUnknownSync(GitRunStackedActionInput);
-const decodeRemoteAuthResume = Schema.decodeUnknownSync(Schema.toType(GitRemoteAuthResumeInput));
 const decodeLinkPairing = Schema.decodeUnknownSync(PeerLinkLinkPairingInput);
-const decodeProjectMemoryExport = Schema.decodeUnknownSync(ProjectMemoryExportMarkdownInput);
 
 export function clientRpcRequiredScopes(
   method: string,
@@ -164,12 +138,6 @@ export function clientRpcRequiredScopes(
     const payload = decodePrepareThread(input);
     if (payload.mode === "worktree" && payload.threadId !== undefined)
       return [AuthSourceControlWriteScope, AuthOrchestrationOperateScope];
-  }
-  if (method === WS_METHODS.gitRemoteAuthResume && input !== undefined) {
-    const payload = decodeRemoteAuthResume(input);
-    if (payload.remember === true) {
-      return [AuthSourceControlWriteScope, AuthSettingsWriteScope];
-    }
   }
   if (method === WS_METHODS.gitRunStackedAction && input !== undefined) {
     const payload = decodeStackedAction(input);
@@ -191,12 +159,8 @@ export function clientRpcRequiredScopes(
   if (method === WS_METHODS.serverCheckSecretSource) {
     return [AuthSettingsWriteScope, AuthProvidersManageScope];
   }
-  if (method === WS_METHODS.projectMemoryExportMarkdown && input !== undefined) {
-    const payload = decodeProjectMemoryExport(input);
-    if (payload.writeManagedFile === true) {
-      return [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
-    }
-  }
+  const forkScopes = forkClientRpcRequiredScopes(method, input);
+  if (forkScopes !== undefined) return forkScopes;
   return Object.hasOwn(CLIENT_GUARDED_RPC_SCOPES, method)
     ? [CLIENT_GUARDED_RPC_SCOPES[method as ClientGuardedRpcTag]]
     : [];

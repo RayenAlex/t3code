@@ -8,8 +8,6 @@ import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeURL from "node:url";
 
-import { sha256 } from "@noble/hashes/sha2";
-import { bytesToHex } from "@noble/hashes/utils";
 import type {
   WorkflowDefinitionChangeResult,
   WorkflowDefinitionFiles,
@@ -36,15 +34,15 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { watchDirectoryPath } from "../watchDirectoryReplacements.ts";
-import {
-  engineTag,
-  text,
-  WORKFLOW_VERSION_DRIFT_CODE,
-  type WorkflowDefinition,
-} from "./workflow.ts";
+import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
 import type * as WorkflowEngine from "./WorkflowEngine.ts";
 import * as WorkflowAgentThreads from "./WorkflowAgentThreads.ts";
 import * as WorkflowForge from "./WorkflowForge.ts";
+import {
+  chiefStewardSaveGuardProblem,
+  chiefStewardVersionDowngradeProblem,
+  workflowDriftProblems,
+} from "./WorkflowRuntime.forkHelpers.ts";
 import * as Workflows from "./Workflows.ts";
 
 /** A folder of definition files, or one file, in place of the folder in the T3 home. */
@@ -60,13 +58,6 @@ const LIST_RETRY = "30 seconds";
 // A leading dot is how a file is kept out: a draft being checked, an editor's swap file.
 // One name in the folder, never a path: the name is also the key a save and a removal go by.
 const DEFINITION_FILE = /^[A-Za-z0-9_][\w.-]*\.(ts|mts|js|mjs)$/;
-const CHIEF_STEWARD_TEMPLATE_REVISION = /\bCHIEF_STEWARD_TEMPLATE_REVISION\s*=\s*(\d+)\b/;
-const chiefStewardTemplateRevision = (source: string): number => {
-  const match = CHIEF_STEWARD_TEMPLATE_REVISION.exec(source);
-  if (match === null) return 0;
-  const parsed = Number.parseInt(match[1] ?? "0", 10);
-  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
-};
 const NAMING =
   "Name the file with letters, digits, dashes, underscores and dots, ending in .ts: for example release.ts.";
 
@@ -313,33 +304,15 @@ const definitionProblems = (
   readonly clash: boolean;
 }> => {
   const where = new Map<string, Array<string>>();
-  const nextDigest = new Map<string, string>();
   for (const file of files) {
     for (const definition of file.definitions) {
-      const tag = engineTag(definition);
-      where.set(tag, [...(where.get(tag) ?? []), file.name]);
-      nextDigest.set(tag, definition.digest);
-    }
-  }
-  const beforeDigest = new Map<string, string>();
-  for (const definitions of before.values()) {
-    for (const definition of definitions) {
-      beforeDigest.set(engineTag(definition), definition.digest);
+      where.set(engineTag(definition), [...(where.get(engineTag(definition)) ?? []), file.name]);
     }
   }
   const waiting = new Map<string, number>();
-  const drifted = new Map<string, number>();
   for (const run of unfinished) {
     const tag = engineTag({ name: run.workflow, version: run.version });
-    if (!where.has(tag)) {
-      waiting.set(tag, (waiting.get(tag) ?? 0) + 1);
-    } else if (
-      beforeDigest.has(tag) &&
-      nextDigest.get(tag) !== undefined &&
-      beforeDigest.get(tag) !== nextDigest.get(tag)
-    ) {
-      drifted.set(tag, (drifted.get(tag) ?? 0) + 1);
-    }
+    if (!where.has(tag)) waiting.set(tag, (waiting.get(tag) ?? 0) + 1);
   }
   return [
     ...[...where]
@@ -362,13 +335,7 @@ const definitionProblems = (
         .map(([name]) => name),
       clash: false,
     })),
-    ...[...drifted].map(([tag, runs]) => ({
-      problem: {
-        message: `${WORKFLOW_VERSION_DRIFT_CODE}: ${tag} changed while ${runs} of its runs ${runs === 1 ? "has" : "have"} not ended. Keep ${tag} unchanged and register a new version instead.`,
-      },
-      files: [...new Set(where.get(tag) ?? [])],
-      clash: false,
-    })),
+    ...workflowDriftProblems(files, unfinished, before, where),
   ];
 };
 
@@ -881,74 +848,20 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     if (!("definitions" in checked)) return refusal([checked.problem]);
     const definitions = checked.definitions;
     const previous = good.get(name) ?? [];
-    for (const definition of previous) {
-      if (
-        definition.name === "chief-steward" &&
-        !definitions.some(
-          (next) => next.name === definition.name && next.version >= definition.version,
-        )
-      ) {
-        return refusal([
-          {
-            file: name,
-            message: `Cannot downgrade ${engineTag(definition)}. Update your client first.`,
-          },
-        ]);
-      }
-    }
+    const versionDowngrade = chiefStewardVersionDowngradeProblem(name, previous, definitions);
+    if (versionDowngrade !== undefined) return refusal([versionDowngrade]);
     const problems = yield* wouldBreak((files) => files.set(name, definitions));
     if (problems.length > 0) return refusal(problems);
-    const currentFile = yield* fileSystem.readFile(file).pipe(
-      Effect.map((contents) => ({
-        sha256: bytesToHex(sha256(contents)),
-        source: new TextDecoder().decode(contents),
-      })),
-      Effect.catchIf(
-        (error) => error.reason._tag === "NotFound",
-        () => Effect.succeed(null),
-      ),
-      Effect.result,
-    );
-    const previousChiefVersions = previous
-      .filter((definition) => definition.name === "chief-steward")
-      .map((definition) => definition.version);
-    const incomingChiefVersions = definitions
-      .filter((definition) => definition.name === "chief-steward")
-      .map((definition) => definition.version);
-    if (
-      previousChiefVersions.length > 0 &&
-      incomingChiefVersions.length > 0 &&
-      currentFile._tag === "Success" &&
-      currentFile.success !== null
-    ) {
-      const previousMax = Math.max(...previousChiefVersions);
-      const incomingMax = Math.max(...incomingChiefVersions);
-      if (incomingMax === previousMax) {
-        const previousRevision = chiefStewardTemplateRevision(currentFile.success.source);
-        const incomingRevision = chiefStewardTemplateRevision(source);
-        if (incomingRevision < previousRevision) {
-          return refusal([
-            {
-              file: name,
-              message: `Cannot downgrade chief-steward@${previousMax} (revision ${previousRevision} -> ${incomingRevision}). Update your client first.`,
-            },
-          ]);
-        }
-      }
-    }
-    if (expectedSourceSha256 !== undefined) {
-      if (
-        currentFile._tag === "Failure" ||
-        (currentFile.success?.sha256 ?? null) !== expectedSourceSha256
-      ) {
-        return refusal([
-          {
-            file: name,
-            message: "The workflow file changed. Check for updates again before saving.",
-          },
-        ]);
-      }
-    }
+    const guardProblem = yield* chiefStewardSaveGuardProblem({
+      fileSystem,
+      file,
+      name,
+      source,
+      previous,
+      definitions,
+      expectedSourceSha256,
+    });
+    if (guardProblem !== undefined) return refusal([guardProblem]);
     const written = yield* fileSystem.writeFileString(file, source).pipe(Effect.result);
     if (written._tag === "Failure") {
       return refusal([{ message: `Could not write ${file}: ${text(written.failure)}` }]);

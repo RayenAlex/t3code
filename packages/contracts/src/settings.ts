@@ -16,8 +16,6 @@ import * as Struct from "effect/Struct";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
   EnvironmentId,
-  ForwardCompatibleArray,
-  ForwardCompatibleDefault,
   ForwardCompatibleNullable,
   CliArgsString,
   ForwardCompatibleOptional,
@@ -30,9 +28,7 @@ import {
 } from "./baseSchemas.ts";
 import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
-import { magpieGatewayOrigin } from "./magpieGlmQuota.ts";
 import { UsageModelFilter } from "./usage.ts";
-import { SafeDataSettings, SafeDataSettingsPatch } from "./safeData.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import {
@@ -50,8 +46,6 @@ import {
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
-import { DEFAULT_PROJECT_MEMORY_MODE, ProjectMemoryMode } from "./projectMemory.ts";
-import { DEFAULT_USER_MEMORY_MODE, UserMemoryMode } from "./userMemory.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
 import {
@@ -88,7 +82,17 @@ import {
   McpServerProjectOverrides,
   McpServers,
 } from "./agentTools.ts";
-import { ModelPartnerPreset, ModelPartnerPresetId } from "./modelPartner.ts";
+import {
+  FORK_ANTIGRAVITY_SETTINGS_ORDER,
+  FORK_DEFAULT_DISABLED_PROVIDER_DRIVERS,
+  FORK_NULLABLE_PROJECT_SETTINGS_OVERRIDE_KEYS,
+  FORK_PROJECT_SCOPED_SERVER_SETTING_KEYS,
+  ForkAntigravitySettingsFields,
+  ForkProjectSettingsOverrideFields,
+  ForkServerSettingsFields,
+  ForkServerSettingsPatchFields,
+  isForkProviderScopePatchKey,
+} from "./fork/settings.ts";
 
 export * from "./modelPartner.ts";
 
@@ -996,107 +1000,9 @@ const antigravityGcpFieldVisibility = {
   values: ["oauth-business", "agent-platform"],
 } satisfies ProviderSettingsFormAnnotation["visibleWhen"];
 
-const AntigravityRelayMode = Schema.Literals(["off", "external-only", "mixed"]);
-const AntigravityRelaySource = Schema.Literals(["external", "official"]);
-const AntigravityRelayExecutorSource = Schema.Literals(["external", "official", "provider"]);
-const AntigravityRelayWireApi = Schema.Literals(["chat", "responses"]);
-
-const relaySourceOptions = [
-  { value: "external", label: "External API" },
-  { value: "official", label: "Google account catalog" },
-] as const;
-const relayExecutorSourceOptions = [
-  ...relaySourceOptions,
-  { value: "provider", label: "Connected T3 agent" },
-] as const;
-const relayWireApiOptions = [
-  { value: "chat", label: "Chat Completions" },
-  { value: "responses", label: "Responses" },
-] as const;
-const relayRoleFields = (prefix: "Planner" | "Executor") => ({
-  source: Schema.optionalKey(AntigravityRelaySource).pipe(
-    Schema.annotateKey({
-      title: `${prefix} source`,
-      providerSettingsForm: { control: "select", options: relaySourceOptions },
-    }),
-  ),
-  model: Schema.optionalKey(TrimmedString).pipe(
-    Schema.annotateKey({
-      title: `${prefix} model ID`,
-      providerSettingsForm: { clearWhenEmpty: "omit" },
-    }),
-  ),
-  baseUrl: Schema.optionalKey(TrimmedString).pipe(
-    Schema.annotateKey({
-      title: `${prefix} API base URL`,
-      providerSettingsForm: { clearWhenEmpty: "omit" },
-    }),
-  ),
-  apiKey: Schema.optionalKey(TrimmedString).pipe(
-    Schema.annotateKey({
-      title: `${prefix} API key`,
-      settingsSecret: true,
-      providerSettingsForm: { control: "password", clearWhenEmpty: "omit" },
-    }),
-  ),
-  wireApi: Schema.optionalKey(AntigravityRelayWireApi).pipe(
-    Schema.annotateKey({
-      title: `${prefix} API format`,
-      providerSettingsForm: { control: "select", options: relayWireApiOptions },
-    }),
-  ),
-  effort: Schema.optionalKey(TrimmedString).pipe(
-    Schema.annotateKey({
-      title: `${prefix} reasoning effort`,
-      providerSettingsForm: { clearWhenEmpty: "omit", placeholder: "Optional" },
-    }),
-  ),
-});
-const plannerRelayFields = relayRoleFields("Planner");
-const executorRelayFields = relayRoleFields("Executor");
-const antigravityRelaySettingsFields = {
-  relayMode: Schema.optionalKey(AntigravityRelayMode).pipe(
-    Schema.annotateKey({
-      title: "Orchestrator relay",
-      description: "Experimental. Use a separate Antigravity instance and sign in to Google again.",
-      providerSettingsForm: {
-        control: "select",
-        options: [
-          { value: "off", label: "Off" },
-          { value: "external-only", label: "External only" },
-          { value: "mixed", label: "Google + external (advanced)" },
-        ],
-      },
-    }),
-  ),
-  relayPlannerSource: plannerRelayFields.source,
-  relayPlannerModel: plannerRelayFields.model,
-  relayPlannerBaseUrl: plannerRelayFields.baseUrl,
-  relayPlannerApiKey: plannerRelayFields.apiKey,
-  relayPlannerWireApi: plannerRelayFields.wireApi,
-  relayPlannerEffort: plannerRelayFields.effort,
-  relayExecutorSource: Schema.optionalKey(AntigravityRelayExecutorSource).pipe(
-    Schema.annotateKey({
-      title: "Executor source",
-      providerSettingsForm: { control: "select", options: relayExecutorSourceOptions },
-    }),
-  ),
-  relayExecutorInstanceId: Schema.optionalKey(ProviderInstanceId).pipe(
-    Schema.annotateKey({
-      title: "Executor agent",
-      providerSettingsForm: { clearWhenEmpty: "omit" },
-    }),
-  ),
-  relayExecutorModel: executorRelayFields.model,
-  relayExecutorBaseUrl: executorRelayFields.baseUrl,
-  relayExecutorApiKey: executorRelayFields.apiKey,
-  relayExecutorWireApi: executorRelayFields.wireApi,
-  relayExecutorEffort: executorRelayFields.effort,
-};
-
 export const AntigravitySettings = makeProviderSettingsSchema(
   {
-    ...antigravityRelaySettingsFields,
+    ...ForkAntigravitySettingsFields,
     enabled: Schema.Boolean.pipe(
       Schema.withDecodingDefault(Effect.succeed(false)),
       Schema.annotateKey({ providerSettingsForm: { hidden: true } }),
@@ -1173,40 +1079,13 @@ export const AntigravitySettings = makeProviderSettingsSchema(
       "gcpProject",
       "gcpLocation",
       "binaryPath",
-      ...(Object.keys(antigravityRelaySettingsFields) as Array<
-        keyof typeof antigravityRelaySettingsFields
-      >),
+      ...FORK_ANTIGRAVITY_SETTINGS_ORDER,
     ],
   },
 );
 export type AntigravitySettings = typeof AntigravitySettings.Type;
 
-export const MagpieGlmQuotaSettings = Schema.Struct({
-  url: TrimmedNonEmptyString.check(
-    Schema.makeFilter((url) => magpieGatewayOrigin(url) !== undefined),
-  ),
-  provider: TrimmedNonEmptyString,
-  enabled: Schema.Boolean,
-  user: TrimmedString,
-  kind: Schema.Literals(["plan", "subscription"]),
-  modelAliases: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
-  gpt: Schema.optionalKey(
-    Schema.Struct({
-      enabled: Schema.Boolean,
-      provider: Schema.optionalKey(TrimmedNonEmptyString),
-      user: TrimmedString,
-      modelAliases: Schema.Array(TrimmedNonEmptyString.check(Schema.isMaxLength(512))),
-      routeOrigin: Schema.optionalKey(
-        TrimmedNonEmptyString.check(
-          Schema.makeFilter((url) => magpieGatewayOrigin(url) !== undefined),
-        ),
-      ),
-    }),
-  ),
-  gatewayKey: Schema.String.pipe(secretSetting),
-  revision: TrimmedNonEmptyString,
-});
-export type MagpieGlmQuotaSettings = typeof MagpieGlmQuotaSettings.Type;
+export { MagpieGlmQuotaSettings } from "./fork/settings.ts";
 
 export const UsageLimitSourceConfig = Schema.Struct({
   kind: Schema.Literals(["cliproxy", "http"]),
@@ -1486,8 +1365,7 @@ export const PROJECT_SCOPED_SERVER_SETTING_KEYS = [
   "speechProjectCustomWords",
   "mcpServers",
   "disabledSkills",
-  "projectMemoryMode",
-  "userMemoryMode",
+  ...FORK_PROJECT_SCOPED_SERVER_SETTING_KEYS,
 ] as const;
 export type ProjectScopedServerSettingKey = (typeof PROJECT_SCOPED_SERVER_SETTING_KEYS)[number];
 
@@ -1501,7 +1379,6 @@ export type ProjectProviderInstanceOverride = typeof ProjectProviderInstanceOver
 export const ProjectSettingsOverrides = Schema.Struct({
   worktreeCleanup: Schema.optionalKey(WorktreeCleanup),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  defaultModelPartnerId: Schema.optionalKey(Schema.NullOr(ModelPartnerPresetId)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
   defaultThreadEnvMode: Schema.optionalKey(ThreadEnvMode),
   newWorktreesStartFromOrigin: Schema.optionalKey(Schema.Boolean),
@@ -1533,8 +1410,7 @@ export const ProjectSettingsOverrides = Schema.Struct({
   // Sparse: merged per name over the environment's value, not a replacement.
   mcpServers: ForwardCompatibleOptional(McpServerProjectOverrides),
   disabledSkills: ForwardCompatibleOptional(DisabledSkillsProjectOverride),
-  projectMemoryMode: Schema.optionalKey(ProjectMemoryMode),
-  userMemoryMode: Schema.optionalKey(UserMemoryMode),
+  ...ForkProjectSettingsOverrideFields,
 } satisfies Record<ProjectScopedServerSettingKey | "providerInstances", unknown>);
 export type ProjectSettingsOverrides = typeof ProjectSettingsOverrides.Type;
 
@@ -1557,8 +1433,8 @@ const NULLABLE_PROJECT_SETTINGS_OVERRIDES: ReadonlySet<ProjectScopedServerSettin
     [K in ProjectScopedServerSettingKey]: null extends ProjectSettingsOverrides[K] ? K : never;
   }[ProjectScopedServerSettingKey]
 >([
+  ...FORK_NULLABLE_PROJECT_SETTINGS_OVERRIDE_KEYS,
   "defaultModelSelection",
-  "defaultModelPartnerId",
   "sourceControlWriterModelSelection",
   "reviewGuideModelSelection",
   "pullRequestMergeMethod",
@@ -1771,14 +1647,6 @@ export const ServerSettings = Schema.Struct({
   defaultRuntimeMode: RuntimeMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_RUNTIME_MODE)),
   ),
-  // An unreadable preset drops alone: a hand edit must not make the whole file fall back to defaults.
-  modelPartners: ForwardCompatibleArray(ModelPartnerPreset).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
-  ),
-  defaultModelPartnerId: Schema.NullOr(ModelPartnerPresetId).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-
   projectSettingsOverrides: Schema.Record(
     ProjectId,
     keepUnknownOverrideKeys(ProjectSettingsOverrides),
@@ -1958,9 +1826,6 @@ export const ServerSettings = Schema.Struct({
   usageLimitSources: Schema.Record(UsageLimitSourceId, UsageLimitSourceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
-  magpieGlmQuota: ForwardCompatibleNullable(MagpieGlmQuotaSettings).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
   textGenerators: Schema.Record(ProviderInstanceId, TextGeneratorConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
@@ -1989,11 +1854,7 @@ export const ServerSettings = Schema.Struct({
   ),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
-  projectMemoryMode: ProjectMemoryMode.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_MEMORY_MODE)),
-  ),
-  userMemoryMode: ForwardCompatibleDefault(UserMemoryMode, DEFAULT_USER_MEMORY_MODE),
-  safeData: SafeDataSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  ...ForkServerSettingsFields,
 });
 export type ServerSettings = typeof ServerSettings.Type;
 
@@ -2260,9 +2121,16 @@ export const providerInstanceConfigEnabledFlag = (config: unknown): boolean | un
 
 // Must match each driver's enabled decoding default.
 const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "fx", "kiro", "muse", "pi", "zcode", "opencode", "antigravity"].map((driver) =>
-    ProviderDriverKind.make(driver),
-  ),
+  [
+    "cursor",
+    "fx",
+    "kiro",
+    "muse",
+    "pi",
+    "opencode",
+    "antigravity",
+    ...FORK_DEFAULT_DISABLED_PROVIDER_DRIVERS,
+  ].map((driver) => ProviderDriverKind.make(driver)),
 );
 
 const DEFAULT_ENABLED_DEFAULT_INSTANCES: ReadonlySet<ProviderInstanceId> = new Set(
@@ -2584,8 +2452,6 @@ export const ServerSettingsPatch = Schema.Struct({
   ),
   defaultModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   defaultRuntimeMode: Schema.optionalKey(RuntimeMode),
-  modelPartners: Schema.optionalKey(Schema.Array(ModelPartnerPreset)),
-  defaultModelPartnerId: Schema.optionalKey(Schema.NullOr(ModelPartnerPresetId)),
   fallbackModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   /** Replaces each project's override set; null removes it. Omitted providerInstances retains its stored value. */
   projectSettingsOverrides: Schema.optionalKey(
@@ -2693,7 +2559,6 @@ export const ServerSettingsPatch = Schema.Struct({
   usageLimitSources: Schema.optionalKey(
     Schema.Record(UsageLimitSourceId, Schema.NullOr(UsageLimitSourceConfig)),
   ),
-  magpieGlmQuota: Schema.optionalKey(Schema.NullOr(MagpieGlmQuotaSettings)),
   // Merge per entry like usageLimitSources; null removes an entry.
   textGenerators: Schema.optionalKey(
     Schema.Record(
@@ -2728,9 +2593,7 @@ export const ServerSettingsPatch = Schema.Struct({
     Schema.Struct({ projectId: ProjectId, name: McpServerName, server: McpServerProjectOverride }),
   ),
   disabledSkills: Schema.optionalKey(DisabledSkills),
-  projectMemoryMode: Schema.optionalKey(ProjectMemoryMode),
-  userMemoryMode: Schema.optionalKey(UserMemoryMode),
-  safeData: Schema.optionalKey(SafeDataSettingsPatch),
+  ...ForkServerSettingsPatchFields,
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
@@ -2778,7 +2641,7 @@ export function requiredScopesForServerSettingsPatch(
       key === "providers" ||
       key === "providerInstances" ||
       key === "usageLimitSources" ||
-      key === "magpieGlmQuota" ||
+      isForkProviderScopePatchKey(key) ||
       key === "textGenerators" ||
       key === "secretProviders" ||
       key === "autoUpdateProviders" ||

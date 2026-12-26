@@ -21,7 +21,6 @@ import {
   EnvironmentAuthorizationError,
   type AuthAccessStreamEvent,
   type AuthEnvironmentScope,
-  AuthOrchestrationReadScope,
   AuthSourceControlWriteScope,
 } from "@t3tools/contracts/auth";
 import {
@@ -62,7 +61,6 @@ import {
   type GitManagerServiceError,
   type GitRunStackedActionInput,
   type GitRunStackedActionResult,
-  GitRemoteAuthPermitError,
 } from "@t3tools/contracts/git";
 import type { ResolvedKeybindingsConfig } from "@t3tools/contracts/keybindings";
 import { OrchestrationDispatchCommandError } from "@t3tools/contracts/orchestrationDispatch";
@@ -70,7 +68,6 @@ import type { OrchestrationProjectShell } from "@t3tools/contracts/orchestration
 import {
   type OrchestrationV2Command,
   type OrchestrationV2SearchThreadInput,
-  type OrchestrationV2ServerCommand,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2GetArchivedShellSnapshotInput,
   type OrchestrationV2ShellSnapshot,
@@ -132,18 +129,6 @@ import {
 import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
 import { OrchestrationSearchThreadsError } from "@t3tools/contracts/threadSearch";
 import { WorkflowRequestError, type WorkflowStartInput } from "@t3tools/contracts/workflow";
-import {
-  ProjectMemoryError,
-  PROJECT_MEMORY_MAX_PAGE_LIMIT,
-  PROJECT_MEMORY_MAX_RESPONSE_BYTES,
-  type ProjectMemoryAccessDenialReason,
-  type ProjectMemoryAccessSummary,
-  type ProjectMemoryGetFrozenSnapshotResult,
-  ProjectMemoryListEntriesResult,
-  type ProjectMemorySubscribeEventsInput,
-  type ProjectMemorySummary,
-  utf8ByteLength,
-} from "@t3tools/contracts/projectMemory";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A synchronous digest inside the pure provider mapping.
 import * as NodeCrypto from "node:crypto";
 import * as FeatureFlags from "@t3tools/shared/FeatureFlags";
@@ -237,7 +222,6 @@ import {
   type ShellApplicationEvent,
 } from "./orchestration-v2/ShellStream.ts";
 import { shellReplayFromChanges } from "./orchestration-v2/ShellChangeLog.ts";
-import { ModelPartnerControlError } from "@t3tools/contracts/modelPartner";
 import * as ModelPartnerTaskService from "./orchestration-v2/ModelPartnerTaskService.ts";
 import * as ModelPartnerReportService from "./orchestration-v2/ModelPartnerReportService.ts";
 import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
@@ -399,12 +383,26 @@ import * as AgentSessionImporter from "./project/AgentSessionImporter.ts";
 import * as UsageLimitSources from "./usage/UsageLimitSources.ts";
 import { requestUrl } from "./requestUrl.ts";
 import { isProjectPath } from "./workflows/WorkflowAgents.ts";
-import * as GitCommitPanel from "./git/GitCommitPanel.ts";
 import * as GitRemoteAuthService from "./git/GitRemoteAuthService.ts";
 import * as ProjectMemoryAccessPolicy from "./projectMemory/ProjectMemoryAccessPolicy.ts";
 import * as ProjectMemoryService from "./projectMemory/ProjectMemoryService.ts";
 import * as MagpieGlmQuota from "./usage/MagpieGlmQuota.ts";
+import {
+  deriveConnectionSecurityContext,
+  extractTailscaleServeHostFromDirectEndpoints,
+  type WsConnectionSecurityContext,
+  withoutClientPartnerPurpose,
+} from "./fork/wsHelpers.ts";
+import { makeProjectMemoryWsHandlers } from "./fork/wsMemoryHandlers.ts";
+import { makeGitForkWsHandlers } from "./fork/wsGitForkHandlers.ts";
+import { makePartnerWsHandlers } from "./fork/wsPartnerHandlers.ts";
 
+export {
+  deriveConnectionSecurityContext,
+  extractTailscaleServeHostFromDirectEndpoints,
+  type WsConnectionSecurityContext,
+  withoutClientPartnerPurpose,
+};
 const CONFIG_DISCOVERY_TIMEOUT = Duration.seconds(5);
 const isProviderUploadFeedbackError = Schema.is(ProviderUploadFeedbackError);
 const isOrchestratorThreadAlreadyExistsError = Schema.is(
@@ -2333,411 +2331,6 @@ export const runGitStackedActionStream = (
       ),
   );
 
-const encodeProjectMemoryListEntriesJson = Schema.encodeSync(
-  Schema.fromJsonString(ProjectMemoryListEntriesResult),
-);
-
-function blockedProjectMemorySummary(
-  projectId: ProjectId,
-  access: ProjectMemoryAccessSummary,
-): ProjectMemorySummary {
-  return {
-    projectId,
-    mode: "off",
-    modeOrigin: "default",
-    explicitOff: false,
-    revision: 0,
-    generation: 0,
-    activeCount: 0,
-    archivedCount: 0,
-    categoryCounts: { DECISIONS: 0, LESSONS: 0, INDEX: 0 },
-    canRestoreClear: false,
-    access,
-    updatedAt: null,
-  };
-}
-
-function blockedProjectMemoryListEntries(
-  projectId: ProjectId,
-  access: ProjectMemoryAccessSummary,
-): ProjectMemoryListEntriesResult {
-  return {
-    projectId,
-    mode: "off",
-    modeOrigin: "default",
-    revision: 0,
-    generation: 0,
-    entries: [],
-    nextCursor: null,
-    totalCount: 0,
-    activeCount: 0,
-    archivedCount: 0,
-    categoryCounts: { DECISIONS: 0, LESSONS: 0, INDEX: 0 },
-    truncated: false,
-    access,
-    updatedAt: null,
-  };
-}
-
-function blockedProjectMemoryFrozenSnapshot(
-  projectId: ProjectId,
-  threadId: ThreadId,
-  access: ProjectMemoryAccessSummary,
-): ProjectMemoryGetFrozenSnapshotResult {
-  return {
-    projectId,
-    threadId,
-    mode: "off",
-    access,
-    snapshot: null,
-  };
-}
-
-export interface WsConnectionSecurityContext {
-  readonly isDesktopLocal: boolean;
-  readonly isTransportConfidential: boolean;
-}
-
-function parseIpv4Octets(address: string): readonly [number, number, number, number] | null {
-  const parts = address.split(".");
-  if (parts.length !== 4) return null;
-  const octets: number[] = [];
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const octet = Number(part);
-    if (octet < 0 || octet > 255) return null;
-    octets.push(octet);
-  }
-  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
-}
-
-function isLoopbackIpv4(address: string): boolean {
-  const octets = parseIpv4Octets(address);
-  return octets !== null && octets[0] === 127;
-}
-
-function isLoopbackAddress(address: string | undefined): boolean {
-  if (!address) return false;
-  const normalized = address.startsWith("::ffff:") ? address.slice("::ffff:".length) : address;
-  return isLoopbackIpv4(normalized) || normalized === "::1";
-}
-
-function isLocalOrPrivateIpv4(address: string): boolean {
-  const octets = parseIpv4Octets(address);
-  if (octets === null) return false;
-  return (
-    octets[0] === 127 ||
-    octets[0] === 10 ||
-    (octets[0] === 172 && octets[1] >= 16 && octets[1] <= 31) ||
-    (octets[0] === 192 && octets[1] === 168) ||
-    (octets[0] === 169 && octets[1] === 254)
-  );
-}
-
-function isLocalOrPrivateIpAddress(address: string | undefined): boolean {
-  if (!address) return false;
-  const trimmed = address.trim().toLowerCase();
-  if (trimmed.length === 0) return false;
-  const unwrapped =
-    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
-  const withoutZone = unwrapped.includes("%")
-    ? unwrapped.slice(0, unwrapped.indexOf("%"))
-    : unwrapped;
-  const ipv4Candidate = withoutZone.startsWith("::ffff:")
-    ? withoutZone.slice("::ffff:".length)
-    : withoutZone;
-  if (isLocalOrPrivateIpv4(ipv4Candidate)) return true;
-  if (withoutZone === "::1") return true;
-  if (!withoutZone.includes(":")) return false;
-  const firstHextetToken = withoutZone.split(":", 1)[0] ?? "";
-  if (!/^[\da-f]{1,4}$/.test(firstHextetToken)) return false;
-  const firstHextet = Number.parseInt(firstHextetToken, 16);
-  return (firstHextet & 0xfe00) === 0xfc00 || (firstHextet & 0xffc0) === 0xfe80;
-}
-
-function extractHostnameFromHostHeader(rawHost: string): string {
-  const trimmed = rawHost.trim().toLowerCase();
-  if (trimmed.startsWith("[")) {
-    const closing = trimmed.indexOf("]");
-    return closing > 1 ? trimmed.slice(1, closing) : trimmed;
-  }
-  const colonCount = (trimmed.match(/:/g) ?? []).length;
-  if (colonCount === 1) {
-    return trimmed.slice(0, trimmed.indexOf(":"));
-  }
-  return trimmed;
-}
-
-function isLoopbackHostOrHostname(value: string | undefined): boolean {
-  if (!value) return false;
-  const normalized = value.trim().toLowerCase();
-  return normalized === "localhost" || isLoopbackAddress(normalized);
-}
-
-function isLoopbackHostHeader(request: HttpServerRequest.HttpServerRequest): boolean {
-  const rawHost = request.headers.host;
-  if (typeof rawHost !== "string" || rawHost.trim().length === 0) return false;
-  return isLoopbackHostOrHostname(extractHostnameFromHostHeader(rawHost));
-}
-
-function isPrivateOrLoopbackHostHeader(request: HttpServerRequest.HttpServerRequest): boolean {
-  const rawHost = request.headers.host;
-  if (typeof rawHost !== "string" || rawHost.trim().length === 0) return false;
-  const hostname = extractHostnameFromHostHeader(rawHost);
-  return isLoopbackHostOrHostname(hostname) || isLocalOrPrivateIpAddress(hostname);
-}
-
-function isSafeLoopbackOriginOrAbsent(request: HttpServerRequest.HttpServerRequest): boolean {
-  const rawOrigin = request.headers.origin;
-  if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) return true;
-  try {
-    const parsed = new URL(rawOrigin);
-    if (parsed.protocol === "https:" || parsed.protocol === "file:" || parsed.protocol === "app:") {
-      return true;
-    }
-    if (parsed.protocol !== "http:") return false;
-    return isLoopbackHostOrHostname(parsed.hostname.replace(/^\[|\]$/g, ""));
-  } catch {
-    return false;
-  }
-}
-
-function isSafePrivateOrLoopbackOriginOrAbsent(
-  request: HttpServerRequest.HttpServerRequest,
-): boolean {
-  const rawOrigin = request.headers.origin;
-  if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) return true;
-  try {
-    const parsed = new URL(rawOrigin);
-    if (parsed.protocol === "https:" || parsed.protocol === "file:" || parsed.protocol === "app:") {
-      return true;
-    }
-    if (parsed.protocol !== "http:") return false;
-    const hostname = parsed.hostname.replace(/^\[|\]$/g, "");
-    return isLoopbackHostOrHostname(hostname) || isLocalOrPrivateIpAddress(hostname);
-  } catch {
-    return false;
-  }
-}
-
-function isHttpsOriginOrAbsent(request: HttpServerRequest.HttpServerRequest): boolean {
-  const rawOrigin = request.headers.origin;
-  if (typeof rawOrigin !== "string" || rawOrigin.trim().length === 0) return true;
-  try {
-    return new URL(rawOrigin).protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-function readTrimmedHeader(
-  request: HttpServerRequest.HttpServerRequest,
-  name: string,
-): string | null {
-  const raw = request.headers[name];
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
-function isTailscaleCgnatIpv4(address: string): boolean {
-  const octets = parseIpv4Octets(address);
-  return octets !== null && octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127;
-}
-
-function isTailscaleIpAddress(raw: string): boolean {
-  const trimmed = raw.trim().toLowerCase();
-  if (trimmed.length === 0 || trimmed.includes(",")) return false;
-  const unwrapped =
-    trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
-  const ipv4 = unwrapped.startsWith("::ffff:") ? unwrapped.slice("::ffff:".length) : unwrapped;
-  if (isTailscaleCgnatIpv4(ipv4)) return true;
-  return unwrapped.startsWith("fd7a:115c:a1e0:");
-}
-
-function normalizeHostAuthority(
-  rawHost: string,
-): { readonly hostname: string; readonly port: string } | null {
-  const trimmed = rawHost.trim().toLowerCase();
-  if (trimmed.length === 0 || trimmed.includes(",") || /\s/.test(trimmed)) return null;
-  try {
-    const parsed = new URL(`https://${trimmed}`);
-    return {
-      hostname: parsed.hostname.replace(/\.$/, ""),
-      port: parsed.port || "443",
-    };
-  } catch {
-    return null;
-  }
-}
-
-function isValidTailscaleServeHost(
-  requestHost: string | null,
-  expectedServeHost: string | undefined,
-): boolean {
-  if (!requestHost) return false;
-  const parsed = normalizeHostAuthority(requestHost);
-  if (
-    !parsed ||
-    !parsed.hostname.endsWith(".ts.net") ||
-    parsed.hostname.length <= ".ts.net".length
-  ) {
-    return false;
-  }
-  if (!expectedServeHost) {
-    return true;
-  }
-  const expected = normalizeHostAuthority(expectedServeHost);
-  if (!expected) return false;
-  return parsed.hostname === expected.hostname && parsed.port === expected.port;
-}
-
-export function extractTailscaleServeHostFromDirectEndpoints(
-  endpoints: ReadonlyArray<ServerDirectEndpoint>,
-): string | undefined {
-  for (const entry of endpoints) {
-    if (entry.kind !== "tailnet") continue;
-    try {
-      const parsed = new URL(entry.httpBaseUrl);
-      const hostname = parsed.hostname.toLowerCase().replace(/\.$/, "");
-      if (
-        parsed.protocol === "https:" &&
-        hostname.endsWith(".ts.net") &&
-        hostname.length > ".ts.net".length
-      ) {
-        return parsed.host.toLowerCase();
-      }
-    } catch {
-      continue;
-    }
-  }
-  return undefined;
-}
-
-function isCloudflareHttpsVisitor(rawCfVisitor: string | null): boolean {
-  if (!rawCfVisitor) return true;
-  try {
-    const parsed = JSON.parse(rawCfVisitor) as { readonly scheme?: unknown };
-    return typeof parsed === "object" && parsed !== null && parsed.scheme === "https";
-  } catch {
-    return false;
-  }
-}
-
-const PROXY_INDICATING_HEADER_NAMES = [
-  "x-forwarded-for",
-  "x-forwarded-proto",
-  "x-forwarded-host",
-  "x-forwarded-port",
-  "x-forwarded-scheme",
-  "x-forwarded-server",
-  "forwarded",
-  "via",
-  "x-real-ip",
-  "true-client-ip",
-  "x-client-ip",
-  "x-original-forwarded-for",
-  "cf-connecting-ip",
-  "cf-ray",
-  "cf-visitor",
-  "cdn-loop",
-  "tailscale-user-login",
-  "tailscale-user-name",
-  "tailscale-user-profile-pic",
-  "tailscale-caps",
-] as const;
-
-export function deriveConnectionSecurityContext(
-  request: HttpServerRequest.HttpServerRequest,
-  session: EnvironmentAuth.AuthenticatedSession,
-  platform: NodeJS.Platform,
-  hostEnv: NodeJS.ProcessEnv,
-  options?: {
-    readonly tailscaleServeEnabled?: boolean;
-    readonly tailscaleServeHost?: string | undefined;
-  },
-): WsConnectionSecurityContext {
-  const source = request.source as
-    | {
-        readonly remoteAddress?: string | null;
-        readonly socket?: { readonly remoteAddress?: string | null; readonly encrypted?: boolean };
-      }
-    | undefined;
-  const peer = source?.socket?.remoteAddress ?? source?.remoteAddress ?? undefined;
-  const isLoopback = isLoopbackAddress(peer);
-  const hasGuiDisplay =
-    platform === "win32" ||
-    platform === "darwin" ||
-    Boolean(hostEnv.DISPLAY || hostEnv.WAYLAND_DISPLAY);
-
-  const hasProxyHeaders = PROXY_INDICATING_HEADER_NAMES.some(
-    (name) => readTrimmedHeader(request, name) !== null,
-  );
-  const hasLocalEndpointHeaders =
-    isLoopbackHostHeader(request) && isSafeLoopbackOriginOrAbsent(request);
-  const isDirectTls = request.protocol === "https" || Boolean(source?.socket?.encrypted);
-  const isDirectLoopback = isLoopback && !hasProxyHeaders && hasLocalEndpointHeaders;
-  // WSL NAT desktop backends listen on a private virtual NIC rather than loopback while still
-  // connecting directly from the local host with a desktop-bootstrap session and no proxy headers.
-  const isDirectDesktopBootstrap =
-    session.subject === "desktop-bootstrap" &&
-    !hasProxyHeaders &&
-    isLocalOrPrivateIpAddress(peer) &&
-    isPrivateOrLoopbackHostHeader(request) &&
-    isSafePrivateOrLoopbackOriginOrAbsent(request);
-
-  const isDesktopLocal =
-    (isDirectLoopback || isDirectDesktopBootstrap) &&
-    session.subject !== EnvironmentAuth.CLOUD_CONNECT_SUBJECT &&
-    hasGuiDisplay;
-
-  const rawForwardedProto = readTrimmedHeader(request, "x-forwarded-proto");
-  const isSingleHopHttpsForwardedProto = rawForwardedProto?.toLowerCase() === "https";
-  const rawForwardedFor = readTrimmedHeader(request, "x-forwarded-for");
-  const rawForwarded = readTrimmedHeader(request, "forwarded");
-  const rawVia = readTrimmedHeader(request, "via");
-  const rawCfRay = readTrimmedHeader(request, "cf-ray");
-  const rawCfConnectingIp = readTrimmedHeader(request, "cf-connecting-ip");
-  const rawCfVisitor = readTrimmedHeader(request, "cf-visitor");
-  const effectiveForwardedHost =
-    readTrimmedHeader(request, "x-forwarded-host") ?? readTrimmedHeader(request, "host");
-
-  // Tailscale Serve terminates TLS on loopback, injects a single-hop Tailscale IP, and serves on
-  // the tailnet `*.ts.net` host (tagged devices omit Tailscale-User-* identity headers).
-  const isTrustedTailscaleServeProxy =
-    options?.tailscaleServeEnabled === true &&
-    isLoopback &&
-    isSingleHopHttpsForwardedProto &&
-    rawForwarded === null &&
-    rawVia === null &&
-    rawCfRay === null &&
-    rawCfConnectingIp === null &&
-    rawCfVisitor === null &&
-    rawForwardedFor !== null &&
-    isTailscaleIpAddress(rawForwardedFor) &&
-    isValidTailscaleServeHost(effectiveForwardedHost, options.tailscaleServeHost) &&
-    isHttpsOriginOrAbsent(request);
-
-  // T3 Connect (Cloudflare Tunnel) arrives via local cloudflared on loopback with Cloudflare
-  // TLS edge headers; never bypass transport checks on session identity alone.
-  const isTrustedCloudTunnelProxy =
-    session.subject === EnvironmentAuth.CLOUD_CONNECT_SUBJECT &&
-    isLoopback &&
-    isSingleHopHttpsForwardedProto &&
-    rawCfRay !== null &&
-    rawCfConnectingIp !== null &&
-    isCloudflareHttpsVisitor(rawCfVisitor) &&
-    isHttpsOriginOrAbsent(request);
-
-  const isTransportConfidential =
-    isDirectTls ||
-    isDirectLoopback ||
-    isDirectDesktopBootstrap ||
-    isTrustedTailscaleServeProxy ||
-    isTrustedCloudTunnelProxy;
-  return { isDesktopLocal, isTransportConfidential };
-}
-
 export const layerServerConfigWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
   readonly settingsClient: ServerSettings.SettingsClient;
@@ -3695,29 +3288,6 @@ export const layerOrchestrationReadWsRpc = OrchestrationReadWsRpcGroup.toLayer(
   }),
 );
 
-/**
- * `partnerPurpose` on a delegated task is the server's record that a model partner's budget paid
- * for it. A client that sent it would stamp work that budget never took, so it is dropped here.
- */
-export function withoutClientPartnerPurpose(
-  command: OrchestrationV2Command,
-): OrchestrationV2Command;
-export function withoutClientPartnerPurpose(
-  command: OrchestrationV2ServerCommand,
-): OrchestrationV2ServerCommand;
-export function withoutClientPartnerPurpose(
-  command: OrchestrationV2ServerCommand,
-): OrchestrationV2ServerCommand {
-  if (
-    command.type !== "delegated_task.request" &&
-    command.type !== "delegated_task.remote.request"
-  ) {
-    return command;
-  }
-  const { partnerPurpose, ...rest } = command;
-  return partnerPurpose === undefined ? command : rest;
-}
-
 export const layerOrchestrationDispatchWsRpc = (options: {
   readonly currentSession: EnvironmentAuth.AuthenticatedSession;
   readonly clientAnalyticsProps: Readonly<Record<string, unknown>>;
@@ -4117,191 +3687,7 @@ export const layerWsRpc = (
         const checkpointDiffQuery = yield* CheckpointDiffQuery.CheckpointDiffQuery;
         const nativeChildWork = yield* NativeChildWorkQuery.NativeChildWorkQuery;
         const externalLauncher = yield* ExternalLauncher.ExternalLauncher;
-        const sessions = yield* SessionStore.SessionStore;
-        const projectMemory = yield* ProjectMemoryService.ProjectMemoryService;
-        const partnerTasks = yield* ModelPartnerTaskService.ModelPartnerTaskService;
-        const partnerReportService = yield* ModelPartnerReportService.ModelPartnerReportService;
-        const projectMemoryAccessPolicy =
-          yield* ProjectMemoryAccessPolicy.ProjectMemoryAccessPolicy;
-        const callerScopes = new Set<AuthEnvironmentScope>(currentSession.scopes);
-        const readAccessDenied = (projectId: ProjectId, reason: ProjectMemoryAccessDenialReason) =>
-          new ProjectMemoryError({
-            code: "access_denied",
-            message: `Project memory access denied (${reason}).`,
-            projectId,
-            denialReason: reason,
-          });
-        const isSourceIsolationReason = (reason: ProjectMemoryAccessDenialReason | null): boolean =>
-          reason === "guest_share" ||
-          reason === "external_webhook" ||
-          reason === "link_origin" ||
-          reason === "scratch_project";
-        const authorizeProjectMemoryManage = (
-          projectId: ProjectId,
-          requiredScope: AuthEnvironmentScope,
-        ) =>
-          projectMemoryAccessPolicy.assertAccess({
-            operation: "rpc_manage",
-            projectId,
-            route: "ws",
-            callerScopes,
-            requiredScope,
-          });
-        const getProjectMemorySummary = Effect.fn("ws.projectMemory.getSummary")(function* (
-          input: Parameters<typeof projectMemory.getSummary>[0],
-        ) {
-          const evaluation = yield* projectMemoryAccessPolicy.evaluateAccess({
-            operation: "rpc_read",
-            projectId: input.projectId,
-            threadId: input.threadId,
-            route: "ws",
-            callerScopes,
-            requiredScope: AuthOrchestrationReadScope,
-          });
-          if (evaluation.access.decision === "blocked" && evaluation.access.reason !== "mode_off") {
-            const reason = evaluation.access.reason ?? "unknown_project";
-            if (isSourceIsolationReason(reason)) {
-              return blockedProjectMemorySummary(input.projectId, evaluation.access);
-            }
-            return yield* readAccessDenied(input.projectId, reason);
-          }
-          return yield* projectMemory.getSummary(input);
-        });
-        const listProjectMemoryEntries = Effect.fn("ws.projectMemory.listEntries")(function* (
-          input: Parameters<typeof projectMemory.listEntries>[0],
-        ) {
-          if (
-            input.limit !== undefined &&
-            (!Number.isInteger(input.limit) ||
-              input.limit < 1 ||
-              input.limit > PROJECT_MEMORY_MAX_PAGE_LIMIT)
-          ) {
-            return yield* new ProjectMemoryError({
-              code: "budget_exceeded",
-              message: `Project memory page limit must be between 1 and ${PROJECT_MEMORY_MAX_PAGE_LIMIT}.`,
-              projectId: input.projectId,
-            });
-          }
-          const evaluation = yield* projectMemoryAccessPolicy.evaluateAccess({
-            operation: "rpc_read",
-            projectId: input.projectId,
-            threadId: input.threadId,
-            route: "ws",
-            callerScopes,
-            requiredScope: AuthOrchestrationReadScope,
-          });
-          if (evaluation.access.decision === "blocked" && evaluation.access.reason !== "mode_off") {
-            const reason = evaluation.access.reason ?? "unknown_project";
-            if (isSourceIsolationReason(reason)) {
-              return blockedProjectMemoryListEntries(input.projectId, evaluation.access);
-            }
-            return yield* readAccessDenied(input.projectId, reason);
-          }
-          const result = yield* projectMemory.listEntries(input);
-          if (
-            utf8ByteLength(encodeProjectMemoryListEntriesJson(result)) >
-            PROJECT_MEMORY_MAX_RESPONSE_BYTES
-          ) {
-            return yield* new ProjectMemoryError({
-              code: "budget_exceeded",
-              message: `Project memory list response exceeds ${PROJECT_MEMORY_MAX_RESPONSE_BYTES} bytes.`,
-              projectId: input.projectId,
-            });
-          }
-          return result;
-        });
-        const getProjectMemoryFrozenSnapshot = Effect.fn("ws.projectMemory.getFrozenSnapshot")(
-          function* (input: Parameters<typeof projectMemory.getFrozenSnapshot>[0]) {
-            const evaluation = yield* projectMemoryAccessPolicy.evaluateAccess({
-              operation: "rpc_read",
-              projectId: input.projectId,
-              threadId: input.threadId,
-              route: "ws",
-              callerScopes,
-              requiredScope: AuthOrchestrationReadScope,
-            });
-            if (
-              evaluation.access.decision === "blocked" &&
-              evaluation.access.reason !== "mode_off"
-            ) {
-              const reason = evaluation.access.reason ?? "unknown_project";
-              if (isSourceIsolationReason(reason)) {
-                return blockedProjectMemoryFrozenSnapshot(
-                  input.projectId,
-                  input.threadId,
-                  evaluation.access,
-                );
-              }
-              return yield* readAccessDenied(input.projectId, reason);
-            }
-            return yield* projectMemory.getFrozenSnapshot(input);
-          },
-        );
-        const subscribeProjectMemoryEvents = (input: ProjectMemorySubscribeEventsInput) =>
-          Stream.unwrap(
-            Effect.gen(function* () {
-              if (!callerScopes.has(AuthOrchestrationReadScope)) {
-                return yield* readAccessDenied(
-                  input.projectId ?? ProjectId.make("unknown"),
-                  "insufficient_scope",
-                );
-              }
-              if (input.projectId !== undefined || input.threadId !== undefined) {
-                const evaluation = yield* projectMemoryAccessPolicy.evaluateAccess({
-                  operation: "rpc_read",
-                  ...(input.projectId === undefined ? {} : { projectId: input.projectId }),
-                  ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                  route: "ws",
-                  callerScopes,
-                  requiredScope: AuthOrchestrationReadScope,
-                });
-                if (
-                  evaluation.access.decision === "blocked" &&
-                  evaluation.access.reason !== "mode_off"
-                ) {
-                  const reason = evaluation.access.reason ?? "unknown_project";
-                  if (isSourceIsolationReason(reason)) {
-                    return Stream.empty;
-                  }
-                  return yield* readAccessDenied(
-                    evaluation.projectId ?? input.projectId ?? ProjectId.make("unknown"),
-                    reason,
-                  );
-                }
-                return projectMemory.subscribeEvents({
-                  ...(evaluation.projectId !== null
-                    ? { projectId: evaluation.projectId }
-                    : input.projectId === undefined
-                      ? {}
-                      : { projectId: input.projectId }),
-                  ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
-                });
-              }
-              return projectMemory.subscribeEvents({}).pipe(
-                Stream.filterEffect((event) =>
-                  projectMemoryAccessPolicy
-                    .evaluateAccess({
-                      operation: "rpc_read",
-                      projectId: event.projectId,
-                      ...("threadId" in event ? { threadId: event.threadId } : {}),
-                      route: "ws",
-                      callerScopes,
-                      requiredScope: AuthOrchestrationReadScope,
-                    })
-                    .pipe(
-                      Effect.map(
-                        (evaluation) =>
-                          evaluation.access.decision === "allowed" ||
-                          evaluation.access.reason === "mode_off",
-                      ),
-                      Effect.orElseSucceed(() => false),
-                    ),
-                ),
-              );
-            }),
-          );
         const gitWorkflow = yield* GitWorkflowService.GitWorkflowService;
-        const gitCommitPanel = yield* GitCommitPanel.GitCommitPanel;
         const gitRemoteAuth = yield* Effect.serviceOption(
           GitRemoteAuthService.GitRemoteAuthService,
         );
@@ -4504,6 +3890,14 @@ export const layerWsRpc = (
           return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
         });
 
+        const projectMemoryHandlers = yield* makeProjectMemoryWsHandlers({ currentSession });
+        const gitForkHandlers = yield* makeGitForkWsHandlers({
+          getCurrentSession: () => currentSession,
+          getConnectionSecurity: () => connectionSecurity,
+          refreshStatusForCwd,
+          serverCommandId,
+        });
+        const partnerHandlers = yield* makePartnerWsHandlers;
         const handlers = RemainingWsRpcGroup.of({
           [WS_METHODS.issuesList]: (input) => issues.list(input),
           [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
@@ -5829,43 +5223,7 @@ export const layerWsRpc = (
                     : result,
                 ),
               ),
-          [WS_METHODS.gitPanelInspect]: gitCommitPanel.inspect,
-          [WS_METHODS.gitPanelLog]: gitCommitPanel.log,
-          [WS_METHODS.gitPanelDiff]: gitCommitPanel.diff,
-          [WS_METHODS.gitPanelApply]: (input) =>
-            gitCommitPanel
-              .apply(input, {
-                remoteExecOptions: {
-                  allowInteractiveCredentialHelper: connectionSecurity.isDesktopLocal,
-                },
-              })
-              .pipe(
-                Effect.catchIf(
-                  (error): error is GitCommandError =>
-                    error._tag === "GitCommandError" &&
-                    error.remoteAuth !== undefined &&
-                    Option.isSome(gitRemoteAuth),
-                  (error) =>
-                    Option.getOrThrow(gitRemoteAuth)
-                      .issuePermitForFailure({
-                        kind: "panel",
-                        applyInput: input,
-                        authSessionId: currentSessionId,
-                        error,
-                      })
-                      .pipe(Effect.flatMap((enriched) => Effect.fail(enriched))),
-                ),
-                Effect.tap(({ path, detachedWorktreePath }) =>
-                  Effect.forEach(
-                    detachedWorktreePath === undefined ? [path] : [path, detachedWorktreePath],
-                    (cwd) =>
-                      vcsStatusBroadcaster
-                        .refreshStatus(cwd, { localOnly: input.action.kind !== "push" })
-                        .pipe(Effect.ignoreCause({ log: true })),
-                    { concurrency: 2, discard: true },
-                  ).pipe(Effect.forkDetach),
-                ),
-              ),
+          ...gitForkHandlers,
           [WS_METHODS.vcsPull]: (input) =>
             gitWorkflow
               .pullCurrentBranch(input.cwd, {
@@ -5970,74 +5328,6 @@ export const layerWsRpc = (
                 }),
               ),
             ),
-          [WS_METHODS.gitRemoteAuthResume]: Effect.fn("ws.gitRemoteAuth.resume")(function* (input) {
-            if (Option.isNone(gitRemoteAuth)) {
-              return yield* new GitRemoteAuthPermitError({
-                reason: "not_found_or_expired",
-                detail: "Interactive Git authentication resume is unavailable on this server.",
-              });
-            }
-            const execution = yield* gitRemoteAuth.value.resume(input, {
-              sessionId: currentSessionId,
-              scopes: currentSession.scopes,
-              isTransportConfidential: connectionSecurity.isTransportConfidential,
-              hasLiveScope: (scope) =>
-                sessions.activeScopesOf(currentSessionId).pipe(
-                  Effect.map((maybeScopes) =>
-                    Option.match(maybeScopes, {
-                      onNone: () => false,
-                      onSome: (scopes) => scopes.includes(scope),
-                    }),
-                  ),
-                  Effect.orElseSucceed(() => false),
-                ),
-            });
-            if (execution.postSuccessContext.kind === "panel") {
-              const { outcome, actionKind } = execution.postSuccessContext;
-              yield* Effect.forEach(
-                outcome.detachedWorktreePath === undefined
-                  ? [outcome.path]
-                  : [outcome.path, outcome.detachedWorktreePath],
-                (cwd) =>
-                  vcsStatusBroadcaster
-                    .refreshStatus(cwd, { localOnly: actionKind !== "push" })
-                    .pipe(Effect.ignoreCause({ log: true })),
-                { concurrency: 2, discard: true },
-              ).pipe(Effect.forkDetach);
-            } else if (execution.postSuccessContext.kind === "pull") {
-              yield* refreshStatusForCwd(execution.postSuccessContext.cwd).pipe(
-                Effect.ignore({ log: true }),
-              );
-            } else {
-              const { input: stackedInput, result: stackedResult } = execution.postSuccessContext;
-              if (stackedInput.threadId !== undefined) {
-                yield* linkCreatedPullRequest({
-                  threadId: stackedInput.threadId,
-                  cwd: stackedInput.cwd,
-                  result: stackedResult,
-                  commandId: serverCommandId("pr-created-link"),
-                }).pipe(
-                  Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
-                  Effect.provideService(ProjectService.ProjectService, projectService),
-                  Effect.provideService(
-                    RepositoryIdentityResolver.RepositoryIdentityResolver,
-                    repositoryIdentityResolver,
-                  ),
-                );
-              }
-              yield* refreshPushedPullRequests(stackedInput, stackedResult).pipe(
-                Effect.provideService(Orchestrator.OrchestratorV2, orchestrationEngine),
-                Effect.provideService(ProjectStore.ProjectStoreV2, projectStore),
-                Effect.provideService(PullRequestService.PullRequestService, pullRequests),
-              );
-              yield* refreshStatusForCwd(stackedInput.cwd);
-            }
-            return execution.result;
-          }),
-          [WS_METHODS.gitRemoteAuthCancel]: (input) =>
-            Option.isNone(gitRemoteAuth)
-              ? Effect.succeed({ cancelled: false })
-              : gitRemoteAuth.value.cancel(input, { sessionId: currentSessionId }),
           [WS_METHODS.gitResolvePullRequest]: (input) => gitWorkflow.resolvePullRequest(input),
           [WS_METHODS.gitPreparePullRequestThread]: (input) =>
             (input.mode === "local"
@@ -6186,85 +5476,8 @@ export const layerWsRpc = (
                 );
               }),
             ),
-          [WS_METHODS.projectMemoryGetSummary]: getProjectMemorySummary,
-          [WS_METHODS.projectMemoryListEntries]: listProjectMemoryEntries,
-          [WS_METHODS.projectMemoryGetFrozenSnapshot]: getProjectMemoryFrozenSnapshot,
-          [WS_METHODS.projectMemorySetMode]: (input) =>
-            authorizeProjectMemoryManage(input.projectId, AuthSettingsWriteScope).pipe(
-              Effect.andThen(() => projectMemory.setMode(input)),
-            ),
-          [WS_METHODS.projectMemoryArchiveEntry]: (input) =>
-            authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
-              Effect.andThen(() => projectMemory.archive(input)),
-            ),
-          [WS_METHODS.projectMemoryRestoreEntry]: (input) =>
-            authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
-              Effect.andThen(() => projectMemory.restore(input)),
-            ),
-          [WS_METHODS.projectMemoryClear]: (input) =>
-            authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
-              Effect.andThen(() => projectMemory.clear(input)),
-            ),
-          [WS_METHODS.projectMemoryRestoreCleared]: (input) =>
-            authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
-              Effect.andThen(() => projectMemory.restoreCleared(input)),
-            ),
-          [WS_METHODS.projectMemoryPurge]: (input) =>
-            authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
-              Effect.andThen(() => projectMemory.purge(input)),
-            ),
-          [WS_METHODS.projectMemoryExportMarkdown]: (input) =>
-            authorizeProjectMemoryManage(
-              input.projectId,
-              input.writeManagedFile === true
-                ? AuthOrchestrationOperateScope
-                : AuthOrchestrationReadScope,
-            ).pipe(
-              Effect.tap(() =>
-                callerScopes.has(AuthOrchestrationReadScope)
-                  ? Effect.void
-                  : Effect.fail(readAccessDenied(input.projectId, "insufficient_scope")),
-              ),
-              Effect.andThen(() => projectMemory.exportMarkdown(input)),
-            ),
-          [WS_METHODS.projectMemoryImportMarkdown]: (input) =>
-            authorizeProjectMemoryManage(input.projectId, AuthOrchestrationOperateScope).pipe(
-              Effect.andThen(() => projectMemory.importMarkdown(input)),
-            ),
-          [WS_METHODS.projectMemorySubscribeEvents]: subscribeProjectMemoryEvents,
-          [WS_METHODS.modelPartnerGetControl]: (input) =>
-            partnerTasks.getControl(input.threadId).pipe(
-              Effect.mapError((cause) =>
-                cause._tag === "ModelPartnerControlError"
-                  ? cause
-                  : new ModelPartnerControlError({
-                      code: "invalid_action",
-                      message: cause.message,
-                    }),
-              ),
-            ),
-          [WS_METHODS.modelPartnerGetReportSummary]: (input) =>
-            partnerReportService.getSummary(input).pipe(
-              Effect.mapError((cause) =>
-                cause._tag === "ModelPartnerControlError"
-                  ? cause
-                  : new ModelPartnerControlError({
-                      code: "invalid_action",
-                      message: cause.message,
-                    }),
-              ),
-            ),
-          [WS_METHODS.modelPartnerIntervene]: (input) =>
-            partnerTasks.intervene(input.threadId, input.action).pipe(
-              Effect.mapError((cause) =>
-                cause._tag === "ModelPartnerControlError"
-                  ? cause
-                  : new ModelPartnerControlError({
-                      code: "invalid_action",
-                      message: cause.message,
-                    }),
-              ),
-            ),
+          ...projectMemoryHandlers,
+          ...partnerHandlers,
         });
         const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
         const otherHandlers: Pick<typeof handlers, Exclude<RemainingWsRpc, SplitWsRpc>["_tag"]> =

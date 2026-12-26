@@ -50,36 +50,9 @@ import { ThreadFind, ThreadFindCanvas } from "./chat/ThreadFindProvider";
 import { closeThreadFindIn, openThreadFind, useThreadFindOpen } from "./chat/threadFindStore";
 import { THREAD_FIND_BAR_RESERVED_HEIGHT } from "./chat/ThreadFindBar";
 import { useUsageLimitRecoveryBannerItem } from "./chat/UsageLimitRecoveryBanner";
-import {
-  applyModelPartnerReportSummary,
-  buildManualReviewPrompt,
-} from "@t3tools/client-runtime/state/models";
-import { getCustomModelOptionsByInstance } from "../modelSelection";
-import { buildThreadRouteParams } from "../threadRoutes";
-import {
-  MODEL_PARTNER_READY,
-  type ModelPartnerCatalog,
-  modelPartnerAvailability,
-  modelPartnerMissingModels,
-  threadCanRunModelPartner,
-} from "./chat/modelPartner.logic";
-import {
-  interveneModelPartnerCommand,
-  partnerControlSnapshotReader,
-  partnerControlSubscriber,
-  reportSummaryReader,
-  reportSummarySubscriber,
-  runModelPartnerIntervention,
-  saveModelPartnerPreset,
-} from "./chat/modelPartnerActions";
-import type { ModelPartnerInterventionAction } from "@t3tools/contracts/modelPartner";
-import {
-  turnPartnerStateFromSource,
-  NO_TURN_PARTNER_STATE,
-  turnPartnerNotice,
-} from "./chat/turnModelPartner.logic";
-import { turnModelPartnerBannerItems } from "./chat/TurnModelPartnerStrip";
-import { useModelPartnerEnvironmentStates } from "./chat/useModelPartnerEnvironmentStates";
+import { useChatViewModelPartner } from "../fork/chat/useChatViewModelPartner";
+import { useChatViewProjectMemory } from "../fork/chat/useChatViewProjectMemory";
+import { ChatViewProjectMemoryCapsule } from "../fork/chat/ChatViewForkPanels";
 import {
   isThreadEnvironmentLocked,
   resolveDraftHeroState,
@@ -90,10 +63,6 @@ import { recallCheckoutIsRepo, rememberCheckoutIsRepo } from "./ChatView.logic";
 import { useLogicalProjectEnvironments } from "../hooks/useLogicalProjectEnvironments";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useProjectScriptEditing } from "./chat/useProjectScriptEditing";
-import type { ProjectMemoryEntryId } from "@t3tools/contracts/projectMemory";
-import { useThreadMemoryEntriesByRunId } from "./chat/ThreadMemoryCaptureChip";
-import { useThreadMemoryDeliveredByRunId } from "./chat/ThreadMemoryReadPill";
-import { ProjectMemoryDockCapsule } from "./chat/ProjectMemoryDockCapsule";
 import {
   ThreadDetailsPanelHost,
   ThreadFilePreviewDialogHost,
@@ -163,7 +132,6 @@ import {
   selectStopRequestedRunIds,
   selectThreadStartCheckpointInFullHistory,
   selectThreadStartCheckpointInPagedHistory,
-  selectTurnPartnerSource,
 } from "./chat/threadSelections";
 import { useChatShortcuts } from "./chat/useChatShortcuts";
 import { threadCanStartHandoff } from "@t3tools/client-runtime/state/peerLinks";
@@ -225,7 +193,6 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import { BackgroundThreadContext } from "./chat/backgroundThread";
 import { useLocation, useNavigate } from "@tanstack/react-router";
@@ -2974,32 +2941,19 @@ export default function ChatView(props: ChatViewProps) {
   });
   const pullRequestSurfaceAvailable = supportsPullRequests && pullRequestPanelTarget !== null;
   const projectMemoryAvailable = activeProject !== null && !activeProjectIsScratch;
-  const projectMemoryEntriesByRunId = useThreadMemoryEntriesByRunId({
+  const {
+    projectMemoryEntriesByRunId,
+    projectMemoryDeliveredByRunId,
+    openProjectMemoryEntryStable,
+  } = useChatViewProjectMemory({
     enabled: !embedded && isServerThread && projectMemoryAvailable,
     environmentId: activeThread?.environmentId ?? null,
     projectId: activeProject?.id ?? null,
     threadId: activeThread?.id ?? null,
     mode: activeProjectSettings.settings.projectMemoryMode,
+    runs: serverProjection?.runs,
+    activeThreadRef,
   });
-  const projectMemoryDeliveredByRunId = useThreadMemoryDeliveredByRunId({
-    enabled: !embedded && isServerThread && projectMemoryAvailable,
-    environmentId: activeThread?.environmentId ?? null,
-    projectId: activeProject?.id ?? null,
-    threadId: activeThread?.id ?? null,
-    mode: activeProjectSettings.settings.projectMemoryMode,
-    runs: serverProjection?.runs ?? EMPTY_RUNS,
-  });
-  const openProjectMemoryEntry = (entryId: ProjectMemoryEntryId) => {
-    if (!activeThreadRef || !activeProject) return;
-    useRightPanelStore.getState().openProjectMemory(activeThreadRef, {
-      environmentId: activeThreadRef.environmentId,
-      projectId: activeProject.id,
-      activeTab: "markdown",
-      markdownSubView: "rendered",
-      focusEntryId: entryId,
-    });
-  };
-  const openProjectMemoryEntryStable = useStableCallback(openProjectMemoryEntry);
   const {
     acknowledgeActiveThreadWoke,
     activeBranchMismatchKey,
@@ -3261,192 +3215,21 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const threadModelPartner = activeThreadShell?.source.modelPartner ?? null;
-  // A thread a person drives may run a partner. A delegated, launched or side thread never shows
-  // one, so its turn is not read for partner steps.
-  const turnPartnerEligible =
-    isServerThread &&
-    activeThreadShell !== null &&
-    canOperateThread &&
-    threadCanRunModelPartner(activeThreadShell);
-  const turnPartnerSource = useThreadStructureValue(
-    turnPartnerEligible ? routeThreadDetailRef : null,
-    selectTurnPartnerSource,
-  );
-  const turnPartnerState = turnPartnerEligible
-    ? turnPartnerStateFromSource(turnPartnerSource, {
-        activePartner: threadModelPartner,
-        leadSelection: activeThreadShell?.modelSelection ?? null,
-        isTurnRunning: serverRuntime !== null && threadRuntimeIsActive(serverRuntime),
-      })
-    : NO_TURN_PARTNER_STATE;
-  const [dismissedPartnerNotice, setDismissedPartnerNotice] = useState<{
-    readonly turnId: string;
-    readonly kind: "save" | "review";
-  } | null>(null);
-  const partnerEnvironmentState = useModelPartnerEnvironmentStates(
-    turnPartnerEligible && threadModelPartner !== null ? [threadModelPartner] : [],
-  );
-  const canIntervenePartner = useAtomValue(
-    interveneModelPartnerCommand.permissionAtom(environmentId),
-  );
-  const partnerControl = useSyncExternalStore(
-    partnerControlSubscriber(
-      appAtomRegistry,
-      environmentId,
-      activeThreadId,
-      turnPartnerEligible && threadModelPartner !== null,
-      turnPartnerState.turnId,
-    ),
-    partnerControlSnapshotReader(environmentId, activeThreadId),
-    () => null,
-  );
-  const reportSummary = useSyncExternalStore(
-    reportSummarySubscriber(
-      appAtomRegistry,
-      environmentId,
-      activeThreadId,
-      turnPartnerEligible && threadModelPartner !== null,
-      turnPartnerState.turnId,
-    ),
-    reportSummaryReader(environmentId, activeThreadId),
-    () => null,
-  );
-  const turnPartnerReportState =
-    turnPartnerState.report == null
-      ? turnPartnerState
-      : {
-          ...turnPartnerState,
-          report: applyModelPartnerReportSummary(
-            turnPartnerState.report,
-            reportSummary,
-            turnPartnerState.turnId,
-          ),
-        };
-  const intervenePartner = useStableCallback((action: ModelPartnerInterventionAction) => {
-    if (activeThreadId === null) return;
-    void runModelPartnerIntervention({
-      registry: appAtomRegistry,
-      environmentId,
-      threadId: activeThreadId,
-      action,
-      resolve: messages,
-    });
+  const { turnPartnerItems } = useChatViewModelPartner({
+    environmentId,
+    activeThreadId,
+    activeThreadShell,
+    isServerThread,
+    canOperateThread,
+    routeThreadDetailRef,
+    isTurnRunning: serverRuntime !== null && threadRuntimeIsActive(serverRuntime),
+    runtimeMode,
+    settings,
+    providerInstanceEntries,
+    providerStatuses,
+    messages,
+    startThreadTurn,
   });
-  const openPartnerThread = useStableCallback(
-    (threadId: ThreadId, threadEnvironmentId: EnvironmentId | undefined) => {
-      // A step that ran in a linked environment is a thread there, not here.
-      void navigate({
-        to: "/$environmentId/$threadId",
-        params: buildThreadRouteParams(
-          scopeThreadRef(threadEnvironmentId ?? environmentId, threadId),
-        ),
-      });
-    },
-  );
-  const runPartnerReview = useStableCallback(async () => {
-    if (activeThreadId === null || threadModelPartner === null) return;
-    const result = await startThreadTurn({
-      environmentId,
-      input: {
-        threadId: activeThreadId,
-        message: {
-          messageId: newMessageId(),
-          role: "user",
-          text: buildManualReviewPrompt(threadModelPartner),
-          attachments: [],
-        },
-        runtimeMode,
-        interactionMode: DEFAULT_INTERACTION_MODE,
-        dispatchMode: "queue",
-      },
-    });
-    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not start the review`,
-        description: thrownErrorMessage(squashAtomCommandFailure(result), messages),
-      });
-    }
-  });
-  const saveTurnPartner = useStableCallback((turnId: string) => {
-    const draft = turnPartnerState.savablePartner;
-    if (draft === null) return;
-    void saveModelPartnerPreset({
-      registry: appAtomRegistry,
-      environmentId,
-      previous: null,
-      draft,
-      resolve: messages,
-    }).then(
-      (saved) => {
-        toastManager.add({
-          type: "success",
-          title: gt`Saved model partner ${{ name: saved.name }}`,
-        });
-        setDismissedPartnerNotice({ turnId, kind: "save" });
-      },
-      // The saver already said why.
-      () => undefined,
-    );
-  });
-  const turnPartnerNoticeKind = turnPartnerEligible
-    ? turnPartnerNotice(turnPartnerState, dismissedPartnerNotice)
-    : null;
-  // Only a notice names models, so a turn with none to show reads neither the catalog nor availability.
-  const turnModelPartnerCatalog: ModelPartnerCatalog | null =
-    turnPartnerNoticeKind === null && partnerControl == null
-      ? null
-      : {
-          instanceEntries: providerInstanceEntries,
-          modelOptionsByInstance: getCustomModelOptionsByInstance(
-            settings,
-            providerStatuses as ServerProvider[],
-          ),
-        };
-  // The owed review is the reviewer's to run, so only what it lacks holds the review back.
-  const turnPartnerAvailability =
-    turnModelPartnerCatalog !== null && threadModelPartner !== null
-      ? modelPartnerAvailability({
-          partner: threadModelPartner,
-          settings,
-          projectId: activeThreadShell?.projectId ?? null,
-          catalog: turnModelPartnerCatalog,
-          leadSelection: activeThreadShell?.modelSelection ?? null,
-          environmentState: partnerEnvironmentState,
-          roles: ["reviewer"],
-        })
-      : MODEL_PARTNER_READY;
-  const reviewerMissing = turnPartnerAvailability.missingRoles;
-  const turnPartnerItems =
-    turnModelPartnerCatalog === null || (turnPartnerNoticeKind === null && partnerControl == null)
-      ? []
-      : turnModelPartnerBannerItems({
-          state: turnPartnerReportState,
-          notice: turnPartnerNoticeKind,
-          partnerName: threadModelPartner?.name ?? null,
-          control: partnerControl,
-          onIntervene: intervenePartner,
-          canIntervene: canIntervenePartner,
-          catalog: turnModelPartnerCatalog,
-          onOpenThread: openPartnerThread,
-          onRunReviewer: () => void runPartnerReview(),
-          reviewerUnavailable:
-            turnPartnerNoticeKind === "review" && reviewerMissing.length > 0
-              ? modelPartnerMissingModels(
-                  { ...turnPartnerAvailability, missingRoles: reviewerMissing },
-                  turnModelPartnerCatalog,
-                  messages,
-                )
-              : null,
-          onSavePartner: () => saveTurnPartner(turnPartnerState.turnId ?? ""),
-          onDismiss: () =>
-            setDismissedPartnerNotice({
-              turnId: turnPartnerState.turnId ?? "",
-              kind: turnPartnerNoticeKind === "save" ? "save" : "review",
-            }),
-          resolve: messages,
-        });
   const composerBannerItems = (() => {
     const handoffItems = [
       ...(threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem]),
@@ -4752,20 +4535,15 @@ export default function ChatView(props: ChatViewProps) {
                       threadRef={activeThreadRef}
                       onOpenThread={onOpenRelatedThreadStable}
                     />
-                    {!embedded &&
-                    !isDraftHeroState &&
-                    isServerThread &&
-                    projectMemoryAvailable &&
-                    activeProject !== null ? (
-                      <ProjectMemoryDockCapsule
-                        key={`${activeThread.environmentId}:${activeThread.id}`}
-                        enabled
-                        environmentId={activeThread.environmentId}
-                        projectId={activeProject.id}
-                        threadId={activeThread.id}
-                        mode={activeProjectSettings.settings.projectMemoryMode}
-                      />
-                    ) : null}
+                    <ChatViewProjectMemoryCapsule
+                      visible={
+                        !embedded && !isDraftHeroState && isServerThread && projectMemoryAvailable
+                      }
+                      environmentId={activeThread.environmentId}
+                      projectId={activeProject?.id ?? null}
+                      threadId={activeThread.id}
+                      mode={activeProjectSettings.settings.projectMemoryMode}
+                    />
                     <div className="relative">
                       <ComposerSurface.Shell contextRow={showComposerContextStrip}>
                         <ComposerSurface.Host
