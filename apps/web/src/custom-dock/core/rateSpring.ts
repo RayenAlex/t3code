@@ -61,10 +61,10 @@ export function createRateSpring(node: Pick<HTMLElement, "textContent">) {
   }
 
   return {
-    setTarget(rate: number | null, nextFormat: FormatRate) {
+    setTarget(rate: number | null, nextFormat: FormatRate, immediate = false) {
       format = nextFormat;
       target = rate;
-      if (target === null || position === null || reducedMotion?.matches) {
+      if (immediate || target === null || position === null || reducedMotion?.matches) {
         stop();
         snap();
       } else if (frame === undefined) {

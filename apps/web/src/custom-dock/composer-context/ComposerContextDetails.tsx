@@ -3,13 +3,15 @@ import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { OrchestrationV2Subagent } from "@t3tools/contracts/orchestrationV2";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { msg, part, plural, useGT, useLocale, useMessages } from "gt-react";
+import { msg, part, plural, T, useGT, useLocale, useMessages, Var } from "gt-react";
 import { ArrowUpRight, Bot } from "lucide-react";
+import { useState, type FocusEvent } from "react";
 
 import { Button } from "~/components/ui/button";
 import { PopoverTitle } from "~/components/ui/popover";
 import { useRightPanelStore } from "~/rightPanelStore";
 import { useQuietThreadProjection } from "~/state/entities";
+import { cn } from "~/lib/utils";
 
 import { isTerminalRun, latestDockRun, timestampMs } from "../core/runStructure";
 import { deriveRunTelemetry } from "../core/telemetry";
@@ -44,6 +46,38 @@ const CATEGORIES: Record<Category, { readonly label: string; readonly color: str
   rules: { label: msg("Rules"), color: "bg-muted-foreground/60" },
   remaining: { label: msg("Remaining space"), color: "border border-border bg-transparent" },
 };
+
+const MATRIX_CELLS = 100;
+
+function matrixCells(
+  details: NonNullable<ReturnType<typeof deriveContextDetails>>,
+  max: number,
+): Record<Category, number> {
+  const cells: Record<Category, number> = {
+    messages: 0,
+    systemPrompt: 0,
+    systemTools: 0,
+    skills: 0,
+    subagents: 0,
+    plugins: 0,
+    other: 0,
+    mcpTools: 0,
+    rules: 0,
+    remaining: 0,
+  };
+  let boundary = 0;
+  let assigned = 0;
+  for (const category of CONTEXT_CATEGORIES) {
+    const value = details.composition[category];
+    if (category === "remaining" || value === null || value <= 0) continue;
+    boundary += (value / max) * MATRIX_CELLS;
+    const next = Math.min(MATRIX_CELLS, Math.round(boundary));
+    cells[category] = next - assigned;
+    assigned = next;
+  }
+  cells.remaining = MATRIX_CELLS - assigned;
+  return cells;
+}
 
 const AGENT_STATUS: Record<OrchestrationV2Subagent["status"], string> = {
   idle: msg("Idle"),
@@ -82,24 +116,47 @@ function UsageRow({
   denominator,
   muted,
   format,
+  category,
+  highlighted,
+  onHighlight,
 }: {
   readonly label: string;
   readonly color: string;
   readonly value: number | null;
   readonly denominator: number | null;
-  readonly muted?: boolean;
+  readonly muted?: boolean | undefined;
   readonly format: ReturnType<typeof numberFormats>;
+  readonly category?: Category | undefined;
+  readonly highlighted?: boolean | undefined;
+  readonly onHighlight?: ((category: Category | null) => void) | undefined;
 }) {
   const gt = useGT();
   const unavailable = value === null ? gt`Not reported` : undefined;
+  const interactive = category !== undefined && onHighlight !== undefined;
+  const highlight = () => onHighlight?.(category ?? null);
+  const clear = () => onHighlight?.(null);
+  const highlightFromKeyboard = (event: FocusEvent<HTMLDivElement>) => {
+    if (event.currentTarget.matches(":focus-visible")) highlight();
+  };
   return (
     <div
-      className={`grid grid-cols-[minmax(0,1fr)_auto_minmax(3rem,auto)] items-center gap-x-2 ${muted || value === null || value === 0 ? "text-muted-foreground" : ""}`}
+      data-context-row={category}
+      tabIndex={interactive ? 0 : undefined}
+      onPointerEnter={interactive ? highlight : undefined}
+      onPointerLeave={interactive ? clear : undefined}
+      onFocus={interactive ? highlightFromKeyboard : undefined}
+      onBlur={interactive ? clear : undefined}
+      className={cn(
+        "grid grid-cols-[minmax(0,1fr)_auto_minmax(3rem,auto)] items-center gap-x-2 rounded-md px-1.5 py-1 transition-colors duration-150 outline-none motion-reduce:transition-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+        interactive && "cursor-default hover:bg-accent",
+        highlighted && "bg-accent",
+        (muted || value === null || value === 0) && "text-muted-foreground",
+      )}
     >
       <dt className="flex min-w-0 items-center gap-2">
         <span
           aria-hidden="true"
-          className={`size-2 shrink-0 rounded-xs ${color} ${value === null ? "opacity-40" : ""}`}
+          className={cn("size-2 shrink-0 rounded-xs", color, value === null && "opacity-40")}
         />
         {label}
       </dt>
@@ -111,6 +168,36 @@ function UsageRow({
           ? format.percent((value * 100) / denominator)
           : "–"}
       </dd>
+    </div>
+  );
+}
+
+function ContextMatrix({
+  cells,
+  highlighted,
+}: {
+  readonly cells: Record<Category, number>;
+  readonly highlighted: Category | null;
+}) {
+  return (
+    <div
+      data-context-matrix="true"
+      aria-hidden="true"
+      className="grid grid-cols-20 gap-0.5 rounded-lg border border-border/60 bg-muted/50 p-1.5"
+    >
+      {CONTEXT_CATEGORIES.flatMap((category) =>
+        Array.from({ length: cells[category] }, (_, index) => (
+          <span
+            key={`${category}:${index}`}
+            data-context-cell={category}
+            className={cn(
+              "aspect-square rounded-xs transition-opacity duration-150 motion-reduce:transition-none",
+              category === "remaining" ? "bg-foreground/8" : CATEGORIES[category].color,
+              highlighted !== null && highlighted !== category && "opacity-20",
+            )}
+          />
+        )),
+      )}
     </div>
   );
 }
@@ -267,11 +354,13 @@ export function ComposerContextDetails({
   const gt = useGT();
   const m = useMessages();
   const format = numberFormats(useLocale());
+  const [highlighted, setHighlighted] = useState<Category | null>(null);
   const max = usage && usage.maxTokens && usage.maxTokens > 0 ? usage.maxTokens : null;
   const percent = usage?.usedPercentage ?? null;
   const threshold = usage?.autoCompactThreshold ?? null;
   const thresholdPercent = max !== null && threshold !== null ? (threshold * 100) / max : null;
   const details = usage === null ? null : deriveContextDetails(projection, usage);
+  const cells = details !== null && max !== null ? matrixCells(details, max) : null;
   const cache = details?.cache ?? null;
   const run = projection === null ? null : latestDockRun(projection);
   const turnAverage =
@@ -285,7 +374,7 @@ export function ComposerContextDetails({
       .reverse() ?? [];
   return (
     <div className="text-xs">
-      <section className="space-y-2.5 px-4 pt-3 pb-3">
+      <section className="space-y-2.5 bg-popover px-3.5 pt-3 pb-3">
         <header className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <div className="flex items-center gap-1.5">
             <PopoverTitle>{gt`Context window`}</PopoverTitle>
@@ -309,40 +398,34 @@ export function ComposerContextDetails({
         </header>
         {usage && details ? (
           <>
-            <div className="flex items-baseline justify-between gap-2 tabular-nums">
+            <div className="flex items-baseline justify-between gap-3 tabular-nums">
               <span className={`font-semibold ${occupancyTone(percent)}`}>
-                {percent === null
-                  ? gt`Capacity not reported`
-                  : gt`${{ percentage: format.percent(percent) }} used`}
+                {percent === null ? (
+                  <T>Capacity not reported</T>
+                ) : (
+                  <T>
+                    <span className="text-2xl leading-none font-bold tracking-tight">
+                      <Var>{format.percent(percent)}</Var>
+                    </span>{" "}
+                    used
+                  </T>
+                )}
               </span>
-              <span className="text-muted-foreground">
-                {format.tokens(usage.usedTokens)} / {max === null ? "–" : format.tokens(max)}
+              <span className="text-2xs text-muted-foreground">
+                <T>
+                  <Var>{format.tokens(usage.usedTokens)}</Var> /{" "}
+                  <Var>{max === null ? "–" : format.tokens(max)}</Var> tokens
+                </T>
               </span>
             </div>
-            {max !== null ? (
-              <div className="relative" aria-hidden="true">
-                <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
-                  {CONTEXT_CATEGORIES.map((category) => {
-                    const value = details.composition[category];
-                    if (category === "remaining" || value === null || value <= 0) return null;
-                    return (
-                      <span
-                        key={category}
-                        className={CATEGORIES[category].color}
-                        style={{ width: `${(value * 100) / max}%` }}
-                      />
-                    );
-                  })}
-                </div>
-                {thresholdPercent !== null && thresholdPercent > 0 && thresholdPercent < 100 ? (
-                  <span
-                    className="absolute -top-0.5 -bottom-0.5 w-px bg-foreground/75"
-                    style={{ insetInlineStart: `${thresholdPercent}%` }}
-                  />
-                ) : null}
-              </div>
-            ) : null}
-            <dl className="space-y-1.5">
+            {cells === null ? (
+              <p className="text-2xs text-muted-foreground">
+                <T>The provider reports usage without a window limit, so no share can be drawn.</T>
+              </p>
+            ) : (
+              <ContextMatrix cells={cells} highlighted={highlighted} />
+            )}
+            <dl className="space-y-0.5">
               {CONTEXT_CATEGORIES.map((category) => (
                 <UsageRow
                   key={category}
@@ -352,6 +435,9 @@ export function ComposerContextDetails({
                   denominator={max}
                   muted={category === "remaining"}
                   format={format}
+                  category={cells !== null && cells[category] > 0 ? category : undefined}
+                  highlighted={highlighted === category}
+                  onHighlight={setHighlighted}
                 />
               ))}
             </dl>
@@ -364,15 +450,48 @@ export function ComposerContextDetails({
             {gt`The provider has not reported context usage yet.`}
           </p>
         )}
+        {scope !== null && projection !== null && agents.length > 0 ? (
+          <section className="space-y-2 border-t border-border/70 pt-2.5">
+            <h3 className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Bot aria-hidden="true" className="size-3.5" />
+              {gt`Recent subagent context`}
+              <span className="rounded-full bg-muted px-1.5 text-2xs tabular-nums">
+                {agents.length}
+              </span>
+            </h3>
+            <ul className="space-y-1.5">
+              {agents.map((agent) => (
+                <SubagentCard
+                  key={agent.id}
+                  agent={agent}
+                  scope={scope}
+                  root={projection}
+                  format={format}
+                  onClose={onClose}
+                />
+              ))}
+            </ul>
+          </section>
+        ) : null}
       </section>
-      <section className="space-y-2 border-t border-border/70 px-4 py-2.5">
+      <section className="space-y-2 bg-muted/60 px-3.5 py-2.5">
+        {usage && usage.remainingTokens != null ? (
+          <p className="text-2xs text-muted-foreground tabular-nums">
+            <T>
+              <span className="font-semibold text-foreground/80">
+                <Var>{format.tokens(usage.remainingTokens)}</Var>
+              </span>{" "}
+              remaining
+            </T>
+          </p>
+        ) : null}
         {turnAverage === null ? null : (
-          <p className="text-muted-foreground tabular-nums">
+          <p className="text-2xs text-muted-foreground tabular-nums">
             {gt`Turn average: ${{ rate: gt`${{ value: format.decimal(turnAverage) }} tok/s` }}`}
           </p>
         )}
         {cache ? (
-          <dl className="space-y-1.5 border-b border-border/60 pb-2">
+          <dl className="space-y-0.5 border-b border-border/60 pb-2">
             <UsageRow
               label={gt`Cached input`}
               color="bg-primary"
@@ -410,29 +529,6 @@ export function ComposerContextDetails({
           </div>
         </div>
       </section>
-      {scope !== null && projection !== null && agents.length > 0 ? (
-        <section className="space-y-2 border-t border-border/70 px-4 py-3">
-          <h3 className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Bot aria-hidden="true" className="size-3.5" />
-            {gt`Recent subagent context`}
-            <span className="rounded-full bg-muted px-1.5 text-2xs tabular-nums">
-              {agents.length}
-            </span>
-          </h3>
-          <ul className="space-y-1.5">
-            {agents.map((agent) => (
-              <SubagentCard
-                key={agent.id}
-                agent={agent}
-                scope={scope}
-                root={projection}
-                format={format}
-                onClose={onClose}
-              />
-            ))}
-          </ul>
-        </section>
-      ) : null}
     </div>
   );
 }

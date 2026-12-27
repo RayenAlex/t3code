@@ -1,4 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { recordServerClock } from "@t3tools/client-runtime/clock";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   EnvironmentId,
@@ -10,14 +11,17 @@ import {
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
-import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2RuntimeRequest,
+  OrchestrationV2ThreadProjection,
+} from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Atom from "effect/reactivity/Atom";
 import { Profiler } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { cdp, page } from "vite-plus/test/browser";
 
 import { AppRoot } from "~/AppRoot";
 import "~/components/ChatView";
@@ -28,6 +32,7 @@ import { AppAtomRegistryProvider, appAtomRegistry } from "~/rpc/atomRegistry";
 import { environmentThreadDetails } from "~/state/threads";
 import { makeThreadProjectionFixture } from "~/test-fixtures";
 
+import { STALLED_AFTER_MS } from "../core/activity";
 import { ComposerOutputRate } from "./ComposerOutputRate";
 
 import {
@@ -276,6 +281,7 @@ it("smoothly glides from live reply estimate to settled turn rate without blinki
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${sample.id}`] }),
   );
   await router.load();
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(DateTime.toEpochMillis(at(9)));
   await using screen = await render(<AppRoot router={router} />, { router: false });
 
   const thinking = {
@@ -652,6 +658,7 @@ it("animates streamed thinking over measured decode and keeps the same chip when
     createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${sample.id}`] }),
   );
   await router.load();
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(DateTime.toEpochMillis(at(5_000)));
   await using screen = await render(<AppRoot router={router} />, { router: false });
 
   const itemBase = {
@@ -940,4 +947,518 @@ it("uses recent same-model output after a short reply enters a tool and holds it
   );
   await screen.rerender(view(later));
   expect(rate()).toBeNull();
+});
+
+function runningReplyFixture(name: string, tokens: number, lastDeltaAtMs: number) {
+  const fixture = makeThreadProjectionFixture();
+  const sample = threadWithHistory(name, 1);
+  const at = DateTime.makeUnsafe;
+  const run = {
+    ...sample.runs[0]!,
+    status: "running" as const,
+    completedAt: null,
+    requestedAt: at(9_000),
+    startedAt: at(10_000),
+    workStartedAt: at(10_000),
+  };
+  const firstDeltaAtMs = 10_000;
+  return {
+    scope: { environmentId: EnvironmentId.make(name), threadId: sample.id },
+    projection: {
+      ...fixture,
+      thread: { ...fixture.thread, id: sample.id },
+      runs: [run],
+      turnItems: [
+        {
+          ...assistantItem(sample.id, run.id, `${name}-reply`, 1, "a".repeat(tokens * 4), true),
+          startedAt: at(firstDeltaAtMs),
+          updatedAt: at(lastDeltaAtMs),
+          outputTiming: { firstDeltaAtMs, lastDeltaAtMs },
+        },
+      ],
+    },
+  };
+}
+
+const STREAMING_NOW = 13_500;
+
+function pendingQuestion(): OrchestrationV2RuntimeRequest {
+  return { status: "pending", kind: "user_input" } as unknown as OrchestrationV2RuntimeRequest;
+}
+
+function rateHarness(name: string) {
+  const live = runningReplyFixture(name, 300, 13_000);
+  const atom = Atom.make<{ environmentId: typeof live.scope.environmentId; projection: unknown }>({
+    environmentId: live.scope.environmentId,
+    projection: live.projection,
+  });
+  const details = vi.spyOn(environmentThreadDetails, "threadAtom").mockReturnValue(atom as never);
+  const reply = live.projection.turnItems[0]!;
+  function Probe({ projection }: { readonly projection: ThreadStructure }) {
+    return (
+      <AppAtomRegistryProvider>
+        <ComposerOutputRate scope={live.scope} projection={projection} />
+      </AppAtomRegistryProvider>
+    );
+  }
+  const revision = (
+    tokens: number,
+    time: number,
+    extra: {
+      readonly runtimeRequests?: ThreadStructure["runtimeRequests"];
+      readonly runs?: ThreadStructure["runs"];
+      readonly turnItems?: ThreadStructure["turnItems"];
+    } = {},
+    updatedAtMs: number | null = null,
+  ) => ({
+    ...live.projection,
+    ...extra,
+    turnItems: [
+      {
+        ...reply,
+        text: "a".repeat(tokens * 4),
+        updatedAt: DateTime.makeUnsafe(updatedAtMs ?? time),
+        outputTiming: { firstDeltaAtMs: 10_000, lastDeltaAtMs: time },
+      },
+    ],
+  });
+  return { live, atom, reply, Probe, revision, details };
+}
+
+function chipParts(chip: Element) {
+  const host = chip.parentElement!;
+  const visual = host.querySelector<HTMLElement>("[data-rate-visual]")!;
+  const reels = () => Array.from(visual.querySelectorAll<HTMLElement>("[data-rate-column]"));
+  const texts = () => Array.from(visual.querySelectorAll<HTMLElement>("[data-rate-text]"));
+  const indexes = () => reels().map((reel) => reel.dataset.rateIndex);
+  return { host, visual, reels, texts, indexes };
+}
+
+it("rolls only the digits that changed, and only while the run streams", async () => {
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(STREAMING_NOW);
+  const { live, atom, Probe, revision, details } = rateHarness("roll-output-rate");
+  using _details = details;
+  await using screen = await render(<Probe projection={live.projection as ThreadStructure} />, {
+    router: false,
+  });
+  const update = async (
+    tokens: number,
+    time: number,
+    extra: { readonly runtimeRequests?: ThreadStructure["runtimeRequests"] } = {},
+  ) => {
+    const projection = revision(tokens, time, extra);
+    await act(() =>
+      appAtomRegistry.set(atom, { environmentId: live.scope.environmentId, projection }),
+    );
+    await screen.rerender(<Probe projection={projection as ThreadStructure} />);
+  };
+  const chip = screen.getByRole("img", { name: "Estimated output rate: 100.0 tok/s" }).element();
+  const parts = chipParts(chip);
+  await vi.waitFor(() => expect(parts.indexes()).toEqual(["2", "1", "1", "1"]));
+  expect(parts.texts().map((node) => node.textContent)).toEqual(["≈", ".", " tok/s"]);
+  expect(chip.contains(parts.visual)).toBe(false);
+  expect(parts.reels().every((reel) => reel.style.transition === "none")).toBe(true);
+  const firstReels = parts.reels();
+  const firstTexts = parts.texts();
+
+  await update(310, 13_041);
+  await vi.waitFor(() => expect(chip.textContent).toBe("≈101.9 tok/s"));
+  expect(parts.indexes()).toEqual(["2", "1", "2", "10"]);
+  expect(parts.reels().slice(0, 2)).toEqual(firstReels.slice(0, 2));
+  expect(parts.texts()).toEqual(firstTexts);
+  expect(firstReels[0]!.style.transition).toBe("none");
+  expect(parts.reels()[2]!.style.transition).toMatch(/^transform 320ms/u);
+  expect(chip.textContent).toMatch(/^≈\d+\.\d tok\/s$/u);
+
+  await update(306, 13_000);
+  await vi.waitFor(() => expect(chip.textContent).toBe("≈102.0 tok/s"));
+  await vi.waitFor(() => expect(parts.indexes()).toEqual(["2", "1", "3", "1"]));
+
+  await update(312, 13_000, { runtimeRequests: [pendingQuestion()] });
+  await vi.waitFor(() => expect(chip.textContent).toBe("≈104.0 tok/s"));
+  await vi.waitFor(() => expect(parts.indexes()).toEqual(["2", "1", "5", "1"]));
+  expect(parts.reels().every((reel) => reel.style.transition === "none")).toBe(true);
+  expect(chip.dataset.rateLive).toBeUndefined();
+  expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+});
+
+it("shows no live state while the run waits on a person or has stalled, and returns once it moves again", async () => {
+  using _timers = fakeTimers({ now: STREAMING_NOW });
+  const { live, atom, Probe, revision, details } = rateHarness("waiting-output-rate");
+  using _details = details;
+  await using screen = await render(<Probe projection={live.projection} />, { router: false });
+  const update = async (...args: Parameters<typeof revision>) => {
+    const projection = revision(...args);
+    await act(() =>
+      appAtomRegistry.set(atom, {
+        environmentId: live.scope.environmentId,
+        projection,
+      }),
+    );
+    await screen.rerender(<Probe projection={projection as ThreadStructure} />);
+  };
+  const chip = () => screen.getByRole("img", { name: /rate/i }).element();
+  const badge = () => document.querySelector("[data-rate-live-badge]");
+  expect(chip().dataset.rateLive).toBe("true");
+  expect(badge()).not.toBeNull();
+
+  await update(300, 13_000, { runtimeRequests: [pendingQuestion()] });
+  expect(chip().dataset.rateLive).toBeUndefined();
+  expect(badge()).toBeNull();
+  expect(chip().parentElement!.querySelector("[data-rate-sheen]")).toBeNull();
+
+  await update(300, 13_000);
+  expect(chip().dataset.rateLive).toBe("true");
+  await act(() => vi.advanceTimersByTime(STALLED_AFTER_MS + 1));
+  expect(chip().dataset.rateLive).toBeUndefined();
+  expect(badge()).toBeNull();
+
+  await update(300, 13_000, {}, STREAMING_NOW + STALLED_AFTER_MS + 1);
+  expect(chip().dataset.rateLive).toBe("true");
+  expect(badge()).not.toBeNull();
+});
+
+it("keeps every digit still under reduced motion, and shows no live state once a run settles", async () => {
+  using _style = installStyles();
+  await cdp().send("Emulation.setEmulatedMedia", {
+    features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+  });
+  await using _motion = {
+    [Symbol.asyncDispose]: async () => {
+      await cdp().send("Emulation.setEmulatedMedia", { features: [] });
+    },
+  };
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(STREAMING_NOW);
+  const { live, atom, reply, Probe, revision, details } = rateHarness("reduced-output-rate");
+  using _details = details;
+  await using screen = await render(
+    <div className="@container/context-footer" style={{ width: 600 }}>
+      <Probe projection={live.projection as ThreadStructure} />
+    </div>,
+    { router: false },
+  );
+  const chip = screen.getByRole("img", { name: "Estimated output rate: 100.0 tok/s" }).element();
+  const parts = chipParts(chip);
+  const sheen = parts.host.querySelector<HTMLElement>("[data-rate-sheen]")!;
+  expect(sheen).not.toBeNull();
+  expect(getComputedStyle(sheen).display).toBe("none");
+
+  await act(() =>
+    appAtomRegistry.set(atom, {
+      environmentId: live.scope.environmentId,
+      projection: revision(310, 13_041),
+    }),
+  );
+  await vi.waitFor(() => expect(chip.textContent).toBe("≈101.9 tok/s"));
+  await vi.waitFor(() => expect(parts.indexes()).toEqual(["2", "1", "2", "10"]));
+  expect(parts.reels().every((reel) => reel.style.transition === "none")).toBe(true);
+
+  const run = live.projection.runs[0]!;
+  await screen.rerender(
+    <Probe
+      projection={{
+        ...live.projection,
+        runs: [{ ...run, status: "completed", completedAt: DateTime.makeUnsafe(14_000) }],
+        turnItems: [
+          {
+            ...reply,
+            streaming: false,
+            status: "completed",
+            completedAt: DateTime.makeUnsafe(14_000),
+          },
+        ],
+      }}
+    />,
+  );
+  const settledChip = document.querySelector<HTMLElement>("[data-composer-output-rate]");
+  if (settledChip !== null) expect(settledChip.dataset.rateLive).toBeUndefined();
+  expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+  expect(document.querySelector("[data-rate-sheen]")).toBeNull();
+});
+
+const liveState = async () => {
+  const chip = page.getByRole("img", { name: /rate/i });
+  await expect.element(chip).toBeInTheDocument();
+  return chip.element().dataset.rateLive === "true";
+};
+
+it("stays live while a reply keeps streaming past three minutes, on the timestamps the page projection drops", async () => {
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(191_000);
+  const { live, atom, Probe, revision, details } = rateHarness("long-stream-output-rate");
+  using _details = details;
+  const streaming = revision(3000, 190_999, {}, 190_999);
+  const {
+    text: _text,
+    updatedAt: _updatedAt,
+    outputTiming: _timing,
+    ...pageReply
+  } = streaming.turnItems[0]!;
+  const page = { ...streaming, turnItems: [pageReply] } as unknown as ThreadStructure;
+  await act(() =>
+    appAtomRegistry.set(atom, {
+      environmentId: live.scope.environmentId,
+      projection: streaming,
+    }),
+  );
+  await using screen = await render(<Probe projection={page} />, { router: false });
+  expect(await liveState()).toBe(true);
+  expect(document.querySelector("[data-rate-live-badge]")).not.toBeNull();
+
+  const stalled = revision(3000, 10_000, {}, 10_000);
+  const {
+    text: _sText,
+    updatedAt: _sUpdatedAt,
+    outputTiming: _sTiming,
+    ...stalledReply
+  } = stalled.turnItems[0]!;
+  await act(() =>
+    appAtomRegistry.set(atom, {
+      environmentId: live.scope.environmentId,
+      projection: stalled,
+    }),
+  );
+  await screen.rerender(
+    <Probe projection={{ ...stalled, turnItems: [stalledReply] } as unknown as ThreadStructure} />,
+  );
+  expect(await liveState()).toBe(false);
+  expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+});
+
+it("shows no live state while the run or one of its tools waits, even without a request pending", async () => {
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(STREAMING_NOW);
+  const { live, atom, Probe, revision, details } = rateHarness("tool-wait-output-rate");
+  using _details = details;
+  await using screen = await render(<Probe projection={live.projection as ThreadStructure} />, {
+    router: false,
+  });
+  expect(await liveState()).toBe(true);
+  const base = revision(300, 13_000);
+  const run = base.runs[0]!;
+  const at = DateTime.makeUnsafe;
+  const waitingCommand = {
+    id: TurnItemId.make("tool-wait-command"),
+    threadId: live.scope.threadId,
+    runId: run.id,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: 2,
+    title: null,
+    status: "waiting" as const,
+    type: "command_execution" as const,
+    input: "npm test",
+    startedAt: at(13_100),
+    completedAt: null,
+    updatedAt: at(13_100),
+  };
+  const show = async (projection: Record<string, unknown>) => {
+    await act(() =>
+      appAtomRegistry.set(atom, {
+        environmentId: live.scope.environmentId,
+        projection: { ...base, ...projection },
+      }),
+    );
+    await screen.rerender(
+      <Probe projection={{ ...base, ...projection } as unknown as ThreadStructure} />,
+    );
+  };
+
+  await show({ turnItems: [...base.turnItems, waitingCommand] });
+  expect(await liveState()).toBe(false);
+  expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+  expect(document.querySelector("[data-rate-sheen]")).toBeNull();
+
+  await show({ turnItems: [...base.turnItems, { ...waitingCommand, status: "running" }] });
+  expect(await liveState()).toBe(true);
+
+  await show({ turnItems: base.turnItems, runs: [{ ...run, status: "waiting" as const }] });
+  expect(await liveState()).toBe(false);
+
+  await show({ turnItems: base.turnItems, runs: [run] });
+  expect(await liveState()).toBe(true);
+});
+
+it("holds the reading still from the first frame once the run waits, with no intermediate values", async () => {
+  using _timers = fakeTimers({ now: STREAMING_NOW });
+  const { live, atom, Probe, revision, details } = rateHarness("still-output-rate");
+  using _details = details;
+  await using screen = await render(<Probe projection={live.projection as ThreadStructure} />, {
+    router: false,
+  });
+  const update = async (...args: Parameters<typeof revision>) => {
+    const projection = revision(...args);
+    await act(() =>
+      appAtomRegistry.set(atom, { environmentId: live.scope.environmentId, projection }),
+    );
+    await screen.rerender(<Probe projection={projection as ThreadStructure} />);
+  };
+  const chip = screen.getByRole("img", { name: "Estimated output rate: 100.0 tok/s" }).element();
+  const parts = chipParts(chip);
+  const visibleText = () =>
+    Array.from(parts.visual.children, (node) => {
+      const column = node.querySelector<HTMLElement>("[data-rate-column]");
+      if (column === null) return node.textContent ?? "";
+      return column.children[Number(column.dataset.rateIndex)]?.textContent ?? "";
+    }).join("");
+  const shown = () => `${visibleText()}|${chip.textContent}`;
+
+  await update(306, 13_000);
+  await vi.waitFor(() => expect(chip.textContent).toBe("≈102.0 tok/s"));
+
+  const writes = new Set<string>();
+  const observer = new MutationObserver(() => {
+    writes.add(shown());
+  });
+  observer.observe(parts.host, { childList: true, subtree: true, characterData: true });
+  try {
+    await update(312, 13_000, { runtimeRequests: [pendingQuestion()] });
+    const frames: string[] = [];
+    for (let frame = 0; frame < 30; frame++) {
+      await act(async () => {
+        vi.advanceTimersByTime(16);
+      });
+      frames.push(shown());
+    }
+    expect(new Set(frames)).toEqual(new Set(["≈104.0 tok/s|≈104.0 tok/s"]));
+    expect(writes).toEqual(new Set(["≈104.0 tok/s|≈104.0 tok/s"]));
+  } finally {
+    observer.disconnect();
+  }
+});
+
+it("wakes from stalled on the first live projection update without a parent rerender, even at the same rate", async () => {
+  using _timers = fakeTimers({ now: 193_001 });
+  const { live, atom, Probe, revision, details } = rateHarness("wake-without-rerender");
+  using _details = details;
+  const page = live.projection as ThreadStructure;
+  await using screen = await render(<Probe projection={page} />, { router: false });
+  const chip = () => screen.getByRole("img", { name: /rate/i }).element();
+  expect(chip().dataset.rateLive).toBeUndefined();
+  expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+
+  await act(() =>
+    appAtomRegistry.set(atom, {
+      environmentId: live.scope.environmentId,
+      projection: revision(300, 13_000, {}, 193_002),
+    }),
+  );
+  await vi.waitFor(() => expect(chip().dataset.rateLive).toBe("true"));
+  expect(document.querySelector("[data-rate-live-badge]")).not.toBeNull();
+});
+
+it("clears live state after a renewed deadline expires without a parent rerender, and wakes again on the next chunk", async () => {
+  using _timers = fakeTimers({ now: 14_000 });
+  const { live, atom, Probe, revision, details } = rateHarness("renewed-deadline-output-rate");
+  using _details = details;
+  const page = live.projection as ThreadStructure;
+  await using screen = await render(<Probe projection={page} />, { router: false });
+  const chip = () => screen.getByRole("img", { name: /rate/i }).element();
+  expect(chip().dataset.rateLive).toBe("true");
+  expect(document.querySelector("[data-rate-live-badge]")).not.toBeNull();
+
+  await act(() => vi.advanceTimersByTime(1_000));
+  await act(() =>
+    appAtomRegistry.set(atom, {
+      environmentId: live.scope.environmentId,
+      projection: revision(300, 13_000, {}, 15_000),
+    }),
+  );
+
+  await act(() => vi.advanceTimersByTime(178_000));
+  expect(chip().dataset.rateLive).toBe("true");
+  expect(document.querySelector("[data-rate-live-badge]")).not.toBeNull();
+
+  await act(() => vi.advanceTimersByTime(2_000));
+  expect(chip().dataset.rateLive).toBeUndefined();
+  expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+  expect(document.querySelector("[data-rate-sheen]")).toBeNull();
+
+  await act(() => vi.advanceTimersByTime(1_000));
+  await act(() =>
+    appAtomRegistry.set(atom, {
+      environmentId: live.scope.environmentId,
+      projection: revision(300, 13_000, {}, 196_000),
+    }),
+  );
+  await vi.waitFor(() => expect(chip().dataset.rateLive).toBe("true"));
+  expect(document.querySelector("[data-rate-live-badge]")).not.toBeNull();
+
+  await act(() => vi.advanceTimersByTime(STALLED_AFTER_MS));
+  expect(chip().dataset.rateLive).toBeUndefined();
+  expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+  expect(document.querySelector("[data-rate-sheen]")).toBeNull();
+});
+
+it("re-arms earlier and clears live state when the server clock offset jumps ahead", async () => {
+  using _timers = fakeTimers({ now: 14_000 });
+  const { live, Probe, details } = rateHarness("clock-offset-output-rate");
+  using _details = details;
+  try {
+    await using screen = await render(<Probe projection={live.projection as ThreadStructure} />, {
+      router: false,
+    });
+    const chip = () => screen.getByRole("img", { name: /rate/i }).element();
+    expect(chip().dataset.rateLive).toBe("true");
+
+    await act(() => {
+      recordServerClock(live.scope.environmentId, {
+        serverTimeMs: 134_000,
+        requestedAtMs: 14_000,
+        receivedAtMs: 14_000,
+      });
+    });
+    expect(chip().dataset.rateLive).toBe("true");
+
+    await act(() => vi.advanceTimersByTime(59_000));
+    expect(chip().dataset.rateLive).toBeUndefined();
+    expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+    expect(document.querySelector("[data-rate-sheen]")).toBeNull();
+  } finally {
+    recordServerClock(live.scope.environmentId, {
+      serverTimeMs: undefined,
+      requestedAtMs: 0,
+      receivedAtMs: 0,
+    });
+  }
+});
+
+it("never stays stuck live when the clock crosses the deadline while arming", async () => {
+  let now = 192_999;
+  const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => {
+    const current = now;
+    now = 193_000;
+    return current;
+  });
+  using _restore = {
+    [Symbol.dispose]: () => {
+      nowSpy.mockRestore();
+    },
+  };
+  const { live, Probe, details } = rateHarness("boundary-arm-output-rate");
+  using _details = details;
+  await using screen = await render(<Probe projection={live.projection as ThreadStructure} />, {
+    router: false,
+  });
+  const chip = screen.getByRole("img", { name: /rate/i }).element();
+  expect(chip.dataset.rateLive).toBeUndefined();
+  expect(document.querySelector("[data-rate-live-badge]")).toBeNull();
+  expect(document.querySelector("[data-rate-sheen]")).toBeNull();
+});
+
+it("hides the inline running badge alongside the inline rate chip below 24rem", async () => {
+  using _style = installStyles();
+  using _clock = vi.spyOn(Date, "now").mockReturnValue(STREAMING_NOW);
+  const { live, Probe, details } = rateHarness("inline-badge-narrow");
+  using _details = details;
+  await using _screen = await render(
+    <div className="@container/context-footer" style={{ width: 200 }}>
+      <Probe projection={live.projection as ThreadStructure} />
+    </div>,
+    { router: false },
+  );
+  const badge = document.querySelector<HTMLElement>("[data-rate-live-badge]")!;
+  expect(badge).not.toBeNull();
+  expect(getComputedStyle(badge).display).toBe("none");
 });

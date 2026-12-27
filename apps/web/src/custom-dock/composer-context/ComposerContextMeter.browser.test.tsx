@@ -1,13 +1,18 @@
 import { createMemoryHistory } from "@tanstack/react-router";
 import {
+  MessageId,
   NodeId,
   ProviderThreadId,
   ProviderTurnId,
   RunAttemptId,
+  RunId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
-import type { OrchestrationV2ProviderThread } from "@t3tools/contracts/orchestrationV2";
+import type {
+  OrchestrationV2ProviderThread,
+  OrchestrationV2TurnItem,
+} from "@t3tools/contracts/orchestrationV2";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -19,6 +24,7 @@ import "~/components/ChatView";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
 import stylesheet from "~/index.css?inline";
 import { getRouter } from "~/router";
+import { Popover, PopoverContent } from "~/components/ui/popover";
 
 import {
   CODEX_PROVIDER,
@@ -30,7 +36,10 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
+import { makeThreadProjectionFixture } from "~/test-fixtures";
 import { act, render } from "../../../test/render";
+import { ComposerContextDetails } from "./ComposerContextDetails";
+import { deriveComposerContextWindow } from "./contextDetails";
 
 vi.mock(
   "../../../../../packages/client-runtime/src/connection/driver.ts",
@@ -152,8 +161,11 @@ it("anchors to the attachment button, shows scoped provider usage, and compacts 
   const dialog = page.getByRole("dialog", { name: "Context window" });
   await expect.element(trigger.getByText("90%", { exact: true })).toBeVisible();
   const attach = screen.getByRole("button", { name: "Attach files" });
-  expect(attach.element().getBoundingClientRect().right).toBeLessThanOrEqual(
-    trigger.element().getBoundingClientRect().left,
+  expect(attach.element().closest('[data-chat-composer-main-surface="true"]')).not.toBeNull();
+  expect(trigger.element().closest('[data-chat-composer-main-surface="true"]')).toBeNull();
+  expect(trigger.element().closest('[data-chat-composer-tray="true"]')).not.toBeNull();
+  expect(trigger.element().getBoundingClientRect().top).toBeGreaterThanOrEqual(
+    attach.element().getBoundingClientRect().bottom,
   );
   await expect.element(dialog).not.toBeInTheDocument();
   await trigger.click();
@@ -962,4 +974,156 @@ it("keeps the same chip through thinking and holds the recent rate until the rep
   const settled = screen.getByRole("img", { name: "Estimated output rate: 96.0 tok/s" });
   await expect.element(settled).toBeVisible();
   expect(settled.element()).toBe(chip);
+});
+
+function matrixProjection(contextUsage: { usedTokens: number; maxTokens: number | null }) {
+  const base = makeThreadProjectionFixture();
+  const providerThreadId = ProviderThreadId.make("matrix-provider");
+  const runId = RunId.make("matrix-run");
+  const at = base.thread.createdAt;
+  const itemBase = {
+    threadId: base.thread.id,
+    runId,
+    providerThreadId,
+    nodeId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    title: null,
+    status: "completed" as const,
+    startedAt: at,
+    completedAt: at,
+    updatedAt: at,
+  };
+  const row = (item: OrchestrationV2TurnItem) => ({
+    position: item.ordinal,
+    sourceItemId: item.id,
+    sourceThreadId: base.thread.id,
+    visibility: "local" as const,
+    item,
+  });
+  return {
+    ...base,
+    thread: { ...base.thread, activeProviderThreadId: providerThreadId },
+    providerThreads: [
+      {
+        id: providerThreadId,
+        driver: ProviderDriverKind.make("codex"),
+        contextUsage,
+        updatedAt: at,
+      } as OrchestrationV2ProviderThread,
+    ],
+    visibleTurnItems: [
+      row({
+        ...itemBase,
+        id: TurnItemId.make("matrix-message"),
+        ordinal: 1,
+        type: "assistant_message",
+        messageId: MessageId.make("matrix-message"),
+        text: "a".repeat(200),
+        streaming: false,
+      } as OrchestrationV2TurnItem),
+      row({
+        ...itemBase,
+        id: TurnItemId.make("matrix-mcp"),
+        ordinal: 2,
+        type: "dynamic_tool",
+        toolName: "mcp__files__query",
+        input: {},
+        output: "find the file",
+      } as OrchestrationV2TurnItem),
+    ],
+  };
+}
+
+function details(
+  usage: ReturnType<typeof deriveComposerContextWindow>,
+  projection: Parameters<typeof ComposerContextDetails>[0]["projection"] = null,
+) {
+  return (
+    <Popover open>
+      <PopoverContent width="md" padding="none">
+        <ComposerContextDetails
+          projection={projection}
+          scope={null}
+          usage={usage}
+          canCompact={false}
+          onCompact={() => undefined}
+          onClose={() => undefined}
+        />
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+it("draws a matrix of 100 cells from the reported categories and lights a category's cells when its row is hovered", async () => {
+  const projection = matrixProjection({ usedTokens: 400, maxTokens: 1_000 });
+  await using screen = await render(details(deriveComposerContextWindow(projection), projection), {
+    router: false,
+  });
+  const dialog = page.getByRole("dialog", { name: "Context window" });
+  await expect.element(dialog).toBeVisible();
+  const container = dialog.element();
+  const cells = () => Array.from(container.querySelectorAll<HTMLElement>("[data-context-cell]"));
+  const count = (category: string) =>
+    cells().filter((cell) => cell.dataset.contextCell === category).length;
+  expect(cells()).toHaveLength(100);
+  expect(count("messages")).toBeGreaterThan(0);
+  expect(count("mcpTools")).toBeGreaterThan(0);
+  expect(count("remaining")).toBe(60);
+  expect(count("messages") + count("mcpTools") + count("other")).toBe(40);
+  expect(count("systemPrompt") + count("plugins") + count("rules")).toBe(0);
+  await expect.element(screen.getByText("40.0% used")).toBeVisible();
+  await expect.element(screen.getByText("400 / 1K tokens")).toBeVisible();
+  await expect.element(screen.getByText("System prompt", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("Classification estimate")).toBeVisible();
+  await expect.element(screen.getByText("600 remaining")).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Compact context" })).toBeDisabled();
+
+  await userEvent.click(dialog.getByText("Context window", { exact: true }));
+  await expect
+    .poll(() => cells().filter((cell) => cell.classList.contains("opacity-20")).length)
+    .toBe(0);
+  const messagesRow = container.querySelector<HTMLElement>('[data-context-row="messages"]')!;
+  await userEvent.hover(messagesRow);
+  const lit = count("messages");
+  await expect
+    .poll(() => cells().filter((cell) => cell.classList.contains("opacity-20")).length)
+    .toBe(100 - lit);
+  expect(messagesRow.classList.contains("bg-accent")).toBe(true);
+  await userEvent.hover(dialog.getByText("Context window", { exact: true }));
+  await expect
+    .poll(() => cells().filter((cell) => cell.classList.contains("opacity-20")).length)
+    .toBe(0);
+
+  await userEvent.keyboard("{Tab}");
+  await expect.element(messagesRow).toHaveFocus();
+  await expect
+    .poll(() => cells().filter((cell) => cell.classList.contains("opacity-20")).length)
+    .toBe(100 - lit);
+});
+
+it("draws no matrix and no shares while the window limit or the usage itself is unreported", async () => {
+  const unreportedCapacity = matrixProjection({ usedTokens: 400, maxTokens: null });
+  {
+    await using screen = await render(details(deriveComposerContextWindow(unreportedCapacity)), {
+      router: false,
+    });
+    const dialog = page.getByRole("dialog", { name: "Context window" });
+    await expect.element(dialog).toBeVisible();
+    const container = dialog.element();
+    expect(container.querySelector("[data-context-matrix]")).toBeNull();
+    expect(container.querySelector("[data-context-cell]")).toBeNull();
+    await expect.element(screen.getByText("Capacity not reported")).toBeVisible();
+    await expect.element(screen.getByText("400 / – tokens")).toBeVisible();
+    await expect.element(screen.getByText(/no share can be drawn/)).toBeVisible();
+    const shares = Array.from(container.querySelectorAll("dl > div > dd:last-of-type"));
+    expect(shares.map((share) => share.textContent)).toEqual(shares.map(() => "–"));
+    expect(shares).toHaveLength(10);
+  }
+  await using screen = await render(details(null), { router: false });
+  expect(screen.container.querySelector("[data-context-matrix]")).toBeNull();
+  await expect
+    .element(screen.getByText("The provider has not reported context usage yet."))
+    .toBeVisible();
 });

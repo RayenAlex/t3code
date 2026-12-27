@@ -44,7 +44,7 @@ export function PrototypePolicyCapsule({ scope }: { readonly scope: ScopedThread
         aria-label={copy.protoPolicyLabel}
       >
         <PencilRulerIcon className="size-3" />
-        {shortLabels[policy]}
+        <span className="@max-[34rem]/dock-bar:hidden">{shortLabels[policy]}</span>
       </PopoverTrigger>
       <PopoverPopup side="top" width="sm" padding="compact" aria-label={copy.protoPolicyLabel}>
         <p className="px-2 pt-1 pb-2 text-2xs text-muted-foreground">{copy.protoPolicyHint}</p>

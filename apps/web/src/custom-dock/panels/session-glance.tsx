@@ -12,6 +12,7 @@ import { SessionPlanTab } from "./session-glance/SessionPlanTab";
 import { SessionTelemetryTab } from "./session-glance/SessionTelemetryTab";
 
 export { ComposerTaskPlan } from "./session-glance/TaskCoordinationCard";
+export { ComposerStatusMetrics, ComposerStatusProgress } from "./session-glance/ComposerStatusBar";
 
 function SessionGlancePanel() {
   const copy = useDockCopy();

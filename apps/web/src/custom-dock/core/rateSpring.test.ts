@@ -60,3 +60,35 @@ it("keeps a pending frame and its elapsed time through multiple targets, then st
     vi.unstubAllGlobals();
   }
 });
+
+it("drops a running glide at once and lands on the target when told to settle immediately", () => {
+  let pending: FrameRequestCallback | undefined;
+  const cancel = vi.fn(() => {
+    pending = undefined;
+  });
+  vi.stubGlobal(
+    "requestAnimationFrame",
+    vi.fn((callback: FrameRequestCallback) => {
+      pending = callback;
+      return 1;
+    }),
+  );
+  vi.stubGlobal("cancelAnimationFrame", cancel);
+  try {
+    const node = { textContent: "" };
+    const spring = createRateSpring(node);
+    const format = (rate: number | null) => rate?.toFixed(1) ?? "";
+    spring.setTarget(100, format);
+    spring.setTarget(110, format);
+    expect(pending).toBeDefined();
+    spring.setTarget(104, format, true);
+    expect(node.textContent).toBe("104.0");
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(pending).toBeUndefined();
+    spring.setTarget(106, format, true);
+    expect(node.textContent).toBe("106.0");
+    expect(pending).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

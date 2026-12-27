@@ -14,18 +14,22 @@ import { ComposerContextDetails, occupancyTone } from "./ComposerContextDetails"
 import { ComposerOutputRate } from "./ComposerOutputRate";
 import { deriveComposerContextWindow } from "./contextDetails";
 
+export type ComposerContextPlacement = "inline" | "tray";
+
 export function ComposerContextMeter({
   scope,
   canCompact,
   modelSelection,
   providers,
   onCompact,
+  placement = "inline",
 }: {
   readonly scope: ScopedThreadRef | null;
   readonly canCompact: boolean;
   readonly modelSelection: ModelSelection;
   readonly providers: ReadonlyArray<ServerProvider>;
   readonly onCompact: () => void;
+  readonly placement?: ComposerContextPlacement | undefined;
 }) {
   const gt = useGT();
   const locale = useLocale();
@@ -53,6 +57,7 @@ export function ComposerContextMeter({
       : percentText === null
         ? gt`Context window: ${{ tokens }} tokens used`
         : gt`Context window: ${{ percentage: percentText }} used`;
+  const inTray = placement === "tray";
 
   return (
     <>
@@ -69,16 +74,21 @@ export function ComposerContextMeter({
             <PopoverTrigger
               render={
                 <Button
-                  size={badge === null ? "icon-sm" : "sm"}
-                  variant={open || badge !== null ? "outline" : "ghost"}
+                  size={inTray ? "xs" : badge === null ? "icon-sm" : "sm"}
+                  variant={open || (!inTray && badge !== null) ? "outline" : "ghost"}
                   type="button"
                   aria-label={label}
+                  data-composer-context-meter={placement}
                 />
               }
             />
           }
         >
-          <svg aria-hidden="true" viewBox="0 0 20 20" className={`size-4.5 ${tone}`}>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 20 20"
+            className={`${inTray ? "size-3.5" : "size-4.5"} shrink-0 ${tone}`}
+          >
             <circle
               cx="10"
               cy="10"
@@ -102,7 +112,9 @@ export function ComposerContextMeter({
               />
             ) : null}
           </svg>
-          {badge === null ? null : <span className={`text-xs tabular-nums ${tone}`}>{badge}</span>}
+          {badge === null ? null : (
+            <span className={`text-xs font-semibold tabular-nums ${tone}`}>{badge}</span>
+          )}
         </SharedTooltipTrigger>
         {open ? (
           <PopoverContent
@@ -131,7 +143,9 @@ export function ComposerContextMeter({
           </PopoverContent>
         ) : null}
       </Popover>
-      {scope && projection ? <ComposerOutputRate scope={scope} projection={projection} /> : null}
+      {scope && projection ? (
+        <ComposerOutputRate scope={scope} projection={projection} placement={placement} />
+      ) : null}
     </>
   );
 }

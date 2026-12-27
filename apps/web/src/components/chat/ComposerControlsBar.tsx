@@ -90,6 +90,8 @@ export function ComposerControlsBar(props: {
   modelPartnerOpen?: boolean | undefined;
   onModelPartnerOpenChange?: ((open: boolean) => void) | undefined;
   canEditModelPartners?: boolean | undefined;
+  /** Restores the status tray under the composer while that tray is collapsed. */
+  onRestoreComposerBar?: (() => void) | undefined;
 }) {
   const {
     environmentId,
@@ -140,6 +142,7 @@ export function ComposerControlsBar(props: {
     modelPartnerOpen,
     onModelPartnerOpenChange,
     canEditModelPartners,
+    onRestoreComposerBar,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
   const {
@@ -159,9 +162,10 @@ export function ComposerControlsBar(props: {
   const m = useMessages();
   const applyThreadModelPick = useApplyThreadModelPick();
   const applyRouteThreadModelPick = useStableCallback(() => applyThreadModelPick(routeThreadRef));
-  // The overflow holds permissions, the model partner, or both; with neither it stays hidden.
+  // The overflow holds permissions, the model partner or the tray restore; with none it stays hidden.
   const partnerEnabled = modelPartner !== undefined && modelPartner.enabled;
-  const overflowEmpty = hiddenRestingBlockIds.length === 0 && !partnerEnabled;
+  const overflowPinned = partnerEnabled || onRestoreComposerBar !== undefined;
+  const overflowEmpty = hiddenRestingBlockIds.length === 0 && !overflowPinned;
   const traitsInput = resolveComposerTraitsInput({
     provider: selectedProvider,
     instanceId: selectedInstanceId,
@@ -269,20 +273,39 @@ export function ComposerControlsBar(props: {
     />
   );
   return showProviderUnavailable ? (
-    <ComposerControl
-      type="button"
-      disabled={!providerSetupInstanceId}
-      onClick={() => {
-        if (providerSetupInstanceId) {
-          onOpenProviderSetup(providerSetupInstanceId);
-        }
-      }}
-      data-chat-provider-unavailable="true"
-      className="shrink-0"
-    >
-      <CircleAlertIcon className="size-4" />
-      {providerSetupInstanceId ? gt`Open provider settings` : gt`No provider available`}
-    </ComposerControl>
+    <>
+      <ComposerControl
+        type="button"
+        disabled={!providerSetupInstanceId}
+        onClick={() => {
+          if (providerSetupInstanceId) {
+            onOpenProviderSetup(providerSetupInstanceId);
+          }
+        }}
+        data-chat-provider-unavailable="true"
+        className="shrink-0"
+      >
+        <CircleAlertIcon className="size-4" />
+        {providerSetupInstanceId ? gt`Open provider settings` : gt`No provider available`}
+      </ComposerControl>
+      {onRestoreComposerBar === undefined ? null : (
+        <div
+          data-resting-controls-overflow
+          data-resting-overflow-pinned="true"
+          className="shrink-0"
+        >
+          <CompactComposerControlsMenu
+            runtimeMode={compatibleRuntimeMode}
+            runtimeModeOptions={compatibleRuntimeModeOptions}
+            size={controlSize}
+            hidden={composerControlsHidden}
+            showPermissions={false}
+            onRestoreBar={onRestoreComposerBar}
+            onRuntimeModeChange={handleRuntimeModeChange}
+          />
+        </div>
+      )}
+    </>
   ) : (
     <>
       {composerModelPicker}
@@ -328,6 +351,7 @@ export function ComposerControlsBar(props: {
         })}
         <div
           data-resting-controls-overflow
+          data-resting-overflow-pinned={overflowPinned ? "true" : undefined}
           aria-hidden={overflowEmpty || undefined}
           inert={overflowEmpty || undefined}
           className={cn(
@@ -345,6 +369,7 @@ export function ComposerControlsBar(props: {
             {...(partnerEnabled
               ? { onOpenModelPartner: () => onModelPartnerOpenChange?.(true) }
               : {})}
+            {...(onRestoreComposerBar === undefined ? {} : { onRestoreBar: onRestoreComposerBar })}
             onRuntimeModeChange={handleRuntimeModeChange}
           />
         </div>

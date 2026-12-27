@@ -284,6 +284,9 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
   --animate-pm-delta-pop-alt: pm-delta-pop-alt 1150ms cubic-bezier(0.22, 1, 0.36, 1) 1 forwards;
   /* The voice level's bars grow in once when its capsule appears. */
   --animate-voice-level-in: voice-level-in 240ms ease-out;
+  /* The output rate's sheen sweeps once per cycle while a run streams, then holds, so the
+     compositor idles between sweeps. Transform only; nothing repaints. */
+  --animate-rate-sheen: rate-sheen 3.2s ease-in-out infinite;
   --color-warning-foreground: var(--warning-foreground);
   --color-warning: var(--warning);
   --color-warning-surface: var(--warning-surface);
@@ -3043,6 +3046,16 @@ code {
   }
   100% {
     transform: translateX(100%);
+  }
+}
+
+@keyframes rate-sheen {
+  0% {
+    transform: translateX(-110%);
+  }
+  34%,
+  100% {
+    transform: translateX(110%);
   }
 }
 

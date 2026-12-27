@@ -48,6 +48,10 @@ export interface RestingComposerControlsMeasurement {
   blockWidths: readonly number[];
   overflowWidth: number;
   iconOnlyBlockWidths?: readonly number[];
+  /** The model partner trigger, which sits between the picker and the blocks and never collapses. */
+  partnerWidth?: number;
+  /** The overflow holds something of its own, such as the partner picker or a restore action. */
+  overflowPinned?: boolean;
 }
 
 function restingComposerControlsWidth(
@@ -58,8 +62,11 @@ function restingComposerControlsWidth(
 ): number {
   const { blockWidths, gap } = input;
   const visibleCount = blockWidths.length - hiddenCount;
+  const partner = (input.partnerWidth ?? 0) > 0;
+  const overflow = hiddenCount > 0 || input.overflowPinned === true;
   return (
     fixedWidth +
+    (partner ? (input.partnerWidth ?? 0) : 0) +
     blockWidths
       .slice(0, visibleCount)
       .reduce(
@@ -70,8 +77,8 @@ function restingComposerControlsWidth(
             : width),
         0,
       ) +
-    (hiddenCount > 0 ? input.overflowWidth : 0) +
-    gap * (visibleCount + (hiddenCount > 0 ? 1 : 0))
+    (overflow ? input.overflowWidth : 0) +
+    gap * ((partner ? 1 : 0) + visibleCount + (overflow ? 1 : 0))
   );
 }
 

@@ -15,11 +15,18 @@ import {
   FolderIcon,
   ImageIcon,
   KeyRoundIcon,
-  PaperclipIcon,
+  PlusIcon,
   PlayIcon,
   XIcon,
 } from "lucide-react";
-import { type ComponentProps, type Ref, useLayoutEffect, useRef } from "react";
+import {
+  type ComponentProps,
+  createContext,
+  type ReactNode,
+  type Ref,
+  useLayoutEffect,
+  useRef,
+} from "react";
 
 import {
   type ComposerFileAttachment,
@@ -854,21 +861,46 @@ export function ComposerAttachInput({
   );
 }
 
+/** Runs an action once the attach menu has closed and returned focus, so a picker it opens is not cancelled. */
+export const ComposerAttachMenuAfterClose = createContext<((action: () => void) => void) | null>(
+  null,
+);
+
 export function ComposerAttachButton({
   onOpenPicker,
   onPickFolder,
   onAddSecret,
+  menuItems,
+  indicator = false,
 }: {
-  readonly onOpenPicker: () => void;
+  /** Absent where the environment takes no attachments; the menu then holds only what is left. */
+  readonly onOpenPicker?: (() => void) | undefined;
   /** Present when a folder can be attached; the button then opens a menu. */
   readonly onPickFolder?: (() => void) | undefined;
   /** Present when the environment can keep a key out of chat; the button then opens a menu. */
   readonly onAddSecret?: (() => void) | undefined;
+  /** Rows appended to the menu; one that opens a picker calls it through `ComposerAttachMenuAfterClose`. */
+  readonly menuItems?: ReactNode | undefined;
+  /** Data protection is on for this thread. */
+  readonly indicator?: boolean | undefined;
 }) {
   const gt = useGT();
-  // The clip's weight sits in its upper loop; 1px down reads as centered on the row.
-  const icon = <PaperclipIcon className="translate-y-px" />;
-  if (onPickFolder === undefined && onAddSecret === undefined) {
+  const afterCloseRef = useRef<(() => void) | null>(null);
+  const icon = <PlusIcon />;
+  const dot = indicator ? (
+    <span
+      aria-hidden="true"
+      data-chat-composer-safe-indicator="true"
+      className="absolute top-1 right-1 size-1.5 rounded-full bg-success-foreground ring-2 ring-(--chat-composer-glass-surface)"
+    />
+  ) : null;
+  if (onOpenPicker === undefined && menuItems == null) return null;
+  if (
+    onOpenPicker !== undefined &&
+    onPickFolder === undefined &&
+    onAddSecret === undefined &&
+    menuItems == null
+  ) {
     return (
       <SharedTooltipTrigger
         render={
@@ -888,17 +920,36 @@ export function ComposerAttachButton({
         }
       >
         {icon}
+        {dot}
       </SharedTooltipTrigger>
     );
   }
   const label =
-    onAddSecret === undefined
-      ? gt`Attach files or a folder`
-      : onPickFolder === undefined
-        ? gt`Attach files or a secret`
-        : gt`Attach`;
+    menuItems != null
+      ? onOpenPicker !== undefined
+        ? gt`Add attachments or safe data`
+        : gt`Add safe data`
+      : onAddSecret === undefined
+        ? onPickFolder === undefined
+          ? gt`Attach`
+          : gt`Attach files or a folder`
+        : onPickFolder === undefined
+          ? gt`Attach files or a secret`
+          : gt`Attach`;
+  const runAfterClose = (action: () => void) => {
+    afterCloseRef.current = action;
+  };
   return (
-    <Menu>
+    <Menu
+      onOpenChangeComplete={(open) => {
+        if (open) return;
+        const action = afterCloseRef.current;
+        afterCloseRef.current = null;
+        // Base UI reports completion while the popup is still leaving and still holds focus; the
+        // next frame comes after both, so a picker opened then is not dismissed as an outside press.
+        if (action !== null) requestAnimationFrame(action);
+      }}
+    >
       <SharedTooltipTrigger
         render={
           <MenuTrigger
@@ -908,12 +959,15 @@ export function ComposerAttachButton({
         label={label}
       >
         {icon}
+        {dot}
       </SharedTooltipTrigger>
       <MenuPopup align="start" {...composerFloatingLayerProps}>
-        <MenuItem onClick={onOpenPicker}>
-          <FileIcon />
-          <T context="attach menu item, opens a file picker">Files…</T>
-        </MenuItem>
+        {onOpenPicker === undefined ? null : (
+          <MenuItem onClick={onOpenPicker}>
+            <FileIcon />
+            <T context="attach menu item, opens a file picker">Files…</T>
+          </MenuItem>
+        )}
         {onPickFolder ? (
           <MenuItem onClick={onPickFolder}>
             <FolderIcon />
@@ -928,6 +982,11 @@ export function ComposerAttachButton({
             </T>
           </MenuItem>
         ) : null}
+        {menuItems == null ? null : (
+          <ComposerAttachMenuAfterClose value={runAfterClose}>
+            {menuItems}
+          </ComposerAttachMenuAfterClose>
+        )}
       </MenuPopup>
     </Menu>
   );

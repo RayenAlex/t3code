@@ -1,4 +1,5 @@
 import { createMemoryHistory } from "@tanstack/react-router";
+import { threadKey } from "@t3tools/client-runtime/state/entities";
 import { MessageId, NodeId, PlanId, RunId } from "@t3tools/contracts/baseSchemas";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
 import type { OrchestrationV2PlanArtifact } from "@t3tools/contracts/orchestrationV2";
@@ -38,6 +39,7 @@ import * as threadObserver from "../core/threadObserver";
 import { CustomDockHost } from "./CustomDockHost";
 import { createDockStore } from "./dockStore";
 import { dockPreferences } from "./panelContext";
+import { useSafeDatasetStore } from "~/safe-xlsx/store";
 
 vi.mock("../core/threadObserver", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../core/threadObserver")>();
@@ -633,9 +635,17 @@ it("keeps right-rail surfaces mounted across bar collapse and drawer toggles whi
   await expect.element(page.getByRole("button", { name: "Open task coordination" })).toBeVisible();
 
   await page.getByRole("button", { name: "Collapse compact bar" }).click();
-  await expect.element(page.getByRole("button", { name: "Restore compact bar" })).toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Collapse compact bar" }))
+    .not.toBeInTheDocument();
   expect(document.querySelector('[data-custom-dock-right-rail="inline"]')).toBe(rightRailNode);
   expect(document.querySelector('[data-custom-dock-right-tasks="inline"]')).toBe(rightTaskNode);
+  await page.getByRole("button", { name: "More composer controls" }).click();
+  await expect.element(page.getByRole("menuitem", { name: "Restore compact bar" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect
+    .element(page.getByRole("menuitem", { name: "Restore compact bar" }))
+    .not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: "Open task coordination" })).toBeVisible();
 
   await act(() => dockPreferences.getState().setDrawerOpen(true));
@@ -851,4 +861,246 @@ it("offers no quick-run switch and runs no discovery away from a thread", async 
     contentSearches: 0,
     packageJsonReads: 0,
   });
+});
+
+it("nests the status tray under the input card and offers the way back from the composer after ×", async () => {
+  using _style = installStyles();
+  await page.viewport(1600, 960);
+  const thread = threadWithHistory("tray-restore", 1);
+  using _environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const key = threadKey({ environmentId: ENVIRONMENT_ID, threadId: thread.id });
+  dockPreferences.getState().setThreadCollapsed(key, false);
+  using _restore = {
+    [Symbol.dispose]: () => dockPreferences.getState().setThreadCollapsed(key, false),
+  };
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(screen.getByText("Answer 0 for tray-restore.", { exact: false }))
+    .toBeVisible();
+
+  const surface = () =>
+    document.querySelector<HTMLElement>('[data-chat-composer-main-surface="true"]');
+  const tray = () => document.querySelector<HTMLElement>('[data-chat-composer-tray="true"]');
+  const meter = (placement: string) =>
+    document.querySelector(`[data-composer-context-meter="${placement}"]`);
+  await vi.waitFor(() => expect(meter("tray")).not.toBeNull());
+  const card = surface()!.getBoundingClientRect();
+  const trayBox = tray()!.getBoundingClientRect();
+  expect(Math.abs(trayBox.top - card.bottom)).toBeLessThan(0.5);
+  expect(Math.abs(trayBox.left - card.left)).toBeLessThan(0.5);
+  expect(Math.abs(trayBox.width - card.width)).toBeLessThan(0.5);
+  const cardStyle = getComputedStyle(surface()!);
+  expect(parseFloat(cardStyle.borderBottomLeftRadius)).toBeLessThan(
+    parseFloat(cardStyle.borderTopLeftRadius),
+  );
+  expect(cardStyle.boxShadow).not.toBe("none");
+  expect(getComputedStyle(tray()!, "::after").pointerEvents).toBe("none");
+  expect(surface()!.querySelector("[data-dock-placement]")).toBeNull();
+  expect(meter("tray")!.closest('[data-dock-tray-slot="context"]')).not.toBeNull();
+  expect(meter("tray")!.closest('[data-chat-composer-main-surface="true"]')).toBeNull();
+  expect(document.querySelectorAll("[data-composer-context-meter]")).toHaveLength(1);
+
+  await page.getByRole("button", { name: "Collapse compact bar" }).click();
+  await vi.waitFor(() => expect(meter("tray")).toBeNull());
+  await vi.waitFor(() => expect(meter("inline")).not.toBeNull());
+  expect(meter("inline")!.closest('[data-chat-composer-main-surface="true"]')).not.toBeNull();
+  expect(document.querySelectorAll("[data-composer-context-meter]")).toHaveLength(1);
+  await vi.waitFor(() => expect(tray()!.getBoundingClientRect().height).toBe(0));
+  await expect
+    .element(page.getByRole("button", { name: "Restore compact bar" }))
+    .not.toBeInTheDocument();
+  const collapsedCard = getComputedStyle(surface()!);
+  expect(collapsedCard.boxShadow).toBe("none");
+  expect(collapsedCard.borderBottomLeftRadius).toBe(collapsedCard.borderTopLeftRadius);
+
+  await page.getByRole("button", { name: "More composer controls" }).click();
+  await page.getByRole("menuitem", { name: "Restore compact bar" }).click();
+  await expect.element(page.getByRole("button", { name: "Collapse compact bar" })).toBeVisible();
+  await vi.waitFor(() => expect(meter("tray")).not.toBeNull());
+  expect(meter("inline")).toBeNull();
+  expect(dockPreferences.getState().collapsedByThreadKey[key]).toBeUndefined();
+  expect(document.querySelectorAll("[data-composer-context-meter]")).toHaveLength(1);
+});
+
+it("keeps masking records on the composer while the tray is collapsed, and hands them back to the tray", async () => {
+  using _style = installStyles();
+  await page.viewport(1600, 960);
+  const thread = threadWithHistory("safe-records-fallback", 1);
+  using _environment = installFakeEnvironment([thread], {
+    settings: { safeData: { enabled: true } },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const key = threadKey({ environmentId: ENVIRONMENT_ID, threadId: thread.id });
+  dockPreferences.getState().setThreadCollapsed(key, false);
+  using _restore = {
+    [Symbol.dispose]: () => dockPreferences.getState().setThreadCollapsed(key, false),
+  };
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(screen.getByText("Answer 0 for safe-records-fallback.", { exact: false }))
+    .toBeVisible();
+
+  const inTray = () => document.querySelector('[data-safe-records-trigger="tray"]');
+  const inline = () => document.querySelector('[data-safe-records-trigger="true"]');
+  const surface = () =>
+    document.querySelector<HTMLElement>('[data-chat-composer-main-surface="true"]');
+  await vi.waitFor(() => expect(inTray()).not.toBeNull());
+  expect(inline()).toBeNull();
+  expect(document.querySelector('[data-chat-composer-safe-indicator="true"]')).not.toBeNull();
+  await expect
+    .element(screen.getByRole("button", { name: /^Add (attachments or )?safe data$/ }))
+    .toBeVisible();
+
+  await page.getByRole("button", { name: "Collapse compact bar" }).click();
+  await vi.waitFor(() => expect(inline()).not.toBeNull());
+  expect(inTray()).toBeNull();
+  expect(surface()!.contains(inline())).toBe(true);
+
+  await page.getByRole("button", { name: "More composer controls" }).click();
+  await page.getByRole("menuitem", { name: "Restore compact bar" }).click();
+  await vi.waitFor(() => expect(inTray()).not.toBeNull());
+  expect(inline()).toBeNull();
+});
+
+it("keeps a 390px composer footer usable with safe data on and the tray collapsed", async () => {
+  using _style = installStyles();
+  await page.viewport(390, 844);
+  const thread = threadWithHistory("narrow-safe-footer", 1);
+  using _environment = installFakeEnvironment([thread], {
+    settings: { safeData: { enabled: true } },
+  });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  useSafeDatasetStore.getState().setRecordCount(ENVIRONMENT_ID, 3);
+  using _records = {
+    [Symbol.dispose]: () => useSafeDatasetStore.getState().setRecordCount(ENVIRONMENT_ID, 0),
+  };
+  const key = threadKey({ environmentId: ENVIRONMENT_ID, threadId: thread.id });
+  dockPreferences.getState().setThreadCollapsed(key, false);
+  using _restore = {
+    [Symbol.dispose]: () => dockPreferences.getState().setThreadCollapsed(key, false),
+  };
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(screen.getByText("Answer 0 for narrow-safe-footer.", { exact: false }))
+    .toBeVisible();
+
+  await page.getByRole("button", { name: "Collapse compact bar" }).click();
+  await expect
+    .element(page.getByRole("button", { name: "Collapse compact bar" }))
+    .not.toBeInTheDocument();
+  await page.getByRole("button", { name: "Expand composer" }).click();
+  const footer = () => document.querySelector<HTMLElement>('[data-chat-composer-footer="true"]');
+  await vi.waitFor(() => expect(footer()).not.toBeNull());
+
+  const inline = () =>
+    footer()!.querySelector<HTMLButtonElement>('[data-safe-records-trigger="true"]');
+  const picker = () => footer()!.querySelector<HTMLElement>("[data-chat-provider-model-picker]");
+  await vi.waitFor(() => expect(inline()).not.toBeNull());
+  expect(inline()!.getAttribute("aria-label")).toBe("Masking records (3)");
+  expect(footer()!.querySelector('[data-safe-records-trigger="tray"]')).toBeNull();
+  expect(inline()!.querySelector("span")!.getClientRects().length).toBe(0);
+  expect(footer()!.querySelector('[data-chat-composer-safe-indicator="true"]')).not.toBeNull();
+
+  const expectFooterFits = () => {
+    const box = footer()!.getBoundingClientRect();
+    expect(footer()!.scrollWidth).toBeLessThanOrEqual(footer()!.clientWidth + 1);
+    const boxes = [
+      ...Array.from(footer()!.querySelectorAll<HTMLElement>("button")),
+      ...Array.from(footer()!.querySelectorAll<HTMLElement>("[data-composer-output-rate]")),
+    ]
+      .filter((element) => element.getClientRects().length > 0)
+      .map((element) => element.getBoundingClientRect())
+      .toSorted((a, b) => a.left - b.left);
+    for (let index = 1; index < boxes.length; index++) {
+      expect(boxes[index]!.left).toBeGreaterThanOrEqual(boxes[index - 1]!.right - 0.5);
+    }
+    expect(boxes[0]!.left).toBeGreaterThanOrEqual(box.left - 0.5);
+    expect(boxes.at(-1)!.right).toBeLessThanOrEqual(box.right + 0.5);
+    const label = picker()!.querySelector<HTMLElement>(
+      '[data-chat-provider-model-picker-label="true"]',
+    );
+    expect(label!.scrollWidth).toBeLessThanOrEqual(label!.clientWidth + 1);
+  };
+  expectFooterFits();
+
+  await page.getByRole("button", { name: "Add attachments or safe data" }).click();
+  const menu = page.getByRole("menu");
+  await expect
+    .element(menu.getByRole("menuitem", { name: /Safe spreadsheet \(.xlsx\)/ }))
+    .toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: "Masking records (3)" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
+
+  await page.getByRole("button", { name: "More composer controls" }).click();
+  await page.getByRole("menuitem", { name: "Restore compact bar" }).click();
+  await vi.waitFor(() =>
+    expect(document.querySelector('[data-safe-records-trigger="tray"]')).not.toBeNull(),
+  );
+  expect(inline()).toBeNull();
+  expect(dockPreferences.getState().collapsedByThreadKey[key]).toBeUndefined();
+
+  await act(() => dockPreferences.getState().setThreadCollapsed(key, true));
+  await vi.waitFor(() => expect(inline()).not.toBeNull());
+  await userEvent.click(inline()!);
+  expect(useSafeDatasetStore.getState().panelOpen).toBe(true);
+  expect(useSafeDatasetStore.getState().panelEnvironmentId).toBe(ENVIRONMENT_ID);
+});
+
+it("keeps the way back to a collapsed tray where no provider is available", async () => {
+  using _style = installStyles();
+  await page.viewport(1600, 960);
+  const thread = threadWithHistory("restore-without-provider", 1);
+  using _environment = installFakeEnvironment([thread], { providers: [] });
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00.000Z",
+  });
+  const key = threadKey({ environmentId: ENVIRONMENT_ID, threadId: thread.id });
+  dockPreferences.getState().setThreadCollapsed(key, false);
+  using _restore = {
+    [Symbol.dispose]: () => dockPreferences.getState().setThreadCollapsed(key, false),
+  };
+  const router = getRouter(
+    createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${thread.id}`] }),
+  );
+  await router.load();
+  await using screen = await render(<AppRoot router={router} />, { router: false });
+  await expect
+    .element(screen.getByText("Answer 0 for restore-without-provider.", { exact: false }))
+    .toBeVisible();
+  const unavailable = page.elementLocator(
+    document.querySelector('[data-chat-provider-unavailable="true"]')!,
+  );
+  await expect.element(unavailable).toBeVisible();
+  await expect.element(unavailable).toHaveTextContent("Open provider settings");
+  expect(document.querySelector('button[aria-label="More composer controls"]')).toBeNull();
+
+  await act(() => dockPreferences.getState().setThreadCollapsed(key, true));
+  await page.getByRole("button", { name: "More composer controls" }).click();
+  await page.getByRole("menuitem", { name: "Restore compact bar" }).click();
+  await expect.element(page.getByRole("button", { name: "Collapse compact bar" })).toBeVisible();
+  expect(dockPreferences.getState().collapsedByThreadKey[key]).toBeUndefined();
 });

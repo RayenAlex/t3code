@@ -124,13 +124,46 @@ function liveToolAction(item: ThreadStructureTurnItem): LiveActivityAction | nul
   }
 }
 
-export function deriveActivitySnapshot(projection: ThreadStructure, nowMs: number) {
+export const STALLED_AFTER_MS = 180_000;
+
+export function deriveRunLiveliness(projection: ThreadStructure, fallbackMs: number | null = null) {
   const run = latestDockRun(projection);
-  const active =
-    run !== null && !isTerminalRun(run) && (run.status !== "queued" || run.startedAt != null);
   const items = (projection.turnItems ?? []).filter(
     (item) => run !== null && item.runId === run.id,
   );
+  const active =
+    run !== null && !isTerminalRun(run) && (run.status !== "queued" || run.startedAt != null);
+  const waitingForUser = (projection.runtimeRequests ?? []).some(
+    (request) => request.status === "pending" && isHumanRequest(request),
+  );
+  const waiting =
+    run?.status === "waiting" ||
+    items.some(
+      (item) => item.status === "waiting" && (isToolItem(item) || item.type === "subagent"),
+    );
+  let lastUpdateMs: number | null =
+    timestampMs(run?.workStartedAt) ??
+    timestampMs(run?.startedAt) ??
+    timestampMs(run?.requestedAt) ??
+    fallbackMs;
+  for (const item of items) {
+    if (!("updatedAt" in item)) continue;
+    const at = timestampMs(item.updatedAt);
+    if (lastUpdateMs === null) lastUpdateMs = at;
+    else if (at !== null) lastUpdateMs = Math.max(lastUpdateMs, at);
+  }
+  return { items, active, waitingForUser, waiting, lastUpdateMs };
+}
+
+export function deriveActivitySnapshot(projection: ThreadStructure, nowMs: number) {
+  const run = latestDockRun(projection);
+  const {
+    items,
+    active,
+    waitingForUser: pending,
+    lastUpdateMs,
+  } = deriveRunLiveliness(projection, nowMs);
+  const lastUpdate = lastUpdateMs ?? nowMs;
   const ordered = items.toSorted((a, b) => a.ordinal - b.ordinal);
   const activeTool = ordered.findLast(
     (item) => isToolItem(item) && (item.status === "running" || item.status === "waiting"),
@@ -141,9 +174,6 @@ export function deriveActivitySnapshot(projection: ThreadStructure, nowMs: numbe
       (item.status === "pending" || item.status === "running" || item.status === "waiting"),
   );
   const toolCount = ordered.filter((item) => isToolItem(item) && !item.toolNonExecutionKind).length;
-  const pending = (projection.runtimeRequests ?? []).some(
-    (request) => request.status === "pending" && isHumanRequest(request),
-  );
   const workers = projection.subagents ?? [];
   const background =
     workers.some(
@@ -153,21 +183,12 @@ export function deriveActivitySnapshot(projection: ThreadStructure, nowMs: numbe
     (projection.providerThreads ?? []).some(
       (thread) => (thread.pendingBackgroundTasks?.length ?? 0) > 0,
     );
-  let lastUpdate =
-    timestampMs(run?.workStartedAt) ??
-    timestampMs(run?.startedAt) ??
-    timestampMs(run?.requestedAt) ??
-    nowMs;
-  for (const item of items) {
-    if ("updatedAt" in item)
-      lastUpdate = Math.max(lastUpdate, timestampMs(item.updatedAt) ?? lastUpdate);
-  }
   const phase = pending
     ? "needs_you"
     : !active && run?.status === "failed"
       ? "error"
       : active
-        ? nowMs - lastUpdate > 180_000
+        ? nowMs - lastUpdate > STALLED_AFTER_MS
           ? "stuck"
           : "working"
         : background

@@ -1,15 +1,17 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, Var } from "gt-react";
 import { ShieldCheckIcon } from "lucide-react";
-import { type Ref, useRef, useState } from "react";
+import { type Ref, use, useRef, useState } from "react";
 
+import { ComposerAttachMenuAfterClose } from "~/components/chat/ComposerAttachmentStrip";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { Button } from "~/components/ui/button";
+import { MenuItem, MenuItemLabel, MenuSeparator } from "~/components/ui/menu";
 import { Spinner } from "~/components/ui/spinner";
 import { cn } from "~/lib/utils";
 import { useSafeDatasetStore } from "./store";
 
-function SafeSpreadsheetInput({
+export function SafeSpreadsheetInput({
   ref,
   onPickFiles,
 }: {
@@ -84,29 +86,138 @@ export function SafeSpreadsheetButton({
   );
 }
 
-export function SafeRecordsFooterButton({
-  environmentId,
+export function SafeSpreadsheetMenuItem({
+  disabled = false,
+  busy = false,
+  separated = false,
+  onPick,
 }: {
-  readonly environmentId: EnvironmentId;
+  readonly disabled?: boolean;
+  readonly busy?: boolean;
+  readonly separated?: boolean | undefined;
+  readonly onPick: () => void;
 }) {
   const gt = useGT();
+  const runAfterClose = use(ComposerAttachMenuAfterClose);
+  return (
+    <>
+      {separated ? <MenuSeparator /> : null}
+      <MenuItem
+        data-safe-xlsx-trigger="menu"
+        disabled={disabled || busy}
+        onClick={() => {
+          if (runAfterClose === null) onPick();
+          else runAfterClose(onPick);
+        }}
+      >
+        {busy ? (
+          <Spinner size="xs" aria-hidden="true" />
+        ) : (
+          <ShieldCheckIcon className="text-success-foreground" aria-hidden="true" />
+        )}
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <MenuItemLabel>{gt`Safe spreadsheet (.xlsx)`}</MenuItemLabel>
+          <span className="text-2xs text-secondary-label">
+            <T>Masked locally by the safe-data daemon (L1 by default)</T>
+          </span>
+        </span>
+      </MenuItem>
+    </>
+  );
+}
+
+function useSafeRecords(environmentId: EnvironmentId) {
   const recordCount = useSafeDatasetStore(
     (state) => state.recordCountByEnvironmentId[environmentId] ?? 0,
   );
   const openRecordsPanel = useSafeDatasetStore((state) => state.openRecordsPanel);
+  return { recordCount, openRecordsPanel };
+}
 
+export function SafeRecordsMenuItem({
+  environmentId,
+  separated = false,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly separated?: boolean | undefined;
+}) {
+  const gt = useGT();
+  const { recordCount, openRecordsPanel } = useSafeRecords(environmentId);
+  return (
+    <>
+      {separated ? <MenuSeparator /> : null}
+      <MenuItem
+        data-safe-records-trigger="menu"
+        aria-label={
+          recordCount > 0 ? gt`Masking records (${{ recordCount }})` : gt`Open masking records`
+        }
+        onClick={() => openRecordsPanel({ environmentId })}
+      >
+        <ShieldCheckIcon className="text-success-foreground" aria-hidden="true" />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <MenuItemLabel>
+            <T>Masking records</T>
+          </MenuItemLabel>
+          <span className="text-2xs text-secondary-label">
+            <T>View and search masked fields</T>
+          </span>
+        </span>
+        {recordCount > 0 ? (
+          <span className="shrink-0 rounded-full bg-success/15 px-1.5 text-2xs leading-4 font-semibold text-success-foreground tabular-nums">
+            {recordCount}
+          </span>
+        ) : null}
+      </MenuItem>
+    </>
+  );
+}
+
+export function SafeRecordsFooterButton({
+  environmentId,
+  compact = false,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly compact?: boolean | undefined;
+}) {
+  const gt = useGT();
+  const { recordCount, openRecordsPanel } = useSafeRecords(environmentId);
+  const label =
+    recordCount > 0 ? gt`Masking records (${{ recordCount }})` : gt`Open masking records`;
+  if (compact) {
+    return (
+      <Button
+        type="button"
+        size="xs"
+        variant="ghost"
+        data-safe-records-trigger="tray"
+        aria-label={label}
+        onPointerDown={(event) => event.preventDefault()}
+        onClick={() => openRecordsPanel({ environmentId })}
+      >
+        <ShieldCheckIcon
+          className={recordCount > 0 ? "text-success-foreground" : "text-success-foreground/70"}
+          aria-hidden="true"
+        />
+        {recordCount > 0 ? (
+          <span className="text-2xs font-semibold text-success-foreground tabular-nums">
+            {recordCount}
+          </span>
+        ) : null}
+      </Button>
+    );
+  }
   return (
     <Button
       type="button"
       size="xs"
       variant="ghost"
       data-safe-records-trigger="true"
-      aria-label={gt`Open masking records`}
+      aria-label={label}
       onPointerDown={(event) => event.preventDefault()}
       onClick={() => openRecordsPanel({ environmentId })}
     >
       <ShieldCheckIcon className="size-3.5 text-success-foreground" aria-hidden="true" />
-      <span className="text-success-foreground">
+      <span className="text-success-foreground @max-[30rem]/context-footer:hidden">
         {recordCount > 0 ? (
           <T>
             Masking records (<Var>{recordCount}</Var>)

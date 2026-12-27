@@ -5,6 +5,7 @@ export type ComposerPlacement = "hidden" | "anchored" | "floating";
 
 const COMPOSER = '[data-chat-composer-stack="true"]';
 const SURFACE = '[data-chat-composer-main-surface="true"]';
+const TRAY = '[data-chat-composer-tray="true"]';
 const OVERLAY = '[data-chat-composer-overlay="true"]';
 const HIDDEN = '[data-chat-column-maximized-away="true"], [hidden], [inert]';
 const ATTRIBUTES = [
@@ -64,6 +65,11 @@ function subscribeAnchor(notify: () => void): () => void {
 const noAnchor = () => null;
 const noSubscription = () => () => undefined;
 
+function trayTarget(anchor: HTMLElement): HTMLElement {
+  const tray = anchor.nextElementSibling;
+  return tray instanceof HTMLElement && tray.matches(TRAY) ? tray : anchor;
+}
+
 function ComposerFooter({
   anchor,
   children,
@@ -75,7 +81,7 @@ function ComposerFooter({
     <div data-dock-placement="anchored">
       {typeof children === "function" ? children(anchor) : children}
     </div>,
-    anchor,
+    trayTarget(anchor),
   );
 }
 

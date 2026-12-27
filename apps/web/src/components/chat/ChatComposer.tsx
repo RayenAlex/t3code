@@ -324,14 +324,20 @@ import {
 } from "@t3tools/contracts/safeData";
 import { parsePartnerSlashCommand } from "@t3tools/client-runtime/state/models";
 import { reportAtFileSpreadsheetBlocked } from "~/safe-xlsx/intake";
+import { SafeRecordsFooterButton, SafeSpreadsheetInput } from "~/safe-xlsx/SafeSpreadsheetButton";
 import { useSafeDatasetStore } from "~/safe-xlsx/store";
-import { composerModelPartnerBannerItems } from "./composerModelPartnerBanner";
+import { useComposerTray } from "~/custom-dock/host/composerTraySlots";
+import { TurnModelPartnerStrip } from "./TurnModelPartnerStrip";
+import type { TurnPartnerPresentation } from "./turnModelPartner.logic";
 import { partnerSlashCommandOfPrompt, resolvePartnerSlashAction } from "./modelPartner.logic";
 import { useChatComposerModelPartner } from "../../fork/chat/useChatComposerModelPartner";
 import {
   ChatComposerFooterActions,
   ChatComposerSafeDataChips,
+  ChatComposerSafeDataMenuItems,
+  ChatComposerTraySlots,
   EMPTY_SAFE_DATASETS,
+  useSafeSpreadsheetIntake,
 } from "../../fork/chat/ChatComposerForkControls";
 import { createComposerSurfaceBinder } from "../../fork/chat/composerQuotaSurfaceBinding";
 
@@ -572,6 +578,8 @@ export interface ChatComposerProps {
   isPreparingWorktree: boolean;
   canSteer: boolean;
   bannerItems: readonly ComposerBannerStackItem[];
+  /** The thread's latest turn under a partner; null when it has nothing to show. */
+  turnPartner: TurnPartnerPresentation | null;
   /** The Scroll to end button is showing just above the composer, where the level pill floats. */
   scrollToEndShown?: boolean;
   resumeCompactionTokens: number | null;
@@ -3593,6 +3601,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     panelAnimationsActive,
     panelAnimationDurationMs,
   );
+  const [composerTrayElement, setComposerTrayElement] = useState<HTMLDivElement | null>(null);
+  const [inlineContextSlot, setInlineContextSlot] = useState<HTMLSpanElement | null>(null);
+  const composerTray = useComposerTray(composerTrayElement?.parentElement ?? null);
   const restingHiddenBlockCount = showInlineRestingControls
     ? restingControlsHiddenBlockCount
     : composerControlsCollapsed
@@ -3657,6 +3668,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         modelPartnerOpen={isComposerModelPartnerOpen}
         onModelPartnerOpenChange={setIsComposerModelPartnerOpen}
         canEditModelPartners={canEditModelPartners}
+        onRestoreComposerBar={
+          composerTray.collapsed ? (composerTray.restore ?? undefined) : undefined
+        }
       />
     </RuntimeModeLimitsTargetContext>
   );
@@ -3725,14 +3739,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         },
       ]
     : [];
-  const modelPartnerBannerItems = composerModelPartnerBannerItems(composerModelPartner, m);
   const bannerItems: readonly ComposerBannerStackItem[] =
     runtimeModeCeilingDenial === undefined || activePendingProgress
-      ? [...props.bannerItems, ...replyBannerItems, ...modelPartnerBannerItems]
+      ? [...props.bannerItems, ...replyBannerItems]
       : [
           ...props.bannerItems,
           ...replyBannerItems,
-          ...modelPartnerBannerItems,
           {
             id: "managed-runtime-mode",
             variant: "warning",
@@ -3764,6 +3776,18 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             (item.variant === "error" || item.variant === "warning")),
       )
     : bannerItems;
+  // One strip for the partner in use and what its latest turn did: it takes the place of the
+  // partner's own banner, so a thread with a partner never shows two.
+  const modelPartnerStrip =
+    hasBlockingComposerTopDrawer ||
+    (props.turnPartner === null && composerModelPartner.activePartner === null) ? null : (
+      <TurnModelPartnerStrip
+        // Each thread and turn starts with the strip folded.
+        key={`${composerDraftTargetKey}\u0000${props.turnPartner?.state.turnId ?? "idle"}`}
+        turn={props.turnPartner}
+        partner={composerModelPartner}
+      />
+    );
 
   const acceptsComposerText =
     !activePendingIsResponding &&
@@ -5154,13 +5178,46 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onRemoveFile={removeComposerFileFromDraft}
       />
     ) : null;
+  const safeSpreadsheetIntake = useSafeSpreadsheetIntake({
+    activeThreadId,
+    environmentId,
+    targetKey: attachmentTargetKey,
+    safeData: safeDataSettings,
+    onThreadError: setThreadError,
+    onFocusComposer: focusComposer,
+  });
+  // Attachments and safe data are separate capabilities: either one keeps the `+` on the composer.
+  const showSafeDataMenu = safeDataSettings.enabled;
   const composerAttachButton =
-    showComposerAttachAction && !speechInput.freezesEditor ? (
+    (showComposerAttachAction || showSafeDataMenu) && !speechInput.freezesEditor ? (
       <ComposerAttachButton
-        onOpenPicker={() => composerAttachInputRef.current?.click()}
-        onPickFolder={canPickLocalFolder ? pickComposerFolderStable : undefined}
+        onOpenPicker={
+          showComposerAttachAction ? () => composerAttachInputRef.current?.click() : undefined
+        }
+        onPickFolder={
+          showComposerAttachAction && canPickLocalFolder ? pickComposerFolderStable : undefined
+        }
         onAddSecret={
-          canStorePastedSecrets && !requiresSelections ? () => openAddSecret() : undefined
+          showComposerAttachAction && canStorePastedSecrets && !requiresSelections
+            ? () => openAddSecret()
+            : undefined
+        }
+        indicator={safeDataSettings.enabled}
+        menuItems={
+          showSafeDataMenu ? (
+            <ChatComposerSafeDataMenuItems
+              environmentId={environmentId}
+              spreadsheet={
+                activePendingProgress === null
+                  ? {
+                      busy: safeSpreadsheetIntake.busy,
+                      disabled: !canOperateThread,
+                      onPick: safeSpreadsheetIntake.openPicker,
+                    }
+                  : null
+              }
+            />
+          ) : undefined
         }
       />
     ) : null;
@@ -5255,6 +5312,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       )}
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
+          {modelPartnerStrip === null ? null : (
+            <ComposerBanner.Attachment>{modelPartnerStrip}</ComposerBanner.Attachment>
+          )}
           <ComposerBannerStack items={shelfItems} />
           <ReadAloudBar />
           {showComposerTopDrawer ? (
@@ -5297,10 +5357,39 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onPickFiles={(files) => addComposerAttachmentsAndFocus(files, "paperclip")}
         />
       ) : null}
-      <div className="relative">
+      {safeDataSettings.enabled ? (
+        <SafeSpreadsheetInput
+          ref={safeSpreadsheetIntake.inputRef}
+          onPickFiles={safeSpreadsheetIntake.pickFiles}
+        />
+      ) : null}
+      <ChatComposerTraySlots
+        tray={composerTray}
+        inlineContextSlot={inlineContextSlot}
+        safeDataEnabled={safeDataSettings.enabled}
+        environmentId={environmentId}
+        meterKey={scopedThreadKey(routeThreadRef)}
+        meterScope={routeKind === "server" && !freshSessionArmed ? routeThreadRef : null}
+        canCompact={canOperateThread && canCompactThreadContext}
+        modelSelection={selectedModelSelection}
+        providers={providerStatuses}
+        onCompact={compactThreadContextStable}
+      />
+      <div
+        className={cn(
+          "relative",
+          "[--composer-card-bottom-radius:var(--radius-2xl)] [--composer-card-shadow:none]",
+          "has-[>[data-chat-composer-tray]_[data-custom-dock-compact-bar]]:[--composer-card-bottom-radius:0.8125rem] has-[>[data-chat-composer-tray]_[data-custom-dock-compact-bar]]:[--composer-card-shadow:var(--shadow-composer)]",
+        )}
+      >
         <div
           data-chat-composer-main-surface="true"
-          className={composerMainSurfaceClassName(composerProviderState.composerFrameClassName)}
+          className={composerMainSurfaceClassName(
+            cn(
+              composerProviderState.composerFrameClassName,
+              "rounded-b-(--composer-card-bottom-radius) shadow-(--composer-card-shadow)",
+            ),
+          )}
           ref={composerMainSurfaceRef}
           data-inline-resting-controls="true"
         >
@@ -5656,23 +5745,12 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               >
                 <ChatComposerFooterActions
                   attachButton={composerAttachButton}
-                  safeDataEnabled={safeDataSettings.enabled}
-                  showSafeSpreadsheetButton={
-                    safeDataSettings.enabled && activePendingProgress === null
+                  inlineContextSlotRef={setInlineContextSlot}
+                  safeRecords={
+                    safeDataSettings.enabled && composerTray.slots.safeRecords === null ? (
+                      <SafeRecordsFooterButton environmentId={environmentId} />
+                    ) : null
                   }
-                  safeSpreadsheetDisabled={!canOperateThread}
-                  environmentId={environmentId}
-                  activeThreadId={activeThreadId}
-                  targetKey={attachmentTargetKey}
-                  safeData={safeDataSettings}
-                  onThreadError={setThreadError}
-                  onFocusComposer={focusComposer}
-                  meterKey={scopedThreadKey(routeThreadRef)}
-                  meterScope={routeKind === "server" && !freshSessionArmed ? routeThreadRef : null}
-                  canCompact={canOperateThread && canCompactThreadContext}
-                  modelSelection={selectedModelSelection}
-                  providers={providerStatuses}
-                  onCompact={compactThreadContextStable}
                 />
                 {keys.length > 0 ? (
                   <Button
@@ -5778,6 +5856,15 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
             ) : null}
           </div>
         </div>
+        <div
+          data-chat-composer-tray="true"
+          ref={setComposerTrayElement}
+          className={cn(
+            "relative rounded-b-2xl",
+            "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:-top-[0.8125rem] after:-z-10 after:rounded-b-2xl",
+            "has-[>[data-custom-dock-compact-bar]]:after:bg-foreground/[4.5%] dark:has-[>[data-custom-dock-compact-bar]]:after:bg-black/20",
+          )}
+        />
       </div>
     </form>
   );

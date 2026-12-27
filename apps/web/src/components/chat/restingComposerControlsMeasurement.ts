@@ -85,6 +85,7 @@ export function measureRestingComposerControls(
   if (!leadingControl) return null;
   const separator = controls.querySelector<HTMLElement>("[data-resting-controls-separator]");
   const separatorWidth = separator ? elementOuterWidth(separator) : 0;
+  const partner = controls.querySelector<HTMLElement>("[data-chat-composer-model-partner]");
   const overflow = controls.querySelector<HTMLElement>("[data-resting-controls-overflow]");
   const separatorAndGapWidth = separatorWidth > 0 ? separatorWidth + gap : 0;
   const blocks = Array.from(controls.querySelectorAll<HTMLElement>("[data-resting-block]"));
@@ -100,5 +101,7 @@ export function measureRestingComposerControls(
     blockWidths: widths.map((width) => width.natural),
     iconOnlyBlockWidths: widths.map((width) => width.iconOnly),
     overflowWidth: overflow ? elementOuterWidth(overflow) : 0,
+    partnerWidth: partner ? elementOuterWidth(partner) : 0,
+    overflowPinned: overflow?.dataset.restingOverflowPinned === "true",
   };
 }

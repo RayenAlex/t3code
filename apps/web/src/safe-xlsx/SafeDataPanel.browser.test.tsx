@@ -13,6 +13,8 @@ import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import { useComposerAttachmentIntake } from "~/components/chat/useComposerAttachmentIntake";
+import { Button } from "~/components/ui/button";
+import { Menu, MenuPopup, MenuTrigger } from "~/components/ui/menu";
 import { toastManager } from "~/components/ui/toast";
 import { type ComposerFileAttachment, DraftId } from "~/composerDraftStore";
 import { act, render } from "../../test/render";
@@ -20,7 +22,11 @@ import { __setSafeDataClientForTests, SafeDataApiError, type SafeDataClient } fr
 import { MaskingRecordsPanel } from "./MaskingRecordsPanel";
 import { SafeDataConnectionsManager } from "./SafeDataConnectionsManager";
 import { SafeDatasetChips } from "./SafeDatasetChips";
-import { SafeRecordsFooterButton, SafeSpreadsheetButton } from "./SafeSpreadsheetButton";
+import {
+  SafeRecordsFooterButton,
+  SafeRecordsMenuItem,
+  SafeSpreadsheetButton,
+} from "./SafeSpreadsheetButton";
 import { type StagedSafeDataset, useSafeDatasetStore } from "./store";
 
 const EMPTY_DATASETS: ReadonlyArray<StagedSafeDataset> = [];
@@ -1449,4 +1455,53 @@ it("warns on zero connections, surfaces read errors, and disables every change f
   await expect
     .element(screen.getByText("Could not read connections: Daemon unreachable (fail-closed)"))
     .toBeVisible();
+});
+
+it("follows the record count of its environment in the tray and the menu, and opens that environment's records", async () => {
+  using _mocks = usingSafeDataMocks();
+  const first = EnvironmentId.make("env-records-first");
+  const second = EnvironmentId.make("env-records-second");
+  useSafeDatasetStore.getState().setRecordCount(first, 3);
+  useSafeDatasetStore.getState().setRecordCount(second, 11);
+
+  function Harness({ environmentId }: { readonly environmentId: EnvironmentId }) {
+    return (
+      <>
+        <Menu>
+          <MenuTrigger render={<Button variant="outline" />}>Records</MenuTrigger>
+          <MenuPopup>
+            <SafeRecordsMenuItem environmentId={environmentId} />
+          </MenuPopup>
+        </Menu>
+        <SafeRecordsFooterButton compact environmentId={environmentId} />
+      </>
+    );
+  }
+
+  await using screen = await render(<Harness environmentId={first} />);
+  const trayButton = () => screen.getByRole("button", { name: "Masking records (3)" });
+  await expect.element(trayButton().getByText("3", { exact: true })).toBeVisible();
+  await expect.element(trayButton().getByText("Masking records")).not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Records" }).click();
+  const menu = page.getByRole("menu");
+  await expect.element(menu.getByRole("menuitem", { name: "Masking records (3)" })).toBeVisible();
+  await expect.element(menu.getByText("3", { exact: true })).toBeVisible();
+
+  await screen.rerender(<Harness environmentId={second} />);
+  const secondTray = screen.getByRole("button", { name: "Masking records (11)" });
+  await expect.element(secondTray.getByText("11", { exact: true })).toBeVisible();
+  await expect.element(menu.getByRole("menuitem", { name: "Masking records (11)" })).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(menu).not.toBeInTheDocument();
+  await secondTray.click();
+  expect(useSafeDatasetStore.getState().panelOpen).toBe(true);
+  expect(useSafeDatasetStore.getState().panelEnvironmentId).toBe(second);
+  useSafeDatasetStore.getState().closeRecordsPanel();
+
+  useSafeDatasetStore.getState().setRecordCount(second, 0);
+  await expect.element(screen.getByRole("button", { name: "Open masking records" })).toBeVisible();
+  await expect.element(screen.getByText("0", { exact: true })).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Records" }).click();
+  await expect.element(menu.getByRole("menuitem", { name: "Open masking records" })).toBeVisible();
 });

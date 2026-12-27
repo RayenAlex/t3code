@@ -29,6 +29,7 @@ import type { WorkflowsSearch } from "../../components/workflows/WorkflowsPage";
 import { Button } from "../../components/ui/button";
 import { Checkbox } from "../../components/ui/checkbox";
 import { useNowMinute } from "../../hooks/useNowMinute";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { observeResize } from "../../lib/observeResize";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import type { AppRouter } from "../../router";
@@ -58,10 +59,20 @@ import {
 } from "../prd-discussion/store/discussionShellStore";
 import { DiscussionShell } from "../prd-discussion/views/DiscussionShell";
 import { panelDefinition as prototypeStudioPanel } from "../panels/prototype-studio";
-import { ComposerTaskPlan, panelDefinition as sessionGlancePanel } from "../panels/session-glance";
+import {
+  ComposerStatusMetrics,
+  ComposerStatusProgress,
+  ComposerTaskPlan,
+  panelDefinition as sessionGlancePanel,
+} from "../panels/session-glance";
 import { PrototypePolicyCapsule } from "../prototype/PrototypePolicyCapsule";
 import { PrototypeStudio } from "../prototype/PrototypeStudio";
 import { ComposerAnchorPortal } from "./ComposerAnchorPortal";
+import {
+  setComposerTrayPresence,
+  setComposerTraySlot,
+  type ComposerTraySlotName,
+} from "./composerTraySlots";
 import { DockTab, DockTabList } from "./DockTabs";
 import { composerMetricKeys, resolveRunnerVisible, runnerProjectKey } from "./dockStore";
 import { parseExternalPanelUrl } from "./externalUrl";
@@ -484,10 +495,48 @@ function Launcher({
   );
 }
 
-const FOOTER_ROW =
-  "@container/dock-bar mx-3 flex min-w-0 items-center gap-1 border-t border-border/65 sm:mx-4";
+const FOOTER_ROW = "@container/dock-bar flex min-h-9 min-w-0 items-center gap-1 px-2.5";
 const FOOTER_TRIGGER =
   "group/dock-footer flex min-h-8 min-w-0 flex-1 items-center gap-2 rounded-md text-left text-xs text-muted-foreground tabular-nums outline-none hover:text-foreground focus-visible:ring-inset focus-visible:ring-2 focus-visible:ring-ring";
+const TRAY_METRICS = "hidden @min-[44rem]/dock-bar:inline-flex";
+
+function ComposerTraySlot({
+  shell,
+  name,
+  className,
+}: {
+  readonly shell: HTMLElement;
+  readonly name: ComposerTraySlotName;
+  readonly className: string;
+}) {
+  return (
+    <div
+      data-dock-tray-slot={name}
+      className={className}
+      ref={(element) => setComposerTraySlot(shell, name, element)}
+    />
+  );
+}
+
+function ComposerTrayPresence({
+  shell,
+  collapsed,
+  restore,
+}: {
+  readonly shell: HTMLElement;
+  readonly collapsed: boolean;
+  readonly restore: () => void;
+}) {
+  return (
+    <span
+      hidden
+      ref={() => {
+        setComposerTrayPresence(shell, { collapsed, restore });
+        return () => setComposerTrayPresence(shell, null);
+      }}
+    />
+  );
+}
 
 function TaskPanelHeader({
   title,
@@ -532,6 +581,7 @@ export function CompactBar({
   open,
   close,
   tools,
+  metrics,
   children,
 }: {
   readonly anchor?: HTMLElement | undefined;
@@ -539,9 +589,11 @@ export function CompactBar({
   readonly open: () => void;
   readonly close?: (() => void) | undefined;
   readonly tools?: ReactNode;
+  readonly metrics?: ReactNode;
   readonly children: ReactNode;
 }) {
   const copy = useDockCopy();
+  const shell = anchor?.parentElement ?? null;
   return (
     <div data-custom-dock-compact-bar className={FOOTER_ROW}>
       {panel == null ? (
@@ -591,6 +643,21 @@ export function CompactBar({
             </Popover.Positioner>
           </Popover.Portal>
         </Popover.Root>
+      )}
+      {shell !== null && (
+        <ComposerTraySlot
+          shell={shell}
+          name="context"
+          className="flex min-w-0 shrink-0 items-center gap-1 empty:hidden"
+        />
+      )}
+      {metrics}
+      {shell !== null && (
+        <ComposerTraySlot
+          shell={shell}
+          name="safeRecords"
+          className="flex shrink-0 items-center empty:hidden"
+        />
       )}
       {tools}
       {close && (
@@ -728,11 +795,11 @@ function DockSurfaces({
   const copy = useDockCopy();
   const { snapshot } = useDockRuntime();
   const taskSnapshot = workflow || snapshot?.plans.todoStatus === "provided" ? snapshot : null;
-  function restore() {
+  const restore = useStableCallback(() => {
     const dock = dockPreferences.getState();
     dock.setComposerBarEnabled(true);
     if (scope) dock.setThreadCollapsed(threadKey(scope), false);
-  }
+  });
   return (
     <>
       <DockShortcut />
@@ -760,37 +827,39 @@ function DockSurfaces({
         threadActive={scope !== null && composer}
         fallback={<Launcher restore={collapsed} onRestore={restore} />}
       >
-        {(anchor) =>
-          collapsed ? (
-            <div className="flex justify-end border-t border-border/65 px-3 py-0.5">
-              <Button size="xs" variant="ghost-muted" onClick={restore}>
-                {copy.restoreBar}
-              </Button>
-            </div>
-          ) : (
-            <CompactBar
-              anchor={anchor}
-              open={openGlance}
-              panel={
-                rightRail === null && taskSnapshot ? (
-                  <ComposerTaskPlan snapshot={taskSnapshot} />
-                ) : null
-              }
-              close={
-                scope
-                  ? () => dockPreferences.getState().setThreadCollapsed(threadKey(scope), true)
-                  : undefined
-              }
-              tools={scope ? <PrototypePolicyCapsule scope={scope} /> : undefined}
-            >
-              {snapshot ? (
-                sessionGlancePanel.renderComposerBar?.(snapshot)
-              ) : (
-                <span className="py-1 text-xs text-muted-foreground">{copy.loading}</span>
-              )}
-            </CompactBar>
-          )
-        }
+        {(anchor) => (
+          <>
+            <ComposerTrayPresence
+              shell={anchor.parentElement ?? anchor}
+              collapsed={collapsed}
+              restore={restore}
+            />
+            {collapsed ? null : (
+              <CompactBar
+                anchor={anchor}
+                open={openGlance}
+                panel={
+                  rightRail === null && taskSnapshot ? (
+                    <ComposerTaskPlan snapshot={taskSnapshot} />
+                  ) : null
+                }
+                close={
+                  scope
+                    ? () => dockPreferences.getState().setThreadCollapsed(threadKey(scope), true)
+                    : undefined
+                }
+                metrics={<ComposerStatusMetrics className={TRAY_METRICS} />}
+                tools={scope ? <PrototypePolicyCapsule scope={scope} /> : undefined}
+              >
+                {snapshot ? (
+                  <ComposerStatusProgress />
+                ) : (
+                  <span className="py-1 text-xs text-muted-foreground">{copy.loading}</span>
+                )}
+              </CompactBar>
+            )}
+          </>
+        )}
       </ComposerAnchorPortal>
       {(scope === null || !composer) && !drawer && (
         <div className="fixed right-4 bottom-4 z-40">
