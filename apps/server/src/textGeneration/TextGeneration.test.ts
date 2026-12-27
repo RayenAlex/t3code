@@ -1,11 +1,12 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { it } from "@effect/vitest";
+import { assert, it } from "@effect/vitest";
 import { ProjectId } from "@t3tools/contracts/baseSchemas";
 import { DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ProviderInstance } from "@t3tools/provider-core/server/driver";
 import type { ManagedServerProvider } from "@t3tools/provider-core/server/snapshot";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
@@ -15,7 +16,9 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as Result from "effect/Result";
 import * as HttpClient from "effect/http/HttpClient";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as Layer from "effect/Layer";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -426,4 +429,263 @@ it.effect("a provider update does not hold a branch name past its timeout", () =
     yield* Fiber.interrupt(update);
     expect((yield* generate).branch).toContain("named");
   }),
+);
+
+it.effect(
+  "an extraction refused its text generator never reaches a provider instance of the same id",
+  () =>
+    Effect.gen(function* () {
+      const shared = ProviderInstanceId.make("shared");
+      const driver = ProviderDriverKind.make("codex");
+      const agentCalls: ModelSelection[] = [];
+      const instance = {
+        instanceId: shared,
+        driverKind: driver,
+        continuationIdentity: { driverKind: driver, continuationKey: shared },
+        displayName: undefined,
+        enabled: true,
+        snapshot: makeStaticSnapshot({
+          instanceId: shared,
+          driver,
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          version: null,
+          checkedAt: "1970-01-01T00:00:00Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        }),
+        orchestrationAdapter: makeTestOrchestrationAdapter(shared, driver),
+        textGeneration: makeRecordingTextGeneration(
+          agentCalls,
+          '{"entries":[{"category":"LESSONS","title":"from the agent","body":"A durable lesson.","tags":[],"files":[],"supersedesEntryId":null}]}',
+        ),
+      } satisfies ProviderInstance;
+      const prompts: string[] = [];
+      const upstream: typeof fetch = async (_url, init) => {
+        prompts.push(JSON.parse(String(init?.body)).messages[0].content);
+        return Response.json({
+          choices: [
+            {
+              message: {
+                content:
+                  '{"entries":[{"category":"LESSONS","title":"from the API","body":"A durable lesson.","tags":[],"files":[],"supersedesEntryId":null}]}',
+              },
+            },
+          ],
+        });
+      };
+      const ROUTE = { kind: "openaiCompatible", baseUrl: "https://api.test/v1" } as const;
+      const HTTP_ROUTE = {
+        kind: "http",
+        instanceId: shared,
+        generatorKind: "openaiCompatible",
+        baseUrl: "https://api.test/v1",
+        includesConversationSummary: false,
+      } as const;
+      const { service, settings } = yield* Effect.gen(function* () {
+        return {
+          service: yield* TextGeneration.make,
+          settings: yield* ServerSettings.ServerSettingsService,
+        };
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerProviderInstanceRegistry([instance]),
+            TextGenerators.layer.pipe(
+              Layer.provide(
+                FetchHttpClient.layer.pipe(
+                  Layer.provide(Layer.succeed(FetchHttpClient.Fetch, upstream)),
+                ),
+              ),
+              Layer.provide(NodeServices.layer),
+              Layer.provide(NodeCrypto.layer),
+            ),
+            layerEmptySourceControlRegistry,
+            ProviderInstallationGate.layer,
+          ).pipe(
+            Layer.provideMerge(
+              ServerSettings.layerTest({
+                textGenerators: {
+                  [shared]: { ...ROUTE, apiKey: "secret", enabled: true },
+                },
+                projectMemoryHttpGrants: {
+                  [shared]: { ...ROUTE, includeConversationSummary: false },
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+      const extract = (expectedRoute?: typeof HTTP_ROUTE) =>
+        service.extractProjectMemory({
+          cwd: "/tmp",
+          explicitNotes: [],
+          checkpointFiles: [],
+          modelSelection: { instanceId: shared, model: "group/memory" },
+          ...(expectedRoute === undefined ? {} : { expectedRoute }),
+        });
+      const refused = (error: TextGenerationError) =>
+        TextGenerators.isProjectMemoryExtractionRouteRefusal(error);
+
+      // Granted: the HTTP generator answers, the agent of the same id never hears of it, and the
+      // routing metadata stays out of the prompt.
+      expect((yield* extract(HTTP_ROUTE)).entries[0]?.title).toBe("from the API");
+      expect(agentCalls).toEqual([]);
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).not.toContain("https://api.test/v1");
+      expect(prompts[0]).not.toContain("openaiCompatible");
+      expect(prompts[0]).not.toContain("expectedRoute");
+      expect(prompts[0]).not.toContain("includesConversationSummary");
+
+      // The generator goes away after the route was authorized: refused, not handed to the agent.
+      yield* settings.updateSettings({ textGenerators: { [shared]: null } });
+      expect(refused(yield* Effect.flip(extract(HTTP_ROUTE)))).toBe(true);
+      expect(agentCalls).toEqual([]);
+
+      // Back without a grant, and asked for nothing in particular: still refused, still no agent.
+      yield* settings.updateSettings({
+        textGenerators: { [shared]: { ...ROUTE, apiKey: "secret", enabled: true } },
+      });
+      expect(refused(yield* Effect.flip(extract()))).toBe(true);
+      expect(agentCalls).toEqual([]);
+      expect(prompts).toHaveLength(1);
+
+      // With no text generator at all, the agent extracts as it always did.
+      yield* settings.updateSettings({ textGenerators: { [shared]: null } });
+      expect((yield* extract()).entries[0]?.title).toBe("from the agent");
+      expect(prompts).toHaveLength(1);
+    }),
+);
+
+it.effect(
+  "a retry checks the grant again, so excerpts revoked between attempts are not resent",
+  () =>
+    Effect.gen(function* () {
+      const shared = ProviderInstanceId.make("shared");
+      const driver = ProviderDriverKind.make("codex");
+      const agentCalls: ModelSelection[] = [];
+      const instance = {
+        instanceId: shared,
+        driverKind: driver,
+        continuationIdentity: { driverKind: driver, continuationKey: shared },
+        displayName: undefined,
+        enabled: true,
+        snapshot: makeStaticSnapshot({
+          instanceId: shared,
+          driver,
+          enabled: true,
+          installed: true,
+          status: "ready",
+          auth: { status: "authenticated" },
+          version: null,
+          checkedAt: "1970-01-01T00:00:00Z",
+          models: [],
+          slashCommands: [],
+          skills: [],
+        }),
+        orchestrationAdapter: makeTestOrchestrationAdapter(shared, driver),
+        textGeneration: makeRecordingTextGeneration(agentCalls, '{"entries":[]}'),
+      } satisfies ProviderInstance;
+      const prompts: string[] = [];
+      const firstAttemptAnswered = yield* Deferred.make<void>();
+      const upstream: typeof fetch = async (_url, init) => {
+        prompts.push(JSON.parse(String(init?.body)).messages[0].content);
+        Deferred.doneUnsafe(firstAttemptAnswered, Exit.void);
+        // A transient failure, so the extraction retries.
+        return Response.json({ error: { message: "try again" } }, { status: 500 });
+      };
+      const gate = ProviderInstallationGate.make({
+        isInstalling: () => Effect.succeed(false),
+        hold: () => Effect.void,
+      });
+      const withExcerpts = {
+        kind: "http",
+        instanceId: shared,
+        generatorKind: "openaiCompatible",
+        baseUrl: "https://api.test/v1",
+        includesConversationSummary: true,
+      } as const;
+      const { service, settings } = yield* Effect.gen(function* () {
+        return {
+          service: yield* TextGeneration.make,
+          settings: yield* ServerSettings.ServerSettingsService,
+        };
+      }).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            layerProviderInstanceRegistry([instance]),
+            TextGenerators.layer.pipe(
+              Layer.provide(
+                FetchHttpClient.layer.pipe(
+                  Layer.provide(Layer.succeed(FetchHttpClient.Fetch, upstream)),
+                ),
+              ),
+              Layer.provide(NodeServices.layer),
+              Layer.provide(NodeCrypto.layer),
+            ),
+            layerEmptySourceControlRegistry,
+            Layer.succeed(ProviderInstallationGate.ProviderInstallationGate, gate),
+          ).pipe(
+            Layer.provideMerge(
+              ServerSettings.layerTest({
+                textGenerators: {
+                  [shared]: {
+                    kind: "openaiCompatible",
+                    baseUrl: "https://api.test/v1",
+                    apiKey: "secret",
+                    enabled: true,
+                  },
+                },
+                projectMemoryHttpGrants: {
+                  [shared]: {
+                    kind: "openaiCompatible",
+                    baseUrl: "https://api.test/v1",
+                    includeConversationSummary: true,
+                  },
+                },
+              }),
+            ),
+          ),
+        ),
+      );
+
+      const pending = yield* Effect.forkChild(
+        service
+          .extractProjectMemory({
+            cwd: "/tmp",
+            explicitNotes: [],
+            checkpointFiles: [],
+            modelSelection: { instanceId: shared, model: "group/memory" },
+            expectedRoute: withExcerpts,
+          })
+          .pipe(Effect.result),
+      );
+      yield* Deferred.await(firstAttemptAnswered);
+      expect(prompts).toHaveLength(1);
+
+      // The permission for excerpts is turned off before the retry is built.
+      yield* settings.updateSettings({
+        projectMemoryHttpGrants: {
+          [shared]: {
+            kind: "openaiCompatible",
+            baseUrl: "https://api.test/v1",
+            includeConversationSummary: false,
+          },
+        },
+      });
+      yield* TestClock.adjust("10 seconds");
+      const outcome = yield* Fiber.join(pending);
+      assert.isTrue(Result.isFailure(outcome));
+      assert.isTrue(
+        TextGenerators.isProjectMemoryExtractionRouteRefusal(
+          Result.isFailure(outcome) ? outcome.failure : null,
+        ),
+      );
+      // Attempt one sent; the retry was refused before anything else was.
+      expect(prompts).toHaveLength(1);
+      expect(agentCalls).toEqual([]);
+    }),
 );

@@ -15,6 +15,9 @@ import {
   buildTextGeneratorRows,
   createTextGeneratorModelAtoms,
   hasTextGeneratorInput,
+  projectMemoryHttpGrantFor,
+  projectMemoryHttpGrantLock,
+  projectMemoryHttpGrantPatch,
   refreshTextGeneratorModels,
   removeTextGenerator,
   sameSentTextGenerator,
@@ -22,6 +25,7 @@ import {
   setTextGeneratorEnabled,
   testTextGenerator,
   TEXT_GENERATOR_PRESETS,
+  type TextGeneratorCell,
   type TextGeneratorCommands,
   type TextGeneratorForm,
   textGeneratorFailure,
@@ -30,6 +34,7 @@ import {
   textGeneratorLock,
   textGeneratorLogo,
   textGeneratorModelRows,
+  textGeneratorIsPlainHttp,
   textGeneratorModelsKey,
   textGeneratorView,
   toggleTextGeneratorEnvironment,
@@ -94,6 +99,8 @@ const commands: TextGeneratorCommands = {
     runAtomCommand(appAtomRegistry, serverEnvironment.listTextGeneratorModels, target, SILENT),
   rereadModels: (environmentId, id) => generatorModels.reread(appAtomRegistry, environmentId, id),
 };
+
+export const textGeneratorCommands = commands;
 
 function TextGeneratorIcon({
   config,
@@ -349,6 +356,18 @@ export function TextGeneratorScreen() {
   );
   const single = environments.length === 1;
   const onlyLock = single && environments[0] !== undefined ? lockOf(environments[0]) : null;
+  // An older server drops a grant patch, so it gets no switch that would only look like it worked.
+  const grantCells = cells.filter(
+    ({ environment }) =>
+      environment.config?.environment.capabilities.projectMemoryHttpGrants === true,
+  );
+  const grantOf = (cell: TextGeneratorCell) =>
+    cell.environment.config === null
+      ? undefined
+      : projectMemoryHttpGrantFor(cell.environment.config.settings, cell.id, cell.config);
+  const summaryCells = grantCells.filter((cell) => grantOf(cell) !== undefined);
+  const cellOf = (environment: ProvidersEnvironment) =>
+    cells.find((cell) => cell.environment === environment)!;
   const test = async () => {
     setBusy("test");
     setTested(null);
@@ -431,6 +450,77 @@ export function TextGeneratorScreen() {
                 />
               )}
             </GroupedSection>,
+            grantCells.length === 0 ? null : (
+              <GroupedSection
+                key="project-memory"
+                separated
+                footer={
+                  (textGeneratorIsPlainHttp(row.config.baseUrl)
+                    ? m(msg("This address is plain http://, so what it sends is unencrypted. "))
+                    : "") +
+                  m(
+                    msg(
+                      "Allowing a generator covers every project. It sends the project title, your notes, existing memory entries, and checkpoint file stats. Changing the address or kind ends the permission.",
+                    ),
+                  )
+                }
+              >
+                <ScopedSettingSwitch
+                  title={m(msg("Extract project memory"))}
+                  targets={grantCells.map((cell) => {
+                    const lock = projectMemoryHttpGrantLock(cell.environment);
+                    return {
+                      environment: cell.environment,
+                      on: grantOf(cell) !== undefined,
+                      blocked: { on: lock, off: lock },
+                    };
+                  })}
+                  write={(environment, on) =>
+                    commands.update(
+                      environment.environmentId,
+                      projectMemoryHttpGrantPatch(
+                        cellOf(environment).id,
+                        on
+                          ? {
+                              kind: row.config.kind,
+                              baseUrl: row.config.baseUrl,
+                              includeConversationSummary: false,
+                            }
+                          : null,
+                      ),
+                    )
+                  }
+                />
+                {summaryCells.length === 0 ? null : (
+                  <ScopedSettingSwitch
+                    title={m(msg("Include conversation excerpts"))}
+                    description={m(
+                      msg(
+                        "Also sends redacted, truncated excerpts of user and assistant messages to this generator.",
+                      ),
+                    )}
+                    targets={summaryCells.map((cell) => {
+                      const lock = projectMemoryHttpGrantLock(cell.environment);
+                      return {
+                        environment: cell.environment,
+                        on: grantOf(cell)?.includeConversationSummary === true,
+                        blocked: { on: lock, off: lock },
+                      };
+                    })}
+                    write={(environment, on) => {
+                      const cell = cellOf(environment);
+                      return commands.update(
+                        environment.environmentId,
+                        projectMemoryHttpGrantPatch(cell.id, {
+                          ...grantOf(cell)!,
+                          includeConversationSummary: on,
+                        }),
+                      );
+                    }}
+                  />
+                )}
+              </GroupedSection>
+            ),
             testable.length === 0 ? null : (
               <GroupedSection key="test">
                 <ActionRow

@@ -67,6 +67,7 @@ import {
   deriveLegacyProjectOverrides,
   fallbackTextGenerationModelSelection,
   isModelSelectionProviderEnabled,
+  pruneProjectMemoryHttpGrants,
 } from "@t3tools/shared/serverSettings";
 import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ManagedPolicy from "./policy/ManagedPolicy.ts";
@@ -226,6 +227,7 @@ const normalizeServerSettings = (
     Effect.map(normalizeProviderInstances),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
+    Effect.map(pruneProjectMemoryHttpGrants),
     Effect.map(clearDanglingModelPartnerDefaults),
     Effect.mapError(
       (cause) =>
@@ -1015,8 +1017,15 @@ function decodeSettingsFile(
       : undefined;
   const settings: ServerSettings =
     Exit.isSuccess(decoded) && failure === undefined ? decoded.value : unreadableSettings(managed);
+  // A grant outlived by its generator is dropped as the file is read, so every path that reads
+  // settings, with or without the service, agrees on what is granted.
+  const pruned = pruneProjectMemoryHttpGrants(settings);
   return {
-    settings,
+    settings: pruned,
+    // Said only when the file still holds such a grant, so the service can take it off disk.
+    prunedProjectMemoryHttpGrants:
+      Object.keys(pruned.projectMemoryHttpGrants).length !==
+      Object.keys(settings.projectMemoryHttpGrants).length,
     legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
     failure,
     skippedProviderInstances:
@@ -1455,6 +1464,7 @@ const make = Effect.gen(function* () {
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
     let skippedProviderInstances = EMPTY_SKIPPED_PROVIDER_INSTANCES;
+    let orphansPruned = false;
 
     if (yield* readConfigExists) {
       const file = decodeSettingsFile(yield* readRawConfig, managed);
@@ -1464,6 +1474,9 @@ const make = Effect.gen(function* () {
       }
       settings = file.settings;
       skippedProviderInstances = file.skippedProviderInstances;
+      // The pruned file is written back, or the grant would return the moment a generator like
+      // it is saved again. A file that failed to decode stays as it is for the user to repair.
+      orphansPruned = file.prunedProjectMemoryHttpGrants && file.failure === undefined;
       if (file.failure !== undefined) {
         parseFailure = Option.some(Cause.squash(file.failure));
         yield* Effect.logWarning("failed to parse settings.json, using defaults", {
@@ -1580,7 +1593,8 @@ const make = Effect.gen(function* () {
     if (
       migrated !== loaded ||
       (settingsFileTrusted && legacyProviders !== undefined) ||
-      hasLegacySourceControl
+      hasLegacySourceControl ||
+      (settingsFileTrusted && orphansPruned)
     ) {
       yield* writeSettingsAtomically(migrated, skippedProviderInstances);
       for (const move of sourceControlMigration.secretMoves) {

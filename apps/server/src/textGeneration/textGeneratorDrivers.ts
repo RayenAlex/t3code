@@ -14,10 +14,28 @@ export interface TextGeneratorConnection {
   readonly label: string;
 }
 
+/** What kind of failure a model API call had, so a caller can name it without quoting the API. */
+export const TextGeneratorFailureReason = Schema.Literals([
+  "network",
+  "timeout",
+  "output-limit",
+  "no-text",
+  "unreadable-reply",
+  "http",
+  "key-unreadable",
+]);
+export type TextGeneratorFailureReason = typeof TextGeneratorFailureReason.Type;
+
 /** Why a model API call failed, worded for the person who configured it. */
 export class TextGeneratorRequestError extends Schema.TaggedError<TextGeneratorRequestError>()(
   "TextGeneratorRequestError",
-  { detail: Schema.String, cause: Schema.optional(Schema.Defect()) },
+  {
+    detail: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+    reason: Schema.optional(TextGeneratorFailureReason),
+    /** The HTTP status of a reply that was not a success. */
+    status: Schema.optional(Schema.Number),
+  },
 ) {}
 
 export interface TextGeneratorDriver {
@@ -26,6 +44,7 @@ export interface TextGeneratorDriver {
     connection: TextGeneratorConnection,
     model: string,
     prompt: string,
+    options?: TextGeneratorRequestOptions,
   ) => Effect.Effect<string, TextGeneratorRequestError, HttpClient.HttpClient>;
   readonly listModels: (
     connection: TextGeneratorConnection,
@@ -35,6 +54,22 @@ export interface TextGeneratorDriver {
     HttpClient.HttpClient
   >;
 }
+
+/** How a request treats what the API writes back when it fails. */
+export interface TextGeneratorRequestOptions {
+  /**
+   * For a request that carries private text, a failure is described by its class and HTTP status
+   * alone, before any error is built: what the API wrote may echo the key, and the raw cause and
+   * the host name where the key was sent all end up in spans.
+   */
+  readonly redactErrors?: boolean;
+}
+
+const REDACTED_LABEL = "The model API";
+
+/** Names a request's failures: the generator, or for a redacting request nothing more specific. */
+const failureLabel = (connection: TextGeneratorConnection, redact: boolean | undefined) =>
+  redact ? REDACTED_LABEL : connection.label;
 
 const GENERATE_TIMEOUT = "2 minutes";
 const LIST_MODELS_TIMEOUT = "25 seconds";
@@ -46,22 +81,30 @@ const ApiErrorBody = Schema.Struct({
 });
 const decodeApiErrorBody = Schema.decodeUnknownOption(ApiErrorBody);
 
+const refusalReason = (status: number) =>
+  status === 401 || status === 403
+    ? "rejected the API key"
+    : status === 404
+      ? "couldn't find that model or endpoint"
+      : status === 429
+        ? "is rate-limiting requests"
+        : undefined;
+
 const describeStatus = (label: string, status: number, message: string | undefined) => {
-  const reason =
-    status === 401 || status === 403
-      ? "rejected the API key"
-      : status === 404
-        ? "couldn't find that model or endpoint"
-        : status === 429
-          ? "is rate-limiting requests"
-          : `returned HTTP ${status}`;
   const trimmed = message?.trim();
   const end =
     (trimmed?.codePointAt(MAX_ERROR_DETAIL_LENGTH - 1) ?? 0) > 0xffff
       ? MAX_ERROR_DETAIL_LENGTH - 1
       : MAX_ERROR_DETAIL_LENGTH;
   const detail = trimmed?.slice(0, end);
-  return `${label} ${reason}${detail ? `: ${detail}` : "."}`;
+  return `${label} ${refusalReason(status) ?? `returned HTTP ${status}`}${detail ? `: ${detail}` : "."}`;
+};
+
+const describeRedactedStatus = (status: number) => {
+  const reason = refusalReason(status);
+  return reason === undefined
+    ? `${REDACTED_LABEL} returned HTTP ${status}.`
+    : `${REDACTED_LABEL} ${reason} (HTTP ${status}).`;
 };
 
 const endpoint = (connection: TextGeneratorConnection, path: string) => {
@@ -73,32 +116,55 @@ const endpoint = (connection: TextGeneratorConnection, path: string) => {
   return url.toString();
 };
 
-/** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error. */
+/** Sends a request and decodes a 2xx JSON body; anything else becomes a readable error, or
+ * with `redactErrors` a bare one that repeats nothing from the API or the address. */
 const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema.Top>(
-  label: string,
+  connection: TextGeneratorConnection,
   request: HttpClientRequest.HttpClientRequest,
   schema: S,
+  options?: TextGeneratorRequestOptions,
 ) {
+  const redact = options?.redactErrors === true;
+  const label = failureLabel(connection, redact);
   const http = yield* HttpClient.HttpClient;
-  const response: HttpClientResponse.HttpClientResponse = yield* http.execute(request).pipe(
+  // A redacting request leaves the client no span of its own: that span keeps the address, and
+  // a network failure's raw cause. Only this span's bare failure records what happened.
+  const execute = redact
+    ? http.execute(request).pipe(Effect.withTracerEnabled(false))
+    : http.execute(request);
+  const response: HttpClientResponse.HttpClientResponse = yield* execute.pipe(
     // A redirect could carry the key to another origin.
     Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     Effect.provideService(HttpClient.TracerPropagationEnabled, false),
     Effect.mapError(
       (cause) =>
         new TextGeneratorRequestError({
-          detail: `Couldn't reach ${label}. Check the base URL and your connection.`,
-          cause,
+          detail: redact
+            ? `${REDACTED_LABEL} couldn't be reached.`
+            : `Couldn't reach ${label}. Check the base URL and your connection.`,
+          ...(redact ? {} : { cause }),
+          reason: "network",
         }),
     ),
   );
-  const body = yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
-  if (response.status < 200 || response.status >= 300) {
-    const message = decodeApiErrorBody(body).pipe((option) =>
-      option._tag === "Some" ? option.value.error.message : undefined,
-    );
+  const failed = response.status < 200 || response.status >= 300;
+  // What the API wrote may repeat the key, so a redacting request never reads a failing body.
+  const body =
+    failed && redact
+      ? undefined
+      : yield* response.json.pipe(Effect.orElseSucceed((): unknown => undefined));
+  if (failed) {
+    const message = redact
+      ? undefined
+      : decodeApiErrorBody(body).pipe((option) =>
+          option._tag === "Some" ? option.value.error.message : undefined,
+        );
     return yield* new TextGeneratorRequestError({
-      detail: describeStatus(label, response.status, message),
+      detail: redact
+        ? describeRedactedStatus(response.status)
+        : describeStatus(label, response.status, message),
+      reason: "http",
+      status: response.status,
     });
   }
   return yield* Schema.decodeUnknownEffect(schema)(body).pipe(
@@ -106,7 +172,8 @@ const sendJson = Effect.fn("TextGenerator.sendJson")(function* <S extends Schema
       (cause) =>
         new TextGeneratorRequestError({
           detail: `${label} returned a reply T3 Code couldn't read.`,
-          cause,
+          ...(redact ? {} : { cause }),
+          reason: "unreadable-reply",
         }),
     ),
   );
@@ -120,7 +187,10 @@ const withTimeout =
         duration,
         orElse: () =>
           Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} took too long to respond.` }),
+            new TextGeneratorRequestError({
+              detail: `${label} took too long to respond.`,
+              reason: "timeout",
+            }),
           ),
       }),
     );
@@ -149,24 +219,32 @@ const OpenAIModelList = Schema.Struct({
 
 const openAICompatible: TextGeneratorDriver = {
   kind: "openaiCompatible",
-  generate: (connection, model, prompt) => {
-    const { label } = connection;
+  generate: (connection, model, prompt, options) => {
+    const label = failureLabel(connection, options?.redactErrors);
     let request = HttpClientRequest.post(endpoint(connection, "/chat/completions")).pipe(
       HttpClientRequest.bodyJsonUnsafe({ model, messages: [{ role: "user", content: prompt }] }),
     );
     if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, ChatCompletion).pipe(
+    return sendJson(connection, request, ChatCompletion, options).pipe(
       Effect.flatMap((completion) => {
         const choice = completion.choices[0];
         const text = choice?.message.content?.trim();
         if (choice?.finish_reason === "length") {
           return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
+            new TextGeneratorRequestError({
+              detail: `${label} reached its output limit.`,
+              reason: "output-limit",
+            }),
           );
         }
         return text
           ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
+          : Effect.fail(
+              new TextGeneratorRequestError({
+                detail: `${label} returned no text.`,
+                reason: "no-text",
+              }),
+            );
       }),
       withTimeout(label, GENERATE_TIMEOUT),
     );
@@ -175,7 +253,7 @@ const openAICompatible: TextGeneratorDriver = {
     const { label } = connection;
     let request = HttpClientRequest.get(endpoint(connection, "/models"));
     if (connection.apiKey) request = HttpClientRequest.bearerToken(request, connection.apiKey);
-    return sendJson(label, request, OpenAIModelList).pipe(
+    return sendJson(connection, request, OpenAIModelList).pipe(
       Effect.map((list) => sortModels(list.data.flatMap((entry) => readModel(entry) ?? []))),
       withTimeout(label, LIST_MODELS_TIMEOUT),
     );
@@ -208,8 +286,8 @@ const anthropicRequest = (request: HttpClientRequest.HttpClientRequest, apiKey: 
 
 const anthropic: TextGeneratorDriver = {
   kind: "anthropic",
-  generate: (connection, model, prompt) => {
-    const { label } = connection;
+  generate: (connection, model, prompt, options) => {
+    const label = failureLabel(connection, options?.redactErrors);
     const request = anthropicRequest(
       HttpClientRequest.post(endpoint(connection, "/messages")).pipe(
         HttpClientRequest.bodyJsonUnsafe({
@@ -220,11 +298,14 @@ const anthropic: TextGeneratorDriver = {
       ),
       connection.apiKey,
     );
-    return sendJson(label, request, AnthropicMessage).pipe(
+    return sendJson(connection, request, AnthropicMessage, options).pipe(
       Effect.flatMap((message) => {
         if (message.stop_reason === "max_tokens") {
           return Effect.fail(
-            new TextGeneratorRequestError({ detail: `${label} reached its output limit.` }),
+            new TextGeneratorRequestError({
+              detail: `${label} reached its output limit.`,
+              reason: "output-limit",
+            }),
           );
         }
         const text = message.content
@@ -233,14 +314,18 @@ const anthropic: TextGeneratorDriver = {
           .trim();
         return text
           ? Effect.succeed(text)
-          : Effect.fail(new TextGeneratorRequestError({ detail: `${label} returned no text.` }));
+          : Effect.fail(
+              new TextGeneratorRequestError({
+                detail: `${label} returned no text.`,
+                reason: "no-text",
+              }),
+            );
       }),
       withTimeout(label, GENERATE_TIMEOUT),
     );
   },
   listModels: Effect.fn("TextGenerator.anthropic.listModels")(
     function* (connection) {
-      const { label } = connection;
       const models = new Map<string, TextGeneratorModel>();
       let after: string | undefined;
       for (let page = 0; page < MAX_MODEL_PAGES; page++) {
@@ -249,7 +334,7 @@ const anthropic: TextGeneratorDriver = {
         );
         if (after) request = HttpClientRequest.setUrlParam(request, "after_id", after);
         const result = yield* sendJson(
-          label,
+          connection,
           anthropicRequest(request, connection.apiKey),
           AnthropicModelPage,
         );

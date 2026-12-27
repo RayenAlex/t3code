@@ -1,9 +1,13 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  getProjectMemoryHttpGrant,
   type ListTextGeneratorModelsInput,
   type ListTextGeneratorModelsResult,
+  type ProjectMemoryHttpGrant,
+  projectMemoryHttpGrantMatches,
   type ServerSettings,
   TextGeneratorConfig,
   type TextGeneratorKind,
@@ -435,8 +439,11 @@ export interface TextGeneratorCommands {
   readonly update: (
     environmentId: EnvironmentId,
     patch: {
-      readonly textGenerators: Readonly<
+      readonly textGenerators?: Readonly<
         Record<ProviderInstanceId, TextGeneratorConfig | TextGeneratorUpdate | null>
+      >;
+      readonly projectMemoryHttpGrants?: Readonly<
+        Record<ProviderInstanceId, ProjectMemoryHttpGrant | null>
       >;
     },
   ) => Promise<AtomCommandResult<unknown, unknown>>;
@@ -558,6 +565,89 @@ export const testTextGenerator = (
         },
       }),
   );
+
+/** The grant that lets a generator extract project memory, while it still matches the generator. */
+export function projectMemoryHttpGrantFor(
+  settings: Pick<ServerSettings, "projectMemoryHttpGrants">,
+  id: ProviderInstanceId,
+  generator: Pick<TextGeneratorConfig, "kind" | "baseUrl">,
+): ProjectMemoryHttpGrant | undefined {
+  const grant = getProjectMemoryHttpGrant(settings.projectMemoryHttpGrants, id);
+  return grant !== undefined && projectMemoryHttpGrantMatches(grant, generator) ? grant : undefined;
+}
+
+/** Whether a generator is reached over plain http://, which sends what it is given unencrypted. */
+export const textGeneratorIsPlainHttp = (baseUrl: string): boolean =>
+  /^http:\/\//i.test(baseUrl.trim());
+
+/** Why a grant cannot be changed, given what the server and this session allow. */
+export function projectMemoryHttpGrantLockFor(input: {
+  /** Whether this server honors grants; an older one drops the patch. */
+  readonly honorsGrants: boolean;
+  readonly canManage: boolean;
+  /** An administrator's lock on the grants setting, when the policy has one. */
+  readonly managedLock: string | Msg | null;
+}): string | Msg | null {
+  if (!input.honorsGrants) {
+    return msg("Update this environment's T3 Code server to allow this.");
+  }
+  if (!input.canManage) return providerSettingLockMessageViewOnly;
+  return input.managedLock;
+}
+
+const providerSettingLockMessageViewOnly = msg("View only");
+
+/** The HTTP text generator a selection names, as far as project memory is concerned. */
+export interface ProjectMemoryExtractionTarget {
+  readonly id: ProviderInstanceId;
+  readonly name: string;
+  readonly generator: TextGeneratorConfig;
+  /** Present while the generator is allowed to extract project memory. */
+  readonly grant: ProjectMemoryHttpGrant | undefined;
+  /** Whether this server honors grants at all; an older one drops them. */
+  readonly supported: boolean;
+}
+
+/** Null while a coding agent extracts memory, which needs no permission, or while settings load. */
+export function projectMemoryExtractionTarget(
+  config: ProvidersEnvironment["config"] | undefined,
+  selection: Pick<ModelSelection, "instanceId"> | null | undefined,
+  resolve: M = mSource,
+): ProjectMemoryExtractionTarget | null {
+  if (config === null || config === undefined || selection === null || selection === undefined) {
+    return null;
+  }
+  const generator = readGenerator(config.settings.textGenerators, selection.instanceId);
+  if (generator === undefined) return null;
+  return {
+    id: selection.instanceId,
+    name: textGeneratorDisplayName(generator, resolve),
+    generator,
+    grant: projectMemoryHttpGrantFor(config.settings, selection.instanceId, generator),
+    supported: config.environment.capabilities.projectMemoryHttpGrants === true,
+  };
+}
+
+/** Why a session can't change whether a generator extracts project memory, or null. */
+export function projectMemoryHttpGrantLock(environment: ProvidersEnvironment): string | Msg | null {
+  return projectMemoryHttpGrantLockFor({
+    honorsGrants: environment.config?.environment.capabilities.projectMemoryHttpGrants === true,
+    canManage: environment.canManage,
+    managedLock: providerSettingLock(environment, "projectMemoryHttpGrants"),
+  });
+}
+
+/** The patch that allows a generator to extract project memory on one environment, or stops that. */
+export const projectMemoryHttpGrantPatch = (
+  id: ProviderInstanceId,
+  grant: ProjectMemoryHttpGrant | null,
+): {
+  readonly projectMemoryHttpGrants: Readonly<
+    Record<ProviderInstanceId, ProjectMemoryHttpGrant | null>
+  >;
+} => ({
+  projectMemoryHttpGrants: { [id]: grant },
+});
 
 /** Why something failed, with the environment's name where it could be one of several. */
 export const textGeneratorFailure = (

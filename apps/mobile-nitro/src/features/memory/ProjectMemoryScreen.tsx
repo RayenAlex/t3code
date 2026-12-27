@@ -5,6 +5,9 @@ import {
   isProjectMemoryAccessIsolated,
   isProjectMemoryUnsupportedServerError,
   mergeProjectMemoryEntriesPage,
+  formatProjectMemoryCaptureNotice,
+  NO_PROJECT_MEMORY_CAPTURE_NOTICE,
+  projectMemoryCaptureNoticeLabel,
   PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE,
 } from "@t3tools/client-runtime/project-memory";
 import {
@@ -47,7 +50,7 @@ import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { useTheme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
 import { Markdown } from "../markdown/Markdown.tsx";
-import { Note } from "../settings/controls.tsx";
+import { Note, StatusRow } from "../settings/controls.tsx";
 
 const NO_RESULT = Atom.make(AsyncResult.initial<never, never>(false)).pipe(
   Atom.withLabel("nitro:project-memory-screen:none"),
@@ -120,6 +123,18 @@ export function ProjectMemoryScreen() {
     : NO_RESULT;
 
   const summaryResult = useAtomValue(summaryAtom);
+  // An isolated thread hears nothing from its project, and shows no other thread's warning.
+  const loadedAccess = AsyncResult.getOrElse(summaryResult, () => null)?.access;
+  const noticeAllowed =
+    canRead &&
+    loadedAccess?.decision === "allowed" &&
+    !isProjectMemoryAccessIsolated(loadedAccess) &&
+    loadedAccess?.reason !== "remote_environment";
+  const captureNotice = useAtomValue(
+    noticeAllowed
+      ? projectMemoryEnvironment.captureNotice(environmentId, projectId)
+      : NO_PROJECT_MEMORY_CAPTURE_NOTICE,
+  );
   const listResult = useAtomValue(listAtom);
   const refreshSummary = useAtomRefresh(summaryAtom);
   const refreshList = useAtomRefresh(listAtom);
@@ -304,6 +319,16 @@ export function ProjectMemoryScreen() {
           ) : null}
         </View>
       </GroupedSection>
+
+      {captureNotice !== null && !serverUnsupported && noticeAllowed ? (
+        <GroupedSection>
+          <StatusRow
+            title={m(msg("The last memory capture needs attention"))}
+            line={`${m(projectMemoryCaptureNoticeLabel(captureNotice, null))} · ${formatProjectMemoryCaptureNotice(captureNotice)}`}
+            lineTone="danger"
+          />
+        </GroupedSection>
+      ) : null}
 
       {serverUnsupported ? (
         <GroupedSection>

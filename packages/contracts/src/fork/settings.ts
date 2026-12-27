@@ -1,5 +1,7 @@
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
+import * as SchemaTransformation from "effect/SchemaTransformation";
 
 import {
   ForwardCompatibleArray,
@@ -14,6 +16,11 @@ import { DEFAULT_PROJECT_MEMORY_MODE, ProjectMemoryMode } from "../projectMemory
 import { DEFAULT_USER_MEMORY_MODE, UserMemoryMode } from "../userMemory.ts";
 import { ProviderInstanceId } from "../providerInstance.ts";
 import { ModelPartnerPreset, ModelPartnerPresetId } from "../modelPartner.ts";
+import {
+  normalizeTextGeneratorBaseUrl,
+  TextGeneratorBaseUrl,
+  TextGeneratorKind,
+} from "../textGenerator.ts";
 
 const AntigravityRelayMode = Schema.Literals(["off", "external-only", "mixed"]);
 const AntigravityRelaySource = Schema.Literals(["external", "official"]);
@@ -160,6 +167,85 @@ export const ForkProjectSettingsOverrideFields = {
 
 export const FORK_DEFAULT_DISABLED_PROVIDER_DRIVERS = ["zcode"] as const;
 
+/** Permission for one HTTP text generator to receive project memory extraction. It holds no key. */
+const ProjectMemoryHttpGrant = Schema.Struct({
+  kind: TextGeneratorKind,
+  baseUrl: TextGeneratorBaseUrl,
+  includeConversationSummary: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
+});
+export type ProjectMemoryHttpGrant = typeof ProjectMemoryHttpGrant.Type;
+
+/** A grant opens one generator only: the same kind at the same address. */
+export const projectMemoryHttpGrantMatches = (
+  grant: ProjectMemoryHttpGrant,
+  generator: { readonly kind: TextGeneratorKind; readonly baseUrl: string },
+): boolean => {
+  const granted = normalizeTextGeneratorBaseUrl(grant.baseUrl);
+  const target = normalizeTextGeneratorBaseUrl(generator.baseUrl);
+  return granted !== null && target !== null && grant.kind === generator.kind && granted === target;
+};
+
+/** The grant for one generator. A grant inherited through the prototype chain is not one. */
+export const getProjectMemoryHttpGrant = (
+  grants: Readonly<Record<string, ProjectMemoryHttpGrant | undefined>>,
+  id: ProviderInstanceId,
+): ProjectMemoryHttpGrant | undefined => (Object.hasOwn(grants, id) ? grants[id] : undefined);
+
+/**
+ * The route a project memory extraction was authorized for, pinned where the route was first
+ * chosen so the send can check it still is that route. Routing only, never part of a prompt.
+ */
+export type ProjectMemoryExtractionRoute =
+  | {
+      readonly kind: "http";
+      readonly instanceId: ProviderInstanceId;
+      readonly generatorKind: TextGeneratorKind;
+      readonly baseUrl: string;
+      /** Whether the request carries excerpts of the conversation, so the grant is re-checked for them. */
+      readonly includesConversationSummary: boolean;
+    }
+  | { readonly kind: "provider"; readonly instanceId: ProviderInstanceId };
+
+const decodeProjectMemoryHttpGrant = Schema.decodeUnknownOption(ProjectMemoryHttpGrant);
+const isProviderInstanceId = Schema.is(ProviderInstanceId);
+const isTextGeneratorBaseUrl = Schema.is(TextGeneratorBaseUrl);
+const TypedProjectMemoryHttpGrants = Schema.Record(ProviderInstanceId, ProjectMemoryHttpGrant);
+type ProjectMemoryHttpGrants = typeof TypedProjectMemoryHttpGrants.Encoded;
+const decodeRawProjectMemoryHttpGrants = Schema.decodeUnknownOption(
+  Schema.Record(Schema.String, Schema.Unknown),
+);
+
+/** A grant this server can't read opens nothing, and costs the other grants nothing. */
+const readableProjectMemoryHttpGrants = (raw: unknown): ProjectMemoryHttpGrants => {
+  const entries = decodeRawProjectMemoryHttpGrants(raw);
+  if (Option.isNone(entries)) return {};
+  return Object.fromEntries(
+    Object.entries(entries.value).flatMap(([id, entry]) => {
+      // One key or value from a newer server must not take the readable grants with it.
+      if (!isProviderInstanceId(id)) return [];
+      const grant = decodeProjectMemoryHttpGrant(entry);
+      if (Option.isNone(grant)) return [];
+      // Folding an address can lengthen it past what a grant may hold, as percent-encoding does.
+      const baseUrl = normalizeTextGeneratorBaseUrl(grant.value.baseUrl) ?? grant.value.baseUrl;
+      return isTextGeneratorBaseUrl(baseUrl) ? [[id, { ...grant.value, baseUrl }]] : [];
+    }),
+  );
+};
+
+/** Off until granted. Older settings, and any newer server's entries, decode to no grant. */
+export const ProjectMemoryHttpGrants = Schema.optionalKey(Schema.Unknown).pipe(
+  Schema.decodeTo(
+    TypedProjectMemoryHttpGrants,
+    SchemaTransformation.transformOptional<ProjectMemoryHttpGrants, unknown>({
+      decode: (raw) =>
+        Option.some(Option.isSome(raw) ? readableProjectMemoryHttpGrants(raw.value) : {}),
+      encode: (raw) => raw,
+    }),
+  ),
+);
+
 export const ForkServerSettingsFields = {
   modelPartners: ForwardCompatibleArray(ModelPartnerPreset).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -175,6 +261,7 @@ export const ForkServerSettingsFields = {
   ),
   userMemoryMode: ForwardCompatibleDefault(UserMemoryMode, DEFAULT_USER_MEMORY_MODE),
   safeData: SafeDataSettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  projectMemoryHttpGrants: ProjectMemoryHttpGrants,
 };
 
 export const ForkServerSettingsPatchFields = {
@@ -184,8 +271,13 @@ export const ForkServerSettingsPatchFields = {
   projectMemoryMode: Schema.optionalKey(ProjectMemoryMode),
   userMemoryMode: Schema.optionalKey(UserMemoryMode),
   safeData: Schema.optionalKey(SafeDataSettingsPatch),
+  /** Each entry replaces that generator's grant; `null` revokes it. */
+  projectMemoryHttpGrants: Schema.optionalKey(
+    Schema.Record(ProviderInstanceId, Schema.NullOr(ProjectMemoryHttpGrant)),
+  ),
 };
 
+/** These reach an outside service with what the environment sends, so changing them is provider authority. */
 export function isForkProviderScopePatchKey(key: string): boolean {
-  return key === "magpieGlmQuota";
+  return key === "magpieGlmQuota" || key === "projectMemoryHttpGrants";
 }

@@ -6,6 +6,9 @@ import {
   isProjectMemoryAccessIsolated,
   isProjectMemoryUnsupportedServerError,
   mergeProjectMemoryEntriesPage,
+  formatProjectMemoryCaptureNotice,
+  NO_PROJECT_MEMORY_CAPTURE_NOTICE,
+  projectMemoryCaptureNoticeLabel,
   PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE,
 } from "@t3tools/client-runtime/project-memory";
 import {
@@ -29,6 +32,7 @@ import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
 import * as Dialog from "../../components/ui/Dialog";
+import { Notice } from "../../components/ui/Notice";
 import { RefreshControl } from "../../components/ui/RefreshControl";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { SegmentedControl } from "../../components/ui/SegmentedControl";
@@ -95,6 +99,18 @@ export function ProjectMemorySheet({ route }: StaticScreenProps<ProjectMemoryRou
           },
         })
       : null,
+  );
+  // An isolated thread hears nothing from its project, and shows no other thread's warning.
+  const loadedAccess = summaryQuery.data?.access;
+  const noticeAllowed =
+    canRead &&
+    loadedAccess?.decision === "allowed" &&
+    !isProjectMemoryAccessIsolated(loadedAccess) &&
+    loadedAccess?.reason !== "remote_environment";
+  const captureNotice = useAtomValue(
+    noticeAllowed
+      ? projectMemoryEnvironment.captureNotice(environmentId, projectId)
+      : NO_PROJECT_MEMORY_CAPTURE_NOTICE,
   );
   const firstPageInput = projectMemoryListInputForFilter({
     projectId,
@@ -258,6 +274,14 @@ export function ProjectMemorySheet({ route }: StaticScreenProps<ProjectMemoryRou
               />
             ) : null}
           </View>
+
+          {captureNotice !== null && !serverUnsupported && noticeAllowed ? (
+            <Notice
+              tone="warning"
+              title={gt`The last memory capture needs attention`}
+              message={`${messages(projectMemoryCaptureNoticeLabel(captureNotice, null))} · ${formatProjectMemoryCaptureNotice(captureNotice)}`}
+            />
+          ) : null}
 
           {serverUnsupported ? (
             <View className="items-center gap-2 rounded-2xl border border-border-subtle bg-grouped-card px-4 py-6">

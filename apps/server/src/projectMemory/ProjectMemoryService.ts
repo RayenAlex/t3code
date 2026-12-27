@@ -57,6 +57,7 @@ import {
   type ProjectMemoryGetSummaryInput,
   type ProjectMemoryImportMarkdownInput,
   type ProjectMemoryImportMarkdownResult,
+  type ProjectMemoryLastCaptureState,
   type ProjectMemoryListEntriesInput,
   type ProjectMemoryListEntriesResult,
   type ProjectMemoryMode,
@@ -665,6 +666,8 @@ export class ProjectMemoryService extends Context.Service<
       readonly threadId?: ThreadId;
       readonly callerThreadId?: ThreadId;
       readonly runId?: RunId;
+      /** The notes of one run with those left to any run, picked before any scan limit applies. */
+      readonly unassignedOrRunId?: RunId;
       readonly status?: "pending" | "consumed" | "cancelled" | "dropped";
     }) => Effect.Effect<ReadonlyArray<ProjectMemoryNoteRecord>, ProjectMemoryError>;
     readonly getReceipt: (input: {
@@ -2418,6 +2421,82 @@ const make = Effect.gen(function* () {
     }
   });
 
+  // Only the worker's fixed endings are read here; the stored text itself never leaves the server,
+  // since a model or API error can quote a key, an address, or a note.
+  function storedCaptureState(
+    status: string,
+    lastError: string | null,
+    at: string,
+  ): ProjectMemoryLastCaptureState | undefined {
+    if (status === "failed") {
+      return {
+        outcome: "failed",
+        reason: /exceeded .* deadline/iu.test(lastError ?? "") ? "timeout" : "failed",
+        at,
+      };
+    }
+    return {
+      outcome: "cancelled",
+      reason: lastError?.includes("(unauthorized_route)") ? "unauthorized_route" : "blocked",
+      at,
+    };
+  }
+
+  // Asks the project index only for the captures that ended badly, which are few, and for the
+  // last one that ended well. A skip for a reason other than an empty extraction, a mode change,
+  // or a generation conflict says nothing about extraction working, so none of them clears.
+  const readLastCaptureState = Effect.fnUntraced(function* (
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+  ) {
+    const warnings = yield* sql<{
+      readonly status: string;
+      readonly last_error: string | null;
+      readonly finished_at: string;
+    }>`
+      SELECT status, last_error, COALESCE(completed_at, updated_at) AS "finished_at"
+      FROM project_memory_capture_queue
+      WHERE environment_id = ${environmentId}
+        AND project_id = ${projectId}
+        AND status IN ('failed', 'cancelled')
+        AND (
+          status = 'failed'
+          OR last_error LIKE 'Project memory capture blocked (%'
+          OR last_error = 'Source thread became isolated before commit.'
+        )
+      ORDER BY COALESCE(completed_at, updated_at) DESC
+      LIMIT 1
+    `;
+    const healthy = yield* sql<{ readonly finished_at: string | null }>`
+      SELECT MAX(finished_at) AS "finished_at"
+      FROM (
+        SELECT COALESCE(completed_at, updated_at) AS "finished_at"
+        FROM project_memory_capture_queue
+        WHERE environment_id = ${environmentId}
+          AND project_id = ${projectId}
+          AND status = 'completed'
+        UNION ALL
+        SELECT COALESCE(completed_at, updated_at) AS "finished_at"
+        FROM project_memory_capture_queue
+        WHERE environment_id = ${environmentId}
+          AND project_id = ${projectId}
+          AND status = 'skipped'
+          AND last_error = 'empty_extraction'
+      )
+    `;
+    // Same-format timestamps order as strings; only a healthy capture that ended strictly later clears.
+    const clearedAt = healthy[0]?.finished_at ?? undefined;
+    const warning = warnings[0];
+    const active =
+      warning !== undefined && (clearedAt === undefined || warning.finished_at >= clearedAt);
+    return {
+      lastCapture: active
+        ? storedCaptureState(warning.status, warning.last_error, warning.finished_at)
+        : undefined,
+      lastCaptureClearedAt: clearedAt,
+    };
+  });
+
   const getSummary: ProjectMemoryService["Service"]["getSummary"] = Effect.fn(
     "ProjectMemoryService.getSummary",
   )(function* (input) {
@@ -2429,6 +2508,10 @@ const make = Effect.gen(function* () {
         environmentId,
         input.projectId,
         state?.lastClearedGeneration ?? null,
+      );
+      const { lastCapture, lastCaptureClearedAt } = yield* readLastCaptureState(
+        environmentId,
+        input.projectId,
       );
       return {
         projectId: input.projectId,
@@ -2443,6 +2526,8 @@ const make = Effect.gen(function* () {
         canRestoreClear: counts.canRestoreClear,
         access: toAccessSummaryFromMode(resolvedMode.mode),
         updatedAt: state?.updatedAt ?? null,
+        ...(lastCapture === undefined ? {} : { lastCapture }),
+        ...(lastCaptureClearedAt === undefined ? {} : { lastCaptureClearedAt }),
       } satisfies ProjectMemorySummary;
     }).pipe(
       NodeSqliteClient.readOnly,
@@ -5636,6 +5721,11 @@ const make = Effect.gen(function* () {
         AND project_id = ${input.projectId}
         ${input.threadId === undefined ? sql`` : sql`AND thread_id = ${input.threadId}`}
         ${input.runId === undefined ? sql`` : sql`AND run_id = ${input.runId}`}
+        ${
+          input.unassignedOrRunId === undefined
+            ? sql``
+            : sql`AND (run_id IS NULL OR run_id = ${input.unassignedOrRunId})`
+        }
         ${input.status === undefined ? sql`` : sql`AND status = ${input.status}`}
       ORDER BY created_at ASC, note_id ASC
       LIMIT ${PROJECT_MEMORY_MAX_SCAN_ROWS}

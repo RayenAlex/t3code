@@ -4,26 +4,47 @@ import {
   formatProjectMemoryErrorMessage,
   isProjectMemoryAccessIsolated,
   isProjectMemoryUnsupportedServerError,
+  NO_PROJECT_MEMORY_CAPTURE_NOTICE,
+  projectMemoryCaptureNoticeLabel,
   PROJECT_MEMORY_UNSUPPORTED_SERVER_MESSAGE,
 } from "@t3tools/client-runtime/project-memory";
+import {
+  projectMemoryExtractionTarget,
+  projectMemoryHttpGrantFor,
+  projectMemoryHttpGrantLockFor,
+  textGeneratorDisplayName,
+  textGeneratorIsPlainHttp,
+} from "@t3tools/client-runtime/text-generators";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
+import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import {
+  type ProjectMemoryHttpGrant,
+  textGeneratorForSelection,
+} from "@t3tools/contracts/settings";
 import {
   isAtomCommandInterrupted,
   settlePromise,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import {
   DEFAULT_PROJECT_MEMORY_MODE,
   PROJECT_MEMORY_MODES,
   type ProjectMemoryMode,
 } from "@t3tools/contracts/projectMemory";
-import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
-import { part, plural, T, useGT, useMessages } from "gt-react";
+import { resolveProjectMemoryMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { msg, part, plural, T, useGT, useMessages } from "gt-react";
 import { RotateCcwIcon, Trash2Icon } from "lucide-react";
 import { useState } from "react";
 
 import { readLocalApi } from "../../localApi";
+import { useEnvironmentScope } from "../../state/session";
 import type { SidebarProjectGroupMember } from "../../sidebarProjectGrouping";
 import { useServerConfigs } from "../../state/entities";
+import { useClientSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
+import { useManagedPolicy } from "../../state/managedPolicy";
+import { formatFullTimestamp } from "../../timestampFormat";
 import {
   PROJECT_MEMORY_MODE_DESCRIPTIONS,
   PROJECT_MEMORY_MODE_LABELS,
@@ -34,6 +55,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { toastManager } from "../ui/toast";
 import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -69,6 +91,24 @@ export function ProjectMemorySettings(props: {
         })
       : null,
   );
+  // An isolated project hears nothing project-wide, and shows no warning of its own.
+  const loadedAccess = summaryQuery.data?.access;
+  const isolatedBeforeRender =
+    isScratch ||
+    isProjectMemoryAccessIsolated(loadedAccess) ||
+    loadedAccess?.reason === "remote_environment";
+  const noticeAllowed =
+    canRead &&
+    environmentId !== null &&
+    projectId !== null &&
+    loadedAccess?.decision === "allowed" &&
+    !isolatedBeforeRender;
+  const captureNotice = useAtomValue(
+    noticeAllowed
+      ? projectMemoryEnvironment.captureNotice(environmentId, projectId)
+      : NO_PROJECT_MEMORY_CAPTURE_NOTICE,
+  );
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const setModeCommand = useAtomCommand(projectMemoryEnvironment.setMode, { reportFailure: false });
   const clearCommand = useAtomCommand(projectMemoryEnvironment.clear, { reportFailure: false });
   const restoreClearedCommand = useAtomCommand(projectMemoryEnvironment.restoreCleared, {
@@ -263,6 +303,24 @@ export function ProjectMemorySettings(props: {
 
   return (
     <SettingsSection id="project-memory" title={gt`Project memory`}>
+      {captureNotice === null || !noticeAllowed ? null : (
+        <SettingsRow
+          title={gt`The last memory capture needs attention`}
+          description={`${messages(
+            projectMemoryCaptureNoticeLabel(
+              captureNotice,
+              serverConfig
+                ? projectMemoryExtractionTarget(
+                    serverConfig,
+                    resolveProjectSettings(serverConfig.settings, projectId).settings
+                      .textGenerationModelSelection,
+                    messages,
+                  )
+                : null,
+            ),
+          )} · ${formatFullTimestamp(captureNotice.at, timestampFormat)}`}
+        />
+      )}
       <SettingsRow
         title={gt`Memory mode`}
         description={gt`Share verified decisions, lessons, and index notes across threads in this project.`}
@@ -319,6 +377,17 @@ export function ProjectMemorySettings(props: {
           </Select>
         }
       />
+      {serverUnsupported || isolated ? null : (
+        <ProjectMemoryExtractionRow
+          environmentId={environmentId}
+          selection={
+            serverConfig
+              ? resolveProjectSettings(serverConfig.settings, projectId).settings
+                  .textGenerationModelSelection
+              : null
+          }
+        />
+      )}
       <SettingsRow
         title={gt`Stored memory`}
         description={
@@ -368,5 +437,110 @@ export function ProjectMemorySettings(props: {
         }
       />
     </SettingsSection>
+  );
+}
+
+/** The HTTP text generator set to extract memory, and whether it is allowed to. A grant covers
+ * every project, so this row reads the same wherever the project settings are opened. */
+export function ProjectMemoryExtractionRow({
+  environmentId,
+  selection,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly selection: ModelSelection | null;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const serverConfig = useServerConfigs().get(environmentId);
+  const updateSettings = useUpdateEnvironmentSettings(environmentId);
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const policy = useManagedPolicy(environmentId);
+  const settings = serverConfig?.settings;
+  const generator =
+    settings === undefined || selection === null
+      ? undefined
+      : textGeneratorForSelection(settings, selection.instanceId);
+  if (settings === undefined || selection === null || generator === undefined) return null;
+  const grant = projectMemoryHttpGrantFor(settings, selection.instanceId, generator);
+  const name = textGeneratorDisplayName(generator, messages);
+  // An older server drops a grant patch, so it offers no switch that would only look like it worked.
+  const lock =
+    serverConfig?.environment.capabilities.projectMemoryHttpGrants !== true
+      ? messages(
+          projectMemoryHttpGrantLockFor({
+            honorsGrants: false,
+            canManage: true,
+            managedLock: null,
+          }),
+        )
+      : projectMemoryHttpGrantLockFor({
+          honorsGrants: true,
+          canManage: canManageProviders,
+          managedLock:
+            policy !== undefined && isManagedSettingPath(policy, "projectMemoryHttpGrants")
+              ? msg`Managed by ${{ organization: policy.organization }}.`
+              : null,
+        });
+  const disabled = lock !== null;
+  const save = (next: ProjectMemoryHttpGrant | null) =>
+    updateSettings({ projectMemoryHttpGrants: { [selection.instanceId]: next } });
+  const unencrypted = textGeneratorIsPlainHttp(generator.baseUrl);
+  return (
+    <SettingsRow
+      title={gt`Memory extraction model`}
+      description={
+        <>
+          {grant === undefined
+            ? gt`${{ name }} is an HTTP text generator, so memory extraction is cancelled until it is allowed. Allowing it covers every project, and it sends the project title, your notes, existing memory entries, and checkpoint file stats.`
+            : gt`${{ name }} extracts project memory for every project. It sends the project title, your notes, existing memory entries, and checkpoint file stats.`}
+          {grant?.includeConversationSummary
+            ? gt` It also sends redacted, truncated excerpts of user and assistant messages.`
+            : grant !== undefined
+              ? gt` It does not read the conversation.`
+              : null}
+          {unencrypted
+            ? gt` This address is plain http://, so what it sends is unencrypted.`
+            : null}
+          {grant !== undefined
+            ? gt` Changing the generator's address or kind ends this permission.`
+            : null}
+          {lock === null ? null : ` ${messages(lock)}`}
+        </>
+      }
+      control={
+        serverConfig?.environment.capabilities.projectMemoryHttpGrants === true ? (
+          <div className="flex flex-col items-end gap-2">
+            <Switch
+              checked={grant !== undefined}
+              disabled={disabled}
+              onCheckedChange={(on) =>
+                save(
+                  on
+                    ? {
+                        kind: generator.kind,
+                        baseUrl: generator.baseUrl,
+                        includeConversationSummary: false,
+                      }
+                    : null,
+                )
+              }
+              aria-label={gt`Allow ${{ name }} to extract project memory`}
+            />
+            {grant !== undefined ? (
+              <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+                <Switch
+                  size="sm"
+                  checked={grant.includeConversationSummary}
+                  disabled={disabled}
+                  onCheckedChange={(on) => save({ ...grant, includeConversationSummary: on })}
+                  aria-label={gt`Include conversation excerpts for ${{ name }}`}
+                />
+                <T>Also send conversation excerpts</T>
+              </label>
+            ) : null}
+          </div>
+        ) : null
+      }
+    />
   );
 }

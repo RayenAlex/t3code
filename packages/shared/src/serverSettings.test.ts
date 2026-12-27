@@ -32,6 +32,7 @@ import {
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
 const decodeServerSettingsPatch = Schema.decodeUnknownSync(ServerSettingsPatch);
+const encodeServerSettings = Schema.encodeSync(ServerSettings);
 
 const FOLDED_SERVER_SETTINGS = { ...DEFAULT_SERVER_SETTINGS, projectSettingsFolded: true };
 
@@ -588,6 +589,121 @@ describe("serverSettings helpers", () => {
     expect(next.backgroundActivityProfile).toBe("performance");
     expect(Duration.toMillis(next.automaticGitFetchInterval)).toBe(7_000);
     expect(Duration.toMillis(next.providerHealthRefreshInterval)).toBe(240_000);
+  });
+});
+
+describe("project memory HTTP grants", () => {
+  const G = ProviderInstanceId.make("g");
+  const H = ProviderInstanceId.make("h");
+  const MISSING = ProviderInstanceId.make("missing");
+  const generator = (overrides: object = {}) => ({
+    kind: "openaiCompatible" as const,
+    baseUrl: "https://api.example.com/team-a/v1",
+    apiKey: "",
+    enabled: true,
+    ...overrides,
+  });
+  const grant = (overrides: object = {}) => ({
+    kind: "openaiCompatible" as const,
+    baseUrl: "https://api.example.com/team-a/v1",
+    includeConversationSummary: false,
+    ...overrides,
+  });
+  const granted = applyServerSettingsPatch(FOLDED_SERVER_SETTINGS, {
+    textGenerators: { [G]: generator() },
+    projectMemoryHttpGrants: { [G]: grant() },
+  });
+
+  it("merges per generator, and a null revokes only that one", () => {
+    const both = applyServerSettingsPatch(granted, {
+      textGenerators: { [H]: generator({ baseUrl: "https://api.example.com/team-b/v1" }) },
+      projectMemoryHttpGrants: { [H]: grant({ baseUrl: "https://api.example.com/team-b/v1" }) },
+    });
+    expect(Object.keys(both.projectMemoryHttpGrants).sort()).toEqual(["g", "h"]);
+    const revoked = applyServerSettingsPatch(both, { projectMemoryHttpGrants: { [G]: null } });
+    expect(Object.keys(revoked.projectMemoryHttpGrants)).toEqual(["h"]);
+    // A grant for a generator that is not there, or not the one granted for, opens nothing.
+    expect(
+      applyServerSettingsPatch(revoked, {
+        projectMemoryHttpGrants: {
+          [MISSING]: grant(),
+          [H]: grant({ baseUrl: "https://api.example.com/team-a/v1" }),
+        },
+      }).projectMemoryHttpGrants,
+    ).toEqual({});
+  });
+
+  it("keeps the grant through a rename, a key rotation, an `{ update }` save, and turning off", () => {
+    expect(
+      applyServerSettingsPatch(granted, {
+        textGenerators: { [G]: generator({ label: "Renamed", apiKey: "rotated" }) },
+      }).projectMemoryHttpGrants,
+    ).toEqual(granted.projectMemoryHttpGrants);
+    expect(
+      applyServerSettingsPatch(granted, {
+        textGenerators: { [G]: { update: generator({ label: "Renamed", apiKey: "rotated" }) } },
+      }).projectMemoryHttpGrants,
+    ).toEqual(granted.projectMemoryHttpGrants);
+    expect(
+      applyServerSettingsPatch(granted, { textGenerators: { [G]: generator({ enabled: false }) } })
+        .projectMemoryHttpGrants,
+    ).toEqual(granted.projectMemoryHttpGrants);
+  });
+
+  it("does not bring back a grant that outlived its generator when a generator like it returns", () => {
+    const orphaned = applyServerSettingsPatch(granted, { textGenerators: { [G]: null } });
+    expect(orphaned.projectMemoryHttpGrants).toEqual({});
+    // Settings saved before grants were pruned on load still carry it.
+    const stale = {
+      ...FOLDED_SERVER_SETTINGS,
+      textGenerators: {},
+      projectMemoryHttpGrants: { [G]: { ...grant(), includeConversationSummary: true } },
+    };
+    const returned = applyServerSettingsPatch(stale, { textGenerators: { [G]: generator() } });
+    expect(returned.projectMemoryHttpGrants).toEqual({});
+    // An explicit grant in the patch is still what grants it, on the patch's own terms.
+    const explicit = applyServerSettingsPatch(stale, {
+      textGenerators: { [G]: generator() },
+      projectMemoryHttpGrants: { [G]: grant() },
+    });
+    expect(explicit.projectMemoryHttpGrants).toEqual({ [G]: grant() });
+  });
+
+  it("drops only the grant whose folded address grows too long to hold, so the patch still saves", () => {
+    // Each character outside ASCII becomes nine once percent-encoded, so an address that fits as
+    // written may not fit once folded.
+    const wide = `https://api.example.com/${"汉".repeat(256)}`;
+    const WIDE = ProviderInstanceId.make("wide");
+    const patched = applyServerSettingsPatch(FOLDED_SERVER_SETTINGS, {
+      textGenerators: { [G]: generator(), [WIDE]: generator({ baseUrl: wide }) },
+      projectMemoryHttpGrants: { [G]: grant(), [WIDE]: grant({ baseUrl: wide }) },
+    });
+    expect(patched.textGenerators[WIDE]?.baseUrl).toBe(wide);
+    expect(patched.projectMemoryHttpGrants).toEqual({ [G]: grant() });
+    // Saved as the server saves it, and read back whole.
+    const saved = encodeServerSettings(patched);
+    expect(decodeServerSettings(saved).projectMemoryHttpGrants).toEqual({ [G]: grant() });
+  });
+
+  it("revokes the grant when its generator is deleted or changes address or kind", () => {
+    expect(
+      applyServerSettingsPatch(granted, { textGenerators: { [G]: null } }).projectMemoryHttpGrants,
+    ).toEqual({});
+    // One letter of the path is another endpoint.
+    expect(
+      applyServerSettingsPatch(granted, {
+        textGenerators: { [G]: generator({ baseUrl: "https://api.example.com/team-b/v1" }) },
+      }).projectMemoryHttpGrants,
+    ).toEqual({});
+    expect(
+      applyServerSettingsPatch(granted, {
+        textGenerators: { [G]: generator({ kind: "anthropic" }) },
+      }).projectMemoryHttpGrants,
+    ).toEqual({});
+    // An unrelated patch leaves the grant alone.
+    expect(applyServerSettingsPatch(granted, {}).projectMemoryHttpGrants).toEqual(
+      granted.projectMemoryHttpGrants,
+    );
   });
 });
 

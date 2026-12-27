@@ -4,6 +4,7 @@ import {
   CheckpointRef,
   CheckpointScopeId,
   EnvironmentId,
+  ForwardCompatibleOptional,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -249,6 +250,23 @@ export const ProjectMemoryGetSummaryInput = Schema.Struct({
 });
 export type ProjectMemoryGetSummaryInput = typeof ProjectMemoryGetSummaryInput.Type;
 
+/** Fixed reasons a capture can end badly. Never a stored error, address, key, or note. */
+export const ProjectMemoryCaptureStateReason = Schema.Literals([
+  "unauthorized_route",
+  "timeout",
+  "failed",
+  "blocked",
+]);
+export type ProjectMemoryCaptureStateReason = typeof ProjectMemoryCaptureStateReason.Type;
+
+/** The last capture of a project that still needs the user's attention. */
+export const ProjectMemoryLastCaptureState = Schema.Struct({
+  outcome: Schema.Literals(["failed", "cancelled"]),
+  reason: ProjectMemoryCaptureStateReason,
+  at: IsoDateTime,
+});
+export type ProjectMemoryLastCaptureState = typeof ProjectMemoryLastCaptureState.Type;
+
 export const ProjectMemorySummary = Schema.Struct({
   projectId: ProjectId,
   mode: ProjectMemoryMode,
@@ -262,6 +280,11 @@ export const ProjectMemorySummary = Schema.Struct({
   canRestoreClear: Schema.Boolean,
   access: ProjectMemoryAccessSummary,
   updatedAt: Schema.NullOr(IsoDateTime),
+  // Absent while nothing is wrong, and on a server that predates it.
+  lastCapture: ForwardCompatibleOptional(ProjectMemoryLastCaptureState),
+  /** When the last healthy capture ended, while no capture needs attention. Lets a client drop
+   * a warning it heard about a capture that has since been cleared. */
+  lastCaptureClearedAt: ForwardCompatibleOptional(IsoDateTime),
 });
 export type ProjectMemorySummary = typeof ProjectMemorySummary.Type;
 
@@ -560,6 +583,8 @@ export const ProjectMemoryCaptureFinishedEvent = Schema.Struct({
   runId: RunId,
   outcome: ProjectMemoryCaptureFinishedOutcome,
   finishedAt: IsoDateTime,
+  // Set for a failed or cancelled capture; absent on a server that predates it.
+  reason: ForwardCompatibleOptional(ProjectMemoryCaptureStateReason),
 });
 export type ProjectMemoryCaptureFinishedEvent = typeof ProjectMemoryCaptureFinishedEvent.Type;
 

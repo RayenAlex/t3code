@@ -3,7 +3,10 @@ import type { ChatAttachment } from "@t3tools/contracts/chatAttachment";
 import type { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { PullRequestReviewGuide } from "@t3tools/contracts/pullRequestReviewGuide";
-import type { BranchNamingOptions } from "@t3tools/contracts/settings";
+import type {
+  BranchNamingOptions,
+  ProjectMemoryExtractionRoute,
+} from "@t3tools/contracts/settings";
 import type { ProjectMemoryCategory, ProjectMemoryEntryId } from "@t3tools/contracts/projectMemory";
 import type * as Duration from "effect/Duration";
 import type * as Effect from "effect/Effect";
@@ -174,6 +177,11 @@ export interface ProjectMemoryExtractionInput {
   existingEntries?: ReadonlyArray<ProjectMemoryExtractionExistingEntry> | undefined;
   conversationHighlights?: ReadonlyArray<ProjectMemoryExtractionConversationHighlight> | undefined;
   modelSelection: ModelSelection;
+  /**
+   * Routing only, never part of the prompt: the route the extraction was authorized for. When
+   * set, it must still be that route or fail, and never falls through to an instance of the same id.
+   */
+  expectedRoute?: ProjectMemoryExtractionRoute | undefined;
 }
 
 export interface ProjectMemoryExtractedCandidate {

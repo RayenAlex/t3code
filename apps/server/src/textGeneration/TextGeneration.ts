@@ -7,7 +7,10 @@ import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { isProviderAvailable, isProviderTextGenerationCapable } from "@t3tools/contracts/server";
-import { resolveProjectProviderInstanceEnabled } from "@t3tools/contracts/settings";
+import {
+  type ProjectMemoryExtractionRoute,
+  resolveProjectProviderInstanceEnabled,
+} from "@t3tools/contracts/settings";
 import * as DateTime from "effect/DateTime";
 import { exhaustedUsageWindow } from "@t3tools/shared/usageLimits";
 import { fallbackTextGenerationModelSelection } from "@t3tools/shared/serverSettings";
@@ -85,8 +88,14 @@ export const make = Effect.gen(function* () {
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
     ) => Effect.Effect<A, TextGenerationError>,
+    expectedRoute?: ProjectMemoryExtractionRoute | undefined,
   ) {
-    const textGenerator = yield* textGenerators.runner(selection.instanceId);
+    // An extraction checks its route in the read that builds its runner, so a grant revoked or a
+    // generator replaced meanwhile fails it instead of sending, or reaching an instance with the same id.
+    const textGenerator =
+      operation === "extractProjectMemory"
+        ? yield* textGenerators.extractionRunner(selection.instanceId, expectedRoute)
+        : yield* textGenerators.runner(selection.instanceId);
     const rejectedId = selection.instanceId;
     if (textGenerator !== undefined && operation !== "generateReviewGuide") {
       return yield* invoke(
@@ -315,6 +324,7 @@ export const make = Effect.gen(function* () {
         input.modelSelection,
         input.projectId,
         (service, modelSelection) => service.extractProjectMemory({ ...input, modelSelection }),
+        input.expectedRoute,
       ).pipe(
         Effect.retry({
           times: TextGenerationOperations.PROJECT_MEMORY_EXTRACTION_MAX_RETRIES,

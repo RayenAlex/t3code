@@ -29,6 +29,10 @@ import {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { type ServerProvider, isProviderTextGenerationCapable } from "@t3tools/contracts/server";
 import {
+  getProjectMemoryHttpGrant,
+  normalizeTextGeneratorBaseUrl,
+  type ProjectMemoryExtractionRoute,
+  projectMemoryHttpGrantMatches,
   type ServerSettings as ServerSettingsShape,
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
@@ -44,6 +48,7 @@ import type {
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { projectMemoryExtractionRouteFor } from "@t3tools/shared/serverSettings";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -55,6 +60,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import { isProjectMemoryExtractionRouteRefusal } from "../textGeneration/TextGenerators.ts";
 import * as ProjectMemoryAccessPolicy from "./ProjectMemoryAccessPolicy.ts";
 import * as ProjectMemoryMarkdown from "./ProjectMemoryMarkdown.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
@@ -148,6 +154,11 @@ export interface ExtractProjectMemoryForRunInput {
   readonly modelSelection?: ModelSelection | undefined;
   readonly authorization?: ProjectMemoryExtractionRouteAuthorization | undefined;
   readonly includeConversationSummary?: boolean | undefined;
+  /**
+   * The route the capture was authorized for, as it was then. Without it the route is pinned from
+   * this read. Routing only; it never reaches a prompt.
+   */
+  readonly expectedRoute?: ProjectMemoryExtractionRoute | undefined;
   /** Optional pre-collected checkpoint numstat entries (must still pass whitelist & rate-limit). */
   readonly checkpointFiles?: ReadonlyArray<ProjectMemoryExtractionCheckpointFileInput> | undefined;
   readonly checkpointScopeId?: string | null | undefined;
@@ -684,6 +695,8 @@ function authorizeProjectMemoryExtractionRoute(input: {
   readonly settings: ServerSettingsShape;
   readonly sourceProviderInstanceId: ProviderInstanceId | null;
   readonly targetModelSelection: ModelSelection;
+  /** The route as it was when it was chosen. The settings may have moved on since. */
+  readonly expectedRoute: ProjectMemoryExtractionRoute;
   readonly authorization?: ProjectMemoryExtractionRouteAuthorization | undefined;
   readonly includeConversationSummary?: boolean | undefined;
   readonly providerSnapshot?: ServerProvider | undefined;
@@ -700,12 +713,42 @@ function authorizeProjectMemoryExtractionRoute(input: {
       }),
     );
 
-  const isHttpTextGenerator = textGeneratorForSelection(input.settings, targetId) !== undefined;
-  if (isHttpTextGenerator) {
-    const explicitlyListed = auth?.allowedProviderInstanceIds?.includes(targetId) === true;
-    if (auth?.allowHttpTextGenerators !== true || !explicitlyListed) {
+  const httpGenerator = textGeneratorForSelection(input.settings, targetId);
+  const pinned = input.expectedRoute;
+  // The route is checked against what it was when it was chosen, so a generator removed or
+  // replaced in between never sends, and never hands the request to an instance of the same id.
+  if (pinned.kind === "http") {
+    if (httpGenerator === undefined) {
       return denyRoute(
-        `Project memory extraction refuses routing to HTTP text generator '${targetId}' without explicit authorization.`,
+        `Project memory extraction refuses a route whose HTTP text generator '${targetId}' was removed.`,
+      );
+    }
+    if (
+      httpGenerator.kind !== pinned.generatorKind ||
+      normalizeTextGeneratorBaseUrl(httpGenerator.baseUrl) !== pinned.baseUrl
+    ) {
+      return denyRoute(
+        `Project memory extraction refuses an HTTP text generator '${targetId}' that is no longer the one that was authorized.`,
+      );
+    }
+  } else if (httpGenerator !== undefined) {
+    return denyRoute(
+      `Project memory extraction refuses a provider route '${targetId}' that now names an HTTP text generator.`,
+    );
+  }
+  if (httpGenerator !== undefined) {
+    const grant = getProjectMemoryHttpGrant(input.settings.projectMemoryHttpGrants, targetId);
+    const granted = grant !== undefined && projectMemoryHttpGrantMatches(grant, httpGenerator);
+    const explicitlyListed = auth?.allowedProviderInstanceIds?.includes(targetId) === true;
+    if (!granted || auth?.allowHttpTextGenerators !== true || !explicitlyListed) {
+      return denyRoute(
+        `Project memory extraction refuses routing to HTTP text generator '${targetId}' without a matching grant and explicit authorization.`,
+      );
+    }
+    // The conversation goes only where the grant itself asks for it, whatever the caller allows.
+    if (input.includeConversationSummary === true && grant?.includeConversationSummary !== true) {
+      return denyRoute(
+        `Project memory extraction refuses conversation summaries for HTTP text generator '${targetId}' without a grant that asks for them.`,
       );
     }
   }
@@ -747,7 +790,7 @@ function authorizeProjectMemoryExtractionRoute(input: {
   }
 
   const snapshot = input.providerSnapshot;
-  if (snapshot !== undefined && !isHttpTextGenerator) {
+  if (snapshot !== undefined && httpGenerator === undefined) {
     if (!snapshot.enabled) {
       return denyRoute(`Provider instance '${targetId}' is disabled.`);
     }
@@ -1205,59 +1248,7 @@ const make = Effect.gen(function* () {
               LIMIT 32
             `;
 
-      const rawMessageRows: MessageDbRow[] = [];
-      if (
-        input.rawMessages === undefined &&
-        input.includeConversationSummary === true &&
-        input.authorization?.allowConversationSummary === true &&
-        runRow !== null
-      ) {
-        const runPayload = parseJsonObject(runRow.payloadJson);
-        const userMessageId =
-          typeof runPayload.userMessageId === "string" && runPayload.userMessageId.length > 0
-            ? runPayload.userMessageId
-            : null;
-        let triggerUserRow: MessageDbRow | undefined;
-        if (userMessageId !== null) {
-          const byId = yield* sql<MessageDbRow>`
-            SELECT role, streaming, payload_json AS "payloadJson"
-            FROM orchestration_v2_projection_messages
-            WHERE thread_id = ${input.threadId}
-              AND message_id = ${userMessageId}
-              AND streaming = 0
-              AND role = 'user'
-            LIMIT 1
-          `;
-          triggerUserRow = byId[0];
-        }
-        if (triggerUserRow === undefined) {
-          const byRun = yield* sql<MessageDbRow>`
-            SELECT role, streaming, payload_json AS "payloadJson"
-            FROM orchestration_v2_projection_messages
-            WHERE thread_id = ${input.threadId}
-              AND run_id = ${input.runId}
-              AND streaming = 0
-              AND role = 'user'
-            ORDER BY created_at ASC, message_id ASC
-            LIMIT 1
-          `;
-          triggerUserRow = byRun[0];
-        }
-        const finalAssistantRows = yield* sql<MessageDbRow>`
-          SELECT role, streaming, payload_json AS "payloadJson"
-          FROM orchestration_v2_projection_messages
-          WHERE thread_id = ${input.threadId}
-            AND run_id = ${input.runId}
-            AND streaming = 0
-            AND role = 'assistant'
-          ORDER BY created_at DESC, message_id DESC
-          LIMIT 1
-        `;
-        if (triggerUserRow !== undefined) rawMessageRows.push(triggerUserRow);
-        if (finalAssistantRows[0] !== undefined) rawMessageRows.push(finalAssistantRows[0]);
-      }
-
-      return { runRow, threadRow, projectRow, checkpointRows, rawMessageRows };
+      return { runRow, threadRow, projectRow, checkpointRows };
     }).pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(mapStorageError(projectId, "Failed to load whitelisted run evidence.")),
@@ -1314,16 +1305,83 @@ const make = Effect.gen(function* () {
       }
     }
 
+    // Pinned from this read unless the caller already pinned it, so what is authorized here is
+    // exactly what the send will check for.
+    const expectedRoute =
+      input.expectedRoute ??
+      projectMemoryExtractionRouteFor(settings, targetModelSelection.instanceId);
+
+    // Authorization comes first: no conversation text is read before the route and the grant
+    // for excerpts have both been checked against the settings as they are now.
     yield* authorizeProjectMemoryExtractionRoute({
       projectId,
       runId: input.runId,
       settings,
       sourceProviderInstanceId,
       targetModelSelection,
+      expectedRoute,
       authorization: input.authorization,
       includeConversationSummary: input.includeConversationSummary,
       providerSnapshot: targetSnapshot,
     });
+
+    // Conversation text is read only once the route and the grant for excerpts have been checked.
+    const runRow = phase1.runRow;
+    const rawMessageRows: MessageDbRow[] = [];
+    if (
+      input.rawMessages === undefined &&
+      input.includeConversationSummary === true &&
+      input.authorization?.allowConversationSummary === true
+    ) {
+      yield* Effect.gen(function* () {
+        const runPayload = parseJsonObject(runRow.payloadJson);
+        const userMessageId =
+          typeof runPayload.userMessageId === "string" && runPayload.userMessageId.length > 0
+            ? runPayload.userMessageId
+            : null;
+        let triggerUserRow: MessageDbRow | undefined;
+        if (userMessageId !== null) {
+          const byId = yield* sql<MessageDbRow>`
+            SELECT role, streaming, payload_json AS "payloadJson"
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${input.threadId}
+              AND message_id = ${userMessageId}
+              AND streaming = 0
+              AND role = 'user'
+            LIMIT 1
+          `;
+          triggerUserRow = byId[0];
+        }
+        if (triggerUserRow === undefined) {
+          const byRun = yield* sql<MessageDbRow>`
+            SELECT role, streaming, payload_json AS "payloadJson"
+            FROM orchestration_v2_projection_messages
+            WHERE thread_id = ${input.threadId}
+              AND run_id = ${input.runId}
+              AND streaming = 0
+              AND role = 'user'
+            ORDER BY created_at ASC, message_id ASC
+            LIMIT 1
+          `;
+          triggerUserRow = byRun[0];
+        }
+        const finalAssistantRows = yield* sql<MessageDbRow>`
+          SELECT role, streaming, payload_json AS "payloadJson"
+          FROM orchestration_v2_projection_messages
+          WHERE thread_id = ${input.threadId}
+            AND run_id = ${input.runId}
+            AND streaming = 0
+            AND role = 'assistant'
+          ORDER BY created_at DESC, message_id DESC
+          LIMIT 1
+        `;
+        if (triggerUserRow !== undefined) rawMessageRows.push(triggerUserRow);
+        if (finalAssistantRows[0] !== undefined) rawMessageRows.push(finalAssistantRows[0]);
+      }).pipe(
+        NodeSqliteClient.readOnly,
+        Effect.mapError(mapStorageError(projectId, "Failed to load conversation evidence.")),
+      );
+    }
 
     const [threadPendingNotes, firstActivePage] = yield* Effect.all([
       projectMemory.listNotes({
@@ -1331,6 +1389,9 @@ const make = Effect.gen(function* () {
         projectId,
         threadId: input.threadId,
         status: "pending",
+        // Notes a refused route left pending belong to their own runs, and older ones would
+        // fill the scan limit before this run's note is reached.
+        unassignedOrRunId: input.runId,
       }),
       projectMemory.listEntries({
         environmentId,
@@ -1351,13 +1412,11 @@ const make = Effect.gen(function* () {
           })
         : null;
 
-    const sortedNotes = [...threadPendingNotes]
-      .filter((note) => note.runId === null || note.runId === input.runId)
-      .toSorted((a, b) => {
-        const aExact = a.runId === input.runId ? 0 : 1;
-        const bExact = b.runId === input.runId ? 0 : 1;
-        return aExact - bExact;
-      });
+    const sortedNotes = [...threadPendingNotes].toSorted((a, b) => {
+      const aExact = a.runId === input.runId ? 0 : 1;
+      const bExact = b.runId === input.runId ? 0 : 1;
+      return aExact - bExact;
+    });
 
     const candidateNotes: ProjectMemoryExtractionNoteInput[] = sortedNotes.map((note) => ({
       noteId: note.noteId,
@@ -1398,7 +1457,7 @@ const make = Effect.gen(function* () {
     const rawMessages: ReadonlyArray<ProjectMemoryRawMessageEvidence> =
       input.rawMessages !== undefined
         ? input.rawMessages
-        : phase1.rawMessageRows.map((row) => {
+        : rawMessageRows.map((row) => {
             const payload = parseJsonObject(row.payloadJson);
             return {
               role: row.role,
@@ -1484,9 +1543,31 @@ const make = Effect.gen(function* () {
           ? { conversationHighlights: evidence.conversationHighlights }
           : {}),
         modelSelection: targetModelSelection,
+        // Routing only; the prompt builders never read it. The send checks the route again, and
+        // checks the grant for excerpts whenever the request carries any.
+        expectedRoute:
+          expectedRoute.kind === "http"
+            ? {
+                ...expectedRoute,
+                includesConversationSummary: evidence.conversationHighlights.length > 0,
+              }
+            : expectedRoute,
       })
       .pipe(
         Effect.mapError((error) => {
+          if (isProjectMemoryExtractionRouteRefusal(error)) {
+            return new ProjectMemoryError({
+              code: "access_denied",
+              message: truncateUtf8Safe(
+                scrubProjectMemorySensitiveText(error.detail).text ||
+                  "Project memory extraction route was refused.",
+                240,
+                480,
+              ),
+              projectId,
+              denialReason: "unauthorized_route",
+            });
+          }
           const classified =
             TextGenerationOperations.classifyProjectMemoryTextGenerationFailure(error);
           const safeDetail = truncateUtf8Safe(

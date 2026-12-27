@@ -3,12 +3,16 @@ import {
   PROJECT_MEMORY_MAX_SEARCH_QUERY_CHARS,
   type ProjectMemoryAccessDenialReason,
   type ProjectMemoryAccessSummary,
+  type ProjectMemoryCaptureAppliedEvent,
+  type ProjectMemoryCaptureFinishedEvent,
+  type ProjectMemoryCaptureStateReason,
   type ProjectMemoryCategoryCounts,
   type ProjectMemoryEntry,
   type ProjectMemoryEvent,
   type ProjectMemoryEventEntryPreview,
   type ProjectMemoryGetFrozenSnapshotInput,
   type ProjectMemoryGetSummaryInput,
+  type ProjectMemoryLastCaptureState,
   type ProjectMemoryListEntriesInput,
   type ProjectMemoryListEntriesResult,
   type ProjectMemoryMode,
@@ -25,7 +29,9 @@ import type {
 } from "@t3tools/contracts/baseSchemas";
 import type { UserMemoryMode } from "@t3tools/contracts/userMemory";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
@@ -42,6 +48,7 @@ import {
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcCommand,
   createEnvironmentSubscriptionAtomFamily,
+  environmentSessionGenerationAtom,
   squashAtomCommandFailure,
 } from "./state/runtime.ts";
 
@@ -104,6 +111,10 @@ export interface ProjectMemoryThreadLiveState {
   readonly deliveredByRunId: ReadonlyMap<RunId, ProjectMemoryThreadDeliveredSnapshot>;
 }
 
+export const NO_PROJECT_MEMORY_CAPTURE_NOTICE = Atom.make<ProjectMemoryLastCaptureState | null>(
+  null,
+);
+
 export const EMPTY_PROJECT_MEMORY_THREAD_LIVE_STATE: ProjectMemoryThreadLiveState = {
   recordingRunId: null,
   recordingStartedAt: null,
@@ -113,6 +124,141 @@ export const EMPTY_PROJECT_MEMORY_THREAD_LIVE_STATE: ProjectMemoryThreadLiveStat
 };
 
 const MAX_REMEMBERED_DELIVERED_RUNS_PER_THREAD = 32;
+
+/** What one project's capture events last said, until a summary from the server settles it. */
+export interface ProjectMemoryCaptureLiveState {
+  /** The session the event arrived on. Once another session is established, the summary knows better. */
+  readonly session: number;
+  readonly runId: RunId;
+  /** Null once a capture ended well. */
+  readonly state: ProjectMemoryLastCaptureState | null;
+  readonly at: IsoDateTime;
+}
+
+type CaptureEvent = ProjectMemoryCaptureAppliedEvent | ProjectMemoryCaptureFinishedEvent;
+
+/** Folds one capture event into the project's live state. What an earlier session heard counts for
+ * nothing. Within a session a retry is not a failure and an older event changes nothing. Only an
+ * applied capture clears a warning at once: a skip says nothing until the summary is read again.
+ * The same terminal event delivered twice returns the state it was given. */
+export function reduceProjectMemoryCaptureEvent(
+  current: ProjectMemoryCaptureLiveState | null,
+  event: CaptureEvent,
+  session: number,
+): ProjectMemoryCaptureLiveState | null {
+  const heard = current !== null && current.session === session ? current : null;
+  const at = event.type === "capture_applied" ? event.appliedAt : event.finishedAt;
+  if (heard !== null && at < heard.at) return heard;
+  const cleared = (): ProjectMemoryCaptureLiveState => ({
+    session,
+    runId: event.runId,
+    state: null,
+    at,
+  });
+  const next: ProjectMemoryCaptureLiveState | null = (() => {
+    if (event.type === "capture_applied") return cleared();
+    switch (event.outcome) {
+      // Only the server's record says whether a skip was a good ending.
+      case "skipped":
+      case "deduplicated":
+        return heard;
+      case "failed":
+      case "cancelled":
+        // A server that predates reasons sends none, and its summary carries none either.
+        return event.reason === undefined
+          ? heard
+          : {
+              session,
+              runId: event.runId,
+              state: { outcome: event.outcome, reason: event.reason, at },
+              at,
+            };
+      default:
+        return heard;
+    }
+  })();
+  if (
+    next !== null &&
+    heard !== null &&
+    next.runId === heard.runId &&
+    next.at === heard.at &&
+    next.state?.reason === heard.state?.reason &&
+    next.state?.outcome === heard.state?.outcome
+  ) {
+    return heard;
+  }
+  return next;
+}
+
+/** The capture a project should warn about. `summary` is null until one has loaded. An event the
+ * summary does not know yet is ahead of it; otherwise the summary is the record. A warning is
+ * dropped for a healthy capture that ended strictly later, as on the server, even if its good
+ * ending was never announced, as can happen when the success event was missed. */
+export function resolveProjectMemoryCaptureNotice(
+  heard: ProjectMemoryCaptureLiveState | null,
+  session: number,
+  summary: {
+    readonly lastCapture?: ProjectMemoryLastCaptureState | undefined;
+    readonly lastCaptureClearedAt?: string | undefined;
+  } | null,
+): ProjectMemoryLastCaptureState | null {
+  // What an earlier session heard may predate a reconnect that the summary has already caught up with.
+  const current = heard !== null && heard.session === session ? heard : null;
+  if (summary === null) return current?.state ?? null;
+  const heardIsAhead =
+    current !== null &&
+    (summary.lastCaptureClearedAt === undefined || summary.lastCaptureClearedAt <= current.at) &&
+    (summary.lastCapture === undefined || summary.lastCapture.at < current.at);
+  if (heardIsAhead) return current.state;
+  return summary.lastCapture ?? null;
+}
+
+export const PROJECT_MEMORY_CAPTURE_REASON_LABELS: Readonly<
+  Record<ProjectMemoryCaptureStateReason, string | Msg>
+> = {
+  unauthorized_route: msg(
+    "Memory extraction route was blocked or disabled. Check Providers and text generation settings.",
+  ),
+  timeout: msg("Memory extraction timed out. The text generation model took too long to answer."),
+  failed: msg(
+    "Memory extraction failed. Check that the text generation model is set up and its API key works.",
+  ),
+  blocked: msg("Memory extraction was blocked by this project's access rules."),
+};
+
+/** Said instead of the generic route warning when the configured target is an HTTP text generator
+ * that has not been allowed, which is the one route problem the user can fix with a grant. */
+export const PROJECT_MEMORY_UNGRANTED_HTTP_ROUTE_LABEL = msg(
+  "Memory extraction needs permission to send to this HTTP text generator. Allow it under Providers, or pick another text generation model.",
+);
+
+/** The warning for a project's last capture, naming the grant only when a grant is what is missing. */
+export function projectMemoryCaptureNoticeLabel(
+  notice: ProjectMemoryLastCaptureState,
+  extractionTarget: { readonly grant?: unknown } | null | undefined,
+): string | Msg {
+  if (
+    notice.reason === "unauthorized_route" &&
+    extractionTarget != null &&
+    extractionTarget.grant === undefined
+  ) {
+    return PROJECT_MEMORY_UNGRANTED_HTTP_ROUTE_LABEL;
+  }
+  return PROJECT_MEMORY_CAPTURE_REASON_LABELS[notice.reason];
+}
+
+/** When a capture warning happened, in the viewer's regional format. */
+export function formatProjectMemoryCaptureNotice(
+  notice: ProjectMemoryLastCaptureState,
+  timestampFormat: "locale" | "12-hour" | "24-hour" = "locale",
+): string {
+  const at = DateTime.make(notice.at);
+  if (Option.isNone(at)) return notice.at;
+  return DateTime.toDate(at.value).toLocaleString(
+    undefined,
+    timestampFormat === "locale" ? undefined : { hour12: timestampFormat === "12-hour" },
+  );
+}
 
 const UNKNOWN_PROJECT_MEMORY_RPC_RE = /Unknown request tag:\s*projectMemory\./i;
 
@@ -561,10 +707,38 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
   const threadLiveStateAtom = (environmentId: EnvironmentId, threadId: ThreadId) =>
     threadLiveStateFamily(threadSignalKey(environmentId, threadId));
 
+  // Lives as long as the event subscription that keeps it current, so it never outlives what it heard.
+  const captureLiveStateFamily = Atom.family((key: string) =>
+    Atom.make<ProjectMemoryCaptureLiveState | null>(null).pipe(
+      Atom.setIdleTTL(REVISION_SIGNAL_IDLE_TTL_MS),
+      Atom.withLabel(`environment-data:project-memory:capture-live-state:${key}`),
+    ),
+  );
+
+  const captureLiveStateAtom = (environmentId: EnvironmentId, projectId: ProjectId) =>
+    captureLiveStateFamily(projectSignalKey(environmentId, projectId));
+
+  const recordCaptureEvent = (
+    registry: AtomRegistry.AtomRegistry,
+    environmentId: EnvironmentId,
+    event: CaptureEvent,
+  ) => {
+    const live = captureLiveStateAtom(environmentId, event.projectId);
+    const current = registry.get(live);
+    const next = reduceProjectMemoryCaptureEvent(
+      current,
+      event,
+      registry.get(environmentSessionGenerationAtom(runtime, environmentId)),
+    );
+    registry.set(live, next);
+    return next !== current;
+  };
+
   let nextAppliedEventSeq = 0;
   // Coalesce duplicate or back-to-back events across subscriptions for the same project revision.
   const lastCaptureInvalidationByProject = new Map<string, string>();
   const lastRevisionEventKeyByProject = new Map<string, string>();
+  const lastSkippedEventKeyByProject = new Map<string, string>();
 
   const invalidateProject = (
     registry: AtomRegistry.AtomRegistry,
@@ -658,6 +832,7 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
             current.recordingRunId === event.runId ? null : current.recordingStartedAt,
           lastApplied: nextApplied,
         });
+        recordCaptureEvent(registry, environmentId, event);
         const pKey = projectSignalKey(environmentId, event.projectId);
         const revTag = `${event.revision}:${event.generation}`;
         if (lastCaptureInvalidationByProject.get(pKey) !== revTag) {
@@ -676,6 +851,17 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
             recordingStartedAt: null,
           });
         }
+        // A settled capture changed the server's record too, so its summary is read again: for
+        // what was heard, and for a skip, which changes nothing heard and may still have cleared.
+        const changed = recordCaptureEvent(registry, environmentId, event);
+        const pKey = projectSignalKey(environmentId, event.projectId);
+        const skipKey = `${event.runId}:${event.finishedAt}:${event.outcome}`;
+        // The same skip, however many subscriptions bring it, is read back once.
+        const skipped =
+          (event.outcome === "skipped" || event.outcome === "deduplicated") &&
+          lastSkippedEventKeyByProject.get(pKey) !== skipKey;
+        if (skipped) lastSkippedEventKeyByProject.set(pKey, skipKey);
+        if (changed || skipped) invalidateProject(registry, environmentId, event.projectId);
         return;
       }
       case "revision_changed": {
@@ -881,6 +1067,27 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
     }),
   });
 
+  // Reading the subscription keeps the live state current wherever this is shown.
+  const captureNoticeFamily = Atom.family((key: string) => {
+    const [environmentId, projectId] = JSON.parse(key) as [EnvironmentId, ProjectId];
+    const live = captureLiveStateAtom(environmentId, projectId);
+    const session = environmentSessionGenerationAtom(runtime, environmentId);
+    const summaryAtom = summary({ environmentId, input: { projectId } });
+    return Atom.make((get): ProjectMemoryLastCaptureState | null => {
+      get(eventsSubscription({ environmentId, input: { projectId } }));
+      const heard = get(live);
+      const result = get(summaryAtom);
+      return resolveProjectMemoryCaptureNotice(
+        heard,
+        get(session),
+        AsyncResult.isSuccess(result) ? result.value : null,
+      );
+    }).pipe(
+      Atom.setIdleTTL(REVISION_SIGNAL_IDLE_TTL_MS),
+      Atom.withLabel(`environment-data:project-memory:capture-notice:${key}`),
+    );
+  });
+
   const entriesPageQuery = createEnvironmentQueryAtomFamily(runtime, {
     label: "environment-data:project-memory:entries-page",
     staleTimeMs: QUERY_STALE_TIME_MS,
@@ -1019,6 +1226,8 @@ export function createProjectMemoryEnvironmentAtoms<R, E>(
     summary,
     entriesPage,
     frozenSnapshot,
+    captureNotice: (environmentId: EnvironmentId, projectId: ProjectId) =>
+      captureNoticeFamily(projectSignalKey(environmentId, projectId)),
     getSummary,
     listEntries,
     getFrozenSnapshot,

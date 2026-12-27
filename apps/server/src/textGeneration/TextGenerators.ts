@@ -1,8 +1,12 @@
 import { TextGenerationError } from "@t3tools/contracts/git";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  getProjectMemoryHttpGrant,
   type ListTextGeneratorModelsInput,
   type ListTextGeneratorModelsResult,
+  normalizeTextGeneratorBaseUrl,
+  type ProjectMemoryExtractionRoute,
+  projectMemoryHttpGrantMatches,
   type TextGeneratorConfig,
   type TextGeneratorModel,
   TextGeneratorError,
@@ -15,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as HttpClient from "effect/http/HttpClient";
 
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
@@ -35,6 +40,15 @@ export class TextGenerators extends Context.Service<
     readonly runner: (
       id: ProviderInstanceId,
     ) => Effect.Effect<TextGenerationOperations.Runner | undefined>;
+    /**
+     * The runner for a project memory extraction, from the one settings read that checks it: the
+     * generator that was authorized, on, and granted for what the request carries. Undefined means
+     * the id names no text generator, which only a provider route may take to a provider instance.
+     */
+    readonly extractionRunner: (
+      id: ProviderInstanceId,
+      expected: ProjectMemoryExtractionRoute | undefined,
+    ) => Effect.Effect<TextGenerationOperations.Runner | undefined, TextGenerationError>;
     readonly listModels: (
       input: ListTextGeneratorModelsInput,
     ) => Effect.Effect<ListTextGeneratorModelsResult, TextGeneratorError>;
@@ -46,6 +60,37 @@ interface CachedModels {
   readonly models: ReadonlyArray<TextGeneratorModel>;
 }
 
+/**
+ * Marks a refused extraction route, so callers can tell it from a model failure. Its message says
+ * "does not allow", which keeps the retry policy from retrying it.
+ */
+export class ProjectMemoryExtractionRouteRefused extends Schema.TaggedError<ProjectMemoryExtractionRouteRefused>()(
+  "ProjectMemoryExtractionRouteRefused",
+  {},
+) {}
+
+const isRouteRefused = Schema.is(ProjectMemoryExtractionRouteRefused);
+
+/** Whether a failed extraction failed because its route was refused rather than the model. */
+export function isProjectMemoryExtractionRouteRefusal(error: unknown): boolean {
+  for (
+    let node = error, depth = 0;
+    node != null && typeof node === "object" && depth < 16;
+    depth++
+  ) {
+    if (isRouteRefused(node)) return true;
+    node = (node as { readonly cause?: unknown }).cause;
+  }
+  return false;
+}
+
+const refuseExtraction = (detail: string) =>
+  new TextGenerationError({
+    operation: "extractProjectMemory",
+    detail: `Project memory extraction does not allow this route: ${detail}.`,
+    cause: new ProjectMemoryExtractionRouteRefused(),
+  });
+
 /** The generator's name for messages: its label, else the host it reaches. */
 const generatorLabel = (config: TextGeneratorConfig) => {
   if (config.label) return config.label;
@@ -53,6 +98,38 @@ const generatorLabel = (config: TextGeneratorConfig) => {
     return new URL(config.baseUrl).host;
   } catch {
     return "The model API";
+  }
+};
+
+const EXTRACTION_FALLBACK_LABEL = "The text generator";
+
+/**
+ * Names a failed extraction request by its class alone. What an API writes in an error may echo
+ * the key, whole or in part, so for extraction none of it is repeated or kept as a cause.
+ */
+const describeExtractionFailure = (label: string, error: TextGeneratorRequestError): string => {
+  switch (error.reason) {
+    case "network":
+      return `Couldn't reach ${label}. Check the base URL and your connection.`;
+    case "timeout":
+      return `${label} took too long to respond.`;
+    case "output-limit":
+      return `${label} reached its output limit.`;
+    case "no-text":
+      return `${label} returned no text.`;
+    case "unreadable-reply":
+      return `${label} returned invalid structured output.`;
+    case "key-unreadable":
+      return `${label} has no API key that could be read.`;
+    case "http":
+      if (error.status === 401 || error.status === 403) {
+        return `${label} rejected the API key (HTTP ${error.status}).`;
+      }
+      if (error.status === 404) return `${label} couldn't find that model or endpoint (HTTP 404).`;
+      if (error.status === 429) return `${label} is rate-limiting requests (HTTP 429).`;
+      return `${label} returned HTTP ${error.status ?? "error"}.`;
+    default:
+      return `${label} could not complete the request.`;
   }
 };
 
@@ -82,30 +159,55 @@ export const make = Effect.gen(function* () {
   const connect = Effect.fn("TextGenerators.connect")(function* (config: TextGeneratorConfig) {
     const label = generatorLabel(config);
     const apiKey = yield* requireSettingsSecret(secrets, config.apiKey).pipe(
-      Effect.mapError((cause) => new TextGeneratorRequestError({ detail: cause.message, cause })),
+      Effect.mapError(
+        (cause) =>
+          new TextGeneratorRequestError({
+            detail: cause.message,
+            cause,
+            reason: "key-unreadable",
+          }),
+      ),
     );
     return { baseUrl: config.baseUrl, apiKey, label } satisfies TextGeneratorConnection;
   });
 
   const runnerFor =
-    (config: TextGeneratorConfig): TextGenerationOperations.Runner =>
+    (config: TextGeneratorConfig, extraction = false): TextGenerationOperations.Runner =>
     (request) => {
       const driver = TEXT_GENERATOR_DRIVERS[config.kind];
-      const label = generatorLabel(config);
+      // An extraction failure names no host, which is the user's own address.
+      const label = extraction
+        ? (config.label ?? EXTRACTION_FALLBACK_LABEL)
+        : generatorLabel(config);
       return connect(config).pipe(
         Effect.flatMap((connection) =>
-          driver.generate(connection, request.modelSelection.model, request.prompt),
+          driver.generate(connection, request.modelSelection.model, request.prompt, {
+            redactErrors: extraction,
+          }),
         ),
         Effect.provideService(HttpClient.HttpClient, http),
-        Effect.mapError(
-          (error) =>
-            new TextGenerationError({
-              operation: request.operation,
-              detail: error.detail,
-              cause: error,
-            }),
+        Effect.mapError((error) =>
+          extraction
+            ? new TextGenerationError({
+                operation: request.operation,
+                detail: describeExtractionFailure(label, error),
+              })
+            : new TextGenerationError({
+                operation: request.operation,
+                detail: error.detail,
+                cause: error,
+              }),
         ),
         Effect.flatMap((text) => TextGenerationOperations.decodeJsonReply(request, label, text)),
+        // The schema error keeps parts of the reply, which may restate what was sent.
+        Effect.mapError((error) =>
+          extraction && Schema.isSchemaError(error.cause)
+            ? new TextGenerationError({
+                operation: request.operation,
+                detail: `${label} returned invalid structured output.`,
+              })
+            : error,
+        ),
       );
     };
 
@@ -123,6 +225,60 @@ export const make = Effect.gen(function* () {
         )) satisfies TextGenerationOperations.Runner;
     }
     return TextGenerationOperations.withoutInvestigation(label, runnerFor(config));
+  });
+
+  // Every call reads the settings again, so a retry checks the grant the same way the first
+  // send did, and the request uses the very config that was checked.
+  const extractionRunner: TextGenerators["Service"]["extractionRunner"] = Effect.fn(
+    "TextGenerators.extractionRunner",
+  )(function* (id, expected) {
+    const settings = yield* settingsService.getSettings.pipe(
+      Effect.mapError(() => refuseExtraction("this environment's settings were unreadable")),
+    );
+    const config = textGeneratorForSelection(settings, id);
+    if (expected === undefined) {
+      if (config === undefined) return undefined;
+      return yield* refuseExtraction(
+        "the route now names an HTTP text generator that was never granted",
+      );
+    }
+    if (expected.instanceId !== id) {
+      return yield* refuseExtraction("the route moved to another instance");
+    }
+    if (expected.kind === "provider") {
+      if (config !== undefined) {
+        return yield* refuseExtraction(
+          "the route now names an HTTP text generator where a provider instance was authorized",
+        );
+      }
+      return undefined;
+    }
+    const extractionLabel = config?.label ?? EXTRACTION_FALLBACK_LABEL;
+    if (config === undefined) {
+      return yield* refuseExtraction("the authorized text generator was removed");
+    }
+    if (!config.enabled) {
+      return yield* refuseExtraction(`${extractionLabel} is off`);
+    }
+    if (
+      config.kind !== expected.generatorKind ||
+      normalizeTextGeneratorBaseUrl(config.baseUrl) !== expected.baseUrl
+    ) {
+      return yield* refuseExtraction("the text generator is no longer the one that was authorized");
+    }
+    const grant = getProjectMemoryHttpGrant(settings.projectMemoryHttpGrants, id);
+    if (grant === undefined || !projectMemoryHttpGrantMatches(grant, config)) {
+      return yield* refuseExtraction("project memory extraction is not granted for it");
+    }
+    if (expected.includesConversationSummary && grant.includeConversationSummary !== true) {
+      return yield* refuseExtraction(
+        "the grant no longer allows sending excerpts of the conversation",
+      );
+    }
+    return TextGenerationOperations.withoutInvestigation(
+      generatorLabel(config),
+      runnerFor(config, true),
+    );
   });
 
   const listModels = Effect.fn("TextGenerators.listModels")(
@@ -192,7 +348,7 @@ export const make = Effect.gen(function* () {
     Effect.mapError((error) => new TextGeneratorError({ detail: error.detail })),
   );
 
-  return TextGenerators.of({ runner, listModels });
+  return TextGenerators.of({ runner, extractionRunner, listModels });
 });
 
 export const layer = Layer.effect(TextGenerators, make).pipe(

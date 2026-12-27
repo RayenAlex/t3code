@@ -4,6 +4,7 @@ import { assert, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   type ServerSettings as ServerSettingsShape,
+  type ServerSettingsError,
 } from "@t3tools/contracts/settings";
 import { DEFAULT_TEXT_GENERATION_MODEL } from "@t3tools/contracts/model";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
@@ -12,6 +13,7 @@ import {
   PROJECT_MEMORY_MAX_ENTRY_BODY_BYTES,
   PROJECT_MEMORY_MAX_ENTRY_TITLE_CHARS,
   PROJECT_MEMORY_MAX_RELATED_PATHS_PER_ENTRY,
+  PROJECT_MEMORY_MAX_SCAN_ROWS,
   PROJECT_MEMORY_MAX_TAGS_PER_ENTRY,
   ProjectMemoryEntryId,
   ProjectMemoryError,
@@ -34,6 +36,8 @@ import { ZcodeDriver } from "@t3tools/provider-zcode/server";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -44,6 +48,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Result from "effect/Result";
 import * as SqlClient from "effect/sql/SqlClient";
 import { vi } from "vite-plus/test";
 
@@ -72,6 +77,9 @@ const OPENROUTER_GENERATOR = ProviderInstanceId.make("openrouter");
 const KIRO_INSTANCE = ProviderInstanceId.make("kiro");
 
 const isProjectMemoryError = Schema.is(ProjectMemoryError);
+const isProjectMemoryExtractionError = Schema.is(
+  ProjectMemoryExtractor.ProjectMemoryExtractionError,
+);
 const decodeStringEntries = Schema.decodeUnknownEffect(
   Schema.Struct({ entries: Schema.Array(Schema.String) }),
 );
@@ -134,12 +142,28 @@ function makeFakeProviderInstance(input: {
   };
 }
 
+/** The same client, reporting the text of each statement as it is tagged. */
+function countQueries(
+  client: SqlClient.SqlClient,
+  onQuery: (text: string) => void,
+): SqlClient.SqlClient {
+  return new Proxy(client, {
+    apply(target, thisArg, args) {
+      const strings = args[0];
+      if (Array.isArray(strings)) onQuery(strings.join("?"));
+      return Reflect.apply(target, thisArg, args as never);
+    },
+  }) as SqlClient.SqlClient;
+}
+
 function makeExtractorHarness(options?: {
   readonly settings?: Partial<ServerSettingsShape>;
   readonly providerInstances?: ReadonlyArray<ProviderInstance>;
   readonly extractProjectMemory?: TextGeneration.TextGeneration["Service"]["extractProjectMemory"];
   readonly useRealTextGenerationLayer?: boolean;
   readonly fetchImpl?: typeof fetch;
+  /** Sees the text of every statement, to prove some rows are never read. */
+  readonly onSqlQuery?: (text: string) => void;
 }) {
   const layerPlatform = Layer.mergeAll(
     NodeServices.layer,
@@ -153,10 +177,25 @@ function makeExtractorHarness(options?: {
   const layerPersistence = SqlitePersistence.layerMemory.pipe(
     Layer.provideMerge(layerServerConfig),
   );
+  const onSqlQuery = options?.onSqlQuery;
+  const layerPersistenceCounted =
+    onSqlQuery === undefined
+      ? layerPersistence
+      : layerPersistence.pipe(
+          Layer.flatMap((built) =>
+            Layer.succeedContext(
+              Context.add(
+                built,
+                SqlClient.SqlClient,
+                countQueries(Context.get(built, SqlClient.SqlClient), onSqlQuery),
+              ),
+            ),
+          ),
+        );
   const layerSettings = ServerSettings.layerTest({
     projectMemoryMode: "auto",
     ...options?.settings,
-  }).pipe(Layer.provideMerge(layerServerConfig), Layer.provideMerge(layerPersistence));
+  }).pipe(Layer.provideMerge(layerServerConfig), Layer.provideMerge(layerPersistenceCounted));
 
   const layerProjectDeps = Layer.mergeAll(
     Layer.succeed(WorkspacePaths.WorkspacePaths, {
@@ -1136,6 +1175,13 @@ it.effect(
               label: "OpenRouter",
             },
           },
+          projectMemoryHttpGrants: {
+            [OPENROUTER_GENERATOR]: {
+              kind: "openaiCompatible",
+              baseUrl: "https://openrouter.example/v1",
+              includeConversationSummary: false,
+            },
+          },
         },
         providerInstances: [claudeInstance, codexInstance],
         useRealTextGenerationLayer: true,
@@ -1174,9 +1220,10 @@ it.effect(
         assert.equal(llmCalls, 0);
 
         // 2. HTTP TextGenerator must be blocked even if listed in allowedProviderInstanceIds unless allowHttpTextGenerators === true.
+        // A model name with a slash must reach the API as written.
         const httpSelection: ModelSelection = {
           instanceId: OPENROUTER_GENERATOR,
-          model: "openai/gpt-4o-mini",
+          model: "group/memory",
         };
         const httpBlocked = yield* Effect.flip(
           extractor.extractForRun({
@@ -1223,6 +1270,11 @@ it.effect(
         assert.equal(httpAuthorized.status, "extracted");
         assert.equal(httpAuthorized.drafts[0]?.title, "Authorized HTTP generator output");
         assert.equal(upstreamFetch.mock.calls.length, 1);
+        const sent = JSON.parse(String(upstreamFetch.mock.calls[0]?.[1]?.body)) as {
+          model: string;
+          messages: ReadonlyArray<{ content: string }>;
+        };
+        assert.equal(sent.model, "group/memory");
 
         // 5. Guest-shared thread is isolated and blocked by ProjectMemoryAccessPolicy before extraction.
         const guestThreadId = ThreadId.make("thread:guest");
@@ -1678,4 +1730,744 @@ it.effect(
         assert.deepEqual(dupPlan.consumedNoteIds, [note.noteId]);
       }).pipe(Effect.provide(layer));
     }),
+);
+
+const GATEWAY = ProviderInstanceId.make("team-gateway");
+const GATEWAY_ROUTE = {
+  kind: "openaiCompatible" as const,
+  baseUrl: "https://gateway.example/team-a/v1",
+};
+const GATEWAY_KEY = "gateway-secret-key-9c1f";
+const gatewayGrant = (overrides: object = {}) => ({
+  kind: "openaiCompatible" as const,
+  baseUrl: "https://gateway.example/team-a/v1",
+  includeConversationSummary: false,
+  ...overrides,
+});
+const candidate = (title: string) => ({
+  category: "LESSONS" as const,
+  title,
+  body: `What was learned about ${title}.`,
+  tags: [],
+  files: [],
+  supersedesEntryId: null,
+});
+const apiReply = (payload: unknown, status = 200) =>
+  Response.json(
+    status === 200
+      ? { choices: [{ message: { content: JSON.stringify(payload) } }] }
+      : { error: { message: String(payload) } },
+    { status },
+  );
+const seedMessage = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly id: string;
+    readonly role: "user" | "assistant";
+    readonly text: string;
+  },
+) => sql`
+    INSERT INTO orchestration_v2_projection_messages (
+      message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+    )
+    VALUES (
+      ${input.id}, ${input.threadId}, ${input.runId}, ${`node:${input.runId}`}, ${input.role}, 0,
+      ${NOW}, ${NOW}, ${JSON.stringify({ id: input.id, role: input.role, text: input.text })}
+    )
+  `;
+
+const gatewayHarness = (options: {
+  readonly grants?: Record<ProviderInstanceId, ReturnType<typeof gatewayGrant>>;
+  readonly enabled?: boolean;
+  readonly fetchImpl?: typeof fetch;
+  readonly asDefault?: boolean;
+}) =>
+  makeExtractorHarness({
+    settings: {
+      textGenerators: {
+        [GATEWAY]: { ...GATEWAY_ROUTE, apiKey: GATEWAY_KEY, enabled: options.enabled ?? true },
+      },
+      ...(options.grants === undefined ? {} : { projectMemoryHttpGrants: options.grants }),
+      ...(options.asDefault
+        ? {
+            textGenerationModelSelection: { instanceId: GATEWAY, model: "group/memory" },
+          }
+        : {}),
+    },
+    useRealTextGenerationLayer: true,
+    ...(options.fetchImpl === undefined ? {} : { fetchImpl: options.fetchImpl }),
+  });
+
+const HTTP_AUTHORIZATION = {
+  allowedProviderInstanceIds: [GATEWAY],
+  allowHttpTextGenerators: true,
+};
+
+it.effect("refuses an HTTP text generator without a matching grant, and sends nothing", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:http-grant");
+    const threadId = ThreadId.make("thread:http-grant");
+    const runId = RunId.make("run:http-grant");
+    const scenarios: ReadonlyArray<{
+      readonly name: string;
+      readonly grants?: Record<ProviderInstanceId, ReturnType<typeof gatewayGrant>>;
+      readonly enabled?: boolean;
+    }> = [
+      { name: "no grant" },
+      {
+        name: "a grant for another path",
+        grants: { [GATEWAY]: gatewayGrant({ baseUrl: "https://gateway.example/team-b/v1" }) },
+      },
+      {
+        name: "a grant for another kind",
+        grants: { [GATEWAY]: gatewayGrant({ kind: "anthropic" }) },
+      },
+      {
+        name: "a grant for another generator",
+        grants: { [ProviderInstanceId.make("other-gateway")]: gatewayGrant() },
+      },
+      { name: "a turned-off generator", grants: { [GATEWAY]: gatewayGrant() }, enabled: false },
+    ];
+    for (const scenario of scenarios) {
+      let requests = 0;
+      const layer = gatewayHarness({
+        ...scenario,
+        asDefault: true,
+        fetchImpl: async () => {
+          requests++;
+          return apiReply({ entries: [candidate("never kept")] });
+        },
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId,
+          runId,
+          providerInstanceId: CODEX_INSTANCE,
+          checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+        });
+        for (const authorization of [HTTP_AUTHORIZATION, undefined]) {
+          const denied = yield* Effect.flip(
+            extractor.extractForRun({
+              projectId,
+              threadId,
+              runId,
+              // The worker pins the selection it authorized; an unpinned read resolves a
+              // turned-off generator to some agent instead.
+              modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+              ...(authorization === undefined ? {} : { authorization }),
+            }),
+          );
+          assert.isTrue(isProjectMemoryError(denied), scenario.name);
+          if (isProjectMemoryError(denied)) {
+            assert.equal(denied.denialReason, "unauthorized_route", scenario.name);
+          }
+        }
+        assert.equal(requests, 0, scenario.name);
+      }).pipe(Effect.provide(layer));
+    }
+  }),
+);
+
+it.effect("sends the conversation to an HTTP text generator only when its grant asks for it", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:http-summary");
+    const threadId = ThreadId.make("thread:http-summary");
+    const runId = RunId.make("run:http-summary");
+    const CANARY = "CANARY-7f3a the signing key was rotated before the deploy";
+    const scenarios = [
+      { granted: false, asked: true, sends: false, refused: true },
+      { granted: true, asked: false, sends: false, refused: false },
+      { granted: true, asked: true, sends: true, refused: false },
+    ] as const;
+    for (const scenario of scenarios) {
+      const prompts: string[] = [];
+      const layer = gatewayHarness({
+        grants: { [GATEWAY]: gatewayGrant({ includeConversationSummary: scenario.granted }) },
+        fetchImpl: async (_url, init) => {
+          prompts.push(JSON.parse(String(init?.body)).messages[0].content);
+          return apiReply({ entries: [candidate("kept")] });
+        },
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId,
+          runId,
+          providerInstanceId: CODEX_INSTANCE,
+          checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+        });
+        yield* seedMessage(sql, {
+          threadId,
+          runId,
+          id: `msg:${runId}`,
+          role: "assistant",
+          text: `Shipped after rotating credentials. ${CANARY}`,
+        });
+        const outcome = yield* extractor
+          .extractForRun({
+            projectId,
+            threadId,
+            runId,
+            modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+            authorization: {
+              ...HTTP_AUTHORIZATION,
+              ...(scenario.asked
+                ? {
+                    allowConversationSummary: true,
+                    allowedConversationSummaryInstanceIds: [GATEWAY],
+                  }
+                : {}),
+            },
+            ...(scenario.asked ? { includeConversationSummary: true } : {}),
+          })
+          .pipe(Effect.result);
+        if (scenario.refused) {
+          assert.isTrue(Result.isFailure(outcome));
+          const failure = Result.isFailure(outcome) ? outcome.failure : null;
+          assert.isTrue(isProjectMemoryError(failure));
+          if (isProjectMemoryError(failure)) {
+            assert.equal(failure.denialReason, "unauthorized_route");
+          }
+          assert.lengthOf(prompts, 0);
+          return;
+        }
+        assert.isTrue(Result.isSuccess(outcome));
+        assert.lengthOf(prompts, 1);
+        assert.equal(prompts[0]?.includes("</conversation_highlights>"), scenario.sends);
+        assert.equal(prompts[0]?.includes(CANARY), scenario.sends);
+      }).pipe(Effect.provide(layer));
+    }
+  }),
+);
+
+it.live(
+  "reports an HTTP generator's failures without its key, and keeps nothing from an empty reply",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project:http-failures");
+      const threadId = ThreadId.make("thread:http-failures");
+      const runId = RunId.make("run:http-failures");
+      const scenarios: ReadonlyArray<{
+        readonly name: string;
+        readonly reply: () => Response;
+        readonly category?: TextGenerationOperations.ProjectMemoryTextGenerationFailureCategory;
+        readonly empty?: boolean;
+      }> = [
+        { name: "empty entries", reply: () => apiReply({ entries: [] }), empty: true },
+        { name: "empty object", reply: () => apiReply({}), category: "invalid_output" },
+        {
+          name: "missing fields",
+          reply: () => apiReply({ entries: [{ category: "LESSONS" }] }),
+          category: "invalid_output",
+        },
+        {
+          name: "not JSON",
+          reply: () => apiReply("Sure! Here is what I think:"),
+          category: "invalid_output",
+        },
+        {
+          name: "401 echoing the key",
+          reply: () => apiReply(`Incorrect API key provided: ${GATEWAY_KEY}`, 401),
+          category: "auth",
+        },
+        { name: "429", reply: () => apiReply("Rate limit reached", 429), category: "quota" },
+        {
+          name: "500 echoing the key",
+          reply: () => apiReply(`upstream rejected ${GATEWAY_KEY}`, 500),
+          category: "transient",
+        },
+      ];
+      for (const scenario of scenarios) {
+        let requests = 0;
+        const layer = gatewayHarness({
+          grants: { [GATEWAY]: gatewayGrant() },
+          fetchImpl: async () => {
+            requests++;
+            return scenario.reply();
+          },
+        });
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+          yield* seedProjectThreadRun(sql, {
+            projectId,
+            threadId,
+            runId,
+            providerInstanceId: CODEX_INSTANCE,
+            checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+          });
+          const extract = extractor.extractForRun({
+            projectId,
+            threadId,
+            runId,
+            modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+            authorization: HTTP_AUTHORIZATION,
+          });
+          const outcome = yield* extract.pipe(Effect.result);
+          if (scenario.empty) {
+            assert.isTrue(Result.isSuccess(outcome));
+            const plan = Result.isSuccess(outcome) ? outcome.success : null;
+            assert.equal(plan?.status, "skipped");
+            assert.equal(plan?.skipReason, "empty_extraction");
+            assert.equal(requests, 1);
+            return;
+          }
+          assert.isTrue(Result.isFailure(outcome), scenario.name);
+          const failure = Result.isFailure(outcome) ? outcome.failure : null;
+          assert.isTrue(isProjectMemoryExtractionError(failure), scenario.name);
+          if (!isProjectMemoryExtractionError(failure)) return;
+          assert.equal(failure.category, scenario.category, scenario.name);
+          assert.notInclude(failure.detail, GATEWAY_KEY);
+          assert.notInclude(failure.detail, GATEWAY_ROUTE.baseUrl);
+          assert.isAtMost(failure.detail.length, 241);
+        }).pipe(Effect.provide(layer));
+      }
+    }),
+);
+
+it.effect("a granted generator's reply becomes memory, and the notes it used are consumed", () =>
+  Effect.gen(function* () {
+    const requests: Array<{ url: string; model: string }> = [];
+    const layer = gatewayHarness({
+      grants: { [GATEWAY]: gatewayGrant() },
+      fetchImpl: async (url, init) => {
+        requests.push({ url: String(url), model: JSON.parse(String(init?.body)).model });
+        return apiReply({ entries: [candidate("Rotate keys before deploys")] });
+      },
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("project:http-commit");
+      const threadId = ThreadId.make("thread:http-commit");
+      const runId = RunId.make("run:http-commit");
+      yield* seedProjectThreadRun(sql, {
+        projectId,
+        threadId,
+        runId,
+        providerInstanceId: CODEX_INSTANCE,
+        checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+      });
+      const environmentId = yield* memory.resolveEnvironmentId();
+      const note = yield* memory.recordNote({
+        projectId,
+        threadId,
+        runId,
+        category: "LESSONS",
+        title: "Rotate keys before deploys",
+        body: "Rotate the signing key first, then roll the deploy.",
+        tags: [],
+        files: [],
+      });
+
+      const plan = yield* extractor.extractForRun({
+        projectId,
+        threadId,
+        runId,
+        modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+        authorization: HTTP_AUTHORIZATION,
+      });
+      assert.equal(plan.status, "extracted");
+      assert.deepEqual(plan.consumedNoteIds, [note.noteId]);
+
+      const committed = yield* memory.commitCapture({
+        environmentId,
+        taskId: `pm_capture:${runId}`,
+        projectId,
+        threadId,
+        runId,
+        entries: plan.drafts,
+        expectedRevision: plan.baseRevision,
+        expectedGeneration: plan.baseGeneration,
+        consumedNoteIds: plan.consumedNoteIds,
+      });
+      assert.equal(committed.outcome, "applied");
+      assert.deepEqual(requests, [
+        { url: "https://gateway.example/team-a/v1/chat/completions", model: "group/memory" },
+      ]);
+      const active = yield* memory.listEntries({ projectId, status: "active" });
+      assert.equal(active.entries[0]?.title, "Rotate keys before deploys");
+      assert.equal(active.entries[0]?.source.kind, "explicit_note");
+      const [used] = yield* memory.listNotes({ projectId, threadId });
+      assert.equal(used?.status, "consumed");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a run finds its own note behind hundreds that refused routes left pending", () =>
+  Effect.gen(function* () {
+    const layer = gatewayHarness({
+      grants: { [GATEWAY]: gatewayGrant() },
+      fetchImpl: async () => apiReply({ entries: [candidate("Rotate keys before deploys")] }),
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("project:http-crowded");
+      const threadId = ThreadId.make("thread:http-crowded");
+      const runId = RunId.make("run:http-crowded");
+      yield* seedProjectThreadRun(sql, {
+        projectId,
+        threadId,
+        runId,
+        providerInstanceId: CODEX_INSTANCE,
+        checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+      });
+      // Each note stayed pending with its own run when that run's route was refused. None is
+      // this run's to use, and together they are more than one scan of the notes returns.
+      for (let index = 0; index < PROJECT_MEMORY_MAX_SCAN_ROWS; index++) {
+        yield* memory.recordNote({
+          projectId,
+          threadId,
+          runId: RunId.make(`run:refused-${index}`),
+          category: "LESSONS",
+          title: `Refused note ${index}`,
+          body: "Left pending by a route that was refused.",
+          tags: [],
+          files: [],
+        });
+      }
+      yield* TestClock.adjust("1 minute");
+      const note = yield* memory.recordNote({
+        projectId,
+        threadId,
+        runId,
+        category: "LESSONS",
+        title: "Rotate keys before deploys",
+        body: "Rotate the signing key first, then roll the deploy.",
+        tags: [],
+        files: [],
+      });
+
+      const plan = yield* extractor.extractForRun({
+        projectId,
+        threadId,
+        runId,
+        modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+        authorization: HTTP_AUTHORIZATION,
+      });
+      assert.equal(plan.status, "extracted");
+      assert.deepEqual(plan.consumedNoteIds, [note.noteId]);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+const SAME_NAME_ROUTE = {
+  kind: "http",
+  instanceId: CODEX_INSTANCE,
+  generatorKind: "openaiCompatible",
+  baseUrl: "https://gateway.example/team-a/v1",
+  includesConversationSummary: false,
+} as const;
+const PROVIDER_ROUTE = { kind: "provider", instanceId: CODEX_INSTANCE } as const;
+/** The extractor's own read of conversation text, unlike the policy's isolation checks. */
+const CONVERSATION_READ_RE =
+  /SELECT role, streaming, payload_json AS "payloadJson"\s+FROM orchestration_v2_projection_messages/;
+
+it.effect("an extraction stays on the route it was pinned to, whatever the settings say now", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:pinned-route");
+    const threadId = ThreadId.make("thread:pinned-route");
+    const runId = RunId.make("run:pinned-route");
+    const pinnedHttp = (
+      mutate: (
+        settings: ServerSettings.ServerSettingsService["Service"],
+      ) => Effect.Effect<unknown, ServerSettingsError>,
+      name: string,
+    ) =>
+      Effect.gen(function* () {
+        let httpRequests = 0;
+        let agentRequests = 0;
+        const layer = makeExtractorHarness({
+          settings: {
+            textGenerationModelSelection: { instanceId: CODEX_INSTANCE, model: "group/memory" },
+            textGenerators: {
+              [CODEX_INSTANCE]: { ...GATEWAY_ROUTE, apiKey: GATEWAY_KEY, enabled: true },
+            },
+            projectMemoryHttpGrants: { [CODEX_INSTANCE]: gatewayGrant() },
+          },
+          // A coding agent answers to the same id as the text generator.
+          providerInstances: [
+            makeFakeProviderInstance({
+              instanceId: CODEX_INSTANCE,
+              driver: "codex",
+              extractProjectMemory: () =>
+                Effect.sync(() => {
+                  agentRequests++;
+                  return { entries: [] };
+                }),
+            }),
+          ],
+          useRealTextGenerationLayer: true,
+          fetchImpl: async () => {
+            httpRequests++;
+            return apiReply({ entries: [candidate("never kept")] });
+          },
+        });
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+          yield* seedProjectThreadRun(sql, {
+            projectId,
+            threadId,
+            runId,
+            providerInstanceId: CODEX_INSTANCE,
+            checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+          });
+          yield* mutate(yield* ServerSettings.ServerSettingsService);
+          const denied = yield* Effect.flip(
+            extractor.extractForRun({
+              projectId,
+              threadId,
+              runId,
+              modelSelection: { instanceId: CODEX_INSTANCE, model: "group/memory" },
+              authorization: {
+                allowedProviderInstanceIds: [CODEX_INSTANCE],
+                allowHttpTextGenerators: true,
+              },
+              expectedRoute: SAME_NAME_ROUTE,
+            }),
+          );
+          assert.isTrue(isProjectMemoryError(denied), name);
+          if (isProjectMemoryError(denied)) {
+            assert.equal(denied.denialReason, "unauthorized_route", name);
+          }
+          assert.equal(httpRequests, 0, name);
+          assert.equal(agentRequests, 0, name);
+        }).pipe(Effect.provide(layer));
+      });
+
+    // The generator is gone, and a coding agent with the same id is there to catch the request.
+    yield* pinnedHttp(
+      (settings) => settings.updateSettings({ textGenerators: { [CODEX_INSTANCE]: null } }),
+      "removed",
+    );
+    // It was replaced by another generator at another address, granted like the first.
+    yield* pinnedHttp(
+      (settings) =>
+        settings.updateSettings({
+          textGenerators: {
+            [CODEX_INSTANCE]: {
+              ...GATEWAY_ROUTE,
+              baseUrl: "https://gateway.example/team-b/v1",
+              apiKey: GATEWAY_KEY,
+              enabled: true,
+            },
+          },
+          projectMemoryHttpGrants: {
+            [CODEX_INSTANCE]: gatewayGrant({
+              baseUrl: "https://gateway.example/team-b/v1",
+            }),
+          },
+        }),
+      "replaced",
+    );
+  }),
+);
+
+it.effect("an extraction pinned to a coding agent is refused once a generator takes its id", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:pinned-route");
+    const threadId = ThreadId.make("thread:pinned-route");
+    const runId = RunId.make("run:pinned-route");
+    // The route was pinned to the coding agent, and a granted generator now has its id.
+    const pinnedProvider = Effect.gen(function* () {
+      let httpRequests = 0;
+      let agentRequests = 0;
+      const layer = makeExtractorHarness({
+        settings: { textGenerationModelSelection: { instanceId: CODEX_INSTANCE, model: "m" } },
+        providerInstances: [
+          makeFakeProviderInstance({
+            instanceId: CODEX_INSTANCE,
+            driver: "codex",
+            extractProjectMemory: () =>
+              Effect.sync(() => {
+                agentRequests++;
+                return { entries: [] };
+              }),
+          }),
+        ],
+        useRealTextGenerationLayer: true,
+        fetchImpl: async () => {
+          httpRequests++;
+          return apiReply({ entries: [candidate("never kept")] });
+        },
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId,
+          runId,
+          providerInstanceId: CODEX_INSTANCE,
+          checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+        });
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          textGenerators: {
+            [CODEX_INSTANCE]: { ...GATEWAY_ROUTE, apiKey: GATEWAY_KEY, enabled: true },
+          },
+          projectMemoryHttpGrants: { [CODEX_INSTANCE]: gatewayGrant() },
+        });
+        const denied = yield* Effect.flip(
+          extractor.extractForRun({
+            projectId,
+            threadId,
+            runId,
+            modelSelection: { instanceId: CODEX_INSTANCE, model: "group/memory" },
+            authorization: {
+              allowedProviderInstanceIds: [CODEX_INSTANCE],
+              allowHttpTextGenerators: true,
+            },
+            expectedRoute: PROVIDER_ROUTE,
+          }),
+        );
+        assert.isTrue(isProjectMemoryError(denied));
+        if (isProjectMemoryError(denied)) assert.equal(denied.denialReason, "unauthorized_route");
+        assert.equal(httpRequests, 0);
+        assert.equal(agentRequests, 0);
+      }).pipe(Effect.provide(layer));
+    });
+    yield* pinnedProvider;
+  }),
+);
+
+it.live("an API echoing the key in any form gets none of it into an extraction failure", () =>
+  Effect.gen(function* () {
+    const encoded = encodeURIComponent(GATEWAY_KEY);
+    const prefix = GATEWAY_KEY.slice(0, 12);
+    const secrets = [GATEWAY_KEY, encoded, prefix, encodeURIComponent(prefix)];
+    const layer = gatewayHarness({
+      grants: { [GATEWAY]: gatewayGrant() },
+      fetchImpl: async () =>
+        apiReply(`Incorrect API key provided: ${encoded} (looked like ${prefix})`, 401),
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+      const projectId = ProjectId.make("project:http-echo");
+      const threadId = ThreadId.make("thread:http-echo");
+      const runId = RunId.make("run:http-echo");
+      yield* seedProjectThreadRun(sql, {
+        projectId,
+        threadId,
+        runId,
+        providerInstanceId: CODEX_INSTANCE,
+        checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+      });
+      const failure = yield* Effect.flip(
+        extractor.extractForRun({
+          projectId,
+          threadId,
+          runId,
+          modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+          authorization: HTTP_AUTHORIZATION,
+          expectedRoute: {
+            kind: "http",
+            instanceId: GATEWAY,
+            generatorKind: "openaiCompatible",
+            baseUrl: GATEWAY_ROUTE.baseUrl,
+            includesConversationSummary: false,
+          },
+        }),
+      );
+      assert.isTrue(isProjectMemoryExtractionError(failure));
+      if (!isProjectMemoryExtractionError(failure)) return;
+      assert.equal(failure.category, "auth");
+      // The message is what the worker stores, and the cause chain is what a log would print.
+      const everything = `${failure.message}\n${failure.detail}\n${Cause.pretty(Cause.fail(failure))}`;
+      for (const secret of secrets) {
+        assert.notInclude(everything, secret);
+      }
+      assert.include(failure.detail, "rejected the API key");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("no conversation row is read unless the grant allows excerpts", () =>
+  Effect.gen(function* () {
+    const projectId = ProjectId.make("project:http-no-read");
+    const threadId = ThreadId.make("thread:http-no-read");
+    const runId = RunId.make("run:http-no-read");
+    const CANARY = "CANARY-9d2e the deployment rotated the signing key at dawn";
+    const run = (grantedSummary: boolean, asked: boolean) =>
+      Effect.gen(function* () {
+        const queries: string[] = [];
+        const layer = makeExtractorHarness({
+          settings: {
+            textGenerators: { [GATEWAY]: { ...GATEWAY_ROUTE, apiKey: GATEWAY_KEY, enabled: true } },
+            projectMemoryHttpGrants: {
+              [GATEWAY]: gatewayGrant({ includeConversationSummary: grantedSummary }),
+            },
+          },
+          useRealTextGenerationLayer: true,
+          onSqlQuery: (text) => queries.push(text),
+          fetchImpl: async () => apiReply({ entries: [candidate("kept")] }),
+        });
+        return yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+          yield* seedProjectThreadRun(sql, {
+            projectId,
+            threadId,
+            runId,
+            providerInstanceId: CODEX_INSTANCE,
+            checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
+          });
+          yield* seedMessage(sql, {
+            threadId,
+            runId,
+            id: `msg:${runId}`,
+            role: "assistant",
+            text: CANARY,
+          });
+          yield* extractor
+            .extractForRun({
+              projectId,
+              threadId,
+              runId,
+              modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+              authorization: {
+                ...HTTP_AUTHORIZATION,
+                ...(asked
+                  ? {
+                      allowConversationSummary: true,
+                      allowedConversationSummaryInstanceIds: [GATEWAY],
+                    }
+                  : {}),
+              },
+              ...(asked ? { includeConversationSummary: true } : {}),
+              expectedRoute: {
+                kind: "http",
+                instanceId: GATEWAY,
+                generatorKind: "openaiCompatible",
+                baseUrl: GATEWAY_ROUTE.baseUrl,
+                includesConversationSummary: asked && grantedSummary,
+              },
+            })
+            .pipe(Effect.result);
+          // The table is still touched by the access policy's isolation checks and by seeding,
+          // so what is counted is the one read that lifts conversation text out of it.
+          assert.isAbove(queries.length, 0);
+          assert.isAbove(
+            queries.filter((text) => text.includes("orchestration_v2_projection_messages")).length,
+            0,
+          );
+          return queries.filter((text) => CONVERSATION_READ_RE.test(text)).length;
+        }).pipe(Effect.provide(layer));
+      });
+    assert.equal(yield* run(false, false), 0);
+    assert.equal(yield* run(false, true), 0);
+    assert.equal(yield* run(true, true), 2);
+  }),
 );

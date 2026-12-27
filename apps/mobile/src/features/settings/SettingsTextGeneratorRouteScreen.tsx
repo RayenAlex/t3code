@@ -9,11 +9,16 @@ import {
 import type { ProvidersEnvironment } from "@t3tools/client-runtime/providers-matrix";
 import {
   buildTextGeneratorRows,
+  projectMemoryHttpGrantFor,
+  projectMemoryHttpGrantLock,
+  projectMemoryHttpGrantPatch,
   removeTextGenerator,
   setTextGeneratorEnabled,
   testTextGenerator,
   textGeneratorFailure,
+  textGeneratorIsPlainHttp,
   textGeneratorLock,
+  type TextGeneratorCell,
   type TextGeneratorRow,
 } from "@t3tools/client-runtime/text-generators";
 import { type StaticScreenProps, useNavigation } from "@react-navigation/native";
@@ -64,6 +69,18 @@ export function SettingsTextGeneratorRouteScreen({
   );
   const single = environments.length === 1;
   const onlyLock = single && environments[0] !== undefined ? lockOf(environments[0]) : null;
+  // An older server drops a grant patch, so it gets no switch that would only look like it worked.
+  const grantCells = cells.filter(
+    ({ environment }) =>
+      environment.config?.environment.capabilities.projectMemoryHttpGrants === true,
+  );
+  const grantOf = (cell: TextGeneratorCell) =>
+    cell.environment.config === null
+      ? undefined
+      : projectMemoryHttpGrantFor(cell.environment.config.settings, cell.id, cell.config);
+  const summaryCells = grantCells.filter((cell) => grantOf(cell) !== undefined);
+  const cellOf = (environment: ProvidersEnvironment) =>
+    cells.find((cell) => cell.environment === environment)!;
   const test = async () => {
     setBusy("test");
     setTested(null);
@@ -143,6 +160,68 @@ export function SettingsTextGeneratorRouteScreen({
                 />
               )}
             </SettingsSection>
+            {grantCells.length === 0 ? null : (
+              <SettingsSection
+                separated
+                footer={
+                  (textGeneratorIsPlainHttp(row.config.baseUrl)
+                    ? gt`This address is plain http://, so what it sends is unencrypted. `
+                    : "") +
+                  gt`Allowing a generator covers every project. It sends the project title, your notes, existing memory entries, and checkpoint file stats. Changing the address or kind ends the permission.`
+                }
+              >
+                <ScopedSettingSwitch
+                  label={gt`Extract project memory`}
+                  targets={grantCells.map((cell) => ({
+                    environment: cell.environment,
+                    on: grantOf(cell) !== undefined,
+                    blocked: {
+                      on: projectMemoryHttpGrantLock(cell.environment),
+                      off: projectMemoryHttpGrantLock(cell.environment),
+                    },
+                  }))}
+                  write={(environment, on) =>
+                    textGeneratorCommands.update(
+                      environment.environmentId,
+                      projectMemoryHttpGrantPatch(
+                        cellOf(environment).id,
+                        on
+                          ? {
+                              kind: row.config.kind,
+                              baseUrl: row.config.baseUrl,
+                              includeConversationSummary: false,
+                            }
+                          : null,
+                      ),
+                    )
+                  }
+                />
+                {summaryCells.length === 0 ? null : (
+                  <ScopedSettingSwitch
+                    label={gt`Include conversation excerpts`}
+                    description={gt`Also sends redacted, truncated excerpts of user and assistant messages to this generator.`}
+                    targets={summaryCells.map((cell) => ({
+                      environment: cell.environment,
+                      on: grantOf(cell)?.includeConversationSummary === true,
+                      blocked: {
+                        on: projectMemoryHttpGrantLock(cell.environment),
+                        off: projectMemoryHttpGrantLock(cell.environment),
+                      },
+                    }))}
+                    write={(environment, on) => {
+                      const cell = cellOf(environment);
+                      return textGeneratorCommands.update(
+                        environment.environmentId,
+                        projectMemoryHttpGrantPatch(cell.id, {
+                          ...grantOf(cell)!,
+                          includeConversationSummary: on,
+                        }),
+                      );
+                    }}
+                  />
+                )}
+              </SettingsSection>
+            )}
             {testable.length === 0 ? null : (
               <SettingsSection>
                 <ListActionRow

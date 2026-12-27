@@ -63,6 +63,7 @@ import {
   ProviderInstanceId,
   ProviderDriverKind,
 } from "./providerInstance.ts";
+import { TextGeneratorBaseUrl, TextGeneratorKind } from "./textGenerator.ts";
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
@@ -1105,26 +1106,17 @@ export const UsageLimitSourceConfig = Schema.Struct({
 });
 export type UsageLimitSourceConfig = typeof UsageLimitSourceConfig.Type;
 
-export const TextGeneratorKind = Schema.Literals(["openaiCompatible", "anthropic"]);
-export type TextGeneratorKind = typeof TextGeneratorKind.Type;
-
-const TextGeneratorBaseUrl = TrimmedNonEmptyString.check(
-  Schema.isMaxLength(2048),
-  Schema.makeFilter((value) => {
-    try {
-      const url = new URL(value);
-      return (
-        (url.protocol === "http:" || url.protocol === "https:") &&
-        !url.username &&
-        !url.password &&
-        !url.search &&
-        !url.hash
-      );
-    } catch {
-      return false;
-    }
-  }),
-);
+export {
+  normalizeTextGeneratorBaseUrl,
+  TextGeneratorBaseUrl,
+  TextGeneratorKind,
+} from "./textGenerator.ts";
+export {
+  getProjectMemoryHttpGrant,
+  type ProjectMemoryExtractionRoute,
+  type ProjectMemoryHttpGrant,
+  projectMemoryHttpGrantMatches,
+} from "./fork/settings.ts";
 
 /** A model API that only generates text. Its key shares the id namespace with provider instances. */
 export const TextGeneratorConfig = Schema.Struct({

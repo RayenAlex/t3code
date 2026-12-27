@@ -17,6 +17,7 @@ import {
   PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN,
   PROJECT_MEMORY_MAX_PINNED_ENTRIES,
   ProjectMemoryEntryId,
+  ProjectMemorySummary,
   parseProjectMemorySnapshotEntryPreviews,
 } from "@t3tools/contracts/projectMemory";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -26,6 +27,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -43,6 +45,8 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectMemoryMarkdown from "./ProjectMemoryMarkdown.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+
+const encodeSummary = Schema.encodeUnknownSync(ProjectMemorySummary);
 
 const makeLayer = (options?: { readonly defaultMode?: "off" | "read-only" | "auto" }) => {
   const layerPlatform = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer);
@@ -3118,4 +3122,187 @@ it.effect(
       assert.equal(summaryAfterClearRb.activeCount, 0);
       assert.isFalse(summaryAfterClearRb.canRestoreClear);
     }).pipe(Effect.provide(makeLayer())),
+);
+
+it.effect("the summary names only a fixed reason for the last capture that needs attention", () =>
+  Effect.gen(function* () {
+    const memory = yield* ProjectMemoryService.ProjectMemoryService;
+    const sql = yield* SqlClient.SqlClient;
+    const envA = EnvironmentId.make("env:alpha");
+    const envB = EnvironmentId.make("env:beta");
+    const project = ProjectId.make("project:captures");
+    const at = (minute: number) => `2026-12-20T10:${String(minute).padStart(2, "0")}:00.000Z`;
+    const evidence = JSON.stringify({
+      version: 1,
+      primaryScopeId: "",
+      primaryBaselineRef: null,
+      primaryEndRef: null,
+      scopes: [],
+    });
+    const queue = (input: {
+      readonly environmentId: EnvironmentId;
+      readonly id: string;
+      readonly status: string;
+      readonly lastError: string | null;
+      readonly at: string;
+    }) => sql`
+      INSERT INTO project_memory_capture_queue (
+        environment_id, task_id, project_id, thread_id, run_id, run_ordinal,
+        checkpoint_evidence_json, explicit_note_ids_json, status, attempts, last_error,
+        completed_at, created_at, updated_at
+      )
+      VALUES (
+        ${input.environmentId}, ${`pm_capture:${input.id}`}, ${project}, ${`thread:${input.id}`},
+        ${`run:${input.id}`}, 1, ${evidence}, '[]', ${input.status}, 1, ${input.lastError},
+        ${input.at}, ${input.at}, ${input.at}
+      )
+    `;
+    const summaryOf = (environmentId: EnvironmentId) =>
+      memory.getSummary({ environmentId, projectId: project });
+    const warning = (reason: string, outcome = "failed") => ({
+      outcome,
+      reason,
+      at: at(1),
+    });
+
+    assert.isUndefined((yield* summaryOf(envA)).lastCapture);
+    assert.isUndefined((yield* summaryOf(envA)).lastCaptureClearedAt);
+
+    // A refused route is the one cancellation worth naming: the user can fix it.
+    yield* queue({
+      environmentId: envA,
+      id: "refused",
+      status: "cancelled",
+      lastError: "Project memory capture blocked (unauthorized_route).",
+      at: at(1),
+    });
+    assert.deepEqual((yield* summaryOf(envA)).lastCapture, {
+      outcome: "cancelled",
+      reason: "unauthorized_route",
+      at: at(1),
+    });
+
+    // The same project on another environment has its own record, with its own raw text left behind.
+    yield* queue({
+      environmentId: envB,
+      id: "leaky",
+      status: "failed",
+      lastError:
+        "Rejected API key sk-abcdefghijklmnopqrstuvwxyz for https://api.example.com/v1 (note: the password is hunter2)",
+      at: at(1),
+    });
+    const envBSummary = yield* summaryOf(envB);
+    assert.deepEqual(envBSummary.lastCapture, warning("failed"));
+    const wire = JSON.stringify(encodeSummary(envBSummary));
+    assert.notInclude(wire, "sk-abcdef");
+    assert.notInclude(wire, "api.example.com");
+    assert.notInclude(wire, "hunter2");
+    assert.equal((yield* summaryOf(envA)).lastCapture?.reason, "unauthorized_route");
+
+    // A later timeout on that environment wins, as the most recent capture.
+    yield* queue({
+      environmentId: envB,
+      id: "slow",
+      status: "failed",
+      lastError: "Project memory extraction exceeded 1m 30s deadline.",
+      at: at(3),
+    });
+    assert.deepEqual((yield* summaryOf(envB)).lastCapture, {
+      ...warning("timeout"),
+      at: at(3),
+    });
+
+    // Ends that say nothing about extraction working do not clear it, even later: a skip for
+    // lack of evidence, for a mode change, a generation conflict, a deletion barrier, and a
+    // capture that was only queued and then rolled back.
+    for (const [id, status, lastError, minute] of [
+      ["no-evidence", "skipped", "no_evidence", 4],
+      ["mode", "skipped", "Project memory mode changed to 'read-only' before commit.", 4],
+      ["generation", "skipped", "Invalidated by project memory generation change.", 5],
+      ["tombstone", "skipped", "All candidate entries blocked by conflict deletion tombstones.", 5],
+      ["rolled-back", "cancelled", "Source run was rolled back before commit.", 5],
+    ] as const) {
+      yield* queue({ environmentId: envA, id, status, lastError, at: at(minute) });
+      assert.deepEqual(
+        (yield* summaryOf(envA)).lastCapture,
+        {
+          outcome: "cancelled",
+          reason: "unauthorized_route",
+          at: at(1),
+        },
+        id,
+      );
+      assert.isUndefined((yield* summaryOf(envA)).lastCaptureClearedAt, id);
+    }
+
+    // A tie is not "later": the warning stays.
+    yield* queue({
+      environmentId: envA,
+      id: "tie",
+      status: "completed",
+      lastError: null,
+      at: at(1),
+    });
+    assert.equal((yield* summaryOf(envA)).lastCapture?.reason, "unauthorized_route");
+
+    // Only a completed capture, or an empty extraction, ends the warning, and says when.
+    yield* queue({
+      environmentId: envA,
+      id: "empty",
+      status: "skipped",
+      lastError: "empty_extraction",
+      at: at(6),
+    });
+    const clearedA = yield* summaryOf(envA);
+    assert.isUndefined(clearedA.lastCapture);
+    assert.equal(clearedA.lastCaptureClearedAt, at(6));
+
+    // Isolation is cancelled too, but says only that: which rule kept it out stays on the server.
+    yield* queue({
+      environmentId: envA,
+      id: "guest",
+      status: "cancelled",
+      lastError: "Project memory capture blocked (guest_share).",
+      at: at(7),
+    });
+    const blocked = yield* summaryOf(envA);
+    assert.deepEqual(blocked.lastCapture, { outcome: "cancelled", reason: "blocked", at: at(7) });
+    assert.notInclude(JSON.stringify(blocked), "guest_share");
+    // The earlier healthy capture is still reported, and predates the warning.
+    assert.equal(blocked.lastCaptureClearedAt, at(6));
+
+    // An older server's stored message that names nothing in particular is still a failure.
+    yield* queue({
+      environmentId: envA,
+      id: "legacy",
+      status: "failed",
+      lastError: null,
+      at: at(8),
+    });
+    assert.deepEqual((yield* summaryOf(envA)).lastCapture, { ...warning("failed"), at: at(8) });
+
+    // A completed capture after it clears it; work still in flight counts for nothing.
+    yield* queue({
+      environmentId: envA,
+      id: "later-ok",
+      status: "completed",
+      lastError: null,
+      at: at(9),
+    });
+    yield* queue({
+      environmentId: envA,
+      id: "in-flight",
+      status: "running",
+      lastError: "Project memory extraction exceeded 1m 30s deadline.",
+      at: at(10),
+    });
+    const settled = yield* summaryOf(envA);
+    assert.isUndefined(settled.lastCapture);
+    assert.equal(settled.lastCaptureClearedAt, at(9));
+    // The other environment's record is untouched.
+    assert.deepEqual((yield* summaryOf(envB)).lastCapture, {
+      ...warning("timeout"),
+      at: at(3),
+    });
+  }).pipe(Effect.provide(makeLayer())),
 );

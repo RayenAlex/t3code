@@ -1,18 +1,24 @@
 import {
   nextTextGeneratorId,
+  projectMemoryHttpGrantFor,
+  projectMemoryHttpGrantLockFor,
   TEXT_GENERATOR_PRESETS,
   type TextGeneratorPreset,
   textGeneratorBrand,
   textGeneratorDisplayName,
+  textGeneratorIsPlainHttp,
   textGeneratorKeyNote,
   textGeneratorKeyProblem,
 } from "@t3tools/client-runtime/text-generators";
+import { isManagedSettingPath } from "@t3tools/contracts/managedPolicy";
 import { secretForUrl } from "@t3tools/client-runtime/secret-request";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { AuthProvidersManageScope } from "@t3tools/contracts/auth";
 import type { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { SecretReference } from "@t3tools/contracts/secretReference";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import {
+  type ProjectMemoryHttpGrant,
   TextGeneratorConfig,
   type TextGeneratorModel,
   type TextGeneratorUpdate,
@@ -22,15 +28,17 @@ import { pickModelSelection } from "@t3tools/shared/model";
 import { foldSearchText } from "@t3tools/shared/path";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { formatEnvironmentQueryError } from "~/state/query";
+import { useEnvironmentScope } from "~/state/session";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { PlusIcon, ServerIcon } from "lucide-react";
-import { useId, useState } from "react";
-import { msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
+import { Fragment, useId, useState } from "react";
+import { msg, type Msg, T, useGT, useMessages, Var, plural, part } from "gt-react";
 
 import { useEnvironmentSettings, useUpdateEnvironmentSettings } from "../../hooks/useSettings";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useServerConfigs } from "../../state/entities";
+import { useManagedPolicy } from "../../state/managedPolicy";
 import { serverEnvironment } from "../../state/server";
 import {
   checkTextGeneratorConfig,
@@ -59,6 +67,7 @@ import { Input } from "../ui/input";
 import { MenuItem } from "../ui/menu";
 import { Label } from "../ui/label";
 import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
 import { WizardFooter, WizardHeader, WizardPanel, WizardPopup, WizardSteps } from "../ui/wizard";
 import { SecretSourceInput, useSecretSources } from "./SecretSourceInput";
 import {
@@ -93,8 +102,12 @@ export function TextGeneratorsSettings({
   const settings = useEnvironmentSettings(environmentId);
   const updateSettings = useUpdateEnvironmentSettings(environmentId);
   const saveSettings = useSaveEnvironmentSettings(environmentId);
-  const acceptsUpdates =
-    useServerConfigs().get(environmentId)?.environment.capabilities.textGeneratorUpdates === true;
+  const serverConfig = useServerConfigs().get(environmentId);
+  const acceptsUpdates = serverConfig?.environment.capabilities.textGeneratorUpdates === true;
+  // An older server drops a grant patch, so it offers no switch that would only look like it worked.
+  const supportsGrants = serverConfig?.environment.capabilities.projectMemoryHttpGrants === true;
+  const canManageProviders = useEnvironmentScope(environmentId, AuthProvidersManageScope);
+  const policy = useManagedPolicy(environmentId);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [removing, setRemoving] = useState<{
     readonly id: ProviderInstanceId;
@@ -123,37 +136,56 @@ export function TextGeneratorsSettings({
         {generators.map(([id, config]) => {
           const name = textGeneratorDisplayName(config, messages);
           return (
-            <SettingsItemRow
-              key={id}
-              environmentId={environmentId}
-              settingPath={`textGenerators.${id}`}
-              icon={
-                <ProviderInstanceIcon
-                  driverKind={textGeneratorBrand(config)}
-                  displayName={name}
-                  badgeContent="none"
+            <Fragment key={id}>
+              <SettingsItemRow
+                environmentId={environmentId}
+                settingPath={`textGenerators.${id}`}
+                icon={
+                  <ProviderInstanceIcon
+                    driverKind={textGeneratorBrand(config)}
+                    displayName={name}
+                    badgeContent="none"
+                  />
+                }
+                name={name}
+                detail={<bdi dir="ltr">{config.baseUrl.replace(/^https?:\/\//, "")}</bdi>}
+                enabled={config.enabled}
+                readOnly={readOnly}
+                menuItems={
+                  config.enabled ? (
+                    <MenuItem onClick={() => setViewing({ id, config })}>
+                      <T>Show models</T>
+                    </MenuItem>
+                  ) : null
+                }
+                onEnabledChange={(enabled) => {
+                  const next = { ...config, enabled };
+                  updateSettings({
+                    textGenerators: { [id]: acceptsUpdates ? { update: next } : next },
+                  });
+                }}
+                onEdit={() => setEditing({ id, config })}
+                onRemove={() => setRemoving({ id, name })}
+              />
+              {supportsGrants ? (
+                <ProjectMemoryGrantRow
+                  environmentId={environmentId}
+                  id={id}
+                  config={config}
+                  name={name}
+                  readOnly={readOnly}
+                  lock={projectMemoryHttpGrantLockFor({
+                    honorsGrants: true,
+                    canManage: canManageProviders,
+                    managedLock:
+                      policy !== undefined &&
+                      isManagedSettingPath(policy, "projectMemoryHttpGrants")
+                        ? msg`Managed by ${{ organization: policy.organization }}.`
+                        : null,
+                  })}
                 />
-              }
-              name={name}
-              detail={<bdi dir="ltr">{config.baseUrl.replace(/^https?:\/\//, "")}</bdi>}
-              enabled={config.enabled}
-              readOnly={readOnly}
-              menuItems={
-                config.enabled ? (
-                  <MenuItem onClick={() => setViewing({ id, config })}>
-                    <T>Show models</T>
-                  </MenuItem>
-                ) : null
-              }
-              onEnabledChange={(enabled) => {
-                const next = { ...config, enabled };
-                updateSettings({
-                  textGenerators: { [id]: acceptsUpdates ? { update: next } : next },
-                });
-              }}
-              onEdit={() => setEditing({ id, config })}
-              onRemove={() => setRemoving({ id, name })}
-            />
+              ) : null}
+            </Fragment>
           );
         })}
       </SettingsSection>
@@ -198,6 +230,86 @@ export function TextGeneratorsSettings({
         />
       ) : null}
     </>
+  );
+}
+
+/** Whether one generator may extract project memory, which holds for every project at once. */
+function ProjectMemoryGrantRow({
+  environmentId,
+  id,
+  config,
+  name,
+  readOnly,
+  lock,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly id: ProviderInstanceId;
+  readonly config: TextGeneratorConfig;
+  readonly name: string;
+  readonly readOnly: boolean;
+  /** Why this session cannot change the grant, or null. */
+  readonly lock: string | Msg | null;
+}) {
+  const gt = useGT();
+  const messages = useMessages();
+  const settings = useEnvironmentSettings(environmentId);
+  const updateSettings = useUpdateEnvironmentSettings(environmentId);
+  const grant = projectMemoryHttpGrantFor(settings, id, config);
+  const save = (next: ProjectMemoryHttpGrant | null) =>
+    updateSettings({ projectMemoryHttpGrants: { [id]: next } });
+  const disabled = readOnly || lock !== null;
+  const unencrypted = textGeneratorIsPlainHttp(config.baseUrl);
+  return (
+    <SettingsRow
+      title={gt`Project memory extraction`}
+      description={
+        <>
+          {gt`Allows ${{ name }} to extract project memory for every project. It sends the project title, your notes, existing memory entries, and checkpoint file stats.`}
+          {unencrypted
+            ? gt` This address is plain http://, so what it sends is unencrypted.`
+            : null}
+          {gt` Changing the address or kind ends this permission.`}
+          {lock === null ? null : ` ${messages(lock)}`}
+        </>
+      }
+      control={
+        <div className="flex flex-col items-end gap-2">
+          <Switch
+            checked={grant !== undefined}
+            disabled={disabled}
+            onCheckedChange={(on) =>
+              save(
+                on
+                  ? {
+                      kind: config.kind,
+                      baseUrl: config.baseUrl,
+                      includeConversationSummary: false,
+                    }
+                  : null,
+              )
+            }
+            aria-label={gt`Allow ${{ name }} to extract project memory`}
+          />
+          {grant !== undefined ? (
+            <label className="flex max-w-xs cursor-pointer flex-col items-end gap-1 text-xs text-muted-foreground">
+              <span className="flex items-center gap-2">
+                <Switch
+                  size="sm"
+                  checked={grant.includeConversationSummary}
+                  disabled={disabled}
+                  onCheckedChange={(on) => save({ ...grant, includeConversationSummary: on })}
+                  aria-label={gt`Include conversation excerpts for ${{ name }}`}
+                />
+                <T>Also send conversation excerpts</T>
+              </span>
+              <span className="text-2xs">
+                {gt` It also sends redacted, truncated excerpts of user and assistant messages.`}
+              </span>
+            </label>
+          ) : null}
+        </div>
+      }
+    />
   );
 }
 
@@ -292,6 +404,11 @@ function TextGeneratorWizard({
 
   // Another client or an agent removed the saved generator; saving would add it back.
   const removed = savedId !== null && current === undefined;
+  const grantSettings = useEnvironmentSettings(environmentId);
+  const heldGrant =
+    savedId === null || current === undefined
+      ? undefined
+      : projectMemoryHttpGrantFor(grantSettings, savedId, current);
 
   const connect = async () => {
     setAttempted(true);
@@ -430,6 +547,14 @@ function TextGeneratorWizard({
                       autoFocus={existing === null && preset.id === "custom"}
                     />
                     <FieldProblem>{attempted ? urlProblem : null}</FieldProblem>
+                    {heldGrant === undefined ? null : (
+                      <p className="text-xs text-muted-foreground">
+                        <T>
+                          Saving a different address or kind ends this generator's permission to
+                          extract project memory. Allow it again below the generator afterwards.
+                        </T>
+                      </p>
+                    )}
                   </div>
                 ) : null}
                 <div className="grid gap-1.5">

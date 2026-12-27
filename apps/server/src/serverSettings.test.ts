@@ -3059,3 +3059,156 @@ it.effect(
       ),
     ),
 );
+
+const ORPHANED_GRANT_GENERATOR = ProviderInstanceId.make("team-gateway");
+const ORPHANED_GRANT = {
+  kind: "openaiCompatible" as const,
+  baseUrl: "https://gateway.example/team-a/v1",
+  includeConversationSummary: true,
+};
+const layerOrphanedGrant = ServerSettingsModule.layerTest({
+  textGenerators: {},
+  projectMemoryHttpGrants: { [ORPHANED_GRANT_GENERATOR]: ORPHANED_GRANT },
+});
+
+it.effect(
+  "a grant saved for a generator that is gone is dropped on load, not revived by a new one",
+  () =>
+    Effect.gen(function* () {
+      const id = ORPHANED_GRANT_GENERATOR;
+      const grant = ORPHANED_GRANT;
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      assert.deepEqual((yield* settings.getSettings).projectMemoryHttpGrants, {});
+
+      // The same generator, id, kind and address, comes back: the old grant does not.
+      yield* settings.updateSettings({
+        textGenerators: {
+          [id]: { ...grant, apiKey: "rotated", enabled: true },
+        },
+      });
+      assert.deepEqual((yield* settings.getSettings).projectMemoryHttpGrants, {});
+
+      // Only a new grant opens it, and only for what the new grant says.
+      yield* settings.updateSettings({
+        projectMemoryHttpGrants: { [id]: { ...grant, includeConversationSummary: false } },
+      });
+      assert.deepEqual((yield* settings.getSettings).projectMemoryHttpGrants, {
+        [id]: { ...grant, includeConversationSummary: false },
+      });
+    }).pipe(Effect.provide(layerOrphanedGrant)),
+);
+
+const ORPHAN_GENERATOR = ProviderInstanceId.make("orphan");
+const KEPT_GENERATOR = ProviderInstanceId.make("kept");
+const ORPHAN_GRANT = {
+  kind: "openaiCompatible" as const,
+  baseUrl: "https://gateway.example/team-a/v1",
+  includeConversationSummary: true,
+};
+const diskLayer = Layer.mergeAll(
+  ServerConfig.layerTest(process.cwd(), { prefix: "t3-settings-grant-" }),
+  ManagedPolicy.layerTest(),
+).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+it.effect("a grant without its generator is not granted when the settings file is read", () =>
+  Effect.gen(function* () {
+    const { settingsPath } = yield* ServerConfig.ServerConfig;
+    const fs = yield* FileSystem.FileSystem;
+    const grantsOf = Effect.map(
+      ServerSettingsModule.readServerSettingsFromDisk,
+      (settings) => settings.projectMemoryHttpGrants,
+    );
+
+    // The generator is gone, or is no longer the one that was granted.
+    yield* fs.writeFileString(
+      settingsPath,
+      JSON.stringify({ projectMemoryHttpGrants: { [ORPHAN_GENERATOR]: ORPHAN_GRANT } }),
+    );
+    assert.deepEqual(yield* grantsOf, {});
+    yield* fs.writeFileString(
+      settingsPath,
+      JSON.stringify({
+        textGenerators: {
+          [ORPHAN_GENERATOR]: {
+            ...ORPHAN_GRANT,
+            baseUrl: "https://gateway.example/team-b/v1",
+            apiKey: "k",
+          },
+          [KEPT_GENERATOR]: { ...ORPHAN_GRANT, apiKey: "k" },
+        },
+        projectMemoryHttpGrants: {
+          [ORPHAN_GENERATOR]: ORPHAN_GRANT,
+          [KEPT_GENERATOR]: ORPHAN_GRANT,
+        },
+      }),
+    );
+    assert.deepEqual(yield* grantsOf, {
+      [KEPT_GENERATOR]: { ...ORPHAN_GRANT, includeConversationSummary: true },
+    });
+    // A file that cannot be decoded grants nothing.
+    yield* fs.writeFileString(settingsPath, `{ "projectMemoryHttpGrants": {`);
+    assert.deepEqual(yield* grantsOf, {});
+  }).pipe(Effect.provide(diskLayer)),
+);
+
+it.effect(
+  "the service takes an outlived grant off disk, so a generator like it returns without it",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          textGenerators: { kept: { ...ORPHAN_GRANT, apiKey: "k" } },
+          projectMemoryHttpGrants: { orphan: ORPHAN_GRANT, kept: ORPHAN_GRANT },
+        }),
+      );
+
+      const loaded = yield* service.getSettings;
+      assert.deepEqual(loaded.projectMemoryHttpGrants, {
+        [KEPT_GENERATOR]: { ...ORPHAN_GRANT, includeConversationSummary: true },
+      });
+      // The grant is gone from the file too, not only from what was read.
+      const onDisk = yield* fs.readFileString(config.settingsPath);
+      assert.deepEqual((yield* decodeServerSettingsJson(onDisk)).projectMemoryHttpGrants, {
+        [KEPT_GENERATOR]: { ...ORPHAN_GRANT, includeConversationSummary: true },
+      });
+
+      // The same generator, with the same id, kind and address, is saved into the file again.
+      const edited = JSON.parse(onDisk) as Record<string, unknown>;
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          ...edited,
+          textGenerators: {
+            ...(edited.textGenerators as object),
+            [ORPHAN_GENERATOR]: { ...ORPHAN_GRANT, apiKey: "rotated" },
+          },
+        }),
+      );
+      yield* service.updateSettings({});
+      const reloaded = yield* service.getSettings;
+      assert.deepEqual(reloaded.projectMemoryHttpGrants, {
+        [KEPT_GENERATOR]: { ...ORPHAN_GRANT, includeConversationSummary: true },
+      });
+      // Only a new grant opens it, and only for what that grant says.
+      yield* service.updateSettings({
+        projectMemoryHttpGrants: {
+          [ORPHAN_GENERATOR]: { ...ORPHAN_GRANT, includeConversationSummary: false },
+        },
+      });
+      assert.deepEqual((yield* service.getSettings).projectMemoryHttpGrants, {
+        [KEPT_GENERATOR]: { ...ORPHAN_GRANT, includeConversationSummary: true },
+        [ORPHAN_GENERATOR]: { ...ORPHAN_GRANT, includeConversationSummary: false },
+      });
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        layerServerSettings().pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        ),
+      ),
+    ),
+);

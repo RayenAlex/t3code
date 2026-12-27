@@ -1,13 +1,19 @@
 import { type EnvironmentId, ProjectId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import type { ModelSelection } from "@t3tools/contracts/modelSelection";
+import { ModelSelection } from "@t3tools/contracts/modelSelection";
 import {
   type ProjectMemoryCaptureFinishedOutcome,
+  type ProjectMemoryAccessDenialReason,
+  type ProjectMemoryCaptureStateReason,
   type ProjectMemoryCategoryCounts,
   ProjectMemoryError,
 } from "@t3tools/contracts/projectMemory";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
+  getProjectMemoryHttpGrant,
+  type ProjectMemoryExtractionRoute,
   type ServerSettings as ServerSettingsShape,
+  projectMemoryHttpGrantMatches,
+  TextGeneratorKind,
   textGeneratorForSelection,
 } from "@t3tools/contracts/settings";
 import * as Cause from "effect/Cause";
@@ -26,6 +32,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+import { projectMemoryExtractionRouteFor } from "@t3tools/shared/serverSettings";
 
 import { forkParked } from "../serverActivation.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -35,7 +42,7 @@ import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 
 const DEFAULT_CAPTURE_CONCURRENCY = 2;
 const DEFAULT_MAX_ATTEMPTS = 4;
-const DEFAULT_EXTRACTION_DEADLINE = Duration.seconds(45);
+const DEFAULT_EXTRACTION_DEADLINE = Duration.seconds(90);
 const DEFAULT_RETRY_BASE_DELAY_MS = 1_000;
 const DEFAULT_RETRY_MAX_DELAY_MS = 30_000;
 const DEFAULT_LIVENESS_POLL_INTERVAL_MS = 30_000;
@@ -74,6 +81,41 @@ export class ProjectMemoryCaptureWorkerError extends Schema.TaggedError<ProjectM
 
 const isProjectMemoryCaptureWorkerError = Schema.is(ProjectMemoryCaptureWorkerError);
 
+// A fixed text only: why the settings could not be read may name a path or quote a file.
+const SETTINGS_UNREADABLE_ERROR =
+  "Project memory capture could not read this environment's settings.";
+
+const EMPTY_CAPTURE_EVIDENCE = {
+  version: 1,
+  primaryScopeId: "",
+  primaryBaselineRef: null,
+  primaryEndRef: null,
+  scopes: [],
+} satisfies ProjectMemoryCaptureEvidencePayload;
+
+/** Whether two pins name the same place to send. Whether excerpts ride along is not part of it. */
+const sameExtractionRoute = (
+  left: ProjectMemoryExtractionRoute,
+  right: ProjectMemoryExtractionRoute,
+): boolean =>
+  left.kind === right.kind &&
+  left.instanceId === right.instanceId &&
+  (left.kind === "provider" ||
+    (right.kind === "http" &&
+      left.generatorKind === right.generatorKind &&
+      left.baseUrl === right.baseUrl));
+
+const withoutConversationSummary = (
+  authorization: ProjectMemoryExtractor.ProjectMemoryExtractionRouteAuthorization,
+): ProjectMemoryExtractor.ProjectMemoryExtractionRouteAuthorization => {
+  const {
+    allowConversationSummary: _allowed,
+    allowedConversationSummaryInstanceIds: _ids,
+    ...rest
+  } = authorization;
+  return rest;
+};
+
 export const ProjectMemoryCaptureCheckpointFileSchema = Schema.Struct({
   path: Schema.String,
   previousPath: Schema.optionalKey(Schema.String),
@@ -97,12 +139,32 @@ export const ProjectMemoryCaptureScopeEvidenceSchema = Schema.Struct({
 });
 export type ProjectMemoryCaptureScopeEvidence = typeof ProjectMemoryCaptureScopeEvidenceSchema.Type;
 
+/** The route an attempt was authorized for, kept with the task so a retry is held to it. */
+export const ProjectMemoryCaptureExtractionRouteSchema = Schema.Struct({
+  modelSelection: ModelSelection,
+  route: Schema.Union([
+    Schema.Struct({
+      kind: Schema.Literal("http"),
+      instanceId: ProviderInstanceId,
+      generatorKind: TextGeneratorKind,
+      baseUrl: Schema.String,
+      includesConversationSummary: Schema.Boolean,
+    }),
+    Schema.Struct({ kind: Schema.Literal("provider"), instanceId: ProviderInstanceId }),
+  ]),
+  allowConversationSummary: Schema.Boolean,
+});
+export type ProjectMemoryCaptureExtractionRoute =
+  typeof ProjectMemoryCaptureExtractionRouteSchema.Type;
+
 export const ProjectMemoryCaptureEvidencePayloadSchema = Schema.Struct({
   version: Schema.Literal(1),
   primaryScopeId: Schema.String,
   primaryBaselineRef: Schema.NullOr(Schema.String),
   primaryEndRef: Schema.NullOr(Schema.String),
   scopes: Schema.Array(ProjectMemoryCaptureScopeEvidenceSchema),
+  // Absent on tasks claimed before routes were pinned, which pin on their next claim.
+  extractionRoute: Schema.optionalKey(ProjectMemoryCaptureExtractionRouteSchema),
 });
 export type ProjectMemoryCaptureEvidencePayload =
   typeof ProjectMemoryCaptureEvidencePayloadSchema.Type;
@@ -125,6 +187,8 @@ export interface ProjectMemoryCaptureTaskRecord {
   readonly providerDriver: string | null;
   readonly providerInstanceId: ProviderInstanceId | null;
   readonly evidence: ProjectMemoryCaptureEvidencePayload | null;
+  /** The stored evidence holds a route this server cannot read. It is held to that, not re-pinned. */
+  readonly routeUnreadable: boolean;
   readonly explicitNoteIds: ReadonlyArray<string>;
   readonly status: ProjectMemoryCaptureQueueStatus;
   readonly attempts: number;
@@ -158,6 +222,18 @@ interface CaptureQueueRow {
   readonly updated_at: string;
 }
 
+/** Whether stored evidence carries a route at all, readably or not. Only evidence that never held
+ * one may be pinned afresh: a route that no longer decodes must not pass for a task that had none. */
+function storedEvidenceHoldsRoute(stored: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stored);
+  } catch {
+    return true;
+  }
+  return typeof parsed !== "object" || parsed === null || Object.hasOwn(parsed, "extractionRoute");
+}
+
 function rowToTask(row: CaptureQueueRow): ProjectMemoryCaptureTaskRecord {
   let explicitNoteIds: ReadonlyArray<string> = [];
   try {
@@ -178,6 +254,8 @@ function rowToTask(row: CaptureQueueRow): ProjectMemoryCaptureTaskRecord {
     providerInstanceId:
       row.provider_instance_id === null ? null : ProviderInstanceId.make(row.provider_instance_id),
     evidence: Option.getOrNull(decodedEvidence),
+    routeUnreadable:
+      Option.isNone(decodedEvidence) && storedEvidenceHoldsRoute(row.checkpoint_evidence_json),
     explicitNoteIds,
     status: row.status,
     attempts: Number(row.attempts),
@@ -290,6 +368,13 @@ const makeSignal = Effect.gen(function* () {
 
 export const layerSignal = Layer.effect(ProjectMemoryCaptureSignal, makeSignal);
 
+function blockedCaptureReason(
+  reason: ProjectMemoryAccessDenialReason,
+): ProjectMemoryCaptureStateReason | undefined {
+  if (reason === "mode_off" || reason === "mode_read_only") return undefined;
+  return reason === "unauthorized_route" ? "unauthorized_route" : "blocked";
+}
+
 function boundErrorText(message: string): string {
   const trimmed = message.replace(/\s+/g, " ").trim();
   if (trimmed.length <= MAX_STORED_ERROR_CHARS) return trimmed;
@@ -302,6 +387,8 @@ function resolveWorkerExtractionRoute(input: {
   readonly options: ProjectMemoryCaptureWorkerOptions;
 }): {
   readonly modelSelection: ModelSelection;
+  /** The route as it is in this read. The extraction and the send check against it, not afresh. */
+  readonly route: ProjectMemoryExtractionRoute;
   readonly authorization: ProjectMemoryExtractor.ProjectMemoryExtractionRouteAuthorization;
   readonly includeConversationSummary: boolean;
 } {
@@ -313,9 +400,11 @@ function resolveWorkerExtractionRoute(input: {
       : input.settings.textGenerationModelSelection;
   const resolvedSelection = resolved.settings.textGenerationModelSelection;
 
+  const route = projectMemoryExtractionRouteFor(input.settings, resolvedSelection.instanceId);
   if (input.options.extractionAuthorization !== undefined) {
     return {
       modelSelection: resolvedSelection,
+      route,
       authorization: input.options.extractionAuthorization,
       includeConversationSummary: input.options.includeConversationSummary === true,
     };
@@ -325,8 +414,7 @@ function resolveWorkerExtractionRoute(input: {
   const isSameOriginAsRun =
     input.task.providerInstanceId !== null &&
     input.task.providerInstanceId === resolvedSelection.instanceId;
-  const isHttpGenerator =
-    textGeneratorForSelection(input.settings, resolvedSelection.instanceId) !== undefined;
+  const httpGenerator = textGeneratorForSelection(input.settings, resolvedSelection.instanceId);
 
   // Never silently authorize cross-account fallback or HTTP endpoints for conversation text.
   if (usedSilentFallback && !isSameOriginAsRun) {
@@ -337,20 +425,39 @@ function resolveWorkerExtractionRoute(input: {
         : [explicitSelection.instanceId];
     return {
       modelSelection: resolvedSelection,
+      route,
       authorization: { allowedProviderInstanceIds: allowedIds },
       includeConversationSummary: false,
     };
   }
 
+  // An HTTP generator is open only by a grant for what the generator is now, and only as the
+  // explicit choice; a fallback onto it never gains HTTP access.
+  const grant =
+    httpGenerator === undefined
+      ? undefined
+      : getProjectMemoryHttpGrant(
+          input.settings.projectMemoryHttpGrants,
+          resolvedSelection.instanceId,
+        );
+  const httpAuthorized =
+    httpGenerator !== undefined &&
+    httpGenerator.enabled &&
+    !usedSilentFallback &&
+    grant !== undefined &&
+    projectMemoryHttpGrantMatches(grant, httpGenerator);
   const allowSummary =
-    !isHttpGenerator &&
-    (input.options.includeConversationSummary !== undefined
-      ? input.options.includeConversationSummary
-      : true);
+    httpGenerator === undefined
+      ? (input.options.includeConversationSummary ?? true)
+      : httpAuthorized &&
+        grant?.includeConversationSummary === true &&
+        input.options.includeConversationSummary !== false;
   return {
     modelSelection: resolvedSelection,
+    route,
     authorization: {
       allowedProviderInstanceIds: [resolvedSelection.instanceId],
+      ...(httpAuthorized ? { allowHttpTextGenerators: true } : {}),
       ...(allowSummary
         ? {
             allowConversationSummary: true,
@@ -546,17 +653,43 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
       );
       return;
     }
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
-    yield* cancelPendingRunNotes(
-      task.environmentId,
-      task.projectId,
-      task.threadId,
-      task.runId,
-      nowIso,
-    ).pipe(retryWhileLocked);
+    // Isolation ends the notes with the task. A refused route leaves them pending for the run
+    // they belong to: nothing was sent, and granting the route later opens only new runs.
+    if (reason !== "unauthorized_route") {
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      yield* cancelPendingRunNotes(
+        task.environmentId,
+        task.projectId,
+        task.threadId,
+        task.runId,
+        nowIso,
+      ).pipe(retryWhileLocked);
+    }
     yield* settleTask(task, "cancelled", `Project memory capture blocked (${reason}).`).pipe(
       retryWhileLocked,
     );
+  });
+
+  // The route is kept in the evidence the task already carries, so a retry, or a process that
+  // restarted mid-attempt, is held to it without a schema change. False when the task was
+  // reclaimed or removed meanwhile: this attempt no longer speaks for it.
+  const pinExtractionRoute = Effect.fnUntraced(function* (
+    task: ProjectMemoryCaptureTaskRecord,
+    extractionRoute: ProjectMemoryCaptureExtractionRoute,
+  ) {
+    const rows = yield* sql<{ readonly task_id: string }>`
+      UPDATE project_memory_capture_queue
+      SET checkpoint_evidence_json = ${encodeEvidenceJson({
+        ...(task.evidence ?? EMPTY_CAPTURE_EVIDENCE),
+        extractionRoute,
+      })}
+      WHERE environment_id = ${task.environmentId}
+        AND task_id = ${task.taskId}
+        AND status = 'running'
+        AND attempts = ${task.attempts}
+      RETURNING task_id
+    `;
+    return rows.length > 0;
   });
 
   const claimNextTask = Effect.fnUntraced(function* (environmentId: EnvironmentId) {
@@ -674,23 +807,62 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
     let extractionAuthorization = options.extractionAuthorization;
     let includeConversationSummary = options.includeConversationSummary;
     let pinnedModelSelection: ModelSelection | undefined;
-    if (serverSettings !== undefined) {
+    let pinnedRoute: ProjectMemoryExtractionRoute | undefined;
+    // A retry finds the route its first attempt was held to, and is refused if that is no
+    // longer where the settings would send it, rather than following the change. Evidence that
+    // holds a route no longer readable is refused the same way, not taken for a task that had none.
+    const pinned = task.evidence?.extractionRoute;
+    let routeRefused = task.routeUnreadable;
+    if (!routeRefused && serverSettings !== undefined) {
       const settingsResult = yield* serverSettings.getSettings.pipe(Effect.result);
-      if (Result.isSuccess(settingsResult)) {
-        const route = resolveWorkerExtractionRoute({
-          settings: settingsResult.success,
-          task,
-          options,
-        });
+      if (Result.isFailure(settingsResult)) {
+        // No settings read means nothing to check a route against, so nothing is sent this attempt.
+        yield* retryOrFailTask(task, SETTINGS_UNREADABLE_ERROR);
+        return;
+      }
+      const route = resolveWorkerExtractionRoute({
+        settings: settingsResult.success,
+        task,
+        options,
+      });
+      if (pinned === undefined) {
+        const recorded = yield* pinExtractionRoute(task, {
+          modelSelection: route.modelSelection,
+          route: route.route,
+          allowConversationSummary: route.includeConversationSummary,
+        }).pipe(retryWhileLocked);
+        if (!recorded) return;
         pinnedModelSelection = route.modelSelection;
+        pinnedRoute = route.route;
         extractionAuthorization = route.authorization;
         includeConversationSummary = route.includeConversationSummary;
+      } else if (!sameExtractionRoute(pinned.route, route.route)) {
+        routeRefused = true;
+      } else {
+        // A later attempt may only narrow: the grant can take back excerpts, never add them.
+        includeConversationSummary =
+          pinned.allowConversationSummary && route.includeConversationSummary;
+        if (pinned.allowConversationSummary && !includeConversationSummary) {
+          // Written back at once, so no later attempt reads the pin as still allowing them.
+          const recorded = yield* pinExtractionRoute(task, {
+            ...pinned,
+            allowConversationSummary: false,
+          }).pipe(retryWhileLocked);
+          if (!recorded) return;
+        }
+        pinnedModelSelection = pinned.modelSelection;
+        pinnedRoute = pinned.route;
+        extractionAuthorization = includeConversationSummary
+          ? route.authorization
+          : withoutConversationSummary(route.authorization);
       }
     }
 
     let captureStartedPublished = false;
     let terminalEventPublished = false;
     let fallbackOutcome: ProjectMemoryCaptureFinishedOutcome = "failed";
+    // A fixed reason only: the stored error text can quote a model or an API, and never leaves here.
+    let fallbackReason: ProjectMemoryCaptureStateReason | undefined;
 
     const publishCaptureFinishedIfNeeded = Effect.suspend(() => {
       if (!captureStartedPublished || terminalEventPublished) {
@@ -706,6 +878,7 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
             runId: task.runId,
             outcome: fallbackOutcome,
             finishedAt: DateTime.formatIso(now),
+            ...(fallbackReason === undefined ? {} : { reason: fallbackReason }),
           }),
         ),
         Effect.ignore,
@@ -723,6 +896,17 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
         startedAt,
       });
 
+      if (routeRefused) {
+        fallbackOutcome = "cancelled";
+        fallbackReason = "unauthorized_route";
+        yield* settleTask(
+          task,
+          "cancelled",
+          "Project memory capture blocked (unauthorized_route).",
+        ).pipe(retryWhileLocked);
+        return;
+      }
+
       for (let recompute = 0; recompute <= maxCasRecomputes; recompute++) {
         const extractResult = yield* extractor
           .extractForRun({
@@ -732,6 +916,7 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
             runId: task.runId,
             ...checkpointArgs,
             ...(pinnedModelSelection === undefined ? {} : { modelSelection: pinnedModelSelection }),
+            ...(pinnedRoute === undefined ? {} : { expectedRoute: pinnedRoute }),
             ...(extractionAuthorization === undefined
               ? {}
               : { authorization: extractionAuthorization }),
@@ -747,17 +932,21 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
                 err.denialReason ?? (err.code === "mode_disabled" ? "mode_off" : "unknown_project");
               fallbackOutcome =
                 reason === "mode_off" || reason === "mode_read_only" ? "skipped" : "cancelled";
+              fallbackReason = blockedCaptureReason(reason);
               yield* settleBlockedAccess(task, reason);
             } else if (err.code === "storage_error" || err.code === "unavailable") {
               fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+              fallbackReason = "failed";
               yield* retryOrFailTask(task, err.message);
             } else {
               fallbackOutcome = "failed";
+              fallbackReason = "failed";
               yield* settleTask(task, "failed", err.message).pipe(retryWhileLocked);
             }
             return;
           }
           if (isProjectMemoryExtractionError(err)) {
+            fallbackReason = "failed";
             if (err.retryable) {
               fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
               yield* retryOrFailTask(task, err.message);
@@ -768,12 +957,14 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
             return;
           }
           fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+          fallbackReason = "failed";
           yield* retryOrFailTask(task, String(err));
           return;
         }
 
         if (Option.isNone(extractResult.success)) {
           fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+          fallbackReason = "timeout";
           yield* retryOrFailTask(
             task,
             `Project memory extraction exceeded ${Duration.format(Duration.fromInputUnsafe(extractionDeadline))} deadline.`,
@@ -812,6 +1003,7 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
           const reason = postAccess.access.reason ?? "unknown_project";
           fallbackOutcome =
             reason === "mode_off" || reason === "mode_read_only" ? "skipped" : "cancelled";
+          fallbackReason = blockedCaptureReason(reason);
           yield* settleBlockedAccess(task, reason);
           return;
         }
@@ -872,6 +1064,7 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
             });
           } else if (committed.outcome === "rollback_pending") {
             fallbackOutcome = "retrying";
+            fallbackReason = "failed";
             return;
           } else {
             fallbackOutcome = committed.outcome === "applied" ? "skipped" : committed.outcome;
@@ -886,6 +1079,7 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
             continue;
           }
           fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+          fallbackReason = "failed";
           yield* retryOrFailTask(task, commitErr.message);
           return;
         }
@@ -900,15 +1094,18 @@ const makeWithOptions = Effect.fn("ProjectMemoryCaptureWorker.makeWithOptions")(
             (commitErr.code === "mode_disabled" ? "mode_off" : "unknown_project");
           fallbackOutcome =
             reason === "mode_off" || reason === "mode_read_only" ? "skipped" : "cancelled";
+          fallbackReason = blockedCaptureReason(reason);
           yield* settleBlockedAccess(task, reason);
           return;
         }
         if (commitErr.code === "storage_error" || commitErr.code === "unavailable") {
           fallbackOutcome = task.attempts < maxAttempts ? "retrying" : "failed";
+          fallbackReason = "failed";
           yield* retryOrFailTask(task, commitErr.message);
           return;
         }
         fallbackOutcome = "failed";
+        fallbackReason = "failed";
         yield* settleTask(task, "failed", commitErr.message).pipe(retryWhileLocked);
         return;
       }

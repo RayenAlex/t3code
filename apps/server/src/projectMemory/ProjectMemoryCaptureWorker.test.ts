@@ -6,6 +6,7 @@ import {
   CheckpointRef,
   CheckpointScopeId,
   CommandId,
+  type EnvironmentId,
   EventId,
   GuestShareId,
   MessageId,
@@ -19,6 +20,7 @@ import {
 import {
   DEFAULT_SERVER_SETTINGS,
   type ServerSettings as ServerSettingsShape,
+  ServerSettingsError,
 } from "@t3tools/contracts/settings";
 import { DEFAULT_TEXT_GENERATION_MODEL } from "@t3tools/contracts/model";
 import type {
@@ -68,6 +70,13 @@ import * as RepositoryIdentityResolver from "../project/RepositoryIdentityResolv
 import * as ProviderInstanceRegistry from "../provider/ProviderInstanceRegistry.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
+import * as TextGenerators from "../textGeneration/TextGenerators.ts";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as TestSourceControlHost from "@t3tools/source-control-testing/TestSourceControlHost";
+import * as VcsDriverRegistry from "../vcs/VcsDriverRegistry.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
+import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
+import * as SourceControlProviderRegistry from "../sourceControl/SourceControlProviderRegistry.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
 import * as ProjectMemoryAccessPolicy from "./ProjectMemoryAccessPolicy.ts";
 import * as ProjectMemoryCaptureWorker from "./ProjectMemoryCaptureWorker.ts";
@@ -77,6 +86,15 @@ import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 type CheckpointFile = OrchestrationV2Checkpoint["files"][number];
 
 const NOW = "2026-12-05T10:00:00.000Z";
+const unusedTextGeneration = {
+  generateCommitMessage: () => Effect.die("unused"),
+  generatePrContent: () => Effect.die("unused"),
+  generateBranchName: () => Effect.die("unused"),
+  generateThreadTitle: () => Effect.die("unused"),
+  generateReviewGuide: () => Effect.die("unused"),
+  generateTranscriptionPostProcessing: () => Effect.die("unused"),
+};
+
 const CODEX_INSTANCE = ProviderInstanceId.make("codex");
 const CODEX_DRIVER = ProviderDriverKind.make("codex");
 const MODEL_SELECTION = {
@@ -192,6 +210,14 @@ function makeCaptureWorkerHarness(options?: {
   }) => Effect.Effect<OrchestrationV2Checkpoint>;
   readonly executeForegroundEffect?: EffectWorker.OrchestrationEffectExecutorV2Shape["execute"];
   readonly onAfterCommitCapture?: () => Effect.Effect<void>;
+  /** Given, extraction reaches text generators through the real services over this fetch. */
+  readonly httpFetch?: typeof fetch;
+  /** Replaces the settings service, for a test that needs its reads to do something. */
+  readonly settingsService?: Layer.Layer<
+    ServerSettings.ServerSettingsService,
+    ServerSettingsError,
+    never
+  >;
 }) {
   const layerPlatform = Layer.mergeAll(
     NodeServices.layer,
@@ -205,10 +231,10 @@ function makeCaptureWorkerHarness(options?: {
   const layerPersistence = SqlitePersistence.layerMemory.pipe(
     Layer.provideMerge(layerServerConfig),
   );
-  const layerSettings = ServerSettings.layerTest({
-    projectMemoryMode: "auto",
-    ...options?.settings,
-  }).pipe(Layer.provideMerge(layerServerConfig), Layer.provideMerge(layerPersistence));
+  const layerSettings = (
+    options?.settingsService ??
+    ServerSettings.layerTest({ projectMemoryMode: "auto", ...options?.settings })
+  ).pipe(Layer.provideMerge(layerServerConfig), Layer.provideMerge(layerPersistence));
 
   const layerProjectDeps = Layer.mergeAll(
     Layer.succeed(WorkspacePaths.WorkspacePaths, {
@@ -291,9 +317,43 @@ function makeCaptureWorkerHarness(options?: {
       Effect.succeed(id === CODEX_INSTANCE ? (providerInstance as never) : undefined),
   });
 
-  const layerTextGeneration = Layer.mock(TextGeneration.TextGeneration)({
-    extractProjectMemory: options?.extractProjectMemory ?? (() => Effect.succeed({ entries: [] })),
-  });
+  const layerTextGeneration: Layer.Layer<TextGeneration.TextGeneration> =
+    options?.httpFetch === undefined
+      ? Layer.succeed(TextGeneration.TextGeneration, {
+          ...unusedTextGeneration,
+          extractProjectMemory:
+            options?.extractProjectMemory ?? (() => Effect.succeed({ entries: [] })),
+        })
+      : // The real services, so an API's reply travels the whole way to what gets stored.
+        Layer.effect(TextGeneration.TextGeneration, TextGeneration.make).pipe(
+          Layer.provide(
+            TextGenerators.layer.pipe(
+              Layer.provide(
+                FetchHttpClient.layer.pipe(
+                  Layer.provide(Layer.succeed(FetchHttpClient.Fetch, options.httpFetch)),
+                ),
+              ),
+            ),
+          ),
+          Layer.provide(ProviderInstallationGate.layer),
+          Layer.provide(
+            Layer.effect(
+              SourceControlProviderRegistry.SourceControlProviderRegistry,
+              SourceControlProviderRegistry.makeWithProviders([]),
+            ).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  VcsDriverRegistry.layer.pipe(Layer.provide(VcsProcess.layer)),
+                  TestSourceControlHost.layer(),
+                ),
+              ),
+              Layer.provide(layerServerConfig),
+            ),
+          ),
+          Layer.provide(layerRegistry),
+          Layer.provide(layerSettings),
+          Layer.orDie,
+        );
 
   const layerExtractor = ProjectMemoryExtractor.layer.pipe(
     Layer.provideMerge(Layer.mergeAll(layerRegistry, layerTextGeneration)),
@@ -2542,6 +2602,10 @@ it.effect(
 
         assert.equal(yield* worker.drain(), 1);
         assert.lengthOf(capturedInputs, 1);
+        assert.deepEqual(capturedInputs[0]?.expectedRoute, {
+          kind: "provider",
+          instanceId: CODEX_INSTANCE,
+        });
         assert.isAbove(capturedInputs[0]?.conversationHighlights?.length ?? 0, 0);
         assert.include(
           capturedInputs[0]?.conversationHighlights?.[0]?.summary ?? "",
@@ -2652,4 +2716,946 @@ it.effect(
         }
       }).pipe(Effect.provide(fallbackLayer));
     }),
+);
+
+const GATEWAY = ProviderInstanceId.make("team-gateway");
+const GATEWAY_ROUTE = {
+  kind: "openaiCompatible" as const,
+  baseUrl: "https://gateway.example/team-a/v1",
+};
+const gatewayGrant = (overrides: object = {}) => ({
+  ...GATEWAY_ROUTE,
+  includeConversationSummary: false,
+  ...overrides,
+});
+const gatewaySettings = (grants?: Record<string, ReturnType<typeof gatewayGrant>>) => ({
+  textGenerationModelSelection: { instanceId: GATEWAY, model: "group/memory" },
+  textGenerators: { [GATEWAY]: { ...GATEWAY_ROUTE, apiKey: "gateway-key", enabled: true } },
+  ...(grants === undefined ? {} : { projectMemoryHttpGrants: grants }),
+});
+const NOTE = {
+  category: "LESSONS" as const,
+  title: "Signing keys rotate before deploys",
+  body: "Rotate the signing key first, then roll the deploy, or sessions drop.",
+  tags: [],
+  files: [],
+};
+const enqueueHttpCapture = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly threadId: ThreadId;
+    readonly runId: RunId;
+    readonly noteId: string;
+    readonly createdAt: string;
+  },
+) =>
+  sql.withTransaction(
+    ProjectMemoryCaptureWorker.enqueueProjectMemoryCaptureInTx(sql, {
+      environmentId: input.environmentId,
+      projectId: input.projectId,
+      threadId: input.threadId,
+      runId: input.runId,
+      attemptId: null,
+      runOrdinal: 1,
+      providerDriver: "codex",
+      providerInstanceId: CODEX_INSTANCE,
+      evidence: {
+        version: 1,
+        primaryScopeId: `scope:${input.threadId}`,
+        primaryBaselineRef: null,
+        primaryEndRef: null,
+        scopes: [],
+      },
+      explicitNoteIds: [input.noteId],
+      createdAt: input.createdAt,
+    }),
+  );
+const captureFinished = (
+  memory: ProjectMemoryService.ProjectMemoryService["Service"],
+  projectId: ProjectId,
+  threadId: ThreadId,
+) =>
+  memory.subscribeEvents({ projectId, threadId }).pipe(
+    Stream.filter((event) => event.type === "capture_finished"),
+    Stream.take(1),
+    Stream.runCollect,
+    Effect.forkChild({ startImmediately: true }),
+  );
+
+it.effect(
+  "an ungranted HTTP generator cancels the capture but keeps its notes pending, and a later grant replays nothing",
+  () =>
+    Effect.gen(function* () {
+      const inputs: Array<TextGeneration.ProjectMemoryExtractionInput> = [];
+      const layer = makeCaptureWorkerHarness({
+        settings: gatewaySettings(),
+        extractProjectMemory: (input) =>
+          Effect.sync(() => {
+            inputs.push(input);
+            return { entries: [] };
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const envId = yield* memory.resolveEnvironmentId();
+        const projectId = ProjectId.make("project:http-ungranted");
+        const threadId = ThreadId.make("thread:http-ungranted");
+        const runId = RunId.make("run:http-ungranted");
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+
+        yield* seedCaptureScenario({ projectId, threadId, runId });
+        const note = yield* memory.recordNote({ projectId, threadId, runId, ...NOTE });
+        const finished = yield* captureFinished(memory, projectId, threadId);
+        yield* enqueueHttpCapture(sql, {
+          environmentId: envId,
+          projectId,
+          threadId,
+          runId,
+          noteId: note.noteId,
+          createdAt: nowIso,
+        });
+
+        assert.equal(yield* worker.drain(), 1);
+        assert.lengthOf(inputs, 0);
+        const taskId = ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId);
+        const task = yield* worker.getTask({ taskId });
+        assert.isTrue(Option.isSome(task));
+        if (Option.isSome(task)) {
+          assert.equal(task.value.status, "cancelled");
+          assert.include(task.value.lastError ?? "", "(unauthorized_route)");
+        }
+        const [event] = yield* Fiber.join(finished);
+        assert.equal(event?.type, "capture_finished");
+        if (event?.type === "capture_finished") {
+          assert.equal(event.outcome, "cancelled");
+          assert.equal(event.reason, "unauthorized_route");
+        }
+        const [kept] = yield* memory.listNotes({ projectId, threadId });
+        assert.equal(kept?.status, "pending");
+        assert.equal(kept?.runId, runId);
+
+        // Granted weeks later: the old task stays settled, and its note stays with its run.
+        yield* TestClock.adjust("30 days");
+        const settings = yield* ServerSettings.ServerSettingsService;
+        yield* settings.updateSettings({
+          projectMemoryHttpGrants: { [GATEWAY]: gatewayGrant() },
+        });
+        assert.equal(yield* worker.drain(), 0);
+        assert.lengthOf(inputs, 0);
+        const settled = yield* worker.getTask({ taskId });
+        assert.equal(Option.getOrUndefined(settled)?.status, "cancelled");
+        const [stillKept] = yield* memory.listNotes({ projectId, threadId });
+        assert.equal(stillKept?.status, "pending");
+        assert.equal(stillKept?.runId, runId);
+
+        // The next run of the thread is authorized, and takes only its own and run-less notes.
+        const nextRunId = RunId.make("run:http-granted");
+        // A later run of the same thread, written straight to its projection.
+        yield* sql`
+          INSERT INTO orchestration_v2_projection_runs (
+            run_id, thread_id, ordinal, provider, provider_thread_id, status,
+            requested_at, completed_at, provider_instance_id, payload_json
+          )
+          VALUES (
+            ${nextRunId}, ${threadId}, 2, 'codex', NULL, 'completed',
+            ${nowIso}, ${nowIso}, ${CODEX_INSTANCE}, '{}'
+          )
+        `;
+        const nextNote = yield* memory.recordNote({
+          projectId,
+          threadId,
+          runId: nextRunId,
+          ...NOTE,
+          title: "A later note of its own",
+        });
+        yield* enqueueHttpCapture(sql, {
+          environmentId: envId,
+          projectId,
+          threadId,
+          runId: nextRunId,
+          noteId: nextNote.noteId,
+          createdAt: nowIso,
+        });
+        assert.equal(yield* worker.drain(), 1);
+        assert.lengthOf(inputs, 1);
+        assert.deepEqual(
+          inputs[0]?.explicitNotes.map((entry) => entry.noteId),
+          [nextNote.noteId],
+        );
+        // The worker hands the extractor the route as its own read saw it.
+        assert.deepEqual(inputs[0]?.expectedRoute, {
+          kind: "http",
+          instanceId: GATEWAY,
+          generatorKind: "openaiCompatible",
+          baseUrl: GATEWAY_ROUTE.baseUrl,
+          includesConversationSummary: false,
+        });
+        const notes = yield* memory.listNotes({ projectId, threadId });
+        assert.equal(notes.find((entry) => entry.noteId === note.noteId)?.status, "pending");
+        assert.equal(notes.find((entry) => entry.noteId === note.noteId)?.runId, runId);
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect(
+  "isolation cancels the capture and its notes alike, even for a granted HTTP generator",
+  () =>
+    Effect.gen(function* () {
+      const layer = makeCaptureWorkerHarness({
+        settings: gatewaySettings({ [GATEWAY]: gatewayGrant() }),
+        extractProjectMemory: () => Effect.die("an isolated thread must never reach extraction"),
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const serverConfig = yield* ServerConfig.ServerConfig;
+        const path = yield* Path.Path;
+        const envId = yield* memory.resolveEnvironmentId();
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        const scenarios: ReadonlyArray<{
+          readonly name: string;
+          readonly reason: string;
+          readonly workspaceRoot?: string;
+          readonly threadPayloadOverrides?: Parameters<
+            typeof seedCaptureScenario
+          >[0]["threadPayloadOverrides"];
+          readonly webhookMessage?: boolean;
+        }> = [
+          {
+            name: "guest",
+            reason: "guest_share",
+            threadPayloadOverrides: {
+              guestShare: {
+                id: GuestShareId.make("guest:http-1"),
+                host: "share.t3.codes",
+                createdAt: NOW,
+                expiresAt: "2026-12-06T10:00:00.000Z",
+                guestName: null,
+                messages: [],
+              },
+            },
+          },
+          {
+            name: "link",
+            reason: "link_origin",
+            threadPayloadOverrides: {
+              linkOrigin: { sessionId: "link-session-1", label: "Remote agent link" },
+            },
+          },
+          { name: "webhook", reason: "external_webhook", webhookMessage: true },
+          {
+            name: "scratch",
+            reason: "scratch_project",
+            workspaceRoot: scratchFolderRoot(serverConfig.baseDir, path),
+          },
+        ];
+        for (const scenario of scenarios) {
+          const projectId = ProjectId.make(`project:http-isolated-${scenario.name}`);
+          const threadId = ThreadId.make(`thread:http-isolated-${scenario.name}`);
+          const runId = RunId.make(`run:http-isolated-${scenario.name}`);
+          yield* seedCaptureScenario({
+            projectId,
+            threadId,
+            runId,
+            ...(scenario.workspaceRoot === undefined
+              ? {}
+              : { workspaceRoot: scenario.workspaceRoot }),
+            ...(scenario.threadPayloadOverrides === undefined
+              ? {}
+              : { threadPayloadOverrides: scenario.threadPayloadOverrides }),
+          });
+          if (scenario.webhookMessage) {
+            yield* sql`
+              INSERT INTO orchestration_v2_projection_messages (
+                message_id, thread_id, run_id, node_id, role, streaming,
+                created_at, updated_at, payload_json
+              )
+              VALUES (
+                'scheduled-task-message:task-1:webhook:1', ${threadId}, ${runId},
+                ${`node:${runId}`}, 'user', 0, ${NOW}, ${NOW}, '{}'
+              )
+            `;
+          }
+          // The note predates the isolation; the service itself refuses to add one now.
+          const noteId = `note:http-isolated-${scenario.name}`;
+          yield* sql`
+            INSERT INTO project_memory_notes (
+              environment_id, note_id, project_id, thread_id, run_id, category, title, body,
+              tags_json, files_json, status, pinned, created_at, updated_at
+            )
+            VALUES (
+              ${envId}, ${noteId}, ${projectId}, ${threadId}, ${runId}, ${NOTE.category},
+              ${NOTE.title}, ${NOTE.body}, '[]', '[]', 'pending', 0, ${nowIso}, ${nowIso}
+            )
+          `;
+          yield* enqueueHttpCapture(sql, {
+            environmentId: envId,
+            projectId,
+            threadId,
+            runId,
+            noteId,
+            createdAt: nowIso,
+          });
+          assert.equal(yield* worker.drain(), 1, scenario.name);
+          const task = yield* worker.getTask({
+            taskId: ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId),
+          });
+          assert.isTrue(Option.isSome(task), scenario.name);
+          if (Option.isSome(task)) {
+            assert.equal(task.value.status, "cancelled", scenario.name);
+            assert.include(task.value.lastError ?? "", `(${scenario.reason})`);
+          }
+          const cancelled = yield* sql<{ readonly status: string }>`
+            SELECT status FROM project_memory_notes WHERE note_id = ${noteId}
+          `;
+          assert.equal(cancelled[0]?.status, "cancelled", scenario.name);
+        }
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+it.effect("the extraction deadline is 90 seconds: nothing at 46, a named timeout past it", () =>
+  Effect.gen(function* () {
+    const started = yield* Deferred.make<void>();
+    const layer = makeCaptureWorkerHarness({
+      settings: gatewaySettings({ [GATEWAY]: gatewayGrant() }),
+      extractProjectMemory: () =>
+        Deferred.succeed(started, void 0).pipe(Effect.ignore, Effect.andThen(Effect.never)),
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const envId = yield* memory.resolveEnvironmentId();
+      const projectId = ProjectId.make("project:deadline-90");
+      const threadId = ThreadId.make("thread:deadline-90");
+      const runId = RunId.make("run:deadline-90");
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      yield* seedCaptureScenario({ projectId, threadId, runId });
+      const note = yield* memory.recordNote({ projectId, threadId, runId, ...NOTE });
+      yield* enqueueHttpCapture(sql, {
+        environmentId: envId,
+        projectId,
+        threadId,
+        runId,
+        noteId: note.noteId,
+        createdAt: nowIso,
+      });
+      const finished = yield* captureFinished(memory, projectId, threadId);
+      const taskId = ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId);
+
+      const attempt = yield* worker.runOnce.pipe(Effect.forkChild);
+      yield* Deferred.await(started);
+      yield* TestClock.adjust("46 seconds");
+      assert.equal(Option.getOrUndefined(yield* worker.getTask({ taskId }))?.status, "running");
+
+      yield* TestClock.adjust("45 seconds");
+      assert.isTrue(yield* Fiber.join(attempt));
+      const after = Option.getOrUndefined(yield* worker.getTask({ taskId }));
+      assert.equal(after?.status, "pending");
+      assert.match(after?.lastError ?? "", /exceeded 1m 30s deadline/);
+      const [event] = yield* Fiber.join(finished);
+      if (event?.type === "capture_finished") {
+        assert.equal(event.outcome, "retrying");
+        assert.equal(event.reason, "timeout");
+      }
+      // A timeout is not a failed run yet: the note waits for the retry.
+      const [waiting] = yield* memory.listNotes({ projectId, threadId });
+      assert.equal(waiting?.status, "pending");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect(
+  "an API's error text, and any form of the key in it, never reaches the queue or events",
+  () =>
+    Effect.gen(function* () {
+      const encoded = encodeURIComponent("gateway-key");
+      const prefix = "gateway-ke";
+      const layer = makeCaptureWorkerHarness({
+        settings: gatewaySettings({ [GATEWAY]: gatewayGrant() }),
+        httpFetch: async () =>
+          Response.json(
+            {
+              error: { message: `Incorrect API key provided: ${encoded} (looked like ${prefix})` },
+            },
+            { status: 401 },
+          ),
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const envId = yield* memory.resolveEnvironmentId();
+        const projectId = ProjectId.make("project:http-echo");
+        const threadId = ThreadId.make("thread:http-echo");
+        const runId = RunId.make("run:http-echo");
+        const nowIso = DateTime.formatIso(yield* DateTime.now);
+        yield* seedCaptureScenario({ projectId, threadId, runId });
+        const note = yield* memory.recordNote({ projectId, threadId, runId, ...NOTE });
+        yield* enqueueHttpCapture(sql, {
+          environmentId: envId,
+          projectId,
+          threadId,
+          runId,
+          noteId: note.noteId,
+          createdAt: nowIso,
+        });
+        const events = yield* memory.subscribeEvents({ projectId, threadId }).pipe(
+          Stream.filter((event) => event.type !== "revision_changed"),
+          Stream.take(2),
+          Stream.runCollect,
+          Effect.forkChild({ startImmediately: true }),
+        );
+
+        assert.equal(yield* worker.drain(), 1);
+        const task = Option.getOrUndefined(
+          yield* worker.getTask({
+            taskId: ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId),
+          }),
+        );
+        assert.equal(task?.status, "failed");
+        assert.include(task?.lastError ?? "", "rejected the API key");
+        const storedAndSent = JSON.stringify([task?.lastError, yield* Fiber.join(events)]);
+        for (const secret of ["gateway-key", encoded, prefix]) {
+          assert.notInclude(storedAndSent, secret);
+        }
+        // A failed model is not a refused route: the note waits for a later run.
+        const [waiting] = yield* memory.listNotes({ projectId, threadId });
+        assert.equal(waiting?.status, "pending");
+      }).pipe(Effect.provide(layer));
+    }),
+);
+
+const EXCERPT_CANARY = "CANARY-4b1d the rotation ran before the deploy window opened";
+const seedCaptureMessage = (
+  sql: SqlClient.SqlClient,
+  input: { readonly threadId: ThreadId; readonly runId: RunId; readonly text: string },
+) => sql`
+  INSERT INTO orchestration_v2_projection_messages (
+    message_id, thread_id, run_id, node_id, role, streaming, created_at, updated_at, payload_json
+  )
+  VALUES (
+    ${`msg:${input.runId}`}, ${input.threadId}, ${input.runId}, ${`node:${input.runId}`}, 'assistant', 0,
+    ${NOW}, ${NOW}, ${JSON.stringify({ id: `msg:${input.runId}`, role: "assistant", text: input.text })}
+  )
+`;
+
+/** The settings service with a hook on each read made after `arm`. Within one attempt the access
+ * check reads first and the worker reads the route second, which is how a test picks its moment. */
+const settingsWithReadHook = (
+  settings: Partial<ServerSettingsShape>,
+  onRead: (ordinal: number) => Effect.Effect<void, ServerSettingsError>,
+) => {
+  let armed: number | undefined;
+  const layer = Layer.effect(
+    ServerSettings.ServerSettingsService,
+    Effect.gen(function* () {
+      const inner = yield* ServerSettings.ServerSettingsService;
+      return ServerSettings.ServerSettingsService.of({
+        ...inner,
+        getSettings: Effect.suspend(() => {
+          if (armed === undefined) return inner.getSettings;
+          const ordinal = armed;
+          armed += 1;
+          return onRead(ordinal).pipe(Effect.andThen(inner.getSettings));
+        }),
+      });
+    }),
+  ).pipe(Layer.provide(ServerSettings.layerTest({ projectMemoryMode: "auto", ...settings })));
+  return { layer, arm: () => void (armed = 0) };
+};
+
+interface RetryScenario {
+  readonly name: string;
+  /** Changes the settings before each attempt after the first. */
+  readonly between: ReadonlyArray<
+    (
+      settings: ServerSettings.ServerSettingsService["Service"],
+    ) => Effect.Effect<unknown, ServerSettingsError>
+  >;
+  /** Attempts, the first included, that end in a retryable failure. */
+  readonly failures?: number;
+  /** Whether the first attempt ends in a retryable failure, or is cut off like a lost process. */
+  readonly lostProcess?: boolean;
+}
+
+const retryScenario = (scenario: RetryScenario) =>
+  Effect.gen(function* () {
+    const inputs: Array<TextGeneration.ProjectMemoryExtractionInput> = [];
+    const lost = yield* Deferred.make<void>();
+    const failures = scenario.failures ?? 1;
+    const layer = makeCaptureWorkerHarness({
+      settings: gatewaySettings({
+        [GATEWAY]: gatewayGrant({ includeConversationSummary: true }),
+      }),
+      workerOptions: { maxAttempts: 3 },
+      extractProjectMemory: (input) =>
+        Effect.suspend(() => {
+          inputs.push(input);
+          if (inputs.length > failures) {
+            return Effect.succeed({
+              entries: [
+                {
+                  category: "LESSONS",
+                  title: NOTE.title,
+                  body: NOTE.body,
+                  tags: [],
+                  files: [],
+                  supersedesEntryId: null,
+                },
+              ],
+            });
+          }
+          return scenario.lostProcess
+            ? Deferred.succeed(lost, void 0).pipe(Effect.ignore, Effect.andThen(Effect.never))
+            : Effect.fail(
+                new TextGenerationError({
+                  operation: "extractProjectMemory",
+                  detail: "Network ECONNRESET while calling the model.",
+                }),
+              );
+        }),
+    });
+    return yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const envId = yield* memory.resolveEnvironmentId();
+      const projectId = ProjectId.make(`project:retry-${scenario.name}`);
+      const threadId = ThreadId.make(`thread:retry-${scenario.name}`);
+      const runId = RunId.make(`run:retry-${scenario.name}`);
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const taskId = ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId);
+      yield* seedCaptureScenario({ projectId, threadId, runId });
+      yield* seedCaptureMessage(sql, { threadId, runId, text: EXCERPT_CANARY });
+      const note = yield* memory.recordNote({ projectId, threadId, runId, ...NOTE });
+      yield* enqueueHttpCapture(sql, {
+        environmentId: envId,
+        projectId,
+        threadId,
+        runId,
+        noteId: note.noteId,
+        createdAt: nowIso,
+      });
+
+      // The first attempt carried excerpts to the first address, and recorded that.
+      if (scenario.lostProcess) {
+        const attempt = yield* worker.runOnce.pipe(Effect.forkChild);
+        yield* Deferred.await(lost);
+        yield* Fiber.interrupt(attempt);
+        yield* worker.reconcileAfterProcessLoss;
+      } else {
+        assert.isTrue(yield* worker.runOnce);
+      }
+      assert.lengthOf(inputs, 1);
+      assert.equal(inputs[0]?.expectedRoute?.kind, "http");
+      if (inputs[0]?.expectedRoute?.kind === "http") {
+        assert.equal(inputs[0].expectedRoute.baseUrl, GATEWAY_ROUTE.baseUrl);
+      }
+      assert.include(inputs[0]?.conversationHighlights?.[0]?.summary ?? "", EXCERPT_CANARY);
+      const pinned = Option.getOrUndefined(yield* worker.getTask({ taskId }))?.evidence
+        ?.extractionRoute;
+      assert.deepEqual(pinned?.route, {
+        kind: "http",
+        instanceId: GATEWAY,
+        generatorKind: "openaiCompatible",
+        baseUrl: GATEWAY_ROUTE.baseUrl,
+        includesConversationSummary: false,
+      });
+      assert.isTrue(pinned?.allowConversationSummary);
+
+      // What each later attempt was sent, and what it left recorded.
+      const attempts: Array<ProjectMemoryCaptureWorker.ProjectMemoryCaptureTaskRecord | undefined> =
+        [];
+      for (const between of scenario.between) {
+        yield* between(yield* ServerSettings.ServerSettingsService);
+        yield* TestClock.adjust("5 seconds");
+        assert.isTrue(yield* worker.runOnce);
+        attempts.push(Option.getOrUndefined(yield* worker.getTask({ taskId })));
+      }
+      const after = attempts.at(-1) ?? Option.getOrUndefined(yield* worker.getTask({ taskId }));
+      const [noteAfter] = yield* memory.listNotes({ projectId, threadId });
+      return { inputs, attempts, after, noteAfter };
+    }).pipe(Effect.provide(layer));
+  });
+
+it.effect("a retry never follows the generator to a new address, however it is granted there", () =>
+  retryScenario({
+    name: "moved",
+    between: [
+      (settings) =>
+        settings.updateSettings({
+          textGenerators: {
+            [GATEWAY]: {
+              ...GATEWAY_ROUTE,
+              baseUrl: "https://gateway.example/team-b/v1",
+              apiKey: "gateway-key",
+              enabled: true,
+            },
+          },
+          projectMemoryHttpGrants: {
+            [GATEWAY]: gatewayGrant({
+              baseUrl: "https://gateway.example/team-b/v1",
+              includeConversationSummary: true,
+            }),
+          },
+        }),
+    ],
+  }).pipe(
+    Effect.flatMap(({ inputs, after, noteAfter }) =>
+      Effect.sync(() => {
+        // The second address is never reached, and the notes stay with their run.
+        assert.lengthOf(inputs, 1);
+        assert.equal(after?.status, "cancelled");
+        assert.include(after?.lastError ?? "", "(unauthorized_route)");
+        assert.equal(after?.attempts, 2);
+        assert.equal(noteAfter?.status, "pending");
+      }),
+    ),
+  ),
+);
+
+it.effect("a retry may lose excerpts but never gain them, and otherwise runs as pinned", () =>
+  retryScenario({
+    name: "narrowed",
+    between: [
+      (settings) =>
+        settings.updateSettings({
+          projectMemoryHttpGrants: {
+            [GATEWAY]: gatewayGrant({ includeConversationSummary: false }),
+          },
+        }),
+    ],
+  }).pipe(
+    Effect.flatMap(({ inputs, after, noteAfter }) =>
+      Effect.sync(() => {
+        assert.lengthOf(inputs, 2);
+        const second = inputs[1];
+        assert.equal(second?.expectedRoute?.kind, "http");
+        if (second?.expectedRoute?.kind === "http") {
+          assert.equal(second.expectedRoute.baseUrl, GATEWAY_ROUTE.baseUrl);
+          assert.isFalse(second.expectedRoute.includesConversationSummary);
+        }
+        assert.deepEqual(second?.conversationHighlights ?? [], []);
+        assert.equal(after?.status, "completed");
+        assert.equal(noteAfter?.status, "consumed");
+      }),
+    ),
+  ),
+);
+
+it.effect("a process that restarts mid-attempt is held to the route recorded before it", () =>
+  retryScenario({
+    name: "restarted",
+    lostProcess: true,
+    between: [
+      (settings) =>
+        settings.updateSettings({
+          textGenerators: {
+            [GATEWAY]: {
+              ...GATEWAY_ROUTE,
+              baseUrl: "https://gateway.example/team-b/v1",
+              apiKey: "gateway-key",
+              enabled: true,
+            },
+          },
+          projectMemoryHttpGrants: {
+            [GATEWAY]: gatewayGrant({ baseUrl: "https://gateway.example/team-b/v1" }),
+          },
+        }),
+    ],
+  }).pipe(
+    Effect.flatMap(({ inputs, after, noteAfter }) =>
+      Effect.sync(() => {
+        assert.lengthOf(inputs, 1);
+        assert.equal(after?.status, "cancelled");
+        assert.include(after?.lastError ?? "", "(unauthorized_route)");
+        assert.equal(noteAfter?.status, "pending");
+      }),
+    ),
+  ),
+);
+
+it.effect(
+  "excerpts taken back stay off for every later attempt, however the grant changes again",
+  () =>
+    retryScenario({
+      name: "kept-narrowed",
+      failures: 2,
+      between: [
+        (settings) =>
+          settings.updateSettings({
+            projectMemoryHttpGrants: {
+              [GATEWAY]: gatewayGrant({ includeConversationSummary: false }),
+            },
+          }),
+        (settings) =>
+          settings.updateSettings({
+            projectMemoryHttpGrants: {
+              [GATEWAY]: gatewayGrant({ includeConversationSummary: true }),
+            },
+          }),
+      ],
+    }).pipe(
+      Effect.flatMap(({ inputs, attempts, after, noteAfter }) =>
+        Effect.sync(() => {
+          const sent = (index: number) => {
+            const input = inputs[index];
+            return input?.expectedRoute?.kind === "http"
+              ? [
+                  input.expectedRoute.includesConversationSummary,
+                  (input.conversationHighlights ?? []).length > 0,
+                ]
+              : null;
+          };
+          assert.deepEqual(sent(0), [true, true]);
+          // Taken back on the second attempt, and written to the record at once.
+          assert.deepEqual(sent(1), [false, false]);
+          assert.isFalse(attempts[0]?.evidence?.extractionRoute?.allowConversationSummary);
+          // Allowed again before the third, which is still held to what was written.
+          assert.deepEqual(sent(2), [false, false]);
+          assert.equal(after?.status, "completed");
+          assert.equal(noteAfter?.status, "consumed");
+        }),
+      ),
+    ),
+);
+
+const ONE_CAPTURED_ENTRY = {
+  entries: [
+    {
+      category: "LESSONS" as const,
+      title: "Rotate keys before deploys",
+      body: "Rotate the signing key first, then roll the deploy.",
+      tags: [],
+      files: [],
+      supersedesEntryId: null,
+    },
+  ],
+};
+
+it.effect("a task reclaimed while its route is being recorded is not extracted", () =>
+  Effect.gen(function* () {
+    const inputs: Array<TextGeneration.ProjectMemoryExtractionInput> = [];
+    // The access check's read is the moment: the task goes back to pending, as after a lost process.
+    let reclaim: Effect.Effect<void> = Effect.void;
+    const hooked = settingsWithReadHook(gatewaySettings({ [GATEWAY]: gatewayGrant() }), (ordinal) =>
+      ordinal === 0 ? reclaim : Effect.void,
+    );
+    const layer = makeCaptureWorkerHarness({
+      settingsService: hooked.layer,
+      extractProjectMemory: (input) =>
+        Effect.sync(() => {
+          inputs.push(input);
+          return ONE_CAPTURED_ENTRY;
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const envId = yield* memory.resolveEnvironmentId();
+      const projectId = ProjectId.make("project:reclaimed");
+      const threadId = ThreadId.make("thread:reclaimed");
+      const runId = RunId.make("run:reclaimed");
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const taskId = ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId);
+      yield* seedCaptureScenario({ projectId, threadId, runId });
+      const note = yield* memory.recordNote({ projectId, threadId, runId, ...NOTE });
+      yield* enqueueHttpCapture(sql, {
+        environmentId: envId,
+        projectId,
+        threadId,
+        runId,
+        noteId: note.noteId,
+        createdAt: nowIso,
+      });
+      reclaim = worker.reconcileAfterProcessLoss.pipe(Effect.orDie, Effect.asVoid);
+      hooked.arm();
+      assert.isTrue(yield* worker.runOnce);
+
+      // Nothing was sent, and no route was recorded for a task this attempt no longer owned.
+      assert.lengthOf(inputs, 0);
+      const reclaimed = Option.getOrUndefined(yield* worker.getTask({ taskId }));
+      assert.equal(reclaimed?.status, "pending");
+      assert.equal(reclaimed?.evidence?.extractionRoute, undefined);
+
+      // The next claim records the route and runs as usual.
+      assert.isTrue(yield* worker.runOnce);
+      assert.lengthOf(inputs, 1);
+      assert.equal(inputs[0]?.expectedRoute?.kind, "http");
+      const done = Option.getOrUndefined(yield* worker.getTask({ taskId }));
+      assert.equal(done?.status, "completed");
+      assert.equal(done?.attempts, 2);
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("an attempt that cannot read the settings sends nothing, and waits for another", () =>
+  Effect.gen(function* () {
+    const inputs: Array<TextGeneration.ProjectMemoryExtractionInput> = [];
+    // The worker's own read is the second of an attempt, after the access check's.
+    const hooked = settingsWithReadHook(gatewaySettings({ [GATEWAY]: gatewayGrant() }), (ordinal) =>
+      ordinal === 1
+        ? Effect.fail(
+            new ServerSettingsError({ settingsPath: "/dev/null", operation: "read-file" }),
+          )
+        : Effect.void,
+    );
+    const layer = makeCaptureWorkerHarness({
+      settingsService: hooked.layer,
+      workerOptions: { maxAttempts: 3 },
+      extractProjectMemory: (input) =>
+        Effect.sync(() => {
+          inputs.push(input);
+          return ONE_CAPTURED_ENTRY;
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const envId = yield* memory.resolveEnvironmentId();
+      const projectId = ProjectId.make("project:unread-settings");
+      const threadId = ThreadId.make("thread:unread-settings");
+      const runId = RunId.make("run:unread-settings");
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const taskId = ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId);
+      yield* seedCaptureScenario({ projectId, threadId, runId });
+      const note = yield* memory.recordNote({ projectId, threadId, runId, ...NOTE });
+      yield* enqueueHttpCapture(sql, {
+        environmentId: envId,
+        projectId,
+        threadId,
+        runId,
+        noteId: note.noteId,
+        createdAt: nowIso,
+      });
+      hooked.arm();
+      assert.isTrue(yield* worker.runOnce);
+
+      // Nothing was sent and no route was recorded; the failure names the settings and nothing else.
+      assert.lengthOf(inputs, 0);
+      const waiting = Option.getOrUndefined(yield* worker.getTask({ taskId }));
+      assert.equal(waiting?.status, "pending");
+      assert.equal(waiting?.attempts, 1);
+      assert.equal(
+        waiting?.lastError,
+        "Project memory capture could not read this environment's settings.",
+      );
+      assert.equal(waiting?.evidence?.extractionRoute, undefined);
+
+      // The next attempt reads the settings, records the route, and runs.
+      yield* TestClock.adjust("5 seconds");
+      assert.isTrue(yield* worker.runOnce);
+      assert.lengthOf(inputs, 1);
+      assert.equal(inputs[0]?.expectedRoute?.kind, "http");
+      const done = Option.getOrUndefined(yield* worker.getTask({ taskId }));
+      assert.equal(done?.status, "completed");
+      assert.equal(done?.evidence?.extractionRoute?.route.kind, "http");
+    }).pipe(Effect.provide(layer));
+  }),
+);
+
+it.effect("a task whose recorded route cannot be read is cancelled, not recorded afresh", () =>
+  Effect.gen(function* () {
+    const inputs: Array<TextGeneration.ProjectMemoryExtractionInput> = [];
+    const layer = makeCaptureWorkerHarness({
+      settings: gatewaySettings({ [GATEWAY]: gatewayGrant() }),
+      extractProjectMemory: (input) =>
+        Effect.sync(() => {
+          inputs.push(input);
+          return ONE_CAPTURED_ENTRY;
+        }),
+    });
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const worker = yield* ProjectMemoryCaptureWorker.ProjectMemoryCaptureWorker;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const envId = yield* memory.resolveEnvironmentId();
+      const seed = (name: string, stored: string) =>
+        Effect.gen(function* () {
+          const projectId = ProjectId.make(`project:unreadable-${name}`);
+          const threadId = ThreadId.make(`thread:unreadable-${name}`);
+          const runId = RunId.make(`run:unreadable-${name}`);
+          const nowIso = DateTime.formatIso(yield* DateTime.now);
+          yield* seedCaptureScenario({ projectId, threadId, runId });
+          const note = yield* memory.recordNote({ projectId, threadId, runId, ...NOTE });
+          yield* enqueueHttpCapture(sql, {
+            environmentId: envId,
+            projectId,
+            threadId,
+            runId,
+            noteId: note.noteId,
+            createdAt: nowIso,
+          });
+          yield* sql`
+              UPDATE project_memory_capture_queue
+              SET checkpoint_evidence_json = ${stored}
+              WHERE task_id = ${ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(runId)}
+            `;
+          return { projectId, threadId, runId };
+        });
+      // A route that is there but no longer reads: malformed, or not a route at all.
+      const mangled = yield* seed(
+        "mangled",
+        JSON.stringify({
+          version: 1,
+          primaryScopeId: "",
+          primaryBaselineRef: null,
+          primaryEndRef: null,
+          scopes: [],
+          extractionRoute: "not-a-route",
+        }),
+      );
+      const unparsable = yield* seed("unparsable", "{not json");
+      // Evidence from before routes were recorded never held one, and is recorded on its claim.
+      const legacy = yield* seed("legacy", JSON.stringify({ version: 0 }));
+      const mangledEnding = yield* captureFinished(memory, mangled.projectId, mangled.threadId);
+      const unparsableEnding = yield* captureFinished(
+        memory,
+        unparsable.projectId,
+        unparsable.threadId,
+      );
+
+      assert.equal(yield* worker.drain(), 3);
+
+      for (const [captured, ending] of [
+        [mangled, mangledEnding],
+        [unparsable, unparsableEnding],
+      ] as const) {
+        const task = Option.getOrUndefined(
+          yield* worker.getTask({
+            taskId: ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(captured.runId),
+          }),
+        );
+        assert.equal(task?.status, "cancelled");
+        assert.include(task?.lastError ?? "", "(unauthorized_route)");
+        assert.equal(task?.evidence?.extractionRoute, undefined);
+        const [finished] = yield* Fiber.join(ending);
+        assert.equal(finished?.outcome, "cancelled");
+        assert.equal(finished?.reason, "unauthorized_route");
+        // Nothing was sent, so the note stays with its run.
+        const [note] = yield* memory.listNotes({
+          projectId: captured.projectId,
+          threadId: captured.threadId,
+        });
+        assert.equal(note?.status, "pending");
+      }
+      assert.lengthOf(inputs, 1);
+      const pinned = Option.getOrUndefined(
+        yield* worker.getTask({
+          taskId: ProjectMemoryCaptureWorker.projectMemoryCaptureTaskId(legacy.runId),
+        }),
+      );
+      assert.equal(pinned?.status, "completed");
+      assert.equal(pinned?.evidence?.extractionRoute?.route.kind, "http");
+    }).pipe(Effect.provide(layer));
+  }),
 );

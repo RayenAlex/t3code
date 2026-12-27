@@ -27,7 +27,12 @@ import {
   resolveProjectProviderInstanceEnabled,
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
+  getProjectMemoryHttpGrant,
+  normalizeTextGeneratorBaseUrl,
+  type ProjectMemoryExtractionRoute,
+  TextGeneratorBaseUrl,
   ProjectSettingsOverrides,
+  projectMemoryHttpGrantMatches,
   ServerSettings,
   withIdleCompaction,
 } from "@t3tools/contracts/settings";
@@ -262,6 +267,64 @@ function mergeSettingsEntries<Value>(
   return Object.fromEntries(next);
 }
 
+type ProjectMemoryHttpGrants = ServerSettings["projectMemoryHttpGrants"];
+
+const isTextGeneratorBaseUrl = Schema.is(TextGeneratorBaseUrl);
+
+/** A grant opens only the generator it was made for, so it ends with that generator's kind or address. */
+export function liveProjectMemoryHttpGrants(
+  grants: ProjectMemoryHttpGrants,
+  generators: ServerSettings["textGenerators"],
+): ProjectMemoryHttpGrants {
+  return Object.fromEntries(
+    Object.entries(generators).flatMap(([id, generator]) => {
+      const grant = getProjectMemoryHttpGrant(grants, ProviderInstanceId.make(id));
+      // Folding an address can lengthen it past what settings may hold, as percent-encoding does;
+      // such a grant is dropped alone, so the rest of the patch still saves.
+      const baseUrl = grant === undefined ? null : normalizeTextGeneratorBaseUrl(grant.baseUrl);
+      return grant !== undefined &&
+        baseUrl !== null &&
+        isTextGeneratorBaseUrl(baseUrl) &&
+        projectMemoryHttpGrantMatches(grant, generator)
+        ? [[id, { ...grant, baseUrl }]]
+        : [];
+    }),
+  );
+}
+
+/** Settings without a grant for a generator that is gone or is no longer what was granted. */
+export function pruneProjectMemoryHttpGrants<
+  T extends Pick<ServerSettings, "projectMemoryHttpGrants" | "textGenerators">,
+>(settings: T): T {
+  return {
+    ...settings,
+    projectMemoryHttpGrants: liveProjectMemoryHttpGrants(
+      settings.projectMemoryHttpGrants ?? {},
+      settings.textGenerators,
+    ),
+  };
+}
+
+/**
+ * The route an extraction takes from a selection: the HTTP text generator as it is now, or the
+ * provider instance with that id. Pinned at the first read, and checked again at the send.
+ */
+export function projectMemoryExtractionRouteFor(
+  settings: Pick<ServerSettings, "textGenerators">,
+  instanceId: ProviderInstanceId,
+): ProjectMemoryExtractionRoute {
+  const generator = textGeneratorForSelection(settings, instanceId);
+  return generator === undefined
+    ? { kind: "provider", instanceId }
+    : {
+        kind: "http",
+        instanceId,
+        generatorKind: generator.kind,
+        baseUrl: normalizeTextGeneratorBaseUrl(generator.baseUrl) ?? generator.baseUrl,
+        includesConversationSummary: false,
+      };
+}
+
 // Secret persistence keys tokens by trimmed, lowercased host, so merge on the same key.
 const byHost = (tokens: unknown) =>
   Object.fromEntries(
@@ -449,6 +512,7 @@ export function applyServerSettingsPatch(
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
+    projectMemoryHttpGrants: projectMemoryHttpGrantsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
@@ -568,6 +632,21 @@ export function applyServerSettingsPatch(
     };
   }
   const next = deepMerge(current, patchForMerge);
+  const textGenerators =
+    textGeneratorsPatch === undefined
+      ? next.textGenerators
+      : mergeSettingsEntries(
+          current.textGenerators,
+          Object.fromEntries(
+            Object.entries(textGeneratorsPatch).flatMap(([id, entry]) =>
+              entry === null || !("update" in entry)
+                ? [[id, entry]]
+                : Object.hasOwn(current.textGenerators, id)
+                  ? [[id, entry.update]]
+                  : [],
+            ),
+          ),
+        );
   const nextWithReplacementsBase = {
     ...next,
     disabledAgentMcpServers: setAgentMcpServerOff
@@ -700,22 +779,21 @@ export function applyServerSettingsPatch(
           ),
         }
       : {}),
-    ...(textGeneratorsPatch !== undefined
-      ? {
-          textGenerators: mergeSettingsEntries(
-            current.textGenerators,
-            Object.fromEntries(
-              Object.entries(textGeneratorsPatch).flatMap(([id, entry]) =>
-                entry === null || !("update" in entry)
-                  ? [[id, entry]]
-                  : Object.hasOwn(current.textGenerators, id)
-                    ? [[id, entry.update]]
-                    : [],
-              ),
+    textGenerators,
+    // A grant outlived by its generator must not come back when a generator like it returns, so
+    // the saved grants are pruned against the saved generators before this patch is merged.
+    projectMemoryHttpGrants: liveProjectMemoryHttpGrants(
+      projectMemoryHttpGrantsPatch === undefined
+        ? liveProjectMemoryHttpGrants(current.projectMemoryHttpGrants ?? {}, current.textGenerators)
+        : mergeSettingsEntries(
+            liveProjectMemoryHttpGrants(
+              current.projectMemoryHttpGrants ?? {},
+              current.textGenerators,
             ),
+            projectMemoryHttpGrantsPatch,
           ),
-        }
-      : {}),
+      textGenerators,
+    ),
     ...(secretProvidersPatch !== undefined
       ? { secretProviders: mergeSettingsEntries(current.secretProviders, secretProvidersPatch) }
       : {}),

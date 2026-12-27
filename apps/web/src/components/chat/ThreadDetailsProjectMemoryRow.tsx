@@ -2,16 +2,21 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   isProjectMemoryAccessIsolated,
   isProjectMemoryUnsupportedServerError,
+  NO_PROJECT_MEMORY_CAPTURE_NOTICE,
+  projectMemoryCaptureNoticeLabel,
 } from "@t3tools/client-runtime/project-memory";
-import { resolveProjectMemoryMode } from "@t3tools/shared/projectSettings";
+import { projectMemoryExtractionTarget } from "@t3tools/client-runtime/text-generators";
+import { resolveProjectMemoryMode, resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { DEFAULT_PROJECT_MEMORY_MODE } from "@t3tools/contracts/projectMemory";
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { T, useGT, useMessages } from "gt-react";
-import { BookMarkedIcon, LockIcon, NetworkIcon } from "lucide-react";
+import { BookMarkedIcon, LockIcon, NetworkIcon, TriangleAlertIcon } from "lucide-react";
 import { useState } from "react";
 
+import { useClientSettings } from "../../hooks/useSettings";
 import { cn } from "../../lib/utils";
 import { useRightPanelStore } from "../../rightPanelStore";
+import { formatFullTimestamp } from "../../timestampFormat";
 import { useServerConfigs } from "../../state/entities";
 import {
   projectMemoryEnvironment,
@@ -70,6 +75,24 @@ export function ThreadDetailsProjectMemoryRow(props: {
     props.isScratchProject ||
     isProjectMemoryAccessIsolated(summary?.access) ||
     summary?.access.reason === "remote_environment";
+  // An isolated thread hears nothing from its project, and shows no other thread's warning.
+  const noticeAllowed =
+    canRead && !props.isScratchProject && summary?.access.decision === "allowed" && !isIsolated;
+  const captureNotice = useAtomValue(
+    noticeAllowed
+      ? projectMemoryEnvironment.captureNotice(props.environmentId, props.projectId)
+      : NO_PROJECT_MEMORY_CAPTURE_NOTICE,
+  );
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
+  const extractionTarget =
+    serverConfig === undefined
+      ? null
+      : projectMemoryExtractionTarget(
+          serverConfig,
+          resolveProjectSettings(serverConfig.settings, props.projectId).settings
+            .textGenerationModelSelection,
+          messages,
+        );
 
   const threadRef = { environmentId: props.environmentId, threadId: props.threadId };
 
@@ -108,6 +131,11 @@ export function ThreadDetailsProjectMemoryRow(props: {
       : effectiveMode === "off"
         ? gt({ context: "project memory mode" })`Off`
         : `v${revision}`;
+  // A warning about the last capture is a steady mark on the row, not a toast on every turn.
+  const captureNoticeLabel =
+    captureNotice === null || !noticeAllowed
+      ? null
+      : `${messages(projectMemoryCaptureNoticeLabel(captureNotice, extractionTarget))} · ${formatFullTimestamp(captureNotice.at, timestampFormat)}`;
 
   return (
     <ThreadDetailsSection
@@ -163,6 +191,18 @@ export function ThreadDetailsProjectMemoryRow(props: {
               <span className="min-w-0 flex-1 truncate font-medium">
                 <T>Project memory</T>
               </span>
+              {captureNoticeLabel !== null ? (
+                <SharedTooltipTrigger
+                  label={captureNoticeLabel}
+                  render={
+                    <TriangleAlertIcon
+                      className={cn(THREAD_DETAILS_PANEL_ICON_CLASS, "text-warning")}
+                      role="img"
+                      aria-label={gt`The last memory capture needs attention`}
+                    />
+                  }
+                />
+              ) : null}
             </span>
             <span
               className={cn(

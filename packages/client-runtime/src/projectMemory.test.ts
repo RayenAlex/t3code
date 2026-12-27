@@ -15,10 +15,15 @@ import {
   type ProjectMemoryActiveEntry,
   type ProjectMemoryArchivedEntry,
   type ProjectMemoryEntry,
+  type ProjectMemoryCaptureAppliedEvent,
+  type ProjectMemoryCaptureFinishedEvent,
+  type ProjectMemoryCaptureFinishedOutcome,
+  type ProjectMemoryCaptureStateReason,
   type ProjectMemoryEvent,
   type ProjectMemoryExportMarkdownResult,
   type ProjectMemoryGetFrozenSnapshotResult,
   type ProjectMemoryImportMarkdownResult,
+  type ProjectMemoryLastCaptureState,
   type ProjectMemoryListEntriesInput,
   type ProjectMemoryListEntriesResult,
   type ProjectMemorySummary,
@@ -58,6 +63,12 @@ import {
   createProjectMemoryPager,
   isProjectMemoryAccessIsolated,
   mergeProjectMemoryEntriesPage,
+  type ProjectMemoryCaptureLiveState,
+  PROJECT_MEMORY_CAPTURE_REASON_LABELS,
+  PROJECT_MEMORY_UNGRANTED_HTTP_ROUTE_LABEL,
+  projectMemoryCaptureNoticeLabel,
+  reduceProjectMemoryCaptureEvent,
+  resolveProjectMemoryCaptureNotice,
   normalizeProjectMemoryListInput,
 } from "./projectMemory.ts";
 
@@ -1373,3 +1384,323 @@ describe("projectMemory live event subscription & legacy server fallback", () =>
       }),
   );
 });
+
+describe("projectMemory capture notice", () => {
+  const T = (seconds: number) => `2026-01-01T00:00:${String(seconds).padStart(2, "0")}.000Z`;
+  const finish = (
+    outcome: ProjectMemoryCaptureFinishedOutcome,
+    at: string,
+    reason?: ProjectMemoryCaptureStateReason,
+  ): ProjectMemoryCaptureFinishedEvent => ({
+    type: "capture_finished",
+    projectId: PROJECT_A,
+    threadId: THREAD_1,
+    runId: RunId.make(`run:${at}`),
+    outcome,
+    finishedAt: at,
+    ...(reason === undefined ? {} : { reason }),
+  });
+  const applied = (at: string): ProjectMemoryCaptureAppliedEvent => ({
+    type: "capture_applied",
+    projectId: PROJECT_A,
+    threadId: THREAD_1,
+    runId: RunId.make(`run:${at}`),
+    revision: 2,
+    generation: 1,
+    activeCount: 1,
+    addedCount: 1,
+    entries: [],
+    categoryCounts: { DECISIONS: 0, LESSONS: 1, INDEX: 0 },
+    appliedAt: at,
+  });
+  const warning = (reason: ProjectMemoryCaptureStateReason, at: string, outcome = "failed") =>
+    ({ outcome, reason, at }) as ProjectMemoryLastCaptureState;
+
+  const heard = (
+    session: number,
+    event: ProjectMemoryCaptureFinishedEvent | ProjectMemoryCaptureAppliedEvent,
+  ) => reduceProjectMemoryCaptureEvent(null, event, session);
+  const timeout = (at = T(5)) =>
+    heard(1, finish("failed", at, "timeout")) as ProjectMemoryCaptureLiveState;
+  const clearedAt = (at: string) => ({ lastCaptureClearedAt: at });
+
+  it("folds capture events: a retry is not a failure, a late event of an older run changes nothing", () => {
+    const first = timeout();
+    expect(first).toEqual({
+      session: 1,
+      runId: RunId.make(`run:${T(5)}`),
+      state: { outcome: "failed", reason: "timeout", at: T(5) },
+      at: T(5),
+    });
+
+    for (const outcome of ["retrying", "reverted", "generation_conflict"] as const) {
+      expect(reduceProjectMemoryCaptureEvent(first, finish(outcome, T(6), "timeout"), 1)).toBe(
+        first,
+      );
+    }
+    // An earlier run finishing late must not clear or replace what a later run said.
+    expect(reduceProjectMemoryCaptureEvent(first, finish("skipped", T(1)), 1)).toBe(first);
+    expect(reduceProjectMemoryCaptureEvent(first, applied(T(2)), 1)).toBe(first);
+    // A server that predates reasons says nothing worth showing.
+    expect(reduceProjectMemoryCaptureEvent(first, finish("failed", T(7)), 1)).toBe(first);
+
+    const cleared = reduceProjectMemoryCaptureEvent(first, applied(T(9)), 1);
+    expect(cleared).toEqual({
+      session: 1,
+      runId: RunId.make(`run:${T(9)}`),
+      state: null,
+      at: T(9),
+    });
+    expect(
+      reduceProjectMemoryCaptureEvent(cleared, finish("deduplicated", T(10)), 1)?.state,
+    ).toBeNull();
+    const cancelled = reduceProjectMemoryCaptureEvent(
+      cleared,
+      finish("cancelled", T(11), "unauthorized_route"),
+      1,
+    );
+    expect(cancelled?.state).toEqual({
+      outcome: "cancelled",
+      reason: "unauthorized_route",
+      at: T(11),
+    });
+
+    // What an earlier session heard counts for nothing, whatever its timestamps: the new
+    // session's first event is taken as it comes, even one older than what was heard before.
+    const reconnected = reduceProjectMemoryCaptureEvent(first, finish("failed", T(1), "failed"), 2);
+    expect(reconnected).toEqual({
+      session: 2,
+      runId: RunId.make(`run:${T(1)}`),
+      state: { outcome: "failed", reason: "failed", at: T(1) },
+      at: T(1),
+    });
+    expect(reduceProjectMemoryCaptureEvent(first, finish("retrying", T(6)), 2)).toBeNull();
+    // A skip heard first says nothing at all: only the summary says whether it cleared anything.
+    expect(reduceProjectMemoryCaptureEvent(first, finish("skipped", T(6)), 2)).toBeNull();
+    expect(
+      reduceProjectMemoryCaptureEvent(first, finish("failed", T(3), "failed"), 2)?.state,
+    ).toEqual({
+      outcome: "failed",
+      reason: "failed",
+      at: T(3),
+    });
+  });
+
+  it("delivers the same terminal event once, however many subscriptions bring it", () => {
+    // A project-wide and a thread-wide subscription both carry a capture's ending.
+    for (const event of [finish("failed", T(5), "timeout"), applied(T(5))]) {
+      const once = heard(3, event);
+      expect(reduceProjectMemoryCaptureEvent(once, event, 3)).toBe(once);
+    }
+    // A like event for another run, or another time, is a new state.
+    const once = timeout();
+    expect(reduceProjectMemoryCaptureEvent(once, finish("failed", T(6), "timeout"), 1)).not.toBe(
+      once,
+    );
+    expect(reduceProjectMemoryCaptureEvent(once, finish("failed", T(5), "failed"), 1)).not.toBe(
+      once,
+    );
+    expect(reduceProjectMemoryCaptureEvent(once, finish("failed", T(5), "timeout"), 1)).toBe(once);
+  });
+
+  it("keeps a warning through a skip, and clears it only for a capture that applied", () => {
+    const warned = timeout();
+    // However late, and however often delivered, a skip leaves what was heard as it was.
+    for (const outcome of ["skipped", "deduplicated"] as const) {
+      expect(reduceProjectMemoryCaptureEvent(warned, finish(outcome, T(6)), 1)).toBe(warned);
+      expect(reduceProjectMemoryCaptureEvent(warned, finish(outcome, T(6)), 1)).toBe(warned);
+    }
+    // With nothing heard, a skip is nothing to show ahead of the summary.
+    expect(reduceProjectMemoryCaptureEvent(null, finish("skipped", T(6)), 1)).toBeNull();
+    // The skip heard after a warning leaves the summary to say whether it cleared anything.
+    expect(
+      resolveProjectMemoryCaptureNotice(warned, 1, { lastCapture: warning("timeout", T(5)) }),
+    ).toEqual(warning("timeout", T(5)));
+    expect(resolveProjectMemoryCaptureNotice(warned, 1, { lastCaptureClearedAt: T(9) })).toBeNull();
+    expect(resolveProjectMemoryCaptureNotice(warned, 1, {})).toEqual(warning("timeout", T(5)));
+    const cleared = reduceProjectMemoryCaptureEvent(warned, applied(T(7)), 1);
+    expect(cleared?.state).toBeNull();
+  });
+
+  it("shows what an event heard first, and what the server recorded, whichever knows more", () => {
+    expect(resolveProjectMemoryCaptureNotice(null, 1, null)).toBeNull();
+    expect(resolveProjectMemoryCaptureNotice(timeout(), 1, null)).toEqual(timeout().state);
+    expect(
+      resolveProjectMemoryCaptureNotice(null, 1, {
+        lastCapture: warning("blocked", T(5), "cancelled"),
+      }),
+    ).toEqual(warning("blocked", T(5), "cancelled"));
+    // A summary that knows nothing yet, or only older captures, is behind the event.
+    expect(resolveProjectMemoryCaptureNotice(timeout(), 1, {})).toEqual(timeout().state);
+    expect(
+      resolveProjectMemoryCaptureNotice(timeout(), 1, { lastCapture: warning("failed", T(4)) }),
+    ).toEqual(timeout().state);
+    // Once the summary records that capture or a later one, the event yields to it.
+    expect(
+      resolveProjectMemoryCaptureNotice(timeout(), 1, {
+        lastCapture: warning("blocked", T(8), "cancelled"),
+      }),
+    ).toEqual(warning("blocked", T(8), "cancelled"));
+
+    // A good ending the client never heard about still clears its warning, from the moment
+    // the summary says that capture ended. An earlier healthy capture does not clear it, nor
+    // one that ended at the same moment: only a strictly later one clears, as on the server.
+    expect(resolveProjectMemoryCaptureNotice(timeout(), 1, clearedAt(T(9)))).toBeNull();
+    expect(
+      resolveProjectMemoryCaptureNotice(timeout(), 1, {
+        ...clearedAt(T(9)),
+        lastCapture: undefined,
+      }),
+    ).toBeNull();
+    expect(resolveProjectMemoryCaptureNotice(timeout(), 1, clearedAt(T(5)))).toEqual(
+      timeout().state,
+    );
+    expect(resolveProjectMemoryCaptureNotice(timeout(), 1, clearedAt(T(4)))).toEqual(
+      timeout().state,
+    );
+    // What was cleared is still cleared, whatever the summary says about earlier captures.
+    const cleared = heard(1, applied(T(5)));
+    expect(
+      resolveProjectMemoryCaptureNotice(cleared, 1, { lastCapture: warning("failed", T(4)) }),
+    ).toBeNull();
+    expect(resolveProjectMemoryCaptureNotice(cleared, 1, clearedAt(T(9)))).toBeNull();
+    // Without a summary, a warning with a time is labelled, and the grant guidance is
+    // given only where the configured target is an HTTP generator nobody has allowed.
+    // A warning with no target to inspect, as on a thread row of a project without a generator.
+    expect(
+      projectMemoryCaptureNoticeLabel(timeout().state as ProjectMemoryLastCaptureState, null),
+    ).toBe(PROJECT_MEMORY_CAPTURE_REASON_LABELS.timeout);
+    // An event heard before a reconnect may predate a reconnect the summary has caught up with.
+    expect(
+      resolveProjectMemoryCaptureNotice(timeout(), 2, { lastCapture: warning("timeout", T(5)) }),
+    ).toEqual(warning("timeout", T(5)));
+    expect(resolveProjectMemoryCaptureNotice(timeout(), 2, null)).toBeNull();
+  });
+
+  it("labels a refused route by what is actually wrong", () => {
+    const refused: ProjectMemoryLastCaptureState = {
+      outcome: "cancelled",
+      reason: "unauthorized_route",
+      at: T(5),
+    };
+    // The generic wording unless the target is an HTTP text generator without a grant.
+    expect(projectMemoryCaptureNoticeLabel(refused, null)).toBe(
+      PROJECT_MEMORY_CAPTURE_REASON_LABELS.unauthorized_route,
+    );
+    expect(projectMemoryCaptureNoticeLabel(refused, { grant: undefined })).toBe(
+      PROJECT_MEMORY_UNGRANTED_HTTP_ROUTE_LABEL,
+    );
+    expect(
+      projectMemoryCaptureNoticeLabel(refused, { grant: { includeConversationSummary: false } }),
+    ).toBe(PROJECT_MEMORY_CAPTURE_REASON_LABELS.unauthorized_route);
+    expect(projectMemoryCaptureNoticeLabel(warning("timeout", T(5)), { grant: undefined })).toBe(
+      PROJECT_MEMORY_CAPTURE_REASON_LABELS.timeout,
+    );
+  });
+
+  it.effect(
+    "captureNotice follows events, refreshes from the summary, and keeps environments apart",
+    () =>
+      Effect.gen(function* () {
+        let local: ProjectMemorySummary["lastCapture"];
+        let summaryReads = 0;
+        const localEvents = yield* Queue.unbounded<ProjectMemoryEvent>();
+        const { atoms, registry, grantScopes } = yield* makeHarness([
+          {
+            target: LOCAL_TARGET,
+            client: {
+              [WS_METHODS.projectMemoryGetSummary]: () =>
+                Effect.sync(() => {
+                  summaryReads += 1;
+                  return makeSummary(local === undefined ? {} : { lastCapture: local });
+                }),
+              [WS_METHODS.projectMemorySubscribeEvents]: () => Stream.fromQueue(localEvents),
+            },
+          },
+          {
+            target: REMOTE_TARGET,
+            client: {
+              [WS_METHODS.projectMemoryGetSummary]: () =>
+                Effect.succeed(
+                  makeSummary({ lastCapture: warning("blocked", T(30), "cancelled") }),
+                ),
+            },
+          },
+        ]);
+        grantScopes(LOCAL_ENV, [AuthOrchestrationReadScope]);
+        grantScopes(REMOTE_ENV, [AuthOrchestrationReadScope]);
+        const notice = atoms.captureNotice(LOCAL_ENV, PROJECT_A);
+        const summaryAtom = atoms.summary({
+          environmentId: LOCAL_ENV,
+          input: { projectId: PROJECT_A },
+        });
+        const remoteNotice = atoms.captureNotice(REMOTE_ENV, PROJECT_A);
+        const expectNotice = (expected: ProjectMemoryLastCaptureState | null) =>
+          waitForValue(
+            registry,
+            notice,
+            (value) => JSON.stringify(value) === JSON.stringify(expected),
+          );
+        const unmountLocal = registry.mount(notice);
+        const unmountRemote = registry.mount(remoteNotice);
+        try {
+          yield* waitForQuerySettled(registry, summaryAtom);
+          expect(registry.get(notice)).toBeNull();
+          // The same project on another environment keeps its own record.
+          yield* waitForValue(registry, remoteNotice, (value) => value !== null);
+          expect(registry.get(remoteNotice)).toEqual(warning("blocked", T(30), "cancelled"));
+          expect(registry.get(notice)).toBeNull();
+
+          // An event is shown at once, before any summary could know it.
+          yield* Queue.offer(localEvents, finish("failed", T(5), "timeout"));
+          yield* expectNotice(warning("timeout", T(5)));
+          yield* Queue.offer(localEvents, finish("retrying", T(6), "timeout"));
+          yield* Queue.offer(localEvents, finish("skipped", T(1)));
+          yield* Effect.yieldNow;
+          expect(registry.get(notice)).toEqual(warning("timeout", T(5)));
+
+          // The server's record catches up, then a good capture clears it.
+          local = warning("timeout", T(5));
+          atoms.invalidateProject(registry, LOCAL_ENV, PROJECT_A);
+          yield* waitForQuerySettled(registry, summaryAtom, (result) =>
+            result._tag === "Success" ? result.value.lastCapture !== undefined : false,
+          );
+          expect(registry.get(notice)).toEqual(warning("timeout", T(5)));
+          // A later skip clears nothing by itself; it only has the summary read again.
+          const readsBeforeSkip = summaryReads;
+          yield* Queue.offer(localEvents, finish("skipped", T(6)));
+          yield* waitForQuerySettled(registry, summaryAtom, () => summaryReads > readsBeforeSkip);
+          expect(registry.get(notice)).toEqual(warning("timeout", T(5)));
+          yield* Queue.offer(localEvents, applied(T(9)));
+          yield* expectNotice(null);
+
+          // A warning that happened while nothing was listening comes from the summary.
+          local = warning("unauthorized_route", T(20), "cancelled");
+          atoms.invalidateProject(registry, LOCAL_ENV, PROJECT_A);
+          yield* expectNotice(warning("unauthorized_route", T(20), "cancelled"));
+          expect(registry.get(remoteNotice)).toEqual(warning("blocked", T(30), "cancelled"));
+        } finally {
+          unmountLocal();
+          unmountRemote();
+        }
+      }),
+  );
+});
+
+function waitForValue<A>(
+  registry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<A>,
+  predicate: (value: A) => boolean,
+) {
+  return Effect.gen(function* () {
+    const settled = yield* Deferred.make<A>();
+    const unsubscribe = registry.subscribe(
+      atom,
+      (value) => {
+        if (predicate(value)) Deferred.doneUnsafe(settled, Exit.succeed(value));
+      },
+      { immediate: true },
+    );
+    return yield* Deferred.await(settled).pipe(Effect.ensuring(Effect.sync(unsubscribe)));
+  });
+}
