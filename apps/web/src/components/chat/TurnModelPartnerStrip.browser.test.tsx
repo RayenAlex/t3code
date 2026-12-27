@@ -295,6 +295,89 @@ it("shows the lead fixing the review's findings itself as its own step, with no 
   expect(leadFixStep(running)?.dataset.status).toBe("running");
 });
 
+it("labels lead work honestly when no implementer subagent has started yet", async () => {
+  const implementStep = (screen: Screen) =>
+    screen.container.querySelector<HTMLElement>('[data-model-partner-step="implement"]');
+
+  await using unstarted = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...idleTurn,
+        steps: [
+          {
+            id: "implement",
+            status: "running",
+            roleTarget: { kind: "model", selection: reviewerSelection },
+          },
+        ],
+      },
+    }),
+  );
+  await expect.element(unstarted.getByText("Lead working…")).toBeInTheDocument();
+  await expect.element(unstarted.getByText("Implement running…")).not.toBeInTheDocument();
+  await expand(unstarted);
+  expect(implementStep(unstarted)?.dataset.status).toBe("idle");
+
+  await using leadImpl = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...idleTurn,
+        steps: [{ id: "implement", status: "running", roleTarget: { kind: "lead" } }],
+      },
+    }),
+  );
+  await expect.element(leadImpl.getByText("Lead working…")).toBeInTheDocument();
+  await expand(leadImpl);
+  expect(implementStep(leadImpl)?.dataset.status).toBe("running");
+
+  await using delegated = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...idleTurn,
+        steps: [
+          {
+            id: "implement",
+            status: "running",
+            roleTarget: { kind: "model", selection: reviewerSelection },
+            subagentThreadId: ThreadId.make("thread:impl-1"),
+          },
+        ],
+      },
+    }),
+  );
+  await expect.element(delegated.getByText("Implement running…")).toBeInTheDocument();
+  await expand(delegated);
+  expect(implementStep(delegated)?.dataset.status).toBe("running");
+
+  await using reviewing = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...idleTurn,
+        steps: [
+          {
+            id: "implement",
+            status: "running",
+            roleTarget: { kind: "model", selection: reviewerSelection },
+          },
+          {
+            id: "review",
+            status: "running",
+            roleTarget: { kind: "model", selection: reviewerSelection },
+            subagentThreadId: ThreadId.make("thread:review-1"),
+          },
+        ],
+      },
+    }),
+  );
+  await expect.element(reviewing.getByText("Review running…")).toBeInTheDocument();
+  await expand(reviewing);
+  expect(implementStep(reviewing)?.dataset.status).toBe("idle");
+});
+
 it("keeps lead self-review turns neutral with an optional manual review button and no warning", async () => {
   const onRunReviewer = vi.fn();
   await using screen = await render(

@@ -1234,6 +1234,7 @@
   "170a65c89426fe11": "Не удалось начать тред",
   "170d638f1c418727": "This turn split the work by hand. Keep it as a model partner?",
   "00af3795bf218158": "Lead is fixing the review's findings…",
+  "4bc6b6cdc055a9c9": "Lead working…",
   "692def3b6df70319": [["step"], " running…"],
   "c50c9a75e260cae4": "Turn finished with a passing review",
   "c9dc7457fae43f9b": [["count", "plural", { "one": [["count"], " open blocker"], "other": [["count"], " open blockers"] }]],

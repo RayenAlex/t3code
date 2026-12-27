@@ -62,6 +62,13 @@ const NO_FINDINGS: ReadonlyArray<ModelPartnerFindingItem> = [];
 const isOpenBlocker = (finding: ModelPartnerFindingItem) =>
   finding.severity === "blocking" && finding.status === "open";
 
+const isUnstartedModelImplement = (step: ModelPartnerTurnStep) =>
+  step.id === "implement" &&
+  step.status === "running" &&
+  step.roleTarget !== null &&
+  step.roleTarget.kind === "model" &&
+  step.subagentThreadId === undefined;
+
 /** The identity mark's lit dots, one grid per state of the turn. */
 const MATRIX_PATTERNS = {
   leadFix: [1, 0, 1, 0, 1, 0, 1, 1, 1],
@@ -207,16 +214,22 @@ function describeStrip(
           : null,
     };
   }
-  const running = input.steps.find((step) => step.status === "running") ?? null;
+  const running =
+    input.steps.find((step) => step.status === "running" && !isUnstartedModelImplement(step)) ??
+    input.steps.find((step) => step.status === "running") ??
+    null;
   if (running !== null) {
     const leadFix = running.id === "lead_fix";
+    const leadWorking = running.id === "implement" && running.subagentThreadId === undefined;
     return {
       tone: "info",
       pattern: leadFix ? MATRIX_PATTERNS.leadFix : MATRIX_PATTERNS.running,
       live: true,
       text: leadFix
         ? m(msg("Lead is fixing the review's findings…"))
-        : m(msg`${{ step: m(STEP_LABELS[running.id]) }} running…`),
+        : leadWorking
+          ? m(msg("Lead working…"))
+          : m(msg`${{ step: m(STEP_LABELS[running.id]) }} running…`),
       detail: null,
     };
   }
@@ -533,6 +546,7 @@ function RelayTrack(props: {
       {props.steps.map((step, index) => {
         const label = m(STEP_LABELS[step.id]);
         const threadId = step.subagentThreadId;
+        const visualStatus = isUnstartedModelImplement(step) ? "idle" : step.status;
         const role =
           step.roleTarget === null
             ? null
@@ -547,18 +561,18 @@ function RelayTrack(props: {
             <span
               className={cn(
                 "relative flex size-6 shrink-0 items-center justify-center rounded-md",
-                STEP_NODE_TONE[step.status],
+                STEP_NODE_TONE[visualStatus],
               )}
             >
-              {stepStatusIcon(step.status)}
-              <span className="sr-only">{m(STEP_STATUS_LABELS[step.status])}</span>
+              {stepStatusIcon(visualStatus)}
+              <span className="sr-only">{m(STEP_STATUS_LABELS[visualStatus])}</span>
             </span>
             <span className="grid min-w-0 flex-1 gap-0 text-start">
               <span className="flex min-w-0 items-center gap-1">
                 <span
                   className="min-w-0 truncate text-xs font-medium text-foreground"
                   data-model-partner-step={step.id}
-                  data-status={step.status}
+                  data-status={visualStatus}
                 >
                   {label}
                 </span>
@@ -590,7 +604,7 @@ function RelayTrack(props: {
               <div
                 className={cn(
                   "flex min-w-30 flex-1 items-center gap-2 rounded-md border px-2 py-1.5",
-                  STEP_NODE_FRAME[step.status],
+                  STEP_NODE_FRAME[visualStatus],
                 )}
               >
                 {body}
