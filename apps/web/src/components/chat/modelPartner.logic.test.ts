@@ -666,6 +666,48 @@ describe("Model Partner v2 planner, effort, and execution policy helpers", () =>
     const customCatalog = catalogOf([customLocalProvider]);
     expect(modelPartnerModelLabel(customCatalog, gptHigh)).toBe("gpt-5.4 (Local Turbo High)");
     expect(modelPartnerModelLabel(customCatalog, gptHigh, { remote: true })).toBe("GPT-5.4 (High)");
+    const prefixedCatalog = catalogOf([
+      {
+        ...codexProvider,
+        models: [
+          {
+            slug: "up/codex/gpt-6.3-astra",
+            name: "up/codex/gpt-6.3-astra",
+            isCustom: false,
+            capabilities: null,
+          },
+          {
+            slug: "account:bigmodel-individual-coding-plan\\GLM-5.4",
+            name: "BigModel Individual Coding Plan › GLM-5.4",
+            isCustom: false,
+            capabilities: null,
+          },
+        ],
+      },
+    ]);
+    expect(
+      modelPartnerSummary(
+        {
+          planner: {
+            kind: "model",
+            selection: createModelSelection(codexProvider.instanceId, "up/codex/gpt-6.3-astra"),
+          },
+          implementer: {
+            kind: "model",
+            selection: createModelSelection(
+              codexProvider.instanceId,
+              "account:bigmodel-individual-coding-plan\\GLM-5.4",
+            ),
+          },
+          reviewer: {
+            kind: "model",
+            selection: createModelSelection(codexProvider.instanceId, "up/codex/gpt-6.3-astra"),
+          },
+        },
+        prefixedCatalog,
+        mSource,
+      ),
+    ).toBe("gpt-6.3-astra · GLM-5.4 → gpt-6.3-astra");
     expect(
       modelPartnerSummary(
         {

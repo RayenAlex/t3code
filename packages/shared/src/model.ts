@@ -703,24 +703,25 @@ export function codexModelFamily(slug: string): string {
   return slug.startsWith("openai.gpt-") ? slug.slice("openai.".length) : slug;
 }
 
+export function stripModelDisplayPrefix(label: string): string {
+  const beforeRoute = label.split(/\s+·\s+/u, 1)[0]?.trim() || label;
+  const afterChevron = beforeRoute.slice(beforeRoute.lastIndexOf("›") + 1).trim() || beforeRoute;
+  const separator = Math.max(afterChevron.lastIndexOf("/"), afterChevron.lastIndexOf("\\")) + 1;
+  return (afterChevron.slice(separator) || afterChevron).trim();
+}
+
 export function formatModelSlugName(slug: string): string {
-  const separator = slug.lastIndexOf("/") + 1;
-  const prefix = slug.slice(0, separator);
-  const name = slug.slice(separator);
+  const separator = Math.max(slug.lastIndexOf("/"), slug.lastIndexOf("\\")) + 1;
+  const name = slug.slice(separator) || slug;
   if (/^gpt-\d/i.test(name)) {
-    return (
-      prefix + name.replace(/^gpt/i, "GPT").replace(/-([a-z])/g, (_, c) => "-" + c.toUpperCase())
-    );
+    return name.replace(/^gpt/i, "GPT").replace(/-([a-z])/g, (_, c) => "-" + c.toUpperCase());
   }
-  if (!/^(claude-(opus|sonnet|haiku|fable)|gemini|grok|composer)-\d/i.test(name)) return slug;
-  return (
-    prefix +
-    name
-      .replace(/^(claude-[a-z]+-\d+)-(\d{1,2})(?=-|\[|$)/i, "$1.$2")
-      .split("-")
-      .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-      .join(" ")
-  );
+  if (!/^(claude-(opus|sonnet|haiku|fable)|gemini|grok|composer)-\d/i.test(name)) return name;
+  return name
+    .replace(/^(claude-[a-z]+-\d+)-(\d{1,2})(?=-|\[|$)/i, "$1.$2")
+    .split("-")
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
 }
 
 export function normalizeModelSlug(

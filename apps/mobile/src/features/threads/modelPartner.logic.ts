@@ -12,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import {
   formatModelSlugName,
+  stripModelDisplayPrefix,
   type ModelPartnerRole,
   modelPartnerBindingsEqual,
   type ModelPartnerAvailability,
@@ -107,9 +108,11 @@ function modelPartnerModelLabel(
     (candidate) =>
       candidate.slug === model?.slug && candidate.selection.instanceId === selection.instanceId,
   );
-  const baseLabel = option
-    ? (option.shortName ?? option.label)
-    : formatModelSlugName(model?.slug ?? selection.model);
+  const baseLabel = stripModelDisplayPrefix(
+    option
+      ? (option.shortName ?? option.label)
+      : formatModelSlugName(model?.slug ?? selection.model),
+  );
   if (!selection.options || selection.options.length === 0) return baseLabel;
   const optionSummary = formatModelSelectionOptionSummary(
     selection,

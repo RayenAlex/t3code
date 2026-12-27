@@ -20,6 +20,7 @@ import {
   createModelSelection,
   DEFAULT_VARIANT_CHOICE_ID,
   formatModelSlugName,
+  stripModelDisplayPrefix,
   getProviderOptionCurrentValue,
   getProviderOptionDescriptors,
   isSameModelPartnerTargetWithOptions,
@@ -600,9 +601,11 @@ export function modelPartnerModelLabel(
       (candidate) =>
         candidate.slug === selection.model || candidate.aliases?.includes(selection.model),
     );
-  const baseLabel = option
-    ? getTriggerDisplayModelName(option, entry?.driverKind)
-    : formatModelSlugName(selection.model);
+  const baseLabel = stripModelDisplayPrefix(
+    option
+      ? getTriggerDisplayModelName(option, entry?.driverKind)
+      : formatModelSlugName(selection.model),
+  );
   if (options?.includeOptions === false || !selection.options || selection.options.length === 0) {
     return baseLabel;
   }

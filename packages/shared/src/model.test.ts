@@ -9,7 +9,9 @@ import {
   buildExplicitProviderOptionSelectionsFromDescriptors,
   createModelCapabilities,
   createModelSelection,
+  formatModelSlugName,
   getProviderOptionDescriptors,
+  stripModelDisplayPrefix,
   readCustomModelEntries,
   modelPartnerBindingsEqual,
   modelSelectionOptionsToRecord,
@@ -577,5 +579,29 @@ describe("modelPartnerBindingsEqual", () => {
         { ...base, policy: { reviewDimensions: ["code"] } },
       ),
     ).toBe(false);
+  });
+});
+
+describe("formatModelSlugName", () => {
+  it("drops routing and account prefixes and keeps only the model name", () => {
+    expect(formatModelSlugName("remote-magpie/codex/gpt-6.3-astra")).toBe("GPT-6.3-Astra");
+    expect(formatModelSlugName("account:bigmodel-individual-coding-plan\\GLM-5.4")).toBe("GLM-5.4");
+    expect(formatModelSlugName("openrouter/anthropic/claude-opus-4-6")).toBe("Claude Opus 4.6");
+    expect(formatModelSlugName("gpt-5.4")).toBe("GPT-5.4");
+    expect(formatModelSlugName("provider/")).toBe("provider/");
+  });
+});
+
+describe("stripModelDisplayPrefix", () => {
+  it("strips account qualifiers, route suffixes, and slash prefixes while preserving plain names", () => {
+    expect(stripModelDisplayPrefix("BigModel Individual Coding Plan › GLM-5.4")).toBe("GLM-5.4");
+    expect(stripModelDisplayPrefix("6.3 Astra · Remote magpie › ChatGPT")).toBe("6.3 Astra");
+    expect(stripModelDisplayPrefix("up/codex/gpt-6.3-astra")).toBe("gpt-6.3-astra");
+    expect(stripModelDisplayPrefix("account:bigmodel-individual-coding-plan\\GLM-5.4")).toBe(
+      "GLM-5.4",
+    );
+    expect(stripModelDisplayPrefix("Local Codex 5.4")).toBe("Local Codex 5.4");
+    expect(stripModelDisplayPrefix("provider/")).toBe("provider/");
+    expect(stripModelDisplayPrefix("Plan › ")).toBe("Plan ›");
   });
 });
