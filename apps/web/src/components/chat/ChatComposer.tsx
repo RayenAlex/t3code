@@ -147,7 +147,7 @@ import {
 } from "./composerMentionDrag";
 import { serializeComposerImages } from "./composerImagePersistence";
 import {
-  isInsideCollapsedComposerControls,
+  focusUnfoldsCollapsedComposer,
   isInsideRestingComposerControlScope,
   markOpenToEffort,
   markOpenToPermissions,
@@ -327,8 +327,14 @@ import { reportAtFileSpreadsheetBlocked } from "~/safe-xlsx/intake";
 import { SafeRecordsFooterButton, SafeSpreadsheetInput } from "~/safe-xlsx/SafeSpreadsheetButton";
 import { useSafeDatasetStore } from "~/safe-xlsx/store";
 import { useComposerTray } from "~/custom-dock/host/composerTraySlots";
-import { TurnModelPartnerStrip } from "./TurnModelPartnerStrip";
+import { ComposerModelPartnerControl } from "./ComposerModelPartnerControl";
+import { TurnModelPartnerStrip, describePartnerDisplay } from "./TurnModelPartnerStrip";
 import type { TurnPartnerPresentation } from "./turnModelPartner.logic";
+import {
+  bindPartnerTriggerSlot,
+  createPartnerTriggerHost,
+  useComposerPartnerPlacement,
+} from "../../fork/chat/useComposerPartnerPlacement";
 import { partnerSlashCommandOfPrompt, resolvePartnerSlashAction } from "./modelPartner.logic";
 import { useChatComposerModelPartner } from "../../fork/chat/useChatComposerModelPartner";
 import {
@@ -1527,6 +1533,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   const collapsedStopRef = useRef<ComposerStopHandle>(null);
   const pasteAsTextShortcutUntilRef = useRef(0);
   const composerFormRef = useRef<HTMLFormElement>(null);
+  const [partnerForm, setPartnerForm] = useState<HTMLFormElement | null>(null);
+  const [partnerTriggerHost] = useState(createPartnerTriggerHost);
+  const bindPartnerForm = (node: HTMLFormElement | null) => {
+    composerFormRef.current = node;
+    setPartnerForm(node);
+  };
+  const partnerPlacement = useComposerPartnerPlacement({
+    form: partnerForm,
+    mobileViewport: isMobileViewport,
+    collapsed: isComposerCollapsedMobile,
+  });
   const composerAttachInputRef = useRef<HTMLInputElement>(null);
   const composerSurfaceRef = useRef<HTMLDivElement>(null);
   const providerInputRejectedRef = useRef(false);
@@ -3577,9 +3594,19 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
   if (composerMenusClosed && isComposerModelPickerOpen) {
     setIsComposerModelPickerOpen(false);
   }
-  if ((composerMenusClosed || !composerModelPartner.enabled) && isComposerModelPartnerOpen) {
+  // The pet keeps its place while the resting controls hide; only a composer that cannot take its menu closes it.
+  const partnerPetEnabled = composerModelPartner.enabled && !showProviderUnavailable;
+  if (
+    (!partnerPetEnabled || hiddenThread || speechInput.freezesEditor) &&
+    isComposerModelPartnerOpen
+  ) {
     setIsComposerModelPartnerOpen(false);
   }
+  const partnerStack =
+    partnerForm?.closest<HTMLElement>('[data-chat-composer-stack="true"]') ?? null;
+  const partnerDisplay = partnerPetEnabled
+    ? describePartnerDisplay(props.turnPartner, composerModelPartner, m)
+    : null;
   const collapsedComposerImagePreviews =
     standaloneComposerImages.length > 0 ? (
       <ComposerRestingImagePreviews
@@ -3663,11 +3690,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         onModelPickerOpenChange={setIsComposerModelPickerOpen}
         modelPickerIconClassName={composerProviderState.modelPickerIconClassName}
         getModelDisabledReason={getModelDisabledReason}
-        modelPartner={composerModelPartner}
-        modelPartnerLeadSelection={selectedModelSelection}
-        modelPartnerOpen={isComposerModelPartnerOpen}
-        onModelPartnerOpenChange={setIsComposerModelPartnerOpen}
-        canEditModelPartners={canEditModelPartners}
         onRestoreComposerBar={
           composerTray.collapsed ? (composerTray.restore ?? undefined) : undefined
         }
@@ -5241,7 +5263,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       });
   const composerForm = (
     <form
-      ref={composerFormRef}
+      ref={bindPartnerForm}
       onSubmit={submitComposerStable}
       onKeyDown={(event) => {
         if (
@@ -5262,10 +5284,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
         ) {
           onTypingGuardFocus();
         }
-        if (composerControlsCollapsed && isInsideRestingComposerControlScope(activeElement)) {
-          return;
-        }
-        if (isInsideCollapsedComposerControls(activeElement)) {
+        if (!focusUnfoldsCollapsedComposer(activeElement, composerControlsCollapsed)) {
           return;
         }
         if (composerBlurFrameRef.current !== null) {
@@ -5351,6 +5370,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           onToggleMenu={toggleStashMenuStable}
         />
       </ComposerBanner.Dock>
+      {partnerPetEnabled && partnerDisplay !== null ? (
+        <ComposerModelPartnerControl
+          environmentId={environmentId}
+          size={composerControlsCollapsed ? "xs" : "sm"}
+          disabled={isSendBusy}
+          open={isComposerModelPartnerOpen}
+          onOpenChange={setIsComposerModelPartnerOpen}
+          partner={composerModelPartner}
+          catalog={{ instanceEntries: providerInstanceEntries, modelOptionsByInstance }}
+          leadSelection={selectedModelSelection}
+          canEditPresets={canEditModelPartners}
+          display={partnerDisplay}
+          placement={partnerPlacement}
+          triggerHost={partnerTriggerHost}
+          stackAnchor={partnerStack}
+        />
+      ) : null}
       {showComposerAttachAction && !speechInput.freezesEditor ? (
         <ComposerAttachInput
           ref={composerAttachInputRef}
@@ -5393,6 +5429,13 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           ref={composerMainSurfaceRef}
           data-inline-resting-controls="true"
         >
+          {partnerPetEnabled ? (
+            <div
+              ref={bindPartnerTriggerSlot(partnerTriggerHost, partnerPlacement === "gutter")}
+              data-chat-composer-partner-gutter="true"
+              className="absolute bottom-0 right-[calc(100%+10px)] w-[102px]"
+            />
+          ) : null}
           <div
             ref={bindComposerSurface}
             data-chat-composer-surface="true"
@@ -5407,6 +5450,17 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
           >
             {showCollapsedMobilePromptRow ? (
               <div className="flex items-center justify-between gap-2 px-3 py-2">
+                {partnerPetEnabled ? (
+                  <span
+                    ref={bindPartnerTriggerSlot(
+                      partnerTriggerHost,
+                      partnerPlacement === "collapsed",
+                    )}
+                    data-chat-composer-partner-slot="collapsed"
+                    data-chat-composer-collapsed-controls="true"
+                    className="contents"
+                  />
+                ) : null}
                 <button
                   type="button"
                   data-chat-composer-transition-prompt="true"
@@ -5745,6 +5799,14 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
               >
                 <ChatComposerFooterActions
                   attachButton={composerAttachButton}
+                  {...(partnerPetEnabled
+                    ? {
+                        partnerSlotRef: bindPartnerTriggerSlot(
+                          partnerTriggerHost,
+                          partnerPlacement === "footer",
+                        ),
+                      }
+                    : {})}
                   inlineContextSlotRef={setInlineContextSlot}
                   safeRecords={
                     safeDataSettings.enabled && composerTray.slots.safeRecords === null ? (

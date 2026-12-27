@@ -25,8 +25,6 @@ import {
 import type { useComposerProviderModel } from "./useComposerProviderModel";
 import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
 import { CustomDockComposerModelPicker } from "../../custom-dock/model-picker/CustomDockModelPicker";
-import { ComposerModelPartnerControl } from "./ComposerModelPartnerControl";
-import type { ComposerModelPartner } from "./useComposerModelPartner";
 
 /**
  * The composer footer controls: the model picker (which also holds effort, speed and
@@ -84,12 +82,6 @@ export function ComposerControlsBar(props: {
   onModelPickerOpenChange: (open: boolean) => void;
   modelPickerIconClassName: string | undefined;
   getModelDisabledReason: ChatComposerProps["getModelDisabledReason"];
-  /** The model partner control. Left out where the composer shows none. */
-  modelPartner?: ComposerModelPartner | undefined;
-  modelPartnerLeadSelection?: ModelSelection | null | undefined;
-  modelPartnerOpen?: boolean | undefined;
-  onModelPartnerOpenChange?: ((open: boolean) => void) | undefined;
-  canEditModelPartners?: boolean | undefined;
   /** Restores the status tray under the composer while that tray is collapsed. */
   onRestoreComposerBar?: (() => void) | undefined;
 }) {
@@ -137,11 +129,6 @@ export function ComposerControlsBar(props: {
     onModelPickerOpenChange,
     modelPickerIconClassName,
     getModelDisabledReason,
-    modelPartner,
-    modelPartnerLeadSelection,
-    modelPartnerOpen,
-    onModelPartnerOpenChange,
-    canEditModelPartners,
     onRestoreComposerBar,
   } = props;
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
@@ -162,9 +149,8 @@ export function ComposerControlsBar(props: {
   const m = useMessages();
   const applyThreadModelPick = useApplyThreadModelPick();
   const applyRouteThreadModelPick = useStableCallback(() => applyThreadModelPick(routeThreadRef));
-  // The overflow holds permissions, the model partner or the tray restore; with none it stays hidden.
-  const partnerEnabled = modelPartner !== undefined && modelPartner.enabled;
-  const overflowPinned = partnerEnabled || onRestoreComposerBar !== undefined;
+  // The overflow holds permissions or the tray restore; with none it stays hidden.
+  const overflowPinned = onRestoreComposerBar !== undefined;
   const overflowEmpty = hiddenRestingBlockIds.length === 0 && !overflowPinned;
   const traitsInput = resolveComposerTraitsInput({
     provider: selectedProvider,
@@ -309,23 +295,6 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
-      {modelPartner !== undefined && modelPartner.enabled ? (
-        <ComposerModelPartnerControl
-          environmentId={environmentId}
-          size={controlSize}
-          iconOnly={composerControlsCollapsed}
-          disabled={isSendBusy}
-          open={modelPartnerOpen ?? false}
-          onOpenChange={(open) => onModelPartnerOpenChange?.(open)}
-          partner={modelPartner}
-          catalog={{ instanceEntries: providerInstanceEntries, modelOptionsByInstance }}
-          leadSelection={modelPartnerLeadSelection ?? null}
-          canEditPresets={canEditModelPartners === true}
-          // Its popup grows away from this edge when the trigger moves to the collapsed row.
-          popupAlign={composerControlsCollapsed ? "start" : "end"}
-        />
-      ) : null}
-
       <>
         {restingBlockDefs.map((def, index) => {
           const hidden = index >= restingBlockDefs.length - restingHiddenBlockCount;
@@ -366,9 +335,6 @@ export function ComposerControlsBar(props: {
             hidden={composerControlsHidden || overflowEmpty}
             // Permissions join the overflow only when their normal home is in it.
             showPermissions={overflowShowsPermissions}
-            {...(partnerEnabled
-              ? { onOpenModelPartner: () => onModelPartnerOpenChange?.(true) }
-              : {})}
             {...(onRestoreComposerBar === undefined ? {} : { onRestoreBar: onRestoreComposerBar })}
             onRuntimeModeChange={handleRuntimeModeChange}
           />

@@ -3178,3 +3178,66 @@ code {
     animation: pm-shimmer-once 1300ms ease-in-out 2;
   }
 }
+
+/* The partner pet moves by transform and opacity alone, and nothing here loops. */
+@keyframes wm-pose-in {
+  0% {
+    transform: translateY(2px) scale(1.04, 0.94);
+    opacity: 0.92;
+  }
+  65% {
+    transform: translateY(-2px) scale(0.99, 1.02);
+    opacity: 1;
+  }
+  100% {
+    transform: translateY(0) scale(1, 1);
+    opacity: 1;
+  }
+}
+
+.wm-pose-in {
+  animation: wm-pose-in 240ms cubic-bezier(0.23, 1, 0.32, 1) 1;
+}
+
+.wm-pet-frame {
+  transform-origin: 50% 88%;
+  transition:
+    transform 180ms cubic-bezier(0.23, 1, 0.32, 1),
+    opacity 180ms cubic-bezier(0.23, 1, 0.32, 1);
+  filter: drop-shadow(0 5px 8px rgb(0 0 0 / 18%));
+}
+
+/* A still glow in the strip's own tone color; it never animates. The two shadows are one filter
+   function list: a comma between them voids the whole declaration. */
+[data-partner-pet="gutter"][data-partner-busy="true"] .wm-pet-frame {
+  filter: drop-shadow(0 5px 8px rgb(0 0 0 / 16%))
+    drop-shadow(0 0 9px color-mix(in srgb, var(--color-info-foreground) 44%, transparent));
+}
+
+[data-partner-pet="gutter"][data-partner-tone="warn"] .wm-pet-frame {
+  filter: drop-shadow(0 5px 8px rgb(0 0 0 / 16%))
+    drop-shadow(0 0 8px color-mix(in srgb, var(--color-warning-foreground) 40%, transparent));
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .wm-pet-trigger:hover .wm-pet-frame {
+    transform: translateY(-2px) scale(1.03);
+  }
+}
+
+.wm-pet-trigger:active .wm-pet-frame {
+  transform: scale(0.95);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wm-pose-in {
+    animation: none;
+  }
+  .wm-pet-frame {
+    transition: none;
+  }
+  .wm-pet-trigger:hover .wm-pet-frame,
+  .wm-pet-trigger:active .wm-pet-frame {
+    transform: none;
+  }
+}

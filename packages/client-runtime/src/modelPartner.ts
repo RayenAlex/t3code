@@ -244,6 +244,32 @@ const NO_PARTNER_PROGRESS: ModelPartnerTurnProgress = {
   canRequestManualReview: false,
 };
 
+/** An implement step the lead opened for a model whose own subagent has not started yet: the lead is still at work, not that model. */
+export function isUnstartedModelImplement(step: ModelPartnerTurnStep): boolean {
+  return (
+    step.id === "implement" &&
+    step.status === "running" &&
+    step.roleTarget !== null &&
+    step.roleTarget.kind === "model" &&
+    step.subagentThreadId === undefined
+  );
+}
+
+/**
+ * The one step the partner reads as at work. The implement step runs for the whole turn of a lead
+ * that implements itself, so a review or a fix at work beside it says more; it is read only when
+ * nothing else runs, and then as the lead's own work while no subagent has taken it.
+ */
+export function selectModelPartnerRunningStep(
+  steps: ReadonlyArray<ModelPartnerTurnStep>,
+): ModelPartnerTurnStep | null {
+  return (
+    steps.find((step) => step.status === "running" && step.id !== "implement") ??
+    steps.find((step) => step.status === "running") ??
+    null
+  );
+}
+
 const isCompletedStatus = (status: string): boolean => status === "completed";
 
 const isActiveStatus = (status: string): boolean =>

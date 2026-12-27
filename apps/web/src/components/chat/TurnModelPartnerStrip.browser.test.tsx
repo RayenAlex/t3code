@@ -8,10 +8,20 @@ import {
 } from "@t3tools/contracts/modelPartner";
 import { expect, it, vi } from "vite-plus/test";
 
+import { useMessages } from "gt-react";
+
+// The pet's pills are sized by the app's styles, which a whole-text check has to measure.
+import "~/index.css";
+
 import { render } from "../../../test/render";
 import { type ModelPartnerCatalog } from "./modelPartner.logic";
-import { TurnModelPartnerStrip } from "./TurnModelPartnerStrip";
-import type { TurnModelPartnerState, TurnPartnerPresentation } from "./turnModelPartner.logic";
+import { ComposerPartnerPet } from "./ComposerPartnerPet";
+import { describePartnerDisplay, TurnModelPartnerStrip } from "./TurnModelPartnerStrip";
+import type {
+  PartnerPose,
+  TurnModelPartnerState,
+  TurnPartnerPresentation,
+} from "./turnModelPartner.logic";
 import type { ComposerModelPartner } from "./useComposerModelPartner";
 
 const reviewerSelection = { instanceId: "claudeAgent" as never, model: "claude-opus-4-6" };
@@ -985,3 +995,389 @@ it("opens the controls of a partner run from a turn that has nothing else to sho
   await screen.getByRole("button", { name: "Resume partner", exact: true }).click();
   expect(intervene).toHaveBeenCalledWith("resume");
 });
+
+/** What the pet is told of the same turn and partner the strip shows. */
+function PetState(props: {
+  readonly turn: TurnPartnerPresentation | null;
+  readonly partner: ComposerModelPartner;
+}) {
+  const display = describePartnerDisplay(props.turn, props.partner, useMessages());
+  return (
+    <output
+      data-testid="pet-state"
+      data-tone={display.tone}
+      data-pose={display.pose}
+      data-busy={String(display.busy)}
+      data-bubble={display.bubble ?? ""}
+      data-plate={display.plate}
+    />
+  );
+}
+
+type PartnerState = {
+  readonly tone: string;
+  readonly pose: PartnerPose;
+  readonly busy: boolean;
+  readonly bubble: string | null;
+  readonly plate: string;
+};
+
+function partnerStateCases() {
+  const running = (id: "plan" | "implement" | "review" | "fix", started: boolean) => ({
+    id,
+    status: "running" as const,
+    roleTarget: { kind: "model" as const, selection: reviewerSelection },
+    ...(started ? { subagentThreadId: ThreadId.make(`thread:${id}`) } : {}),
+  });
+  const withSteps = (
+    steps: TurnModelPartnerState["steps"],
+    extra: Partial<TurnModelPartnerState> = {},
+  ) => turn({ state: { ...idleTurn, steps, ...extra }, notice: "progress" });
+  const cases: ReadonlyArray<{
+    readonly name: string;
+    readonly turn: TurnPartnerPresentation | null;
+    readonly partner?: Partial<ComposerModelPartner>;
+    readonly text: string | null;
+    readonly state: PartnerState;
+  }> = [
+    {
+      name: "a model's implement step the lead has opened but not delegated",
+      turn: withSteps([running("implement", false)]),
+      text: "Lead working…",
+      state: {
+        tone: "info",
+        pose: "thinking",
+        busy: true,
+        bubble: "Lead working…",
+        plate: "Lead working…",
+      },
+    },
+    {
+      name: "an unstarted implement step beside a review at work",
+      turn: withSteps([running("implement", false), running("review", true)]),
+      text: "Review running…",
+      state: {
+        tone: "info",
+        pose: "work-review",
+        busy: true,
+        bubble: "Reviewing…",
+        plate: "Review",
+      },
+    },
+    {
+      name: "the lead implementing while the review runs beside it",
+      turn: withSteps([
+        { id: "implement", status: "running", roleTarget: { kind: "lead" } },
+        running("review", true),
+      ]),
+      text: "Review running…",
+      state: {
+        tone: "info",
+        pose: "work-review",
+        busy: true,
+        bubble: "Reviewing…",
+        plate: "Review",
+      },
+    },
+    {
+      name: "the lead implementing while it fixes the review's findings",
+      turn: withSteps([
+        { id: "implement", status: "running", roleTarget: { kind: "lead" } },
+        { id: "lead_fix", status: "running", roleTarget: { kind: "lead" } },
+      ]),
+      text: "Lead is fixing the review's findings…",
+      state: {
+        tone: "info",
+        pose: "running",
+        busy: true,
+        bubble: "Lead fixing…",
+        plate: "Lead fix",
+      },
+    },
+    {
+      name: "a delegated implementer",
+      turn: withSteps([running("implement", true)]),
+      text: "Implement running…",
+      state: {
+        tone: "info",
+        pose: "running",
+        busy: true,
+        bubble: "Writing code…",
+        plate: "Night shift",
+      },
+    },
+    {
+      name: "a plan at work",
+      turn: withSteps([running("plan", true), running("implement", false)]),
+      text: "Plan running…",
+      state: { tone: "info", pose: "thinking", busy: true, bubble: "Planning…", plate: "Plan" },
+    },
+    {
+      name: "a fix round",
+      turn: withSteps([
+        { id: "implement", status: "done", roleTarget: { kind: "lead" } },
+        running("fix", true),
+      ]),
+      text: "Fix running…",
+      state: { tone: "info", pose: "running", busy: true, bubble: "Fixing issues…", plate: "Fix" },
+    },
+    {
+      name: "the lead fixing the review's findings",
+      turn: withSteps([{ id: "lead_fix", status: "running", roleTarget: { kind: "lead" } }]),
+      text: "Lead is fixing the review's findings…",
+      state: {
+        tone: "info",
+        pose: "running",
+        busy: true,
+        bubble: "Lead fixing…",
+        plate: "Lead fix",
+      },
+    },
+    {
+      name: "a paused partner run",
+      turn: turn({
+        state: idleTurn,
+        notice: null,
+        control: { ...emptyModelPartnerControlState(), paused: true },
+      }),
+      text: "Partner paused",
+      state: {
+        tone: "muted",
+        pose: "idle-cute",
+        busy: false,
+        bubble: "Partner paused",
+        plate: "Paused",
+      },
+    },
+    {
+      name: "a stopped partner run",
+      turn: turn({
+        state: idleTurn,
+        notice: null,
+        control: { ...emptyModelPartnerControlState(), stopped: true },
+      }),
+      text: "Auto mode stopped",
+      state: {
+        tone: "muted",
+        pose: "idle-cute",
+        busy: false,
+        bubble: "Stopped",
+        plate: "Stopped",
+      },
+    },
+    {
+      name: "a partner run with no step of its own yet",
+      turn: turn({ state: idleTurn, notice: null, control: emptyModelPartnerControlState() }),
+      text: null,
+      state: {
+        tone: "info",
+        pose: "thinking",
+        busy: true,
+        bubble: "Working…",
+        plate: "Night shift",
+      },
+    },
+    {
+      name: "a review the partner cannot run",
+      turn: turn({
+        state: { ...reviewedTurn, needsManualReview: true },
+        reviewerUnavailable: "reviewer (claude-opus-4-6)",
+      }),
+      text: "Code changed, but no review ran.",
+      state: {
+        tone: "warn",
+        pose: "failure",
+        busy: false,
+        bubble: "No reviewer",
+        plate: "Needs attention",
+      },
+    },
+    {
+      name: "a review the turn skipped",
+      turn: turn({ state: { ...reviewedTurn, needsManualReview: true } }),
+      text: "Code changed, but no review ran.",
+      state: {
+        tone: "warn",
+        pose: "failure",
+        busy: false,
+        bubble: "No review ran",
+        plate: "Needs attention",
+      },
+    },
+    {
+      name: "a split worth keeping",
+      turn: turn({
+        state: { ...idleTurn, savablePartner: savable },
+        notice: "save",
+        partnerName: null,
+      }),
+      text: "This turn split the work by hand. Keep it as a model partner?",
+      state: {
+        tone: "ok",
+        pose: "success",
+        busy: false,
+        bubble: "Save partner?",
+        plate: "Saveable",
+      },
+    },
+    {
+      name: "a passing independent review",
+      turn: turn({
+        state: {
+          ...reviewedTurn,
+          acceptance: { ...acceptanceWith([]), independentReviewPassed: true },
+        },
+        notice: "progress",
+      }),
+      text: "Turn finished with a passing review",
+      state: { tone: "ok", pose: "success", busy: false, bubble: "All done!", plate: "Passed" },
+    },
+    {
+      name: "an open blocker",
+      turn: turn({
+        state: {
+          ...reviewedTurn,
+          acceptance: acceptanceWith([
+            { summary: "It breaks", severity: "blocking", dimension: "code", status: "open" },
+          ]),
+        },
+        notice: "progress",
+      }),
+      text: "1 open blocker",
+      state: {
+        tone: "warn",
+        pose: "failure",
+        busy: false,
+        bubble: "Open blockers",
+        plate: "Needs attention",
+      },
+    },
+    {
+      name: "a solo thread's finished turn",
+      turn: withSteps([{ id: "implement", status: "done", roleTarget: { kind: "lead" } }]),
+      text: null,
+      state: { tone: "muted", pose: "sleep", busy: false, bubble: null, plate: "Night shift" },
+    },
+    {
+      name: "a partner in use with no turn of its own",
+      turn: null,
+      partner: { activePartner: binding, activeSummary: "Lead → Opus" },
+      text: "Lead → Opus",
+      state: {
+        tone: "info",
+        pose: "idle-cute",
+        busy: false,
+        bubble: "Standing by",
+        plate: "Night Shift",
+      },
+    },
+    {
+      name: "a partner in use that cannot run here",
+      turn: null,
+      partner: {
+        activePartner: binding,
+        activeSummary: "Lead → Opus",
+        availability: {
+          status: "unavailable",
+          missingRoles: [{ role: "reviewer", selection: reviewerSelection }],
+          unverifiedRoles: [],
+          sameModelWarning: false,
+        },
+        unavailableModels: "reviewer (claude-opus-4-6)",
+      },
+      text: "Night Shift is missing reviewer (claude-opus-4-6). You can still chat with the lead model.",
+      state: {
+        tone: "warn",
+        pose: "failure",
+        busy: false,
+        bubble: "Missing model",
+        plate: "Needs attention",
+      },
+    },
+    {
+      name: "a solo thread with nothing to show",
+      turn: null,
+      text: null,
+      state: { tone: "muted", pose: "sleep", busy: false, bubble: null, plate: "Working solo" },
+    },
+  ];
+  return cases;
+}
+
+it("tells the pet and the strip the same state, most pressing first", async () => {
+  for (const testCase of partnerStateCases()) {
+    const partner = makePartner(testCase.partner);
+    const ui = (
+      <>
+        <TurnModelPartnerStrip turn={testCase.turn} partner={partner} />
+        <PetState turn={testCase.turn} partner={partner} />
+      </>
+    );
+    await using screen = await render(ui);
+    const pet = screen.container.querySelector<HTMLElement>('[data-testid="pet-state"]')!;
+    expect(
+      {
+        tone: pet.dataset.tone,
+        pose: pet.dataset.pose,
+        busy: pet.dataset.busy === "true",
+        bubble: pet.dataset.bubble === "" ? null : pet.dataset.bubble,
+        plate: pet.dataset.plate,
+      },
+      testCase.name,
+    ).toEqual(testCase.state);
+    const strip = screen.container.querySelector('[data-model-partner-strip="true"]');
+    expect(strip?.getAttribute("data-partner-tone") ?? testCase.state.tone, testCase.name).toBe(
+      testCase.state.tone,
+    );
+    if (testCase.text === null) {
+      expect(screen.container.querySelector('[role="status"]'), testCase.name).toBeNull();
+    } else {
+      expect(screen.container.querySelector('[role="status"]')?.textContent, testCase.name).toBe(
+        testCase.text,
+      );
+    }
+  }
+});
+
+/** The gutter pet as the composer would draw it for one of the cases. */
+function GutterPet(props: {
+  readonly turn: TurnPartnerPresentation | null;
+  readonly partner: ComposerModelPartner;
+}) {
+  const display = describePartnerDisplay(props.turn, props.partner, useMessages());
+  return (
+    <ComposerPartnerPet
+      variant="gutter"
+      pose={display.pose}
+      open={false}
+      tone={display.tone}
+      busy={display.busy}
+      bubble={display.bubble}
+      plate={display.plate}
+      aria-label="Pet"
+    />
+  );
+}
+
+it.each(["en", "zh"] as const)(
+  "fits every bubble and plate of the gutter pet whole in %s, with room to spare",
+  async (locale) => {
+    for (const testCase of partnerStateCases()) {
+      const partner = makePartner(testCase.partner);
+      const container = document.createElement("div");
+      await using _screen = await render(
+        <div style={{ width: 102 }}>
+          <GutterPet turn={testCase.turn} partner={partner} />
+        </div>,
+        { container, locale },
+      );
+      for (const pill of Array.from(container.querySelectorAll("span.rounded-full.border"))) {
+        const text = pill.lastElementChild as HTMLElement;
+        const label = `${locale} ${testCase.name}: ${text.textContent}`;
+        // A pill grows with its text up to its cap, so whole text and a pill short of the cap mean room to spare.
+        expect(text.scrollWidth, label).toBeLessThanOrEqual(text.clientWidth);
+        expect(pill.getBoundingClientRect().width, label).toBeLessThanOrEqual(106);
+      }
+    }
+  },
+);

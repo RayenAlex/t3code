@@ -47,6 +47,17 @@ export function isInsideCollapsedComposerControls(target: EventTarget | null): b
   );
 }
 
+/** Whether focus arriving at `target` unfolds a folded composer: its own controls keep it folded, and open their own UI there. */
+export function focusUnfoldsCollapsedComposer(
+  target: EventTarget | null,
+  collapsed: boolean,
+): boolean {
+  return (
+    !(collapsed && isInsideRestingComposerControlScope(target)) &&
+    !isInsideCollapsedComposerControls(target)
+  );
+}
+
 export function isInsideRestingComposerControlScope(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&

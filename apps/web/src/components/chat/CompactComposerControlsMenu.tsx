@@ -1,7 +1,7 @@
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import { useGT, T } from "gt-react";
 import { memo, useRef } from "react";
-import { EllipsisIcon, HandshakeIcon, PanelBottomOpenIcon } from "lucide-react";
+import { EllipsisIcon, PanelBottomOpenIcon } from "lucide-react";
 import { Menu, MenuPopup, MenuTrigger, MenuItem, MenuItemLabel, MenuSeparator } from "../ui/menu";
 import { ComposerControl, ComposerControlIcon } from "./ComposerControl";
 import { focusRequestedPermission, useComposerMenuProps } from "./composerEventScope";
@@ -12,8 +12,6 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   showPermissions: boolean;
-  /** Opens the model partner's picker from its own trigger. */
-  onOpenModelPartner?: (() => void) | undefined;
   /** Brings back the status tray under the composer; only offered while that tray is collapsed. */
   onRestoreBar?: (() => void) | undefined;
   size?: "sm" | "xs";
@@ -54,20 +52,9 @@ export const CompactComposerControlsMenu = memo(function CompactComposerControls
             onRuntimeModeChange={props.onRuntimeModeChange}
           />
         ) : null}
-        {props.onOpenModelPartner ? (
-          <>
-            {props.showPermissions ? <MenuSeparator /> : null}
-            <MenuItem className="my-1" onClick={props.onOpenModelPartner}>
-              <HandshakeIcon />
-              <MenuItemLabel>
-                <T>Model partner…</T>
-              </MenuItemLabel>
-            </MenuItem>
-          </>
-        ) : null}
         {props.onRestoreBar ? (
           <>
-            {props.showPermissions || props.onOpenModelPartner ? <MenuSeparator /> : null}
+            {props.showPermissions ? <MenuSeparator /> : null}
             <MenuItem className="my-1" onClick={props.onRestoreBar}>
               <PanelBottomOpenIcon />
               <MenuItemLabel>

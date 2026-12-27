@@ -41,6 +41,8 @@ export function ChatComposerSafeDataChips(props: ChatComposerSafeDataChipsProps)
 
 export interface ChatComposerFooterActionsProps {
   readonly attachButton: ReactNode;
+  /** Takes the partner pet's avatar, which follows the attach button. */
+  readonly partnerSlotRef?: ((element: HTMLSpanElement | null) => void) | undefined;
   /** Takes the footer anchor the context meter renders into while the tray has no slot for it. */
   readonly inlineContextSlotRef: (element: HTMLSpanElement | null) => void;
   /** The masking records entry while the tray gives it no slot. */
@@ -51,6 +53,13 @@ export function ChatComposerFooterActions(props: ChatComposerFooterActionsProps)
   return (
     <div className="me-2 flex shrink-0 items-center gap-0.5">
       {props.attachButton}
+      {props.partnerSlotRef === undefined ? null : (
+        <span
+          ref={props.partnerSlotRef}
+          data-chat-composer-partner-slot="footer"
+          className="contents"
+        />
+      )}
       {props.safeRecords}
       <span
         data-chat-composer-context-slot="inline"

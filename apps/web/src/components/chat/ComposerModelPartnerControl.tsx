@@ -14,7 +14,6 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CpuIcon,
-  HandshakeIcon,
   MinusIcon,
   PencilIcon,
   PlusIcon,
@@ -31,6 +30,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { createPortal } from "react-dom";
 
 import { cn } from "~/lib/utils";
 import type { MessageResolver } from "~/i18n/messages";
@@ -40,9 +40,16 @@ import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
 import { Kbd } from "../ui/kbd";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
+import {
+  type ComposerPartnerPlacement,
+  composerPartnerPopupAlignOffset,
+  useComposerPartnerPopupAnchor,
+} from "../../fork/chat/useComposerPartnerPlacement";
+import { ComposerPartnerPet } from "./ComposerPartnerPet";
+import type { PartnerDisplayState } from "./turnModelPartner.logic";
 import { ModelPartnerPresetEditor } from "./ModelPartnerPresetEditor";
 import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
-import { ComposerControl, ComposerControlIcon, type ComposerControlSize } from "./ComposerControl";
+import type { ComposerControlSize } from "./ComposerControl";
 import { useComposerMenuProps } from "./composerEventScope";
 import {
   describeModelPartner,
@@ -745,8 +752,6 @@ function ModelPartnerPickerBody(props: {
 export function ComposerModelPartnerControl(props: {
   readonly environmentId: EnvironmentId;
   readonly size: ComposerControlSize;
-  /** The collapsed composer keeps room for the icon alone. */
-  readonly iconOnly?: boolean;
   readonly disabled: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
@@ -755,22 +760,41 @@ export function ComposerModelPartnerControl(props: {
   readonly leadSelection: ModelSelection | null;
   /** Whether this connection may save presets from here. */
   readonly canEditPresets: boolean;
-  readonly popupAlign: "start" | "end";
-  readonly triggerClassName?: string | undefined;
+  /** What the pet shows of the partner and its turn. */
+  readonly display: PartnerDisplayState;
+  /** Where the trigger is drawn; the slot that placement names holds `triggerHost`. */
+  readonly placement: ComposerPartnerPlacement;
+  /** The one element the trigger renders into. Slots adopt it in turn, so the trigger never remounts. */
+  readonly triggerHost: HTMLElement;
+  /** The whole composer stack, the cards above the card included, that the popup opens over. */
+  readonly stackAnchor: HTMLElement | null;
 }) {
   const gt = useGT();
   const m = useMessages();
   const registry = useContext(RegistryContext);
   const floating = useComposerMenuProps();
-  const triggerRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const refocusTriggerRef = useRef(false);
   const editorSessionRef = useRef(0);
   const activeEditorKeyRef = useRef<number | null>(null);
   const [editing, setEditing] = useState<EditingPresetState>(null);
-  const { partner } = props;
+  const { partner, display } = props;
   const activePartner = partner.activePartner;
   const triggerLabel =
     activePartner === null ? gt`Partner` : modelPartnerSummary(activePartner, props.catalog, m);
-  const unavailable = partner.availability.status === "unavailable";
+  // The gutter pet and the inline avatar are different buttons: one that held focus hands it to its successor.
+  const bindTrigger = (node: HTMLButtonElement | null) => {
+    const previous = triggerRef.current;
+    if (node === null) {
+      refocusTriggerRef.current =
+        previous !== null && previous === previous.ownerDocument.activeElement;
+      return;
+    }
+    triggerRef.current = node;
+    if (!refocusTriggerRef.current) return;
+    refocusTriggerRef.current = false;
+    node.focus({ preventScroll: true });
+  };
 
   const openEditor = (preset: ModelPartnerPreset | null) => {
     const key = editorSessionRef.current + 1;
@@ -811,6 +835,33 @@ export function ComposerModelPartnerControl(props: {
       closeEditor(sessionKey);
     });
 
+  const popupAnchor = useComposerPartnerPopupAnchor(props.stackAnchor, props.placement, props.open);
+  const pet = (
+    <ComposerPartnerPet
+      ref={bindTrigger}
+      variant={props.placement === "gutter" ? "gutter" : "inline"}
+      size={props.size}
+      pose={display.pose}
+      open={props.open}
+      tone={display.tone}
+      busy={display.busy}
+      bubble={display.bubble}
+      plate={display.plate}
+      data-composer-shortcut="composer.partner"
+      data-chat-composer-model-partner="true"
+      disabled={props.disabled}
+      aria-pressed={activePartner !== null}
+      aria-label={gt`Model partner: ${{ partner: triggerLabel }}`}
+      label={
+        props.placement === "collapsed" ? null : (
+          <span data-composer-control-label className="@max-[27rem]/context-footer:hidden">
+            {activePartner === null ? <T>+ Partner</T> : <T>Partner</T>}
+          </span>
+        )
+      }
+    />
+  );
+
   return (
     <>
       <Popover
@@ -821,42 +872,25 @@ export function ComposerModelPartnerControl(props: {
           props.onOpenChange(next);
         }}
       >
-        <PopoverTrigger
-          render={
-            <ComposerControl
-              ref={triggerRef}
-              data-composer-shortcut="composer.partner"
-              data-chat-composer-model-partner="true"
-              size={props.size}
-              disabled={props.disabled}
-              aria-pressed={activePartner !== null}
-              aria-label={gt`Model partner: ${{ partner: triggerLabel }}`}
-              className={cn(
-                "shrink-0",
-                unavailable && "text-warning-foreground hover:text-warning-foreground",
-                props.triggerClassName,
-              )}
-            >
-              <ComposerControlIcon icon={HandshakeIcon} size={props.size} />
-              {props.iconOnly ? null : (
-                <span data-composer-control-label className="@max-[27rem]/context-footer:hidden">
-                  {activePartner === null ? <T>+ Partner</T> : <T>Partner</T>}
-                </span>
-              )}
-            </ComposerControl>
-          }
-        />
+        {createPortal(<PopoverTrigger render={pet} />, props.triggerHost)}
         <PopoverPopup
           {...floating}
           // When closing to open the centered editor dialog, do not steal focus back to the composer.
           finalFocus={editing !== null ? false : floating.finalFocus}
+          anchor={popupAnchor ?? undefined}
           side="top"
-          align={props.popupAlign}
-          collisionAvoidance={{ side: "shift", align: "shift" }}
+          align="start"
+          // Over the pet's own left edge in the gutter, over the stack's left edge elsewhere.
+          alignOffset={
+            popupAnchor === null ? 0 : composerPartnerPopupAlignOffset(popupAnchor, props.placement)
+          }
+          sideOffset={8}
+          collisionAvoidance={{ side: "none", align: "shift" }}
           touchBackdrop
           padding="none"
           width="lg"
           className="before:hidden"
+          data-model-partner-popup="true"
         >
           <ModelPartnerPickerBody
             environmentId={props.environmentId}

@@ -8,6 +8,17 @@ import type { ComposerModelPartner } from "./useComposerModelPartner";
 
 const NO_ITEMS: ReadonlyArray<ComposerBannerStackItem> = [];
 
+/** What the strip and the pet say of a partner in use that cannot run here. */
+export function modelPartnerUnavailableWarning(
+  partner: ComposerModelPartner,
+  resolve: MessageResolver,
+): string | null {
+  if (partner.activePartner === null || partner.availability.status !== "unavailable") return null;
+  return resolve(
+    msg`${{ partner: partner.activePartner.name }} is missing ${{ models: partner.unavailableModels ?? "" }}. You can still chat with the lead model.`,
+  );
+}
+
 /**
  * The partner notices above the composer. A partner in use names itself and clears to solo in one
  * step. One whose roles are unavailable warns without blocking sends to the lead model.
@@ -27,9 +38,7 @@ export function composerModelPartnerBannerItems(
         variant: "warning",
         icon: <HandshakeIcon />,
         title: resolve(msg("Model partner role unavailable")),
-        description: resolve(
-          msg`${{ partner: active.name }} is missing ${{ models: partner.unavailableModels ?? "" }}. You can still chat with the lead model.`,
-        ),
+        description: modelPartnerUnavailableWarning(partner, resolve),
         actions: (
           <Button size="xs" variant="ghost" onClick={switchToSolo}>
             {resolve(msg("Switch to solo"))}

@@ -1,4 +1,7 @@
-import type { ModelPartnerTurnStep } from "@t3tools/client-runtime/state/models";
+import {
+  isUnstartedModelImplement,
+  type ModelPartnerTurnStep,
+} from "@t3tools/client-runtime/state/models";
 import type {
   ModelPartnerAcceptanceSnapshot,
   ModelPartnerControlState,
@@ -10,7 +13,7 @@ import type {
 } from "@t3tools/contracts/modelPartner";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MessageResolver } from "~/i18n/messages";
-import { type Msg, msg, part, plural, useGT, useMessages } from "gt-react";
+import { type Msg, msg, useGT, useMessages } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -26,27 +29,27 @@ import { Button } from "../ui/button";
 import { Spinner } from "../ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { ComposerBanner } from "./ComposerBanner";
-import { composerModelPartnerBannerItems } from "./composerModelPartnerBanner";
+import {
+  composerModelPartnerBannerItems,
+  modelPartnerUnavailableWarning,
+} from "./composerModelPartnerBanner";
+import { PARTNER_TONE_PILL, PARTNER_TONE_TEXT } from "./ComposerPartnerPet";
 import {
   type ModelPartnerCatalog,
   MODEL_PARTNER_REVIEW_DIMENSION_LABELS,
   modelPartnerModelLabel,
-  modelPartnerSummary,
 } from "./modelPartner.logic";
 import type { ComposerModelPartner } from "./useComposerModelPartner";
 import {
+  derivePartnerDisplayState,
+  isOpenBlocker,
   NO_TURN_PARTNER_STATE,
-  type TurnPartnerNotice,
+  type PartnerDisplayInput,
+  type PartnerDisplayState,
+  type PartnerTone,
+  PARTNER_STEP_LABELS,
   type TurnPartnerPresentation,
 } from "./turnModelPartner.logic";
-
-const STEP_LABELS: Record<ModelPartnerTurnStep["id"], string | Msg> = {
-  plan: msg("Plan"),
-  implement: msg("Implement"),
-  review: msg("Review"),
-  fix: msg("Fix"),
-  lead_fix: msg("Lead fix"),
-};
 
 const STEP_STATUS_LABELS: Record<ModelPartnerTurnStep["status"], string | Msg> = {
   done: msg("Done"),
@@ -59,16 +62,6 @@ const LEAD_LABEL = msg({ context: "the thread's own model, which a partner role 
 
 const NO_FINDINGS: ReadonlyArray<ModelPartnerFindingItem> = [];
 
-const isOpenBlocker = (finding: ModelPartnerFindingItem) =>
-  finding.severity === "blocking" && finding.status === "open";
-
-const isUnstartedModelImplement = (step: ModelPartnerTurnStep) =>
-  step.id === "implement" &&
-  step.status === "running" &&
-  step.roleTarget !== null &&
-  step.roleTarget.kind === "model" &&
-  step.subagentThreadId === undefined;
-
 /** The identity mark's lit dots, one grid per state of the turn. */
 const MATRIX_PATTERNS = {
   leadFix: [1, 0, 1, 0, 1, 0, 1, 1, 1],
@@ -78,22 +71,6 @@ const MATRIX_PATTERNS = {
   ok: [0, 0, 1, 1, 0, 1, 0, 1, 0],
   idle: [0, 0, 0, 0, 1, 0, 0, 0, 0],
 } as const;
-
-type StripTone = "info" | "warn" | "ok" | "muted";
-
-const TONE_TEXT: Record<StripTone, string> = {
-  info: "text-info-foreground",
-  warn: "text-warning-foreground",
-  ok: "text-success-foreground",
-  muted: "text-muted-foreground",
-};
-
-const TONE_PILL: Record<StripTone, string> = {
-  info: "border-info/28 bg-info/11 text-info-foreground",
-  warn: "border-warning/30 bg-warning/11 text-warning-foreground",
-  ok: "border-success/28 bg-success/11 text-success-foreground",
-  muted: "border-border bg-muted/50 text-muted-foreground",
-};
 
 const STEP_NODE_TONE: Record<ModelPartnerTurnStep["status"], string> = {
   done: "bg-success/11 text-success-foreground",
@@ -146,8 +123,31 @@ function MatrixGlyph({
   );
 }
 
+/** What the strip and the pet both read of the partner in use and its latest turn. */
+export function describePartnerDisplay(
+  turn: TurnPartnerPresentation | null,
+  partner: ComposerModelPartner | undefined,
+  m: MessageResolver,
+): PartnerDisplayState {
+  const input: PartnerDisplayInput = {
+    notice: turn?.notice ?? null,
+    partnerName: turn?.partnerName ?? null,
+    steps: turn?.state.steps ?? NO_TURN_PARTNER_STATE.steps,
+    control: turn?.control ?? null,
+    savable: turn?.state.savablePartner ?? null,
+    acceptance: turn?.state.acceptance,
+    openBlockers: turn?.state.acceptance?.findings.filter(isOpenBlocker) ?? NO_FINDINGS,
+    reviewerUnavailable: turn?.reviewerUnavailable ?? null,
+    catalog: turn?.catalog ?? null,
+    inUseSummary: partner?.activeSummary ?? null,
+    inUseName: partner?.activePartner?.name ?? null,
+    inUseWarning: partner === undefined ? null : modelPartnerUnavailableWarning(partner, m),
+  };
+  return derivePartnerDisplayState(input, m);
+}
+
 interface StripStatus {
-  readonly tone: StripTone;
+  readonly tone: PartnerTone;
   readonly pattern: readonly number[];
   /** The lit dots breathe only while the partner runs and nobody has paused or stopped it. */
   readonly live: boolean;
@@ -156,112 +156,14 @@ interface StripStatus {
   readonly detail: ReactNode | null;
 }
 
-/** The one thing to say about the turn, most pressing first. Every line comes from the turn's data. */
-function describeStrip(
-  input: {
-    readonly notice: TurnPartnerNotice | null;
-    readonly partnerName: string | null;
-    readonly steps: ReadonlyArray<ModelPartnerTurnStep>;
-    readonly control: ModelPartnerControlState | null;
-    readonly savable: TurnPartnerPresentation["state"]["savablePartner"];
-    readonly acceptance: ModelPartnerAcceptanceSnapshot | null | undefined;
-    readonly openBlockers: ReadonlyArray<ModelPartnerFindingItem>;
-    readonly reviewerUnavailable: string | null;
-    readonly catalog: ModelPartnerCatalog | null;
-    /** The lineup of the partner in use, when the composer picks one. */
-    readonly inUseSummary: string | null;
-    /** Why the partner in use cannot run here. */
-    readonly inUseWarning: ReactNode | null;
-  },
-  m: MessageResolver,
-): StripStatus {
-  const quiet: StripStatus = {
-    tone: "muted",
-    pattern: MATRIX_PATTERNS.idle,
-    live: false,
-    text: input.inUseSummary,
-    detail: null,
+function describeStrip(display: PartnerDisplayState): StripStatus {
+  return {
+    tone: display.tone,
+    pattern: MATRIX_PATTERNS[display.kind],
+    live: display.busy,
+    text: display.text,
+    detail: display.detail,
   };
-  if (input.control?.stopped === true) {
-    return { ...quiet, pattern: MATRIX_PATTERNS.warn, text: m(msg("Auto mode stopped")) };
-  }
-  if (input.control?.paused === true) {
-    return { ...quiet, pattern: MATRIX_PATTERNS.warn, text: m(msg("Partner paused")) };
-  }
-  if (input.notice === "review") {
-    return {
-      tone: "warn",
-      pattern: MATRIX_PATTERNS.review,
-      live: false,
-      text: m(msg("Code changed, but no review ran.")),
-      detail:
-        input.reviewerUnavailable === null || input.partnerName === null
-          ? null
-          : m(
-              msg`${{ partner: input.partnerName }} needs ${{ models: input.reviewerUnavailable }} to review the changes.`,
-            ),
-    };
-  }
-  if (input.notice === "save") {
-    return {
-      tone: "ok",
-      pattern: MATRIX_PATTERNS.ok,
-      live: false,
-      text: m(msg("This turn split the work by hand. Keep it as a model partner?")),
-      detail:
-        input.savable !== null && input.catalog !== null
-          ? modelPartnerSummary(input.savable, input.catalog, m)
-          : null,
-    };
-  }
-  const running =
-    input.steps.find((step) => step.status === "running" && !isUnstartedModelImplement(step)) ??
-    input.steps.find((step) => step.status === "running") ??
-    null;
-  if (running !== null) {
-    const leadFix = running.id === "lead_fix";
-    const leadWorking = running.id === "implement" && running.subagentThreadId === undefined;
-    return {
-      tone: "info",
-      pattern: leadFix ? MATRIX_PATTERNS.leadFix : MATRIX_PATTERNS.running,
-      live: true,
-      text: leadFix
-        ? m(msg("Lead is fixing the review's findings…"))
-        : leadWorking
-          ? m(msg("Lead working…"))
-          : m(msg`${{ step: m(STEP_LABELS[running.id]) }} running…`),
-      detail: null,
-    };
-  }
-  if (input.inUseWarning !== null) {
-    return { ...quiet, tone: "warn", pattern: MATRIX_PATTERNS.warn, text: input.inUseWarning };
-  }
-  if (input.control !== null) {
-    return { ...quiet, tone: "info", pattern: MATRIX_PATTERNS.running, live: true };
-  }
-  if (input.acceptance?.independentReviewPassed === true) {
-    return {
-      ...quiet,
-      tone: "ok",
-      pattern: MATRIX_PATTERNS.ok,
-      text: m(msg("Turn finished with a passing review")),
-    };
-  }
-  if (input.openBlockers.length > 0) {
-    const count = input.openBlockers.length;
-    return {
-      ...quiet,
-      tone: "warn",
-      pattern: MATRIX_PATTERNS.warn,
-      text: m(
-        msg`${plural(
-          { count },
-          { one: part`${{ count }} open blocker`, other: part`${{ count }} open blockers` },
-        )}`,
-      ),
-    };
-  }
-  return quiet;
 }
 
 const CRITERION_STATUS_LABELS: Record<
@@ -544,7 +446,7 @@ function RelayTrack(props: {
   return (
     <div className="flex min-w-0 items-stretch overflow-x-auto [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
       {props.steps.map((step, index) => {
-        const label = m(STEP_LABELS[step.id]);
+        const label = m(PARTNER_STEP_LABELS[step.id]);
         const threadId = step.subagentThreadId;
         const visualStatus = isUnstartedModelImplement(step) ? "idle" : step.status;
         const role =
@@ -823,6 +725,8 @@ export function TurnModelPartnerStrip(props: {
   const [blockerView, setBlockerView] = useState<BlockerView>("stack");
   const state = turn?.state ?? NO_TURN_PARTNER_STATE;
   const control = turn?.control ?? null;
+  const display = describePartnerDisplay(turn, partner, m);
+  const status = describeStrip(display);
   const inUseItem =
     partner === undefined ? null : (composerModelPartnerBannerItems(partner, m)[0] ?? null);
   if (turn === null && inUseItem === null) return null;
@@ -857,22 +761,6 @@ export function TurnModelPartnerStrip(props: {
   const activeTab = tabs.some((candidate) => candidate.id === tab) ? tab : "relay";
   const canExpand = state.steps.length > 0 || control !== null || tabs.length > 1;
   const identity = partner?.activePartner?.name ?? turn?.partnerName ?? m(msg("Solo"));
-  const status = describeStrip(
-    {
-      notice: turn?.notice ?? null,
-      partnerName: turn?.partnerName ?? null,
-      steps: state.steps,
-      control,
-      savable: state.savablePartner,
-      acceptance: state.acceptance,
-      openBlockers,
-      reviewerUnavailable: turn?.reviewerUnavailable ?? null,
-      catalog: turn?.catalog ?? null,
-      inUseSummary: partner?.activeSummary ?? null,
-      inUseWarning: inUseItem?.id === "model-partner-unavailable" ? inUseItem.description : null,
-    },
-    m,
-  );
   const drawerId = `${baseId}:drawer`;
   const switchToSolo =
     partner === undefined || partner.activePartner === null
@@ -953,7 +841,7 @@ export function TurnModelPartnerStrip(props: {
   };
   const pillClass = cn(
     "inline-flex h-6 min-w-0 max-w-44 shrink-0 items-center gap-1.5 rounded-full border pe-2 ps-1.5 text-xs font-semibold",
-    TONE_PILL[status.tone],
+    PARTNER_TONE_PILL[status.tone],
   );
   const pillContent = (
     <>
@@ -998,7 +886,7 @@ export function TurnModelPartnerStrip(props: {
             {status.text == null ? null : (
               <span
                 role="status"
-                className={cn("min-w-0 truncate font-medium", TONE_TEXT[status.tone])}
+                className={cn("min-w-0 truncate font-medium", PARTNER_TONE_TEXT[status.tone])}
               >
                 {status.text}
               </span>

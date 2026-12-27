@@ -42,8 +42,10 @@ import {
   detectSavablePartnerFromTurn,
   formatModelPartnerCompactLabel,
   formatModelSelectionOptionSummary,
+  isUnstartedModelImplement,
   latestUserTurnRunIds,
   matchModelPartnerPreset,
+  type ModelPartnerTurnStep,
   type PartnerTurnActivity,
   type PartnerTurnSubagent,
   parsePartnerSlashCommand,
@@ -53,6 +55,7 @@ import {
   partnerTurnHasPendingBackgroundWork,
   partnerTurnSubagentsOf,
   resolveModelPartnerTargetLabel,
+  selectModelPartnerRunningStep,
   sortModelPartnerPresetsByMru,
   toThreadModelPartnerBinding,
 } from "./modelPartner.ts";
@@ -818,6 +821,116 @@ describe("deriveTurnPartnerProgress", () => {
       ["review", "warn"],
       ["fix", "idle"],
     ]);
+  });
+});
+
+describe("selectModelPartnerRunningStep", () => {
+  const modelTarget: ModelPartnerRoleTarget = { kind: "model", selection: sonnet };
+  const step = (
+    id: "plan" | "implement" | "review" | "fix" | "lead_fix",
+    status: "running" | "done" | "idle" | "warn",
+    extra: { roleTarget?: ModelPartnerRoleTarget | null; subagentThreadId?: ThreadId } = {},
+  ): ModelPartnerTurnStep => ({
+    id,
+    status,
+    roleTarget: extra.roleTarget === undefined ? { kind: "lead" } : extra.roleTarget,
+    ...(extra.subagentThreadId === undefined ? {} : { subagentThreadId: extra.subagentThreadId }),
+  });
+
+  it("reads an implement step opened for a model whose subagent has not started as the lead's own work", () => {
+    expect(
+      isUnstartedModelImplement(step("implement", "running", { roleTarget: modelTarget })),
+    ).toBe(true);
+    expect(
+      isUnstartedModelImplement(
+        step("implement", "running", {
+          roleTarget: modelTarget,
+          subagentThreadId: ThreadId.make("thread:impl-1"),
+        }),
+      ),
+    ).toBe(false);
+    expect(isUnstartedModelImplement(step("implement", "running"))).toBe(false);
+    expect(isUnstartedModelImplement(step("review", "running", { roleTarget: modelTarget }))).toBe(
+      false,
+    );
+    expect(isUnstartedModelImplement(step("implement", "done", { roleTarget: modelTarget }))).toBe(
+      false,
+    );
+  });
+
+  it("names the lead's work over a model that has not taken its step, even beside a later step at work", () => {
+    const unstarted = step("implement", "running", { roleTarget: modelTarget });
+    expect(selectModelPartnerRunningStep([unstarted])).toBe(unstarted);
+    const review = step("review", "running", {
+      roleTarget: modelTarget,
+      subagentThreadId: ThreadId.make("thread:review-1"),
+    });
+    expect(selectModelPartnerRunningStep([unstarted, review])).toBe(review);
+  });
+
+  it("reads a review or a fix at work over the lead's own implement step, which runs the whole turn", () => {
+    const leadImplement = step("implement", "running");
+    const review = step("review", "running", {
+      roleTarget: modelTarget,
+      subagentThreadId: ThreadId.make("thread:review-1"),
+    });
+    expect(selectModelPartnerRunningStep([leadImplement, review])).toBe(review);
+    expect(selectModelPartnerRunningStep([leadImplement, step("review", "done")])).toBe(
+      leadImplement,
+    );
+
+    const leadFix = step("lead_fix", "running");
+    expect(selectModelPartnerRunningStep([leadImplement, step("review", "done"), leadFix])).toBe(
+      leadFix,
+    );
+
+    const delegated = step("implement", "running", {
+      roleTarget: modelTarget,
+      subagentThreadId: ThreadId.make("thread:impl-1"),
+    });
+    const fix = step("fix", "running", {
+      roleTarget: modelTarget,
+      subagentThreadId: ThreadId.make("thread:fix-1"),
+    });
+    expect(selectModelPartnerRunningStep([delegated, step("review", "warn"), fix])).toBe(fix);
+    expect(selectModelPartnerRunningStep([delegated, step("review", "warn")])).toBe(delegated);
+  });
+
+  it("reads the first step a model has truly taken, in the order the turn runs them", () => {
+    const plan = step("plan", "running", { roleTarget: modelTarget });
+    const implement = step("implement", "running", {
+      roleTarget: modelTarget,
+      subagentThreadId: ThreadId.make("thread:impl-1"),
+    });
+    const review = step("review", "running", {
+      roleTarget: modelTarget,
+      subagentThreadId: ThreadId.make("thread:review-1"),
+    });
+    const fix = step("fix", "running", {
+      roleTarget: modelTarget,
+      subagentThreadId: ThreadId.make("thread:fix-1"),
+    });
+    expect(selectModelPartnerRunningStep([plan, implement, review, fix])).toBe(plan);
+    expect(selectModelPartnerRunningStep([step("plan", "done"), implement, review])).toBe(review);
+    expect(selectModelPartnerRunningStep([step("plan", "done"), implement])).toBe(implement);
+    expect(
+      selectModelPartnerRunningStep([step("plan", "done"), step("implement", "done"), review, fix]),
+    ).toBe(review);
+    expect(
+      selectModelPartnerRunningStep([
+        step("plan", "done"),
+        step("implement", "done"),
+        step("review", "warn"),
+        fix,
+      ]),
+    ).toBe(fix);
+  });
+
+  it("reads nothing at work from a turn with no running step", () => {
+    expect(selectModelPartnerRunningStep([])).toBeNull();
+    expect(
+      selectModelPartnerRunningStep([step("plan", "done"), step("implement", "idle")]),
+    ).toBeNull();
   });
 });
 

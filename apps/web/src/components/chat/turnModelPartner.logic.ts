@@ -12,6 +12,7 @@ import {
   type ModelPartnerTurnStep,
   type PartnerTurnActivity,
   type PartnerTurnSubagent,
+  selectModelPartnerRunningStep,
   type ThreadStructure,
 } from "@t3tools/client-runtime/state/models";
 import type { PendingBackgroundWorkTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
@@ -20,12 +21,19 @@ import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSche
 import type {
   ModelPartnerAcceptanceSnapshot,
   ModelPartnerControlState,
+  ModelPartnerFindingItem,
   ModelPartnerInterventionAction,
   ModelPartnerReport,
   ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
+import { type Msg, msg, part, plural } from "gt-react";
+import type { MessageResolver } from "~/i18n/messages";
 
-import type { ModelPartnerCatalog, ModelPartnerPresetDraft } from "./modelPartner.logic";
+import {
+  type ModelPartnerCatalog,
+  type ModelPartnerPresetDraft,
+  modelPartnerSummary,
+} from "./modelPartner.logic";
 
 export interface TurnModelPartnerState {
   /** The turn's first run. Notices of the turn are keyed by it, so one dismissal covers its wakes. */
@@ -273,4 +281,317 @@ export function turnPartnerNotice(
     return "progress";
   }
   return null;
+}
+
+export const PARTNER_STEP_LABELS: Record<ModelPartnerTurnStep["id"], string | Msg> = {
+  plan: msg("Plan"),
+  implement: msg("Implement"),
+  review: msg("Review"),
+  fix: msg("Fix"),
+  lead_fix: msg("Lead fix"),
+};
+
+/** The semantic color of the partner's state, shared by the strip, the pet's bubble and its plate. */
+export type PartnerTone = "info" | "warn" | "ok" | "muted";
+
+/** Which of the eight drawings the pet shows. */
+export type PartnerPose =
+  | "idle-cute"
+  | "running"
+  | "thinking"
+  | "work-review"
+  | "failure"
+  | "success"
+  | "sleep";
+
+/** The identity mark's pattern on the strip, one per state of the turn. */
+export type PartnerDisplayKind = "leadFix" | "running" | "review" | "warn" | "ok" | "idle";
+
+/** Why the pet and the strip show what they do; the first match in the ladder below wins. */
+export type PartnerDisplayReason =
+  | "stopped"
+  | "paused"
+  | "review-unavailable"
+  | "review"
+  | "save"
+  | "lead-fix"
+  | "plan"
+  | "reviewing"
+  | "fix"
+  | "lead-working"
+  | "implementing"
+  | "missing-model"
+  | "working"
+  | "passed"
+  | "blockers"
+  | "standing-by"
+  | "history"
+  | "solo";
+
+/** What the composer says of the partner: the strip's line, and the pet's shorter bubble and plate. */
+export interface PartnerDisplayState {
+  readonly reason: PartnerDisplayReason;
+  readonly kind: PartnerDisplayKind;
+  readonly pose: PartnerPose;
+  readonly tone: PartnerTone;
+  /** A step of the partner's, or its run, is at work. */
+  readonly busy: boolean;
+  /** The pet's short line over its head; null leaves it unsaid. */
+  readonly bubble: string | null;
+  /** The plate under the pet: the partner's name, or its state in a word. */
+  readonly plate: string;
+  /** The strip's line on the turn; null keeps the strip to its identity alone. */
+  readonly text: string | null;
+  /** A quieter second line when the first needs saying more precisely. */
+  readonly detail: string | null;
+}
+
+export interface PartnerDisplayInput {
+  readonly notice: TurnPartnerNotice | null;
+  readonly partnerName: string | null;
+  readonly steps: ReadonlyArray<ModelPartnerTurnStep>;
+  readonly control: ModelPartnerControlState | null;
+  readonly savable: TurnModelPartnerState["savablePartner"];
+  readonly acceptance: ModelPartnerAcceptanceSnapshot | null | undefined;
+  readonly openBlockers: ReadonlyArray<ModelPartnerFindingItem>;
+  readonly reviewerUnavailable: string | null;
+  readonly catalog: ModelPartnerCatalog | null;
+  /** The lineup of the partner in use, when the composer picks one. */
+  readonly inUseSummary: string | null;
+  /** The partner in use's own name, when the composer picks one. */
+  readonly inUseName: string | null;
+  /** Why the partner in use cannot run here. */
+  readonly inUseWarning: string | null;
+}
+
+export const isOpenBlocker = (finding: ModelPartnerFindingItem): boolean =>
+  finding.severity === "blocking" && finding.status === "open";
+
+/** The one thing to say about the partner, most pressing first; the pet and the strip both read it. */
+export function derivePartnerDisplayState(
+  input: PartnerDisplayInput,
+  m: MessageResolver,
+): PartnerDisplayState {
+  const identity = input.inUseName ?? input.partnerName;
+  const state = (
+    reason: PartnerDisplayReason,
+    kind: PartnerDisplayKind,
+    pose: PartnerPose,
+    tone: PartnerTone,
+    busy: boolean,
+    bubble: string | null,
+    plate: string,
+    text: string | null = null,
+    detail: string | null = null,
+  ): PartnerDisplayState => ({ reason, kind, pose, tone, busy, bubble, plate, text, detail });
+  const reviewText = m(msg("Code changed, but no review ran."));
+  if (input.control?.stopped === true) {
+    const stopped = m(msg("Stopped"));
+    return state(
+      "stopped",
+      "warn",
+      "idle-cute",
+      "muted",
+      false,
+      stopped,
+      stopped,
+      m(msg("Auto mode stopped")),
+    );
+  }
+  if (input.control?.paused === true) {
+    const paused = m(msg("Partner paused"));
+    return state("paused", "warn", "idle-cute", "muted", false, paused, m(msg("Paused")), paused);
+  }
+  if (input.notice === "review") {
+    const detail =
+      input.reviewerUnavailable === null || input.partnerName === null
+        ? null
+        : m(
+            msg`${{ partner: input.partnerName }} needs ${{ models: input.reviewerUnavailable }} to review the changes.`,
+          );
+    return detail === null
+      ? state(
+          "review",
+          "review",
+          "failure",
+          "warn",
+          false,
+          m(msg("No review ran")),
+          m(msg("Needs attention")),
+          reviewText,
+        )
+      : state(
+          "review-unavailable",
+          "review",
+          "failure",
+          "warn",
+          false,
+          m(msg("No reviewer")),
+          m(msg("Needs attention")),
+          reviewText,
+          detail,
+        );
+  }
+  if (input.notice === "save") {
+    return state(
+      "save",
+      "ok",
+      "success",
+      "ok",
+      false,
+      m(msg("Save partner?")),
+      m(msg("Saveable")),
+      m(msg("This turn split the work by hand. Keep it as a model partner?")),
+      input.savable !== null && input.catalog !== null
+        ? modelPartnerSummary(input.savable, input.catalog, m)
+        : null,
+    );
+  }
+  const running = selectModelPartnerRunningStep(input.steps);
+  if (running !== null) {
+    if (running.id === "lead_fix") {
+      return state(
+        "lead-fix",
+        "leadFix",
+        "running",
+        "info",
+        true,
+        m(msg("Lead fixing…")),
+        m(msg("Lead fix")),
+        m(msg("Lead is fixing the review's findings…")),
+      );
+    }
+    if (running.id === "implement" && running.subagentThreadId === undefined) {
+      const leadWorking = m(msg("Lead working…"));
+      return state(
+        "lead-working",
+        "running",
+        "thinking",
+        "info",
+        true,
+        leadWorking,
+        leadWorking,
+        leadWorking,
+      );
+    }
+    const step = m(PARTNER_STEP_LABELS[running.id]);
+    const stepRunning = m(msg`${{ step }} running…`);
+    if (running.id === "plan") {
+      return state(
+        "plan",
+        "running",
+        "thinking",
+        "info",
+        true,
+        m(msg("Planning…")),
+        step,
+        stepRunning,
+      );
+    }
+    if (running.id === "review") {
+      return state(
+        "reviewing",
+        "review",
+        "work-review",
+        "info",
+        true,
+        m(msg("Reviewing…")),
+        step,
+        stepRunning,
+      );
+    }
+    if (running.id === "fix") {
+      return state(
+        "fix",
+        "running",
+        "running",
+        "info",
+        true,
+        m(msg("Fixing issues…")),
+        step,
+        stepRunning,
+      );
+    }
+    return state(
+      "implementing",
+      "running",
+      "running",
+      "info",
+      true,
+      m(msg("Writing code…")),
+      identity ?? step,
+      stepRunning,
+    );
+  }
+  if (input.inUseWarning !== null) {
+    return state(
+      "missing-model",
+      "warn",
+      "failure",
+      "warn",
+      false,
+      m(msg("Missing model")),
+      m(msg("Needs attention")),
+      input.inUseWarning,
+    );
+  }
+  if (input.control !== null) {
+    return state(
+      "working",
+      "running",
+      "thinking",
+      "info",
+      true,
+      m(msg("Working…")),
+      identity ?? m(msg("Solo")),
+      input.inUseSummary,
+    );
+  }
+  if (input.acceptance?.independentReviewPassed === true) {
+    return state(
+      "passed",
+      "ok",
+      "success",
+      "ok",
+      false,
+      m(msg("All done!")),
+      m(msg("Passed")),
+      m(msg("Turn finished with a passing review")),
+    );
+  }
+  if (input.openBlockers.length > 0) {
+    const count = input.openBlockers.length;
+    const blockers = m(
+      msg`${plural(
+        { count },
+        { one: part`${{ count }} open blocker`, other: part`${{ count }} open blockers` },
+      )}`,
+    );
+    return state(
+      "blockers",
+      "warn",
+      "failure",
+      "warn",
+      false,
+      m(msg("Open blockers")),
+      m(msg("Needs attention")),
+      blockers,
+    );
+  }
+  if (input.inUseSummary !== null) {
+    return state(
+      "standing-by",
+      "idle",
+      "idle-cute",
+      "info",
+      false,
+      m(msg("Standing by")),
+      identity ?? m(msg("Solo")),
+      input.inUseSummary,
+    );
+  }
+  if (input.partnerName !== null) {
+    return state("history", "idle", "sleep", "muted", false, null, input.partnerName);
+  }
+  return state("solo", "idle", "sleep", "muted", false, null, m(msg("Working solo")));
 }
