@@ -193,7 +193,6 @@ const probeZcodeBridge = Effect.fn("ZcodeProvider.probeZcodeBridge")(function* (
     } satisfies ZcodeBridgeProbe;
   }
 
-  // Quota needs no session, so it overlaps session startup instead of extending the probe.
   const [sessionResult, usageLimits] = yield* Effect.all(
     [
       runtime.start().pipe(Effect.timeoutOption(timeoutMs), Effect.result),

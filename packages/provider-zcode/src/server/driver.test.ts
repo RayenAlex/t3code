@@ -836,10 +836,9 @@ describe("ZCode usage limits", () => {
       { pools: [{ poolId: "glm", state: 7, meters: [] }] },
       { pools: [...glmWith([]), ...glmWith([])] },
       { pools: [...glmWith([{ meterId: "token_5h", usedPercent: 62 }]), ...glmWith([])] },
-      // A JSON number too large for 64-bit floating point reaches the parser as Infinity.
-      ...[null, "62%", Number.NaN, Number.POSITIVE_INFINITY, JSON.parse("1e999")].map(
-        (usedPercent) => ({ pools: glmWith([{ meterId: "token_5h", usedPercent }]) }),
-      ),
+      ...[null, "62%", Number.NaN, Number.POSITIVE_INFINITY].map((usedPercent) => ({
+        pools: glmWith([{ meterId: "token_5h", usedPercent }]),
+      })),
     ]) {
       assert.deepStrictEqual(parseZcodeQuotaStatus(response, QUOTA_CHECKED_AT), failedProbe);
     }
@@ -1917,7 +1916,6 @@ it.layer(layerTest)("ZCode path resolution and driver", (it) => {
         ],
       ]),
     );
-  // Quota overlaps session startup, so the bridge may receive the two requests in either order.
   const statusProbeRequests = (requests: ReadonlyArray<string>) => [...requests].sort();
 
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(

@@ -29,8 +29,6 @@ const GLM_WINDOWS = [
   Pick<ServerProviderUsageWindow, "id" | "kind" | "label" | "windowDurationMins">
 >;
 const UNREADABLE_RESPONSE = "ZCode returned an unreadable usage response.";
-
-// Other providers' pools are skipped unread, so a malformed one cannot hide the GLM Coding Plan.
 const QuotaStatus = Schema.Struct({ pools: Schema.Array(Schema.Unknown) });
 const GlmPool = Schema.Struct({
   description: Schema.optionalKey(Schema.String),
@@ -74,13 +72,11 @@ export function parseZcodeQuotaStatus(
   const pool = Option.getOrUndefined(decodeGlmPool(glmPools[0]));
   if (pool === undefined) return failed(UNREADABLE_RESPONSE);
   if (pool.state === "unavailable") {
-    // No plan is a steady state rather than a failed read, so there is nothing to retry.
     if (pool.description === "no active plan") return withoutPlanLimits(checkedAt);
     return failed(glmUnavailableMessage(pool.description));
   }
   const windows: ServerProviderUsageWindow[] = [];
   for (const { id, kind, label, windowDurationMins } of GLM_WINDOWS) {
-    // Only an unambiguous meter is shown: duplicates may each be a different quota.
     const [candidate, ...duplicates] = pool.meters.filter(
       (meter) => Predicate.isObject(meter) && meter.meterId === id,
     );
@@ -108,8 +104,6 @@ export function parseZcodeQuotaStatus(
   };
 }
 
-// `effect-acp` drops the `quota` capability while decoding `initialize`, so support is learned
-// from the reply: JSON-RPC "method not found" means the bridge predates `quota/status`.
 const isUnsupportedQuota = (error: EffectAcpErrors.AcpError): boolean =>
   error._tag === "AcpRequestError" && error.code === -32601;
 
