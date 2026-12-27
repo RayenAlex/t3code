@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { it } from "@effect/vitest";
 import type { ManagedPolicySummary } from "@t3tools/contracts/managedPolicy";
+import { TextGenerationError } from "@t3tools/contracts/git";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import {
   type ProjectMemoryExtractionRoute,
@@ -11,6 +12,8 @@ import {
   TextGeneratorConfig,
 } from "@t3tools/contracts/settings";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import { buildProjectMemoryExtractionPrompt } from "@t3tools/provider-core/server/textGenerationPrompts";
+import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -313,6 +316,9 @@ const extraction = {
   modelSelection: { instanceId: ID, model: "group/memory" },
 } as const;
 const refused = (error: unknown) => TextGenerators.isProjectMemoryExtractionRouteRefusal(error);
+/** What a request asked, without the output structure that ends every extraction prompt. */
+const askedIn = (init?: RequestInit) =>
+  String(JSON.parse(String(init?.body)).messages[0].content).split("\n\n")[0] ?? "";
 
 interface EndedSpan {
   readonly name: string;
@@ -399,7 +405,7 @@ it.effect(
         const seen: Array<{ url: string; model: string; prompt: string }> = [];
         const upstream = vi.fn<typeof fetch>(async (url, init) => {
           const body = JSON.parse(String(init?.body));
-          seen.push({ url: String(url), model: body.model, prompt: body.messages[0].content });
+          seen.push({ url: String(url), model: body.model, prompt: askedIn(init) });
           return Response.json({
             choices: [{ message: { content: '{"entries":["kept verbatim"]}' } }],
           });
@@ -521,7 +527,7 @@ it.effect(
     Effect.gen(function* () {
       const key = "local-gateway-token-42";
       const upstream = vi.fn<typeof fetch>(async (_url, init) =>
-        JSON.parse(String(init?.body)).messages[0].content === "Extract memory."
+        askedIn(init) === "Extract memory."
           ? Response.json(
               { error: { message: `Incorrect API key provided: ${key}` } },
               { status: 401 },
@@ -671,7 +677,7 @@ it.effect("an extraction carrying conversation excerpts needs the grant to still
     Effect.gen(function* () {
       const seen: string[] = [];
       const upstream = vi.fn<typeof fetch>(async (_url, init) => {
-        seen.push(JSON.parse(String(init?.body)).messages[0].content);
+        seen.push(askedIn(init));
         return Response.json({
           choices: [{ message: { content: '{"entries":["kept"]}' } }],
         });
@@ -695,4 +701,84 @@ it.effect("an extraction carrying conversation excerpts needs the grant to still
       expect(seen).toEqual(["Extract memory.", "Extract memory."]);
     }),
   ),
+);
+
+it.effect(
+  "an extraction's prompt ends with the JSON Schema of its output, and a correction repeats nothing of a reply that failed it",
+  () =>
+    over(({ generators }) =>
+      Effect.gen(function* () {
+        // A small gateway model's reply as it came back: no tags, and each file under "path".
+        const REPLY_ONLY = "REPLY-ONLY-7f3a the signing key was rotated";
+        const asAnswered = {
+          entries: [
+            {
+              category: "LESSONS",
+              title: REPLY_ONLY,
+              body: "Rotate the signing key first, then roll the deploy.",
+              files: [{ path: "src/deploy.ts", line: 12 }],
+            },
+          ],
+        };
+        const withSchemaComplete = {
+          entries: [
+            {
+              ...asAnswered.entries[0],
+              title: "Rotate the signing key before deploys",
+              tags: ["deploys"],
+              files: [{ relativePath: "src/deploy.ts", line: 12 }],
+              supersedesEntryId: null,
+            },
+          ],
+        };
+        let reply: unknown = asAnswered;
+        const prompts: string[] = [];
+        const upstream = vi.fn<typeof fetch>(async (_url, init) => {
+          prompts.push(String(JSON.parse(String(init?.body)).messages[0].content));
+          return Response.json({ choices: [{ message: { content: JSON.stringify(reply) } }] });
+        });
+        const send = <A>(effect: Effect.Effect<A, TextGenerationError>) =>
+          effect.pipe(Effect.provideService(FetchHttpClient.Fetch, upstream));
+        const run = yield* generators.extractionRunner(ID, HTTP_ROUTE);
+        const { extractProjectMemory } = TextGenerationOperations.fromRunner("TextGenerator", run!);
+        const input = {
+          cwd: "/unused",
+          explicitNotes: [
+            {
+              noteId: "pmn_1",
+              category: "LESSONS" as const,
+              title: "Rotate keys before deploys",
+              body: "Rotate the signing key first, then roll the deploy.",
+            },
+          ],
+          checkpointFiles: [{ path: "src/deploy.ts", additions: 5, deletions: 1 }],
+          modelSelection: { instanceId: ID, model: "group/memory" },
+        };
+        const { prompt, outputSchema } = buildProjectMemoryExtractionPrompt(input);
+        const structure = JSON.stringify(toJsonSchemaObject(outputSchema), null, 2);
+
+        // Decoding stays strict: the reply is refused as it is, not read through "path" or a
+        // missing tags, and nothing of it stays on the failure.
+        const refusedReply = yield* Effect.flip(send(extractProjectMemory(input)));
+        expect(refusedReply.detail).toBe("The text generator returned invalid structured output.");
+        expect(TextGenerationOperations.isInvalidOutputStructureFailure(refusedReply)).toBe(true);
+        expect(stringsWithin(refusedReply).join("\n")).not.toContain("REPLY-ONLY");
+
+        expect(prompts).toHaveLength(1);
+        expect(prompts[0]?.startsWith(`${prompt}\n\n`)).toBe(true);
+        expect(prompts[0]?.endsWith(structure)).toBe(true);
+
+        // The same reply with its schema completed is what the structure asks for.
+        reply = withSchemaComplete;
+        expect((yield* send(extractProjectMemory(input))).entries[0]?.title).toBe(
+          "Rotate the signing key before deploys",
+        );
+        // A correction restates the structure after the same evidence, and never the reply.
+        yield* send(extractProjectMemory({ ...input, correctsStructure: true }));
+        expect(prompts[2]?.startsWith(prompt)).toBe(true);
+        expect(prompts[2]).toContain("did not follow the required structure");
+        expect(prompts[2]?.endsWith(structure)).toBe(true);
+        expect(prompts.slice(1).join("\n")).not.toContain("REPLY-ONLY");
+      }),
+    ),
 );

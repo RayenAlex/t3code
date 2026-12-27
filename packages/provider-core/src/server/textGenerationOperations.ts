@@ -44,6 +44,11 @@ export interface Request<S extends Schema.Top> {
   readonly attachments?: ReadonlyArray<ChatAttachment> | undefined;
   /** Bounds the model's answer; a runner that times it itself excludes its provider's startup. */
   readonly responseTimeout?: `${number} ${Duration.Unit}` | undefined;
+  /**
+   * A retry after the reply failed `outputSchema`. A runner that decodes JSON from plain text
+   * restates that structure; no runner repeats the reply, which may restate what was sent.
+   */
+  readonly correctsStructure?: boolean | undefined;
   /** Investigate cwd with read-only tools across turns; fail if the runner cannot guarantee read-only access. */
   readonly investigate?:
     | {
@@ -226,14 +231,75 @@ export function isRetryableProjectMemoryTextGenerationFailure(error: unknown): b
   return classifyProjectMemoryTextGenerationFailure(error).retryable;
 }
 
+/**
+ * Marks a reply that failed its `outputSchema`. The marker holds nothing of that reply, so it may
+ * stay on the failure, which lets the extraction correct it once.
+ */
+export class InvalidOutputStructure extends Schema.TaggedError<InvalidOutputStructure>()(
+  "InvalidOutputStructure",
+  {},
+) {}
+
+const isInvalidOutputStructure = Schema.is(InvalidOutputStructure);
+
+/** Whether a failed text generation failed because its reply did not match the output structure. */
+export function isInvalidOutputStructureFailure(error: unknown): boolean {
+  for (
+    let node = error, depth = 0;
+    node != null && typeof node === "object" && depth < 16;
+    depth++
+  ) {
+    if (isInvalidOutputStructure(node)) return true;
+    node = (node as { readonly cause?: unknown }).cause;
+  }
+  return false;
+}
+
 export function projectMemoryExtractionRetrySchedule() {
   return Schedule.exponential(Duration.millis(PROJECT_MEMORY_EXTRACTION_RETRY_BASE_DELAY_MS)).pipe(
-    Schedule.modifyDelay(({ duration }) =>
+    Schedule.modifyDelay(({ duration, input }) =>
       Effect.succeed(
-        Duration.min(duration, Duration.millis(PROJECT_MEMORY_EXTRACTION_RETRY_MAX_DELAY_MS)),
+        // A correction has nothing to back off from.
+        isInvalidOutputStructureFailure(input)
+          ? Duration.zero
+          : Duration.min(duration, Duration.millis(PROJECT_MEMORY_EXTRACTION_RETRY_MAX_DELAY_MS)),
       ),
     ),
   );
+}
+
+export const PROJECT_MEMORY_EXTRACTION_MAX_STRUCTURE_CORRECTIONS = 1;
+
+/**
+ * Decides, for one extraction, whether a failed send is repeated. Transient failures keep their
+ * own budget and a reply with the wrong structure gets one correction wherever it follows, so
+ * neither multiplies the other: at most 1 + MAX_RETRIES + MAX_STRUCTURE_CORRECTIONS sends.
+ */
+export function projectMemoryExtractionRetries() {
+  const left = {
+    transient: PROJECT_MEMORY_EXTRACTION_MAX_RETRIES,
+    corrections: PROJECT_MEMORY_EXTRACTION_MAX_STRUCTURE_CORRECTIONS,
+    correctsStructure: false,
+  };
+  return {
+    /** Whether the send being built corrects a reply with the wrong structure. */
+    isCorrectingStructure: () => left.correctsStructure,
+    /** Whether the failed send is repeated, and what that repeat then corrects. */
+    while: (error: unknown): boolean => {
+      if (isInvalidOutputStructureFailure(error)) {
+        left.correctsStructure = left.corrections > 0;
+        if (!left.correctsStructure) return false;
+        left.corrections--;
+        return true;
+      }
+      left.correctsStructure = false;
+      if (left.transient === 0 || !isRetryableProjectMemoryTextGenerationFailure(error)) {
+        return false;
+      }
+      left.transient--;
+      return true;
+    },
+  };
 }
 
 export const normalizeProjectMemoryExtractionOutput = (generated: {
@@ -400,6 +466,7 @@ export function fromRunner(
       operation: "extractProjectMemory",
       cwd: input.cwd,
       modelSelection: input.modelSelection,
+      ...(input.correctsStructure ? { correctsStructure: true } : {}),
       ...buildProjectMemoryExtractionPrompt(input),
     });
     return normalizeProjectMemoryExtractionOutput(generated);

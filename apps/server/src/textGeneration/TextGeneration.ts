@@ -319,17 +319,27 @@ export const make = Effect.gen(function* () {
       );
     }),
     extractProjectMemory: Effect.fn("TextGeneration.extractProjectMemory")(function (input) {
+      // Every send, a correction included, takes the runner from a fresh read of the grant, and
+      // counts against the caller's deadline: a correction is never a second round of retries.
+      const retries = TextGenerationOperations.projectMemoryExtractionRetries();
       return generate(
         "extractProjectMemory",
         input.modelSelection,
         input.projectId,
-        (service, modelSelection) => service.extractProjectMemory({ ...input, modelSelection }),
+        (service, modelSelection) =>
+          service.extractProjectMemory({
+            ...input,
+            modelSelection,
+            ...(retries.isCorrectingStructure() ? { correctsStructure: true } : {}),
+          }),
         input.expectedRoute,
       ).pipe(
         Effect.retry({
-          times: TextGenerationOperations.PROJECT_MEMORY_EXTRACTION_MAX_RETRIES,
+          times:
+            TextGenerationOperations.PROJECT_MEMORY_EXTRACTION_MAX_RETRIES +
+            TextGenerationOperations.PROJECT_MEMORY_EXTRACTION_MAX_STRUCTURE_CORRECTIONS,
           schedule: TextGenerationOperations.projectMemoryExtractionRetrySchedule(),
-          while: TextGenerationOperations.isRetryableProjectMemoryTextGenerationFailure,
+          while: retries.while,
         }),
       );
     }),

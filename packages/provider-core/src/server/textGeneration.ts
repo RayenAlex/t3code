@@ -182,6 +182,11 @@ export interface ProjectMemoryExtractionInput {
    * set, it must still be that route or fail, and never falls through to an instance of the same id.
    */
   expectedRoute?: ProjectMemoryExtractionRoute | undefined;
+  /**
+   * A retry after the reply failed the output structure. The evidence is unchanged: only a runner
+   * that decodes JSON from plain text reads it, to restate that structure.
+   */
+  readonly correctsStructure?: boolean | undefined;
 }
 
 export interface ProjectMemoryExtractedCandidate {

@@ -13,6 +13,7 @@ import {
   textGeneratorForSelection,
 } from "@t3tools/contracts/settings";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -104,6 +105,22 @@ const generatorLabel = (config: TextGeneratorConfig) => {
 const EXTRACTION_FALLBACK_LABEL = "The text generator";
 
 /**
+ * An HTTP generator learns its reply's structure only from the prompt, so an extraction's prompt
+ * ends with the JSON Schema its reply is decoded against. A correction restates it after a reply
+ * failed; that reply, which may restate what was sent, is never repeated.
+ */
+const withOutputStructure = (request: TextGenerationOperations.Request<Schema.Top>): string =>
+  [
+    request.prompt,
+    "",
+    ...(request.correctsStructure
+      ? ["A previous reply to this request did not follow the required structure."]
+      : []),
+    'Reply with one JSON object that validates against this JSON Schema, and nothing else: no Markdown code fences, no commentary before or after. Every key listed under "required" must be present, using an empty array, an empty string, or null where the schema allows.',
+    JSON.stringify(toJsonSchemaObject(request.outputSchema), null, 2),
+  ].join("\n");
+
+/**
  * Names a failed extraction request by its class alone. What an API writes in an error may echo
  * the key, whole or in part, so for extraction none of it is repeated or kept as a cause.
  */
@@ -179,9 +196,13 @@ export const make = Effect.gen(function* () {
       const label = extraction
         ? (config.label ?? EXTRACTION_FALLBACK_LABEL)
         : generatorLabel(config);
+      const prompt =
+        request.operation === "extractProjectMemory"
+          ? withOutputStructure(request)
+          : request.prompt;
       return connect(config).pipe(
         Effect.flatMap((connection) =>
-          driver.generate(connection, request.modelSelection.model, request.prompt, {
+          driver.generate(connection, request.modelSelection.model, prompt, {
             redactErrors: extraction,
           }),
         ),
@@ -199,12 +220,14 @@ export const make = Effect.gen(function* () {
               }),
         ),
         Effect.flatMap((text) => TextGenerationOperations.decodeJsonReply(request, label, text)),
-        // The schema error keeps parts of the reply, which may restate what was sent.
+        // The decode error keeps parts of the reply, which may restate what was sent: an extraction
+        // keeps only a bare marker, which lets one correction retry without repeating any of it.
         Effect.mapError((error) =>
           extraction && Schema.isSchemaError(error.cause)
             ? new TextGenerationError({
                 operation: request.operation,
                 detail: `${label} returned invalid structured output.`,
+                cause: new TextGenerationOperations.InvalidOutputStructure(),
               })
             : error,
         ),

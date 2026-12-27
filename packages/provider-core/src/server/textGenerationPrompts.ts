@@ -566,7 +566,7 @@ export function buildThreadTitlePrompt(input: ThreadTitlePromptInput) {
 
 export type ProjectMemoryExtractionPromptInput = Omit<
   ProjectMemoryExtractionInput,
-  "cwd" | "projectId" | "modelSelection" | "expectedRoute"
+  "cwd" | "projectId" | "modelSelection" | "expectedRoute" | "correctsStructure"
 >;
 
 const escapeXmlSectionText = (value: string): string => value.replaceAll("</", "<\\/");

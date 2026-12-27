@@ -1954,34 +1954,45 @@ it.live(
       const projectId = ProjectId.make("project:http-failures");
       const threadId = ThreadId.make("thread:http-failures");
       const runId = RunId.make("run:http-failures");
+      // A reply with the wrong structure gets one correction; a terminal failure is not re-queued.
       const scenarios: ReadonlyArray<{
         readonly name: string;
         readonly reply: () => Response;
         readonly category?: TextGenerationOperations.ProjectMemoryTextGenerationFailureCategory;
         readonly empty?: boolean;
+        readonly sends: number;
       }> = [
-        { name: "empty entries", reply: () => apiReply({ entries: [] }), empty: true },
-        { name: "empty object", reply: () => apiReply({}), category: "invalid_output" },
+        { name: "empty entries", reply: () => apiReply({ entries: [] }), empty: true, sends: 1 },
+        { name: "empty object", reply: () => apiReply({}), category: "invalid_output", sends: 2 },
         {
           name: "missing fields",
           reply: () => apiReply({ entries: [{ category: "LESSONS" }] }),
           category: "invalid_output",
+          sends: 2,
         },
         {
           name: "not JSON",
           reply: () => apiReply("Sure! Here is what I think:"),
           category: "invalid_output",
+          sends: 2,
         },
         {
           name: "401 echoing the key",
           reply: () => apiReply(`Incorrect API key provided: ${GATEWAY_KEY}`, 401),
           category: "auth",
+          sends: 1,
         },
-        { name: "429", reply: () => apiReply("Rate limit reached", 429), category: "quota" },
+        {
+          name: "429",
+          reply: () => apiReply("Rate limit reached", 429),
+          category: "quota",
+          sends: 1,
+        },
         {
           name: "500 echoing the key",
           reply: () => apiReply(`upstream rejected ${GATEWAY_KEY}`, 500),
           category: "transient",
+          sends: 3,
         },
       ];
       for (const scenario of scenarios) {
@@ -2003,20 +2014,21 @@ it.live(
             providerInstanceId: CODEX_INSTANCE,
             checkpointFiles: [{ path: "src/app.ts", additions: 5, deletions: 1 }],
           });
-          const extract = extractor.extractForRun({
-            projectId,
-            threadId,
-            runId,
-            modelSelection: { instanceId: GATEWAY, model: "group/memory" },
-            authorization: HTTP_AUTHORIZATION,
-          });
-          const outcome = yield* extract.pipe(Effect.result);
+          const outcome = yield* extractor
+            .extractForRun({
+              projectId,
+              threadId,
+              runId,
+              modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+              authorization: HTTP_AUTHORIZATION,
+            })
+            .pipe(Effect.result);
+          assert.equal(requests, scenario.sends, scenario.name);
           if (scenario.empty) {
             assert.isTrue(Result.isSuccess(outcome));
             const plan = Result.isSuccess(outcome) ? outcome.success : null;
             assert.equal(plan?.status, "skipped");
             assert.equal(plan?.skipReason, "empty_extraction");
-            assert.equal(requests, 1);
             return;
           }
           assert.isTrue(Result.isFailure(outcome), scenario.name);
@@ -2024,11 +2036,87 @@ it.live(
           assert.isTrue(isProjectMemoryExtractionError(failure), scenario.name);
           if (!isProjectMemoryExtractionError(failure)) return;
           assert.equal(failure.category, scenario.category, scenario.name);
+          // Only a transient failure goes back to the worker's queue.
+          assert.equal(failure.retryable, scenario.category === "transient", scenario.name);
           assert.notInclude(failure.detail, GATEWAY_KEY);
           assert.notInclude(failure.detail, GATEWAY_ROUTE.baseUrl);
           assert.isAtMost(failure.detail.length, 241);
         }).pipe(Effect.provide(layer));
       }
+    }),
+);
+
+it.live(
+  "a reply with the wrong structure is corrected once, and the corrected reply becomes memory",
+  () =>
+    Effect.gen(function* () {
+      // A small model's first reply as it came back: no tags, and each file under "path".
+      const REPLY_ONLY = "REPLY-ONLY-7f3a the signing key was rotated";
+      const lesson = "Rotate the signing key first, then roll the deploy.";
+      const prompts: string[] = [];
+      const layer = gatewayHarness({
+        grants: { [GATEWAY]: gatewayGrant() },
+        fetchImpl: async (_url, init) => {
+          prompts.push(JSON.parse(String(init?.body)).messages[0].content);
+          return apiReply(
+            prompts.length === 1
+              ? {
+                  entries: [
+                    {
+                      category: "LESSONS",
+                      title: REPLY_ONLY,
+                      body: lesson,
+                      files: [{ path: "src/deploy.ts", line: 12 }],
+                    },
+                  ],
+                }
+              : {
+                  entries: [
+                    {
+                      category: "LESSONS",
+                      title: "Rotate keys before deploys",
+                      body: lesson,
+                      tags: ["deploys"],
+                      files: [{ relativePath: "src/deploy.ts", line: 12 }],
+                      supersedesEntryId: null,
+                    },
+                  ],
+                },
+          );
+        },
+      });
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const extractor = yield* ProjectMemoryExtractor.ProjectMemoryExtractor;
+        const projectId = ProjectId.make("project:http-corrected");
+        const threadId = ThreadId.make("thread:http-corrected");
+        const runId = RunId.make("run:http-corrected");
+        yield* seedProjectThreadRun(sql, {
+          projectId,
+          threadId,
+          runId,
+          providerInstanceId: CODEX_INSTANCE,
+          checkpointFiles: [{ path: "src/deploy.ts", additions: 5, deletions: 1 }],
+        });
+        const outcome = yield* extractor
+          .extractForRun({
+            projectId,
+            threadId,
+            runId,
+            modelSelection: { instanceId: GATEWAY, model: "group/memory" },
+            authorization: HTTP_AUTHORIZATION,
+          })
+          .pipe(Effect.result);
+
+        assert.isTrue(Result.isSuccess(outcome));
+        const plan = Result.isSuccess(outcome) ? outcome.success : null;
+        assert.equal(plan?.status, "extracted");
+        assert.equal(plan?.drafts[0]?.title, "Rotate keys before deploys");
+        assert.deepEqual(plan?.drafts[0]?.files, [{ relativePath: "src/deploy.ts", line: 12 }]);
+        assert.lengthOf(prompts, 2);
+        assert.include(prompts[1], "did not follow the required structure");
+        assert.notInclude(prompts[1], "REPLY-ONLY");
+      }).pipe(Effect.provide(layer));
     }),
 );
 
