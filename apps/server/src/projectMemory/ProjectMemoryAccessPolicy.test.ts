@@ -92,6 +92,8 @@ import * as CheckpointStore from "../checkpointing/CheckpointStore.ts";
 import * as HomeWidgets from "../homeWidgets.ts";
 import * as CommandOutputHub from "../orchestration-v2/CommandOutputHub.ts";
 import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
+import * as ModelPartnerReportService from "../orchestration-v2/ModelPartnerReportService.ts";
+import * as ModelPartnerTaskService from "../orchestration-v2/ModelPartnerTaskService.ts";
 import * as NativeChildWorkQuery from "../orchestration-v2/NativeChildWorkQuery.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
@@ -166,6 +168,7 @@ import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
 import * as UsageService from "../usage/UsageService.ts";
 import * as VcsProvisioningService from "../vcs/VcsProvisioningService.ts";
 import * as VcsStatusBroadcaster from "../vcs/VcsStatusBroadcaster.ts";
+import * as WrappedService from "../wrapped/WrappedService.ts";
 import * as LayoutCommandApprovalWrites from "../workspace/LayoutCommandApprovalWrites.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as WorkspaceEntries from "../workspace/WorkspaceEntries.ts";
@@ -1245,6 +1248,8 @@ it.effect(
         Layer.mock(McpSignIn.McpSignIn)({}),
         Layer.mock(AgentMcpServers.AgentMcpServers)({}),
         Layer.mock(ModelManifest.ModelManifest)({}),
+        Layer.mock(ModelPartnerReportService.ModelPartnerReportService)({}),
+        Layer.mock(ModelPartnerTaskService.ModelPartnerTaskService)({}),
         Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
           eventLogId: "",
           holdsCursor: () => false,
@@ -1314,6 +1319,7 @@ it.effect(
         Layer.mock(LayoutCommandApprovalWrites.LayoutCommandApprovalWrites)({}),
         Layer.mock(WorkspaceFileSystem.WorkspaceFileSystem)({}),
         Layer.mock(WorktreeSetupTracker.WorktreeSetupTracker)({}),
+        Layer.mock(WrappedService.WrappedService)({}),
         Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
           namedProjectsRoot: "/tmp/projects",
           isScratchProject: (id) => Effect.succeed(id === "project:scratch"),
