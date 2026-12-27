@@ -40,6 +40,7 @@ import {
   ZCODE_NPM_PACKAGE_NAME,
 } from "./maintenance.ts";
 import { zcodeUsageReader, type ZcodeUsageReaderEnv } from "./usage.ts";
+import { probeZcodeUsageLimits } from "./usageLimits.ts";
 
 const decodeZcodeSettings = Schema.decodeSync(ZcodeSettings);
 
@@ -142,6 +143,12 @@ export const ZcodeDriver: ProviderDriver<ZcodeSettings, ZcodeDriverEnv, ZcodeUsa
         buildInitialZcodeProviderSnapshot(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider: checkZcodeProviderStatus(effectiveConfig, processEnv).pipe(
         Effect.map(stampIdentity),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        Effect.provideService(SecureRandom.SecureRandom, crypto),
+        Effect.provideService(FileSystem.FileSystem, fileSystem),
+        Effect.provideService(Path.Path, path),
+      ),
+      checkUsageLimits: probeZcodeUsageLimits(effectiveConfig, processEnv).pipe(
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         Effect.provideService(SecureRandom.SecureRandom, crypto),
         Effect.provideService(FileSystem.FileSystem, fileSystem),

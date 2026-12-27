@@ -149,6 +149,13 @@ export function exhaustedUsageWindow(
       return exhausted.find(
         (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
       );
+    case "zcode":
+      // GLM Coding Plan windows only meter coding-plan models; Start Plan and local models keep working.
+      return exhausted.find(
+        (window) =>
+          !window.id.startsWith("token_") ||
+          /^(?:account|builtin):(?:bigmodel|zai)-(?:[a-z0-9-]+-)?coding-plan[\\/]/i.test(model),
+      );
     default:
       return exhausted[0];
   }

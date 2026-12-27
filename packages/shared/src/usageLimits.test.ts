@@ -192,6 +192,26 @@ describe("new thread model fallback", () => {
       ["opencode", "console-custom"],
     ],
     ["opencode", ["budget_all"], "opencode/model", true, undefined, ["opencode", "console-custom"]],
+    [
+      "zcode",
+      ["token_5h"],
+      "account:bigmodel-individual-coding-plan\\GLM-5.4",
+      true,
+      undefined,
+      undefined,
+    ],
+    ["zcode", ["token_week"], "builtin:bigmodel-coding-plan\\GLM-5.3", true, undefined, undefined],
+    ["zcode", ["token_5h"], "account:zai-team-coding-plan/GLM-5.4", true, undefined, undefined],
+    ["zcode", ["token_5h"], "ollama/local", false, undefined, undefined],
+    ["zcode", ["token_5h"], "default", false, undefined, undefined],
+    [
+      "zcode",
+      ["token_week"],
+      "account:bigmodel-start-plan\\GLM-5.3-Flash",
+      false,
+      undefined,
+      undefined,
+    ],
   ] as const)(
     "matches %s pools %s to %s",
     (driver, ids, model, usesFallback, modelIds, providerIds) => {

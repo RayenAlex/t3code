@@ -3,6 +3,12 @@ import type * as EffectAcpErrors from "effect-acp/errors";
 import { ProviderDriverKind } from "@t3tools/contracts/providerInstance";
 import type { ProviderApprovalOption, RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ZcodeSettings } from "../settings.ts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
+import {
+  providerProbeEnvironment,
+  resolveProviderProbeTimeoutMs,
+} from "@t3tools/provider-core/server/snapshotProbe";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -284,6 +290,34 @@ export const resolveZcodePaths = Effect.fn("ZcodeAcpSupport.resolveZcodePaths")(
     personalProviderConfigFile,
   };
 });
+
+const ZCODE_PROBE_TIMEOUT_MS = 10_000;
+
+export const zcodeProbeTimeoutMs = (environment: NodeJS.ProcessEnv): number =>
+  resolveProviderProbeTimeoutMs("zcode", ZCODE_PROBE_TIMEOUT_MS, environment);
+
+export const resolveZcodeProbeTarget = Effect.fn("ZcodeAcpSupport.resolveZcodeProbeTarget")(
+  function* (
+    settings: Pick<ZcodeSettings, "bridgePath" | "binaryPath">,
+    environment: NodeJS.ProcessEnv,
+  ) {
+    const probeEnvironment = providerProbeEnvironment(environment);
+    const configuredBridge = configuredZcodeBridgePath(settings, probeEnvironment);
+    const nodeExecutable = isZcodeNodeScriptPath(configuredBridge)
+      ? yield* resolveNodeExecutable("ZCode", probeEnvironment)
+      : undefined;
+    return {
+      environment: probeEnvironment,
+      resolved: yield* resolveZcodePaths({
+        settings,
+        environment: probeEnvironment,
+        homeDirectory: yield* HostProcess.HomeDirectory,
+        platform: yield* HostProcess.Platform,
+        nodeExecutable,
+      }),
+    };
+  },
+);
 
 const PROXY_ENV_KEYS = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] as const;
 

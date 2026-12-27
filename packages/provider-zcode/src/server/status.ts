@@ -1,10 +1,10 @@
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type { ModelCapabilities, ProviderOptionDescriptor } from "@t3tools/contracts/model";
+import type { ServerProviderUsageLimits } from "@t3tools/contracts/providerUsageLimits";
 import type { ServerProviderModel } from "@t3tools/contracts/server";
 import type { ZcodeSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { createModelCapabilities } from "@t3tools/shared/model";
-import { resolveNodeExecutable } from "@t3tools/shared/nodeRuntime";
 import {
   acpProviderOptionDescriptors,
   flattenSelectChoices,
@@ -13,8 +13,6 @@ import {
   buildServerProvider,
   isCommandMissingCause,
   providerModelsFromSettings,
-  providerProbeEnvironment,
-  resolveProviderProbeTimeoutMs,
   type ProviderProbeResult,
   type ServerProviderDraft,
 } from "@t3tools/provider-core/server/snapshotProbe";
@@ -28,10 +26,9 @@ import * as Result from "effect/Result";
 import type * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
-  configuredZcodeBridgePath,
-  isZcodeNodeScriptPath,
   makeZcodeAcpRuntime,
-  resolveZcodePaths,
+  resolveZcodeProbeTarget,
+  zcodeProbeTimeoutMs,
   ZCODE_DEFAULT_MODEL_SLUG,
   ZCODE_DRIVER_KIND,
   ZCODE_MODE_CONFIG_ID,
@@ -39,6 +36,7 @@ import {
   ZCODE_SUPPORTED_RUNTIME_MODES,
   type ZcodeResolvedPaths,
 } from "./acpSupport.ts";
+import { readZcodeQuotaStatus } from "./usageLimits.ts";
 
 const ZCODE_PRESENTATION = {
   displayName: "ZCode",
@@ -55,7 +53,6 @@ const ZCODE_BUILT_IN_MODELS: ReadonlyArray<ServerProviderModel> = [
     capabilities: EMPTY_CAPABILITIES,
   },
 ];
-const ZCODE_PROBE_TIMEOUT_MS = 10_000;
 const INCOMPATIBLE_ACP_V2_BRIDGE_VERSION = "0.98.0";
 
 export function isIncompatibleZcodeBridgeVersion(input: {
@@ -156,6 +153,7 @@ interface ZcodeBridgeProbe {
   readonly protocolVersion: number | null;
   readonly models: ReadonlyArray<ServerProviderModel> | undefined;
   readonly sessionTimedOut: boolean;
+  readonly usageLimits: ServerProviderUsageLimits | undefined;
 }
 
 const probeZcodeBridge = Effect.fn("ZcodeProvider.probeZcodeBridge")(function* (
@@ -178,6 +176,7 @@ const probeZcodeBridge = Effect.fn("ZcodeProvider.probeZcodeBridge")(function* (
       protocolVersion: null,
       models: undefined,
       sessionTimedOut: true,
+      usageLimits: undefined,
     } satisfies ZcodeBridgeProbe;
   }
   const agentName = initResult.value.agentInfo?.name ?? null;
@@ -190,10 +189,18 @@ const probeZcodeBridge = Effect.fn("ZcodeProvider.probeZcodeBridge")(function* (
       protocolVersion,
       models: undefined,
       sessionTimedOut: false,
+      usageLimits: undefined,
     } satisfies ZcodeBridgeProbe;
   }
 
-  const sessionResult = yield* runtime.start().pipe(Effect.timeoutOption(timeoutMs), Effect.result);
+  // Quota needs no session, so it overlaps session startup instead of extending the probe.
+  const [sessionResult, usageLimits] = yield* Effect.all(
+    [
+      runtime.start().pipe(Effect.timeoutOption(timeoutMs), Effect.result),
+      readZcodeQuotaStatus(runtime, timeoutMs),
+    ],
+    { concurrency: 2 },
+  );
   if (Result.isFailure(sessionResult)) {
     return {
       agentName,
@@ -201,6 +208,7 @@ const probeZcodeBridge = Effect.fn("ZcodeProvider.probeZcodeBridge")(function* (
       protocolVersion,
       models: undefined,
       sessionTimedOut: false,
+      usageLimits,
     } satisfies ZcodeBridgeProbe;
   }
   if (Option.isNone(sessionResult.success)) {
@@ -210,6 +218,7 @@ const probeZcodeBridge = Effect.fn("ZcodeProvider.probeZcodeBridge")(function* (
       protocolVersion,
       models: undefined,
       sessionTimedOut: true,
+      usageLimits,
     } satisfies ZcodeBridgeProbe;
   }
   const configOptions = yield* runtime.getConfigOptions;
@@ -219,6 +228,7 @@ const probeZcodeBridge = Effect.fn("ZcodeProvider.probeZcodeBridge")(function* (
     protocolVersion,
     models: zcodeModelsFromConfigOptions(configOptions),
     sessionTimedOut: false,
+    usageLimits,
   } satisfies ZcodeBridgeProbe;
 }, Effect.scoped);
 
@@ -244,37 +254,21 @@ export const checkZcodeProviderStatus = Effect.fn("checkZcodeProviderStatus")(fu
     });
   }
 
-  const homeDirectory = yield* HostProcess.HomeDirectory;
-  const platform = yield* HostProcess.Platform;
-  const probeEnvironment = providerProbeEnvironment(environment);
-  const configuredBridge = configuredZcodeBridgePath(settings, probeEnvironment);
-  let nodeExecutable: string | undefined;
-  if (isZcodeNodeScriptPath(configuredBridge)) {
-    const resolvedNode = yield* resolveNodeExecutable("ZCode", probeEnvironment).pipe(
-      Effect.result,
-    );
-    if (Result.isFailure(resolvedNode)) {
-      return snapshot(settings, checkedAt, {
-        installed: false,
-        version: null,
-        status: "error",
-        auth: { status: "unknown" },
-        message: resolvedNode.failure.message,
-      });
-    }
-    nodeExecutable = resolvedNode.success;
+  const target = yield* resolveZcodeProbeTarget(settings, environment).pipe(Effect.result);
+  if (Result.isFailure(target)) {
+    return snapshot(settings, checkedAt, {
+      installed: false,
+      version: null,
+      status: "error",
+      auth: { status: "unknown" },
+      message: target.failure.message,
+    });
   }
-  const resolved = yield* resolveZcodePaths({
-    settings,
-    environment: probeEnvironment,
-    homeDirectory,
-    platform,
-    nodeExecutable,
-  });
-  const timeoutMs = resolveProviderProbeTimeoutMs("zcode", ZCODE_PROBE_TIMEOUT_MS, environment);
-  const probeResult = yield* probeZcodeBridge(resolved, probeEnvironment, timeoutMs).pipe(
-    Effect.result,
-  );
+  const probeResult = yield* probeZcodeBridge(
+    target.success.resolved,
+    target.success.environment,
+    zcodeProbeTimeoutMs(environment),
+  ).pipe(Effect.result);
 
   if (Result.isFailure(probeResult)) {
     const missing = isCommandMissingCause(probeResult.failure);
@@ -309,6 +303,7 @@ export const checkZcodeProviderStatus = Effect.fn("checkZcodeProviderStatus")(fu
       auth: { status: "unknown" },
       message:
         "ZCode ACP probe timed out while reading credentials. Check OS keyring authorization or configure ZCODE_CREDENTIAL_SECRET.",
+      ...(probe.usageLimits ? { usageLimits: probe.usageLimits } : {}),
     });
   }
 
@@ -320,6 +315,7 @@ export const checkZcodeProviderStatus = Effect.fn("checkZcodeProviderStatus")(fu
       version: probe.version,
       status: "ready",
       auth: { status: "unknown" },
+      ...(probe.usageLimits ? { usageLimits: probe.usageLimits } : {}),
     },
     probe.models,
   );
