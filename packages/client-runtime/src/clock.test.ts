@@ -1,6 +1,14 @@
 import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
-import { deadlineStore, recordServerClock, secondTick, toServerClock } from "./clock.ts";
+import {
+  deadlineStore,
+  observeServerTime,
+  recordServerClock,
+  secondTick,
+  subscribeServerClock,
+  subscribeServerClockChange,
+  toServerClock,
+} from "./clock.ts";
 
 describe("deadlineStore", () => {
   afterEach(() => {
@@ -70,5 +78,45 @@ describe("server clock", () => {
       receivedAtMs: HOUR + 1_050,
     });
     expect(toServerClock(environmentId, HOUR + 1_900)).toBe(2_000);
+  });
+
+  it("notifies change subscribers on set, observeServerTime, and delete while keeping subscribeServerClock silent on delete", () => {
+    const environmentId = EnvironmentId.make("notify");
+    const legacy = vi.fn();
+    const change = vi.fn();
+    const unsubLegacy = subscribeServerClock(legacy);
+    const unsubChange = subscribeServerClockChange(change);
+    try {
+      recordServerClock(environmentId, {
+        serverTimeMs: 1_000,
+        requestedAtMs: 121_000,
+        receivedAtMs: 121_000,
+      });
+      expect(legacy).toHaveBeenLastCalledWith(environmentId, -120_000);
+      expect(change).toHaveBeenCalledTimes(1);
+
+      observeServerTime(environmentId, 135_000, 135_000);
+      expect(legacy).toHaveBeenLastCalledWith(environmentId, 0);
+      expect(change).toHaveBeenCalledTimes(2);
+
+      const legacyCount = legacy.mock.calls.length;
+      recordServerClock(environmentId, {
+        serverTimeMs: undefined,
+        requestedAtMs: 0,
+        receivedAtMs: 0,
+      });
+      expect(legacy).toHaveBeenCalledTimes(legacyCount);
+      expect(change).toHaveBeenCalledTimes(3);
+
+      recordServerClock(environmentId, {
+        serverTimeMs: undefined,
+        requestedAtMs: 0,
+        receivedAtMs: 0,
+      });
+      expect(change).toHaveBeenCalledTimes(3);
+    } finally {
+      unsubLegacy();
+      unsubChange();
+    }
   });
 });

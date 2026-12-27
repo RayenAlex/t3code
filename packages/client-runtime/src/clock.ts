@@ -103,6 +103,8 @@ export const minuteTick: ClockStore<string> = makeTickStore(
 // How far each environment's clock runs ahead of this one. Timers read it on
 // every tick, so a reconnect's new reading lands without a re-render.
 const serverClockOffsets = new Map<EnvironmentId, number>();
+const serverClockListeners = new Set<(environmentId: EnvironmentId, offsetMs: number) => void>();
+const serverClockChangeListeners = new Set<(environmentId: EnvironmentId) => void>();
 
 /**
  * The host stamped `serverTimeMs` between the request and its reply, so the
@@ -119,17 +121,47 @@ export function recordServerClock(
 ): void {
   const { serverTimeMs, requestedAtMs, receivedAtMs } = sample;
   if (serverTimeMs === undefined || !Number.isFinite(serverTimeMs)) {
-    serverClockOffsets.delete(environmentId);
+    if (serverClockOffsets.delete(environmentId)) {
+      for (const listener of serverClockChangeListeners) listener(environmentId);
+    }
     return;
   }
-  serverClockOffsets.set(
-    environmentId,
+  const offsetMs =
     serverTimeMs > receivedAtMs
       ? serverTimeMs - receivedAtMs
       : serverTimeMs < requestedAtMs
         ? serverTimeMs - requestedAtMs
-        : 0,
-  );
+        : 0;
+  serverClockOffsets.set(environmentId, offsetMs);
+  for (const listener of serverClockListeners) listener(environmentId, offsetMs);
+  for (const listener of serverClockChangeListeners) listener(environmentId);
+}
+
+/**
+ * Calls `listener` with each offset on record and with every later one, until
+ * the returned function is called.
+ */
+export function subscribeServerClock(
+  listener: (environmentId: EnvironmentId, offsetMs: number) => void,
+): () => void {
+  for (const [environmentId, offsetMs] of serverClockOffsets) listener(environmentId, offsetMs);
+  serverClockListeners.add(listener);
+  return () => {
+    serverClockListeners.delete(listener);
+  };
+}
+
+/**
+ * Calls `listener` whenever an environment's server clock offset is recorded,
+ * raised via `observeServerTime`, or cleared, without replaying on subscribe.
+ */
+export function subscribeServerClockChange(
+  listener: (environmentId: EnvironmentId) => void,
+): () => void {
+  serverClockChangeListeners.add(listener);
+  return () => {
+    serverClockChangeListeners.delete(listener);
+  };
 }
 
 /**
@@ -152,7 +184,10 @@ export function observeServerTime(
     return;
   }
   if (receivedAtMs + currentOffset >= serverTimeMs) return;
-  serverClockOffsets.set(environmentId, serverTimeMs - receivedAtMs);
+  const nextOffset = serverTimeMs - receivedAtMs;
+  serverClockOffsets.set(environmentId, nextOffset);
+  for (const listener of serverClockListeners) listener(environmentId, nextOffset);
+  for (const listener of serverClockChangeListeners) listener(environmentId);
 }
 
 /** Converts client epoch milliseconds to the environment's clock. */
