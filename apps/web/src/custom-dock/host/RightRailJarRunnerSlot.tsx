@@ -16,6 +16,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import { useMessages } from "gt-react";
 import { useState } from "react";
+import { useStore } from "zustand";
 
 import { closingTerminalIds } from "../../components/terminal/closingTerminals";
 import { useThreadTerminalActions } from "../../components/terminal/useThreadTerminalActions";
@@ -58,7 +59,8 @@ import {
   type RunnerModule,
   type RunnerModuleConfig,
 } from "./jarRunnerModules";
-import { useDockCopy } from "./panelContext";
+import { resolveRunnerVisible, runnerProjectKey } from "./dockStore";
+import { dockPreferences, useDockCopy } from "./panelContext";
 import {
   RightRailJarRunnerCard,
   type RunnerModuleRun,
@@ -145,6 +147,15 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
   const fileAccess = useFilesystemReadAccess(scope.environmentId, m);
   const shell = useQuietThreadShell(scope);
   const project = useProject(shell ? scopeProjectRef(scope.environmentId, shell.projectId) : null);
+  const runnerDefaultsSinceMs = useStore(dockPreferences, (state) => state.runnerDefaultsSinceMs);
+  const runnerDefaultsSinceMsByEnv = useStore(
+    dockPreferences,
+    (state) => state.runnerDefaultsSinceMsByEnv,
+  );
+  const runnerVisibleByProjectKey = useStore(
+    dockPreferences,
+    (state) => state.runnerVisibleByProjectKey,
+  );
   const terminalActions = useThreadTerminalActions(scope);
   const knownSessions = useKnownTerminalSessions({
     environmentId: scope.environmentId,
@@ -170,13 +181,21 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
         worktreePath,
       })
     : null;
+  const runnerProjectId = project ? runnerProjectKey(project) : null;
+  const runnerVisible = project
+    ? resolveRunnerVisible(
+        { runnerDefaultsSinceMs, runnerDefaultsSinceMsByEnv, runnerVisibleByProjectKey },
+        project,
+      )
+    : false;
+  const discoveryCwd = runnerVisible ? rootCwd : null;
 
   const pomSearchResult = useEnvironmentQuery(
-    fileAccess.canReadFiles && rootCwd !== null
+    fileAccess.canReadFiles && discoveryCwd !== null
       ? projectEnvironment.searchEntries({
           environmentId: scope.environmentId,
           input: {
-            cwd: rootCwd,
+            cwd: discoveryCwd,
             query: "pom.xml",
             kind: "file",
             limit: POM_SEARCH_LIMIT,
@@ -188,11 +207,11 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
   const topLevelPomPaths = extractTopLevelPomPaths(pomSearchResult.data?.entries ?? []);
 
   const springBootSearchResult = useEnvironmentQuery(
-    fileAccess.canReadFiles && rootCwd !== null && topLevelPomPaths.length > 1
+    fileAccess.canReadFiles && discoveryCwd !== null && topLevelPomPaths.length > 1
       ? projectContentSearch({
           environmentId: scope.environmentId,
           input: {
-            cwd: rootCwd,
+            cwd: discoveryCwd,
             query: "spring-boot-maven-plugin",
             limit: POM_SEARCH_LIMIT,
             caseSensitive: false,
@@ -205,11 +224,11 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
   );
 
   const profileSearchResult = useEnvironmentQuery(
-    fileAccess.canReadFiles && rootCwd !== null && topLevelPomPaths.length > 0
+    fileAccess.canReadFiles && discoveryCwd !== null && topLevelPomPaths.length > 0
       ? projectEnvironment.searchEntries({
           environmentId: scope.environmentId,
           input: {
-            cwd: rootCwd,
+            cwd: discoveryCwd,
             query: "application-",
             kind: "file",
             limit: PROFILE_SEARCH_LIMIT,
@@ -220,11 +239,11 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
   );
 
   const packageJsonSearchResult = useEnvironmentQuery(
-    fileAccess.canReadFiles && rootCwd !== null
+    fileAccess.canReadFiles && discoveryCwd !== null
       ? projectEnvironment.searchEntries({
           environmentId: scope.environmentId,
           input: {
-            cwd: rootCwd,
+            cwd: discoveryCwd,
             query: "package.json",
             kind: "file",
             limit: PACKAGE_JSON_SEARCH_LIMIT,
@@ -238,8 +257,8 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
   );
 
   const packageJsonReads = useAtomValue(
-    fileAccess.canReadFiles && rootCwd !== null && packageJsonDirs.length > 0
-      ? packageJsonContents(JSON.stringify([scope.environmentId, rootCwd, packageJsonDirs]))
+    fileAccess.canReadFiles && discoveryCwd !== null && packageJsonDirs.length > 0
+      ? packageJsonContents(JSON.stringify([scope.environmentId, discoveryCwd, packageJsonDirs]))
       : EMPTY_PACKAGE_JSON_READS,
   );
 
@@ -266,7 +285,15 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
     scriptsByDir[relativeDir] = parseNpmRunnerScripts(read.contents);
   });
 
-  if (!canOpen || !canWrite || !project || projectConfigKey === null || rootCwd === null) {
+  if (
+    !canOpen ||
+    !canWrite ||
+    !project ||
+    runnerProjectId === null ||
+    !runnerVisible ||
+    projectConfigKey === null ||
+    rootCwd === null
+  ) {
     return null;
   }
   const activeProjectConfigKey = projectConfigKey;
@@ -585,6 +612,7 @@ export function RightRailJarRunnerSlot({ scope }: { readonly scope: ScopedThread
       onStop={(moduleId, terminalId) => void stopModuleRun(moduleId, terminalId)}
       onStopAll={() => void stopAllRuns()}
       onChangeConfig={updateModuleConfig}
+      onHide={() => dockPreferences.getState().setRunnerVisible(runnerProjectId, false)}
     />
   );
 }

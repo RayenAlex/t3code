@@ -5,7 +5,7 @@ import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import { useState } from "react";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent, type Locator } from "vite-plus/test/browser";
 import "~/index.css";
 
 import { AppRoot } from "~/AppRoot";
@@ -22,6 +22,7 @@ import {
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
 import { act, render } from "../../../test/render";
+import en from "../copy/en.json";
 import {
   EMPTY_MODULE_CONFIG,
   loadProjectJarRunnerConfigs,
@@ -101,6 +102,7 @@ it("keeps a single JAR on one row, with native launch and packaging behind More"
       onStop={vi.fn()}
       onStopAll={vi.fn()}
       onChangeConfig={vi.fn()}
+      onHide={vi.fn()}
     />,
   );
 
@@ -153,6 +155,7 @@ it("lists multiple modules with independent controls, custom config chips, and b
       onStop={onStop}
       onStopAll={onStopAll}
       onChangeConfig={vi.fn()}
+      onHide={vi.fn()}
     />,
   );
 
@@ -225,6 +228,7 @@ it("edits module profile and ports inline and previews the resulting mvn-op comm
         onStop={vi.fn()}
         onStopAll={vi.fn()}
         onChangeConfig={(_moduleId, next) => setConfig(next)}
+        onHide={vi.fn()}
       />
     );
   }
@@ -279,6 +283,7 @@ it("runs npm dev and build scripts for a lone front-end project", async () => {
       onStop={onStop}
       onStopAll={vi.fn()}
       onChangeConfig={vi.fn()}
+      onHide={vi.fn()}
     />,
   );
 
@@ -324,6 +329,7 @@ it("edits the npm proxy target inline and previews the dev command that carries 
         onStop={vi.fn()}
         onStopAll={vi.fn()}
         onChangeConfig={(_moduleId, next) => setConfig(next)}
+        onHide={vi.fn()}
       />
     );
   }
@@ -398,6 +404,7 @@ it("lists an npm project beside JAR modules with its own controls and backend po
           if (moduleId === jar.module.id) setJarConfig(next);
           onChangeConfig(moduleId, next);
         }}
+        onHide={vi.fn()}
       />
     );
   }
@@ -468,6 +475,7 @@ it("offers builds on demand without proxy settings for an npm project without de
       onStop={vi.fn()}
       onStopAll={vi.fn()}
       onChangeConfig={vi.fn()}
+      onHide={vi.fn()}
     />,
   );
 
@@ -509,6 +517,7 @@ it("renders nothing when no modules are detected", async () => {
       onStop={vi.fn()}
       onStopAll={vi.fn()}
       onChangeConfig={vi.fn()}
+      onHide={vi.fn()}
     />,
   );
 
@@ -568,4 +577,297 @@ it("loads project JAR runner configs once after workspaceRoot resolves instead o
   }
   await expect.element(page.getByText("local2:9021", { exact: true })).toBeVisible();
   expect(readsForJarKey()).toBe(0);
+});
+
+it("hides a lone build-only row without opening its scripts or adding a header", async () => {
+  const onHide = vi.fn();
+  const onRunNpm = vi.fn();
+  await using screen = await render(
+    <RightRailJarRunnerCard
+      canRun
+      busyKey={null}
+      modules={[
+        {
+          module: { ...WEB_PROJECT, scripts: ["build"] },
+          run: null,
+          config: EMPTY_MODULE_CONFIG,
+          availableProfiles: [],
+        },
+      ]}
+      error={null}
+      onRun={vi.fn()}
+      onRunNpm={onRunNpm}
+      onRunAll={vi.fn()}
+      onOpenTerminal={vi.fn()}
+      onStop={vi.fn()}
+      onStopAll={vi.fn()}
+      onChangeConfig={vi.fn()}
+      onHide={onHide}
+    />,
+  );
+
+  const card = screen.getByRole("region", { name: "Quick run" });
+  const hide = card.getByRole("button", { name: en.runnerHide });
+  expect(card.element().querySelector("header")).toBeNull();
+  expect(card.element().getBoundingClientRect().height).toBeLessThanOrEqual(44);
+
+  await userEvent.hover(hide.element());
+  const tooltip = page.getByText(en.runnerHideTooltip, { exact: true });
+  await expect.element(tooltip).toBeVisible();
+  expect(tooltip.element().closest('[data-slot="tooltip-popup"]')).not.toBeNull();
+  await hide.click();
+  expect(onHide).toHaveBeenCalledTimes(1);
+  expect(onRunNpm).not.toHaveBeenCalled();
+  await expect
+    .element(card.getByRole("button", { name: "Build scripts" }))
+    .toHaveAttribute("aria-expanded", "false");
+});
+
+it("hides a running single module from its row without touching the run", async () => {
+  const onHide = vi.fn();
+  const onRunNpm = vi.fn();
+  const onStop = vi.fn();
+  const onOpenTerminal = vi.fn();
+  await using screen = await render(
+    <RightRailJarRunnerCard
+      canRun
+      busyKey={null}
+      modules={[
+        {
+          module: WEB_PROJECT,
+          run: { command: "npm:dev", terminalId: "term-1", running: true },
+          config: EMPTY_MODULE_CONFIG,
+          availableProfiles: [],
+        },
+      ]}
+      error={null}
+      onRun={vi.fn()}
+      onRunNpm={onRunNpm}
+      onRunAll={vi.fn()}
+      onOpenTerminal={onOpenTerminal}
+      onStop={onStop}
+      onStopAll={vi.fn()}
+      onChangeConfig={vi.fn()}
+      onHide={onHide}
+    />,
+  );
+
+  const card = screen.getByRole("region", { name: "Quick run" });
+  expect(card.element().querySelector("header")).toBeNull();
+  expect(card.element().getBoundingClientRect().height).toBeLessThanOrEqual(44);
+  await card.getByRole("button", { name: en.runnerHide }).click();
+  expect(onHide).toHaveBeenCalledTimes(1);
+  expect(onRunNpm).not.toHaveBeenCalled();
+  expect(onStop).not.toHaveBeenCalled();
+  expect(onOpenTerminal).not.toHaveBeenCalled();
+  await expect.element(card.getByRole("button", { name: "Open runner terminal" })).toBeVisible();
+});
+
+it("hides from the keyboard as well as the pointer", async () => {
+  const onHide = vi.fn();
+  await using _screen = await render(
+    <RightRailJarRunnerCard
+      canRun
+      busyKey={null}
+      modules={SINGLE_MODULE}
+      error={null}
+      onRun={vi.fn()}
+      onRunNpm={vi.fn()}
+      onRunAll={vi.fn()}
+      onOpenTerminal={vi.fn()}
+      onStop={vi.fn()}
+      onStopAll={vi.fn()}
+      onChangeConfig={vi.fn()}
+      onHide={onHide}
+    />,
+  );
+  const hide = page.getByRole("region", { name: "JAR runner" }).getByRole("button", {
+    name: en.runnerHide,
+  });
+  hide.element().focus();
+  await userEvent.keyboard("{Enter}");
+  await userEvent.keyboard(" ");
+  expect(onHide).toHaveBeenCalledTimes(2);
+});
+
+it("hides a collapsed module list from its header without expanding or running anything", async () => {
+  const onHide = vi.fn();
+  const onRun = vi.fn();
+  const onRunAll = vi.fn();
+  const onStopAll = vi.fn();
+  await using screen = await render(
+    <RightRailJarRunnerCard
+      canRun
+      busyKey={null}
+      modules={MULTI_MODULES}
+      error={null}
+      onRun={onRun}
+      onRunNpm={vi.fn()}
+      onRunAll={onRunAll}
+      onOpenTerminal={vi.fn()}
+      onStop={vi.fn()}
+      onStopAll={onStopAll}
+      onChangeConfig={vi.fn()}
+      onHide={onHide}
+    />,
+  );
+
+  const card = screen.getByRole("region", { name: "JAR runner" });
+  const hide = card.getByRole("button", { name: en.runnerHide });
+  expect(hide.element().closest("header")).not.toBeNull();
+  await hide.click();
+  expect(onHide).toHaveBeenCalledTimes(1);
+  expect(onRun).not.toHaveBeenCalled();
+  expect(onRunAll).not.toHaveBeenCalled();
+  expect(onStopAll).not.toHaveBeenCalled();
+  await expect
+    .element(card.getByRole("button", { name: "Expand JAR runner" }))
+    .toHaveAttribute("aria-expanded", "false");
+});
+
+it("hides an expanded module list from the one header button, leaving it expanded and idle", async () => {
+  const onHide = vi.fn();
+  const onRun = vi.fn();
+  await using screen = await render(
+    <RightRailJarRunnerCard
+      canRun
+      busyKey={null}
+      modules={MULTI_MODULES}
+      error={null}
+      onRun={onRun}
+      onRunNpm={vi.fn()}
+      onRunAll={vi.fn()}
+      onOpenTerminal={vi.fn()}
+      onStop={vi.fn()}
+      onStopAll={vi.fn()}
+      onChangeConfig={vi.fn()}
+      onHide={onHide}
+    />,
+  );
+
+  const card = screen.getByRole("region", { name: "JAR runner" });
+  await card.getByRole("button", { name: "Expand JAR runner" }).click();
+  const hide = card.getByRole("button", { name: en.runnerHide });
+  expect(card.element().querySelectorAll(`button[aria-label="${en.runnerHide}"]`)).toHaveLength(1);
+  await hide.click();
+  expect(onHide).toHaveBeenCalledTimes(1);
+  expect(onRun).not.toHaveBeenCalled();
+  await expect
+    .element(card.getByRole("button", { name: "Collapse JAR runner" }))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect.element(card.getByRole("button", { name: "gznqi Run", exact: true })).toBeVisible();
+});
+
+async function expectControlsInside(
+  container: HTMLElement,
+  card: Locator,
+  names: ReadonlyArray<string>,
+) {
+  const rail = container.getBoundingClientRect();
+  for (const name of names) {
+    const control = card.getByRole("button", { name, exact: true });
+    await expect.element(control).toBeVisible();
+    const bounds = control.element().getBoundingClientRect();
+    expect(bounds.left, `${name} starts inside the rail`).toBeGreaterThanOrEqual(rail.left - 0.5);
+    expect(bounds.right, `${name} ends inside the rail`).toBeLessThanOrEqual(rail.right + 0.5);
+  }
+}
+
+it.each([180, 220])("keeps a running single-module row inside a %ipx rail", async (railWidth) => {
+  const onHide = vi.fn();
+  const onRunNpm = vi.fn();
+  const onStop = vi.fn();
+  const onOpenTerminal = vi.fn();
+  const container = document.createElement("div");
+  container.style.width = `${railWidth}px`;
+  await using screen = await render(
+    <RightRailJarRunnerCard
+      canRun
+      busyKey={null}
+      modules={[
+        {
+          module: WEB_PROJECT,
+          run: { command: "npm:dev", terminalId: "term-1", running: true },
+          config: EMPTY_MODULE_CONFIG,
+          availableProfiles: [],
+        },
+      ]}
+      error={null}
+      onRun={vi.fn()}
+      onRunNpm={onRunNpm}
+      onRunAll={vi.fn()}
+      onOpenTerminal={onOpenTerminal}
+      onStop={onStop}
+      onStopAll={vi.fn()}
+      onChangeConfig={vi.fn()}
+      onHide={onHide}
+    />,
+    { container },
+  );
+  const card = screen.getByRole("region", { name: "Quick run" });
+  await expectControlsInside(container, card, [
+    "dev",
+    en.npmConfigure,
+    en.jarStopRun,
+    en.jarOpenTerminal,
+    en.runnerBuildScripts,
+    en.runnerHide,
+  ]);
+
+  await card.getByRole("button", { name: en.runnerHide }).click();
+  await card.getByRole("button", { name: en.jarStopRun }).click();
+  await card.getByRole("button", { name: en.jarOpenTerminal }).click();
+  await card.getByRole("button", { name: "dev", exact: true }).click();
+  expect(onHide).toHaveBeenCalledTimes(1);
+  expect(onStop).toHaveBeenCalledWith("npm:web", "term-1");
+  expect(onOpenTerminal).toHaveBeenCalledWith("term-1");
+  expect(onRunNpm).toHaveBeenCalledWith(WEB_PROJECT, "dev");
+});
+
+it.each([180, 220])("keeps a running build-only row inside a %ipx rail", async (railWidth) => {
+  const buildOnly = { ...WEB_PROJECT, scripts: ["build"] };
+  const onHide = vi.fn();
+  const onRunNpm = vi.fn();
+  const onStop = vi.fn();
+  const container = document.createElement("div");
+  container.style.width = `${railWidth}px`;
+  await using screen = await render(
+    <RightRailJarRunnerCard
+      canRun
+      busyKey={null}
+      modules={[
+        {
+          module: buildOnly,
+          run: { command: "npm:build", terminalId: "term-2", running: true },
+          config: EMPTY_MODULE_CONFIG,
+          availableProfiles: [],
+        },
+      ]}
+      error={null}
+      onRun={vi.fn()}
+      onRunNpm={onRunNpm}
+      onRunAll={vi.fn()}
+      onOpenTerminal={vi.fn()}
+      onStop={onStop}
+      onStopAll={vi.fn()}
+      onChangeConfig={vi.fn()}
+      onHide={onHide}
+    />,
+    { container },
+  );
+  const card = screen.getByRole("region", { name: "Quick run" });
+  await expectControlsInside(container, card, [
+    en.runnerBuildScripts,
+    en.jarStopRun,
+    en.jarOpenTerminal,
+    en.runnerHide,
+  ]);
+
+  await card.getByRole("button", { name: en.runnerHide }).click();
+  await card.getByRole("button", { name: en.jarStopRun }).click();
+  await card.getByRole("button", { name: en.runnerBuildScripts }).click();
+  await card.getByRole("button", { name: "build", exact: true }).click();
+  expect(onHide).toHaveBeenCalledTimes(1);
+  expect(onStop).toHaveBeenCalledWith("npm:web", "term-2");
+  expect(onRunNpm).toHaveBeenCalledWith(buildOnly, "build");
 });

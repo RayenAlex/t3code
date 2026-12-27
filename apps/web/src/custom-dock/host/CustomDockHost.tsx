@@ -63,7 +63,7 @@ import { PrototypePolicyCapsule } from "../prototype/PrototypePolicyCapsule";
 import { PrototypeStudio } from "../prototype/PrototypeStudio";
 import { ComposerAnchorPortal } from "./ComposerAnchorPortal";
 import { DockTab, DockTabList } from "./DockTabs";
-import { composerMetricKeys } from "./dockStore";
+import { composerMetricKeys, resolveRunnerVisible, runnerProjectKey } from "./dockStore";
 import { parseExternalPanelUrl } from "./externalUrl";
 import { DockRuntime, dockPreferences, useDockCopy, useDockRuntime } from "./panelContext";
 import { ModelPickerPreference } from "../model-picker/ModelPickerPreference";
@@ -270,6 +270,26 @@ function DockPreferences({ scope }: { readonly scope: ScopedThreadRef | null }) 
   const copy = useDockCopy();
   const enabled = useStore(dockPreferences, (state) => state.composerBarEnabled);
   const visible = useStore(dockPreferences, (state) => state.visibleMetrics);
+  const runnerDefaultsSinceMs = useStore(dockPreferences, (state) => state.runnerDefaultsSinceMs);
+  const runnerDefaultsSinceMsByEnv = useStore(
+    dockPreferences,
+    (state) => state.runnerDefaultsSinceMsByEnv,
+  );
+  const runnerVisibleByProjectKey = useStore(
+    dockPreferences,
+    (state) => state.runnerVisibleByProjectKey,
+  );
+  const shell = useQuietThreadShell(scope);
+  const project = useProject(
+    shell && scope ? scopeProjectRef(scope.environmentId, shell.projectId) : null,
+  );
+  const runnerProjectId = project ? runnerProjectKey(project) : null;
+  const runnerVisible = project
+    ? resolveRunnerVisible(
+        { runnerDefaultsSinceMs, runnerDefaultsSinceMsByEnv, runnerVisibleByProjectKey },
+        project,
+      )
+    : false;
   return (
     <details className="border-b border-border px-3 py-2 text-xs">
       <summary className="cursor-pointer text-muted-foreground">{copy.settings}</summary>
@@ -282,6 +302,17 @@ function DockPreferences({ scope }: { readonly scope: ScopedThreadRef | null }) 
           {copy.compactBar}
         </label>
         <ModelPickerPreference />
+        {project !== null && runnerProjectId !== null && (
+          <label className="flex items-center gap-2">
+            <Checkbox
+              checked={runnerVisible}
+              onCheckedChange={(checked) =>
+                dockPreferences.getState().setRunnerVisible(runnerProjectId, checked === true)
+              }
+            />
+            {copy.runnerShowForProject}
+          </label>
+        )}
         {scope && (
           <Button
             size="xs"

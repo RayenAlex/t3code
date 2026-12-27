@@ -8,12 +8,13 @@ import type {
   WorkflowRunsSnapshot,
 } from "@t3tools/contracts/workflow";
 import { DEFAULT_CLIENT_SETTINGS, DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
+import type { TerminalMetadataStreamEvent } from "@t3tools/contracts/terminal";
 import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { StrictMode } from "react";
-import { expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/components/ChatView";
@@ -29,12 +30,13 @@ import {
   threadWithHistory,
   type FakeDriver,
 } from "../../../test/fakeEnvironment";
-import { act, render } from "../../../test/render";
+import { act, render, type Screen } from "../../../test/render";
 import { AppRoot } from "../../AppRoot";
 import { __setClientSettingsForTests } from "../../hooks/useSettings";
 import { getRouter } from "../../router";
 import * as threadObserver from "../core/threadObserver";
 import { CustomDockHost } from "./CustomDockHost";
+import { createDockStore } from "./dockStore";
 import { dockPreferences } from "./panelContext";
 
 vi.mock("../core/threadObserver", async (importOriginal) => {
@@ -59,6 +61,133 @@ function installStyles(): Disposable {
   style.textContent = stylesheet;
   document.head.append(style);
   return { [Symbol.dispose]: () => style.remove() };
+}
+
+const RUNNER_PROJECT_KEY = `${ENVIRONMENT_ID}:project-render`;
+const RUNNER_QUERIES = ["pom.xml", "package.json", "application-", "spring-boot-maven-plugin"];
+const RUNNER_CUTOFF_BEFORE_FIXTURE_PROJECT = Date.parse("2026-01-01T00:00:00.000Z");
+
+function preserveDockState(): Disposable {
+  const {
+    drawerOpen,
+    runnerDefaultsSinceMs,
+    runnerDefaultsSinceMsByEnv,
+    runnerVisibleByProjectKey,
+  } = dockPreferences.getState();
+  return {
+    [Symbol.dispose]: () =>
+      dockPreferences.setState({
+        drawerOpen,
+        runnerDefaultsSinceMs,
+        runnerDefaultsSinceMsByEnv,
+        runnerVisibleByProjectKey,
+      }),
+  };
+}
+
+function installRunnerThread(name: string) {
+  const thread = threadWithHistory(name, 1);
+  const environment = installFakeEnvironment([thread]);
+  __setClientSettingsForTests({
+    ...DEFAULT_CLIENT_SETTINGS,
+    onboardingCompletedAt: "2026-01-01T00:00:00Z",
+  });
+  return { thread, [Symbol.dispose]: () => environment[Symbol.dispose]() };
+}
+
+function installRunnerDiscovery(pomPaths: ReadonlyArray<string>) {
+  const search = vi.fn((input: { readonly query: string }) =>
+    Effect.succeed(
+      input.query === "pom.xml"
+        ? { entries: pomPaths.map((path) => ({ path, kind: "file" })), truncated: false }
+        : input.query === "application-"
+          ? {
+              entries: [{ path: "src/main/resources/application.yml", kind: "file" }],
+              truncated: false,
+            }
+          : { entries: [], truncated: false },
+    ),
+  );
+  const contents = vi.fn((_input: { readonly query: string }) =>
+    Effect.succeed({ matches: [], truncated: false }),
+  );
+  const readFile = vi.fn((input: { readonly relativePath: string }) =>
+    input.relativePath === "package.json"
+      ? Effect.succeed({
+          relativePath: input.relativePath,
+          contents: "",
+          byteLength: 0,
+          truncated: false,
+          exists: false,
+        })
+      : Effect.never,
+  );
+  const rpcs = [
+    answerRpc(WS_METHODS.projectsSearchEntries, search),
+    answerRpc(WS_METHODS.projectsSearchContents, contents),
+    answerRpc(WS_METHODS.projectsReadFile, readFile),
+  ];
+  return {
+    runnerCalls: () => ({
+      searches: search.mock.calls
+        .map(([input]) => input.query)
+        .filter((query) => RUNNER_QUERIES.includes(query)),
+      contentSearches: contents.mock.calls.filter(
+        ([input]) => input.query === "spring-boot-maven-plugin",
+      ).length,
+      packageJsonReads: readFile.mock.calls.filter(
+        ([input]) => input.relativePath === "package.json",
+      ).length,
+    }),
+    [Symbol.dispose]: () => rpcs.forEach((rpc) => rpc[Symbol.dispose]()),
+  };
+}
+
+async function openQuickRunSwitch(screen: Screen) {
+  await act(() => dockPreferences.getState().setDrawerOpen(true));
+  const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
+  await drawer.getByText("Dock preferences", { exact: true }).click();
+  return drawer.getByRole("checkbox", { name: "Show quick run for this project" });
+}
+
+interface RunningTerminal {
+  readonly threadId: string;
+  readonly terminalId: string;
+}
+
+let reportRunningTerminal: (terminal: RunningTerminal) => void = () => {};
+const runningTerminalReported = new Promise<RunningTerminal>((resolve) => {
+  reportRunningTerminal = resolve;
+});
+
+function installRunningTerminalMetadata(): Disposable {
+  return answerRpc(WS_METHODS.subscribeTerminalMetadata, () =>
+    Stream.concat(
+      Stream.succeed<TerminalMetadataStreamEvent>({ type: "snapshot", terminals: [] }),
+      Stream.concat(
+        Stream.map(
+          Stream.fromEffect(Effect.promise(() => runningTerminalReported)),
+          (running): TerminalMetadataStreamEvent => ({
+            type: "upsert",
+            terminal: {
+              threadId: running.threadId,
+              terminalId: running.terminalId,
+              cwd: "/workspace/render",
+              worktreePath: null,
+              status: "running",
+              pid: 4242,
+              exitCode: null,
+              exitSignal: null,
+              hasRunningSubprocess: true,
+              label: "",
+              updatedAt: "2026-03-17T19:12:28.000Z",
+            },
+          }),
+        ),
+        Stream.never,
+      ),
+    ),
+  );
 }
 
 it("keeps the dock close action below the native window controls", async () => {
@@ -115,6 +244,224 @@ it("registers one dock shortcut through StrictMode and removes it on unmount", a
   await screen.rerender(<StrictMode />);
   await act(toggle);
   expect(dockPreferences.getState().drawerOpen).toBe(false);
+});
+
+describe("quick run, rendered before the tests that leave its discovery queries pending", () => {
+  it("keeps a project added after the cutoff off the rail, without discovery, until Dock preferences turn it on", async () => {
+    using _style = installStyles();
+    await page.viewport(1600, 960);
+    using _dock = preserveDockState();
+    using _metadata = installRunningTerminalMetadata();
+    using runner = installRunnerThread("runner-later-project");
+    using discovery = installRunnerDiscovery(["pom.xml"]);
+    dockPreferences.setState({
+      runnerDefaultsSinceMs: RUNNER_CUTOFF_BEFORE_FIXTURE_PROJECT,
+    });
+    dockPreferences.getState().setDrawerOpen(false);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${runner.thread.id}`] }),
+    );
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, { router: false });
+
+    await expect
+      .element(screen.getByText("Answer 0 for runner-later-project.", { exact: false }))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("region", { name: /JAR runner|Quick run/ }))
+      .not.toBeInTheDocument();
+    expect(discovery.runnerCalls()).toEqual({
+      searches: [],
+      contentSearches: 0,
+      packageJsonReads: 0,
+    });
+
+    const toggle = await openQuickRunSwitch(screen);
+    await expect.element(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect.element(toggle).toBeChecked();
+    await expect.element(page.getByRole("region", { name: "JAR runner" })).toBeVisible();
+    expect(discovery.runnerCalls().searches).toEqual(
+      expect.arrayContaining(["pom.xml", "application-", "package.json"]),
+    );
+    expect(dockPreferences.getState().runnerVisibleByProjectKey[RUNNER_PROJECT_KEY]).toBe(true);
+  });
+
+  it("shows the quick-run card by itself for a project that existed before the runner cutoff", async () => {
+    using _style = installStyles();
+    await page.viewport(1600, 960);
+    using _dock = preserveDockState();
+    using _metadata = installRunningTerminalMetadata();
+    using runner = installRunnerThread("runner-legacy-project");
+    using _discovery = installRunnerDiscovery(["pom.xml"]);
+    dockPreferences.getState().setDrawerOpen(false);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${runner.thread.id}`] }),
+    );
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, { router: false });
+
+    await expect
+      .element(screen.getByText("Answer 0 for runner-legacy-project.", { exact: false }))
+      .toBeVisible();
+    await expect.element(page.getByRole("region", { name: "JAR runner" })).toBeVisible();
+    expect(
+      dockPreferences.getState().runnerVisibleByProjectKey[RUNNER_PROJECT_KEY],
+    ).toBeUndefined();
+  });
+
+  it("hides the card from its own button, keeps it hidden after a reload and restores it from Dock preferences", async () => {
+    using _style = installStyles();
+    await page.viewport(1600, 960);
+    using _dock = preserveDockState();
+    using _metadata = installRunningTerminalMetadata();
+    using runner = installRunnerThread("runner-hide-card");
+    using _discovery = installRunnerDiscovery(["pom.xml"]);
+    dockPreferences.getState().setDrawerOpen(false);
+    const entry = `/${ENVIRONMENT_ID}/${runner.thread.id}`;
+    const router = getRouter(createMemoryHistory({ initialEntries: [entry] }));
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, { router: false });
+    const card = page.getByRole("region", { name: "JAR runner" });
+    await expect.element(card).toBeVisible();
+
+    await card.getByRole("button", { name: "Hide quick run" }).click();
+    await expect.element(card).not.toBeInTheDocument();
+    expect(dockPreferences.getState().runnerVisibleByProjectKey[RUNNER_PROJECT_KEY]).toBe(false);
+    expect(JSON.parse(globalThis.localStorage.getItem("t3.custom-dock.v1")!)).toMatchObject({
+      runnerVisibleByProjectKey: { [RUNNER_PROJECT_KEY]: false },
+    });
+    expect(
+      createDockStore(globalThis.localStorage).getState().runnerVisibleByProjectKey[
+        RUNNER_PROJECT_KEY
+      ],
+    ).toBe(false);
+
+    await screen.unmount();
+    const reloadedRouter = getRouter(createMemoryHistory({ initialEntries: [entry] }));
+    await reloadedRouter.load();
+    await using reloaded = await render(<AppRoot router={reloadedRouter} />, { router: false });
+    await expect
+      .element(reloaded.getByText("Answer 0 for runner-hide-card.", { exact: false }))
+      .toBeVisible();
+    await expect.element(page.getByRole("region", { name: "JAR runner" })).not.toBeInTheDocument();
+
+    const toggle = await openQuickRunSwitch(reloaded);
+    await expect.element(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect.element(page.getByRole("region", { name: "JAR runner" })).toBeVisible();
+  });
+
+  it("shares one project's quick-run choice between its threads", async () => {
+    using _style = installStyles();
+    await page.viewport(1600, 960);
+    using _dock = preserveDockState();
+    using _metadata = installRunningTerminalMetadata();
+    const first = threadWithHistory("runner-first-thread", 1);
+    const second = threadWithHistory("runner-second-thread", 1);
+    using _environment = installFakeEnvironment([first, second]);
+    using _discovery = installRunnerDiscovery(["pom.xml"]);
+    __setClientSettingsForTests({
+      ...DEFAULT_CLIENT_SETTINGS,
+      onboardingCompletedAt: "2026-01-01T00:00:00Z",
+    });
+    dockPreferences.getState().setDrawerOpen(false);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${first.id}`] }),
+    );
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, { router: false });
+    const card = page.getByRole("region", { name: "JAR runner" });
+    await expect.element(card).toBeVisible();
+    await card.getByRole("button", { name: "Hide quick run" }).click();
+    await expect.element(card).not.toBeInTheDocument();
+
+    await act(() => router.navigate({ href: `/${ENVIRONMENT_ID}/${second.id}` }));
+    await expect
+      .element(screen.getByText("Answer 0 for runner-second-thread.", { exact: false }))
+      .toBeVisible();
+    await expect.element(page.getByRole("region", { name: "JAR runner" })).not.toBeInTheDocument();
+
+    const toggle = await openQuickRunSwitch(screen);
+    await toggle.click();
+    await act(() => dockPreferences.getState().setDrawerOpen(false));
+    await expect.element(page.getByRole("region", { name: "JAR runner" })).toBeVisible();
+
+    await act(() => router.navigate({ href: `/${ENVIRONMENT_ID}/${first.id}` }));
+    await expect
+      .element(screen.getByText("Answer 0 for runner-first-thread.", { exact: false }))
+      .toBeVisible();
+    await expect.element(page.getByRole("region", { name: "JAR runner" })).toBeVisible();
+  });
+
+  it("leaves a running runner terminal alone when the card is hidden and shows its run again on return", async () => {
+    using _style = installStyles();
+    await page.viewport(1600, 960);
+    using _dock = preserveDockState();
+    using _metadata = installRunningTerminalMetadata();
+    using runner = installRunnerThread("runner-running-terminal");
+    using _discovery = installRunnerDiscovery(["pom.xml"]);
+    const opened: string[] = [];
+    using _open = answerRpc(
+      WS_METHODS.terminalOpen,
+      (input: {
+        readonly threadId: string;
+        readonly terminalId: string;
+        readonly cwd: string;
+        readonly worktreePath: string | null | undefined;
+      }) => {
+        opened.push(input.terminalId);
+        return Effect.succeed({
+          threadId: input.threadId,
+          terminalId: input.terminalId,
+          cwd: input.cwd,
+          worktreePath: input.worktreePath ?? null,
+          status: "running",
+          pid: 4242,
+          history: "",
+          exitCode: null,
+          exitSignal: null,
+          label: "",
+          updatedAt: "2026-03-17T19:12:28.000Z",
+        });
+      },
+    );
+    const writes = vi.fn((_input: { readonly data: string }) => Effect.void);
+    using _write = answerRpc(WS_METHODS.terminalWrite, writes);
+    const closes = vi.fn(() => Effect.void);
+    using _close = answerRpc(WS_METHODS.terminalClose, closes);
+    dockPreferences.getState().setDrawerOpen(false);
+    const router = getRouter(
+      createMemoryHistory({ initialEntries: [`/${ENVIRONMENT_ID}/${runner.thread.id}`] }),
+    );
+    await router.load();
+    await using screen = await render(<AppRoot router={router} />, { router: false });
+    const card = page.getByRole("region", { name: "JAR runner" });
+    await expect.element(card).toBeVisible();
+
+    await card.getByRole("button", { name: "Run", exact: true }).click();
+    const terminal = card.getByRole("button", { name: "Open runner terminal" });
+    await expect.element(terminal).toBeVisible();
+    await act(() => reportRunningTerminal({ threadId: runner.thread.id, terminalId: opened[0]! }));
+    const stop = card.getByRole("button", { name: "Stop running process (Ctrl+C)" });
+    await expect.element(stop).toBeVisible();
+    expect(opened).toEqual(["term-1"]);
+    const writesBeforeHide = writes.mock.calls.length;
+    expect(writesBeforeHide).toBeGreaterThan(0);
+    expect(writes.mock.calls.some(([input]) => input.data.includes("\u0003"))).toBe(false);
+
+    await card.getByRole("button", { name: "Hide quick run" }).click();
+    await expect.element(card).not.toBeInTheDocument();
+    expect(writes.mock.calls.length).toBe(writesBeforeHide);
+    expect(closes).not.toHaveBeenCalled();
+
+    const toggle = await openQuickRunSwitch(screen);
+    await toggle.click();
+    await expect.element(stop).toBeVisible();
+    await expect.element(terminal).toBeVisible();
+    expect(writes.mock.calls.length).toBe(writesBeforeHide);
+    expect(closes).not.toHaveBeenCalled();
+  });
 });
 
 it("animates task coordination while working and removes it after the turn ends", async () => {
@@ -482,4 +829,26 @@ it("shows workflow tasks before and after a plan, publishes GPT quota and clears
   await expect.element(quota).not.toBeInTheDocument();
   await expect.element(rightCollapse).not.toBeInTheDocument();
   expect(document.querySelector('[data-custom-dock-right-tasks="inline"]')).toBeNull();
+});
+
+it("offers no quick-run switch and runs no discovery away from a thread", async () => {
+  using discovery = installRunnerDiscovery(["pom.xml"]);
+  const preferences = dockPreferences.getState();
+  using _restore = { [Symbol.dispose]: () => preferences.setDrawerOpen(preferences.drawerOpen) };
+  preferences.setDrawerOpen(false);
+  const container = document.createElement("div");
+  const router = getRouter(createMemoryHistory({ initialEntries: ["/"] }));
+  await using screen = await render(<CustomDockHost router={router} />, { container });
+  await screen.getByRole("button", { name: "Open Custom Dock" }).click();
+  const drawer = screen.getByRole("complementary", { name: "Custom Dock" });
+  await drawer.getByText("Dock preferences", { exact: true }).click();
+  await expect.element(drawer.getByText("Compact bar", { exact: true })).toBeVisible();
+  await expect
+    .element(drawer.getByRole("checkbox", { name: "Show quick run for this project" }))
+    .not.toBeInTheDocument();
+  expect(discovery.runnerCalls()).toEqual({
+    searches: [],
+    contentSearches: 0,
+    packageJsonReads: 0,
+  });
 });

@@ -2,6 +2,7 @@ import {
   ArrowRight,
   ChevronDown,
   ChevronUp,
+  EyeOff,
   Play,
   RotateCcw,
   SlidersHorizontal,
@@ -382,6 +383,7 @@ interface RunnerActions {
   readonly onOpenTerminal: (terminalId: string) => void;
   readonly onStop: (moduleId: string, terminalId: string) => void;
   readonly onChangeConfig: (moduleId: string, next: RunnerModuleConfig) => void;
+  readonly onHide: () => void;
 }
 
 interface RunnerAction {
@@ -474,6 +476,15 @@ function RunnerIconButton({
       </TooltipTrigger>
       <TooltipPopup side="top">{tooltip}</TooltipPopup>
     </Tooltip>
+  );
+}
+
+function RunnerHideButton({ onClick }: { readonly onClick: () => void }) {
+  const copy = useDockCopy();
+  return (
+    <RunnerIconButton label={copy.runnerHide} tooltip={copy.runnerHideTooltip} onClick={onClick}>
+      <EyeOff aria-hidden="true" />
+    </RunnerIconButton>
   );
 }
 
@@ -669,6 +680,7 @@ function RunnerModuleRow({
           </RunnerIconButton>
         )}
         {primary && moreButton}
+        {!named && <RunnerHideButton onClick={actions.onHide} />}
       </div>
       {editing && (
         <div id={drawerId} className="mx-1.5 mb-1.5">
@@ -826,6 +838,7 @@ export function RightRailJarRunnerCard({
                   <Square aria-hidden="true" />
                 </RunnerIconButton>
               )}
+              <RunnerHideButton onClick={actions.onHide} />
             </div>
           </header>
         )}
