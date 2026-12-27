@@ -16,14 +16,16 @@ import {
 } from "@t3tools/client-runtime/state/models";
 import type { PendingBackgroundWorkTask } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import type { RunId } from "@t3tools/contracts/baseSchemas";
+import type { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type {
   ModelPartnerAcceptanceSnapshot,
+  ModelPartnerControlState,
+  ModelPartnerInterventionAction,
   ModelPartnerReport,
   ThreadModelPartnerBinding,
 } from "@t3tools/contracts/modelPartner";
 
-import type { ModelPartnerPresetDraft } from "./modelPartner.logic";
+import type { ModelPartnerCatalog, ModelPartnerPresetDraft } from "./modelPartner.logic";
 
 export interface TurnModelPartnerState {
   /** The turn's first run. Notices of the turn are keyed by it, so one dismissal covers its wakes. */
@@ -206,6 +208,54 @@ function buildTurnEndPartnerReport(
 }
 
 export type TurnPartnerNotice = "save" | "review" | "progress";
+
+/**
+ * The thread's latest turn under a partner, with all its strip shows and can do. A thread without
+ * one, or whose turn has nothing to show, carries null and its composer shows the partner in use
+ * alone.
+ */
+export interface TurnPartnerPresentation {
+  readonly state: TurnModelPartnerState;
+  /** Null while the turn shows only the controls of its partner run, before it has taken a step. */
+  readonly notice: TurnPartnerNotice | null;
+  /** The partner the thread runs with, named while its steps show. */
+  readonly partnerName: string | null;
+  readonly catalog: ModelPartnerCatalog;
+  /** Opens a step's thread where it ran: in its linked environment when that is not this one. */
+  readonly onOpenThread: (threadId: ThreadId, environmentId: EnvironmentId | undefined) => void;
+  readonly onRunReviewer: () => void;
+  /** What the partner's reviewer lacks to run, when it cannot: the owed review cannot be started. */
+  readonly reviewerUnavailable: string | null;
+  readonly onSavePartner: () => void;
+  readonly onDismiss: () => void;
+  /** The turn's intervention state while the server runs the partner; null once it is over. */
+  readonly control: ModelPartnerControlState | null;
+  readonly onIntervene: (action: ModelPartnerInterventionAction) => void;
+  readonly canIntervene: boolean;
+}
+
+/**
+ * Whether a turn has something to show for its partner: a split worth keeping, the review it owes,
+ * its steps once it has taken any, or the controls of the partner run it is on.
+ */
+export function turnHasPartnerPresentation(input: {
+  readonly state: TurnModelPartnerState;
+  readonly notice: TurnPartnerNotice | null;
+  readonly control: ModelPartnerControlState | null;
+  /** Null for a solo turn, which can only offer to keep its split. */
+  readonly partnerName: string | null;
+}): boolean {
+  const { notice } = input;
+  if (notice === "save") return input.state.savablePartner !== null;
+  if (
+    notice !== "review" &&
+    notice !== "progress" &&
+    !(notice === null && input.control !== null)
+  ) {
+    return false;
+  }
+  return input.partnerName !== null;
+}
 
 /**
  * What the strip shows for a turn, most pressing first: an offer to keep a split ran by hand, the

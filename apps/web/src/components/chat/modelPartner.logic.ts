@@ -622,7 +622,7 @@ export function modelPartnerModelLabel(
   return optionSummary ? `${baseLabel} (${optionSummary})` : baseLabel;
 }
 
-function modelPartnerFixRoundsLabel(rounds: number, resolve: M): string {
+export function modelPartnerFixRoundsLabel(rounds: number, resolve: M): string {
   if (rounds === 0) return resolve(msg("No fix rounds"));
   return resolve(
     msg`${plural(

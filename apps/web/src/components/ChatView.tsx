@@ -3229,7 +3229,7 @@ export default function ChatView(props: ChatViewProps) {
     messages,
   );
   const threadHandoffBannerItem = useThreadHandoffBannerItem(activeThreadShell);
-  const { turnPartnerItems } = useChatViewModelPartner({
+  const { turnPartnerPresentation } = useChatViewModelPartner({
     environmentId,
     activeThreadId,
     activeThreadShell,
@@ -3246,10 +3246,8 @@ export default function ChatView(props: ChatViewProps) {
     startThreadTurn,
   });
   const composerBannerItems = (() => {
-    const handoffItems = [
-      ...(threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem]),
-      ...turnPartnerItems,
-    ];
+    // The partner's turn gets its own strip in the composer, so it is not a notice here too.
+    const handoffItems = threadHandoffBannerItem === null ? [] : [threadHandoffBannerItem];
     const fallbackSelection = draftFallback?.selection;
     const defaultSelection =
       draftDefaultModelSelection ??
@@ -4670,6 +4668,7 @@ export default function ChatView(props: ChatViewProps) {
                                     ? EMPTY_COMPOSER_BANNER_ITEMS
                                     : composerBannerItems
                                 }
+                                turnPartner={turnPartnerPresentation}
                                 resumeCompactionTokens={resumeCompactionTokens}
                                 keepFullHistory={keepFullHistory}
                                 onToggleKeepFullHistory={toggleKeepFullHistoryStable}

@@ -12,7 +12,11 @@ import {
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import type { ModelPartnerInterventionAction } from "@t3tools/contracts/modelPartner";
+import type {
+  ModelPartnerControlState,
+  ModelPartnerInterventionAction,
+} from "@t3tools/contracts/modelPartner";
+import type { ModelPartnerAvailability } from "@t3tools/shared/model";
 import type { RuntimeMode } from "@t3tools/contracts/providerPolicy";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type { UnifiedSettings } from "@t3tools/contracts/settings";
@@ -48,11 +52,14 @@ import {
   saveModelPartnerPreset,
 } from "~/components/chat/modelPartnerActions";
 import {
-  turnPartnerStateFromSource,
   NO_TURN_PARTNER_STATE,
+  turnHasPartnerPresentation,
   turnPartnerNotice,
+  turnPartnerStateFromSource,
+  type TurnModelPartnerState,
+  type TurnPartnerNotice,
+  type TurnPartnerPresentation,
 } from "~/components/chat/turnModelPartner.logic";
-import { turnModelPartnerBannerItems } from "~/components/chat/TurnModelPartnerStrip";
 import { useModelPartnerEnvironmentStates } from "~/components/chat/useModelPartnerEnvironmentStates";
 import { selectTurnPartnerSource } from "~/components/chat/threadSelections";
 
@@ -74,6 +81,50 @@ export interface UseChatViewModelPartnerInput {
   readonly providerStatuses: ReadonlyArray<ServerProvider>;
   readonly messages: MessageResolver;
   readonly startThreadTurn: (input: StartTurnInput) => Promise<AtomCommandResult<unknown, unknown>>;
+}
+
+export interface TurnPartnerOfferInput {
+  /** Whether the thread's own turns may run a partner at all. */
+  readonly eligible: boolean;
+  readonly state: TurnModelPartnerState;
+  readonly notice: TurnPartnerNotice | null;
+  readonly control: ModelPartnerControlState | null;
+  /** Null for a solo turn, which can only offer to keep its split. */
+  readonly partnerName: string | null;
+  readonly buildCatalog: () => ModelPartnerCatalog;
+  /** What the partner's reviewer lacks once a catalog exists; read only for an owed review. */
+  readonly missingReviewer: (
+    catalog: ModelPartnerCatalog,
+  ) => ModelPartnerAvailability["missingRoles"];
+  readonly describeMissingReviewer: (
+    missing: ModelPartnerAvailability["missingRoles"],
+    catalog: ModelPartnerCatalog,
+  ) => string;
+}
+
+/** What the hook shows for the turn: its catalog once there is anything to show, and why an owed review cannot run. */
+export function resolveTurnPartnerOffer(input: TurnPartnerOfferInput): {
+  readonly catalog: ModelPartnerCatalog | null;
+  readonly reviewerUnavailable: string | null;
+} {
+  if (
+    !input.eligible ||
+    !turnHasPartnerPresentation({
+      state: input.state,
+      notice: input.notice,
+      control: input.control,
+      partnerName: input.partnerName,
+    })
+  ) {
+    return { catalog: null, reviewerUnavailable: null };
+  }
+  const catalog = input.buildCatalog();
+  const missing = input.notice === "review" ? input.missingReviewer(catalog) : [];
+  return {
+    catalog,
+    reviewerUnavailable:
+      missing.length === 0 ? null : input.describeMissingReviewer(missing, catalog),
+  };
 }
 
 export function useChatViewModelPartner(input: UseChatViewModelPartnerInput) {
@@ -212,58 +263,65 @@ export function useChatViewModelPartner(input: UseChatViewModelPartnerInput) {
   const turnPartnerNoticeKind = turnPartnerEligible
     ? turnPartnerNotice(turnPartnerState, dismissedPartnerNotice)
     : null;
-  const turnModelPartnerCatalog: ModelPartnerCatalog | null =
-    turnPartnerNoticeKind === null && partnerControl == null
+  const partnerName = threadModelPartner?.name ?? null;
+  // A run's controls show on their own: a partner paused before it delegated anything still needs
+  // the drawer to resume from.
+  const offer = resolveTurnPartnerOffer({
+    eligible: turnPartnerEligible,
+    state: turnPartnerReportState,
+    notice: turnPartnerNoticeKind,
+    control: partnerControl,
+    partnerName,
+    buildCatalog: () => ({
+      instanceEntries: input.providerInstanceEntries,
+      modelOptionsByInstance: getCustomModelOptionsByInstance(
+        input.settings,
+        input.providerStatuses as ServerProvider[],
+      ),
+    }),
+    // A message asking for a review the reviewer cannot run would only spend a turn.
+    missingReviewer: (catalog) =>
+      threadModelPartner === null
+        ? []
+        : modelPartnerAvailability({
+            partner: threadModelPartner,
+            settings: input.settings,
+            projectId: activeThreadShell?.projectId ?? null,
+            catalog,
+            leadSelection: activeThreadShell?.modelSelection ?? null,
+            environmentState: partnerEnvironmentState,
+            roles: ["reviewer"],
+          }).missingRoles,
+    describeMissingReviewer: (missing, catalog) =>
+      modelPartnerMissingModels(
+        { ...MODEL_PARTNER_READY, missingRoles: missing },
+        catalog,
+        messages,
+      ),
+  });
+  const turnPartnerPresentation: TurnPartnerPresentation | null =
+    offer.catalog === null
       ? null
       : {
-          instanceEntries: input.providerInstanceEntries,
-          modelOptionsByInstance: getCustomModelOptionsByInstance(
-            input.settings,
-            input.providerStatuses as ServerProvider[],
-          ),
-        };
-  const turnPartnerAvailability =
-    turnModelPartnerCatalog !== null && threadModelPartner !== null
-      ? modelPartnerAvailability({
-          partner: threadModelPartner,
-          settings: input.settings,
-          projectId: activeThreadShell?.projectId ?? null,
-          catalog: turnModelPartnerCatalog,
-          leadSelection: activeThreadShell?.modelSelection ?? null,
-          environmentState: partnerEnvironmentState,
-          roles: ["reviewer"],
-        })
-      : MODEL_PARTNER_READY;
-  const reviewerMissing = turnPartnerAvailability.missingRoles;
-  const turnPartnerItems =
-    turnModelPartnerCatalog === null || (turnPartnerNoticeKind === null && partnerControl == null)
-      ? []
-      : turnModelPartnerBannerItems({
           state: turnPartnerReportState,
           notice: turnPartnerNoticeKind,
-          partnerName: threadModelPartner?.name ?? null,
+          partnerName,
+          catalog: offer.catalog,
+          onOpenThread: openPartnerThread,
+          onRunReviewer: () => void runPartnerReview(),
+          reviewerUnavailable: offer.reviewerUnavailable,
+          onSavePartner: () => saveTurnPartner(turnPartnerReportState.turnId ?? ""),
+          onDismiss: () => {
+            if (turnPartnerNoticeKind === null) return;
+            setDismissedPartnerNotice({
+              turnId: turnPartnerReportState.turnId ?? "",
+              kind: turnPartnerNoticeKind === "save" ? "save" : "review",
+            });
+          },
           control: partnerControl,
           onIntervene: intervenePartner,
           canIntervene: canIntervenePartner,
-          catalog: turnModelPartnerCatalog,
-          onOpenThread: openPartnerThread,
-          onRunReviewer: () => void runPartnerReview(),
-          reviewerUnavailable:
-            turnPartnerNoticeKind === "review" && reviewerMissing.length > 0
-              ? modelPartnerMissingModels(
-                  { ...turnPartnerAvailability, missingRoles: reviewerMissing },
-                  turnModelPartnerCatalog,
-                  messages,
-                )
-              : null,
-          onSavePartner: () => saveTurnPartner(turnPartnerState.turnId ?? ""),
-          onDismiss: () =>
-            setDismissedPartnerNotice({
-              turnId: turnPartnerState.turnId ?? "",
-              kind: turnPartnerNoticeKind === "save" ? "save" : "review",
-            }),
-          resolve: messages,
-        });
+        };
 
-  return { turnPartnerItems };
+  return { turnPartnerPresentation };
 }

@@ -1,12 +1,18 @@
 import { EnvironmentId, RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { emptyModelPartnerControlState } from "@t3tools/contracts/modelPartner";
-import { mSource } from "gt-react";
+import {
+  emptyModelPartnerControlState,
+  type ModelPartnerFindingItem,
+  type ModelPartnerPreset,
+  ModelPartnerPresetId,
+  type ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
 import { expect, it, vi } from "vite-plus/test";
 
 import { render } from "../../../test/render";
 import { type ModelPartnerCatalog } from "./modelPartner.logic";
 import { TurnModelPartnerStrip } from "./TurnModelPartnerStrip";
-import type { TurnModelPartnerState } from "./turnModelPartner.logic";
+import type { TurnModelPartnerState, TurnPartnerPresentation } from "./turnModelPartner.logic";
+import type { ComposerModelPartner } from "./useComposerModelPartner";
 
 const reviewerSelection = { instanceId: "claudeAgent" as never, model: "claude-opus-4-6" };
 const catalog: ModelPartnerCatalog = {
@@ -42,22 +48,77 @@ const savable = {
   reviewTrigger: "on-code-change" as const,
   maxFixRounds: 1 as const,
 };
+const preset: ModelPartnerPreset = {
+  id: ModelPartnerPresetId.make("night-shift"),
+  name: "Night Shift",
+  implementer: { kind: "lead" },
+  reviewer: savable.reviewer,
+  reviewTrigger: "on-code-change",
+  maxFixRounds: 1,
+};
+const binding: ThreadModelPartnerBinding = {
+  presetId: preset.id,
+  name: preset.name,
+  implementer: preset.implementer,
+  reviewer: preset.reviewer,
+  reviewTrigger: preset.reviewTrigger,
+  maxFixRounds: preset.maxFixRounds,
+};
 
-const strip = (overrides: Partial<Parameters<typeof TurnModelPartnerStrip>[0]>) => (
-  <TurnModelPartnerStrip
-    state={reviewedTurn}
-    notice="review"
-    partnerName="Night shift"
-    catalog={catalog}
-    onOpenThread={vi.fn()}
-    onRunReviewer={vi.fn()}
-    reviewerUnavailable={null}
-    onSavePartner={vi.fn()}
-    onDismiss={vi.fn()}
-    resolve={mSource}
-    {...overrides}
-  />
+function makePartner(overrides: Partial<ComposerModelPartner> = {}): ComposerModelPartner {
+  return {
+    enabled: true,
+    activePartner: null,
+    draftFollowsDefault: true,
+    availability: {
+      status: "ready",
+      missingRoles: [],
+      unverifiedRoles: [],
+      sameModelWarning: false,
+    },
+    availabilityOf: vi.fn(),
+    presets: [preset],
+    defaultPresetId: preset.id,
+    sendPartner: undefined,
+    activeSummary: null,
+    unavailableModels: null,
+    selectPartner: vi.fn(),
+    selectPreset: vi.fn(),
+    followDefault: vi.fn(),
+    ...overrides,
+  };
+}
+
+const turn = (overrides: Partial<TurnPartnerPresentation> = {}): TurnPartnerPresentation => ({
+  state: reviewedTurn,
+  notice: "review",
+  partnerName: "Night shift",
+  catalog,
+  onOpenThread: vi.fn(),
+  onRunReviewer: vi.fn(),
+  reviewerUnavailable: null,
+  onSavePartner: vi.fn(),
+  onDismiss: vi.fn(),
+  control: null,
+  onIntervene: vi.fn(),
+  canIntervene: true,
+  ...overrides,
+});
+
+const strip = (overrides: Partial<TurnPartnerPresentation> = {}) => (
+  <TurnModelPartnerStrip turn={turn(overrides)} />
 );
+
+type Screen = Awaited<ReturnType<typeof render>>;
+
+/** The strip starts folded; its details open from the Expand button, as a person opens them. */
+const expand = async (screen: Screen) => {
+  await screen.getByRole("button", { name: "Expand" }).click();
+};
+const openAcceptance = async (screen: Screen) => {
+  await expand(screen);
+  await screen.getByRole("tab", { name: /^Acceptance/ }).click();
+};
 
 it("offers the review a partner turn skipped, and starts it in one click", async () => {
   const onRunReviewer = vi.fn();
@@ -97,13 +158,50 @@ it("offers to keep a split a solo turn ran by hand", async () => {
       onSavePartner,
     }),
   );
+  await expect
+    .element(screen.getByText("This turn split the work by hand. Keep it as a model partner?"))
+    .toBeInTheDocument();
   await screen.getByRole("button", { name: "Save partner" }).click();
   expect(onSavePartner).toHaveBeenCalledTimes(1);
+});
+
+it("starts folded and opens its details from the expand button, naming the state either way", async () => {
+  await using screen = await render(strip({ notice: "progress" }));
+  const pill = screen.getByRole("button", { name: "Partner: Night shift" });
+  await expect.element(pill).toHaveAttribute("aria-expanded", "false");
+  await expect
+    .element(screen.getByRole("button", { name: "Expand" }))
+    .toHaveAttribute("aria-expanded", "false");
+  // Folded, the steps are not in the document at all rather than hidden.
+  expect(screen.container.querySelector("[data-model-partner-step]")).toBeNull();
+
+  await screen.getByRole("button", { name: "Expand" }).click();
+  await expect.element(pill).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .element(screen.getByRole("button", { name: "Collapse" }))
+    .toHaveAttribute("aria-expanded", "true");
+  await expect.element(screen.getByText("Review")).toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Collapse" }).click();
+  await expect.element(pill).toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.querySelector("[data-model-partner-step]")).toBeNull();
+});
+
+it("folds again when the caller keys it to another turn", async () => {
+  await using screen = await render(<TurnModelPartnerStrip key="turn:one" turn={turn()} />);
+  await expand(screen);
+  expect(screen.container.querySelector("[data-model-partner-step]")).not.toBeNull();
+  await screen.rerender(<TurnModelPartnerStrip key="turn:two" turn={turn()} />);
+  await expect
+    .element(screen.getByRole("button", { name: "Expand" }))
+    .toHaveAttribute("aria-expanded", "false");
+  expect(screen.container.querySelector("[data-model-partner-step]")).toBeNull();
 });
 
 it("opens the child thread of a partner step that ran as one", async () => {
   const onOpenThread = vi.fn();
   await using screen = await render(strip({ notice: "progress", onOpenThread }));
+  await expand(screen);
   await screen.getByRole("button", { name: "Review" }).click();
   expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("thread:review"), undefined);
   // The lead's own step has no thread to open, so it is not a control.
@@ -125,6 +223,7 @@ it("opens a step that ran in a linked environment as a thread there", async () =
       },
     }),
   );
+  await expand(screen);
   await screen.getByRole("button", { name: "Review" }).click();
   expect(onOpenThread).toHaveBeenCalledWith(ThreadId.make("thread:review"), laptop);
 });
@@ -150,30 +249,35 @@ it("renders a plan step and opens its child thread when clicked", async () => {
       },
     }),
   );
+  await expand(screen);
   await screen.getByRole("button", { name: "Plan" }).click();
   expect(onOpenThread).toHaveBeenCalledWith(planThreadId, undefined);
 });
 
 it("shows the lead fixing the review's findings itself as its own step, with no thread to open", async () => {
-  const leadFix = (status: "done" | "running") =>
-    strip({
-      notice: "progress",
-      state: {
-        ...reviewedTurn,
-        steps: [
-          { id: "implement", status: "done", roleTarget: { kind: "lead" } },
-          {
-            id: "review",
-            status: "done",
-            roleTarget: { kind: "model", selection: reviewerSelection },
-          },
-          { id: "lead_fix", status, roleTarget: { kind: "lead" } },
-        ],
-      },
-    });
-  const leadFixStep = (screen: Awaited<ReturnType<typeof render>>) =>
+  const leadFix = (status: "done" | "running") => (
+    <TurnModelPartnerStrip
+      turn={turn({
+        notice: "progress",
+        state: {
+          ...reviewedTurn,
+          steps: [
+            { id: "implement", status: "done", roleTarget: { kind: "lead" } },
+            {
+              id: "review",
+              status: "done",
+              roleTarget: { kind: "model", selection: reviewerSelection },
+            },
+            { id: "lead_fix", status, roleTarget: { kind: "lead" } },
+          ],
+        },
+      })}
+    />
+  );
+  const leadFixStep = (screen: Screen) =>
     screen.container.querySelector<HTMLElement>('[data-model-partner-step="lead_fix"]');
   await using screen = await render(leadFix("done"));
+  await expand(screen);
   // The lead's own fix reads as its own step, labeled like every other one.
   const step = leadFixStep(screen);
   expect(step?.textContent).toBe("Lead fix");
@@ -183,6 +287,11 @@ it("shows the lead fixing the review's findings itself as its own step, with no 
   await expect.element(screen.getByRole("button", { name: "Lead fix" })).not.toBeInTheDocument();
 
   await using running = await render(leadFix("running"));
+  // The strip names what is happening before anything is opened.
+  await expect
+    .element(running.getByText("Lead is fixing the review's findings…"))
+    .toBeInTheDocument();
+  await expand(running);
   expect(leadFixStep(running)?.dataset.status).toBe("running");
 });
 
@@ -204,7 +313,9 @@ it("keeps lead self-review turns neutral with an optional manual review button a
       },
     }),
   );
-  await expect.element(screen.getByText("Partner: Night shift")).toBeInTheDocument();
+  await expect
+    .element(screen.getByRole("button", { name: "Partner: Night shift" }))
+    .toBeInTheDocument();
   await expect
     .element(screen.getByText("Code changed, but no review ran."))
     .not.toBeInTheDocument();
@@ -213,7 +324,7 @@ it("keeps lead self-review turns neutral with an optional manual review button a
 });
 
 it("says nothing about a turn with nothing to show", async () => {
-  await using screen = await render(strip({ state: idleTurn, notice: null, partnerName: null }));
+  await using screen = await render(<TurnModelPartnerStrip turn={null} partner={makePartner()} />);
   expect(screen.container.textContent).toBe("");
 });
 
@@ -260,7 +371,10 @@ it("shows open acceptance failures with evidence levels and sources instead of a
       },
     }),
   );
+  // Folded, the strip still says how much is open.
+  await expect.element(screen.getByText("1 open blocker")).toBeInTheDocument();
 
+  await openAcceptance(screen);
   await expect.element(screen.getByText("Acceptance not yet met")).toBeInTheDocument();
   expect(document.querySelector('[data-partner-acceptance-status="passed"]')).toBeNull();
   await expect.element(screen.getByText("Independent review passed")).not.toBeInTheDocument();
@@ -299,14 +413,21 @@ it("shows independent review passed only when the server marks it passed, and hi
       },
     }),
   );
+  // Folded, the strip reports the pass in its own words; the review's verdict opens with the tab.
+  await expect.element(screen.getByText("Turn finished with a passing review")).toBeInTheDocument();
+  await expect.element(screen.getByText("Independent review passed")).not.toBeInTheDocument();
+
+  await openAcceptance(screen);
   await expect.element(screen.getByText("Independent review passed")).toBeInTheDocument();
   expect(document.querySelector('[data-partner-acceptance-status="passed"]')).not.toBeNull();
 });
 
 it("hides the acceptance block when no review task carries a snapshot", async () => {
   await using screen = await render(strip({ notice: "progress" }));
+  await expand(screen);
   await expect.element(screen.getByText("Review")).toBeInTheDocument();
   expect(document.querySelector('[data-partner-acceptance="true"]')).toBeNull();
+  await expect.element(screen.getByRole("tab", { name: /^Acceptance/ })).not.toBeInTheDocument();
 });
 
 it("shows a prototype mismatch with its differences instead of an independent pass", async () => {
@@ -341,7 +462,7 @@ it("shows a prototype mismatch with its differences instead of an independent pa
       },
     }),
   );
-
+  await openAcceptance(screen);
   await expect.element(screen.getByText("Prototype mismatch")).toBeInTheDocument();
   await expect.element(screen.getByText(/Delete button missing/)).toBeInTheDocument();
   await expect.element(screen.getByText("Independent review passed")).not.toBeInTheDocument();
@@ -384,6 +505,7 @@ it("shows Prototype match when the prototype matches and review passed, and hide
       },
     }),
   );
+  await openAcceptance(matched);
   await expect.element(matched.getByText("Prototype match")).toBeInTheDocument();
   expect(document.querySelector('[data-partner-prototype-verdict="match"]')).not.toBeNull();
 
@@ -393,6 +515,7 @@ it("shows Prototype match when the prototype matches and review passed, and hide
       state: { ...reviewedTurn, acceptance: baseAcceptance },
     }),
   );
+  await openAcceptance(absent);
   expect(absent.container.querySelector("[data-partner-prototype-verdict]")).toBeNull();
 });
 
@@ -401,6 +524,7 @@ it("calls onIntervene with each intervention action when its button is clicked",
   await using screen = await render(
     strip({ control: { ...emptyModelPartnerControlState(), bonusFixBudget: 2 }, onIntervene }),
   );
+  await expand(screen);
 
   const clicks = [
     ["Pause partner", "pause"],
@@ -427,7 +551,9 @@ it("offers resume instead of pause while paused, and resume when stopped", async
       onIntervene: pausedIntervene,
     }),
   );
+  // The pause shows on the strip before anything is opened.
   await expect.element(paused.getByText("Partner paused")).toBeInTheDocument();
+  await expand(paused);
   expect(paused.container.querySelector('[data-partner-intervention="pause"]')).toBeNull();
   await paused.getByRole("button", { name: "Resume partner", exact: true }).click();
   expect(pausedIntervene).toHaveBeenCalledTimes(1);
@@ -441,13 +567,14 @@ it("offers resume instead of pause while paused, and resume when stopped", async
     }),
   );
   await expect.element(stopped.getByText("Auto mode stopped")).toBeInTheDocument();
+  await expand(stopped);
   expect(stopped.container.querySelector('[data-partner-intervention="stop"]')).toBeNull();
   await stopped.getByRole("button", { name: "Resume partner", exact: true }).click();
   expect(stoppedIntervene).toHaveBeenCalledTimes(1);
   expect(stoppedIntervene).toHaveBeenCalledWith("resume");
 });
 
-it("shows the skip notice, disables buttons without permission, and hides without onIntervene", async () => {
+it("shows the skip notice, disables buttons without permission, and hides without a partner run", async () => {
   const onIntervene = vi.fn();
   await using allowed = await render(
     strip({
@@ -455,6 +582,7 @@ it("shows the skip notice, disables buttons without permission, and hides withou
       onIntervene,
     }),
   );
+  await expand(allowed);
   await expect.element(allowed.getByText("Next review will be skipped")).toBeInTheDocument();
 
   await using gated = await render(
@@ -464,6 +592,7 @@ it("shows the skip notice, disables buttons without permission, and hides withou
       canIntervene: false,
     }),
   );
+  await expand(gated);
   const gatedButtons = Array.from(
     gated.container.querySelectorAll<HTMLButtonElement>("button[data-partner-intervention]"),
   );
@@ -474,9 +603,13 @@ it("shows the skip notice, disables buttons without permission, and hides withou
   }
   expect(onIntervene).not.toHaveBeenCalled();
 
-  await using withoutHandler = await render(strip({ control: emptyModelPartnerControlState() }));
-  expect(withoutHandler.container.querySelectorAll("[data-partner-intervention]").length).toBe(0);
-  await expect.element(withoutHandler.getByText("Partner: Night shift")).toBeInTheDocument();
+  // A turn that is over has no partner run to intervene in.
+  await using over = await render(strip({ notice: "progress", control: null }));
+  await expand(over);
+  expect(over.container.querySelectorAll("[data-partner-intervention]").length).toBe(0);
+  await expect
+    .element(over.getByRole("button", { name: "Partner: Night shift" }))
+    .toBeInTheDocument();
 });
 
 it("shows finding dimension tags for open findings and the prototype short hash", async () => {
@@ -515,7 +648,7 @@ it("shows finding dimension tags for open findings and the prototype short hash"
       },
     }),
   );
-
+  await openAcceptance(screen);
   await expect.element(screen.getByText("Mismatch on copy")).toBeInTheDocument();
   await expect.element(screen.getByText("Button contrast")).toBeInTheDocument();
   expect(
@@ -554,6 +687,7 @@ it("prioritizes blocking findings ahead of suggestions and shows how many open f
       },
     }),
   );
+  await openAcceptance(screen);
   await expect.element(screen.getByText("Real blocker at the end")).toBeInTheDocument();
   await expect.element(screen.getByText("Nit one")).toBeInTheDocument();
   await expect.element(screen.getByText("Nit two")).toBeInTheDocument();
@@ -588,6 +722,183 @@ it("omits prototype hash badge when prototypeHash is absent", async () => {
       },
     }),
   );
+  await openAcceptance(screen);
   await expect.element(screen.getByText("Prototype match")).toBeInTheDocument();
   expect(document.querySelector("[data-partner-prototype-hash]")).toBeNull();
+});
+
+const threeBlockers: ReadonlyArray<ModelPartnerFindingItem> = [
+  {
+    summary: "Delete missing",
+    severity: "blocking",
+    dimension: "requirements",
+    status: "open",
+  },
+  {
+    summary: "Contrast too low",
+    severity: "blocking",
+    dimension: "visual",
+    status: "open",
+  },
+  {
+    summary: "Tap target too small",
+    severity: "blocking",
+    dimension: "interaction",
+    status: "open",
+  },
+];
+const acceptanceWith = (findings: ReadonlyArray<ModelPartnerFindingItem>) => ({
+  items: [],
+  findings,
+  independentReviewPassed: false,
+  reviewVerdict: "changes_needed" as const,
+  updatedAt: "2026-12-25T07:00:00.000Z",
+});
+
+it("counts only the findings the review left open and blocking, never a prototype difference", async () => {
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+        acceptance: {
+          ...acceptanceWith([
+            threeBlockers[0]!,
+            { ...threeBlockers[1]!, status: "resolved" },
+            {
+              summary: "Nit",
+              severity: "non_blocking",
+              dimension: "code",
+              status: "open",
+            },
+          ]),
+          prototypeReview: {
+            verdict: "major_mismatch",
+            mismatches: [{ blocking: true, description: "Delete button missing" }],
+            checkedAt: "2026-12-25T07:00:00.000Z",
+          },
+        },
+      },
+    }),
+  );
+  await expect.element(screen.getByText("1 open blocker")).toBeInTheDocument();
+  await expand(screen);
+  expect(document.querySelector('[data-partner-tab-count="blockers"]')?.textContent).toBe("1");
+});
+
+it("pages open blockers one at a time within a fixed stack, never past either end, or as a list", async () => {
+  await using screen = await render(
+    strip({
+      notice: "progress",
+      state: {
+        ...reviewedTurn,
+        steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+        acceptance: acceptanceWith(threeBlockers),
+      },
+    }),
+  );
+  await expand(screen);
+  await expect.element(screen.getByText("2 open blockers")).not.toBeInTheDocument();
+  await expect.element(screen.getByText("3 open blockers")).toBeInTheDocument();
+  await screen.getByRole("tab", { name: /^Open blockers/ }).click();
+
+  const panel = () => document.querySelector<HTMLElement>("[role=tabpanel]");
+  const position = () => panel()?.querySelector("span.tabular-nums")?.textContent;
+  expect(position()).toBe("1 / 3");
+  await expect.element(screen.getByText("Delete missing")).toBeInTheDocument();
+  // The stack holds its height whichever finding shows, so it never grows over the thread.
+  expect(panel()?.className).toContain("h-30.5");
+  await expect.element(screen.getByRole("button", { name: "Previous blocker" })).toBeDisabled();
+
+  await screen.getByRole("button", { name: "Next blocker" }).click();
+  expect(position()).toBe("2 / 3");
+  await expect.element(screen.getByText("Contrast too low")).toBeInTheDocument();
+  await expect.element(screen.getByText("Delete missing")).not.toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Next blocker" }).click();
+  expect(position()).toBe("3 / 3");
+  await expect.element(screen.getByRole("button", { name: "Next blocker" })).toBeDisabled();
+  // Past the last finding the page stays on it: there is no fourth to show.
+  await expect.element(screen.getByText("Tap target too small")).toBeInTheDocument();
+
+  await screen.getByRole("button", { name: "Previous blocker" }).click();
+  await screen.getByRole("button", { name: "Previous blocker" }).click();
+  expect(position()).toBe("1 / 3");
+
+  await screen.getByRole("button", { name: "List" }).click();
+  for (const summary of ["Delete missing", "Contrast too low", "Tap target too small"]) {
+    await expect.element(screen.getByText(summary)).toBeInTheDocument();
+  }
+  expect(panel()?.className).toContain("h-30.5");
+  // A row picked from the list opens in the stack.
+  await screen.getByRole("button", { name: /Contrast too low/ }).click();
+  expect(position()).toBe("2 / 3");
+  await expect.element(screen.getByText("Delete missing")).not.toBeInTheDocument();
+});
+
+it("shows the partner in use on its own when the turn has nothing to show, and switches to solo", async () => {
+  const partner = makePartner({ activePartner: binding, activeSummary: "Lead → Opus" });
+  await using screen = await render(<TurnModelPartnerStrip turn={null} partner={partner} />);
+  // Nothing to open, so the identity pill is a label rather than a control.
+  await expect.element(screen.getByText("Night Shift")).toBeInTheDocument();
+  await expect.element(screen.getByText("Lead → Opus")).toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Expand" })).not.toBeInTheDocument();
+  await screen.getByRole("button", { name: "Switch to solo" }).click();
+  expect(partner.selectPartner).toHaveBeenCalledWith(null);
+});
+
+it("keeps one strip for a partner with a turn, and moves switching to solo into its details", async () => {
+  const partner = makePartner({ activePartner: binding, activeSummary: "Lead → Opus" });
+  await using screen = await render(<TurnModelPartnerStrip turn={turn()} partner={partner} />);
+  expect(screen.container.querySelectorAll('[data-model-partner-strip="true"]').length).toBe(1);
+  expect(screen.container.querySelectorAll("[data-composer-banner-stack]").length).toBe(0);
+  // Folded, the review the turn owes is the one action.
+  await expect
+    .element(screen.getByRole("button", { name: "Switch to solo" }))
+    .not.toBeInTheDocument();
+  await expand(screen);
+  await screen.getByRole("button", { name: "Switch to solo" }).click();
+  expect(partner.selectPartner).toHaveBeenCalledWith(null);
+});
+
+it("warns without blocking when the partner in use cannot run here, and offers a one-click switch to solo", async () => {
+  const partner = makePartner({
+    activePartner: binding,
+    availability: {
+      status: "unavailable",
+      missingRoles: [{ role: "reviewer", selection: reviewerSelection }],
+      unverifiedRoles: [],
+      sameModelWarning: false,
+    },
+    activeSummary: "Lead → Opus",
+    unavailableModels: "reviewer (claude-opus-4-6)",
+  });
+  await using screen = await render(<TurnModelPartnerStrip turn={null} partner={partner} />);
+  await expect
+    .element(
+      screen.getByText(
+        /Night Shift is missing reviewer \(claude-opus-4-6\)\. You can still chat with the lead model\./,
+      ),
+    )
+    .toBeInTheDocument();
+  await screen.getByRole("button", { name: "Switch to solo" }).click();
+  expect(partner.selectPartner).toHaveBeenCalledWith(null);
+});
+
+it("opens the controls of a partner run from a turn that has nothing else to show", async () => {
+  const intervene = vi.fn();
+  await using screen = await render(
+    strip({
+      state: idleTurn,
+      notice: null,
+      control: { ...emptyModelPartnerControlState(), paused: true },
+      onIntervene: intervene,
+    }),
+  );
+  await expect.element(screen.getByText("Partner paused")).toBeInTheDocument();
+  expect(screen.container.querySelector("button[aria-label='Dismiss']")).toBeNull();
+  await expand(screen);
+  await screen.getByRole("button", { name: "Resume partner", exact: true }).click();
+  expect(intervene).toHaveBeenCalledWith("resume");
 });

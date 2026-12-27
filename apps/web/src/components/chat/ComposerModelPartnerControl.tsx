@@ -1,26 +1,59 @@
 import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import { type ModelPartnerPreset, ModelPartnerPresetId } from "@t3tools/contracts/modelPartner";
+import {
+  type ModelPartnerPreset,
+  ModelPartnerPresetId,
+  type ModelPartnerRoleTarget,
+  resolveModelPartnerPlanner,
+  toThreadModelPartnerBinding,
+  type ThreadModelPartnerBinding,
+} from "@t3tools/contracts/modelPartner";
 import type { ModelSelection } from "@t3tools/contracts/modelSelection";
-import { T, useGT, useMessages, Var } from "gt-react";
-import { CheckIcon, HandshakeIcon, PencilIcon, PlusIcon, Trash2Icon } from "lucide-react";
-import { type KeyboardEvent, type ReactNode, type Ref, useContext, useRef, useState } from "react";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CpuIcon,
+  HandshakeIcon,
+  MinusIcon,
+  PencilIcon,
+  PlusIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+  UserRoundIcon,
+  WrenchIcon,
+} from "lucide-react";
+import {
+  type ComponentType,
+  type KeyboardEvent,
+  type SVGProps,
+  useContext,
+  useRef,
+  useState,
+} from "react";
 
 import { cn } from "~/lib/utils";
+import type { MessageResolver } from "~/i18n/messages";
+import type { ProviderInstanceEntry } from "../../providerInstances";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Dialog, DialogHeader, DialogPopup, DialogTitle } from "../ui/dialog";
+import { Kbd } from "../ui/kbd";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
-import { COLUMN_ROW } from "./ComposerModelEffort";
 import { ModelPartnerPresetEditor } from "./ModelPartnerPresetEditor";
+import { ProviderInstanceIcon } from "./ProviderInstanceIcon";
 import { ComposerControl, ComposerControlIcon, type ComposerControlSize } from "./ComposerControl";
 import { useComposerMenuProps } from "./composerEventScope";
 import {
   describeModelPartner,
   isModelPartnerPresetActive,
+  MODEL_PARTNER_REVIEW_TRIGGER_LABELS,
   type ModelPartnerCatalog,
   type ModelPartnerPresetDraft,
+  modelPartnerFixRoundsLabel,
+  modelPartnerModelLabel,
   modelPartnerSummary,
+  modelPartnerTargetIsLead,
 } from "./modelPartner.logic";
 import { deleteModelPartnerPreset, saveModelPartnerPreset } from "./modelPartnerActions";
 import type { ComposerModelPartner } from "./useComposerModelPartner";
@@ -35,79 +68,133 @@ type FocusRequest =
   | { readonly kind: "list" }
   | { readonly kind: "delete"; readonly id: ModelPartnerPresetId };
 
-function PartnerRow({
-  ref,
-  ...props
-}: {
-  readonly ref?: Ref<HTMLDivElement> | undefined;
+/** One pickable row: working solo, a saved preset, or the thread's own binding to a preset edited since. */
+type PartnerChoice = {
+  readonly id: string;
+  readonly name: string;
+  readonly binding: ThreadModelPartnerBinding | null;
+  /** The preset the rows can edit; null for solo and for a binding no preset matches. */
+  readonly preset: ModelPartnerPreset | null;
   readonly checked: boolean;
   /** Spoken for the row: its name, badges and summary with the separators the layout draws. */
   readonly ariaLabel: string;
-  readonly title: ReactNode;
-  readonly description: ReactNode;
-  readonly badge?: ReactNode;
-  readonly onPick: () => void;
-  readonly onEdit?: (() => void) | undefined;
-  readonly editLabel?: string | undefined;
-  readonly onDelete?: (() => void) | undefined;
-  readonly deleteLabel?: string | undefined;
-  /** Names its Delete button, so focus can be brought back to it. */
-  readonly deleteId?: ModelPartnerPresetId | undefined;
-  readonly actionsDisabled?: boolean | undefined;
-}) {
+  /** The policy line under the name. */
+  readonly description: string;
+  readonly isDefault: boolean;
+  readonly isUnavailable: boolean;
+};
+
+/** What a role's tile shows: the lead's own model, a provider's logo, another environment's model, or nothing set. */
+type RoleGlyph =
+  | { readonly kind: "lead"; readonly entry: ProviderInstanceEntry | null }
+  | { readonly kind: "model"; readonly entry: ProviderInstanceEntry }
+  | { readonly kind: "neutral" }
+  | { readonly kind: "unset" };
+
+const PICKER_COLUMNS = "grid min-w-0 grid-cols-[minmax(0,1fr)_48px] items-center gap-1.5 px-2";
+
+const ROLE_LABELS = {
+  planner: msg("Plan"),
+  implementer: msg("Implement"),
+  reviewer: msg("Review"),
+} as const;
+
+/** The column titles: one word each, short enough to sit over their tile. */
+const COLUMN_LABELS = {
+  planner: msg("Plan"),
+  implementer: msg({ context: "column title of the partner role that implements" })`Code`,
+  reviewer: msg("Review"),
+} as const;
+
+const LEAD_LABEL = msg({ context: "the thread's own model, which a partner role can name" })`Lead`;
+
+function leadEntry(
+  catalog: ModelPartnerCatalog,
+  leadSelection: ModelSelection | null,
+): ProviderInstanceEntry | null {
+  if (leadSelection === null) return null;
   return (
-    <div ref={ref} className="flex min-w-0 items-center gap-0.5">
-      <button
-        type="button"
-        role="radio"
-        aria-checked={props.checked}
-        aria-label={props.ariaLabel}
-        data-partner-row
-        // The row yields to its actions; at full width it pushed them past the popup's clip.
-        className={cn(COLUMN_ROW, "h-auto min-h-8 w-auto min-w-0 flex-1 shrink py-1")}
-        onClick={props.onPick}
-      >
-        <span className="grid min-w-0 flex-1 gap-0.5">
-          <span className="flex min-w-0 items-center gap-1.5">
-            <span className="min-w-0 truncate">{props.title}</span>
-            {props.badge}
-          </span>
-          <span className="min-w-0 truncate text-muted-foreground text-xs">
-            {props.description}
-          </span>
-        </span>
-        <span className="flex size-3.5 shrink-0 items-center justify-center">
-          {props.checked ? <CheckIcon aria-hidden="true" className="size-3.5" /> : null}
-        </span>
-      </button>
-      {props.onEdit || props.onDelete ? (
-        <div className="flex shrink-0 items-center gap-0.5">
-          {props.onEdit ? (
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={props.editLabel}
-              disabled={props.actionsDisabled}
-              onClick={props.onEdit}
-            >
-              <PencilIcon />
-            </Button>
-          ) : null}
-          {props.onDelete ? (
-            <Button
-              size="icon-xs"
-              variant="ghost-destructive"
-              aria-label={props.deleteLabel}
-              data-partner-delete-id={props.deleteId}
-              disabled={props.actionsDisabled}
-              onClick={props.onDelete}
-            >
-              <Trash2Icon />
-            </Button>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+    catalog.instanceEntries.find((entry) => entry.instanceId === leadSelection.instanceId) ?? null
+  );
+}
+
+function roleGlyph(
+  target: ModelPartnerRoleTarget | null,
+  catalog: ModelPartnerCatalog,
+  leadSelection: ModelSelection | null,
+): RoleGlyph {
+  if (target === null) return { kind: "unset" };
+  // A planner on the lead's own model plans inside the lead's turn: that is the lead, not a model left unset.
+  if (target.kind === "lead" || modelPartnerTargetIsLead(target, leadSelection)) {
+    return { kind: "lead", entry: leadEntry(catalog, leadSelection) };
+  }
+  // Another environment's model is known by name only here, never by a local provider's logo.
+  if (target.environmentId !== undefined) return { kind: "neutral" };
+  const entry = catalog.instanceEntries.find(
+    (candidate) => candidate.instanceId === target.selection.instanceId,
+  );
+  return entry === undefined ? { kind: "neutral" } : { kind: "model", entry };
+}
+
+function roleName(
+  target: ModelPartnerRoleTarget | null,
+  catalog: ModelPartnerCatalog,
+  leadSelection: ModelSelection | null,
+  resolve: MessageResolver,
+): string | null {
+  if (target === null) return null;
+  if (target.kind === "lead" || modelPartnerTargetIsLead(target, leadSelection)) {
+    return resolve(LEAD_LABEL);
+  }
+  return modelPartnerModelLabel(catalog, target.selection, {
+    remote: target.environmentId !== undefined,
+  });
+}
+
+/** The row's tile: the implementer's model, else the planner's, else the reviewer's; one that runs on the lead alone shows the lead. */
+function leadTileGlyph(
+  binding: ThreadModelPartnerBinding,
+  catalog: ModelPartnerCatalog,
+  leadSelection: ModelSelection | null,
+): RoleGlyph {
+  for (const target of [
+    binding.implementer,
+    resolveModelPartnerPlanner(binding),
+    binding.reviewer,
+  ]) {
+    const glyph = roleGlyph(target, catalog, leadSelection);
+    if (glyph.kind === "model" || glyph.kind === "neutral") return glyph;
+  }
+  return roleGlyph(binding.implementer, catalog, leadSelection);
+}
+
+const LEAD_TARGET: ModelPartnerRoleTarget = { kind: "lead" };
+
+/** The three role tiles of a row. Solo has the lead plan and implement, and reviews nothing. */
+function roleColumns(
+  binding: ThreadModelPartnerBinding | null,
+  catalog: ModelPartnerCatalog,
+  leadSelection: ModelSelection | null,
+) {
+  return (
+    <>
+      <RoleGlyphTile
+        glyph={roleGlyph(
+          binding === null ? LEAD_TARGET : resolveModelPartnerPlanner(binding),
+          catalog,
+          leadSelection,
+        )}
+        slot="planner"
+      />
+      <RoleGlyphTile
+        glyph={roleGlyph(binding?.implementer ?? LEAD_TARGET, catalog, leadSelection)}
+        slot="implementer"
+      />
+      <RoleGlyphTile
+        glyph={roleGlyph(binding?.reviewer ?? null, catalog, leadSelection)}
+        slot="reviewer"
+      />
+    </>
   );
 }
 
@@ -159,10 +246,123 @@ function moveBetweenRows(event: KeyboardEvent<HTMLElement>) {
   next.focus();
 }
 
+function RoleGlyphTile({
+  glyph,
+  slot,
+  size = "role",
+}: {
+  readonly glyph: RoleGlyph;
+  readonly slot: "planner" | "implementer" | "reviewer" | "lead";
+  readonly size?: "role" | "lead";
+}) {
+  const iconClassName = size === "lead" ? "size-4" : "size-3.5";
+  const entry = glyph.kind === "model" || glyph.kind === "lead" ? glyph.entry : null;
+  return (
+    <span
+      aria-hidden="true"
+      data-partner-role-icon={slot}
+      data-partner-role-kind={glyph.kind}
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center rounded-md border",
+        size === "lead" ? "size-6" : "size-5.5",
+        glyph.kind === "unset"
+          ? "border-dashed border-border text-muted-foreground/70"
+          : "border-border/60 bg-card",
+      )}
+    >
+      {glyph.kind === "unset" ? (
+        <MinusIcon className={cn(iconClassName, "text-muted-foreground/70")} />
+      ) : entry !== null ? (
+        <ProviderInstanceIcon
+          driverKind={entry.driverKind}
+          displayName={entry.displayName}
+          accentColor={entry.accentColor}
+          acpRegistryAgentId={entry.acpRegistryAgentId}
+          acpRegistryIconUrl={entry.acpRegistryIconUrl}
+          size="compact"
+          iconClassName={iconClassName}
+          indicatorBackground="var(--card)"
+        />
+      ) : glyph.kind === "lead" ? (
+        <UserRoundIcon className={cn(iconClassName, "text-muted-foreground")} />
+      ) : (
+        <CpuIcon className={cn(iconClassName, "text-muted-foreground")} />
+      )}
+    </span>
+  );
+}
+
+/** The lineup of a partner on one line, each role with the model that runs it. */
+function lineupLabel(
+  binding: ThreadModelPartnerBinding,
+  catalog: ModelPartnerCatalog,
+  leadSelection: ModelSelection | null,
+  resolve: MessageResolver,
+): string {
+  const planner = roleName(resolveModelPartnerPlanner(binding), catalog, leadSelection, resolve);
+  const implementer = roleName(binding.implementer, catalog, leadSelection, resolve);
+  const reviewer =
+    binding.reviewer === null
+      ? resolve(msg("No review step"))
+      : roleName(binding.reviewer, catalog, leadSelection, resolve);
+  return [
+    [ROLE_LABELS.planner, planner],
+    [ROLE_LABELS.implementer, implementer],
+    [ROLE_LABELS.reviewer, reviewer],
+  ]
+    .map(([role, name]) => `${resolve(role)} ${name ?? resolve(msg("Not set"))}`)
+    .join(" · ");
+}
+
+/** A read-only line of the partner's policy; a click opens the editor that changes it. */
+function PolicyRow(props: {
+  readonly icon: ComponentType<SVGProps<SVGSVGElement>>;
+  readonly label: string;
+  readonly value: string;
+  /** Null where this connection cannot edit presets. */
+  readonly onEdit: (() => void) | null;
+  readonly disabled: boolean;
+}) {
+  const gt = useGT();
+  const Icon = props.icon;
+  const body = (
+    <>
+      <span className="flex min-w-0 items-center gap-2 text-foreground">
+        <Icon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+        <span className="shrink-0">{props.label}</span>
+      </span>
+      <span className="flex min-w-0 items-center gap-1 text-muted-foreground">
+        <span className="truncate" dir="auto">
+          {props.value}
+        </span>
+        {props.onEdit === null ? null : (
+          <ChevronRightIcon aria-hidden="true" className="size-3 shrink-0 opacity-60" />
+        )}
+      </span>
+    </>
+  );
+  return props.onEdit === null ? (
+    <div className="flex h-6.5 w-full min-w-0 items-center justify-between gap-3 px-1.5 text-xs">
+      {body}
+    </div>
+  ) : (
+    <button
+      type="button"
+      aria-label={gt`${{ label: props.label }}: ${{ value: props.value }}`}
+      disabled={props.disabled}
+      onClick={props.onEdit}
+      className="flex h-6.5 w-full min-w-0 cursor-pointer items-center justify-between gap-3 rounded-md px-1.5 text-xs outline-none transition-colors motion-reduce:transition-none hover:bg-foreground/[0.05] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-64"
+    >
+      {body}
+    </button>
+  );
+}
+
 function ModelPartnerPickerBody(props: {
   readonly environmentId: EnvironmentId;
   readonly partner: ComposerModelPartner;
   readonly catalog: ModelPartnerCatalog;
+  readonly leadSelection: ModelSelection | null;
   readonly canEditPresets: boolean;
   readonly onOpenEditor: (preset: ModelPartnerPreset | null) => void;
   readonly onClose: () => void;
@@ -175,6 +375,8 @@ function ModelPartnerPickerBody(props: {
   // True while a removal is on its way to the server so list actions wait for it to settle.
   const [writing, setWriting] = useState(false);
   const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  // The row under the pointer or the focus, whose lineup the footer shows.
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const onOpenEditor = (preset: ModelPartnerPreset | null) => {
@@ -203,15 +405,68 @@ function ModelPartnerPickerBody(props: {
   const focusList = () =>
     listRef.current?.querySelector<HTMLElement>("[data-partner-row]")?.focus();
   const defaultPreset = partner.presets.find((preset) => preset.id === partner.defaultPresetId);
+  const activePartner = partner.activePartner;
   // A thread keeps the preset as it was bound, so one edited since is shown as it runs, apart from
   // its preset; a checkmark on the preset would name models the thread does not run.
   const detachedPartner =
-    partner.activePartner !== null &&
-    !partner.presets.some((preset) => isModelPartnerPresetActive(preset, partner.activePartner))
-      ? partner.activePartner
+    activePartner !== null &&
+    !partner.presets.some((preset) => isModelPartnerPresetActive(preset, activePartner))
+      ? activePartner
       : null;
   const detached =
     detachedPartner === null ? null : describeModelPartner(detachedPartner, props.catalog, m);
+  const solo: PartnerChoice = {
+    id: "solo",
+    name: gt`Solo`,
+    binding: null,
+    preset: null,
+    checked: activePartner === null,
+    ariaLabel: gt`Solo. One model handles the whole turn`,
+    description: gt`One model handles the whole turn`,
+    isDefault: false,
+    isUnavailable: false,
+  };
+  const detachedChoice: PartnerChoice | null =
+    detachedPartner === null || detached === null
+      ? null
+      : {
+          id: "detached",
+          name: detachedPartner.name,
+          binding: detachedPartner,
+          preset: null,
+          checked: true,
+          ariaLabel: [detachedPartner.name, `${detached.summary} · ${detached.detail}`].join(" · "),
+          description: detached.detail,
+          isDefault: false,
+          isUnavailable: false,
+        };
+  const choices: ReadonlyArray<PartnerChoice> = [
+    solo,
+    ...(detachedChoice === null ? [] : [detachedChoice]),
+    ...partner.presets.map((preset) => {
+      const description = describeModelPartner(preset, props.catalog, m);
+      const isDefault = preset.id === partner.defaultPresetId;
+      const isUnavailable = partner.availabilityOf(preset).status === "unavailable";
+      return {
+        id: preset.id,
+        name: preset.name,
+        binding: toThreadModelPartnerBinding(preset),
+        preset,
+        checked: isModelPartnerPresetActive(preset, activePartner),
+        ariaLabel: [
+          preset.name,
+          ...(isDefault ? [gt`Default`] : []),
+          ...(isUnavailable ? [gt`Unavailable`] : []),
+          `${description.summary} · ${description.detail}`,
+        ].join(" · "),
+        description: description.detail,
+        isDefault,
+        isUnavailable,
+      } satisfies PartnerChoice;
+    }),
+  ];
+  const activeChoice = choices.find((choice) => choice.checked) ?? null;
+  const preview = choices.find((choice) => choice.id === previewId) ?? activeChoice ?? null;
 
   /** Removes `preset`, then tells the view that asked, unless another has taken its place. */
   const remove = (preset: ModelPartnerPreset, onRemoved: () => void): Promise<void> => {
@@ -241,27 +496,44 @@ function ModelPartnerPickerBody(props: {
     );
   };
 
+  const openPreviewEditor = () => {
+    if (preview?.preset != null) onOpenEditor(preview.preset);
+  };
+  const previewLineup =
+    preview !== null && preview.binding !== null
+      ? lineupLabel(preview.binding, props.catalog, props.leadSelection, m)
+      : null;
+
   return (
     <div
       ref={rootRef}
       className="grid w-full min-w-0 grid-cols-1 gap-1 p-1.5"
       data-model-partner-picker="true"
     >
-      <div className="flex items-center justify-between gap-2 px-2 pt-1 pb-0.5">
-        <span className="font-medium text-muted-foreground text-xs">
-          <T>Model partner</T>
+      <div className={`${PICKER_COLUMNS} pt-1 pb-0.5`} data-model-partner-columns="header">
+        <span className="grid grid-cols-[minmax(0,1fr)_124px] items-center gap-x-2">
+          <span className="min-w-0 truncate font-semibold text-foreground text-xs">
+            <T>Model partner</T>
+          </span>
+          <span className="grid grid-cols-3 text-center text-3xs font-semibold text-muted-foreground">
+            <span>{m(COLUMN_LABELS.planner)}</span>
+            <span>{m(COLUMN_LABELS.implementer)}</span>
+            <span>{m(COLUMN_LABELS.reviewer)}</span>
+          </span>
         </span>
-        {props.canEditPresets ? (
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={gt`New model partner`}
-            disabled={writing}
-            onClick={() => onOpenEditor(null)}
-          >
-            <PlusIcon />
-          </Button>
-        ) : null}
+        <span className="flex justify-end">
+          {props.canEditPresets ? (
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label={gt`New model partner`}
+              disabled={writing}
+              onClick={() => onOpenEditor(null)}
+            >
+              <PlusIcon />
+            </Button>
+          ) : null}
+        </span>
       </div>
       <div
         ref={(node) => {
@@ -271,41 +543,16 @@ function ModelPartnerPickerBody(props: {
         role="radiogroup"
         aria-label={gt`Model partner`}
         onKeyDown={moveBetweenRows}
-        className="grid gap-0.5"
+        onMouseLeave={() => setPreviewId(null)}
+        onBlurCapture={() => setPreviewId(null)}
+        className="grid max-h-47 min-h-0 gap-0.5 overflow-y-auto"
       >
-        <PartnerRow
-          checked={partner.activePartner === null}
-          ariaLabel={gt`Solo. One model handles the whole turn`}
-          title={gt`Solo`}
-          description={gt`One model handles the whole turn`}
-          onPick={() => {
-            partner.selectPartner(null);
-            onClose();
-          }}
-        />
-        {detachedPartner !== null && detached !== null ? (
-          <PartnerRow
-            checked
-            ariaLabel={[detachedPartner.name, `${detached.summary} · ${detached.detail}`].join(
-              " · ",
-            )}
-            title={detachedPartner.name}
-            description={`${detached.summary} · ${detached.detail}`}
-            onPick={() => {
-              partner.selectPartner(detachedPartner);
-              onClose();
-            }}
-          />
-        ) : null}
-        {partner.presets.map((preset) => {
-          const availability = partner.availabilityOf(preset);
-          const description = describeModelPartner(preset, props.catalog, m);
-          const isDefault = preset.id === partner.defaultPresetId;
-          const isUnavailable = availability.status === "unavailable";
-          if (confirmDeleteId === preset.id) {
+        {choices.map((choice) => {
+          const preset = choice.preset;
+          if (preset !== null && confirmDeleteId === preset.id) {
             return (
               <RemovePartnerBar
-                key={preset.id}
+                key={choice.id}
                 name={preset.name}
                 removing={writing}
                 onCancel={() => {
@@ -321,47 +568,105 @@ function ModelPartnerPickerBody(props: {
             );
           }
           return (
-            <PartnerRow
-              key={preset.id}
-              ref={focusDeleteWhenDrawn(preset.id)}
-              checked={isModelPartnerPresetActive(preset, partner.activePartner)}
-              ariaLabel={[
-                preset.name,
-                ...(isDefault ? [gt`Default`] : []),
-                ...(isUnavailable ? [gt`Unavailable`] : []),
-                `${description.summary} · ${description.detail}`,
-              ].join(" · ")}
-              title={preset.name}
-              description={`${description.summary} · ${description.detail}`}
-              badge={
-                <>
-                  {isDefault ? (
+            <div
+              key={choice.id}
+              ref={preset === null ? undefined : focusDeleteWhenDrawn(preset.id)}
+              data-partner-choice={choice.id}
+              data-preview={choice.id === preview?.id ? "true" : undefined}
+              onMouseEnter={() => setPreviewId(choice.id)}
+              onFocusCapture={() => setPreviewId(choice.id)}
+              data-model-partner-columns="row"
+              className={cn(
+                PICKER_COLUMNS,
+                "min-w-0 rounded-lg py-0.5 transition-colors motion-reduce:transition-none hover:bg-foreground/[0.05] data-[preview]:bg-foreground/[0.05]",
+              )}
+            >
+              <button
+                type="button"
+                role="radio"
+                aria-checked={choice.checked}
+                aria-label={choice.ariaLabel}
+                data-partner-row
+                onClick={() => {
+                  // A thread keeps the preset as it was bound, so a preset is picked by its id.
+                  if (preset !== null) partner.selectPreset(preset);
+                  else partner.selectPartner(choice.binding);
+                  onClose();
+                }}
+                className="grid min-w-0 cursor-pointer grid-cols-[auto_minmax(0,1fr)_124px] items-center gap-x-2 gap-y-0 rounded-md py-1 text-start outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span className="col-start-1 row-span-2 self-center">
+                  <RoleGlyphTile
+                    glyph={
+                      choice.binding === null
+                        ? roleGlyph(LEAD_TARGET, props.catalog, props.leadSelection)
+                        : leadTileGlyph(choice.binding, props.catalog, props.leadSelection)
+                    }
+                    slot="lead"
+                    size="lead"
+                  />
+                </span>
+                <span className="col-start-2 row-start-1 flex min-w-0 items-center gap-1.5">
+                  <span className="min-w-0 truncate font-medium text-foreground" dir="auto">
+                    {choice.name}
+                  </span>
+                  {choice.isDefault ? (
                     <Badge variant="secondary" size="sm">
                       <T context="marks the partner new threads start with">Default</T>
                     </Badge>
                   ) : null}
-                  {isUnavailable ? (
+                  {choice.isUnavailable ? (
                     <Badge variant="warning" size="sm">
                       <T>Unavailable</T>
                     </Badge>
                   ) : null}
-                </>
-              }
-              onPick={() => {
-                partner.selectPreset(preset);
-                onClose();
-              }}
-              {...(props.canEditPresets
-                ? {
-                    onEdit: () => onOpenEditor(preset),
-                    editLabel: gt`Edit ${{ name: preset.name }}`,
-                    onDelete: () => setConfirmDeleteId(preset.id),
-                    deleteLabel: gt`Delete ${{ name: preset.name }}`,
-                    deleteId: preset.id,
-                    actionsDisabled: writing,
-                  }
-                : {})}
-            />
+                  {choice.checked ? (
+                    <CheckIcon
+                      aria-hidden="true"
+                      className="size-3.5 shrink-0 text-info-foreground"
+                    />
+                  ) : null}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="col-start-3 row-start-1 grid shrink-0 grid-cols-3 items-center justify-items-center"
+                >
+                  {roleColumns(choice.binding, props.catalog, props.leadSelection)}
+                </span>
+                {/* Under the role tiles too, so the policy reads whole beside the edit buttons. */}
+                <span
+                  className="col-start-2 col-span-2 row-start-2 min-w-0 truncate text-muted-foreground text-xs"
+                  dir="auto"
+                >
+                  {choice.description}
+                </span>
+              </button>
+              {preset !== null && props.canEditPresets ? (
+                <div className="flex items-center justify-end gap-0.5">
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    aria-label={gt`Edit ${{ name: preset.name }}`}
+                    disabled={writing}
+                    onClick={() => onOpenEditor(preset)}
+                  >
+                    <PencilIcon />
+                  </Button>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-destructive"
+                    aria-label={gt`Delete ${{ name: preset.name }}`}
+                    data-partner-delete-id={preset.id}
+                    disabled={writing}
+                    onClick={() => setConfirmDeleteId(preset.id)}
+                  >
+                    <Trash2Icon />
+                  </Button>
+                </div>
+              ) : (
+                <span aria-hidden="true" />
+              )}
+            </div>
           );
         })}
       </div>
@@ -380,6 +685,58 @@ function ModelPartnerPickerBody(props: {
           </T>
         </Button>
       ) : null}
+      {/* Both blocks keep their height whichever row is previewed: the popup opens upward, so one
+          that grew under the pointer would carry the next row into its place. */}
+      <div
+        className="grid h-13 content-start gap-0.5 border-t border-border/60 px-0.5 pt-1.5"
+        data-model-partner-policy={preview?.id ?? ""}
+      >
+        {preview === null ? null : preview.binding === null ? (
+          <div className="flex h-6.5 w-full min-w-0 items-center gap-2 px-1.5 text-xs text-muted-foreground">
+            <UserRoundIcon aria-hidden="true" className="size-3.5" />
+            <span className="min-w-0 truncate">{gt`Working solo has no review policy`}</span>
+          </div>
+        ) : (
+          <>
+            <PolicyRow
+              icon={ShieldCheckIcon}
+              label={m(ROLE_LABELS.reviewer)}
+              value={
+                preview.binding.reviewer === null
+                  ? m(msg("No review step"))
+                  : m(MODEL_PARTNER_REVIEW_TRIGGER_LABELS[preview.binding.reviewTrigger])
+              }
+              onEdit={props.canEditPresets && preview.preset !== null ? openPreviewEditor : null}
+              disabled={writing}
+            />
+            {preview.binding.reviewer === null ? null : (
+              <PolicyRow
+                icon={WrenchIcon}
+                label={m(msg("Fix rounds"))}
+                value={modelPartnerFixRoundsLabel(preview.binding.maxFixRounds, m)}
+                onEdit={props.canEditPresets && preview.preset !== null ? openPreviewEditor : null}
+                disabled={writing}
+              />
+            )}
+          </>
+        )}
+      </div>
+      <div className="flex items-center justify-between gap-2 border-t border-border/60 px-2 pt-1.5 text-2xs text-muted-foreground">
+        {preview === null ? null : preview.binding === null || previewLineup === null ? (
+          <span className="min-w-0 truncate" data-model-partner-preview={preview.id}>
+            {preview.description}
+          </span>
+        ) : (
+          <span className="min-w-0 truncate" data-model-partner-preview={preview.id} dir="auto">
+            {previewLineup}
+          </span>
+        )}
+        <span className="flex shrink-0 items-center gap-1" aria-hidden="true">
+          <Kbd>↑</Kbd>
+          <Kbd>↓</Kbd>
+          <Kbd>↵</Kbd>
+        </span>
+      </div>
     </div>
   );
 }
@@ -475,15 +832,15 @@ export function ComposerModelPartnerControl(props: {
               aria-pressed={activePartner !== null}
               aria-label={gt`Model partner: ${{ partner: triggerLabel }}`}
               className={cn(
-                "min-w-0 shrink",
+                "shrink-0",
                 unavailable && "text-warning-foreground hover:text-warning-foreground",
                 props.triggerClassName,
               )}
             >
               <ComposerControlIcon icon={HandshakeIcon} size={props.size} />
               {props.iconOnly ? null : (
-                <span data-composer-control-label className="max-w-48 truncate">
-                  {triggerLabel}
+                <span data-composer-control-label className="@max-[27rem]/context-footer:hidden">
+                  {activePartner === null ? <T>+ Partner</T> : <T>Partner</T>}
                 </span>
               )}
             </ComposerControl>
@@ -498,13 +855,14 @@ export function ComposerModelPartnerControl(props: {
           collisionAvoidance={{ side: "shift", align: "shift" }}
           touchBackdrop
           padding="none"
-          width="md"
+          width="lg"
           className="before:hidden"
         >
           <ModelPartnerPickerBody
             environmentId={props.environmentId}
             partner={partner}
             catalog={props.catalog}
+            leadSelection={props.leadSelection}
             canEditPresets={props.canEditPresets}
             onOpenEditor={openEditor}
             onClose={() => props.onOpenChange(false)}

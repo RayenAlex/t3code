@@ -24,10 +24,12 @@ import { page, userEvent } from "vite-plus/test/browser";
 // The row actions are placed by CSS, so a clipping check needs the app's styles.
 import "~/index.css";
 
+import { EllipsisIcon, MicIcon, ArrowUpIcon } from "lucide-react";
 import { render, type Screen } from "../../../test/render";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
 import { serverEnvironment } from "../../state/server";
 import { ComposerBannerStack } from "./ComposerBannerStack";
+import { ComposerControl } from "./ComposerControl";
 import { ComposerModelPartnerControl } from "./ComposerModelPartnerControl";
 import { ModelPartnerPresetEditor } from "./ModelPartnerPresetEditor";
 import { composerModelPartnerBannerItems } from "./composerModelPartnerBanner";
@@ -103,6 +105,7 @@ function makePartner(overrides: Partial<ComposerModelPartner> = {}): ComposerMod
 function Harness(props: {
   readonly partner: ComposerModelPartner;
   readonly catalog?: ModelPartnerCatalog;
+  readonly canEditPresets?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -115,7 +118,7 @@ function Harness(props: {
       partner={props.partner}
       catalog={props.catalog ?? catalog}
       leadSelection={null}
-      canEditPresets
+      canEditPresets={props.canEditPresets ?? true}
       popupAlign="end"
     />
   );
@@ -1246,4 +1249,205 @@ it("closes only the model picker on Escape or a click elsewhere in the partner p
   await expect.element(search).not.toBeInTheDocument();
   await expect.element(editor).toBeInTheDocument();
   await expect.element(page.getByRole("radio", { name: "Solo" })).not.toBeInTheDocument();
+});
+
+it("keeps the popup's size while another row is previewed, and shows that partner's lineup and policy", async () => {
+  await using screen = await renderPicker(makePartner());
+  await screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  // Layout height, which the popup's scale-in does not change.
+  const popupHeight = () =>
+    document.querySelector<HTMLElement>("[data-slot='popover-popup']")?.offsetHeight ?? 0;
+  await expect.element(page.getByText("Working solo has no review policy")).toBeInTheDocument();
+  const opened = popupHeight();
+  expect(opened).toBeGreaterThan(0);
+
+  // The popup opens upward, so a footer that grew under the pointer would carry the next row
+  // into its place before the click lands.
+  await page.getByRole("radio", { name: /^Idle/ }).hover();
+  await expect
+    .element(page.getByText("Plan Lead · Implement Lead · Review No review step"))
+    .toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "Review: No review step" }))
+    .toBeInTheDocument();
+  await expect.element(page.getByRole("button", { name: /^Fix rounds/ })).not.toBeInTheDocument();
+  expect(popupHeight()).toBe(opened);
+
+  await page.getByRole("radio", { name: /^Night Shift/ }).hover();
+  await expect
+    .element(page.getByText("Plan Lead · Implement Lead · Review Claude Opus 4.6"))
+    .toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "Review: Reviews when code changed" }))
+    .toBeInTheDocument();
+  await expect
+    .element(page.getByRole("button", { name: "Fix rounds: 1 fix round" }))
+    .toBeInTheDocument();
+  expect(popupHeight()).toBe(opened);
+});
+
+it("marks only an unset reviewer as not configured, and names each role's model from the catalog", async () => {
+  const team: ModelPartnerPreset = {
+    ...idle,
+    id: ModelPartnerPresetId.make("team"),
+    name: "Team",
+    implementer: {
+      kind: "model",
+      selection: { instanceId: codexId, model: "gpt-5.4" },
+    },
+    reviewer: {
+      kind: "model",
+      selection: { instanceId: claudeId, model: "claude-opus-4-6" },
+    },
+    reviewTrigger: "on-code-change",
+    maxFixRounds: 1,
+  };
+  const container = document.createElement("div");
+  container.style.paddingTop = "60vh";
+  await using screen = await render(
+    <Harness
+      partner={makePartner({ presets: [team, idle], defaultPresetId: team.id })}
+      catalog={makeReasoningCatalog()}
+    />,
+    { container },
+  );
+  await screen.getByRole("button", { name: "Model partner: Partner" }).click();
+  const tile = async (row: RegExp, role: string) => {
+    const element = await page.getByRole("radio", { name: row }).element();
+    return element.querySelector<HTMLElement>(`[data-partner-role-icon="${role}"]`);
+  };
+
+  const kind = async (row: RegExp, role: string) =>
+    (await tile(row, role))?.getAttribute("data-partner-role-kind");
+
+  // Idle leaves its planner to the lead: that is the lead's tile, not one left unset.
+  expect(await kind(/^Idle/, "planner")).toBe("lead");
+  expect(await kind(/^Idle/, "implementer")).toBe("lead");
+  expect((await tile(/^Idle/, "planner"))?.className).not.toContain("border-dashed");
+  const unset = await tile(/^Idle/, "reviewer");
+  expect(unset?.getAttribute("data-partner-role-kind")).toBe("unset");
+  expect(unset?.className).toContain("border-dashed");
+
+  // A model role shows its provider's logo, and the row's own tile is the implementer's model.
+  expect(await kind(/^Team/, "implementer")).toBe("model");
+  expect((await tile(/^Team/, "implementer"))?.querySelector("svg")).not.toBeNull();
+  expect(await kind(/^Team/, "reviewer")).toBe("model");
+  expect(await kind(/^Team/, "lead")).toBe("model");
+  // Each role's model is named in the footer while its row is previewed, as the catalog knows it.
+  await page.getByRole("radio", { name: /^Team/ }).hover();
+  await expect
+    .element(page.getByText("Plan Lead · Implement GPT-5.4 · Review Opus 4.6"))
+    .toBeInTheDocument();
+});
+
+it("keeps the trigger to a short label, with the lineup in its name rather than on its face", async () => {
+  await using solo = await renderPicker(makePartner());
+  await expect.element(solo.getByText("+ Partner")).toBeInTheDocument();
+  await expect
+    .element(solo.getByRole("button", { name: "Model partner: Partner" }))
+    .toHaveAttribute("aria-pressed", "false");
+
+  await using active = await renderPicker(
+    makePartner({ activePartner: binding, activeSummary: "Lead → Claude Opus 4.6" }),
+  );
+  await expect.element(active.getByText("Partner", { exact: true })).toBeInTheDocument();
+  await expect.element(active.getByText("Lead → Claude Opus 4.6")).not.toBeInTheDocument();
+  await expect
+    .element(active.getByRole("button", { name: "Model partner: Lead → Claude Opus 4.6" }))
+    .toHaveAttribute("aria-pressed", "true");
+});
+
+const centerX = (element: Element) => {
+  const box = element.getBoundingClientRect();
+  return box.left + box.width / 2;
+};
+
+function expectColumnsAligned(picker: Element) {
+  const header = picker.querySelector('[data-model-partner-columns="header"]')!;
+  const labels = Array.from(header.querySelectorAll(".grid-cols-3 > span"), centerX);
+  expect(labels).toHaveLength(3);
+  const rows = Array.from(picker.querySelectorAll('[data-model-partner-columns="row"]'));
+  expect(rows.length).toBeGreaterThanOrEqual(3);
+  for (const row of rows) {
+    const cells = Array.from(row.querySelector(".col-start-3")!.children, centerX);
+    expect(cells).toHaveLength(3);
+    for (const [index, center] of cells.entries()) {
+      expect(Math.abs(center - labels[index]!)).toBeLessThanOrEqual(1);
+    }
+  }
+  return rows;
+}
+
+it("lines every row's role columns up with the header's, with or without row actions", async () => {
+  const openPicker = async (ui: ReactNode) => {
+    const screen = await render(ui);
+    await screen.getByRole("button", { name: /^Model partner:/ }).click();
+    const picker = await vi.waitFor(() => {
+      const nodes = document.querySelectorAll('[data-model-partner-picker="true"]');
+      expect(nodes).toHaveLength(1);
+      return nodes[0]!;
+    });
+    return { screen, picker };
+  };
+  {
+    const { screen, picker } = await openPicker(
+      <Harness partner={makePartner({ activePartner: binding })} />,
+    );
+    await using _dispose = screen;
+    const rows = expectColumnsAligned(picker);
+    expect(rows.some((row) => row.querySelector("[data-partner-delete-id]") !== null)).toBe(true);
+    expect(rows.some((row) => row.querySelector("[data-partner-delete-id]") === null)).toBe(true);
+  }
+  {
+    const { screen, picker } = await openPicker(
+      <Harness partner={makePartner({ activePartner: binding })} canEditPresets={false} />,
+    );
+    await using _dispose = screen;
+    const rows = expectColumnsAligned(picker);
+    expect(rows.every((row) => row.querySelector("[data-partner-delete-id]") === null)).toBe(true);
+  }
+});
+
+it("folds its label away on a narrow composer so the primary row neither overlaps nor overflows", async () => {
+  const container = document.createElement("div");
+  const row = (width: number) => (
+    <div className="@container/context-footer flex items-center gap-1" style={{ width }}>
+      <ComposerControl size="sm">
+        <span data-composer-control-label>Showcase</span>
+      </ComposerControl>
+      <Harness partner={makePartner()} />
+      <ComposerControl size="sm">
+        <span data-composer-control-label>需审批</span>
+      </ComposerControl>
+      <ComposerControl size="sm" aria-label="More composer controls">
+        <EllipsisIcon />
+      </ComposerControl>
+      <ComposerControl size="sm" aria-label="Voice input">
+        <MicIcon />
+      </ComposerControl>
+      <ComposerControl size="sm" aria-label="Send">
+        <ArrowUpIcon />
+      </ComposerControl>
+    </div>
+  );
+  await using screen = await render(row(358), { container });
+  const trigger = screen.getByRole("button", { name: /^Model partner:/ }).element();
+  const label = trigger.querySelector<HTMLElement>("[data-composer-control-label]")!;
+  expect(getComputedStyle(label).display).toBe("none");
+  expect(trigger.getBoundingClientRect().width).toBeLessThan(40);
+  const expectRowFits = () => {
+    const footer = container.firstElementChild!;
+    expect(footer.scrollWidth).toBeLessThanOrEqual(footer.clientWidth);
+    const boxes = Array.from(container.querySelectorAll("button"), (button) =>
+      button.getBoundingClientRect(),
+    );
+    for (let index = 1; index < boxes.length; index++) {
+      expect(boxes[index]!.left).toBeGreaterThanOrEqual(boxes[index - 1]!.right - 0.5);
+    }
+  };
+  expectRowFits();
+
+  await screen.rerender(row(640));
+  expect(getComputedStyle(label).display).not.toBe("none");
+  expectRowFits();
 });
