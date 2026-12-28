@@ -6,14 +6,15 @@ import {
   type EnvironmentId,
   ProjectId,
 } from "@t3tools/contracts/baseSchemas";
-import type {
-  OrchestrationV2Checkpoint,
-  OrchestrationV2CheckpointScope,
-  OrchestrationV2ExecutionNode,
-  OrchestrationV2ProviderThread,
-  OrchestrationV2Run,
-  OrchestrationV2TurnItem,
-  OrchestrationV2LinkOrigin,
+import {
+  CHECKPOINT_TOO_LARGE_NOTICE,
+  type OrchestrationV2Checkpoint,
+  type OrchestrationV2CheckpointScope,
+  type OrchestrationV2ExecutionNode,
+  type OrchestrationV2ProviderThread,
+  type OrchestrationV2Run,
+  type OrchestrationV2TurnItem,
+  type OrchestrationV2LinkOrigin,
 } from "@t3tools/contracts/orchestrationV2";
 import { linkOriginIsFenced } from "@t3tools/contracts/orchestrationV2";
 import { PROJECT_MEMORY_MAX_EXPLICIT_NOTES_PER_RUN } from "@t3tools/contracts/projectMemory";
@@ -386,6 +387,11 @@ export const layer: Layer.Layer<
           ],
           { concurrency: 2 },
         );
+      const captured = [
+        checkpoint,
+        ...repositoryCaptures.flat().map((capture) => capture.checkpoint),
+      ];
+      const tooLarge = (yield* Effect.forEach(captured, checkpoints.hitSizeLimit)).includes(true);
       const commandId = CommandId.make(`command:effect:checkpoint.capture:${run.id}`);
       const checkpointEvent = (payload: OrchestrationV2Checkpoint) =>
         Effect.map(ids.allocate.event({ threadId: input.threadId, commandId }), (id) => ({
@@ -729,6 +735,42 @@ export const layer: Layer.Layer<
                   completedAt: capturedAt,
                 }),
               },
+              ...(!tooLarge
+                ? []
+                : [
+                    {
+                      id: yield* ids.allocate.event({ threadId: input.threadId, commandId }),
+                      type: "turn-item.updated" as const,
+                      threadId: input.threadId,
+                      runId: run.id,
+                      nodeId: rootNode.id,
+                      driver: providerThread.driver,
+                      providerInstanceId: run.providerInstanceId,
+                      occurredAt: capturedAt,
+                      payload: {
+                        id: ids.derive.runSignalTurnItem({
+                          runId: run.id,
+                          signal: "checkpoint-too-large",
+                        }),
+                        threadId: input.threadId,
+                        runId: run.id,
+                        nodeId: rootNode.id,
+                        providerThreadId: providerThread.id,
+                        providerTurnId: rootNode.providerTurnId,
+                        nativeItemRef: null,
+                        parentItemId: null,
+                        ordinal: run.ordinal * 100 + 98,
+                        status: "completed" as const,
+                        title: "Checkpoint skipped",
+                        startedAt: capturedAt,
+                        completedAt: capturedAt,
+                        updatedAt: capturedAt,
+                        type: "system_notice" as const,
+                        level: "warning" as const,
+                        message: CHECKPOINT_TOO_LARGE_NOTICE,
+                      },
+                    },
+                  ]),
               ...(stopRequest?.type !== "run_interrupt_request"
                 ? []
                 : [

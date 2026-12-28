@@ -69,10 +69,17 @@ export const interruptStewardTurn = Effect.fnUntraced(function* (deps: {
     readonly threadId: string;
     readonly turnId?: string | undefined;
   };
-  readonly options?: { readonly once?: boolean; readonly requireThreadIdle?: boolean } | undefined;
+  readonly options?:
+    | {
+        readonly once?: boolean;
+        readonly requireThreadIdle?: boolean;
+        readonly reason?: string;
+      }
+    | undefined;
   readonly failed: FailedMapper;
 }) {
   const { threads, linked, elsewhere, options, failed } = deps;
+  const interruptReason = options?.reason ?? INTERRUPT_REASON;
   const target = deps.target;
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(INTERRUPT_CONFIRM_TIMEOUT);
   const remainingMs = (label: string) =>
@@ -134,7 +141,7 @@ export const interruptStewardTurn = Effect.fnUntraced(function* (deps: {
             commandId,
             threadId: targetThreadId,
             stopDelegatedTasks: false,
-            reason: INTERRUPT_REASON,
+            reason: interruptReason,
           })
           .pipe(Effect.mapError(failed("Could not stop descendant thread")));
         didStop = true;
@@ -145,7 +152,7 @@ export const interruptStewardTurn = Effect.fnUntraced(function* (deps: {
           projectId: shell.projectId,
           threadId: targetThreadId,
           commandId,
-          reason: INTERRUPT_REASON,
+          reason: interruptReason,
           ...(requestedTurnId === undefined ? {} : { runId: requestedTurnId, followRestart: true }),
         })
         .pipe(

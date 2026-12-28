@@ -558,6 +558,22 @@ const migrationEntries = [
   ],
   [195, "FewerEventIndexWrites", () => import("./Migrations/195_FewerEventIndexWrites.ts")],
   [196, "ResumingMessageIndex", () => import("./Migrations/196_ResumingMessageIndex.ts")],
+  [
+    197,
+    "RunningNativeSubagentIndex",
+    () => import("./Migrations/197_RunningNativeSubagentIndex.ts"),
+  ],
+  [
+    198,
+    "RefreshMultilineInlineCodeSearchText",
+    () => import("./Migrations/198_RefreshMultilineInlineCodeSearchText.ts"),
+  ],
+  [
+    199,
+    "SharedSessionSubagentIndexes",
+    () => import("./Migrations/199_SharedSessionSubagentIndexes.ts"),
+  ],
+  [200, "LaunchNotices", () => import("./Migrations/200_LaunchNotices.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
@@ -605,6 +621,7 @@ const LONG_MIGRATION_NAMES = [
   "LatestAuthoredMessageIndex",
   "FewerEventIndexWrites",
   "ResumingMessageIndex",
+  "RefreshMultilineInlineCodeSearchText",
 ] as const;
 
 // Startup screens warn before steps that scan or rewrite every turn item, event, or message.

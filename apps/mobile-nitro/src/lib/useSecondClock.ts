@@ -1,4 +1,9 @@
-import { toServerClock, durationClock, secondTick } from "@t3tools/client-runtime/clock";
+import {
+  durationClock,
+  secondTick,
+  subscribeServerClockChange,
+  toServerClock,
+} from "@t3tools/client-runtime/clock";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useMemo, useSyncExternalStore } from "react";
 
@@ -17,19 +22,41 @@ export function useSecondClock(active: boolean, select?: (nowMs: number) => numb
  */
 export function useServerNowMs(environmentId: EnvironmentId, live: boolean): number {
   const foreground = useAppForeground();
+  const subscribe = (onStoreChange: () => void) => {
+    const unsubscribeTick = live && foreground ? secondTick.subscribe(onStoreChange) : undefined;
+    const unsubscribeOffset = subscribeServerClockChange((changedId) => {
+      if (changedId === environmentId) onStoreChange();
+    });
+    return () => {
+      unsubscribeTick?.();
+      unsubscribeOffset();
+    };
+  };
   const readSnapshot = () => toServerClock(environmentId, secondTick.getSnapshot());
-  return useSyncExternalStore(
-    live && foreground ? secondTick.subscribe : subscribeInactive,
-    readSnapshot,
-  );
+  return useSyncExternalStore(subscribe, readSnapshot);
 }
 
-export function useElapsedClock(startedAtMs: number | null): number {
+/** The environment's clock while `startedAtMs`, stamped by its host, is set. */
+export function useElapsedClock(environmentId: EnvironmentId, startedAtMs: number | null): number {
   const clock = useMemo(
-    () => (startedAtMs === null ? secondTick : durationClock(startedAtMs)),
-    [startedAtMs],
+    () => durationClock(environmentId, startedAtMs ?? Number.NaN),
+    [environmentId, startedAtMs],
   );
-  return useClock(clock, startedAtMs !== null);
+  const foreground = useAppForeground();
+  const active = startedAtMs !== null;
+  // durationClock past ten seconds only subscribes to secondTick, which does not fire on offset changes.
+  const subscribe = (onStoreChange: () => void) => {
+    const unsubscribeClock = active && foreground ? clock.subscribe(onStoreChange) : undefined;
+    const unsubscribeOffset = subscribeServerClockChange((changedId) => {
+      if (changedId === environmentId) onStoreChange();
+    });
+    return () => {
+      unsubscribeClock?.();
+      unsubscribeOffset();
+    };
+  };
+  const readSnapshot = () => (active ? clock.getSnapshot() : 0);
+  return useSyncExternalStore(subscribe, active ? readSnapshot : inactiveSnapshot);
 }
 
 function useClock(

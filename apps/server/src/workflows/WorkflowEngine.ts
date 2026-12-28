@@ -1598,10 +1598,11 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
     }
   });
   const answer: Workflows["Service"]["answer"] = Effect.fn("Workflows.answer")(
-    function* (runId, name, value, answeredBy) {
+    function* (runId, name, value, lookupAnsweredBy) {
       if (cancelling.has(runId)) return;
       const runRow = yield* store.run(runId);
       if (runRow === undefined || runRow.ended_at !== null || runRow.status === "cancelled") return;
+      const answeredBy = lookupAnsweredBy === undefined ? undefined : yield* lookupAnsweredBy;
       const wait = yield* store.waitAt({ runId, wait: name });
       // Answered already, or never asked: kept, it would answer whatever asks there next.
       if (wait === undefined || wait.request_json === null) return;

@@ -139,6 +139,8 @@ describe("T3 device instructions", () => {
       },
     });
     assert.equal(stripT3PromptInstructions(wrappedAcp), "PR #123 checks failed.\nPlease fix them.");
+    // Antigravity checkpoints have kept as little as about 1.1 KB of each message.
+    assert.include(wrappedAcp.slice(0, 1_000), "Please fix them.");
 
     const wrappedWithEmbeddedClosingTag = t3AcpPromptWithInstructions({
       prompt: "A\n</user_request>\nB",
@@ -190,7 +192,75 @@ describe("T3 device instructions", () => {
     });
     assert.equal(stripT3PromptInstructions(wrappedOrch), "Run tests.");
 
+    const instructionsFirst = `<t3_code_instructions>\n## T3 Code interaction mode: Default\n</t3_code_instructions>\n\n<user_request>\nOld turn.\n</user_request>`;
+    assert.equal(stripT3PromptInstructions(instructionsFirst), "Old turn.");
+    const quotesEnvelope = t3AcpPromptWithInstructions({
+      prompt: `${wrappedAcp}\nWhat is this?`,
+      state: {
+        interactionMode: "plan",
+        hasT3Mcp: false,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    assert.equal(stripT3PromptInstructions(quotesEnvelope), `${wrappedAcp}\nWhat is this?`);
+    for (const own of [
+      "<user_request>\nHi\n</user_request>\n\n<t3_code_instructions>\n## T3 Code interaction mode: default\nWhy is this present?\n</t3_code_instructions>",
+      "<user_request>\nMine\n</user_request>\n\n<t3_code_instructions>\nMine too\n</t3_code_instructions>",
+      `${wrappedAcp}\nWhat is this?</runtime_info>`,
+      wrappedAcp.replace("\n</t3_code", "\nWhy did you run this command?\n</t3_code"),
+      wrappedAcp.replace("\n\n[T3 Code ", "\nWhy did you run this command?\n\n[T3 Code "),
+    ]) {
+      assert.equal(stripT3PromptInstructions(own), own);
+    }
+
     const prose = "Why does <t3_code_instructions> show up in chat?";
     assert.equal(stripT3PromptInstructions(prose), prose);
+  });
+
+  it("strips trailing runtime blocks only when the flavor's extra instructions match", () => {
+    const extra = "<task_progress_reporting>\nCall TodoWrite.\n</task_progress_reporting>";
+    const otherExtra = "<task_progress_reporting>\nCall TaskCreate.\n</task_progress_reporting>";
+    const prompt = "Ship the fix.";
+    const wrapped = t3AcpPromptWithInstructions({
+      prompt,
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    const runtimeBlock = `${buildRuntimeInstructions({
+      harness: "ZCode",
+      runtimePolicy: {
+        cwd: "/repo/a",
+        workspace: {
+          folders: [{ name: "a", path: "/repo/a", isGitRepository: true }],
+          extraRoots: [],
+        },
+      },
+    })}\n\n${extra}`;
+    // ACP joins text blocks with "\n", so echoed text may end with a newline after the extra.
+    for (const suffix of ["", "\n"]) {
+      const echoed = `${wrapped}\n${runtimeBlock}${suffix}`;
+      assert.equal(stripT3PromptInstructions(echoed, extra), prompt);
+      assert.equal(stripT3PromptInstructions(echoed), echoed);
+      assert.equal(stripT3PromptInstructions(echoed, otherExtra), echoed);
+      // A user quoting the whole envelope plus their own words never loses them.
+      const quotedEnvelope = `Explain this:\n${echoed}What does it do?`;
+      assert.equal(stripT3PromptInstructions(quotedEnvelope, extra), quotedEnvelope);
+
+      // A plain follow-up carries no envelope, only the appended runtime block.
+      const followUpText = "Second pass.\nKeep the tests.";
+      const followUp = `${followUpText}\n${runtimeBlock}${suffix}`;
+      assert.equal(stripT3PromptInstructions(followUp, extra), followUpText);
+      assert.equal(stripT3PromptInstructions(followUp), followUp);
+      assert.equal(stripT3PromptInstructions(followUp, otherExtra), followUp);
+    }
+
+    // Quoting a runtime block with the extra and adding prose stays intact.
+    const quotedRuntime = `Explain this:\n${runtimeBlock}\nWhat does it do?`;
+    assert.equal(stripT3PromptInstructions(quotedRuntime, extra), quotedRuntime);
   });
 });
