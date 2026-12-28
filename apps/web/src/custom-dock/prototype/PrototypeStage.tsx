@@ -1,10 +1,17 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
-import { htmlRenderFileName, htmlRenderFitHeight } from "@t3tools/shared/htmlRender";
-import { useState } from "react";
+import {
+  htmlRenderFileName,
+  htmlRenderFitHeight,
+  withHtmlRenderAnnotation,
+  type AnnotationContext,
+  type PrototypePageState,
+} from "@t3tools/shared/htmlRender";
+import { useRef, useState } from "react";
 
 import { useLongLivedAssetUrl } from "../../assets/longLivedAssetUrls";
 import { HtmlRenderDocument } from "../../components/files/BrowserDocumentFrame";
+import { useStableCallback } from "../../hooks/useStableCallback";
 import { cn } from "../../lib/utils";
 import { observeResize } from "../../lib/observeResize";
 import {
@@ -12,6 +19,9 @@ import {
   PROTOTYPE_VIEWPORT_WIDTHS,
   annotationsFor,
   fitPrototypePage,
+  samePrototypePageState,
+  type AnnotationMark,
+  type PrototypeAnnotation,
   type PrototypeGroup,
   type PrototypeVariant,
   type PrototypeViewport,
@@ -19,6 +29,7 @@ import {
 import { useDockCopy } from "../host/panelContext";
 import { AnnotationLayer } from "./AnnotationLayer";
 import { type PrototypeMode, usePrototypeStore } from "./prototypeStore";
+import { usePrototypeInspector } from "./usePrototypeInspector";
 
 export const STAGE_CHROME_PX = 22;
 export const STAGE_VERTICAL_CHROME_PX = 48;
@@ -40,6 +51,8 @@ export function PrototypeStage(props: {
   readonly layoutOverride?: { readonly width: number; readonly scale: number } | undefined;
   readonly elevated?: boolean | undefined;
   readonly onContentHeight?: ((height: number) => void) | undefined;
+  readonly onPageState?: ((state: PrototypePageState) => void) | undefined;
+  readonly ordinalOf?: ((annotation: PrototypeAnnotation) => number) | undefined;
 }) {
   const copy = useDockCopy();
   const { group, variant, viewport } = props;
@@ -68,6 +81,36 @@ export function PrototypeStage(props: {
   const handleContentHeight = (height: number) => {
     setContentHeight(height);
     props.onContentHeight?.(height);
+  };
+  const [pageState, setPageState] = useState<PrototypePageState | null>(null);
+  const latestState = useRef<PrototypePageState | null>(null);
+  const onPageState = useStableCallback((next: PrototypePageState) => {
+    if (samePrototypePageState(latestState.current, next)) return;
+    latestState.current = next;
+    setPageState(next);
+    props.onPageState?.(next);
+  });
+  const { attach, inspect } = usePrototypeInspector(onPageState);
+  const onMark = (
+    mark: AnnotationMark,
+    page: { readonly width: number; readonly height: number },
+  ) => {
+    const baseSize = { width: Math.round(page.width), height: Math.round(page.height) };
+    const context: AnnotationContext = {
+      stateKey: pageState?.stateKey ?? "",
+      stateLabel: pageState?.stateLabel ?? "",
+      pageWidth: baseSize.width,
+      pageHeight: baseSize.height,
+    };
+    const inspectId = startDraft({
+      ...mark,
+      groupId: group.id,
+      variantId: variant.id,
+      viewport,
+      baseSize,
+      context,
+    });
+    inspect(inspectId, mark.box, mark.shape === "point" ? mark.pin : undefined, baseSize);
   };
   const assetUrl = useLongLivedAssetUrl(props.environmentId, {
     _tag: "attachment",
@@ -132,14 +175,16 @@ export function PrototypeStage(props: {
               }}
             >
               {assetUrl._tag === "Success" ? (
-                <HtmlRenderDocument
-                  src={assetUrl.url}
-                  title={variant.htmlRender.title}
-                  threadRef={props.threadRef}
-                  className="block size-full"
-                  containScroll
-                  onContentHeight={handleContentHeight}
-                />
+                <div ref={attach} className="contents">
+                  <HtmlRenderDocument
+                    src={withHtmlRenderAnnotation(assetUrl.url)}
+                    title={variant.htmlRender.title}
+                    threadRef={props.threadRef}
+                    className="block size-full"
+                    containScroll
+                    onContentHeight={handleContentHeight}
+                  />
+                </div>
               ) : assetUrl._tag === "Failure" ? (
                 <p className="flex size-full items-center justify-center p-4 text-center text-xs text-muted-foreground">
                   {copy.protoLoadFailed}
@@ -149,13 +194,14 @@ export function PrototypeStage(props: {
                 <AnnotationLayer
                   active={props.mode === "annotate"}
                   scale={scale}
+                  pageSize={{ width, height: pageHeight }}
                   annotations={annotations}
                   selectedId={selectedId}
                   draft={draft}
+                  activeStateKey={pageState?.stateKey || null}
+                  ordinalOf={props.ordinalOf}
                   onSelect={selectAnnotation}
-                  onMark={(mark) =>
-                    startDraft({ ...mark, groupId: group.id, variantId: variant.id, viewport })
-                  }
+                  onMark={onMark}
                 />
               ) : null}
             </div>

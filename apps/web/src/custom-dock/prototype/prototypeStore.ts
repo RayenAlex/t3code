@@ -1,10 +1,13 @@
+import type { AnnotationContext, PrototypeInspectResult } from "@t3tools/shared/htmlRender";
 import { createContext, createElement, use, type ReactNode } from "react";
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 
+import { randomUUID } from "../../lib/utils";
 import {
   clampStudioZoom,
+  type AnnotationBaseSize,
   type AnnotationKind,
   type AnnotationMark,
   type PrototypeAnnotation,
@@ -18,8 +21,11 @@ export interface AnnotationDraft extends AnnotationMark {
   readonly groupId: string;
   readonly variantId: string;
   readonly viewport: PrototypeViewport;
+  readonly baseSize?: AnnotationBaseSize | undefined;
   readonly kind: AnnotationKind;
   readonly text: string;
+  readonly context: AnnotationContext;
+  readonly inspectId: string;
 }
 
 export interface PrototypeView {
@@ -33,6 +39,37 @@ export interface PrototypeStudioState {
 }
 
 const DEFAULT_VIEW: PrototypeView = { mode: "browse", viewport: "desktop" };
+const EMPTY_CONTEXT: AnnotationContext = {
+  stateKey: "",
+  stateLabel: "",
+  pageWidth: 0,
+  pageHeight: 0,
+};
+
+type Inspectable = {
+  readonly inspectId?: string | undefined;
+  readonly context?: AnnotationContext | undefined;
+};
+
+function withInspectResult<T extends Inspectable>(
+  item: T,
+  requestId: string,
+  result: PrototypeInspectResult,
+): T {
+  if (item.inspectId !== requestId) return item;
+  const { state, detail } = result;
+  const context: AnnotationContext = {
+    stateKey: state.stateKey,
+    stateLabel: state.stateLabel,
+    pageWidth: state.pageWidth,
+    pageHeight: state.pageHeight,
+    ...(detail.selector ? { selector: detail.selector } : {}),
+    ...(detail.tag ? { tag: detail.tag } : {}),
+    ...(detail.sectionTitle ? { sectionTitle: detail.sectionTitle } : {}),
+    ...(detail.text ? { targetText: detail.text } : {}),
+  };
+  return { ...item, context };
+}
 
 interface PrototypeState {
   readonly annotations: readonly PrototypeAnnotation[];
@@ -46,7 +83,13 @@ interface PrototypeState {
   readonly studioManualZoom: number;
   readonly studioRailOpen: boolean;
   readonly studioRightId: string | null;
-  readonly startDraft: (mark: Omit<AnnotationDraft, "kind" | "text">) => void;
+  readonly startDraft: (
+    mark: Omit<AnnotationDraft, "kind" | "text" | "inspectId" | "context"> & {
+      readonly context?: AnnotationContext | undefined;
+      readonly inspectId?: string | undefined;
+    },
+  ) => string;
+  readonly applyInspectResult: (requestId: string, result: PrototypeInspectResult) => void;
   readonly setDraftKind: (kind: AnnotationKind) => void;
   readonly setDraftText: (text: string) => void;
   readonly cancelDraft: () => void;
@@ -95,10 +138,36 @@ export function createPrototypeStore() {
     studioManualZoom: 1,
     studioRailOpen: true,
     studioRightId: null,
-    startDraft: (mark) =>
+    startDraft: (mark) => {
+      const inspectId = mark.inspectId ?? randomUUID();
       set({
-        draft: { ...mark, kind: "inaccurate", text: "" },
+        draft: {
+          ...mark,
+          context: mark.context ?? EMPTY_CONTEXT,
+          inspectId,
+          kind: "inaccurate",
+          text: "",
+        },
         selectedAnnotationId: null,
+      });
+      return inspectId;
+    },
+    applyInspectResult: (requestId, result) =>
+      set((state) => {
+        const draft =
+          state.draft === null ? null : withInspectResult(state.draft, requestId, result);
+        const annotations = state.annotations.map((annotation) =>
+          withInspectResult(annotation, requestId, result),
+        );
+        const draftMatched = draft !== null && draft !== state.draft;
+        const annotationMatched = annotations.some(
+          (annotation, index) => annotation !== state.annotations[index],
+        );
+        if (!draftMatched && !annotationMatched) return state;
+        return {
+          ...(draftMatched ? { draft } : {}),
+          ...(annotationMatched ? { annotations } : {}),
+        };
       }),
     setDraftKind: (kind) =>
       set((state) => (state.draft === null ? state : { draft: { ...state.draft, kind } })),

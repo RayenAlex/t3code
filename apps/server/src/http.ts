@@ -14,6 +14,8 @@ import {
 } from "@t3tools/shared/mcpApp";
 import {
   FILE_PREVIEW_SCROLL_SCRIPT,
+  HTML_RENDER_ANNOTATION_PARAM,
+  HTML_RENDER_ANNOTATION_SCRIPT,
   HTML_RENDER_ESCAPE_SCRIPT,
   HTML_RENDER_FULLSCREEN_PARAM,
   HTML_RENDER_SELECTION_PARAM,
@@ -923,6 +925,9 @@ export const layerAssetRoute = HttpRouter.add(
             : "") +
           (url.value.searchParams.has(HTML_RENDER_SELECTION_PARAM)
             ? HTML_RENDER_SELECTION_SCRIPT
+            : "") +
+          (url.value.searchParams.get(HTML_RENDER_ANNOTATION_PARAM) === "1"
+            ? HTML_RENDER_ANNOTATION_SCRIPT
             : ""),
       },
       request.method === "GET" ? request.headers.range : undefined,

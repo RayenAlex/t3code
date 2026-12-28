@@ -28,6 +28,7 @@ import {
   collectPrototypeGroups,
   fitStudioPage,
   isPrototypeViewport,
+  type PrototypeAnnotation,
   type PrototypeGroup,
   type PrototypeVariant,
 } from "../core/prototypes";
@@ -49,6 +50,7 @@ import {
   type PrototypeStudioState,
 } from "./prototypeStore";
 import { useMacosWindowTrafficLightInset } from "./useMacosWindowFullscreen";
+import { usePrototypePageState } from "./usePrototypeInspector";
 
 const NARROW_STUDIO_BREAKPOINT_PX = 768;
 
@@ -194,6 +196,9 @@ function PrototypeStudioSession({
   } | null>(null);
   const [measuredHeights, setMeasuredHeights] = useState<Readonly<Record<string, number>>>({});
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [storedPageState, onPageState] = usePrototypePageState();
+  const numberById = new Map(notes.map((annotation, index) => [annotation.id, index + 1] as const));
+  const ordinalOf = (annotation: PrototypeAnnotation) => numberById.get(annotation.id) ?? 0;
 
   const observeStage = (box: HTMLDivElement) => {
     setStageSize({ width: box.clientWidth, height: box.clientHeight });
@@ -254,6 +259,8 @@ function PrototypeStudioSession({
   const rightLayout = side !== null ? layoutFor(side) : null;
   const activeScale = leftLayout?.scale ?? 1;
   const leftNotes = left === undefined ? [] : annotationsFor(notes, group.id, left.id, viewport);
+  const leftStageKey = left === undefined ? "" : `${left.id}:${viewport}`;
+  const currentPageState = storedPageState?.forKey === leftStageKey ? storedPageState.state : null;
 
   const handleWindowKeyDown = useStableCallback((event: globalThis.KeyboardEvent) => {
     if (
@@ -333,6 +340,10 @@ function PrototypeStudioSession({
         annotate={allowAnnotate}
         layoutOverride={layout}
         elevated
+        onPageState={
+          allowAnnotate ? (next) => onPageState(`${variant.id}:${viewport}`, next) : undefined
+        }
+        ordinalOf={ordinalOf}
         onContentHeight={(height) =>
           setMeasuredHeights((prev) =>
             prev[heightKey] === height ? prev : { ...prev, [heightKey]: height },
@@ -523,6 +534,8 @@ function PrototypeStudioSession({
                 viewport={viewport}
                 mode={effectiveMode}
                 annotations={leftNotes}
+                activeStateKey={currentPageState?.stateKey || null}
+                ordinalOf={ordinalOf}
                 layout="studio"
                 onStartAnnotate={() => setView(group.id, { mode: "annotate" })}
               />
@@ -544,6 +557,8 @@ function PrototypeStudioSession({
                   viewport={viewport}
                   mode={effectiveMode}
                   annotations={leftNotes}
+                  activeStateKey={currentPageState?.stateKey || null}
+                  ordinalOf={ordinalOf}
                   layout="sheet"
                   onStartAnnotate={() => {
                     setView(group.id, { mode: "annotate" });

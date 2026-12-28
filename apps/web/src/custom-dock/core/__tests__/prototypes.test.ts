@@ -2,14 +2,17 @@ import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orches
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  annotationBaseSize,
   annotationGeometry,
   clampStudioZoom,
   collectPrototypeGroups,
   fitPrototypePage,
   fitStudioPage,
   formatAnnotationArea,
+  formatAnnotationPixels,
   parsePrototypeTitle,
   prototypeGroupForRow,
+  rescaleAnnotationGeometry,
   STUDIO_ZOOM_FIT_MAX,
 } from "../prototypes";
 
@@ -159,6 +162,63 @@ describe("annotationGeometry", () => {
   });
 });
 
+describe("rescaleAnnotationGeometry", () => {
+  const short = { width: 728, height: 500 };
+  const tall = { width: 728, height: 1000 };
+  const clicked = annotationGeometry({ x: 364, y: 200 }, { x: 364, y: 200 }, short);
+
+  it("keeps a clicked spot on its pixel when the page grows taller, and restores it when it shrinks", () => {
+    expect(clicked.pin).toEqual({ x: 50, y: 40 });
+    const grown = rescaleAnnotationGeometry(clicked, short, tall);
+    expect(grown.pin.y).toBeCloseTo(20);
+    expect((grown.pin.y / 100) * tall.height).toBeCloseTo(200);
+    expect(grown.pin.x).toBeCloseTo(50);
+    expect((grown.box.y / 100) * tall.height).toBeCloseTo((clicked.box.y / 100) * short.height);
+    expect((grown.box.h / 100) * tall.height).toBeCloseTo((clicked.box.h / 100) * short.height);
+    expect(grown.shape).toBe("point");
+
+    const restored = rescaleAnnotationGeometry(grown, tall, short);
+    expect(restored.pin.y).toBeCloseTo(40);
+    expect(restored.box).toEqual(clicked.box);
+  });
+
+  it("keeps a dragged region over the same pixels in both directions", () => {
+    const dragged = annotationGeometry({ x: 100, y: 100 }, { x: 300, y: 400 }, short);
+    const narrow = { width: 364, height: 1000 };
+    const grown = rescaleAnnotationGeometry(dragged, short, narrow);
+    const px = (value: number, total: number) => (value / 100) * total;
+    expect(px(grown.box.x, narrow.width)).toBeCloseTo(100);
+    expect(px(grown.box.x + grown.box.w, narrow.width)).toBeCloseTo(300);
+    expect(px(grown.box.y, narrow.height)).toBeCloseTo(100);
+    expect(px(grown.box.y + grown.box.h, narrow.height)).toBeCloseTo(400);
+    expect(px(grown.pin.x, narrow.width)).toBeCloseTo(px(dragged.pin.x, short.width));
+    expect(px(grown.pin.y, narrow.height)).toBeCloseTo(100);
+    expect(grown.shape).toBe("box");
+  });
+
+  it("leaves the mark and its extra fields untouched", () => {
+    const saved = {
+      ...clicked,
+      id: 3,
+      kind: "layout" as const,
+      text: "Move this",
+      baseSize: short,
+    };
+    const grown = rescaleAnnotationGeometry(saved, saved.baseSize, tall);
+    expect(grown).toMatchObject({ id: 3, kind: "layout", text: "Move this", baseSize: short });
+    expect(clicked.pin).toEqual({ x: 50, y: 40 });
+    expect(clicked.box).toEqual({ x: 43, y: 35.5, w: 14, h: 9 });
+  });
+
+  it("falls back to the saved percentages without a usable size", () => {
+    expect(rescaleAnnotationGeometry(clicked, undefined, tall)).toBe(clicked);
+    expect(rescaleAnnotationGeometry(clicked, short, undefined)).toBe(clicked);
+    expect(rescaleAnnotationGeometry(clicked, { width: 0, height: 500 }, tall)).toBe(clicked);
+    expect(rescaleAnnotationGeometry(clicked, short, { width: 728, height: -1 })).toBe(clicked);
+    expect(rescaleAnnotationGeometry(clicked, short, short)).toEqual(clicked);
+  });
+});
+
 describe("formatAnnotationArea", () => {
   it("describes a region by its edges and a point by its pin coordinates", () => {
     expect(
@@ -190,6 +250,38 @@ describe("formatAnnotationArea", () => {
     expect(bottomRight.box.x).toBe(86);
     expect(bottomRight.box.y).toBe(91);
     expect(formatAnnotationArea(bottomRight)).toBe("x 99%, y 98%");
+  });
+});
+
+describe("formatAnnotationPixels", () => {
+  const drawn = { width: 728, height: 500 };
+  const grown = { stateKey: "k", stateLabel: "", pageWidth: 728, pageHeight: 1000 };
+  const clicked = annotationGeometry({ x: 364, y: 200 }, { x: 364, y: 200 }, drawn);
+
+  it("measures a mark against the size it was drawn on, not the page the inspect reply reported", () => {
+    const marked = { ...clicked, baseSize: drawn };
+    expect(annotationBaseSize(marked, grown)).toEqual(drawn);
+    expect(formatAnnotationPixels(marked, grown)).toBe("x 364px, y 200px");
+    expect(formatAnnotationPixels(marked, undefined)).toBe("x 364px, y 200px");
+  });
+
+  it("falls back to the context page size without a usable base size", () => {
+    for (const unusable of [
+      undefined,
+      { width: 0, height: 500 },
+      { width: 728, height: -1 },
+      { width: Number.NaN, height: 500 },
+    ]) {
+      const marked = { ...clicked, baseSize: unusable };
+      expect(annotationBaseSize(marked, grown)).toEqual({ width: 728, height: 1000 });
+      expect(formatAnnotationPixels(marked, grown)).toBe("x 364px, y 400px");
+    }
+    expect(
+      annotationBaseSize({ ...clicked, baseSize: undefined }, { ...grown, pageHeight: 0 }),
+    ).toBeNull();
+    expect(formatAnnotationPixels(clicked, { ...grown, pageHeight: 0 })).toBeNull();
+    expect(formatAnnotationPixels(clicked, { ...grown, pageWidth: 0 })).toBeNull();
+    expect(formatAnnotationPixels(clicked, undefined)).toBeNull();
   });
 });
 

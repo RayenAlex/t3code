@@ -1,5 +1,5 @@
-import { XIcon } from "lucide-react";
-import { useRef, type KeyboardEvent } from "react";
+import { ChevronDownIcon, XIcon } from "lucide-react";
+import { useRef, useState, type KeyboardEvent } from "react";
 
 import { Badge } from "../../components/ui/badge";
 import { Button } from "../../components/ui/button";
@@ -7,7 +7,10 @@ import { Textarea } from "../../components/ui/textarea";
 import { cn } from "../../lib/utils";
 import {
   PROTOTYPE_ANNOTATION_KINDS,
+  annotationOrdinal,
+  isAnnotationInPageState,
   type AnnotationKind,
+  type AnnotationOrdinalOf,
   type PrototypeAnnotation,
   type PrototypeGroup,
   type PrototypeVariant,
@@ -41,6 +44,12 @@ function DraftEditor({ draft }: { readonly draft: AnnotationDraft }) {
     setDraftText(note);
     textarea.current?.focus();
   };
+  const { stateLabel, tag, targetText } = draft.context;
+  const target = tag
+    ? (targetText ? copy.protoDraftElementText : copy.protoDraftElement)
+        .replace("{tag}", () => tag)
+        .replace("{text}", () => targetText ?? "")
+    : "";
   return (
     <div
       data-prototype-annotation-draft
@@ -57,6 +66,12 @@ function DraftEditor({ draft }: { readonly draft: AnnotationDraft }) {
           {Math.round(draft.pin.x)}%, {Math.round(draft.pin.y)}%
         </span>
       </div>
+      {stateLabel ? (
+        <p className="truncate text-2xs text-muted-foreground">
+          {copy.protoDraftView.replace("{state}", () => stateLabel)}
+        </p>
+      ) : null}
+      {target ? <p className="truncate text-2xs text-muted-foreground">{target}</p> : null}
       <div className="flex flex-wrap gap-1">
         {PROTOTYPE_ANNOTATION_KINDS.map((kind: AnnotationKind) => (
           <Button
@@ -99,6 +114,11 @@ function DraftEditor({ draft }: { readonly draft: AnnotationDraft }) {
   );
 }
 
+type RailEntry = {
+  readonly annotation: PrototypeAnnotation;
+  readonly index: number;
+};
+
 export function AnnotationRail(props: {
   readonly group: PrototypeGroup;
   readonly variant: PrototypeVariant;
@@ -106,12 +126,22 @@ export function AnnotationRail(props: {
   readonly mode: PrototypeMode;
   readonly annotations: readonly PrototypeAnnotation[];
   readonly onStartAnnotate: () => void;
+  readonly activeStateKey?: string | null | undefined;
+  readonly ordinalOf?: AnnotationOrdinalOf | undefined;
   readonly layout?: "card" | "studio" | "sheet" | undefined;
   readonly onClose?: (() => void) | undefined;
 }) {
   const copy = useDockCopy();
   const { group, variant, viewport } = props;
   const layout = props.layout ?? "card";
+  const [otherViewsOpen, setOtherViewsOpen] = useState(false);
+  const stateKey = props.activeStateKey ?? null;
+  const entries: readonly RailEntry[] = props.annotations.map((annotation, index) => ({
+    annotation,
+    index,
+  }));
+  const inCurrentView = (entry: RailEntry) => isAnnotationInPageState(entry.annotation, stateKey);
+  const otherViews = entries.filter((entry) => !inCurrentView(entry));
   const draft = usePrototypeStore((state) =>
     state.draft !== null &&
     state.draft.groupId === group.id &&
@@ -125,6 +155,60 @@ export function AnnotationRail(props: {
   const selectAnnotation = usePrototypeStore((state) => state.selectAnnotation);
   const removeAnnotation = usePrototypeStore((state) => state.removeAnnotation);
   const namesVariant = group.variants.length > 1 && variant.key !== null;
+  const renderAnnotation = ({ annotation, index }: RailEntry) => {
+    const selected = selectedId === annotation.id;
+    const stateLabel = annotation.context?.stateLabel;
+    const ordinal = annotationOrdinal(props.ordinalOf, annotation, index);
+    return (
+      <div key={annotation.id} className="relative shrink-0">
+        <button
+          type="button"
+          data-prototype-annotation
+          aria-pressed={selected}
+          onClick={() => selectAnnotation(selected ? null : annotation.id)}
+          className={cn(
+            "flex w-full cursor-pointer flex-col gap-1 rounded-md border bg-background p-2 pr-8 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+            selected ? "border-accent bg-accent/20" : "border-border",
+          )}
+        >
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span
+              className={cn(
+                "flex size-4 shrink-0 items-center justify-center rounded-full font-mono text-3xs font-bold",
+                ANNOTATION_PIN[annotation.kind],
+              )}
+            >
+              {ordinal}
+            </span>
+            <Badge size="sm" variant={ANNOTATION_BADGE[annotation.kind]}>
+              {annotationKindLabel(copy, annotation.kind)}
+            </Badge>
+            <span className="truncate text-xs font-semibold">
+              {annotation.shape === "box" ? copy.protoDraftBoxTarget : copy.protoDraftPointTarget}
+            </span>
+          </span>
+          {stateLabel ? (
+            <span
+              data-prototype-annotation-view
+              className="w-fit max-w-full truncate rounded bg-muted px-1.5 py-0.5 text-3xs text-muted-foreground"
+            >
+              {stateLabel}
+            </span>
+          ) : null}
+          <span className="text-xs wrap-anywhere text-muted-foreground">{annotation.text}</span>
+        </button>
+        <Button
+          size="icon-tiny"
+          variant="ghost-muted"
+          aria-label={copy.protoDeleteAnnotation}
+          className="absolute top-1.5 right-1.5"
+          onClick={() => removeAnnotation(annotation.id)}
+        >
+          <XIcon />
+        </Button>
+      </div>
+    );
+  };
   const containerClass =
     layout === "studio"
       ? "flex h-full min-h-0 flex-col bg-card"
@@ -170,54 +254,34 @@ export function AnnotationRail(props: {
             ) : null}
           </div>
         ) : null}
-        {props.annotations.map((annotation, index) => {
-          const selected = selectedId === annotation.id;
-          return (
-            <div key={annotation.id} className="relative shrink-0">
-              <button
-                type="button"
-                data-prototype-annotation
-                aria-pressed={selected}
-                onClick={() => selectAnnotation(selected ? null : annotation.id)}
-                className={cn(
-                  "flex w-full cursor-pointer flex-col gap-1 rounded-md border bg-background p-2 pr-8 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                  selected ? "border-accent bg-accent/20" : "border-border",
-                )}
-              >
-                <span className="flex min-w-0 items-center gap-1.5">
-                  <span
-                    className={cn(
-                      "flex size-4 shrink-0 items-center justify-center rounded-full font-mono text-3xs font-bold",
-                      ANNOTATION_PIN[annotation.kind],
-                    )}
-                  >
-                    {index + 1}
-                  </span>
-                  <Badge size="sm" variant={ANNOTATION_BADGE[annotation.kind]}>
-                    {annotationKindLabel(copy, annotation.kind)}
-                  </Badge>
-                  <span className="truncate text-xs font-semibold">
-                    {annotation.shape === "box"
-                      ? copy.protoDraftBoxTarget
-                      : copy.protoDraftPointTarget}
-                  </span>
-                </span>
-                <span className="text-xs wrap-anywhere text-muted-foreground">
-                  {annotation.text}
-                </span>
-              </button>
-              <Button
-                size="icon-tiny"
-                variant="ghost-muted"
-                aria-label={copy.protoDeleteAnnotation}
-                className="absolute top-1.5 right-1.5"
-                onClick={() => removeAnnotation(annotation.id)}
-              >
-                <XIcon />
-              </Button>
-            </div>
-          );
-        })}
+        {entries.filter(inCurrentView).map(renderAnnotation)}
+        {otherViews.length > 0 ? (
+          <div className="flex shrink-0 flex-col gap-2">
+            <button
+              type="button"
+              data-prototype-other-views
+              aria-expanded={otherViewsOpen}
+              onClick={() => setOtherViewsOpen(!otherViewsOpen)}
+              className="flex w-full cursor-pointer items-center gap-1.5 rounded-md border border-dashed border-border px-2.5 py-1.5 text-left text-2xs text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <ChevronDownIcon
+                aria-hidden="true"
+                className={cn("size-3 shrink-0", otherViewsOpen && "rotate-180")}
+              />
+              <span>
+                {(otherViewsOpen
+                  ? copy.protoOtherViewsExpanded
+                  : copy.protoOtherViewsHidden
+                ).replace("{count}", String(otherViews.length))}
+              </span>
+            </button>
+            {otherViewsOpen ? (
+              <div data-prototype-other-views-list className="flex flex-col gap-2">
+                {otherViews.map(renderAnnotation)}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </aside>
   );

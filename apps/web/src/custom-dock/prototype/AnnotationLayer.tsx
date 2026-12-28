@@ -1,3 +1,4 @@
+import type { AnnotationContext } from "@t3tools/shared/htmlRender";
 import type { ComponentProps, PointerEvent } from "react";
 import { Fragment, useRef, useState } from "react";
 
@@ -6,9 +7,14 @@ import { cn } from "../../lib/utils";
 import {
   ANNOTATION_DRAG_THRESHOLD_PX,
   annotationGeometry,
+  annotationOrdinal,
+  isAnnotationInPageState,
+  rescaleAnnotationGeometry,
+  type AnnotationBaseSize,
   type AnnotationBox,
   type AnnotationKind,
   type AnnotationMark,
+  type AnnotationOrdinalOf,
   type PrototypeAnnotation,
   type StagePoint,
 } from "../core/prototypes";
@@ -53,6 +59,17 @@ function annotationPinStyle(pin: { readonly x: number; readonly y: number }, sca
 
 type Mark = AnnotationMark & { readonly kind: AnnotationKind };
 
+function baseSizeOf(item: {
+  readonly baseSize?: AnnotationBaseSize | undefined;
+  readonly context?: AnnotationContext | undefined;
+}): AnnotationBaseSize | undefined {
+  if (item.baseSize !== undefined) return item.baseSize;
+  const context = item.context;
+  return context !== undefined && context.pageWidth > 0 && context.pageHeight > 0
+    ? { width: context.pageWidth, height: context.pageHeight }
+    : undefined;
+}
+
 function MarkBox({
   mark,
   className,
@@ -83,16 +100,25 @@ interface Drag {
 export function AnnotationLayer(props: {
   readonly active: boolean;
   readonly scale: number;
+  readonly pageSize?: AnnotationBaseSize | undefined;
   readonly annotations: readonly PrototypeAnnotation[];
   readonly selectedId: number | null;
   readonly draft: AnnotationDraft | null;
   readonly onSelect: (id: number | null) => void;
-  readonly onMark: (mark: AnnotationMark) => void;
+  readonly onMark: (
+    mark: AnnotationMark,
+    page: { readonly width: number; readonly height: number },
+  ) => void;
+  readonly activeStateKey?: string | null | undefined;
+  readonly ordinalOf?: AnnotationOrdinalOf | undefined;
 }) {
   const copy = useDockCopy();
   const [drag, setDrag] = useState<Drag | null>(null);
   const draggingPointer = useRef<number | null>(null);
   const safeScale = props.scale > 0 ? props.scale : 1;
+  const stateKey = props.activeStateKey ?? null;
+  const draft =
+    props.draft !== null && isAnnotationInPageState(props.draft, stateKey) ? props.draft : null;
   const offset = (event: PointerEvent<HTMLDivElement>, rect: DOMRect): StagePoint => ({
     x: (event.clientX - rect.left) / safeScale,
     y: (event.clientY - rect.top) / safeScale,
@@ -117,12 +143,15 @@ export function AnnotationLayer(props: {
     setDrag({ ...drag, current: offset(event, event.currentTarget.getBoundingClientRect()) });
   };
   const onPointerEnd = (event: PointerEvent<HTMLDivElement>, cancelled: boolean) => {
-    if (drag === null || draggingPointer.current !== event.pointerId) return;
+    if (draggingPointer.current !== event.pointerId) return;
     draggingPointer.current = null;
     setDrag(null);
-    if (cancelled) return;
+    if (cancelled || drag === null) return;
     const end = offset(event, event.currentTarget.getBoundingClientRect());
-    props.onMark(annotationGeometry(drag.start, end, drag));
+    props.onMark(annotationGeometry(drag.start, end, drag), {
+      width: drag.width,
+      height: drag.height,
+    });
   };
   const dragged =
     drag !== null &&
@@ -130,6 +159,9 @@ export function AnnotationLayer(props: {
       ANNOTATION_DRAG_THRESHOLD_PX
       ? annotationGeometry(drag.start, drag.current, drag).box
       : null;
+
+  const draftGeometry =
+    draft !== null ? rescaleAnnotationGeometry(draft, baseSizeOf(draft), props.pageSize) : null;
 
   return (
     <div
@@ -145,43 +177,50 @@ export function AnnotationLayer(props: {
       onPointerCancel={(event) => onPointerEnd(event, true)}
     >
       {props.annotations.map((annotation, index) => {
+        if (!isAnnotationInPageState(annotation, stateKey)) return null;
         const selected = props.selectedId === annotation.id;
+        const ordinal = annotationOrdinal(props.ordinalOf, annotation, index);
+        const geometry = rescaleAnnotationGeometry(
+          annotation,
+          baseSizeOf(annotation),
+          props.pageSize,
+        );
         return (
           <Fragment key={annotation.id}>
-            <MarkBox mark={annotation} className={selected ? "border-solid" : undefined} />
+            <MarkBox mark={geometry} className={selected ? "border-solid" : undefined} />
             <button
               type="button"
               data-annotation-pin
               aria-pressed={selected}
-              aria-label={`${index + 1}. ${annotationKindLabel(copy, annotation.kind)}: ${annotation.text}`}
+              aria-label={`${ordinal}. ${annotationKindLabel(copy, annotation.kind)}: ${annotation.text}`}
               className={cn(
                 "pointer-events-auto absolute z-10 flex size-5 items-center justify-center rounded-full border-2 border-card font-mono text-3xs font-bold shadow-md",
                 ANNOTATION_PIN[annotation.kind],
                 selected && "ring-2 ring-card",
               )}
-              style={annotationPinStyle(annotation.pin, props.scale)}
+              style={annotationPinStyle(geometry.pin, props.scale)}
               onClick={() => props.onSelect(selected ? null : annotation.id)}
             >
-              {index + 1}
+              {ordinal}
             </button>
           </Fragment>
         );
       })}
-      {props.draft !== null && (
+      {draftGeometry !== null ? (
         <>
-          <MarkBox mark={props.draft} />
+          <MarkBox mark={draftGeometry} />
           <div
             aria-hidden="true"
             className={cn(
               "absolute z-10 flex size-5 items-center justify-center rounded-full border-2 border-card font-mono text-3xs leading-none font-bold",
-              ANNOTATION_PIN[props.draft.kind],
+              ANNOTATION_PIN[draftGeometry.kind],
             )}
-            style={annotationPinStyle(props.draft.pin, props.scale)}
+            style={annotationPinStyle(draftGeometry.pin, props.scale)}
           >
             +
           </div>
         </>
-      )}
+      ) : null}
       {dragged !== null ? (
         <div
           aria-hidden="true"

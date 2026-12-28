@@ -16,6 +16,7 @@ import {
   isPrototypeViewport,
   parsePrototypeTitle,
   prototypeGroupForRow,
+  type PrototypeAnnotation,
   type PrototypeGroup,
 } from "../core/prototypes";
 import { useDockCopy } from "../host/panelContext";
@@ -29,6 +30,7 @@ import {
 import { PrototypeStage } from "./PrototypeStage";
 import { prototypeViewportLabel, stagePrototypeMessage } from "./prototypeMessages";
 import { readPrototypeView, usePrototypeStore } from "./prototypeStore";
+import { usePrototypePageState } from "./usePrototypeInspector";
 
 type PrototypeRow = Extract<TimelineRow, { kind: "html-render" }>;
 
@@ -81,12 +83,17 @@ function PrototypeCard({
   const setView = usePrototypeStore((state) => state.setView);
   const selectVariant = usePrototypeStore((state) => state.selectVariant);
   const openStudio = usePrototypeStore((state) => state.openStudio);
+  const [storedPageState, onPageState] = usePrototypePageState();
+  const numberById = new Map(notes.map((annotation, index) => [annotation.id, index + 1] as const));
+  const ordinalOf = (annotation: PrototypeAnnotation) => numberById.get(annotation.id) ?? 0;
   const variant =
     group.variants.find((candidate) => candidate.id === selectedVariantId) ?? group.variants[0];
   if (variant === undefined) return null;
   const multi = group.variants.length > 1;
   const title = group.topic || copy.protoUntitled;
   const caption = multi && variant.key !== null ? `${variant.key} · ${variant.name}` : title;
+  const stageKey = `${variant.id}:${view.viewport}`;
+  const currentPageState = storedPageState?.forKey === stageKey ? storedPageState.state : null;
   const decide = (message: string) => {
     if (threadRef === undefined || message === "") return;
     stagePrototypeMessage(threadRef, message);
@@ -176,7 +183,7 @@ function PrototypeCard({
       <div className="grid grid-cols-[minmax(0,1fr)_236px] border-b border-border max-[640px]:grid-cols-1">
         <div className="min-w-0 border-r border-border p-3.5 max-[640px]:border-r-0 max-[640px]:border-b">
           <PrototypeStage
-            key={`${variant.id}:${view.viewport}`}
+            key={stageKey}
             environmentId={environmentId}
             threadRef={threadRef}
             group={group}
@@ -185,6 +192,8 @@ function PrototypeCard({
             mode={view.mode}
             caption={caption}
             annotate
+            onPageState={(next) => onPageState(stageKey, next)}
+            ordinalOf={ordinalOf}
           />
         </div>
         <AnnotationRail
@@ -193,6 +202,8 @@ function PrototypeCard({
           viewport={view.viewport}
           mode={view.mode}
           annotations={annotationsFor(notes, group.id, variant.id, view.viewport)}
+          activeStateKey={currentPageState?.stateKey || null}
+          ordinalOf={ordinalOf}
           onStartAnnotate={() => setView(group.id, { mode: "annotate" })}
         />
       </div>

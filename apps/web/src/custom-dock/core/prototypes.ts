@@ -1,5 +1,9 @@
 import type { OrchestrationV2ProjectedTurnItem } from "@t3tools/contracts/orchestrationV2";
-import type { HtmlRenderReference } from "@t3tools/shared/htmlRender";
+import type {
+  AnnotationContext,
+  HtmlRenderReference,
+  PrototypePageState,
+} from "@t3tools/shared/htmlRender";
 import { HTML_RENDER_COLUMN_WIDTH } from "@t3tools/shared/htmlRender";
 import { htmlRenderFromToolItem } from "@t3tools/shared/toolOutput";
 
@@ -159,6 +163,11 @@ export interface AnnotationBox {
   readonly h: number;
 }
 
+export interface AnnotationBaseSize {
+  readonly width: number;
+  readonly height: number;
+}
+
 export interface AnnotationMark {
   readonly shape: "box" | "point";
   readonly box: AnnotationBox;
@@ -172,6 +181,9 @@ export interface PrototypeAnnotation extends AnnotationMark {
   readonly viewport: PrototypeViewport;
   readonly kind: AnnotationKind;
   readonly text: string;
+  readonly context?: AnnotationContext;
+  readonly inspectId?: string;
+  readonly baseSize?: AnnotationBaseSize | undefined;
 }
 
 export const ANNOTATION_DRAG_THRESHOLD_PX = 14;
@@ -217,6 +229,25 @@ export function annotationGeometry(
   };
 }
 
+const isPositiveSize = (size: AnnotationBaseSize | undefined): size is AnnotationBaseSize =>
+  size !== undefined && size.width > 0 && size.height > 0;
+
+export function rescaleAnnotationGeometry<T extends AnnotationMark>(
+  mark: T,
+  fromSize: AnnotationBaseSize | undefined,
+  toSize: AnnotationBaseSize | undefined,
+): T {
+  if (!isPositiveSize(fromSize) || !isPositiveSize(toSize)) return mark;
+  const scaleX = fromSize.width / toSize.width;
+  const scaleY = fromSize.height / toSize.height;
+  const { box, pin } = mark;
+  return {
+    ...mark,
+    box: { x: box.x * scaleX, y: box.y * scaleY, w: box.w * scaleX, h: box.h * scaleY },
+    pin: { x: pin.x * scaleX, y: pin.y * scaleY },
+  };
+}
+
 const whole = (value: number) => String(Math.round(value));
 
 export function formatAnnotationArea(mark: AnnotationMark): string {
@@ -224,6 +255,53 @@ export function formatAnnotationArea(mark: AnnotationMark): string {
   return mark.shape === "point"
     ? `x ${whole(pin.x)}%, y ${whole(pin.y)}%`
     : `x ${whole(box.x)}% to ${whole(box.x + box.w)}%, y ${whole(box.y)}% to ${whole(box.y + box.h)}%`;
+}
+
+export function annotationBaseSize(
+  mark: { readonly baseSize?: AnnotationBaseSize | undefined },
+  context: AnnotationContext | undefined,
+): AnnotationBaseSize | null {
+  if (isPositiveSize(mark.baseSize)) return mark.baseSize;
+  if (context !== undefined && context.pageWidth > 0 && context.pageHeight > 0) {
+    return { width: context.pageWidth, height: context.pageHeight };
+  }
+  return null;
+}
+
+export function formatAnnotationPixels(
+  mark: AnnotationMark & { readonly baseSize?: AnnotationBaseSize | undefined },
+  context: AnnotationContext | undefined,
+): string | null {
+  const size = annotationBaseSize(mark, context);
+  if (size === null) return null;
+  const px = (value: number, total: number) => `${Math.round((value / 100) * total)}px`;
+  const { box, pin } = mark;
+  return mark.shape === "point"
+    ? `x ${px(pin.x, size.width)}, y ${px(pin.y, size.height)}`
+    : `x ${px(box.x, size.width)} to ${px(box.x + box.w, size.width)}, y ${px(box.y, size.height)} to ${px(box.y + box.h, size.height)}`;
+}
+
+export function isAnnotationInPageState(
+  annotation: { readonly context?: AnnotationContext | undefined },
+  stateKey: string | null | undefined,
+): boolean {
+  const marked = annotation.context?.stateKey;
+  return !stateKey || !marked || marked === stateKey;
+}
+
+export function samePrototypePageState(
+  left: PrototypePageState | null | undefined,
+  right: PrototypePageState,
+): boolean {
+  return (
+    left !== null &&
+    left !== undefined &&
+    left.stateKey === right.stateKey &&
+    left.stateLabel === right.stateLabel &&
+    left.hash === right.hash &&
+    left.pageWidth === right.pageWidth &&
+    left.pageHeight === right.pageHeight
+  );
 }
 
 export function annotationsFor(
@@ -238,6 +316,17 @@ export function annotationsFor(
       annotation.variantId === variantId &&
       annotation.viewport === viewport,
   );
+}
+
+export type AnnotationOrdinalOf = (annotation: PrototypeAnnotation) => number;
+
+export function annotationOrdinal(
+  ordinalOf: AnnotationOrdinalOf | undefined,
+  annotation: PrototypeAnnotation,
+  index: number,
+): number {
+  const ordinal = ordinalOf?.(annotation) ?? 0;
+  return ordinal > 0 ? ordinal : index + 1;
 }
 
 export function fitPrototypePage(

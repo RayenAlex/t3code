@@ -1,4 +1,5 @@
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { AnnotationContext } from "@t3tools/shared/htmlRender";
 
 import { readComposerDraftPrompt, useComposerDraftStore } from "../../composerDraftStore";
 import { dispatchSnapShotComposerFocus } from "../../lib/desktopSnapShot";
@@ -10,7 +11,11 @@ import type {
   PrototypeGroup,
   PrototypeViewport,
 } from "../core/prototypes";
-import { formatAnnotationArea } from "../core/prototypes";
+import {
+  annotationBaseSize,
+  formatAnnotationArea,
+  formatAnnotationPixels,
+} from "../core/prototypes";
 
 export type PrototypeCopy = typeof en;
 
@@ -30,6 +35,12 @@ const VIEWPORT_COPY = {
   desktop: "protoViewportDesktop",
   tablet: "protoViewportTablet",
   mobile: "protoViewportMobile",
+} as const satisfies Record<PrototypeViewport, keyof PrototypeCopy>;
+
+const VIEWPORT_MESSAGE_COPY = {
+  desktop: "protoMsgViewportDesktop",
+  tablet: "protoMsgViewportTablet",
+  mobile: "protoMsgViewportMobile",
 } as const satisfies Record<PrototypeViewport, keyof PrototypeCopy>;
 
 export function annotationKindLabel(copy: PrototypeCopy, kind: AnnotationKind): string {
@@ -79,28 +90,82 @@ export function prototypeAdjustMessage(
   return decision(copy, group, variantId, [copy.protoMsgAdjustSingle, copy.protoMsgAdjustVariant]);
 }
 
+function annotationArea(copy: PrototypeCopy, annotation: PrototypeAnnotation): string {
+  const percent = formatAnnotationArea(annotation);
+  const context = annotation.context;
+  if (context === undefined) return percent;
+  const size = annotationBaseSize(annotation, context);
+  const pixels = formatAnnotationPixels(annotation, context);
+  if (size === null || pixels === null) return percent;
+  return fill(copy.protoMsgAreaDetailed, {
+    pixels,
+    size: fill(copy.protoMsgPageSize, { width: size.width, height: size.height }),
+    percent,
+  });
+}
+
+function selectorLabel(copy: PrototypeCopy, context: AnnotationContext): string {
+  if (!context.selector) return context.tag ?? "";
+  if (!context.tag) return fill(copy.protoMsgTargetSelector, { selector: context.selector });
+  return fill(copy.protoMsgTargetTagSelector, { tag: context.tag, selector: context.selector });
+}
+
+function annotationTarget(copy: PrototypeCopy, context: AnnotationContext): string {
+  return [
+    selectorLabel(copy, context),
+    context.sectionTitle ? fill(copy.protoMsgTargetSection, { section: context.sectionTitle }) : "",
+    context.targetText ? fill(copy.protoMsgTargetText, { text: context.targetText }) : "",
+  ]
+    .filter(Boolean)
+    .join(copy.protoMsgTargetSeparator);
+}
+
+function annotationBlock(
+  copy: PrototypeCopy,
+  group: PrototypeGroup,
+  annotation: PrototypeAnnotation,
+  index: number,
+): string {
+  const context = annotation.context;
+  const marked = group.variants.find((variant) => variant.id === annotation.variantId);
+  const key = variantKey(group, marked?.key ?? null);
+  const header = {
+    index: index + 1,
+    kind: annotationKindLabel(copy, annotation.kind),
+    viewport: copy[VIEWPORT_MESSAGE_COPY[annotation.viewport]],
+  };
+  const lines = [
+    key === null
+      ? fill(copy.protoMsgItemHeaderSingle, header)
+      : fill(copy.protoMsgItemHeaderVariant, { ...header, key, name: marked?.name ?? "" }),
+  ];
+  if (context?.stateLabel) lines.push(fill(copy.protoMsgItemState, { state: context.stateLabel }));
+  lines.push(fill(copy.protoMsgItemArea, { area: annotationArea(copy, annotation) }));
+  if (context !== undefined) {
+    const target = annotationTarget(copy, context);
+    if (target !== "") lines.push(fill(copy.protoMsgItemTarget, { target }));
+  }
+  lines.push(fill(copy.protoMsgItemNote, { text: annotation.text }));
+  return lines.join("\n");
+}
+
 export function prototypeFeedbackMessage(
   copy: PrototypeCopy,
   group: PrototypeGroup,
   annotations: readonly PrototypeAnnotation[],
 ): string {
-  const lines = annotations.map((annotation, index) => {
-    const values = {
-      index: index + 1,
-      kind: annotationKindLabel(copy, annotation.kind),
-      viewport: prototypeViewportLabel(copy, annotation.viewport),
-      area: formatAnnotationArea(annotation),
-      text: annotation.text,
-    };
-    const marked = group.variants.find((variant) => variant.id === annotation.variantId);
-    const key = variantKey(group, marked?.key ?? null);
-    return key === null
-      ? fill(copy.protoMsgLineSingle, values)
-      : fill(copy.protoMsgLineVariant, { ...values, key });
+  const guided = annotations.some((annotation) => {
+    const context = annotation.context;
+    return (
+      context !== undefined && (context.stateLabel !== "" || annotationTarget(copy, context) !== "")
+    );
   });
   return fill(copy.protoMsgFeedback, {
     topic: topicLabel(copy, group),
-    lines: lines.join("\n"),
+    guide: guided ? `${copy.protoMsgGuide}\n\n` : "\n",
+    lines: annotations
+      .map((annotation, index) => annotationBlock(copy, group, annotation, index))
+      .join("\n\n"),
   });
 }
 

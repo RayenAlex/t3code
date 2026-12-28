@@ -25,10 +25,27 @@ import {
   bootstrap,
   escape,
   nativeOpenImage,
+  prototypeAnnotate,
   selection,
   filePreviewScroll,
 } from "./htmlRender/assets.generated.ts";
 import { graphemeCutIndex } from "./String.ts";
+
+export {
+  type AnnotationContext,
+  createInspectLedger,
+  HTML_RENDER_ANNOTATION_PARAM,
+  type InspectLedger,
+  type PrototypeInspectDetail,
+  type PrototypeInspectPoint,
+  type PrototypeInspectResult,
+  type PrototypePageState,
+  prototypeInspectRequestMessage,
+  prototypeReportStateMessage,
+  readPrototypeInspectResult,
+  readPrototypePageState,
+  withHtmlRenderAnnotation,
+} from "./htmlRender/prototypeAnnotation.ts";
 
 export const HTML_RENDER_TOOL_NAME = "html_render";
 export const HTML_RENDER_MIN_HEIGHT = 80;
@@ -678,6 +695,7 @@ export function filePreviewRestoreScrollMessage(scroll: FilePreviewScroll) {
 export const HTML_RENDER_SELECTION_PARAM = "t3-selection";
 export const HTML_RENDER_SELECTION_SCRIPT = `<script>${selection}</script>`;
 export const HTML_RENDER_NATIVE_SELECTION_SCRIPT = `${selection}true;`;
+export const HTML_RENDER_ANNOTATION_SCRIPT = `<script>${prototypeAnnotate}</script>`;
 
 export function readHtmlRenderSelection(data: unknown) {
   if (typeof data !== "object" || data === null) return undefined;
