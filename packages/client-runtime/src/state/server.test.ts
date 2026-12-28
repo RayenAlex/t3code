@@ -3,7 +3,11 @@ import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerConfig, ServerConfigStreamEvent } from "@t3tools/contracts/server";
 import { UsageDay, type UsageSummary } from "@t3tools/contracts/usage";
 import { WS_METHODS } from "@t3tools/contracts/rpc";
-import { AuthOrchestrationOperateScope, AuthOrchestrationReadScope } from "@t3tools/contracts/auth";
+import {
+  AuthOrchestrationOperateScope,
+  AuthOrchestrationReadScope,
+  AuthSettingsWriteScope,
+} from "@t3tools/contracts/auth";
 import { describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
@@ -720,6 +724,18 @@ describe("workflow controlled RPC commands", () => {
         expect(registry.get(atoms.signalWorkflowRun.permissionAtom(TARGET.environmentId))).toBe(
           false,
         );
+        const pushCommands = [
+          atoms.unifiedPushRegister,
+          atoms.unifiedPushUnregister,
+          atoms.unifiedPushStatus,
+          atoms.unifiedPushTest,
+        ];
+        for (const command of pushCommands) {
+          expect(command.requiredScopes({ deviceId: "device-1" })).toEqual([
+            AuthSettingsWriteScope,
+          ]);
+          expect(registry.get(command.permissionAtom(TARGET.environmentId))).toBe(false);
+        }
 
         const storedExit = yield* Effect.promise(() =>
           runAtomCommand(

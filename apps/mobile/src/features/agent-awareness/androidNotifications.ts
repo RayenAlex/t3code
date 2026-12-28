@@ -2,7 +2,13 @@ import Constants from "expo-constants";
 import { requireOptionalNativeModule } from "expo";
 import { Linking, Platform } from "react-native";
 
-interface AndroidAgentNotifications {
+import {
+  createUnifiedPushNativeBridge,
+  type UnifiedPushNativeBridge,
+  type UnifiedPushNativeModule,
+} from "./unifiedPushRegistration";
+
+interface AndroidAgentNotifications extends UnifiedPushNativeModule {
   configure(deviceId: string, userId: string, scheme: string, ongoingEnabled: boolean): void;
   clear(): void;
   setThreadOnScreen?(path: string | null): void;
@@ -23,6 +29,10 @@ function appScheme(): string {
   const scheme = Constants.expoConfig?.scheme;
   return (Array.isArray(scheme) ? scheme[0] : scheme) ?? "t3code";
 }
+
+/** Null off Android, or on a native build that predates these functions. */
+export const androidUnifiedPushBridge: UnifiedPushNativeBridge | null =
+  createUnifiedPushNativeBridge(native, appScheme());
 
 export function configureAndroidAgentNotifications(
   deviceId: string,

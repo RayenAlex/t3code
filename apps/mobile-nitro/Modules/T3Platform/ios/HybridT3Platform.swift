@@ -435,6 +435,33 @@ final class HybridT3Platform: HybridT3PlatformSpec {
 
   func openAndroidLiveUpdateSettings() throws -> Bool { false }
 
+  private static let unsupportedUnifiedPushState =
+    #"{"enabled":false,"phase":"unsupported","environmentId":null,"deviceId":null,"endpoint":null,"secret":null,"distributor":null,"error":"unsupported","revision":0,"lastReceivedAt":null}"#
+
+  func getUnifiedPushState() throws -> any Promise<String> {
+    return .async { Self.unsupportedUnifiedPushState }
+  }
+
+  func enableUnifiedPush(scheme: String, environmentId: String, distributorPackage: String) throws
+    -> any Promise<String>
+  {
+    try getUnifiedPushState()
+  }
+
+  func disableUnifiedPush() throws -> any Promise<String> {
+    try getUnifiedPushState()
+  }
+
+  func refreshUnifiedPush() throws -> any Promise<String> {
+    try getUnifiedPushState()
+  }
+
+  func getUnifiedPushDistributors() throws -> any Promise<[String]> {
+    return .async { [] }
+  }
+
+  func setUnifiedPushStateListener(listener: (any Callback<(), Void>)?) throws {}
+
   func getIncomingSharePayloads() throws -> [IncomingSharePayload] {
     T3AppGroupStore.getIncomingSharePayloads()
   }

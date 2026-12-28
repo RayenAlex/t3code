@@ -3097,5 +3097,7 @@ const UpstreamWsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribePromptSuggestionRpc,
 );
 
+export * from "./unifiedPush.ts";
+
 export const WsRpcGroup =
   UpstreamWsRpcGroup.merge(ForkWsRpcGroup).middleware(RpcScopeAuthorization);

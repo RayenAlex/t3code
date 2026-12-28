@@ -7,15 +7,21 @@ import android.app.NotificationChannel
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ProcessLifecycleOwner
+import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -24,6 +30,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.unifiedpush.android.connector.data.PushEndpoint
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import kotlin.math.abs
 
 abstract class AgentNotificationsFixture {
   protected lateinit var context: Application
@@ -837,5 +847,593 @@ class AgentNotificationsCompletionTest : AgentNotificationsFixture() {
     shadowOf(manager).setNotificationsEnabled(false)
     AgentNotifications.receive(context, update("revoked-permission", true))
     assertEquals(1, manager.activeNotifications.size)
+  }
+}
+
+private class FakeUnifiedPushConnector : UnifiedPushConnector {
+  var installed = listOf("io.heckel.ntfy", "com.other.push")
+  var failRegistration = false
+  val calls = mutableListOf<String>()
+
+  override fun distributors(context: Context): List<String> = installed
+
+  override fun saveDistributor(context: Context, distributor: String) {
+    calls += "save:$distributor"
+  }
+
+  override fun register(context: Context) {
+    calls += "register"
+    if (failRegistration) throw IllegalStateException("distributor gone")
+  }
+
+  override fun unregister(context: Context) {
+    calls += "unregister"
+  }
+}
+
+// Signed by the server's `signUnifiedPushPayload`; the same bytes must verify here.
+// Short segments: a long literal does not survive every editor and relay intact.
+private val SERVER_TEST_SECRET = "0123456789abcdef".repeat(4)
+private val SERVER_TEST_PAYLOAD = listOf(
+  "eyJ0M19raW5kIjoiYWdlbnRfYWN0aXZpdHkiLCJkZXZpY2VfaWQiOiIwMTIz",
+  "NDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2RlZiIsImVudmlyb25tZW50X2lk",
+  "IjoiZW52LXRlc3QtMSIsImFsZXJ0X2lkIjoiMDEyMzQ1Njc4OWFiY2RlZjAx",
+  "MjM0NTY3ODlhYmNkZWYwMTIzNDU2Nzg5YWJjZGVmMDEyMzQ1Njc4OWFiY2Rl",
+  "ZiIsImFsZXJ0X2dyb3VwIjoiZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1",
+  "NDMyMTBmZWRjYmE5ODc2NTQzMjEwZmVkY2JhOTg3NjU0MzIxMCIsImFsZXJ0",
+  "X3RpdGxlIjoi5Lu75Yqh5bey5a6M5oiQIiwiYWxlcnRfYm9keSI6Iumhueeb",
+  "rkEgwrcg5rWL6K-V5Lya6K-dIiwiYWxlcnRfcGF0aCI6Ii90aHJlYWRzL2Vu",
+  "di10ZXN0LTEvdGhyZWFkLTEyMyIsInVwZGF0ZWRfYXQiOiIxNzk4Mzg3MjAw",
+  "MDAwIn0"
+).joinToString("")
+private val SERVER_TEST_SIGNATURE = listOf(
+  "3860f6a5",
+  "39a4dc86",
+  "cfc5aea7",
+  "d480d767",
+  "020554c7",
+  "819a2fc5",
+  "3440f647",
+  "3d74e13e"
+).joinToString("")
+
+class UnifiedPushSignatureTest {
+  private val identity = T3UnifiedPush.Identity(
+    secret = "a".repeat(64),
+    deviceId = "b".repeat(32),
+    environmentId = "env-test-1",
+    scheme = "t3code"
+  )
+
+  @Test
+  fun verifiesTheServersSignatureOverTheSameBytes() {
+    assertTrue(AgentNotifications.verifySignature(SERVER_TEST_PAYLOAD, SERVER_TEST_SIGNATURE, SERVER_TEST_SECRET))
+    assertFalse(AgentNotifications.verifySignature(SERVER_TEST_PAYLOAD + "x", SERVER_TEST_SIGNATURE, SERVER_TEST_SECRET))
+    assertFalse(AgentNotifications.verifySignature(SERVER_TEST_PAYLOAD, SERVER_TEST_SIGNATURE, "0".repeat(64)))
+    assertFalse(AgentNotifications.verifySignature(SERVER_TEST_PAYLOAD, SERVER_TEST_SIGNATURE.uppercase(), SERVER_TEST_SECRET))
+    assertFalse(AgentNotifications.verifySignature(SERVER_TEST_PAYLOAD, SERVER_TEST_SIGNATURE.dropLast(1), SERVER_TEST_SECRET))
+    assertFalse(AgentNotifications.verifySignature(SERVER_TEST_PAYLOAD, SERVER_TEST_SIGNATURE, "f".repeat(63)))
+  }
+
+  @Test
+  fun opensOnlyThisEnvironmentsThreadPath() {
+    assertTrue(AgentNotifications.hasValidAlertPath("/threads/env-test-1/thread-1", "env-test-1", false))
+    assertTrue(AgentNotifications.hasValidAlertPath("/threads/env%2Dtest%2D1/thread%201", "env-test-1", false))
+    for (path in listOf(
+      "/threads/other-env/thread-1",
+      "/threads/env-test-1",
+      "/threads/env-test-1/thread-1/extra",
+      "/threads/env-test-1/",
+      "/threads//thread-1",
+      "threads/env-test-1/thread-1",
+      "https://evil",
+      "/threads/env-test-1/thread-1?x=1",
+      "/threads/env-test-1/thread-1#f",
+      "/threads/env-test-1/thread\u00011",
+      "/",
+      "",
+    )) {
+      assertFalse(path, AgentNotifications.hasValidAlertPath(path, "env-test-1", false))
+    }
+    assertTrue(AgentNotifications.hasValidAlertPath("/", "env-test-1", true))
+    assertFalse(AgentNotifications.hasValidAlertPath("/threads/env-test-1/thread-1", "env-test-1", true))
+    assertFalse(AgentNotifications.hasValidAlertPath(null, "env-test-1", false))
+  }
+
+  @Test
+  fun rejectsIdentifiersThatWouldCorruptTheAlertHistory() {
+    fun acceptable(alertId: String, group: String? = null) = AgentNotifications.isAcceptableUnifiedPushAlert(
+      mapOf(
+        "t3_kind" to "agent_activity",
+        "device_id" to identity.deviceId,
+        "environment_id" to identity.environmentId,
+        "alert_id" to alertId,
+        "alert_title" to "Done",
+        "alert_body" to "Project · Thread",
+        "alert_path" to "/threads/env-test-1/thread-1",
+        "updated_at" to System.currentTimeMillis().toString(),
+      ) + (group?.let { mapOf("alert_group" to it) } ?: emptyMap()),
+      identity,
+    )
+    assertTrue(acceptable("a".repeat(128), "g".repeat(128)))
+    for (alertId in listOf("", "a".repeat(129), "line\nbreak", "tab\tid", "del\u007fid")) {
+      assertFalse(alertId, acceptable(alertId))
+    }
+    assertFalse(acceptable("alert", "group\nbreak"))
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [24, 26, 33, 36], manifest = Config.NONE)
+class UnifiedPushNotificationsTest : AgentNotificationsFixture() {
+  private lateinit var connector: FakeUnifiedPushConnector
+  private val endpoint = PushEndpoint("https://ntfy.example.test/t3-device", null, false)
+
+  @Before
+  fun setUpUnifiedPush() {
+    connector = FakeUnifiedPushConnector()
+    T3UnifiedPush.connector = connector
+    unifiedPushPrefs().edit().clear().commit()
+  }
+
+  @After
+  fun tearDownUnifiedPush() {
+    T3UnifiedPush.connector = SdkUnifiedPushConnector
+  }
+
+  private fun unifiedPushPrefs() =
+    context.getSharedPreferences("t3-unified-push", Context.MODE_PRIVATE)
+
+  private fun state() = JSONObject(T3UnifiedPush.snapshot(context))
+
+  private fun alerts() = manager.activeNotifications.filter { it.tag.startsWith("t3-agent-alert") }
+
+  private fun register(): T3UnifiedPush.Identity {
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+    T3UnifiedPush.onNewEndpoint(context, endpoint)
+    return T3UnifiedPush.identity(context)!!
+  }
+
+  private fun hexBytes(hex: String) = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+  private fun signedRaw(identity: T3UnifiedPush.Identity, inner: String, signature: String? = null, up: String = "1"): ByteArray {
+    val payload = Base64.encodeToString(
+      inner.toByteArray(Charsets.UTF_8),
+      Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+    )
+    val mac = Mac.getInstance("HmacSHA256").apply {
+      init(SecretKeySpec(hexBytes(identity.secret), "HmacSHA256"))
+    }
+    val computed = mac.doFinal("t3-up-v1.$payload".toByteArray(Charsets.US_ASCII))
+      .joinToString("") { "%02x".format(it) }
+    return JSONObject().put("up", up).put("payload", payload).put("signature", signature ?: computed)
+      .toString().toByteArray(Charsets.UTF_8)
+  }
+
+  private fun alert(
+    identity: T3UnifiedPush.Identity,
+    alertId: String,
+    updatedAt: Long = System.currentTimeMillis(),
+    changes: Map<String, String> = emptyMap()
+  ): Map<String, String> = (mapOf(
+    "t3_kind" to "agent_activity",
+    "device_id" to identity.deviceId,
+    "environment_id" to identity.environmentId,
+    "alert_id" to alertId,
+    "alert_group" to "${identity.environmentId}/thread",
+    "alert_title" to "Test thread",
+    "alert_body" to "Done: Test project",
+    "alert_path" to "/threads/${identity.environmentId}/thread",
+    "updated_at" to updatedAt.toString(),
+  ) + changes)
+
+  private fun signed(
+    identity: T3UnifiedPush.Identity,
+    alertId: String,
+    updatedAt: Long = System.currentTimeMillis(),
+    changes: Map<String, String> = emptyMap()
+  ) = signedRaw(identity, JSONObject(alert(identity, alertId, updatedAt, changes)).toString())
+
+  @Test
+  fun receivesSignedUnifiedPushWithoutClerk() {
+    val identity = register()
+    val delivered = signed(identity, "signed-alert")
+
+    AgentNotifications.receiveUnifiedPush(context, delivered)
+
+    val notification = alerts().single().notification
+    assertEquals("Test thread", notification.extras.getString(Notification.EXTRA_TITLE))
+    assertEquals("Done: Test project", notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+    assertTrue(manager.activeNotifications.none { it.tag == "t3-agent-activity" })
+    val receivedAt = state().getLong("lastReceivedAt")
+    assertTrue(abs(receivedAt - System.currentTimeMillis()) < 60_000)
+    assertEquals(2L, state().getLong("revision"))
+  }
+
+  @Test
+  fun rejectsUnifiedPushWhenDisabled() {
+    val identity = register()
+    val delivered = signed(identity, "late-alert")
+    T3UnifiedPush.disable(context)
+
+    AgentNotifications.receiveUnifiedPush(context, delivered)
+
+    assertTrue(manager.activeNotifications.isEmpty())
+    assertNull(T3UnifiedPush.identity(context))
+    assertEquals(listOf("save:io.heckel.ntfy", "register", "unregister"), connector.calls)
+  }
+
+  @Test
+  fun rejectsMissingOrIncorrectSignature() {
+    val identity = register()
+
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedRaw(identity, JSONObject(alert(identity, "wrong")).toString(), signature = "0".repeat(64))
+    )
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      JSONObject().put("up", "1").put("payload", JSONObject(alert(identity, "absent")).toString())
+        .toString().toByteArray(Charsets.UTF_8)
+    )
+    AgentNotifications.receiveUnifiedPush(context, signedRaw(identity, JSONObject(alert(identity, "not-up")).toString(), up = "0"))
+    AgentNotifications.receiveUnifiedPush(context, signedRaw(identity, ""))
+
+    assertTrue(manager.activeNotifications.isEmpty())
+    assertTrue(state().isNull("lastReceivedAt"))
+  }
+
+  @Test
+  fun rejectsWrongDeviceAndEnvironment() {
+    val identity = register()
+    for (changes in listOf(
+      mapOf("device_id" to "0".repeat(32)),
+      mapOf("environment_id" to "other-environment"),
+      mapOf("t3_kind" to "other"),
+    )) {
+      AgentNotifications.receiveUnifiedPush(context, signed(identity, "misaddressed", changes = changes))
+    }
+
+    assertTrue(manager.activeNotifications.isEmpty())
+  }
+
+  @Test
+  fun rejectsStaleAndFutureMessages() {
+    val identity = register()
+    val now = System.currentTimeMillis()
+    // Ten minutes either way is the window; the hour keeps these clear of a slow test clock.
+    for (updatedAt in listOf(now - 3_600_000L, now + 3_600_000L)) {
+      AgentNotifications.receiveUnifiedPush(context, signed(identity, "out-of-window", updatedAt))
+    }
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedRaw(identity, JSONObject(alert(identity, "not-a-number")).put("updated_at", "soon").toString())
+    )
+
+    assertTrue(manager.activeNotifications.isEmpty())
+    AgentNotifications.receiveUnifiedPush(context, signed(identity, "in-window", now - 300_000L))
+    assertEquals(1, alerts().size)
+  }
+
+  @Test
+  fun rejectsMalformedJsonAndOversizedMessages() {
+    val identity = register()
+    val numericTimestamp = JSONObject(alert(identity, "numeric")).put("updated_at", 123).toString()
+    val deliveries = listOf(
+      signedRaw(identity, numericTimestamp),
+      signedRaw(identity, JSONObject(alert(identity, "line\nbreak")).toString()),
+      signedRaw(identity, JSONObject(alert(identity, "x".repeat(129))).toString()),
+      signedRaw(identity, JSONObject(alert(identity, "other-thread", changes = mapOf("alert_path" to "/threads/other-env/thread-1"))).toString()),
+      signedRaw(identity, JSONObject(alert(identity, "evil", changes = mapOf("alert_path" to "https://evil"))).toString()),
+      signedRaw(identity, JSONObject(alert(identity, "blank-title", changes = mapOf("alert_title" to ""))).toString()),
+      signedRaw(identity, JSONObject(alert(identity, "blank-body", changes = mapOf("alert_body" to ""))).toString()),
+      signedRaw(identity, JSONObject(alert(identity, "long-title", changes = mapOf("alert_title" to "t".repeat(121)))).toString()),
+      signedRaw(identity, "{not json"),
+      "not json".toByteArray(),
+      ByteArray(0),
+      ByteArray(4097) { 'x'.code.toByte() },
+    )
+
+    for (delivery in deliveries) AgentNotifications.receiveUnifiedPush(context, delivery)
+
+    assertTrue(manager.activeNotifications.isEmpty())
+    assertTrue(state().isNull("lastReceivedAt"))
+  }
+
+  @Test
+  fun suppressesDuplicateAlertIds() {
+    val identity = register()
+    val delivered = signed(identity, "once")
+
+    AgentNotifications.receiveUnifiedPush(context, delivered)
+    AgentNotifications.receiveUnifiedPush(context, delivered)
+    AgentNotifications.receiveUnifiedPush(context, signed(identity, "next", changes = mapOf("alert_body" to "Failed")))
+
+    assertEquals(1, alerts().size)
+    assertEquals("Failed", alerts().single().notification.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+  }
+
+  @Test
+  fun suppressesForegroundThreadAndConsumesTheId() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    val identity = register()
+    val delivered = signed(identity, "foreground")
+
+    AgentNotifications.receiveUnifiedPush(context, delivered)
+    assertTrue(manager.activeNotifications.isEmpty())
+
+    lifecycle.currentState = Lifecycle.State.CREATED
+    AgentNotifications.receiveUnifiedPush(context, delivered)
+    assertTrue(manager.activeNotifications.isEmpty())
+
+    AgentNotifications.receiveUnifiedPush(context, signed(identity, "background"))
+    assertEquals(1, alerts().size)
+  }
+
+  @Test
+  fun opensThreadDeepLinkWithConfiguredScheme() {
+    val identity = register()
+
+    AgentNotifications.receiveUnifiedPush(context, signed(identity, "open-me"))
+
+    assertEquals(
+      "t3code-dev://threads/environment/thread",
+      shadowOf(alerts().single().notification.contentIntent).savedIntent.dataString
+    )
+  }
+
+  @Test
+  fun doesNotCancelExistingOngoingActivity() {
+    AgentNotifications.receive(context, update("work", true))
+    val card = manager.activeNotifications.single { it.tag == "t3-agent-activity" }
+
+    AgentNotifications.receiveUnifiedPush(context, signed(register(), "beside-card"))
+
+    assertEquals(card.tag, manager.activeNotifications.single { it.tag == "t3-agent-activity" }.tag)
+    assertEquals(1, alerts().size)
+  }
+
+  @Test
+  fun doesNotAdvanceExistingActivityTimestamp() {
+    val startedAt = System.currentTimeMillis() - 5_000
+    AgentNotifications.receive(context, update("work", true) + ("updated_at" to startedAt.toString()))
+    val store = context.getSharedPreferences("t3-agent-notifications", Context.MODE_PRIVATE)
+    assertEquals(startedAt, store.getLong("lastUpdate", 0))
+
+    AgentNotifications.receiveUnifiedPush(context, signed(register(), "later-alert"))
+
+    assertEquals(startedAt, store.getLong("lastUpdate", 0))
+    assertTrue(manager.activeNotifications.any { it.tag == "t3-agent-activity" })
+  }
+
+  @Test
+  fun survivesClerkNotificationClear() {
+    val identity = register()
+
+    AgentNotifications.clear(context)
+    AgentNotifications.receiveUnifiedPush(context, signed(identity, "after-sign-out"))
+
+    assertEquals(1, alerts().size)
+    assertEquals(identity, T3UnifiedPush.identity(context))
+  }
+
+  @Test
+  fun ignoresLateEndpointAfterDisable() {
+    val identity = register()
+    T3UnifiedPush.disable(context)
+
+    T3UnifiedPush.onNewEndpoint(context, PushEndpoint("https://ntfy.example.test/late", null, false))
+    AgentNotifications.receiveUnifiedPush(context, signed(identity, "after-disable"))
+
+    val state = state()
+    assertFalse(state.getBoolean("enabled"))
+    assertEquals("disabled", state.getString("phase"))
+    assertTrue(state.isNull("endpoint"))
+    assertTrue(state.isNull("secret"))
+    assertNull(T3UnifiedPush.identity(context))
+    assertTrue(manager.activeNotifications.isEmpty())
+  }
+
+  @Test
+  fun doesNotAcceptUnifiedPushFieldsThroughFcmEntryPoint() {
+    val identity = register()
+    val forged = alert(identity, "fcm-forged") + ("up" to "1")
+
+    AgentNotifications.receive(context, forged)
+
+    assertTrue(manager.activeNotifications.isEmpty())
+  }
+
+  @Test
+  fun enableRecordsTheRegistrationBeforeTheEndpointArrives() {
+    shadowOf(manager).setNotificationsEnabled(false)
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+    assertEquals(T3UnifiedPush.PHASE_ERROR, state().getString("phase"))
+    assertEquals(T3UnifiedPush.ERROR_PERMISSION_DENIED, state().getString("error"))
+    assertFalse(state().getBoolean("enabled"))
+    assertTrue(connector.calls.isEmpty())
+
+    shadowOf(manager).setNotificationsEnabled(true)
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+    assertEquals(T3UnifiedPush.PHASE_REGISTERING, state().getString("phase"))
+    assertTrue(state().isNull("endpoint"))
+    assertEquals(listOf("save:io.heckel.ntfy", "register"), connector.calls)
+
+    T3UnifiedPush.onNewEndpoint(context, endpoint)
+    assertEquals(T3UnifiedPush.PHASE_READY, state().getString("phase"))
+    assertEquals(endpoint.url, state().getString("endpoint"))
+    assertEquals(2L, state().getLong("revision"))
+  }
+
+  @Test
+  fun choosesNtfyThenTheOnlyDistributorAndNeverSwapsANamedOne() {
+    connector.installed = listOf("com.other.push", "io.heckel.ntfy")
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+    assertEquals("io.heckel.ntfy", state().getString("distributor"))
+
+    T3UnifiedPush.disable(context)
+    connector.installed = listOf("com.only.push")
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+    assertEquals("com.only.push", state().getString("distributor"))
+
+    T3UnifiedPush.disable(context)
+    connector.installed = listOf("com.a.push", "com.b.push")
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "com.b.push")
+    assertEquals("com.b.push", state().getString("distributor"))
+
+    T3UnifiedPush.disable(context)
+    connector.calls.clear()
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "com.gone.push")
+    assertEquals(T3UnifiedPush.ERROR_NO_DISTRIBUTOR, state().getString("error"))
+    assertFalse(state().getBoolean("enabled"))
+    assertTrue(connector.calls.isEmpty())
+
+    connector.installed = listOf()
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+    assertEquals(T3UnifiedPush.ERROR_NO_DISTRIBUTOR, state().getString("error"))
+  }
+
+  @Test
+  fun temporaryEndpointKeepsTheChosenOne() {
+    register()
+    T3UnifiedPush.onNewEndpoint(context, PushEndpoint("https://fallback.example.test/t3-device", null, true))
+
+    assertEquals(T3UnifiedPush.PHASE_TEMPORARILY_UNAVAILABLE, state().getString("phase"))
+    assertEquals(endpoint.url, state().getString("endpoint"))
+    assertEquals(2L, state().getLong("revision"))
+    assertTrue(state().isNull("error"))
+
+    T3UnifiedPush.onTempUnavailable(context)
+    assertEquals(T3UnifiedPush.PHASE_TEMPORARILY_UNAVAILABLE, state().getString("phase"))
+
+    T3UnifiedPush.onNewEndpoint(context, endpoint)
+    assertEquals(T3UnifiedPush.PHASE_READY, state().getString("phase"))
+    assertEquals(2L, state().getLong("revision"))
+  }
+
+  @Test
+  fun failuresAndUnregistrationRecordTheirPhases() {
+    register()
+    T3UnifiedPush.onRegistrationFailed(context)
+    assertEquals(T3UnifiedPush.PHASE_ERROR, state().getString("phase"))
+    assertEquals(T3UnifiedPush.ERROR_REGISTRATION_FAILED, state().getString("error"))
+    assertTrue(state().getBoolean("enabled"))
+    assertEquals(2L, state().getLong("revision"))
+
+    T3UnifiedPush.onUnregistered(context)
+    assertFalse(state().getBoolean("enabled"))
+    assertEquals(T3UnifiedPush.PHASE_UNREGISTERED, state().getString("phase"))
+    assertTrue(state().isNull("secret"))
+    assertEquals(3L, state().getLong("revision"))
+  }
+
+  @Test
+  fun refreshAsksAgainAndKeepsAnOffRegistrationOff() {
+    val before = register()
+    connector.calls.clear()
+
+    T3UnifiedPush.refresh(context)
+
+    assertEquals(T3UnifiedPush.PHASE_REGISTERING, state().getString("phase"))
+    assertEquals(before.secret, T3UnifiedPush.identity(context)?.secret)
+    assertEquals(listOf("save:io.heckel.ntfy", "register"), connector.calls)
+
+    T3UnifiedPush.disable(context)
+    connector.calls.clear()
+    T3UnifiedPush.refresh(context)
+
+    assertEquals(T3UnifiedPush.PHASE_DISABLED, state().getString("phase"))
+    assertTrue(connector.calls.isEmpty())
+  }
+
+  @Test
+  fun reEnablingRotatesTheSecretAndResetsTheEndpoint() {
+    val first = register()
+    T3UnifiedPush.disable(context)
+
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+
+    val second = T3UnifiedPush.identity(context)!!
+    assertEquals(first.deviceId, second.deviceId)
+    assertTrue(first.secret != second.secret)
+    assertTrue(state().isNull("endpoint"))
+    assertEquals(T3UnifiedPush.PHASE_REGISTERING, state().getString("phase"))
+  }
+
+  @Test
+  fun stateJsonCarriesExactlyTheSharedContract() {
+    register()
+    val state = state()
+    assertEquals(
+      setOf(
+        "enabled",
+        "phase",
+        "environmentId",
+        "deviceId",
+        "endpoint",
+        "secret",
+        "distributor",
+        "error",
+        "revision",
+        "lastReceivedAt"
+      ),
+      state.keys().asSequence().toSet()
+    )
+    // The sync reads it to send this registration's secret to that server and no other.
+    assertEquals("environment", state.getString("environmentId"))
+    assertEquals(2L, state.getLong("revision"))
+    assertTrue(state.isNull("error"))
+    assertTrue(state.isNull("lastReceivedAt"))
+    assertFalse(T3UnifiedPush.snapshot(context).contains("scheme"))
+
+    T3UnifiedPush.disable(context)
+
+    assertTrue(state().isNull("environmentId"))
+  }
+
+  @Test
+  @Config(sdk = [26, 33, 36])
+  fun aMutedAlertChannelIsReportedWhileTheRegistrationStaysReady() {
+    val identity = register()
+    manager.createNotificationChannel(
+      NotificationChannel("agent-alerts", "Agent alerts", NotificationManager.IMPORTANCE_NONE)
+    )
+
+    val muted = state()
+    assertEquals(T3UnifiedPush.PHASE_READY, muted.getString("phase"))
+    assertEquals(T3UnifiedPush.ERROR_CHANNEL_BLOCKED, muted.getString("error"))
+    assertEquals(identity, T3UnifiedPush.identity(context))
+
+    // A recorded failure says more than the mute.
+    T3UnifiedPush.onRegistrationFailed(context)
+    assertEquals(T3UnifiedPush.ERROR_REGISTRATION_FAILED, state().getString("error"))
+
+    T3UnifiedPush.disable(context)
+    assertTrue(state().isNull("error"))
+  }
+
+  @Test
+  fun aFailingRegistrationRequestReportsTheError() {
+    connector.failRegistration = true
+
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+
+    assertEquals(T3UnifiedPush.PHASE_ERROR, state().getString("phase"))
+    assertEquals(T3UnifiedPush.ERROR_REGISTRATION_FAILED, state().getString("error"))
+  }
+
+  @Test
+  fun listenersHearStateChangesButNotDeliveries() {
+    val changes = mutableListOf<Int>()
+    val listener = { changes += state().getLong("revision").toInt() }
+    T3UnifiedPush.addListener(listener)
+
+    val identity = register()
+    T3UnifiedPush.markReceived(context, 123L)
+    T3UnifiedPush.removeListener(listener)
+    T3UnifiedPush.disable(context)
+
+    assertEquals(listOf(1, 2), changes)
+    assertEquals(123L, state().getLong("lastReceivedAt"))
   }
 }

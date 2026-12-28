@@ -54,6 +54,7 @@ import * as ProjectionStore from "./orchestration-v2/ProjectionStore.ts";
 import * as SqlitePersistence from "./persistence/Sqlite.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+import * as LocalUnifiedPushService from "./relay/LocalUnifiedPushService.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerSettings from "./serverSettings.ts";
 import { forkParked, forkParkedFiber } from "./serverActivation.ts";
@@ -544,6 +545,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const providerSessions = yield* ProviderSessionManager.ProviderSessionManagerV2;
   const devices = yield* DeviceService.DeviceService;
   const agentAwarenessRelay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
+  const localUnifiedPush = yield* LocalUnifiedPushService.LocalUnifiedPushService;
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
@@ -664,7 +666,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
             "orchestration-v2.effect-worker.start",
             startEffectWorkerWithRelay({
               runWorker: EffectWorker.runDaemon,
-              startRelay: agentAwarenessRelay.start(),
+              startRelay: Effect.all([agentAwarenessRelay.start(), localUnifiedPush.start()], {
+                concurrency: "unbounded",
+                discard: true,
+              }),
               workerFiberRef: effectWorkerFiber,
             }),
           ),

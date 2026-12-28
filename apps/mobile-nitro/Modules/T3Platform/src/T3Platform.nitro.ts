@@ -284,6 +284,34 @@ export declare class T3Platform extends HybridObject {
   /** Opens Android 16+ Live Update / promoted notification settings; returns false when unsupported. */
   openAndroidLiveUpdateSettings(): boolean;
 
+  /**
+   * JSON `{ enabled, phase, deviceId, endpoint, secret, distributor, error, revision, lastReceivedAt }`
+   * of this device's UnifiedPush registration; `phase: "unsupported"` where none can run.
+   */
+  getUnifiedPushState(): Promise<string>;
+
+  /**
+   * Stores the target and asks `distributorPackage` (or an installed one) for an endpoint. Resolves
+   * the state at once; the endpoint arrives later through {@linkcode setUnifiedPushStateListener}.
+   */
+  enableUnifiedPush(
+    scheme: string,
+    environmentId: string,
+    distributorPackage: string,
+  ): Promise<string>;
+
+  /** Stops receiving on this device at once; resolves the state. */
+  disableUnifiedPush(): Promise<string>;
+
+  /** Asks the distributor for an endpoint again, when enabled; resolves the state. */
+  refreshUnifiedPush(): Promise<string>;
+
+  /** Package names of the installed UnifiedPush distributors. */
+  getUnifiedPushDistributors(): Promise<string[]>;
+
+  /** Calls `listener` after each UnifiedPush state change; `undefined` removes it. */
+  setUnifiedPushStateListener(listener: (() => void) | undefined): void;
+
   /** Returns pending payloads handed off by the iOS Share Extension or Android Share Intent. */
   getIncomingSharePayloads(): IncomingSharePayload[];
 

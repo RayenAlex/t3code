@@ -233,6 +233,11 @@ const ThreadProjectRef = Schema.Struct({
 });
 export type ThreadProjectRef = typeof ThreadProjectRef.Type;
 
+const UnifiedPushBinding = Schema.Struct({
+  environmentId: EnvironmentId,
+  deviceId: Schema.String,
+});
+
 const NavigationTabSchema = Schema.Literals(NAVIGATION_TAB_ORDER);
 
 const ThreadRowLayoutSchema = Schema.Record(Schema.String, Schema.Array(Schema.String));
@@ -316,6 +321,10 @@ const Preferences = Schema.Struct({
   openThreadsAtLastUserMessage: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
+  /** The environment whose agents alert this phone through UnifiedPush; `null` until one is chosen. */
+  unifiedPushEnvironmentId: Schema.NullOr(EnvironmentId),
+  /** The UnifiedPush registration last synced to a server; the endpoint and secret stay native. */
+  unifiedPushBinding: Schema.NullOr(UnifiedPushBinding),
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -378,6 +387,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
+  unifiedPushEnvironmentId: null,
+  unifiedPushBinding: null,
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -653,7 +664,100 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.usageLimitsShowUsed,
       DEFAULT_PREFERENCES.usageLimitsShowUsed,
     ),
+    unifiedPushEnvironmentId: nullableFieldOr(
+      EnvironmentId,
+      record.unifiedPushEnvironmentId,
+      DEFAULT_PREFERENCES.unifiedPushEnvironmentId,
+    ),
+    unifiedPushBinding: nullableFieldOr(
+      UnifiedPushBinding,
+      record.unifiedPushBinding,
+      DEFAULT_PREFERENCES.unifiedPushBinding,
+    ),
   };
 }
 
 export const encodePreferences = (preferences: Preferences): string => encodeJson(preferences);
+
+export type PreferencesUpdate = (current: Preferences) => Preferences;
+
+export interface PreferencesFile {
+  /** What is saved, or `undefined` while nothing is; throws when it cannot be read. */
+  readonly read: () => string | undefined;
+  readonly write: (contents: string) => Promise<void>;
+}
+
+export interface PreferencesStore {
+  /** Reads the saved file once. `false` means it could not be read, so a later call reads again. */
+  readonly load: () => boolean;
+  readonly isLoaded: () => boolean;
+  readonly read: () => Preferences;
+  /**
+   * Saves one at a time, in call order. A patch applies to memory at once and is written in turn. An
+   * update sees the preferences as they are when its turn comes, applies only once its write has
+   * landed, and keeps any patch applied from when it ran until its write landed. Nothing is written
+   * while the file could not be read.
+   */
+  readonly save: (update: Partial<Preferences> | PreferencesUpdate) => Promise<void>;
+}
+
+export function createPreferencesStore(options: {
+  readonly file: PreferencesFile;
+  readonly onChange: (next: Preferences) => void;
+}): PreferencesStore {
+  let current = DEFAULT_PREFERENCES;
+  let loaded = false;
+  let writes: Promise<void> = Promise.resolve();
+  // Patches applied from when an update runs until its write lands; the update lays them over it.
+  let patchesWhileWriting: Array<Partial<Preferences>> | null = null;
+  const commit = (next: Preferences): void => {
+    current = next;
+    options.onChange(next);
+  };
+  const load = (): boolean => {
+    if (loaded) return true;
+    let raw: string | undefined;
+    try {
+      raw = options.file.read();
+    } catch {
+      return false;
+    }
+    loaded = true;
+    commit(raw === undefined ? DEFAULT_PREFERENCES : decodePreferences(raw));
+    return true;
+  };
+  const save = (update: Partial<Preferences> | PreferencesUpdate): Promise<void> => {
+    if (!load()) {
+      return Promise.reject(
+        new Error("The saved preferences could not be read, so nothing was saved."),
+      );
+    }
+    const task = writes
+      .catch(() => undefined)
+      .then(async () => {
+        if (typeof update !== "function") {
+          await options.file.write(encodePreferences(current));
+          return;
+        }
+        const patches: Array<Partial<Preferences>> = [];
+        patchesWhileWriting = patches;
+        let next: Preferences;
+        try {
+          next = update(current);
+          await options.file.write(encodePreferences(next));
+        } finally {
+          patchesWhileWriting = null;
+        }
+        const merged: Preferences = Object.assign({}, next, ...patches);
+        commit(merged);
+      });
+    // Out before a patch's synchronous onChange, so a save it starts queues after this one.
+    writes = task.catch(() => undefined);
+    if (typeof update !== "function") {
+      patchesWhileWriting?.push(update);
+      commit({ ...current, ...update });
+    }
+    return task;
+  };
+  return { load, isLoaded: () => loaded, read: () => current, save };
+}

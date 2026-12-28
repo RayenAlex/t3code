@@ -12,11 +12,16 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
+import java.net.URLDecoder
 import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import org.json.JSONObject
 
 class T3AgentActivityDismissReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
@@ -42,6 +47,12 @@ object T3AgentNotifications {
   private const val MAX_MESSAGE_AGE_MS = 10 * 60 * 1000L
   private const val RUNNING_LIFETIME_MS = 2 * 60 * 60 * 1000L
   private const val MAX_LIFETIME_MS = 24 * 60 * 60 * 1000L
+  private const val MAX_UNIFIED_PUSH_BYTES = 4096
+  private const val MAX_ALERT_ID_LENGTH = 128
+  private const val MAX_ALERT_TITLE_LENGTH = 120
+  private const val MAX_ALERT_BODY_LENGTH = 608
+  private const val UNIFIED_PUSH_SIGNATURE_LENGTH = 64
+  private const val UNIFIED_PUSH_PREFIX = "t3-up-v1."
 
   @Synchronized
   fun configure(
@@ -81,6 +92,12 @@ object T3AgentNotifications {
         it.tag?.startsWith(ALERT_THREAD_TAG) == true ||
         it.tag?.startsWith("$ALERT_TAG-summary:") == true
     }.forEach { manager.cancel(it.tag, it.id) }
+  }
+
+  /** Whether the user silenced the channel agent alerts are posted to. */
+  internal fun alertsBlocked(context: Context): Boolean {
+    val channel = manager(context).getNotificationChannel(ALERT_CHANNEL) ?: return false
+    return channel.importance == NotificationManager.IMPORTANCE_NONE
   }
 
   @Volatile private var threadOnScreen: String? = null
@@ -141,6 +158,104 @@ object T3AgentNotifications {
       val alerted = showAlert(context, prefs, scheme, data)
       updateActivity(context, prefs, data, updatedAt, alerted)
     }
+  }
+
+  /**
+   * A UnifiedPush message, verified against this device's secret before anything is read from it. The
+   * connector can call this in a process it just created, so it never waits for JS or the network.
+   */
+  @Synchronized
+  fun receiveUnifiedPush(context: Context, raw: ByteArray) {
+    if (raw.isEmpty() || raw.size > MAX_UNIFIED_PUSH_BYTES) return
+    val identity = T3UnifiedPush.identity(context) ?: return
+    val now = System.currentTimeMillis()
+    val data = try {
+      val outer = JSONObject(String(raw, Charsets.UTF_8))
+      if (outer.optString("up") != "1") return
+      val payload = outer.optString("payload")
+      val signature = outer.optString("signature")
+      if (payload.isEmpty() || !isLowerHex(signature, UNIFIED_PUSH_SIGNATURE_LENGTH)) return
+      if (!verifyUnifiedPushSignature(payload, signature, identity.secret)) return
+      val decoded = decodeUnifiedPushPayload(payload) ?: return
+      if (!isAcceptableUnifiedPushAlert(decoded, identity, now)) return
+      decoded
+    } catch (_: Throwable) {
+      return
+    }
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+    channels(context)
+    showAlert(context, context.getSharedPreferences(STORE, Context.MODE_PRIVATE), identity.scheme, data)
+    T3UnifiedPush.markReceived(context, now)
+  }
+
+  fun verifyUnifiedPushSignature(payload: String, signature: String, secretHex: String): Boolean {
+    val expected = runCatching { hmacSha256Hex(UNIFIED_PUSH_PREFIX + payload, secretHex) }
+      .getOrNull() ?: return false
+    return MessageDigest.isEqual(
+      expected.toByteArray(Charsets.US_ASCII),
+      signature.toByteArray(Charsets.US_ASCII),
+    )
+  }
+
+  private fun hmacSha256Hex(text: String, secretHex: String): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(hexToBytes(secretHex), "HmacSHA256"))
+    return mac.doFinal(text.toByteArray(Charsets.US_ASCII)).joinToString("") { "%02x".format(it) }
+  }
+
+  private fun hexToBytes(hex: String): ByteArray = ByteArray(hex.length / 2) { index ->
+    (Character.digit(hex[index * 2], 16) shl 4 or Character.digit(hex[index * 2 + 1], 16)).toByte()
+  }
+
+  private fun isLowerHex(value: String, length: Int): Boolean =
+    value.length == length && value.all { it in '0'..'9' || it in 'a'..'f' }
+
+  private fun decodeUnifiedPushPayload(payload: String): Map<String, String>? {
+    return try {
+      val json = JSONObject(
+        String(Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8),
+      )
+      val data = HashMap<String, String>()
+      for (key in json.keys()) {
+        data[key] = json.get(key) as? String ?: return null
+      }
+      data
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  private fun isAcceptableUnifiedPushAlert(
+    data: Map<String, String>,
+    identity: T3UnifiedPush.Identity,
+    now: Long,
+  ): Boolean {
+    if (data["t3_kind"] != "agent_activity") return false
+    if (data["device_id"] != identity.deviceId) return false
+    if (data["environment_id"] != identity.environmentId) return false
+    val updatedAt = data["updated_at"]?.toLongOrNull() ?: return false
+    if (kotlin.math.abs(now - updatedAt) > MAX_MESSAGE_AGE_MS) return false
+    if (!isPlainAlertText(data["alert_id"], MAX_ALERT_ID_LENGTH)) return false
+    if (!isPlainAlertText(data["alert_title"], MAX_ALERT_TITLE_LENGTH)) return false
+    if (!isPlainAlertText(data["alert_body"], MAX_ALERT_BODY_LENGTH)) return false
+    if (data.containsKey("alert_group") && !isPlainAlertText(data["alert_group"], MAX_ALERT_ID_LENGTH)) {
+      return false
+    }
+    return isAcceptableUnifiedPushPath(data["alert_path"], identity.environmentId, data["test"] == "1")
+  }
+
+  private fun isPlainAlertText(value: String?, maxLength: Int): Boolean =
+    value !== null && value.isNotEmpty() && value.codePointCount(0, value.length) <= maxLength &&
+      value.none { it == '\n' || it == '\r' || it.code < 0x20 || it.code == 0x7f }
+
+  private fun isAcceptableUnifiedPushPath(path: String?, environmentId: String, test: Boolean): Boolean {
+    if (path.isNullOrEmpty()) return false
+    if (path.any { it == '?' || it == '#' || it.code < 0x20 || it.code == 0x7f }) return false
+    if (test) return path == "/"
+    val segments = path.split('/')
+    if (segments.size != 4 || segments[0].isNotEmpty() || segments[1] != "threads") return false
+    if (segments[2].isEmpty() || segments[3].isEmpty()) return false
+    return runCatching { URLDecoder.decode(segments[2], "UTF-8") == environmentId }.getOrDefault(false)
   }
 
   private fun userHash(userId: String, deviceId: String): String =

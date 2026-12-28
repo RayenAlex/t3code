@@ -21,6 +21,7 @@ import { markStartupPhase } from "../../platform/startupTrace.ts";
 import { loadPreferences, readPreferences } from "../../state/preferences.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { serverEnvironment } from "../../state/server.ts";
+import { appUrlScheme } from "./unifiedPushRegistration.ts";
 import {
   AGENT_ACTIVITY_WIDGET_STALE_AFTER_MS,
   agentActivityText,
@@ -128,10 +129,6 @@ function readPushToken(): Promise<string | null> {
 
 function isLiveActivitiesEnabled(): boolean {
   return liveActivitiesOverride ?? readPreferences().liveActivitiesEnabled !== false;
-}
-
-function appUrlScheme(bundleId: string): string {
-  return bundleId.endsWith(".dev") ? "t3nitro-dev" : "t3nitro";
 }
 
 /** Resolves false only when the relay rejected this registration. */

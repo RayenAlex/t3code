@@ -10,5 +10,13 @@
     </service>
     <receiver android:name=".AgentActivityDismissReceiver" android:exported="false" />
     <receiver android:name=".AgentActivityExpiryReceiver" android:exported="false" />
+    <service
+      android:name="expo.modules.t3agentnotifications.T3UnifiedPushService"
+      android:exported="false"
+    >
+      <intent-filter>
+        <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+      </intent-filter>
+    </service>
   </application>
 </manifest>

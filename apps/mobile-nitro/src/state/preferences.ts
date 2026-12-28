@@ -6,10 +6,10 @@ import { applyLanguage } from "../i18n/messages.ts";
 import { t3Platform } from "../platform/native.ts";
 import { applyLoadedConnectionTraces, setConnectionTracesEnabled } from "./connectionTraces.ts";
 import {
-  decodePreferences,
+  createPreferencesStore,
   DEFAULT_PREFERENCES,
-  encodePreferences,
   type Preferences,
+  type PreferencesUpdate,
 } from "./preferences.logic.ts";
 import { appAtomRegistry } from "./registry.ts";
 
@@ -29,6 +29,14 @@ export const preferencesLoadedAtom = Atom.make(false).pipe(
   Atom.withLabel("nitro:preferences-loaded"),
 );
 
+const store = createPreferencesStore({
+  file: {
+    read: () => t3Platform().readCacheFileSync(PREFERENCES_FILE),
+    write: (contents) => t3Platform().writeCacheFile(PREFERENCES_FILE, contents),
+  },
+  onChange: (next) => appAtomRegistry.set(preferencesAtom, next),
+});
+
 /** The device's languages in preference order, for the "system" language setting. */
 function systemLocales(): ReadonlyArray<string> {
   const locales: string[] = [];
@@ -42,46 +50,46 @@ function systemLocales(): ReadonlyArray<string> {
   return locales;
 }
 
-let loaded = false;
-let writes: Promise<void> = Promise.resolve();
+let applied = false;
 
 /**
  * Reads the saved preferences and applies the theme, once, before the app module loads. The
  * file is small and read synchronously, so the first render already has the saved shelves,
- * filters and theme, and nothing can save a preference before they are read.
+ * filters and theme, and nothing can save a preference before they are read. A read that fails
+ * leaves them unloaded, so the next load or save reads the file again.
  */
 export function loadPreferences(): void {
-  if (loaded) return;
-  loaded = true;
-  let raw: string | undefined;
-  try {
-    raw = t3Platform().readCacheFileSync(PREFERENCES_FILE);
-  } catch {
-    raw = undefined;
-  }
-  const preferences = raw === undefined ? DEFAULT_PREFERENCES : decodePreferences(raw);
-  if (preferences !== DEFAULT_PREFERENCES) appAtomRegistry.set(preferencesAtom, preferences);
+  if (applied || !store.load()) return;
+  applied = true;
+  const preferences = store.read();
   Appearance.setColorScheme(preferences.theme);
   applyLoadedConnectionTraces(preferences.connectionTracesEnabled);
   void applyLanguage(preferences.language, systemLocales());
   appAtomRegistry.set(preferencesLoadedAtom, true);
 }
 
-export function readPreferences(): Preferences {
-  return appAtomRegistry.get(preferencesAtom);
+export function preferencesAreLoaded(): boolean {
+  return store.isLoaded();
 }
 
-/** Applies `patch` now and writes the file after any earlier save. */
-export function savePreferences(patch: Partial<Preferences>): Promise<void> {
-  const next = { ...readPreferences(), ...patch };
-  appAtomRegistry.set(preferencesAtom, next);
-  if (patch.theme !== undefined) Appearance.setColorScheme(patch.theme);
-  if (patch.language !== undefined) void applyLanguage(patch.language, systemLocales());
-  if (patch.connectionTracesEnabled !== undefined) {
-    setConnectionTracesEnabled(patch.connectionTracesEnabled);
+export function readPreferences(): Preferences {
+  return store.read();
+}
+
+/**
+ * A patch applies now and is written after any earlier save. An update sees the preferences as
+ * they are when its turn comes, and applies only once its write has landed. Nothing is saved
+ * while the file could not be read.
+ */
+export function savePreferences(update: Partial<Preferences> | PreferencesUpdate): Promise<void> {
+  loadPreferences();
+  const saving = store.save(update);
+  if (typeof update !== "function" && store.isLoaded()) {
+    if (update.theme !== undefined) Appearance.setColorScheme(update.theme);
+    if (update.language !== undefined) void applyLanguage(update.language, systemLocales());
+    if (update.connectionTracesEnabled !== undefined) {
+      setConnectionTracesEnabled(update.connectionTracesEnabled);
+    }
   }
-  writes = writes
-    .catch(() => undefined)
-    .then(() => t3Platform().writeCacheFile(PREFERENCES_FILE, encodePreferences(next)));
-  return writes;
+  return saving;
 }

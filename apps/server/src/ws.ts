@@ -401,6 +401,7 @@ import {
 import { makeProjectMemoryWsHandlers } from "./fork/wsMemoryHandlers.ts";
 import { makeGitForkWsHandlers } from "./fork/wsGitForkHandlers.ts";
 import { makePartnerWsHandlers } from "./fork/wsPartnerHandlers.ts";
+import { makeUnifiedPushWsHandlers } from "./fork/wsUnifiedPushHandlers.ts";
 
 export {
   deriveConnectionSecurityContext,
@@ -3868,6 +3869,7 @@ export const layerWsRpc = (
           serverCommandId,
         });
         const partnerHandlers = yield* makePartnerWsHandlers;
+        const unifiedPushHandlers = yield* makeUnifiedPushWsHandlers({ currentSession });
         const handlers = RemainingWsRpcGroup.of({
           [WS_METHODS.issuesList]: (input) => issues.list(input),
           [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
@@ -5452,6 +5454,7 @@ export const layerWsRpc = (
             ),
           ...projectMemoryHandlers,
           ...partnerHandlers,
+          ...unifiedPushHandlers,
         });
         const splitHandlers: Pick<typeof handlers, SplitWsRpc["_tag"]> = handlers;
         const otherHandlers: Pick<typeof handlers, Exclude<RemainingWsRpc, SplitWsRpc>["_tag"]> =

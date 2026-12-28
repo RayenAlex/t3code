@@ -169,10 +169,7 @@ class HybridT3Platform : HybridT3PlatformSpec() {
   }
 
   override fun readCacheFile(path: String): Promise<String?> =
-    Promise.async {
-      val file = cacheFile(path)
-      if (!file.isFile) null else readText(file)
-    }
+    Promise.async { existingCacheFile(cacheFile(path))?.let { readText(it) } }
 
   override fun writeCacheFile(path: String, contents: String): Promise<Unit> =
     writeCacheData(path) { it.writeText(contents, Charsets.UTF_8) }
@@ -211,7 +208,7 @@ class HybridT3Platform : HybridT3PlatformSpec() {
     }
 
   override fun readCacheFileSync(path: String): String? =
-    runCatching { cacheFile(path).takeIf(File::isFile)?.readText(Charsets.UTF_8) }.getOrNull()
+    existingCacheFile(cacheFile(path))?.readText(Charsets.UTF_8)
 
   override fun copyCacheFile(path: String, destination: String): Promise<String> =
     Promise.async {
@@ -589,6 +586,31 @@ class HybridT3Platform : HybridT3PlatformSpec() {
   override fun openAndroidLiveUpdateSettings(): Boolean =
     T3AgentNotifications.openLiveUpdateSettings(AndroidHost.context)
 
+  override fun getUnifiedPushState(): Promise<String> =
+    Promise.resolved(T3UnifiedPush.snapshot(AndroidHost.context.applicationContext))
+
+  override fun enableUnifiedPush(
+    scheme: String,
+    environmentId: String,
+    distributorPackage: String,
+  ): Promise<String> =
+    Promise.async {
+      T3UnifiedPush.enable(AndroidHost.context.applicationContext, scheme, environmentId, distributorPackage)
+    }
+
+  override fun disableUnifiedPush(): Promise<String> =
+    Promise.async { T3UnifiedPush.disable(AndroidHost.context.applicationContext) }
+
+  override fun refreshUnifiedPush(): Promise<String> =
+    Promise.async { T3UnifiedPush.refresh(AndroidHost.context.applicationContext) }
+
+  override fun getUnifiedPushDistributors(): Promise<Array<String>> =
+    Promise.async { T3UnifiedPush.distributors(AndroidHost.context.applicationContext).toTypedArray() }
+
+  override fun setUnifiedPushStateListener(listener: Callback<() -> Unit>?) {
+    T3UnifiedPush.setListener(listener)
+  }
+
   override fun getIncomingSharePayloads(): Array<IncomingSharePayload> =
     T3AndroidIncomingShareStore.getPayloads(AndroidHost.context)
 
@@ -768,6 +790,16 @@ class HybridT3Platform : HybridT3PlatformSpec() {
 
     override fun constructor() = HybridT3Platform()
   }
+}
+
+/**
+ * A cache path that must hold a file. `null` means nothing is saved there yet; a path that is
+ * something else is an error, so a read that fails is never taken for a first launch.
+ */
+internal fun existingCacheFile(file: File): File? {
+  if (!file.exists()) return null
+  if (!file.isFile) throw IOException("Cache path is not a file: $file")
+  return file
 }
 
 private object AndroidStartupPrefetch {

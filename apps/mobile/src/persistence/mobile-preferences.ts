@@ -23,6 +23,7 @@ import {
   HostPressureDismissal,
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
+import type { UnifiedPushBinding } from "@t3tools/client-runtime/state/server";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
@@ -218,6 +219,10 @@ export interface Preferences {
   readonly workspaceSelections?: WorkspaceSelections;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
   readonly issueSavedViews?: ReadonlyArray<IssueSavedView>;
+  /** The server environment whose agent alerts arrive over UnifiedPush; null until one is chosen. */
+  readonly unifiedPushEnvironmentId?: EnvironmentId | null;
+  /** The registration the server last confirmed. The endpoint and secret stay in native storage. */
+  readonly unifiedPushBinding?: UnifiedPushBinding | null;
 }
 
 export class MobilePreferencesLoadError extends Schema.TaggedError<MobilePreferencesLoadError>()(
@@ -239,6 +244,9 @@ export class MobilePreferencesSaveError extends Schema.TaggedError<MobilePrefere
 }
 
 const isMobilePreferencesSaveError = Schema.is(MobilePreferencesSaveError);
+const isUnifiedPushBinding = Schema.is(
+  Schema.Struct({ environmentId: EnvironmentId, deviceId: Schema.String }),
+);
 
 interface PreferencesFallback {
   readonly payload: string;
@@ -334,6 +342,8 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     workspaceSelections?: WorkspaceSelections;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
     issueSavedViews?: ReadonlyArray<IssueSavedView>;
+    unifiedPushEnvironmentId?: EnvironmentId | null;
+    unifiedPushBinding?: UnifiedPushBinding | null;
   } = {};
 
   if (isReadAloudSettings(parsed.readAloud)) preferences.readAloud = parsed.readAloud;
@@ -599,6 +609,11 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (Array.isArray(parsed.issueSavedViews)) {
     preferences.issueSavedViews = parsed.issueSavedViews.filter(isIssueSavedView);
   }
+  preferences.unifiedPushEnvironmentId =
+    typeof parsed.unifiedPushEnvironmentId === "string" ? parsed.unifiedPushEnvironmentId : null;
+  preferences.unifiedPushBinding = isUnifiedPushBinding(parsed.unifiedPushBinding)
+    ? parsed.unifiedPushBinding
+    : null;
   return preferences;
 }
 

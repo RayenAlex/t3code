@@ -30,6 +30,11 @@ import { useAuth } from "@clerk/expo";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { subscribeMovedThreadDrafts } from "@t3tools/client-runtime/state/peerLinks";
 import { environmentCatalog } from "./connection/catalog";
+import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
+import { connectedEnvironmentIdsAtom } from "./state/presentation";
+import { mobilePreferencesAtom, saveMobilePreferences } from "./state/preferences";
+import { serverEnvironment } from "./state/server";
 import { AccountSheetHost } from "./features/layout/account-presentation";
 import { CloudAuthProvider } from "./features/cloud/CloudAuthProvider";
 import { prepareNativeShowcaseCapture } from "./features/showcase/nativeShowcaseScene";
@@ -43,6 +48,8 @@ import {
   installAgentNotificationNavigation,
   setAgentNotificationPathname,
 } from "./features/agent-awareness/notificationNavigation";
+import { androidUnifiedPushBridge } from "./features/agent-awareness/androidNotifications";
+import { startUnifiedPushSync } from "./features/agent-awareness/unifiedPushRegistration";
 import {
   installAppShortcuts,
   republishAppShortcuts,
@@ -267,6 +274,36 @@ function installForegroundReturns(): () => void {
   return () => subscription.remove();
 }
 
+/** Wires the native UnifiedPush registration to the servers; the sync itself is platform-free. */
+function installUnifiedPushSync(): () => void {
+  if (Platform.OS !== "android") return () => undefined;
+  const session = startUnifiedPushSync({
+    bridge: androidUnifiedPushBridge,
+    registry: appAtomRegistry,
+    register: serverEnvironment.unifiedPushRegister,
+    unregister: serverEnvironment.unifiedPushUnregister,
+    sources: { preferencesAtom: mobilePreferencesAtom, connectedEnvironmentIdsAtom },
+    saveBinding: async (unifiedPushBinding) => {
+      const result = await runAtomCommand(appAtomRegistry, saveMobilePreferences, {
+        unifiedPushBinding,
+      });
+      // A save that failed leaves the server ahead of this device; the sync must hear of it.
+      if (AsyncResult.isFailure(result)) {
+        throw new Error("The UnifiedPush registration could not be saved on this device.", {
+          cause: squashAtomCommandFailure(result),
+        });
+      }
+    },
+    subscribeForeground: (onActive) => {
+      const subscription = AppState.addEventListener("change", (state) => {
+        if (state === "active") onActive();
+      });
+      return () => subscription.remove();
+    },
+  });
+  return session.dispose;
+}
+
 const appServiceDisposers = [
   installUiRuntimeMemoryWarningGc(),
   installForegroundReturns(),
@@ -294,6 +331,7 @@ const appServiceDisposers = [
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
   installAgentNotificationNavigation(linkToAppPath),
+  installUnifiedPushSync(),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),
   installStoreUpdateChecks(),

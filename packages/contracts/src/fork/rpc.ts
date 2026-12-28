@@ -60,6 +60,12 @@ import {
   ProjectMemorySummary,
 } from "../projectMemory.ts";
 import {
+  UnifiedPushDeviceInput,
+  UnifiedPushError,
+  UnifiedPushRegisterInput,
+  UnifiedPushStatus,
+} from "../unifiedPush.ts";
+import {
   WorkflowInterjectSignalInput,
   WorkflowInterjectSignalResult,
   WorkflowRequestError,
@@ -74,6 +80,10 @@ import {
 } from "../workflow.ts";
 
 export const FORK_WS_METHODS = {
+  unifiedPushRegister: "unifiedPush.register",
+  unifiedPushUnregister: "unifiedPush.unregister",
+  unifiedPushStatus: "unifiedPush.status",
+  unifiedPushTest: "unifiedPush.test",
   projectMemoryGetSummary: "projectMemory.getSummary",
   projectMemoryListEntries: "projectMemory.listEntries",
   projectMemoryGetFrozenSnapshot: "projectMemory.getFrozenSnapshot",
@@ -279,7 +289,37 @@ const WsProjectMemorySubscribeEventsRpc = Rpc.make(FORK_WS_METHODS.projectMemory
   stream: true,
 });
 
+const UnifiedPushRpcError = Schema.Union([UnifiedPushError, EnvironmentAuthorizationError]);
+
+const WsUnifiedPushRegisterRpc = Rpc.make(FORK_WS_METHODS.unifiedPushRegister, {
+  payload: UnifiedPushRegisterInput,
+  success: UnifiedPushStatus,
+  error: UnifiedPushRpcError,
+});
+
+const WsUnifiedPushUnregisterRpc = Rpc.make(FORK_WS_METHODS.unifiedPushUnregister, {
+  payload: UnifiedPushDeviceInput,
+  success: UnifiedPushStatus,
+  error: UnifiedPushRpcError,
+});
+
+const WsUnifiedPushStatusRpc = Rpc.make(FORK_WS_METHODS.unifiedPushStatus, {
+  payload: UnifiedPushDeviceInput,
+  success: UnifiedPushStatus,
+  error: UnifiedPushRpcError,
+});
+
+const WsUnifiedPushTestRpc = Rpc.make(FORK_WS_METHODS.unifiedPushTest, {
+  payload: UnifiedPushDeviceInput,
+  success: UnifiedPushStatus,
+  error: UnifiedPushRpcError,
+});
+
 export const ForkWsRpcGroup = RpcGroup.make(
+  WsUnifiedPushRegisterRpc,
+  WsUnifiedPushUnregisterRpc,
+  WsUnifiedPushStatusRpc,
+  WsUnifiedPushTestRpc,
   WsServerReadMagpieGlmQuotaRpc,
   WsWorkflowsStartRpc,
   WsWorkflowsSignalRpc,

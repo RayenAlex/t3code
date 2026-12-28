@@ -72,6 +72,14 @@
       </intent-filter>
     </service>
 
+    <service
+      android:name="com.margelo.nitro.app.t3platform.T3UnifiedPushService"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+      </intent-filter>
+    </service>
+
     <receiver
       android:name=".SubscriptionUsageWidgetProvider"
       android:exported="true"

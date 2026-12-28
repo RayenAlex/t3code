@@ -13,6 +13,10 @@ import { ProjectMemoryExportMarkdownInput } from "../projectMemory.ts";
 import { FORK_WS_METHODS } from "./rpc.ts";
 
 export const FORK_CLIENT_GUARDED_RPC_SCOPES = {
+  [FORK_WS_METHODS.unifiedPushRegister]: AuthSettingsWriteScope,
+  [FORK_WS_METHODS.unifiedPushUnregister]: AuthSettingsWriteScope,
+  [FORK_WS_METHODS.unifiedPushStatus]: AuthSettingsWriteScope,
+  [FORK_WS_METHODS.unifiedPushTest]: AuthSettingsWriteScope,
   [FORK_WS_METHODS.serverReadMagpieGlmQuota]: AuthProvidersManageScope,
   [FORK_WS_METHODS.gitPanelApply]: AuthSourceControlWriteScope,
   [FORK_WS_METHODS.gitRemoteAuthResume]: AuthSourceControlWriteScope,

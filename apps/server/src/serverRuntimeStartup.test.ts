@@ -71,6 +71,7 @@ import * as WorktreeSetupTracker from "./project/WorktreeSetupTracker.ts";
 import * as ProviderInstallationGate from "./provider/ProviderInstallationGate.ts";
 import * as ProviderInstanceRegistry from "./provider/ProviderInstanceRegistry.ts";
 import * as AgentAwarenessRelay from "./relay/AgentAwarenessRelay.ts";
+import * as LocalUnifiedPushService from "./relay/LocalUnifiedPushService.ts";
 import { ServerActivation } from "./serverActivation.ts";
 import * as ServerLifecycleEvents from "./serverLifecycleEvents.ts";
 import * as ServerRuntimeStartup from "./serverRuntimeStartup.ts";
@@ -392,6 +393,11 @@ const layerStartupDependencies = (options: {
       Layer.provide(EnvironmentKeys.layer),
       Layer.provide(layerProjectService),
       Layer.provide(layerServerEnvironment),
+      Layer.provide(layerAuth),
+      Layer.provide(layerCoreBase),
+    ),
+    LocalUnifiedPushService.layer.pipe(
+      Layer.provide(layerProjectService),
       Layer.provide(layerAuth),
       Layer.provide(layerCoreBase),
     ),

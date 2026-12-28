@@ -110,6 +110,7 @@ export {
   type ServerConfigSubscriptionOptions,
 } from "./environmentServers.ts";
 export * as EnvironmentServers from "./environmentServers.ts";
+export * from "./unifiedPush.ts";
 
 function mapLifecycleResult<A, E>(
   result: AsyncResult.AsyncResult<EnvironmentServerLifecycleState, E>,
@@ -2297,6 +2298,23 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:guest-share:create",
       tag: WS_METHODS.guestShareCreate,
     }),
+    unifiedPushRegister: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:unified-push:register",
+      tag: WS_METHODS.unifiedPushRegister,
+    }),
+    unifiedPushUnregister: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:unified-push:unregister",
+      tag: WS_METHODS.unifiedPushUnregister,
+    }),
+    unifiedPushStatus: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:unified-push:status",
+      tag: WS_METHODS.unifiedPushStatus,
+    }),
+    unifiedPushTest: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:unified-push:test",
+      tag: WS_METHODS.unifiedPushTest,
+    }),
+
     // Off the config lane: answering a card must not queue behind settings
     // edits. One answer per card at a time.
     answerSecretRequest: createEnvironmentRpcCommand(runtime, {

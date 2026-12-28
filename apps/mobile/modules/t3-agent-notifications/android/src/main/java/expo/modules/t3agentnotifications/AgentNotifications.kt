@@ -11,13 +11,21 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
+import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.google.firebase.messaging.RemoteMessage
 import expo.modules.notifications.service.ExpoFirebaseMessagingService
+import java.io.UnsupportedEncodingException
+import java.net.URLDecoder
+import java.security.GeneralSecurityException
 import java.security.MessageDigest
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import org.json.JSONException
+import org.json.JSONObject
 
 class AgentMessagingService : ExpoFirebaseMessagingService() {
   override fun onMessageReceived(remoteMessage: RemoteMessage) {
@@ -45,7 +53,7 @@ class AgentActivityExpiryReceiver : BroadcastReceiver() {
 object AgentNotifications {
   private const val STORE = "t3-agent-notifications"
   private const val ACTIVITY_CHANNEL = "agent-activity"
-  private const val ALERT_CHANNEL = "agent-alerts"
+  internal const val ALERT_CHANNEL = "agent-alerts"
   private const val ACTIVITY_TAG = "t3-agent-activity"
   private const val ALERT_TAG = "t3-agent-alert"
   private const val ALERT_THREAD_TAG = "$ALERT_TAG-thread:"
@@ -136,6 +144,128 @@ object AgentNotifications {
       val alerted = showAlert(context, prefs, scheme, data)
       updateActivity(context, prefs, data, updatedAt, alerted)
     }
+  }
+
+  internal const val UNIFIED_PUSH_PROTOCOL = "t3-up-v1"
+  private const val MAX_UNIFIED_PUSH_BYTES = 4096
+  private const val MAX_ALERT_ID_LENGTH = 128
+  private const val MAX_ALERT_TITLE_LENGTH = 120
+  private const val MAX_ALERT_BODY_LENGTH = 608
+  private val UNIFIED_PUSH_SIGNATURE = Regex("^[a-f0-9]{64}$")
+
+  /**
+   * A UnifiedPush message, which the server signs with this registration's secret. It shows the
+   * alert only: the ongoing card belongs to the FCM stream that carries the activity fields.
+   */
+  @Synchronized
+  fun receiveUnifiedPush(context: Context, raw: ByteArray) {
+    val identity = T3UnifiedPush.identity(context) ?: return
+    val data = decodeUnifiedPush(raw, identity) ?: return
+    if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+    channels(context)
+    showAlert(
+      context,
+      context.getSharedPreferences(STORE, Context.MODE_PRIVATE),
+      identity.scheme,
+      data
+    )
+    T3UnifiedPush.markReceived(context, System.currentTimeMillis())
+  }
+
+  /** Null for anything unauthenticated, malformed or addressed elsewhere; never throws. */
+  internal fun decodeUnifiedPush(
+    raw: ByteArray,
+    identity: T3UnifiedPush.Identity
+  ): Map<String, String>? {
+    if (raw.isEmpty() || raw.size > MAX_UNIFIED_PUSH_BYTES) return null
+    return try {
+      val outer = JSONObject(String(raw, Charsets.UTF_8))
+      val payload = outer.getString("payload")
+      if (outer.getString("up") != "1" || payload.isEmpty()) return null
+      if (!verifySignature(payload, outer.getString("signature"), identity.secret)) return null
+      val decoded = Base64.decode(payload, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+      val inner = JSONObject(String(decoded, Charsets.UTF_8))
+      val data = mutableMapOf<String, String>()
+      for (key in inner.keys()) {
+        val value = inner.get(key)
+        if (value !is String) return null
+        data[key] = value
+      }
+      data.takeIf { isAcceptableUnifiedPushAlert(it, identity) }
+    } catch (_: JSONException) {
+      null
+    } catch (_: IllegalArgumentException) {
+      null
+    }
+  }
+
+  /** HMAC-SHA256 over `t3-up-v1.` and the payload, keyed by the hex secret; the same on the server. */
+  internal fun verifySignature(payload: String, signature: String, secretHex: String): Boolean {
+    if (!UNIFIED_PUSH_SIGNATURE.matches(signature)) return false
+    return try {
+      val mac = Mac.getInstance("HmacSHA256")
+      mac.init(SecretKeySpec(hexToBytes(secretHex), "HmacSHA256"))
+      val expected = mac.doFinal("$UNIFIED_PUSH_PROTOCOL.$payload".toByteArray(Charsets.US_ASCII))
+        .joinToString("") { "%02x".format(it) }
+      MessageDigest.isEqual(
+        expected.toByteArray(Charsets.US_ASCII),
+        signature.toByteArray(Charsets.US_ASCII)
+      )
+    } catch (_: GeneralSecurityException) {
+      false
+    } catch (_: IllegalArgumentException) {
+      false
+    }
+  }
+
+  internal fun isAcceptableUnifiedPushAlert(
+    data: Map<String, String>,
+    identity: T3UnifiedPush.Identity
+  ): Boolean {
+    if (data["t3_kind"] != "agent_activity") return false
+    if (data["device_id"] != identity.deviceId) return false
+    if (data["environment_id"] != identity.environmentId) return false
+    val updatedAt = data["updated_at"]?.toLongOrNull() ?: return false
+    val now = System.currentTimeMillis()
+    if (updatedAt !in (now - MAX_MESSAGE_AGE_MS)..(now + MAX_MESSAGE_AGE_MS)) return false
+    val alertId = data["alert_id"]
+    if (alertId == null || !isCleanIdentifier(alertId, MAX_ALERT_ID_LENGTH)) return false
+    data["alert_group"]?.let { if (!isCleanIdentifier(it, MAX_ALERT_ID_LENGTH)) return false }
+    if (!isWithinLength(data["alert_title"], MAX_ALERT_TITLE_LENGTH)) return false
+    if (!isWithinLength(data["alert_body"], MAX_ALERT_BODY_LENGTH)) return false
+    return hasValidAlertPath(data["alert_path"], identity.environmentId, data["test"] == "1")
+  }
+
+  /** `/threads/<environment>/<thread>` for this environment; a test message opens the app root. */
+  internal fun hasValidAlertPath(path: String?, environmentId: String, test: Boolean): Boolean {
+    if (path == null || path.isEmpty()) return false
+    if (test) return path == "/"
+    if (path.contains('?') || path.contains('#') || path.any { Character.isISOControl(it) }) {
+      return false
+    }
+    val segments = path.split('/')
+    if (segments.size != 4 || segments[0] != "" || segments[1] != "threads") return false
+    val environment = segments[2]
+    val thread = segments[3]
+    if (environment.isEmpty() || thread.isEmpty()) return false
+    return try {
+      URLDecoder.decode(environment, "UTF-8") == environmentId
+    } catch (_: UnsupportedEncodingException) {
+      false
+    } catch (_: IllegalArgumentException) {
+      false
+    }
+  }
+
+  private fun isCleanIdentifier(value: String, maxLength: Int): Boolean =
+    isWithinLength(value, maxLength) && value.none { Character.isISOControl(it) }
+
+  private fun isWithinLength(value: String?, maxLength: Int): Boolean =
+    value != null && value.isNotEmpty() && value.codePointCount(0, value.length) <= maxLength
+
+  private fun hexToBytes(hex: String): ByteArray {
+    require(hex.length % 2 == 0)
+    return hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
   }
 
   // The relay sends this hash instead of the account id, which FCM would see.

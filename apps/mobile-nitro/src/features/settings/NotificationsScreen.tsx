@@ -30,6 +30,7 @@ import {
   requestNotificationPermission,
 } from "../notifications/pushRegistration.ts";
 import { ActionRow, Note, SettingsPage, ToggleRow } from "./controls.tsx";
+import { UnifiedPushSettingsSection } from "./UnifiedPushSettingsSection.tsx";
 import { openAccount } from "./T3ConnectProfilePage.tsx";
 
 async function alertOpenSettings(title: string, message: string): Promise<void> {
@@ -346,9 +347,16 @@ export function NotificationsScreen() {
       </GroupedSection>
       {!isSignedIn && accountLoaded ? (
         <Note>
-          {m(msg`Sign in to ${{ product: "T3 Connect" }} to receive notifications on this device.`)}
+          {isAndroid
+            ? m(
+                msg`Device Notifications need ${{ product: "T3 Connect" }}. UnifiedPush below works without it.`,
+              )
+            : m(
+                msg`Sign in to ${{ product: "T3 Connect" }} to receive notifications on this device.`,
+              )}
         </Note>
       ) : null}
+      <UnifiedPushSettingsSection />
     </SettingsPage>
   );
 }

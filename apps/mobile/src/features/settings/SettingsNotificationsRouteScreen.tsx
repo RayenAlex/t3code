@@ -63,6 +63,7 @@ import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { SettingsScreen } from "./components/SettingsScreen";
+import { UnifiedPushSettingsSection } from "./UnifiedPushSettingsSection";
 import { resolveAgentAwarenessPlatformPresentation } from "./SettingsRouteScreen.logic";
 import { openAccount } from "../layout/account-presentation";
 
@@ -196,9 +197,13 @@ export function SettingsNotificationsRouteScreen() {
           contentInsetAdjustmentBehavior="automatic"
           contentContainerClassName="px-5 pt-4"
         >
-          <Text className="text-base text-foreground-muted">
-            {gt`Notifications require ${{ product: "T3 Connect" }} in this app build.`}
-          </Text>
+          {Platform.OS === "android" ? (
+            <UnifiedPushSettingsSection />
+          ) : (
+            <Text className="text-base text-foreground-muted">
+              {gt`Notifications require ${{ product: "T3 Connect" }} in this app build.`}
+            </Text>
+          )}
         </ScrollView>
       </SettingsScreen>
     );
@@ -653,6 +658,7 @@ function ConfiguredSettingsNotificationsRouteScreen() {
             />
           ) : null}
         </SettingsSection>
+        <UnifiedPushSettingsSection />
       </ScrollView>
     </SettingsScreen>
   );
