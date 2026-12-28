@@ -38,6 +38,7 @@ const UNSUPPORTED: UnifiedPushNativeState = {
   error: "unsupported",
   revision: 0,
   lastReceivedAt: null,
+  liveUpdates: false,
 };
 
 type Executable = Extract<UnifiedPushSyncAction, { readonly type: "register" | "unregister" }>;
@@ -53,6 +54,7 @@ const nativeState = (overrides: Partial<UnifiedPushNativeState> = {}): UnifiedPu
   error: null,
   revision: 1,
   lastReceivedAt: null,
+  liveUpdates: false,
   ...overrides,
 });
 
@@ -64,6 +66,7 @@ const syncInput = (overrides: Partial<UnifiedPushSyncInput> = {}): UnifiedPushSy
   permittedEnvironmentIds: new Set([ENVIRONMENT_A, ENVIRONMENT_B]),
   lastSyncedRevision: null,
   force: false,
+  serverSupportsLiveUpdates: true,
   ...overrides,
 });
 
@@ -176,6 +179,8 @@ describe("decodeUnifiedPushNativeState", () => {
     const decoded = decodeUnifiedPushNativeState(JSON.stringify(legacy));
 
     expect(decoded).toEqual({ ...nativeState(), environmentId: null });
+    const { liveUpdates: _untouched, ...preLiveUpdates } = nativeState();
+    expect(decodeUnifiedPushNativeState(JSON.stringify(preLiveUpdates)).liveUpdates).toBe(false);
     expect(planUnifiedPushSync(syncInput({ native: decoded }))).toEqual(WAIT_ENVIRONMENT);
     expect(planUnifiedPushSync(syncInput({ native: decoded, force: true }))).toEqual(
       WAIT_ENVIRONMENT,
@@ -198,6 +203,7 @@ describe("decodeUnifiedPushNativeState", () => {
       { revision: "3" },
       { lastReceivedAt: "soon" },
       { secret: 42 },
+      { liveUpdates: "yes" },
     ].map((override) => JSON.stringify({ ...nativeState(), ...override })),
   ])("reads %j as unsupported", (raw) => {
     expect(decodeUnifiedPushNativeState(raw)).toEqual(UNSUPPORTED);
@@ -205,6 +211,47 @@ describe("decodeUnifiedPushNativeState", () => {
 });
 
 describe("planUnifiedPushSync", () => {
+  it("sends liveUpdates only when the phone opts in and the server advertises support", () => {
+    const activitySubscriptionId = "a".repeat(32);
+    const optedIn = syncInput({
+      native: nativeState({ liveUpdates: true, activitySubscriptionId }),
+    });
+    expect(planUnifiedPushSync(optedIn)).toEqual({
+      type: "register",
+      environmentId: ENVIRONMENT_A,
+      input: {
+        deviceId: DEVICE_ID,
+        endpoint: ENDPOINT,
+        secret: SECRET,
+        liveUpdates: true,
+        activitySubscriptionId,
+      },
+      revision: 1,
+    });
+    expect(planUnifiedPushSync({ ...optedIn, serverSupportsLiveUpdates: false })).toEqual(
+      REGISTER_A,
+    );
+    expect(
+      planUnifiedPushSync({
+        ...optedIn,
+        native: nativeState({ liveUpdates: false, activitySubscriptionId }),
+      }),
+    ).toEqual({
+      ...REGISTER_A,
+      input: { deviceId: DEVICE_ID, endpoint: ENDPOINT, secret: SECRET, activitySubscriptionId },
+    });
+    const synced: UnifiedPushSyncInput = {
+      ...optedIn,
+      previousBinding: BINDING_A,
+      lastSyncedRevision: optedIn.native.revision,
+      lastSyncedLiveUpdates: false,
+    };
+    expect(planUnifiedPushSync(synced)).toEqual(planUnifiedPushSync(optedIn));
+    expect(planUnifiedPushSync({ ...synced, lastSyncedLiveUpdates: true })).toEqual({
+      type: "none",
+    });
+  });
+
   it("registers the selected environment only and leaves its input untouched", () => {
     const native = Object.freeze(nativeState({ environmentId: ENVIRONMENT_B }));
     const input = Object.freeze(syncInput({ targetEnvironmentId: ENVIRONMENT_B, native }));

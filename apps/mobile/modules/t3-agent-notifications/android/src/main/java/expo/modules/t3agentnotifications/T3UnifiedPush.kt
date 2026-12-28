@@ -71,6 +71,8 @@ object T3UnifiedPush {
   private const val ERROR = "error"
   private const val REVISION = "revision"
   private const val LAST_RECEIVED_AT = "lastReceivedAt"
+  internal const val LIVE_UPDATES = "liveUpdates"
+  private const val ACTIVITY_SUBSCRIPTION_ID = "activitySubscriptionId"
 
   @Volatile internal var connector: UnifiedPushConnector = SdkUnifiedPushConnector
   private val listeners = CopyOnWriteArrayList<() -> Unit>()
@@ -103,6 +105,7 @@ object T3UnifiedPush {
     }
     val distributor = chooseDistributor(context, distributorPackage)
       ?: return fail(context, prefs, ERROR_NO_DISTRIBUTOR)
+    AgentNotifications.clearUnifiedPushDeliveryState(context)
     val revision = prefs.getLong(REVISION, 0)
     prefs.edit()
       .putBoolean(ENABLED, true)
@@ -134,6 +137,7 @@ object T3UnifiedPush {
       .remove(ERROR)
       .putLong(REVISION, prefs.getLong(REVISION, 0) + 1)
       .apply()
+    AgentNotifications.clearUnifiedPushDeliveryState(context)
     try {
       connector.unregister(context)
     } catch (error: Exception) {
@@ -183,7 +187,12 @@ object T3UnifiedPush {
     if (endpoint.temporary) {
       editor.putString(PHASE, PHASE_TEMPORARILY_UNAVAILABLE)
     } else {
-      val changed = prefs.getString(ENDPOINT, null) != endpoint.url
+      val previousEndpoint = prefs.getString(ENDPOINT, null)
+      val changed = previousEndpoint != endpoint.url
+      if (changed && previousEndpoint != null) {
+        editor.putString(SECRET, randomHex(32))
+        AgentNotifications.clearUnifiedPushDeliveryState(context)
+      }
       editor.putString(ENDPOINT, endpoint.url).putString(PHASE, PHASE_READY)
       if (changed) editor.putLong(REVISION, prefs.getLong(REVISION, 0) + 1)
     }
@@ -212,6 +221,7 @@ object T3UnifiedPush {
       .remove(ERROR)
       .putLong(REVISION, prefs.getLong(REVISION, 0) + 1)
       .apply()
+    AgentNotifications.clearUnifiedPushDeliveryState(context)
     notifyChanged()
   }
 
@@ -221,6 +231,36 @@ object T3UnifiedPush {
     if (!isEnabledForRegistration(prefs)) return
     prefs.edit().putString(PHASE, PHASE_TEMPORARILY_UNAVAILABLE).remove(ERROR).apply()
     notifyChanged()
+  }
+
+  /**
+   * Opts this device in or out of Live Updates over UnifiedPush. Turning it off cancels the card at
+   * once and bumps the revision so the server learns of the change; turning it on bumps the revision
+   * so the sync registers with `liveUpdates: true` and the server sends the current card.
+   */
+  @Synchronized
+  fun setLiveUpdates(context: Context, enabled: Boolean): String {
+    val prefs = preferences(context)
+    if (prefs.contains(ACTIVITY_SUBSCRIPTION_ID) && prefs.getBoolean(LIVE_UPDATES, false) == enabled) {
+      return encode(context, prefs)
+    }
+    prefs.edit()
+      .putBoolean(LIVE_UPDATES, enabled)
+      .putString(ACTIVITY_SUBSCRIPTION_ID, randomHex(16))
+      .putLong(REVISION, prefs.getLong(REVISION, 0) + 1)
+      .apply()
+    if (!enabled) {
+      AgentNotifications.cancelUnifiedPushCard(context)
+    } else {
+      AgentNotifications.armUnifiedPushCard(context)
+    }
+    notifyChanged()
+    return encode(context, prefs)
+  }
+
+  internal fun isLiveUpdatesEnabled(context: Context): Boolean {
+    val prefs = preferences(context)
+    return prefs.getBoolean(ENABLED, false) && prefs.getBoolean(LIVE_UPDATES, false)
   }
 
   /** Records a delivery. It changes nothing the server needs, so no change event follows. */
@@ -233,7 +273,8 @@ object T3UnifiedPush {
     val secret: String,
     val deviceId: String,
     val environmentId: String,
-    val scheme: String
+    val scheme: String,
+    val activitySubscriptionId: String? = null
   )
 
   /** What a message must be signed and addressed with; null unless a registration is live. */
@@ -241,11 +282,13 @@ object T3UnifiedPush {
   internal fun identity(context: Context): Identity? {
     val prefs = preferences(context)
     if (!prefs.getBoolean(ENABLED, false)) return null
+    if (prefs.getString(ENDPOINT, null) == null) return null
     return Identity(
       secret = prefs.getString(SECRET, null) ?: return null,
       deviceId = prefs.getString(DEVICE_ID, null) ?: return null,
       environmentId = prefs.getString(ENVIRONMENT_ID, null) ?: return null,
-      scheme = prefs.getString(SCHEME, null) ?: "t3code"
+      scheme = prefs.getString(SCHEME, null) ?: "t3code",
+      activitySubscriptionId = prefs.getString(ACTIVITY_SUBSCRIPTION_ID, null)
     )
   }
 
@@ -281,6 +324,7 @@ object T3UnifiedPush {
       .remove(SECRET)
       .remove(ENDPOINT)
       .apply()
+    AgentNotifications.clearUnifiedPushDeliveryState(context)
     notifyChanged()
     return encode(context, prefs)
   }
@@ -317,6 +361,10 @@ object T3UnifiedPush {
       LAST_RECEIVED_AT,
       if (prefs.contains(LAST_RECEIVED_AT)) prefs.getLong(LAST_RECEIVED_AT, 0) else JSONObject.NULL
     )
+    .put(LIVE_UPDATES, prefs.getBoolean(LIVE_UPDATES, false))
+    .apply {
+      prefs.getString(ACTIVITY_SUBSCRIPTION_ID, null)?.let { put(ACTIVITY_SUBSCRIPTION_ID, it) }
+    }
     .toString()
 
   private fun alertChannelMuted(context: Context, prefs: SharedPreferences): Boolean =

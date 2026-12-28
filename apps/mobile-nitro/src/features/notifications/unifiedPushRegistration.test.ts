@@ -52,6 +52,7 @@ const disabledState: UnifiedPushNativeState = {
   error: null,
   revision: 0,
   lastReceivedAt: null,
+  liveUpdates: false,
 };
 const readyFor = (
   environmentId: string,
@@ -68,6 +69,7 @@ const readyFor = (
   error: null,
   revision,
   lastReceivedAt: null,
+  liveUpdates: false,
 });
 
 /** The connector's behaviour: enabling starts a registration for one environment with a new secret. */
@@ -100,6 +102,7 @@ class FakeNativeHost implements UnifiedPushNativeHost {
       error: null,
       revision: this.state.revision + 1,
       lastReceivedAt: null,
+      liveUpdates: false,
     };
     this.emit();
     return Promise.resolve(JSON.stringify(this.state));
@@ -266,6 +269,7 @@ function makeHarness(
     native: bridge,
     registration: app.registration,
     connectedEnvironmentIds: () => connected,
+    serverSupportsLiveUpdates: () => false,
     hasSettingsWrite: (environmentId) => writable.includes(environmentId),
     register: async (environmentId, payload) => {
       rpcs.push(`register:${environmentId}`);
@@ -444,6 +448,8 @@ describe("UnifiedPush driver", () => {
       connectedEnvironmentIds: new Set([ENV_A, ENV_B, ENV_C]),
       permittedEnvironmentIds: new Set([ENV_B]),
       lastSyncedRevision: null,
+      lastSyncedLiveUpdates: false,
+      serverSupportsLiveUpdates: false,
       force: true,
     });
   });

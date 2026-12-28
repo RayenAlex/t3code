@@ -31,10 +31,12 @@ import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { subscribeMovedThreadDrafts } from "@t3tools/client-runtime/state/peerLinks";
 import { environmentCatalog } from "./connection/catalog";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import { unifiedPushLiveUpdateEnvironmentIds } from "@t3tools/client-runtime/state/server";
+import * as Atom from "effect/reactivity/Atom";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { connectedEnvironmentIdsAtom } from "./state/presentation";
 import { mobilePreferencesAtom, saveMobilePreferences } from "./state/preferences";
-import { serverEnvironment } from "./state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "./state/server";
 import { AccountSheetHost } from "./features/layout/account-presentation";
 import { CloudAuthProvider } from "./features/cloud/CloudAuthProvider";
 import { prepareNativeShowcaseCapture } from "./features/showcase/nativeShowcaseScene";
@@ -282,7 +284,14 @@ function installUnifiedPushSync(): () => void {
     registry: appAtomRegistry,
     register: serverEnvironment.unifiedPushRegister,
     unregister: serverEnvironment.unifiedPushUnregister,
-    sources: { preferencesAtom: mobilePreferencesAtom, connectedEnvironmentIdsAtom },
+    sources: {
+      preferencesAtom: mobilePreferencesAtom,
+      connectedEnvironmentIdsAtom,
+      liveUpdateEnvironmentsAtom: Atom.map(
+        environmentServerConfigsAtom,
+        unifiedPushLiveUpdateEnvironmentIds,
+      ),
+    },
     saveBinding: async (unifiedPushBinding) => {
       const result = await runAtomCommand(appAtomRegistry, saveMobilePreferences, {
         unifiedPushBinding,

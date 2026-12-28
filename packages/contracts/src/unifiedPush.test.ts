@@ -11,6 +11,8 @@ import {
 
 const decodeDevice = Schema.decodeSync(UnifiedPushDeviceInput);
 const decodeRegister = Schema.decodeSync(UnifiedPushRegisterInput);
+const decodeUnknownRegister = Schema.decodeUnknownSync(UnifiedPushRegisterInput);
+const decodeStatus = Schema.decodeSync(UnifiedPushStatus);
 const encodeStatus = Schema.encodeSync(UnifiedPushStatus);
 
 const validDevice = { deviceId: "0123456789abcdef0123456789abcdef" };
@@ -23,6 +25,11 @@ const validRegister = {
 describe("UnifiedPush contracts", () => {
   it("accepts well-formed register and device inputs", () => {
     expect(decodeRegister(validRegister)).toEqual(validRegister);
+    expect(decodeRegister({ ...validRegister, liveUpdates: true })).toEqual({
+      ...validRegister,
+      liveUpdates: true,
+    });
+    expect(() => decodeUnknownRegister({ ...validRegister, liveUpdates: "yes" })).toThrow();
     expect(decodeDevice(validDevice)).toEqual(validDevice);
   });
 
@@ -62,6 +69,7 @@ describe("UnifiedPush contracts", () => {
     });
     expect(encoded).not.toHaveProperty("secret");
     expect(encoded).not.toHaveProperty("endpoint");
+    expect(decodeStatus(encoded).liveUpdates).toBeUndefined();
   });
 
   it("registers all four RPC methods as guarded settings writes", () => {

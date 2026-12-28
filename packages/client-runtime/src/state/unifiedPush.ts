@@ -1,5 +1,9 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { UnifiedPushRegisterInput } from "@t3tools/contracts/rpc";
+import {
+  UnifiedPushActivitySubscriptionId,
+  type UnifiedPushRegisterInput,
+} from "@t3tools/contracts/rpc";
+import type { ServerConfig } from "@t3tools/contracts/server";
 import * as Schema from "effect/Schema";
 import { sameData } from "./sameData.ts";
 
@@ -36,6 +40,9 @@ export interface UnifiedPushNativeState {
   readonly error: UnifiedPushNativeError | null;
   readonly revision: number;
   readonly lastReceivedAt: number | null;
+  /** Whether this phone wants the ongoing Live Update card over UnifiedPush. */
+  readonly liveUpdates: boolean;
+  readonly activitySubscriptionId?: string;
 }
 
 const NativeState = Schema.Struct({
@@ -50,6 +57,8 @@ const NativeState = Schema.Struct({
   error: Schema.NullOr(NativeError),
   revision: Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
   lastReceivedAt: Schema.NullOr(Schema.Number),
+  liveUpdates: Schema.optionalKey(Schema.Boolean),
+  activitySubscriptionId: Schema.optionalKey(UnifiedPushActivitySubscriptionId),
 });
 const decodeNativeState = Schema.decodeSync(Schema.fromJsonString(NativeState));
 const UNSUPPORTED_NATIVE_STATE: UnifiedPushNativeState = {
@@ -63,15 +72,30 @@ const UNSUPPORTED_NATIVE_STATE: UnifiedPushNativeState = {
   error: "unsupported",
   revision: 0,
   lastReceivedAt: null,
+  liveUpdates: false,
 };
 
 export function decodeUnifiedPushNativeState(raw: string): UnifiedPushNativeState {
   try {
     const state = decodeNativeState(raw);
-    return { ...state, environmentId: state.environmentId ?? null };
+    return {
+      ...state,
+      environmentId: state.environmentId ?? null,
+      liveUpdates: state.liveUpdates ?? false,
+    };
   } catch {
     return UNSUPPORTED_NATIVE_STATE;
   }
+}
+
+export function unifiedPushLiveUpdateEnvironmentIds(
+  configs: ReadonlyMap<EnvironmentId, ServerConfig>,
+): ReadonlySet<EnvironmentId> {
+  return new Set(
+    [...configs]
+      .filter(([, config]) => config.environment.capabilities.unifiedPushLiveUpdates === true)
+      .map(([id]) => id),
+  );
 }
 
 export interface UnifiedPushBinding {
@@ -86,7 +110,10 @@ export interface UnifiedPushSyncInput {
   readonly connectedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly permittedEnvironmentIds: ReadonlySet<EnvironmentId>;
   readonly lastSyncedRevision: number | null;
+  readonly lastSyncedLiveUpdates?: boolean;
   readonly force: boolean;
+  /** True when the target server advertises `capabilities.unifiedPushLiveUpdates`. */
+  readonly serverSupportsLiveUpdates: boolean;
 }
 
 export type UnifiedPushSyncAction =
@@ -138,18 +165,29 @@ export function planUnifiedPushSync(input: UnifiedPushSyncInput): UnifiedPushSyn
   if (deviceId === null || endpoint === null || secret === null || native.phase !== "ready") {
     return wait("endpoint");
   }
+  const liveUpdates = native.liveUpdates && input.serverSupportsLiveUpdates;
   if (
     !input.force &&
     previousBinding !== null &&
     previousBinding.deviceId === deviceId &&
-    input.lastSyncedRevision === native.revision
+    input.lastSyncedRevision === native.revision &&
+    (input.lastSyncedLiveUpdates ?? false) === liveUpdates
   ) {
     return { type: "none" };
   }
   return {
     type: "register",
     environmentId: targetEnvironmentId,
-    input: { deviceId, endpoint, secret },
+    input: {
+      deviceId,
+      endpoint,
+      secret,
+      // Older servers only accept alert pushes; omit the flag unless the server opted in too.
+      ...(liveUpdates ? { liveUpdates: true } : {}),
+      ...(input.serverSupportsLiveUpdates && native.activitySubscriptionId !== undefined
+        ? { activitySubscriptionId: native.activitySubscriptionId }
+        : {}),
+    },
     revision: native.revision,
   };
 }

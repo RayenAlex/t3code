@@ -34,6 +34,7 @@ export const UNSUPPORTED_UNIFIED_PUSH_STATE: UnifiedPushNativeState = {
   error: "unsupported",
   revision: 0,
   lastReceivedAt: null,
+  liveUpdates: false,
 };
 
 /** The Expo module's UnifiedPush functions; absent on a native build that predates them. */
@@ -45,6 +46,7 @@ export interface UnifiedPushNativeModule {
     distributorPackage: string,
   ): Promise<string>;
   disableUnifiedPush?(): Promise<string>;
+  setUnifiedPushLiveUpdates?(enabled: boolean): Promise<string>;
   refreshUnifiedPush?(): Promise<string>;
   getUnifiedPushDistributors?(): Promise<string[]>;
   addListener?(eventName: string, listener: () => void): { remove(): void };
@@ -55,6 +57,7 @@ export interface UnifiedPushNativeBridge {
   readonly getState: () => Promise<string>;
   readonly enable: (environmentId: string, distributorPackage: string) => Promise<string>;
   readonly disable: () => Promise<string>;
+  readonly setLiveUpdates?: (enabled: boolean) => Promise<string>;
   readonly refresh: () => Promise<string>;
   readonly distributors: () => Promise<string[]>;
   readonly subscribe: (listener: () => void) => () => void;
@@ -83,7 +86,9 @@ export function createUnifiedPushNativeBridge(
   scheme: string,
 ): UnifiedPushNativeBridge | null {
   if (module === null || !hasUnifiedPush(module)) return null;
+  const setLiveUpdates = module.setUnifiedPushLiveUpdates?.bind(module);
   return {
+    ...(setLiveUpdates === undefined ? {} : { setLiveUpdates }),
     getState: () => module.getUnifiedPushState(),
     enable: (environmentId, distributorPackage) =>
       module.enableUnifiedPush(scheme, environmentId, distributorPackage),
@@ -121,6 +126,7 @@ export interface UnifiedPushSyncDependencies {
   readonly sources: {
     readonly preferencesAtom: Atom.Atom<AsyncResult.AsyncResult<Preferences, unknown>>;
     readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+    readonly liveUpdateEnvironmentsAtom: Atom.Atom<ReadonlySet<EnvironmentId>>;
   };
   /** Rejects unless the binding is durably saved; a rejection leaves the server's work unconfirmed. */
   readonly saveBinding: (binding: UnifiedPushBinding | null) => Promise<void>;
@@ -206,6 +212,7 @@ function publishSyncStatus(patch: Partial<UnifiedPushSyncStatus>): void {
 export function startUnifiedPushSync(deps: UnifiedPushSyncDependencies): UnifiedPushSyncSession {
   // Null after a launch, so the first sync confirms the saved registration once.
   let lastSyncedRevision: number | null = null;
+  let lastSyncedLiveUpdates = false;
   let force = false;
   let switchRequestedFor: EnvironmentId | null = null;
   let inFlight = 0;
@@ -261,6 +268,9 @@ export function startUnifiedPushSync(deps: UnifiedPushSyncDependencies): Unified
           ),
         ),
         lastSyncedRevision,
+        lastSyncedLiveUpdates,
+        serverSupportsLiveUpdates:
+          target !== null && registry.get(deps.sources.liveUpdateEnvironmentsAtom).has(target),
         force,
       };
     },
@@ -281,10 +291,14 @@ export function startUnifiedPushSync(deps: UnifiedPushSyncDependencies): Unified
             { reportFailure: false },
           ),
         );
-        if (!status.registered) {
+        if (
+          !status.registered ||
+          (action.input.liveUpdates === true && status.liveUpdates !== true)
+        ) {
           throw new Error(`UnifiedPush registration was not kept (${action.environmentId})`);
         }
         lastSyncedRevision = action.revision;
+        lastSyncedLiveUpdates = status.liveUpdates === true;
         publishSyncStatus({ syncedRevision: action.revision });
       } else {
         await settle(
@@ -300,6 +314,7 @@ export function startUnifiedPushSync(deps: UnifiedPushSyncDependencies): Unified
         );
         await deps.saveBinding(null);
         lastSyncedRevision = null;
+        lastSyncedLiveUpdates = false;
         publishSyncStatus({ syncedRevision: null });
       }
       force = false;
@@ -329,6 +344,10 @@ export function startUnifiedPushSync(deps: UnifiedPushSyncDependencies): Unified
     deps.sources.connectedEnvironmentIdsAtom,
     kick,
   );
+  const unsubscribeCapabilities = deps.registry.subscribe(
+    deps.sources.liveUpdateEnvironmentsAtom,
+    kick,
+  );
   kick();
 
   const session: UnifiedPushSyncSession = {
@@ -339,6 +358,7 @@ export function startUnifiedPushSync(deps: UnifiedPushSyncDependencies): Unified
       unsubscribeBridge?.();
       unsubscribePreferences();
       unsubscribeConnections();
+      unsubscribeCapabilities();
       if (currentSession === session) currentSession = null;
     },
   };

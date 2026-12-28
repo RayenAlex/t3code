@@ -10,6 +10,8 @@
     </service>
     <receiver android:name=".AgentActivityDismissReceiver" android:exported="false" />
     <receiver android:name=".AgentActivityExpiryReceiver" android:exported="false" />
+    <receiver android:name=".UnifiedPushActivityDismissReceiver" android:exported="false" />
+    <receiver android:name=".UnifiedPushActivityExpiryReceiver" android:exported="false" />
     <service
       android:name="expo.modules.t3agentnotifications.T3UnifiedPushService"
       android:exported="false"

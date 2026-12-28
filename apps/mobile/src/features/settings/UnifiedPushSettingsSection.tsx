@@ -24,6 +24,7 @@ import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import * as Dialog from "../../components/ui/Dialog";
 import { runtime } from "../../lib/runtime";
+import { useEnvironmentServerConfig } from "../../state/entities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
@@ -33,7 +34,11 @@ import {
   useSavedEnvironmentLabels,
   useSavedRemoteConnections,
 } from "../../state/use-remote-environment-registry";
-import { androidUnifiedPushBridge } from "../agent-awareness/androidNotifications";
+import {
+  androidUnifiedPushBridge,
+  openAndroidLiveUpdateSettings,
+  supportsAndroidLiveUpdateSettings,
+} from "../agent-awareness/androidNotifications";
 import { requestAgentNotificationPermission } from "../agent-awareness/notificationPermissions";
 import {
   getUnifiedPushSyncStatus,
@@ -211,6 +216,9 @@ function AndroidUnifiedPushSettingsSection() {
     ? preferencesResult.value
     : undefined;
   const targetEnvironmentId = preferences?.unifiedPushEnvironmentId ?? null;
+  const targetConfig = useEnvironmentServerConfig(targetEnvironmentId);
+  const serverSupportsLiveUpdates =
+    targetConfig?.environment.capabilities.unifiedPushLiveUpdates === true;
   const binding = preferences?.unifiedPushBinding ?? null;
   const targetOnline =
     targetEnvironmentId !== null && connectedEnvironmentIds.includes(targetEnvironmentId);
@@ -239,6 +247,7 @@ function AndroidUnifiedPushSettingsSection() {
   ];
   const enabled = native?.enabled === true;
   const unsupported = native?.phase === "unsupported";
+  const liveUpdates = native?.liveUpdates === true;
   const distributor = pickedDistributor ?? native?.distributor ?? "";
   // A registration still on the server for another environment, or for one switched off.
   const removalPending =
@@ -409,6 +418,7 @@ function AndroidUnifiedPushSettingsSection() {
     );
   }
 
+  const setLiveUpdates = androidUnifiedPushBridge.setLiveUpdates;
   return (
     <SettingsSection
       title={gt`UnifiedPush`}
@@ -422,6 +432,32 @@ function AndroidUnifiedPushSettingsSection() {
         disabled={unsupported || native === null || working}
         onValueChange={(value) => void handleEnabledChange(value)}
       />
+      {enabled && setLiveUpdates !== undefined ? (
+        <SettingsSwitchRow
+          icon="bolt.circle"
+          label={gt`Agent Live Updates`}
+          subtitle={
+            targetOnline && targetConfig !== null && !serverSupportsLiveUpdates
+              ? gt`The ${{ server: "Android" }} app needs a newer ${{ product: "T3 Code" }} server on this environment. Update the server to use it.`
+              : gt`Show running agents and pending approvals in an ongoing notification`
+          }
+          value={liveUpdates}
+          disabled={working || (!liveUpdates && !serverSupportsLiveUpdates)}
+          onValueChange={(value) =>
+            void withBusy("toggle", async () => {
+              await setLiveUpdates(value);
+              await requestUnifiedPushSync();
+            })
+          }
+        />
+      ) : null}
+      {enabled && liveUpdates && supportsAndroidLiveUpdateSettings() ? (
+        <SettingsRow
+          icon="bolt.circle"
+          label={gt`Live Update Settings`}
+          onPress={() => void openAndroidLiveUpdateSettings()}
+        />
+      ) : null}
       {native?.error === "permission_denied" ? (
         <SettingsRow
           icon="bell.badge"

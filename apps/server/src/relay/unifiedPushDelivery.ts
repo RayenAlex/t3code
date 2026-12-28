@@ -1,6 +1,11 @@
 import { sha256 } from "@noble/hashes/sha2";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { UnifiedPushDeliveryErrorCode } from "@t3tools/contracts/rpc";
+import {
+  type AndroidAgentActivityData,
+  isAgentActivityTextKey,
+  shortenAgentActivityText,
+} from "@t3tools/shared/agentAwareness";
 import * as Mac from "effect/crypto/Mac";
 import * as Effect from "effect/Effect";
 import * as Base64Url from "effect/encoding/Base64Url";
@@ -9,6 +14,7 @@ import * as Result from "effect/Result";
 
 export const UNIFIED_PUSH_MAX_DEVICES = 32;
 export const UNIFIED_PUSH_REQUEST_TIMEOUT = "10 seconds";
+// ntfy and most distributors drop larger message bodies.
 export const UNIFIED_PUSH_MAX_BODY_BYTES = 4096;
 export const UNIFIED_PUSH_USER_AGENT = "T3-Code-UnifiedPush/1";
 export const UNIFIED_PUSH_RETRY_DELAY_MS = 2_000;
@@ -63,18 +69,36 @@ export interface UnifiedPushTestInput {
   readonly updatedAtMs: number;
 }
 
-export interface UnifiedPushMessage {
-  readonly t3_kind: "agent_activity";
-  readonly device_id: string;
-  readonly environment_id: string;
+/** The ongoing card, with the same keys as the relay's FCM data push so one native renderer serves both. */
+export type UnifiedPushActivityFields = AndroidAgentActivityData & {
+  readonly activity_subscription_id?: string;
+};
+
+export type UnifiedPushAlertFields = {
   readonly alert_id: string;
   readonly alert_group: string;
   readonly alert_title: string;
   readonly alert_body: string;
   readonly alert_path: string;
+};
+
+type UnifiedPushEnvelope = {
+  readonly t3_kind: "agent_activity";
+  readonly device_id: string;
+  readonly environment_id: string;
   readonly updated_at: string;
   readonly test?: "1";
-}
+};
+
+export type UnifiedPushAlertMessage = UnifiedPushEnvelope & UnifiedPushAlertFields;
+
+/**
+ * An alert, the card, or both; the device requires at least one and ignores what it cannot show.
+ * The index stays writable because fitting the budget rewrites fields by name.
+ */
+export type UnifiedPushMessage = UnifiedPushEnvelope &
+  Partial<UnifiedPushAlertFields> &
+  Partial<UnifiedPushActivityFields> & { [field: string]: string | undefined };
 
 const utf8 = (value: string) => new TextEncoder().encode(value);
 
@@ -118,30 +142,47 @@ const truncateCodePoints = (value: string, maxLength: number) =>
 export const encodeUnifiedPushPayload = (message: UnifiedPushMessage) =>
   Base64Url.encode(utf8(JSON.stringify(message)));
 
-const encodedBodyBytes = (message: UnifiedPushMessage, body: string) =>
+const encodedBodyBytes = (message: UnifiedPushMessage) =>
   utf8(
     JSON.stringify({
       up: "1",
-      payload: encodeUnifiedPushPayload({ ...message, alert_body: body }),
+      payload: encodeUnifiedPushPayload(message),
       signature: "0".repeat(64),
     }),
   ).byteLength;
 
-const fitBodyLimit = (message: UnifiedPushMessage): UnifiedPushMessage => {
-  let codePoints = [...message.alert_body];
-  while (
-    codePoints.length > 0 &&
-    encodedBodyBytes(message, codePoints.join("")) > UNIFIED_PUSH_MAX_BODY_BYTES
-  ) {
-    codePoints = codePoints.slice(
-      0,
-      codePoints.length - Math.max(1, Math.ceil(codePoints.length / 10)),
-    );
+/**
+ * Shortens the longest prose field until the signed body fits the distributor's limit. A row that
+ * cannot shrink gives up its place to the rows above it; identifiers are never touched.
+ */
+const fitBodyLimit = <T extends UnifiedPushMessage>(message: T): T => {
+  const fitted: UnifiedPushMessage = { ...message };
+  const encoder = new TextEncoder();
+  const candidates = Object.keys(fitted).filter(isAgentActivityTextKey);
+  while (encodedBodyBytes(fitted) > UNIFIED_PUSH_MAX_BODY_BYTES) {
+    const key = candidates
+      .filter((candidate) => fitted[candidate] !== undefined)
+      .sort((a, b) => encoder.encode(fitted[b]!).length - encoder.encode(fitted[a]!).length)[0];
+    if (key !== undefined) {
+      const shortened = shortenAgentActivityText(key, fitted[key]!);
+      if (shortened !== null) {
+        fitted[key] = shortened;
+        continue;
+      }
+      candidates.splice(candidates.indexOf(key), 1);
+      continue;
+    }
+    const lastRow = Object.keys(fitted)
+      .filter((candidate) => candidate.startsWith("activity_line_"))
+      .sort()
+      .pop();
+    if (lastRow === undefined) break;
+    delete fitted[lastRow];
   }
-  return { ...message, alert_body: codePoints.join("") };
+  return fitted as T;
 };
 
-export const buildUnifiedPushAlert = (input: UnifiedPushAlertInput): UnifiedPushMessage =>
+export const buildUnifiedPushAlert = (input: UnifiedPushAlertInput): UnifiedPushAlertMessage =>
   fitBodyLimit({
     t3_kind: "agent_activity",
     device_id: input.deviceId,
@@ -175,6 +216,30 @@ export const buildUnifiedPushTest = (input: UnifiedPushTestInput): UnifiedPushMe
     updated_at: String(input.updatedAtMs),
     test: "1",
   });
+
+/**
+ * The card on its own: work that starts, changes phase or ends without alerting. The fields of a
+ * null aggregate clear it, exactly as the relay's empty FCM card does.
+ */
+export const buildUnifiedPushActivity = (input: {
+  readonly deviceId: string;
+  readonly environmentId: string;
+  readonly updatedAtMs: number;
+  readonly activity: UnifiedPushActivityFields;
+}): UnifiedPushMessage =>
+  fitBodyLimit({
+    t3_kind: "agent_activity",
+    device_id: input.deviceId,
+    environment_id: input.environmentId,
+    updated_at: String(input.updatedAtMs),
+    ...input.activity,
+  });
+
+/** One push carries an alert and the card it belongs to, so the budget is refit for both. */
+export const withUnifiedPushActivity = <T extends UnifiedPushMessage>(
+  message: T,
+  activity: UnifiedPushActivityFields,
+): T => fitBodyLimit({ ...message, ...activity });
 
 export const encodeUnifiedPushBody = (payload: string, signature: string) =>
   utf8(JSON.stringify({ up: "1", payload, signature }));

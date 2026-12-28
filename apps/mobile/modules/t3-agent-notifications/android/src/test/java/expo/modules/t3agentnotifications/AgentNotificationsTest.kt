@@ -57,6 +57,8 @@ abstract class AgentNotificationsFixture {
       }
     )
     AgentNotifications.clear(context)
+    AgentNotifications.clearUnifiedPushDeliveryState(context)
+    context.getSharedPreferences("t3-unified-push", Context.MODE_PRIVATE).edit().clear().commit()
     AgentNotifications.configure(context, "device", "user", "t3code-dev", true)
     AgentNotifications.setThreadOnScreen("/threads/environment/thread")
   }
@@ -986,7 +988,9 @@ class UnifiedPushNotificationsTest : AgentNotificationsFixture() {
 
   private fun state() = JSONObject(T3UnifiedPush.snapshot(context))
 
-  private fun alerts() = manager.activeNotifications.filter { it.tag.startsWith("t3-agent-alert") }
+  private fun alerts() = manager.activeNotifications.filter {
+    it.tag.startsWith("t3-agent-alert") || it.tag.startsWith("t3-up-agent-alert")
+  }
 
   private fun register(): T3UnifiedPush.Identity {
     T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
@@ -1190,7 +1194,8 @@ class UnifiedPushNotificationsTest : AgentNotificationsFixture() {
     AgentNotifications.receiveUnifiedPush(context, signed(register(), "beside-card"))
 
     assertEquals(card.tag, manager.activeNotifications.single { it.tag == "t3-agent-activity" }.tag)
-    assertEquals(1, alerts().size)
+    assertEquals(1, alerts().count { it.tag.startsWith("t3-agent-alert") })
+    assertEquals(1, alerts().count { it.tag.startsWith("t3-up-agent-alert") })
   }
 
   @Test
@@ -1353,11 +1358,12 @@ class UnifiedPushNotificationsTest : AgentNotificationsFixture() {
 
     T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
 
-    val second = T3UnifiedPush.identity(context)!!
-    assertEquals(first.deviceId, second.deviceId)
-    assertTrue(first.secret != second.secret)
-    assertTrue(state().isNull("endpoint"))
-    assertEquals(T3UnifiedPush.PHASE_REGISTERING, state().getString("phase"))
+    val second = state()
+    assertEquals(first.deviceId, second.getString("deviceId"))
+    assertTrue(first.secret != second.getString("secret"))
+    assertTrue(second.isNull("endpoint"))
+    assertEquals(T3UnifiedPush.PHASE_REGISTERING, second.getString("phase"))
+    assertNull(T3UnifiedPush.identity(context))
   }
 
   @Test
@@ -1375,10 +1381,12 @@ class UnifiedPushNotificationsTest : AgentNotificationsFixture() {
         "distributor",
         "error",
         "revision",
-        "lastReceivedAt"
+        "lastReceivedAt",
+        "liveUpdates"
       ),
       state.keys().asSequence().toSet()
     )
+    assertFalse(state.getBoolean("liveUpdates"))
     // The sync reads it to send this registration's secret to that server and no other.
     assertEquals("environment", state.getString("environmentId"))
     assertEquals(2L, state.getLong("revision"))
@@ -1435,5 +1443,345 @@ class UnifiedPushNotificationsTest : AgentNotificationsFixture() {
 
     assertEquals(listOf(1, 2), changes)
     assertEquals(123L, state().getLong("lastReceivedAt"))
+  }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [26, 33, 36], manifest = Config.NONE)
+class UnifiedPushLiveUpdatesTest : AgentNotificationsFixture() {
+  private lateinit var connector: FakeUnifiedPushConnector
+  private val upTag = "t3-up-agent-activity"
+  private val fcmTag = "t3-agent-activity"
+
+  @Before
+  fun setUpCards() {
+    connector = FakeUnifiedPushConnector()
+    T3UnifiedPush.connector = connector
+  }
+
+  @After
+  fun tearDownCards() {
+    T3UnifiedPush.connector = SdkUnifiedPushConnector
+  }
+
+  private fun registerUp(liveUpdates: Boolean = false): T3UnifiedPush.Identity {
+    T3UnifiedPush.enable(context, "t3code-dev", "environment", "")
+    T3UnifiedPush.onNewEndpoint(context, PushEndpoint("https://ntfy.example.test/up", null, false))
+    if (liveUpdates) T3UnifiedPush.setLiveUpdates(context, true)
+    return T3UnifiedPush.identity(context)!!
+  }
+
+  private fun hexBytes(hex: String) = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+  private fun signedFields(
+    identity: T3UnifiedPush.Identity,
+    fields: Map<String, String>,
+    secretHex: String = identity.secret,
+    updatedAt: Long = System.currentTimeMillis()
+  ): ByteArray {
+    val json = JSONObject()
+    for ((key, value) in fields) json.put(key, value)
+    json.put("t3_kind", "agent_activity")
+      .put("device_id", identity.deviceId)
+      .put("environment_id", identity.environmentId)
+      .put("updated_at", updatedAt.toString())
+    identity.activitySubscriptionId?.let { json.put("activity_subscription_id", it) }
+    val inner = json.toString()
+    val payload = Base64.encodeToString(
+      inner.toByteArray(Charsets.UTF_8),
+      Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+    )
+    val mac = Mac.getInstance("HmacSHA256").apply {
+      init(SecretKeySpec(hexBytes(secretHex), "HmacSHA256"))
+    }
+    val signature = mac.doFinal("t3-up-v1.$payload".toByteArray(Charsets.US_ASCII))
+      .joinToString("") { "%02x".format(it) }
+    return JSONObject().put("up", "1").put("payload", payload).put("signature", signature)
+      .toString().toByteArray(Charsets.UTF_8)
+  }
+
+  private fun cardFields(active: Boolean = true, phase: String = "running") = mapOf(
+    "active" to active.toString(),
+    "activity_chip" to if (active) "Active" else "",
+    "activity_title" to if (active) "1 active agent" else "Agent work completed",
+    "activity_phase" to phase,
+    "activity_active_count" to if (active) "1" else "0",
+    "activity_attention_count" to if (phase == "waiting_for_approval") "1" else "0",
+    "activity_body" to if (active) "Working: Card thread · Project" else "",
+    "activity_line_0" to "${if (phase == "waiting_for_approval") "Approval" else if (phase == "completed") "Done" else "Working"}\tCard thread\tProject",
+    "activity_path" to "/threads/environment/card-thread",
+    "activity_expires_at" to (System.currentTimeMillis() + 2 * 60 * 60 * 1000L).toString()
+  )
+
+  private fun upCard() = manager.activeNotifications.firstOrNull { it.tag == upTag }
+
+  @Test
+  fun defaultsToAlertsOnlyAndDoesNotDrawUnaskedCards() {
+    val identity = registerUp(liveUpdates = false)
+    assertFalse(JSONObject(T3UnifiedPush.snapshot(context)).getBoolean("liveUpdates"))
+
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, cardFields(true)))
+    assertNull(upCard())
+
+    // Alert-only messages still work while cards are off.
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(
+        identity,
+        mapOf(
+          "alert_id" to "alert-only",
+          "alert_title" to "Need you",
+          "alert_body" to "Project · Thread",
+          "alert_path" to "/threads/environment/card-thread"
+        )
+      )
+    )
+    assertEquals(1, manager.activeNotifications.count { it.tag.startsWith("t3-up-agent-alert") })
+    assertNull(upCard())
+  }
+
+  @Test
+  fun rendersStartingApprovalCompletionAndClearWithTheFcmRenderer() {
+    val identity = registerUp(liveUpdates = true)
+    val now = System.currentTimeMillis()
+
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, cardFields(true, "running"), updatedAt = now))
+    val runningCard = upCard()!!
+    assertTrue(runningCard.notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+    assertTrue(NotificationCompat.isRequestPromotedOngoing(runningCard.notification))
+    assertEquals(
+      "Working",
+      runningCard.notification.extras.getString(NotificationCompat.EXTRA_SHORT_CRITICAL_TEXT)
+    )
+    assertEquals("Card thread", runningCard.notification.extras.getString(Notification.EXTRA_TITLE))
+
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(
+        identity,
+        cardFields(true, "waiting_for_approval") + mapOf(
+          "activity_chip" to "Review",
+          "activity_title" to "1 active agent · 1 needs attention",
+          "activity_body" to "Approval: Card thread · Project"
+        ),
+        updatedAt = now + 1000
+      )
+    )
+    assertEquals(
+      "Approve",
+      upCard()!!.notification.extras.getString(NotificationCompat.EXTRA_SHORT_CRITICAL_TEXT)
+    )
+
+    // A completion alert on the thread itself covers its Done card, exactly like the FCM renderer.
+    val expiry = (now + 15 * 60 * 1000L).toString()
+    val completionAlert = mapOf(
+      "alert_id" to "done-1",
+      "alert_title" to "任务已完成",
+      "alert_body" to "Project · Card thread",
+      "alert_path" to "/threads/environment/card-thread"
+    )
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(
+        identity,
+        cardFields(false, "completed") + mapOf(
+          "activity_line_0" to "Done\tCard thread\tProject",
+          "activity_expires_at" to expiry
+        ) + completionAlert,
+        updatedAt = now + 2000
+      )
+    )
+    assertNull(upCard())
+    assertEquals(1, manager.activeNotifications.count { it.tag.startsWith("t3-up-agent-alert") })
+
+    // Another running thread keeps the card active, with the completed one listed as Done.
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(
+        identity,
+        cardFields(true, "running") + mapOf(
+          "activity_title" to "2 active agents",
+          "activity_line_1" to "Done\tOther thread\tProject",
+          "activity_expires_at" to expiry
+        ),
+        updatedAt = now + 2500
+      )
+    )
+    assertNotNull(upCard())
+
+    // A clear (null aggregate) removes the card and leaves the alert notification in place.
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(
+        identity,
+        mapOf(
+          "active" to "false",
+          "activity_chip" to "",
+          "activity_title" to "Agent work completed",
+          "activity_phase" to "",
+          "activity_active_count" to "0",
+          "activity_attention_count" to "0",
+          "activity_body" to "",
+          "activity_path" to "/",
+          "activity_expires_at" to "0"
+        ),
+        updatedAt = now + 3000
+      )
+    )
+    assertNull(upCard())
+    assertEquals(1, manager.activeNotifications.count { it.tag.startsWith("t3-up-agent-alert") })
+  }
+
+  @Test
+  fun toggleOffCancelsTheCardImmediatelyAndDisablingStopsEverything() {
+    val identity = registerUp(liveUpdates = true)
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, cardFields(true)))
+    assertNotNull(upCard())
+
+    T3UnifiedPush.setLiveUpdates(context, false)
+    assertNull(upCard())
+    assertFalse(JSONObject(T3UnifiedPush.snapshot(context)).getBoolean("liveUpdates"))
+
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, cardFields(true), updatedAt = System.currentTimeMillis() + 5000))
+    assertNull(upCard())
+
+    T3UnifiedPush.setLiveUpdates(context, true)
+    val reenabled = T3UnifiedPush.identity(context)!!
+    AgentNotifications.receiveUnifiedPush(context, signedFields(reenabled, cardFields(true), updatedAt = System.currentTimeMillis() + 6000))
+    assertNotNull(upCard())
+
+    T3UnifiedPush.disable(context)
+    assertNull(upCard())
+    assertTrue(manager.activeNotifications.none { it.tag.startsWith("t3-up-agent-alert") })
+  }
+
+  @Test
+  fun optOutClearSetsWatermarkAndLatePreviousSubscriptionsNeverRepaint() {
+    val original = registerUp(liveUpdates = true)
+    val now = System.currentTimeMillis()
+    val clear = (cardFields(false, "") - "activity_line_0") + mapOf(
+      "activity_path" to "/",
+      "activity_expires_at" to "0"
+    )
+    AgentNotifications.receiveUnifiedPush(context, signedFields(original, cardFields(), updatedAt = now))
+    assertNotNull(upCard())
+
+    T3UnifiedPush.setLiveUpdates(context, false)
+    val disabled = T3UnifiedPush.identity(context)!!
+    assertNull(upCard())
+    AgentNotifications.receiveUnifiedPush(context, signedFields(disabled, clear, updatedAt = now + 20))
+    val store = context.getSharedPreferences("t3-unified-push-activity", Context.MODE_PRIVATE)
+    assertEquals(now + 20, store.getLong("lastUpdate", 0))
+
+    T3UnifiedPush.setLiveUpdates(context, true)
+    val reenabled = T3UnifiedPush.identity(context)!!
+    assertEquals(original.secret, reenabled.secret)
+    AgentNotifications.receiveUnifiedPush(context, signedFields(original, cardFields(), updatedAt = now + 30))
+    AgentNotifications.receiveUnifiedPush(context, signedFields(reenabled, cardFields(), updatedAt = now + 19))
+    assertNull(upCard())
+
+    AgentNotifications.receiveUnifiedPush(context, signedFields(reenabled, clear, updatedAt = now + 40))
+    AgentNotifications.receiveUnifiedPush(context, signedFields(original, cardFields(), updatedAt = now + 50))
+    AgentNotifications.receiveUnifiedPush(context, signedFields(reenabled, cardFields(), updatedAt = now + 39))
+    assertNull(upCard())
+
+    AgentNotifications.receiveUnifiedPush(context, signedFields(reenabled, cardFields(), updatedAt = now + 60))
+    AgentNotifications.receiveUnifiedPush(context, signedFields(disabled, clear, updatedAt = now + 70))
+    assertNotNull(upCard())
+  }
+
+  @Test
+  fun ignoresReorderedCardsWithoutBlockingNewerOnes() {
+    val identity = registerUp(liveUpdates = true)
+    val now = System.currentTimeMillis()
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(identity, cardFields(true, "waiting_for_approval") + mapOf("activity_line_0" to "Approval\tNewer\tProject"), updatedAt = now)
+    )
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(identity, cardFields(true, "running") + mapOf("activity_line_0" to "Working\tOlder\tProject"), updatedAt = now - 60000)
+    )
+    assertEquals("Newer", upCard()!!.notification.extras.getString(Notification.EXTRA_TITLE))
+
+    val clear = (cardFields(false, "") - "activity_line_0") + mapOf(
+      "activity_path" to "/",
+      "activity_expires_at" to "0"
+    )
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, clear, updatedAt = now - 1000))
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, clear, updatedAt = now))
+    assertNotNull(upCard())
+
+    val expired = cardFields(false, "completed") + ("activity_expires_at" to (now - 1).toString())
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, expired, updatedAt = now + 1000))
+    assertNull(upCard())
+  }
+
+  @Test
+  fun environmentSwitchCancelsOldCardsAndRejectsOldEnvironmentMessages() {
+    val identity = registerUp(liveUpdates = true)
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, cardFields(true)))
+    assertNotNull(upCard())
+
+    T3UnifiedPush.enable(context, "t3code-dev", "environment-two", "")
+    T3UnifiedPush.onNewEndpoint(context, PushEndpoint("https://ntfy.example.test/up2", null, false))
+    assertNull(upCard())
+
+    AgentNotifications.receiveUnifiedPush(context, signedFields(identity, cardFields(true)))
+    assertNull(upCard())
+  }
+
+  @Test
+  fun fcmAndUnifiedPushCardsDismissAndClearIndependently() {
+    val identity = registerUp(liveUpdates = true)
+    AgentNotifications.receive(context, update("fcm-alert", true))
+    val now = System.currentTimeMillis()
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(
+        identity,
+        cardFields(true) + mapOf("activity_line_0" to "Working\tUP thread\tProject"),
+        updatedAt = now
+      )
+    )
+    assertNotNull(manager.activeNotifications.firstOrNull { it.tag == fcmTag })
+    assertNotNull(upCard())
+
+    // FCM sign-out clears FCM's card and alerts, leaving UnifiedPush's card intact.
+    AgentNotifications.clear(context)
+    assertNull(manager.activeNotifications.firstOrNull { it.tag == fcmTag })
+    assertNotNull(upCard())
+
+    // Dismissing the UnifiedPush card swipes only its own card and survives a replay of the same run.
+    val receiver = UnifiedPushActivityDismissReceiver()
+    receiver.onReceive(context, android.content.Intent())
+    assertNull(upCard())
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(
+        identity,
+        cardFields(true) + mapOf("activity_line_0" to "Working\tUP thread\tProject"),
+        updatedAt = now + 500
+      )
+    )
+    assertNull(upCard())
+  }
+
+  @Test
+  fun rejectsForgedCardsAndBadActivityShapes() {
+    val identity = registerUp(liveUpdates = true)
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(identity, cardFields(true), secretHex = "0".repeat(64))
+    )
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(identity, mapOf("active" to "maybe", "activity_expires_at" to "0"))
+    )
+    AgentNotifications.receiveUnifiedPush(
+      context,
+      signedFields(identity, mapOf("active" to "true"))
+    )
+    assertNull(upCard())
   }
 }

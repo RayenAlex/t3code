@@ -74,6 +74,10 @@ class T3AgentNotificationsModule : Module() {
 
     AsyncFunction("disableUnifiedPush") { T3UnifiedPush.disable(context()) }
 
+    AsyncFunction("setUnifiedPushLiveUpdates") { enabled: Boolean ->
+      T3UnifiedPush.setLiveUpdates(context(), enabled)
+    }
+
     AsyncFunction("refreshUnifiedPush") { T3UnifiedPush.refresh(context()) }
 
     AsyncFunction("getUnifiedPushDistributors") { T3UnifiedPush.distributors(context()) }

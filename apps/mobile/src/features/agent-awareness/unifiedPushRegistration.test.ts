@@ -54,6 +54,7 @@ const nativeState = (overrides: Partial<UnifiedPushNativeState> = {}): UnifiedPu
   error: null,
   revision: 1,
   lastReceivedAt: null,
+  liveUpdates: false,
   ...overrides,
 });
 
@@ -145,6 +146,8 @@ async function start(options: {
     AsyncResult.success(initial),
   );
   const connectedEnvironmentIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]);
+  const liveUpdateEnvironmentsAtom = Atom.make(new Set<EnvironmentId>());
+  registry.set(liveUpdateEnvironmentsAtom, new Set<EnvironmentId>());
   const permissionAtoms = new Map<EnvironmentId, Atom.Atom<boolean>>();
   const permissionAtom = (environmentId: EnvironmentId | null) => {
     if (environmentId === null) return Atom.make(false);
@@ -254,7 +257,11 @@ async function start(options: {
     registry: registry.registry,
     register,
     unregister,
-    sources: { preferencesAtom, connectedEnvironmentIdsAtom },
+    sources: {
+      preferencesAtom,
+      connectedEnvironmentIdsAtom,
+      liveUpdateEnvironmentsAtom,
+    },
     saveBinding,
     subscribeForeground: (onActive) => {
       foregroundListener = onActive;
@@ -338,6 +345,7 @@ describe("UnifiedPush native bridge", () => {
       error: "unsupported",
       revision: 0,
       lastReceivedAt: null,
+      liveUpdates: false,
     });
   });
 

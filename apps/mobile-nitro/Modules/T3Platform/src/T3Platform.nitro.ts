@@ -303,6 +303,9 @@ export declare class T3Platform extends HybridObject {
   /** Stops receiving on this device at once; resolves the state. */
   disableUnifiedPush(): Promise<string>;
 
+  /** Enables or clears the ongoing card without changing alert registration. */
+  setUnifiedPushLiveUpdates(enabled: boolean): Promise<string>;
+
   /** Asks the distributor for an endpoint again, when enabled; resolves the state. */
   refreshUnifiedPush(): Promise<string>;
 

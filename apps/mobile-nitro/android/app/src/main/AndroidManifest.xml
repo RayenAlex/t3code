@@ -157,5 +157,13 @@
     <receiver
       android:name="com.margelo.nitro.app.t3platform.T3AgentActivityExpiryReceiver"
       android:exported="false" />
+
+    <receiver
+      android:name="com.margelo.nitro.app.t3platform.T3UnifiedPushActivityDismissReceiver"
+      android:exported="false" />
+
+    <receiver
+      android:name="com.margelo.nitro.app.t3platform.T3UnifiedPushActivityExpiryReceiver"
+      android:exported="false" />
   </application>
 </manifest>

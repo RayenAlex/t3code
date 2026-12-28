@@ -452,6 +452,10 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     try getUnifiedPushState()
   }
 
+  func setUnifiedPushLiveUpdates(enabled: Bool) throws -> any Promise<String> {
+    try getUnifiedPushState()
+  }
+
   func refreshUnifiedPush() throws -> any Promise<String> {
     try getUnifiedPushState()
   }

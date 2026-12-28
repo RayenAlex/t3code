@@ -601,6 +601,9 @@ class HybridT3Platform : HybridT3PlatformSpec() {
   override fun disableUnifiedPush(): Promise<String> =
     Promise.async { T3UnifiedPush.disable(AndroidHost.context.applicationContext) }
 
+  override fun setUnifiedPushLiveUpdates(enabled: Boolean): Promise<String> =
+    Promise.async { T3UnifiedPush.setLiveUpdates(AndroidHost.context.applicationContext, enabled) }
+
   override fun refreshUnifiedPush(): Promise<String> =
     Promise.async { T3UnifiedPush.refresh(AndroidHost.context.applicationContext) }
 

@@ -91,6 +91,12 @@ class T3UnifiedPushTest {
     return state()
   }
 
+  private fun ready(): JSONObject {
+    enable()
+    T3UnifiedPush.onNewEndpoint(context, endpoint("https://ntfy.example.test/up/aaa"))
+    return state()
+  }
+
   private fun endpoint(url: String, temporary: Boolean = false) = PushEndpoint(url, null, temporary)
 
   private fun randomSecret(): ByteArray = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
@@ -168,6 +174,7 @@ class T3UnifiedPushTest {
     assertTrue(state.isNull("error"))
     assertTrue(state.isNull("endpoint"))
     assertTrue(state.isNull("lastReceivedAt"))
+    assertFalse(state.getBoolean("liveUpdates"))
     assertEquals("io.heckel.ntfy", state.getString("distributor"))
     assertTrue(Regex("^[a-f0-9]{32}$").matches(state.getString("deviceId")))
     assertTrue(Regex("^[a-f0-9]{64}$").matches(state.getString("secret")))
@@ -187,6 +194,7 @@ class T3UnifiedPushTest {
         "error",
         "revision",
         "lastReceivedAt",
+        "liveUpdates",
       ),
       state.keys().asSequence().toSet(),
     );
@@ -206,7 +214,7 @@ class T3UnifiedPushTest {
 
   @Test
   fun alertTextIsMeasuredInCodePoints() {
-    val state = enable()
+    val state = ready()
     val deviceId = state.getString("deviceId")
     val secret = state.getString("secret")
     val emojiTitle = "🚧".repeat(61)
@@ -223,7 +231,7 @@ class T3UnifiedPushTest {
 
   @Test
   fun aTestAlertMayOnlyOpenTheRoot() {
-    val state = enable()
+    val state = ready()
     val deviceId = state.getString("deviceId")
     val secret = state.getString("secret")
     deliver(alert(deviceId, "env-a", "test-1").put("test", "1"), secret)
@@ -384,19 +392,130 @@ class T3UnifiedPushTest {
 
   @Test
   fun aSignedAlertForThisDeviceIsShown() {
-    val state = enable()
+    val state = ready()
     deliver(alert(state.getString("deviceId"), "env-a", "alert-1"), state.getString("secret"))
     assertEquals(listOf("任务已完成"), alertTitles())
     assertTrue(state().getLong("lastReceivedAt") > 0)
-    assertEquals(1, changes)
+    assertEquals(2, changes)
 
     deliver(alert(state.getString("deviceId"), "env-a", "alert-1"), state.getString("secret"))
     assertEquals(listOf("任务已完成"), alertTitles())
   }
 
   @Test
+  fun liveUpdatesRejectOtherPathsAndOldEndpointsWithoutChangingFcm() {
+    val registration = ready()
+    val deviceId = registration.getString("deviceId")
+    val secret = registration.getString("secret")
+    val now = System.currentTimeMillis()
+    val hash = hex(MessageDigest.getInstance("SHA-256").digest("user:fcm".toByteArray()))
+    val fcm = mapOf(
+      "device_id" to "fcm", "user_hash" to hash, "updated_at" to now.toString(),
+      "active" to "true", "activity_path" to "/threads/env-a/thread-1",
+    )
+    T3AgentNotifications.configure(context, "fcm", "user", "t3nitro-dev", true)
+    T3AgentNotifications.receive(context, fcm)
+    fun hasCard(tag: String) = manager.activeNotifications.any { it.tag == tag }
+    val upTag = "t3-up-agent-activity"
+    val fcmTag = "t3-agent-activity"
+    assertTrue(hasCard(fcmTag))
+
+    val update = JSONObject()
+      .put("t3_kind", "agent_activity")
+      .put("device_id", deviceId)
+      .put("environment_id", "env-a")
+      .put("updated_at", now.toString())
+      .put("active", "true")
+      .put("activity_phase", "running")
+      .put("activity_chip", "Active")
+      .put("activity_title", "1 active agent")
+      .put("activity_body", "Working")
+      .put("activity_expires_at", (now + 60_000).toString())
+      .put("activity_path", "/threads/env-a/thread-1")
+    deliver(update, secret)
+    assertFalse(hasCard(upTag))
+
+    T3UnifiedPush.setLiveUpdates(context, true)
+    val firstSubscription = state().getString("activitySubscriptionId")
+    update.put("activity_subscription_id", firstSubscription)
+    deliver(update.put("activity_path", "/threads/env-b/thread-1"), secret)
+    assertFalse(hasCard(upTag))
+    deliver(update.put("activity_path", "/threads/env-a/thread-1"), secret)
+    assertTrue(hasCard(upTag))
+
+    T3UnifiedPush.onNewEndpoint(context, endpoint("https://ntfy.example.test/up/new"))
+    assertFalse(hasCard(upTag))
+    assertTrue(hasCard(fcmTag))
+    deliver(update, secret)
+    assertFalse(hasCard(upTag))
+    deliver(update, state().getString("secret"))
+    assertTrue(hasCard(upTag))
+
+    T3UnifiedPush.setLiveUpdates(context, false)
+    assertFalse(hasCard(upTag))
+    assertTrue(hasCard(fcmTag))
+    deliver(alert(deviceId, "env-a", "alert-after-opt-out"), state().getString("secret"))
+    assertTrue(alertTitles().contains("任务已完成"))
+  }
+
+  @Test
+  fun optOutClearSetsWatermarkAndLatePreviousSubscriptionsNeverRepaint() {
+    ready()
+    val now = System.currentTimeMillis()
+    fun receive(activity: String, timestamp: Long, subscriptionId: String, alertId: String? = null) {
+      val running = activity == "running"
+      val native = state()
+      val data = if (alertId == null) JSONObject() else {
+        alert(native.getString("deviceId"), "env-a", alertId, timestamp)
+      }
+      data.put("t3_kind", "agent_activity")
+        .put("device_id", native.getString("deviceId"))
+        .put("environment_id", "env-a")
+        .put("updated_at", timestamp.toString())
+        .put("active", running.toString())
+        .put("activity_phase", activity)
+        .put("activity_chip", if (running) "Active" else "")
+        .put("activity_title", if (running) "1 active agent" else "Agent work completed")
+        .put("activity_body", if (running) "Working" else "")
+        .put("activity_expires_at", if (running) (now + 60_000).toString() else "0")
+        .put("activity_path", if (running) "/threads/env-a/thread-1" else "/")
+        .put("activity_subscription_id", subscriptionId)
+      deliver(data, native.getString("secret"))
+    }
+    fun hasCard() = manager.activeNotifications.any { it.tag == "t3-up-agent-activity" }
+
+    T3UnifiedPush.setLiveUpdates(context, true)
+    val first = state().getString("activitySubscriptionId")
+    receive("running", now, first)
+    assertTrue(hasCard())
+
+    T3UnifiedPush.setLiveUpdates(context, false)
+    val disabled = state().getString("activitySubscriptionId")
+    receive("", now + 20, disabled)
+    val store = context.getSharedPreferences("t3-unified-push-activity", Context.MODE_PRIVATE)
+    assertEquals(now + 20, store.getLong("lastUpdate", 0))
+    assertFalse(hasCard())
+
+    T3UnifiedPush.setLiveUpdates(context, true)
+    val reenabled = state().getString("activitySubscriptionId")
+    receive("running", now + 30, first, alertId = "ordinary-alert")
+    receive("running", now + 19, reenabled)
+    assertFalse(hasCard())
+    assertTrue(alertTitles().contains("任务已完成"))
+
+    receive("", now + 40, reenabled)
+    receive("running", now + 50, first)
+    receive("running", now + 39, reenabled)
+    assertFalse(hasCard())
+
+    receive("running", now + 60, reenabled)
+    receive("", now + 70, disabled)
+    assertTrue(hasCard())
+  }
+
+  @Test
   fun aSignedTestAlertMayOpenTheRoot() {
-    val state = enable()
+    val state = ready()
     val test = alert(state.getString("deviceId"), "env-a", "test-1").put("alert_path", "/").put("test", "1")
     deliver(test, state.getString("secret"))
     assertEquals(listOf("任务已完成"), alertTitles())
@@ -404,7 +523,7 @@ class T3UnifiedPushTest {
 
   @Test
   fun untrustedOrMistargetedAlertsAreDropped() {
-    val state = enable()
+    val state = ready()
     val deviceId = state.getString("deviceId")
     val secret = state.getString("secret")
     val now = System.currentTimeMillis()
@@ -450,7 +569,7 @@ class T3UnifiedPushTest {
 
   @Test
   fun alertsStayHiddenWhileNotificationsAreOff() {
-    val state = enable()
+    val state = ready()
     shadowOf(manager).setNotificationsEnabled(false)
     deliver(alert(state.getString("deviceId"), "env-a", "alert-off"), state.getString("secret"))
     assertTrue(alertTitles().isEmpty())

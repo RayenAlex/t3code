@@ -1,6 +1,7 @@
 import {
   createUnifiedPushSynchronizer,
   decodeUnifiedPushNativeState,
+  unifiedPushLiveUpdateEnvironmentIds,
   type UnifiedPushBinding,
   type UnifiedPushNativeState,
   type UnifiedPushSyncAction,
@@ -34,6 +35,7 @@ export interface UnifiedPushNativeHost {
     distributorPackage: string,
   ): Promise<string>;
   disableUnifiedPush(): Promise<string>;
+  setUnifiedPushLiveUpdates?(enabled: boolean): Promise<string>;
   refreshUnifiedPush(): Promise<string>;
   getUnifiedPushDistributors(): Promise<string[]>;
   setUnifiedPushStateListener(listener: (() => void) | undefined): void;
@@ -43,6 +45,7 @@ export interface UnifiedPushNativeBridge {
   readonly getState: () => Promise<string>;
   readonly enable: (environmentId: EnvironmentId, distributorPackage: string) => Promise<string>;
   readonly disable: () => Promise<string>;
+  readonly setLiveUpdates: (enabled: boolean) => Promise<string>;
   readonly refresh: () => Promise<string>;
   readonly distributors: () => Promise<ReadonlyArray<string>>;
   readonly subscribe: (listener: () => void) => () => void;
@@ -71,6 +74,8 @@ export function createUnifiedPushNativeBridge(options: {
       const host = options.host();
       return host === undefined ? withoutHost() : host.disableUnifiedPush();
     },
+    setLiveUpdates: (enabled) =>
+      options.host()?.setUnifiedPushLiveUpdates?.(enabled) ?? withoutHost(),
     refresh: () => {
       const host = options.host();
       return host === undefined ? withoutHost() : host.refreshUnifiedPush();
@@ -163,6 +168,7 @@ export interface UnifiedPushSyncDependencies {
   readonly registration: UnifiedPushRegistrationStore;
   readonly connectedEnvironmentIds: () => ReadonlyArray<EnvironmentId>;
   readonly hasSettingsWrite: (environmentId: EnvironmentId) => boolean;
+  readonly serverSupportsLiveUpdates: (environmentId: EnvironmentId) => boolean;
   readonly register: (
     environmentId: EnvironmentId,
     input: UnifiedPushRegisterInput,
@@ -178,6 +184,7 @@ export interface UnifiedPushDriver extends UnifiedPushSyncDriver {
 export function createUnifiedPushDriver(deps: UnifiedPushSyncDependencies): UnifiedPushDriver {
   let force = false;
   let lastSyncedRevision: number | null = null;
+  let lastSyncedLiveUpdates = false;
   return {
     forceNextSync: () => {
       force = true;
@@ -199,6 +206,8 @@ export function createUnifiedPushDriver(deps: UnifiedPushSyncDependencies): Unif
         connectedEnvironmentIds: new Set(connected),
         permittedEnvironmentIds: new Set(connected.filter((id) => deps.hasSettingsWrite(id))),
         lastSyncedRevision,
+        lastSyncedLiveUpdates,
+        serverSupportsLiveUpdates: target !== null && deps.serverSupportsLiveUpdates(target),
         force,
       };
     },
@@ -216,10 +225,14 @@ export function createUnifiedPushDriver(deps: UnifiedPushSyncDependencies): Unif
             unifiedPushBinding: binding,
           }));
           const status = await deps.register(action.environmentId, action.input);
-          if (!status.registered) {
+          if (
+            !status.registered ||
+            (action.input.liveUpdates === true && status.liveUpdates !== true)
+          ) {
             throw new Error(`UnifiedPush registration was not kept (${action.environmentId})`);
           }
           lastSyncedRevision = action.revision;
+          lastSyncedLiveUpdates = status.liveUpdates === true;
           deps.onSyncSettled({ type: "registered", revision: action.revision });
         } else {
           await deps.unregister(action.binding.environmentId, action.binding.deviceId);
@@ -230,6 +243,7 @@ export function createUnifiedPushDriver(deps: UnifiedPushSyncDependencies): Unif
               : current,
           );
           lastSyncedRevision = null;
+          lastSyncedLiveUpdates = false;
           deps.onSyncSettled({ type: "unregistered" });
         }
       } finally {
@@ -296,6 +310,11 @@ export function createUnifiedPushActions(runtime: UnifiedPushRuntime) {
       await runtime.bridge.disable();
       await runtime.requestSync();
     },
+    setLiveUpdates: async (enabled: boolean): Promise<void> => {
+      const state = decodeUnifiedPushNativeState(await runtime.bridge.setLiveUpdates(enabled));
+      if (state.phase === "unsupported") throw new Error("UnifiedPush Live Updates unavailable");
+      await runtime.requestSync();
+    },
     setDistributor: async (distributorPackage: string): Promise<void> => {
       const native = decodeUnifiedPushNativeState(await runtime.bridge.getState());
       const target = runtime.registration.read().unifiedPushEnvironmentId;
@@ -326,6 +345,7 @@ interface Production {
   readonly requestSync: () => Promise<void>;
   readonly registrationKeyAtom: Atom.Atom<string>;
   readonly connectedEnvironmentIdsAtom: Atom.Atom<ReadonlyArray<EnvironmentId>>;
+  readonly liveUpdateEnvironmentsAtom: Atom.Atom<ReadonlySet<EnvironmentId>>;
   readonly onAppStateChange: (listener: (state: string) => void) => () => void;
   readonly status: (environmentId: EnvironmentId, deviceId: string) => Promise<UnifiedPushStatus>;
   readonly test: (environmentId: EnvironmentId, deviceId: string) => Promise<UnifiedPushStatus>;
@@ -369,10 +389,16 @@ async function createProduction(): Promise<Production> {
     const input: UnifiedPushDeviceInput = { deviceId };
     return runAtomCommand(appAtomRegistry, command, { environmentId, input }, quiet).then(settled);
   };
+  const liveUpdateEnvironmentsAtom = Atom.map(
+    threadList.environmentServerConfigsAtom,
+    unifiedPushLiveUpdateEnvironmentIds,
+  );
   const driver = createUnifiedPushDriver({
     native: bridge,
     registration: store,
     connectedEnvironmentIds: () => appAtomRegistry.get(threadList.connectedEnvironmentIdsAtom),
+    serverSupportsLiveUpdates: (environmentId) =>
+      appAtomRegistry.get(liveUpdateEnvironmentsAtom).has(environmentId),
     hasSettingsWrite: (environmentId) =>
       server.readEnvironmentScope(environmentId, AuthSettingsWriteScope),
     register: (environmentId, input) =>
@@ -410,6 +436,7 @@ async function createProduction(): Promise<Production> {
     requestSync,
     registrationKeyAtom: Atom.map(preferences.preferencesAtom, registrationKey),
     connectedEnvironmentIdsAtom: threadList.connectedEnvironmentIdsAtom,
+    liveUpdateEnvironmentsAtom,
     onAppStateChange: signals.onAppStateChange,
     status: (environmentId, deviceId) =>
       statusRpc(server.serverEnvironment.unifiedPushStatus, environmentId, deviceId),
@@ -435,6 +462,7 @@ export function installUnifiedPushSync(): () => void {
         }),
         appAtomRegistry.subscribe(app.connectedEnvironmentIdsAtom, sync),
         appAtomRegistry.subscribe(app.registrationKeyAtom, sync),
+        appAtomRegistry.subscribe(app.liveUpdateEnvironmentsAtom, sync),
       );
       sync();
     })
@@ -466,6 +494,10 @@ export function enableUnifiedPush(
 
 export function disableUnifiedPush(): Promise<void> {
   return loadProduction().then((app) => app.actions.disable());
+}
+
+export function setUnifiedPushLiveUpdates(enabled: boolean): Promise<void> {
+  return loadProduction().then((app) => app.actions.setLiveUpdates(enabled));
 }
 
 export function setUnifiedPushDistributor(distributorPackage: string): Promise<void> {

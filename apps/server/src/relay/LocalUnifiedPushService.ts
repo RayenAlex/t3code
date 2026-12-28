@@ -1,6 +1,8 @@
 import { AuthSessionId, type ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestrationV2DomainEvent } from "@t3tools/contracts/orchestrationV2";
+import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import {
+  UnifiedPushActivitySubscriptionId,
   UnifiedPushDeviceId,
   UnifiedPushDeliveryErrorCode,
   UnifiedPushError,
@@ -9,7 +11,13 @@ import {
   type UnifiedPushRegisterInput,
   type UnifiedPushStatus,
 } from "@t3tools/contracts/rpc";
-import { subagentUserWait } from "@t3tools/shared/agentAwareness";
+import {
+  androidAgentActivityData,
+  isExpiredAgentActivityState,
+  isTerminalAgentActivityPhase,
+  makeAgentActivityAggregateState,
+  subagentUserWait,
+} from "@t3tools/shared/agentAwareness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
@@ -88,6 +96,9 @@ const RegistryDevice = Schema.Struct({
   lastSuccessAt: Schema.NullOr(Schema.String),
   lastError: Schema.NullOr(UnifiedPushDeliveryErrorCode),
   lastHttpStatus: Schema.NullOr(Schema.Number),
+  // Registrations saved before Live Updates decode to alert-only, never to an unasked card.
+  liveUpdates: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  activitySubscriptionId: Schema.optional(UnifiedPushActivitySubscriptionId),
 });
 type RegistryDevice = typeof RegistryDevice.Type;
 
@@ -100,10 +111,14 @@ type Registry = typeof Registry.Type;
 const RegistryJson = Schema.fromJsonString(Registry);
 const decodeRegistry = Schema.decodeUnknownOption(RegistryJson);
 const encodeRegistry = Schema.encodeSync(RegistryJson);
+const encodeActivityIdentity = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
 
 const ANNOUNCED_MAX_ENTRIES = 1024;
 const EXPIRED_STATUS_TTL_MS = 24 * 60 * 60 * 1000;
 const EXPIRED_MAX_ENTRIES = 64;
+const CARD_SWEEP_INTERVAL_MS = 60 * 1000;
 
 const UNREGISTERED: UnifiedPushStatus = {
   registered: false,
@@ -112,6 +127,7 @@ const UNREGISTERED: UnifiedPushStatus = {
   lastSuccessAt: null,
   lastError: null,
   lastHttpStatus: null,
+  liveUpdates: false,
 };
 
 type PendingChildWait = NonNullable<
@@ -167,6 +183,7 @@ const toStatus = (record: RegistryDevice): UnifiedPushStatus => ({
   lastSuccessAt: record.lastSuccessAt,
   lastError: record.lastError,
   lastHttpStatus: record.lastHttpStatus,
+  liveUpdates: record.liveUpdates,
 });
 
 const findDevice = (registry: Registry, deviceId: string) =>
@@ -181,9 +198,6 @@ const upsertDevice = (registry: Registry, record: RegistryDevice): Registry => (
 
 const sameDevice = (device: RegistryDevice, record: RegistryDevice) =>
   device.deviceId === record.deviceId && device.generation === record.generation;
-
-const isTerminalPhase = (phase: Delivery.UnifiedPushNotifyPhase) =>
-  phase === "completed" || phase === "failed";
 
 const waitStartedAtMs = (shell: AgentAwarenessThread, waitId: string | null): number | null => {
   const request = shell.pendingRuntimeRequest;
@@ -215,6 +229,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
     environment[Delivery.UNIFIED_PUSH_ALLOWED_ORIGINS_ENV],
   );
   const registryLock = yield* Semaphore.make(1);
+  const pushLock = yield* Semaphore.make(1);
   const deliverySlots = yield* Semaphore.make(4);
   const activeDevices = new Map<string, RegistryDevice>();
   let startedAt = (yield* DateTime.now).epochMilliseconds;
@@ -223,6 +238,12 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
   const announced = new Map<ThreadId, string>();
   const fallbackOccurrence = new Map<ThreadId, { readonly phase: string; readonly id: string }>();
   const waitingChildren = new Map<ThreadId, ThreadId>();
+  // Each listed thread's last projected state: the rows of the Live Update card.
+  const activityByThread = new Map<ThreadId, RelayAgentActivityState>();
+  // Keyed by device and generation, and only recorded once ntfy accepts the push. A device missing
+  // here is sent the current card on the next change rather than assumed to show it.
+  const activitySentByDevice = new Map<string, string>();
+  let started = false;
   const expiredDevices = new Map<
     string,
     { readonly subject: string; readonly expiresAt: number; readonly status: UnifiedPushStatus }
@@ -268,6 +289,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
     announced.delete(threadId);
     fallbackOccurrence.delete(threadId);
     waitingChildren.delete(threadId);
+    activityByThread.delete(threadId);
   };
 
   const sessionState = (sessionId: RegistryDevice["sessionId"]): Effect.Effect<SessionState> =>
@@ -360,7 +382,20 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
     if (!Delivery.validateUnifiedPushEndpoint(record.endpoint, allowedOrigins).ok) {
       return sentAttempt(Delivery.UNIFIED_PUSH_ENDPOINT_BLOCKED);
     }
-    return yield* postSigned(record, yield* signBody(record, message));
+    const body = yield* signBody(record, message);
+    if (body.byteLength > Delivery.UNIFIED_PUSH_MAX_BODY_BYTES) {
+      yield* Effect.logWarning("unified push body exceeds delivery budget", {
+        bytes: body.byteLength,
+      });
+      return sentAttempt({
+        kind: "failed",
+        code: "http_error",
+        httpStatus: null,
+        retryable: false,
+        retryAfterMs: null,
+      });
+    }
+    return yield* postSigned(record, body);
   });
 
   const attemptDelivery = Effect.fnUntraced(function* (
@@ -407,6 +442,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
           lastHttpStatus: outcome.httpStatus,
         };
     if (failed && outcome.code === "endpoint_expired") {
+      activitySentByDevice.delete(deviceGenerationKey(record));
       const status: UnifiedPushStatus = {
         registered: false,
         registeredAt: null,
@@ -414,6 +450,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
         lastSuccessAt: record.lastSuccessAt,
         lastError: "endpoint_expired",
         lastHttpStatus: outcome.httpStatus,
+        liveUpdates: record.liveUpdates,
       };
       expiredDevices.set(record.deviceId, {
         subject: record.subject,
@@ -451,6 +488,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
       else if (state === "revoked") revoked.add(`${record.deviceId}:${record.generation}`);
     }
     if (revoked.size > 0) {
+      for (const key of revoked) activitySentByDevice.delete(key);
       yield* inRegistry((registry) =>
         saveRegistry({
           version: 1,
@@ -551,22 +589,221 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
     waitRequestId: string | null,
     nowMs: number,
   ) => {
-    const stable = isTerminalPhase(phase)
+    const stable = isTerminalAgentActivityPhase(phase)
       ? (shell.latestRunId ??
         (shell.latestRunCompletedAt == null ? "" : DateTime.formatIso(shell.latestRunCompletedAt)))
       : (waitRequestId ?? "");
     return stable === "" ? fallbackIdentity(threadId, phase, nowMs) : stable;
   };
 
+  const liveDevices = () =>
+    inRegistry((registry) => Effect.succeed(registry.devices)).pipe(
+      Effect.orElseSucceed((): ReadonlyArray<RegistryDevice> => []),
+      Effect.flatMap(retainLiveSessions),
+    );
+
+  interface PushItem {
+    readonly record: RegistryDevice;
+    readonly message: Delivery.UnifiedPushMessage;
+    readonly cardIdentity?: string;
+  }
+
+  const runBatch = Effect.fnUntraced(function* (items: ReadonlyArray<PushItem>) {
+    yield* Effect.forEach(
+      items,
+      (item) =>
+        deliverySlots.withPermits(1)(
+          deliver(item.record, item.message, true).pipe(
+            Effect.flatMap((attempt) =>
+              attempt.sent ? settle(item.record, attempt.outcome) : Effect.succeed(null),
+            ),
+            Effect.tap((status) =>
+              Effect.sync(() => {
+                if (
+                  item.cardIdentity !== undefined &&
+                  status?.lastError === null &&
+                  mirrorMatches(item.record)
+                ) {
+                  activitySentByDevice.set(deviceGenerationKey(item.record), item.cardIdentity);
+                }
+              }),
+            ),
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.logWarning("unified push delivery failed", {
+                    deviceId: item.record.deviceId,
+                  }),
+            ),
+          ),
+        ),
+      { concurrency: "unbounded", discard: true },
+    );
+  });
+
+  const EMPTY_ACTIVITY = androidAgentActivityData(null);
+  const EMPTY_CARD_IDENTITY = encodeActivityIdentity(EMPTY_ACTIVITY);
+  const deviceGenerationKey = (record: RegistryDevice) => `${record.deviceId}:${record.generation}`;
+  let lastPushStamp = -1;
+  const nextPushStamp = (nowMs: number) => {
+    lastPushStamp = Math.max(nowMs, lastPushStamp + 1);
+    return lastPushStamp;
+  };
+
+  const addressedActivity = (
+    record: RegistryDevice,
+    activity: Delivery.UnifiedPushActivityFields,
+  ): Delivery.UnifiedPushActivityFields =>
+    record.activitySubscriptionId === undefined
+      ? activity
+      : { ...activity, activity_subscription_id: record.activitySubscriptionId };
+
+  const currentCardActivity = (nowMs: number) => {
+    const aggregate = makeAgentActivityAggregateState({
+      activeStates: [...activityByThread.values()],
+      terminalState: null,
+      nowMs,
+    });
+    const activity = androidAgentActivityData(aggregate);
+    return { activity, identity: encodeActivityIdentity(activity) };
+  };
+
+  interface PendingActivityAlert {
+    readonly environmentId: string;
+    readonly threadId: ThreadId;
+    readonly phase: Delivery.UnifiedPushNotifyPhase;
+    readonly occurrenceId: string;
+    readonly projectTitle: string;
+    readonly threadTitle: string;
+  }
+
+  /**
+   * Alerts go to every live registration, opted into cards or not. Only devices that asked for
+   * Live Updates get card fields, and only while their card differs from the last one dispatched
+   * for their current registration generation.
+   */
+  const dispatchPush = Effect.fnUntraced(function* (
+    alert: PendingActivityAlert | null,
+    options: {
+      readonly devices?: ReadonlyArray<RegistryDevice>;
+      readonly clearUnknown?: boolean;
+    } = {},
+  ) {
+    const nowMs = yield* Clock.currentTimeMillis;
+    const { activity, identity } = currentCardActivity(nowMs);
+    const cardChanged = (record: RegistryDevice) => {
+      if (!record.liveUpdates) return false;
+      const sent = activitySentByDevice.get(deviceGenerationKey(record));
+      if (identity === EMPTY_CARD_IDENTITY && sent === undefined)
+        return options.clearUnknown === true || record.activitySubscriptionId !== undefined;
+      return sent !== identity;
+    };
+    if (alert === null && ![...(options.devices ?? activeDevices.values())].some(cardChanged))
+      return;
+    const devices = options.devices ?? (yield* liveDevices());
+    const stampMs = nextPushStamp(nowMs);
+    const environmentId = alert?.environmentId ?? (yield* serverEnvironment.getEnvironmentId);
+    const items: PushItem[] = [];
+    for (const record of devices) {
+      const changed = cardChanged(record);
+      if (alert === null) {
+        if (!changed) continue;
+        items.push({
+          record,
+          message: Delivery.buildUnifiedPushActivity({
+            deviceId: record.deviceId,
+            environmentId,
+            updatedAtMs: stampMs,
+            activity: addressedActivity(record, activity),
+          }),
+          cardIdentity: identity,
+        });
+        continue;
+      }
+      const built = Delivery.buildUnifiedPushAlert({
+        deviceId: record.deviceId,
+        environmentId: alert.environmentId,
+        threadId: alert.threadId,
+        phase: alert.phase,
+        occurrenceId: alert.occurrenceId,
+        projectTitle: alert.projectTitle,
+        threadTitle: alert.threadTitle,
+        updatedAtMs: stampMs,
+      });
+      const attachCard =
+        changed ||
+        (record.liveUpdates &&
+          isTerminalAgentActivityPhase(alert.phase) &&
+          activity.activity_phase === alert.phase &&
+          activity.activity_path === built.alert_path);
+      items.push({
+        record,
+        message: attachCard
+          ? Delivery.withUnifiedPushActivity(built, addressedActivity(record, activity))
+          : built,
+        ...(attachCard ? { cardIdentity: identity } : {}),
+      });
+    }
+    yield* runBatch(items);
+  });
+
+  const dispatchClearTo = Effect.fnUntraced(function* (records: ReadonlyArray<RegistryDevice>) {
+    if (records.length === 0) return;
+    const environmentId = yield* serverEnvironment.getEnvironmentId;
+    const stampMs = nextPushStamp(yield* Clock.currentTimeMillis);
+    yield* runBatch(
+      records.map((record) => ({
+        record,
+        message: Delivery.buildUnifiedPushActivity({
+          deviceId: record.deviceId,
+          environmentId,
+          updatedAtMs: stampMs,
+          activity: addressedActivity(record, EMPTY_ACTIVITY),
+        }),
+      })),
+    );
+  });
+
+  // Every push goes through `pushLock`, so batches reach ntfy in dispatch order. `done` is added
+  // before the fiber starts so `drain` never misses a push that is still waiting for the lock.
+  const launchPush = Effect.fn("LocalUnifiedPushService.launchPush")(function* (
+    run: Effect.Effect<void, never>,
+  ) {
+    const done = yield* Deferred.make<void>();
+    pendingBatches.add(done);
+    yield* Deferred.await(baselineReady).pipe(
+      Effect.andThen(pushLock.withPermits(1)(run)),
+      Effect.ensuring(
+        Effect.sync(() => pendingBatches.delete(done)).pipe(
+          Effect.andThen(Deferred.succeed(done, undefined)),
+          Effect.asVoid,
+        ),
+      ),
+      Effect.forkIn(scope),
+    );
+  });
+
+  let repaintQueued = false;
+  const repaintActivity = () =>
+    Effect.suspend(() => {
+      if (repaintQueued) return Effect.void;
+      repaintQueued = true;
+      return launchPush(
+        Effect.sync(() => {
+          repaintQueued = false;
+        }).pipe(Effect.andThen(dispatchPush(null))),
+      );
+    });
+
   const publishThread = Effect.fnUntraced(function* (threadId: ThreadId) {
     const shell = yield* readThread(threadId);
     yield* trackChildWait(threadId, shell);
     if (shell === null || shell.archivedAt !== null) {
       forgetThread(threadId);
+      yield* repaintActivity();
       return;
     }
     const project = yield* projects.getById(shell.projectId);
-    if (Option.isNone(project)) return;
     const environmentId = yield* serverEnvironment.getEnvironmentId;
     const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
       environmentId,
@@ -574,66 +811,45 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
       project,
       pendingSubagentRequest: (yield* currentChildWait(threadId))?.wait ?? null,
     });
-    const phase = snapshot.state?.phase;
-    if (!Delivery.isUnifiedPushNotifyPhase(phase)) {
+    const state = snapshot.state;
+    const phase = state?.phase;
+    const terminal = isTerminalAgentActivityPhase(phase ?? "");
+    const beforeStart = terminal && !terminalWorkSinceStart(shell, startedAt);
+    if (state === null || beforeStart) {
+      activityByThread.delete(threadId);
+    } else {
+      const completedAt = terminal ? shell.latestRunCompletedAt : null;
+      activityByThread.set(
+        threadId,
+        completedAt == null ? state : { ...state, updatedAt: DateTime.formatIso(completedAt) },
+      );
+    }
+    if (!Delivery.isUnifiedPushNotifyPhase(phase) || beforeStart || Option.isNone(project)) {
       fallbackOccurrence.delete(threadId);
+      yield* repaintActivity();
       return;
     }
-    if (isTerminalPhase(phase) && !terminalWorkSinceStart(shell, startedAt)) return;
     const nowMs = yield* Clock.currentTimeMillis;
     const occurrenceId = occurrenceIdFor(threadId, phase, shell, snapshot.waitRequestId, nowMs);
     const alertId = Delivery.unifiedPushAlertId(environmentId, threadId, phase, occurrenceId);
-    if (announced.get(threadId) === alertId) return;
-    const devices = yield* inRegistry((registry) => Effect.succeed(registry.devices)).pipe(
-      Effect.orElseSucceed((): ReadonlyArray<RegistryDevice> => []),
-    );
+    if (announced.get(threadId) === alertId) {
+      yield* repaintActivity();
+      return;
+    }
     announced.set(threadId, alertId);
     for (const oldest of announced.keys()) {
       if (announced.size <= ANNOUNCED_MAX_ENTRIES) break;
       announced.delete(oldest);
     }
-    if (devices.length === 0) return;
-    const live = yield* retainLiveSessions(devices);
-    if (live.length === 0) return;
-    const done = yield* Deferred.make<void>();
-    pendingBatches.add(done);
-    yield* Effect.forEach(
-      live,
-      (record) =>
-        deliverySlots.withPermits(1)(
-          deliver(
-            record,
-            Delivery.buildUnifiedPushAlert({
-              deviceId: record.deviceId,
-              environmentId,
-              threadId,
-              phase,
-              occurrenceId,
-              projectTitle: project.value.title,
-              threadTitle: shell.title,
-              updatedAtMs: nowMs,
-            }),
-            true,
-          ).pipe(
-            Effect.flatMap((attempt) =>
-              attempt.sent ? settle(record, attempt.outcome) : Effect.void,
-            ),
-            Effect.catchCause((cause) =>
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.void
-                : Effect.logWarning("unified push delivery failed", { threadId, phase }),
-            ),
-          ),
-        ),
-      { concurrency: "unbounded", discard: true },
-    ).pipe(
-      Effect.ensuring(
-        Deferred.succeed(done, undefined).pipe(
-          Effect.asVoid,
-          Effect.andThen(Effect.sync(() => pendingBatches.delete(done))),
-        ),
-      ),
-      Effect.forkIn(scope),
+    yield* launchPush(
+      dispatchPush({
+        environmentId,
+        threadId,
+        phase,
+        occurrenceId,
+        projectTitle: project.value.title,
+        threadTitle: shell.title,
+      }),
     );
   });
 
@@ -654,12 +870,12 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
     const projectSnapshot = yield* projects.snapshot;
     const projectById = new Map(projectSnapshot.projects.map((project) => [project.id, project]));
     const activity = yield* threads.getAgentAwarenessSnapshot(undefined);
-    const startupNowMs = yield* Clock.currentTimeMillis;
     for (const shell of activity.threads) {
       if (shell.archivedAt !== null || subagentUserWait(shell) === null) continue;
       const parent = yield* findTopLevelThreadId(shell);
       if (parent !== null) waitingChildren.set(shell.id, parent);
     }
+    const startupNowMs = yield* Clock.currentTimeMillis;
     for (const shell of activity.threads) {
       const project = projectById.get(shell.projectId);
       if (shell.archivedAt !== null || project === undefined) continue;
@@ -671,7 +887,11 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
         pendingSubagentRequest: childWait?.wait ?? null,
       });
       const phase = snapshot.state?.phase;
-      if (!Delivery.isUnifiedPushNotifyPhase(phase) || isTerminalPhase(phase)) continue;
+      if (snapshot.state !== null && !isTerminalAgentActivityPhase(phase ?? "")) {
+        activityByThread.set(shell.id, snapshot.state);
+      }
+      if (!Delivery.isUnifiedPushNotifyPhase(phase) || isTerminalAgentActivityPhase(phase))
+        continue;
       const waitedSinceMs = waitStartedAtMs(
         snapshot.subagentWait !== null && childWait !== null ? childWait.child : shell,
         snapshot.waitRequestId,
@@ -696,6 +916,15 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
       : UNREGISTERED;
   };
 
+  const forgetDeviceGenerations = (deviceId: string, keepGeneration?: string) => {
+    const prefix = `${deviceId}:`;
+    for (const key of activitySentByDevice.keys()) {
+      if (key.startsWith(prefix) && key !== `${deviceId}:${keepGeneration}`) {
+        activitySentByDevice.delete(key);
+      }
+    }
+  };
+
   const register: LocalUnifiedPushService["Service"]["register"] = Effect.fn(
     "LocalUnifiedPushService.register",
   )(function* (session, input) {
@@ -709,7 +938,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
             : "This server does not allow the push endpoint.",
       });
     }
-    return yield* inRegistry((registry) =>
+    const result = yield* inRegistry((registry) =>
       Effect.gen(function* () {
         const existing = findDevice(registry, input.deviceId);
         if (existing !== undefined && !owns(existing, session)) {
@@ -733,6 +962,8 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
           lastError: null,
           lastHttpStatus: null,
         } as const;
+        const liveUpdates = input.liveUpdates ?? false;
+        const { activitySubscriptionId } = input;
         let record: RegistryDevice;
         if (existing === undefined) {
           record = {
@@ -743,31 +974,56 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
             subject: session.subject,
             registeredAt: DateTime.formatIso(yield* DateTime.now),
             generation: yield* newGeneration,
+            liveUpdates,
+            activitySubscriptionId,
             ...freshStatus,
           };
-        } else if (existing.endpoint !== input.endpoint || existing.secret !== input.secret) {
+        } else if (
+          existing.endpoint !== input.endpoint ||
+          existing.secret !== input.secret ||
+          existing.sessionId !== session.sessionId ||
+          existing.liveUpdates !== liveUpdates ||
+          existing.activitySubscriptionId !== activitySubscriptionId
+        ) {
           record = {
             ...existing,
             endpoint: input.endpoint,
             secret: input.secret,
             sessionId: session.sessionId,
             generation: yield* newGeneration,
-            ...freshStatus,
-          };
-        } else if (existing.sessionId !== session.sessionId) {
-          record = {
-            ...existing,
-            sessionId: session.sessionId,
-            generation: yield* newGeneration,
+            liveUpdates,
+            activitySubscriptionId,
+            ...(existing.endpoint !== input.endpoint || existing.secret !== input.secret
+              ? freshStatus
+              : {}),
           };
         } else {
           record = existing;
         }
         yield* saveRegistry(upsertDevice(registry, record));
         expiredDevices.delete(input.deviceId);
-        return toStatus(record);
+        return {
+          status: toStatus(record),
+          record,
+          turnOffCard: existing !== undefined && existing.liveUpdates && !liveUpdates,
+          refreshCard:
+            existing === undefined ||
+            existing.generation !== record.generation ||
+            (!existing.liveUpdates && record.liveUpdates),
+        };
       }),
     );
+    forgetDeviceGenerations(result.record.deviceId, result.record.generation);
+    // A new subscription receives its own snapshot even while idle, so it has an ordered clear.
+    if (result.turnOffCard) {
+      if (started) yield* launchPush(dispatchClearTo([result.record]));
+      return result.status;
+    }
+    if (result.refreshCard && started) {
+      activitySentByDevice.delete(deviceGenerationKey(result.record));
+      yield* launchPush(dispatchPush(null, { devices: [result.record] }));
+    }
+    return result.status;
   });
 
   const unregister: LocalUnifiedPushService["Service"]["unregister"] = Effect.fn(
@@ -779,9 +1035,11 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
       return saveRegistry({
         version: 1,
         devices: registry.devices.filter((device) => device.deviceId !== input.deviceId),
-      });
+      }).pipe(Effect.tap(() => Effect.sync(() => forgetDeviceGenerations(input.deviceId))));
     });
-    expiredDevices.delete(input.deviceId);
+    if (expiredDevices.get(input.deviceId)?.subject === session.subject) {
+      expiredDevices.delete(input.deviceId);
+    }
     return UNREGISTERED;
   });
 
@@ -814,6 +1072,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
           generation: yield* newGeneration,
         };
         yield* saveRegistry(upsertDevice(registry, rebound));
+        forgetDeviceGenerations(rebound.deviceId, rebound.generation);
         return rebound;
       }),
     );
@@ -841,6 +1100,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
   });
 
   const drain: LocalUnifiedPushService["Service"]["drain"] = Effect.gen(function* () {
+    if (started) yield* Deferred.await(baselineReady);
     while (true) {
       yield* worker.drain;
       const waiting = [...pendingBatches];
@@ -852,6 +1112,7 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
   const start: LocalUnifiedPushService["Service"]["start"] = Effect.fn(
     "LocalUnifiedPushService.start",
   )(function* () {
+    started = true;
     startedAt = (yield* DateTime.now).epochMilliseconds;
     const isForegroundItem = makeForegroundWorkTracker();
     yield* forkParked(
@@ -870,16 +1131,40 @@ export const makeWithSource = Effect.fn("LocalUnifiedPushService.makeWithSource"
         ),
       ),
     );
+    const startupDevices = [...activeDevices.values()].filter((record) => record.liveUpdates);
+    yield* launchPush(dispatchPush(null, { devices: startupDevices, clearUnknown: true }));
     yield* buildBaseline.pipe(
       Effect.catchCause(() =>
         Effect.logWarning(
           "unified push baseline failed; waits that predate startup may be announced",
         ),
       ),
-      Effect.andThen(Deferred.succeed(baselineReady, undefined)),
+      Effect.ensuring(Deferred.succeed(baselineReady, undefined).pipe(Effect.asVoid)),
       Effect.asVoid,
       forkParked,
     );
+    // A finished card stays on screen for 15 minutes and a long run's row can expire while the
+    // server is quiet; a periodic check repaints changes caused by time alone.
+    const pruneAndRepaintExpired = Effect.gen(function* () {
+      const nowMs = yield* Clock.currentTimeMillis;
+      for (const [threadId, state] of activityByThread) {
+        const expiredTerminal =
+          isTerminalAgentActivityPhase(state.phase) &&
+          makeAgentActivityAggregateState({ activeStates: [state], terminalState: null, nowMs }) ===
+            null;
+        if (expiredTerminal || isExpiredAgentActivityState(state, nowMs)) {
+          activityByThread.delete(threadId);
+        }
+      }
+      yield* dispatchPush(null);
+    });
+    yield* Effect.forever(
+      Effect.sleep(CARD_SWEEP_INTERVAL_MS).pipe(
+        Effect.andThen(Deferred.await(baselineReady)),
+        Effect.andThen(pushLock.withPermits(1)(pruneAndRepaintExpired)),
+        Effect.ignore,
+      ),
+    ).pipe(forkParked);
   });
 
   return LocalUnifiedPushService.of({

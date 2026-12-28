@@ -16,8 +16,13 @@ import type {
   OrchestrationV2ThreadShell,
 } from "@t3tools/contracts/orchestrationV2";
 import type { Project } from "@t3tools/contracts/project";
+import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { UnifiedPushError } from "@t3tools/contracts/rpc";
+import {
+  androidAgentActivityData,
+  makeAgentActivityAggregateState,
+} from "@t3tools/shared/agentAwareness";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -82,6 +87,7 @@ const UNREGISTERED = {
   lastSuccessAt: null,
   lastError: null,
   lastHttpStatus: null,
+  liveUpdates: false,
 } as const;
 
 const session = (subject: string, sessionId: string): AuthenticatedSession => ({
@@ -94,6 +100,7 @@ const SESSION = session("user-a", "up-session-a");
 const OTHER_SESSION = session("user-b", "up-session-b");
 const device = { deviceId: DEVICE_ID };
 const registration = { deviceId: DEVICE_ID, endpoint: LAN_ENDPOINT, secret: SECRET_HEX };
+const cardRegistration = { ...registration, liveUpdates: true };
 
 function shell(overrides: Partial<OrchestrationV2ThreadShell> = {}): OrchestrationV2ThreadShell {
   return {
@@ -257,6 +264,9 @@ const decodeInner = Schema.decodeUnknownSync(
     }),
   ),
 );
+const decodeFields = Schema.decodeUnknownSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
 
 const decodeCall = (call: FetchCall) => {
   const outer = decodeOuter(call.body);
@@ -265,6 +275,16 @@ const decodeCall = (call: FetchCall) => {
     inner: decodeInner(Buffer.from(outer.payload, "base64url").toString("utf8")),
   };
 };
+
+/** Every field of a pushed message, alert or card. */
+const fieldsOf = (call: FetchCall) =>
+  decodeFields(Buffer.from(decodeOuter(call.body).payload, "base64url").toString("utf8"));
+/** The pushes that alert; the others only repaint or clear the Live Update card. */
+const alerts = (calls: ReadonlyArray<FetchCall>) =>
+  calls.filter((call) => fieldsOf(call).alert_id !== undefined);
+const cards = (calls: ReadonlyArray<FetchCall>) =>
+  calls.filter((call) => fieldsOf(call).alert_id === undefined);
+const carriesCard = (call: FetchCall) => fieldsOf(call).active !== undefined;
 
 const decodeStoredRegistry = Schema.decodeUnknownSync(
   Schema.fromJsonString(
@@ -276,6 +296,7 @@ const decodeStoredRegistry = Schema.decodeUnknownSync(
           endpoint: Schema.String,
           secret: Schema.String,
           generation: Schema.String,
+          liveUpdates: Schema.optional(Schema.Boolean),
         }),
       ),
     }),
@@ -586,6 +607,77 @@ describe("unified push protocol", () => {
       );
       assert.isAtMost(body.byteLength, Delivery.UNIFIED_PUSH_MAX_BODY_BYTES);
       assert.isTrue(body.byteLength > 3000);
+    }),
+  );
+
+  it.effect("fits an alert and a five-row card within the signed body budget", () =>
+    Effect.sync(() => {
+      const row = (
+        index: number,
+        phase: RelayAgentActivityState["phase"],
+      ): RelayAgentActivityState => ({
+        environmentId: ENVIRONMENT_ID,
+        threadId: ThreadId.make(`budget-${index}`),
+        projectTitle: "项目".repeat(60),
+        threadTitle: "长".repeat(120),
+        phase,
+        headline: "Agent is working",
+        modelTitle: "模型".repeat(60),
+        updatedAt: NOW,
+        deepLink: `/threads/${ENVIRONMENT_ID}/budget-${index}`,
+      });
+      const activity = androidAgentActivityData(
+        makeAgentActivityAggregateState({
+          activeStates: [
+            row(0, "waiting_for_approval"),
+            row(1, "waiting_for_input"),
+            row(2, "running"),
+            row(3, "starting"),
+            row(4, "running"),
+          ],
+          terminalState: null,
+          nowMs: STARTED_AT_MS,
+        }),
+      );
+      const alert = Delivery.buildUnifiedPushAlert({
+        deviceId: DEVICE_ID,
+        environmentId: ENVIRONMENT_ID,
+        threadId: THREAD_ID,
+        phase: "waiting_for_approval",
+        occurrenceId: "request-1",
+        projectTitle: "项目".repeat(60),
+        threadTitle: "长".repeat(120),
+        updatedAtMs: STARTED_AT_MS,
+      });
+      const bytesOf = (message: Delivery.UnifiedPushMessage) =>
+        Delivery.encodeUnifiedPushBody(Delivery.encodeUnifiedPushPayload(message), "0".repeat(64))
+          .byteLength;
+      const card = Delivery.buildUnifiedPushActivity({
+        deviceId: DEVICE_ID,
+        environmentId: ENVIRONMENT_ID,
+        updatedAtMs: STARTED_AT_MS,
+        activity,
+      });
+      assert.isAtMost(bytesOf(alert), Delivery.UNIFIED_PUSH_MAX_BODY_BYTES);
+      assert.isAtMost(bytesOf(card), Delivery.UNIFIED_PUSH_MAX_BODY_BYTES);
+      const subscriptionId = "d".repeat(32);
+      const merged = Delivery.withUnifiedPushActivity(alert, {
+        ...activity,
+        activity_subscription_id: subscriptionId,
+      });
+      assert.isAtMost(bytesOf(merged), Delivery.UNIFIED_PUSH_MAX_BODY_BYTES);
+      // Only prose gives way: identities, the alert and every row survive.
+      assert.equal(merged.alert_id, alert.alert_id);
+      assert.equal(merged.alert_title, alert.alert_title);
+      assert.equal(merged.alert_path, alert.alert_path);
+      const shown = decodeFields(JSON.stringify(activity));
+      const mergedFields = decodeFields(JSON.stringify(merged));
+      assert.equal(mergedFields.activity_subscription_id, subscriptionId);
+      assert.isBelow(mergedFields.activity_line_0!.length, shown.activity_line_0!.length);
+      for (const key of Object.keys(shown)) assert.isDefined(mergedFields[key]);
+      for (const key of Object.keys(shown).filter((key) => key.startsWith("activity_line_"))) {
+        assert.equal(mergedFields[key]?.split("\t").length, 3);
+      }
     }),
   );
 
@@ -1106,6 +1198,19 @@ describe("LocalUnifiedPushService events", () => {
       yield* emit(runUpdated(OLD_WAITING_ID, "run:old", "running", now));
       yield* service.drain;
       assert.lengthOf(calls, 0);
+
+      // A device that opts into Live Updates is shown live work from before startup without an alert.
+      yield* service.register(SESSION, cardRegistration);
+      yield* service.drain;
+      assert.lengthOf(alerts(calls), 0);
+      assert.lengthOf(calls, 1);
+      const shown = fieldsOf(calls[0]!);
+      assert.equal(shown.active, "true");
+      assert.deepEqual(
+        [shown.activity_line_0, shown.activity_line_1].sort(),
+        ["Approval\tThread\tProject", "Working\tThread\tProject"].sort(),
+      );
+      assert.isUndefined(shown.activity_line_2);
     }),
   );
 
@@ -1142,6 +1247,7 @@ describe("LocalUnifiedPushService events", () => {
       assert.equal(first.inner.environment_id, ENVIRONMENT_ID);
       assert.equal(first.inner.updated_at, String(DateTime.toEpochMillis(now)));
       assert.isUndefined(first.inner.test);
+      assert.isUndefined(fieldsOf(calls[0]!).active);
       assert.equal(calls[0]?.url, LAN_ENDPOINT);
 
       yield* emit(runUpdated(THREAD_ID, "run:1", "completed", now));
@@ -1211,18 +1317,355 @@ describe("LocalUnifiedPushService events", () => {
     }),
   );
 
-  it.effect("stays silent for starting, running and idle threads", () =>
+  it.effect("shows starting and running work as a card without alerting, then clears it", () =>
     Effect.gen(function* () {
+      yield* TestClock.setTime(STARTED_AT_MS);
       const now = yield* DateTime.now;
       const { service, calls, emit, setShell } = yield* makeEventHarness();
-      yield* service.register(SESSION, registration);
-      for (const status of ["starting", "running", "idle"] as const) {
-        yield* setShell(shell({ status }));
-        yield* emit(runUpdated(THREAD_ID, "run:quiet", "running", now));
-      }
+      yield* service.register(SESSION, cardRegistration);
+
+      yield* setShell(shell({ status: "starting" }));
+      yield* emit(runUpdated(THREAD_ID, "run:quiet", "running", now));
+      yield* service.drain;
+      assert.lengthOf(alerts(calls), 0);
+      assert.lengthOf(cards(calls), 1);
+      const startedOuter = decodeOuter(cards(calls)[0]!.body);
+      assert.equal(startedOuter.signature, yield* signatureOf(SECRET_HEX, startedOuter.payload));
+      const starting = fieldsOf(cards(calls)[0]!);
+      assert.equal(starting.t3_kind, "agent_activity");
+      assert.equal(starting.device_id, DEVICE_ID);
+      assert.equal(starting.environment_id, ENVIRONMENT_ID);
+      assert.equal(starting.active, "true");
+      assert.equal(starting.activity_phase, "starting");
+      assert.equal(starting.activity_chip, "Active");
+      assert.equal(starting.activity_title, "1 active agent");
+      assert.equal(starting.activity_line_0, "Connecting\tThread\tProject");
+      assert.equal(starting.activity_path, `/threads/${ENVIRONMENT_ID}/${THREAD_ID}`);
+      assert.isAtLeast(Number(starting.activity_expires_at), DateTime.toEpochMillis(now));
+      assert.isUndefined(starting.alert_id);
+
+      yield* setShell(shell({ status: "running" }));
+      yield* emit(runUpdated(THREAD_ID, "run:quiet", "running", now));
+      yield* service.drain;
+      assert.lengthOf(cards(calls), 2);
+      assert.equal(fieldsOf(cards(calls)[1]!).activity_line_0, "Working\tThread\tProject");
+      assert.equal(fieldsOf(cards(calls)[1]!).activity_phase, "running");
+
+      // Another event that leaves the card as it is sends nothing.
+      yield* emit(runUpdated(THREAD_ID, "run:quiet", "running", now));
+      yield* service.drain;
+      assert.lengthOf(cards(calls), 2);
+
+      yield* setShell(shell({ status: "idle" }));
+      yield* emit(runUpdated(THREAD_ID, "run:quiet", "running", now));
+      yield* service.drain;
+      assert.lengthOf(cards(calls), 3);
+      const cleared = fieldsOf(cards(calls)[2]!);
+      assert.equal(cleared.active, "false");
+      assert.equal(cleared.activity_expires_at, "0");
+      assert.equal(cleared.activity_phase, "");
+      assert.isUndefined(cleared.activity_line_0);
+      assert.lengthOf(alerts(calls), 0);
+      assert.isAbove(Number(fieldsOf(calls[1]!).updated_at), Number(starting.updated_at));
+      assert.isAbove(
+        Number(fieldsOf(calls[2]!).updated_at),
+        Number(fieldsOf(calls[1]!).updated_at),
+      );
+      const status = yield* service.status(SESSION, device);
+      assert.equal(status.lastError, null);
+      assert.equal(status.lastHttpStatus, 200);
+      assert.isTrue(status.liveUpdates);
+    }),
+  );
+
+  it.effect("shows a device that registers mid-run the current card, and nothing when idle", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(STARTED_AT_MS);
+      const now = yield* DateTime.now;
+      const { service, calls, emit, setShell } = yield* makeEventHarness();
+      yield* setShell(shell({ status: "running" }));
+      yield* emit(runUpdated(THREAD_ID, "run:late", "running", now));
       yield* service.drain;
       assert.lengthOf(calls, 0);
-      assert.equal((yield* service.status(SESSION, device)).lastAttemptAt, null);
+
+      // Alert-only registration never receives a card, even mid-run.
+      yield* service.register(SESSION, registration);
+      yield* service.drain;
+      assert.lengthOf(calls, 0);
+
+      yield* service.register(SESSION, cardRegistration);
+      yield* service.drain;
+      assert.lengthOf(calls, 1);
+      assert.equal(fieldsOf(calls[0]!).activity_line_0, "Working\tThread\tProject");
+
+      // An idempotent registration changes nothing on the device.
+      yield* service.register(SESSION, cardRegistration);
+      yield* service.drain;
+      assert.lengthOf(calls, 1);
+
+      yield* setShell(shell({ status: "idle" }));
+      yield* emit(runUpdated(THREAD_ID, "run:late", "running", now));
+      yield* service.drain;
+      assert.lengthOf(calls, 2);
+      assert.equal(fieldsOf(calls[1]!).active, "false");
+
+      // A new device registering while idle has nothing to draw and receives nothing.
+      const idle = yield* makeEventHarness();
+      yield* idle.service.register(SESSION, cardRegistration);
+      yield* idle.service.drain;
+      assert.lengthOf(idle.calls, 0);
+    }),
+  );
+
+  it.effect(
+    "sends approval/input changes, a terminal card with its alert, and completion expiry",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(STARTED_AT_MS);
+        const cleared = Promise.withResolvers<void>();
+        const { service, calls, emit, setShell } = yield* makeEventHarness({
+          respond: (call) => {
+            if (fieldsOf(call).activity_expires_at === "0") cleared.resolve();
+            return new Response(null, { status: 200 });
+          },
+        });
+        yield* service.register(SESSION, cardRegistration);
+        yield* service.drain;
+
+        yield* setShell(shell({ status: "running" }));
+        yield* emit(runUpdated(THREAD_ID, "run:1", "running", yield* DateTime.now));
+        yield* service.drain;
+        yield* TestClock.adjust("1 second");
+
+        yield* setShell(waitingOn("req-approval", "command", THREAD_ID, AFTER_START));
+        yield* emit(runUpdated(THREAD_ID, "run:1", "running", yield* DateTime.now));
+        yield* service.drain;
+        yield* TestClock.adjust("1 second");
+
+        yield* setShell(waitingOn("req-input", "user_input", THREAD_ID, AFTER_START));
+        yield* emit(runUpdated(THREAD_ID, "run:1", "running", yield* DateTime.now));
+        yield* service.drain;
+        yield* TestClock.adjust("1 second");
+
+        const completedAt = yield* DateTime.now;
+        const completedAtIso = DateTime.formatIso(completedAt);
+        yield* setShell({ ...completed("run:1", completedAtIso), updatedAt: completedAt });
+        yield* emit(runUpdated(THREAD_ID, "run:1", "completed", completedAt));
+        yield* service.drain;
+
+        const list = alerts(calls);
+        assert.lengthOf(list, 3);
+        const approval = fieldsOf(list[0]!);
+        const input = fieldsOf(list[1]!);
+        const done = fieldsOf(list[2]!);
+        assert.equal(approval.activity_phase, "waiting_for_approval");
+        assert.equal(approval.activity_line_0, "Approval\tThread\tProject");
+        assert.equal(approval.alert_title, "需要你的审批");
+        assert.equal(input.activity_phase, "waiting_for_input");
+        assert.equal(input.activity_line_0, "Input\tThread\tProject");
+        assert.equal(input.alert_title, "等待你的回答");
+        assert.equal(done.alert_title, "任务已完成");
+        assert.equal(done.active, "false");
+        assert.equal(done.activity_phase, "completed");
+        assert.equal(done.activity_line_0, "Done\tThread\tProject");
+        const deadline = DateTime.toEpochMillis(completedAt) + 15 * 60 * 1000;
+        assert.equal(Number(done.activity_expires_at), deadline);
+
+        yield* TestClock.adjust("16 minutes");
+        yield* Effect.promise(() => cleared.promise);
+        const clear = fieldsOf(calls.at(-1)!);
+        assert.equal(clear.activity_expires_at, "0");
+        assert.equal(clear.activity_path, "/");
+        assert.isUndefined(clear.alert_id);
+
+        const countAfterClear = calls.length;
+        const renamedAt = yield* DateTime.now;
+        const renamed = {
+          ...completed("run:1", completedAtIso),
+          title: "Renamed after expiry",
+          updatedAt: renamedAt,
+        };
+        yield* setShell(renamed);
+        yield* emit({
+          id: EventId.make("event:rename-expired-result"),
+          threadId: THREAD_ID,
+          occurredAt: renamedAt,
+          type: "thread.metadata-updated",
+          payload: { ...renamed, lastVisitedAt: renamed.lastVisitedAt ?? null },
+        });
+        yield* service.drain;
+        assert.lengthOf(calls, countAfterClear);
+        assert.lengthOf(alerts(calls), 3);
+      }),
+  );
+
+  it.effect("clears the card once when liveUpdates is turned off and isolates other devices", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(STARTED_AT_MS);
+      const now = yield* DateTime.now;
+      const otherDeviceId = "fedcba9876543210fedcba9876543210";
+      const otherEndpoint = "http://192.168.1.51:8080/up/other";
+      const { service, calls, emit, setShell } = yield* makeEventHarness();
+      yield* service.register(SESSION, cardRegistration);
+      yield* service.register(SESSION, {
+        deviceId: otherDeviceId,
+        endpoint: otherEndpoint,
+        secret: SECRET_HEX,
+      });
+      yield* service.drain;
+      assert.lengthOf(calls, 0);
+
+      yield* setShell(shell({ status: "running" }));
+      yield* emit(runUpdated(THREAD_ID, "run:1", "running", now));
+      yield* service.drain;
+      const byUrl = (url: string) => calls.filter((call) => call.url === url);
+      assert.lengthOf(byUrl(LAN_ENDPOINT), 1);
+      assert.lengthOf(byUrl(otherEndpoint), 0);
+      assert.isTrue((yield* service.status(SESSION, device)).liveUpdates);
+      assert.isFalse(
+        (yield* service.status(SESSION, { deviceId: otherDeviceId })).liveUpdates ?? true,
+      );
+
+      // Turning cards off keeps alerts flowing to ntfy and sends one explicit card clear.
+      const off = yield* service.register(SESSION, { ...registration, liveUpdates: false });
+      assert.isFalse(off.liveUpdates);
+      yield* service.drain;
+      assert.lengthOf(byUrl(LAN_ENDPOINT), 2);
+      assert.equal(fieldsOf(byUrl(LAN_ENDPOINT)[1]!).active, "false");
+      assert.equal(fieldsOf(byUrl(LAN_ENDPOINT)[1]!).alert_id, undefined);
+
+      yield* setShell(waitingOn("req-1", "command"));
+      yield* emit(runUpdated(THREAD_ID, "run:1", "running", now));
+      yield* service.drain;
+      assert.lengthOf(alerts(byUrl(LAN_ENDPOINT)), 1);
+      assert.isFalse(carriesCard(byUrl(LAN_ENDPOINT).at(-1)!));
+      assert.lengthOf(byUrl(otherEndpoint), 1);
+
+      // Turning cards back on shows the live card without re-sending an alert.
+      const beforeReEnable = byUrl(LAN_ENDPOINT).length;
+      yield* service.register(SESSION, cardRegistration);
+      yield* service.drain;
+      assert.lengthOf(byUrl(LAN_ENDPOINT), beforeReEnable + 1);
+      assert.equal(fieldsOf(byUrl(LAN_ENDPOINT).at(-1)!).alert_id, undefined);
+      assert.equal(fieldsOf(byUrl(LAN_ENDPOINT).at(-1)!).activity_phase, "waiting_for_approval");
+    }),
+  );
+
+  it.effect("sends an ordered idle clear for each new card subscription", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(STARTED_AT_MS);
+      const { service, calls, emit, setShell } = yield* makeEventHarness();
+      const firstId = "a".repeat(32);
+      const disabledId = "b".repeat(32);
+      const reenabledId = "c".repeat(32);
+      yield* service.register(SESSION, { ...cardRegistration, activitySubscriptionId: firstId });
+      yield* service.drain;
+      assert.lengthOf(calls, 1);
+      assert.equal(fieldsOf(calls[0]!).activity_subscription_id, firstId);
+      assert.equal(fieldsOf(calls[0]!).activity_expires_at, "0");
+
+      const now = yield* DateTime.now;
+      yield* setShell(shell({ status: "running" }));
+      yield* emit(runUpdated(THREAD_ID, "run:1", "running", now));
+      yield* service.drain;
+      assert.equal(fieldsOf(calls[1]!).activity_subscription_id, firstId);
+      assert.equal(fieldsOf(calls[1]!).active, "true");
+
+      yield* service.register(SESSION, { ...registration, activitySubscriptionId: disabledId });
+      yield* service.drain;
+      assert.equal(fieldsOf(calls[2]!).activity_subscription_id, disabledId);
+      assert.equal(fieldsOf(calls[2]!).activity_expires_at, "0");
+
+      yield* setShell(shell({ status: "idle" }));
+      yield* emit(runUpdated(THREAD_ID, "run:1", "running", now));
+      yield* service.drain;
+      assert.lengthOf(calls, 3);
+
+      yield* service.register(SESSION, {
+        ...cardRegistration,
+        activitySubscriptionId: reenabledId,
+      });
+      yield* service.drain;
+      assert.lengthOf(calls, 4);
+      const reenabled = fieldsOf(calls[3]!);
+      assert.equal(reenabled.activity_subscription_id, reenabledId);
+      assert.equal(reenabled.activity_expires_at, "0");
+      assert.isAbove(Number(reenabled.updated_at), Number(fieldsOf(calls[2]!).updated_at));
+      const outer = decodeOuter(calls[3]!.body);
+      assert.equal(outer.signature, yield* signatureOf(SECRET_HEX, outer.payload));
+      assert.lengthOf(alerts(calls), 0);
+    }),
+  );
+
+  it.effect("keys card state by registration generation and survives server restart", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(STARTED_AT_MS);
+      const now = yield* DateTime.now;
+      const sharedConfig = yield* Layer.build(
+        ServerConfig.layerTest(process.cwd(), {
+          prefix: "t3code-unified-push-card-restart-",
+        }).pipe(Layer.provide(NodeServices.layer)),
+      );
+      const secrets = yield* ServerSecretStore.ServerSecretStore.pipe(
+        Effect.provide(
+          ServerSecretStore.layer.pipe(
+            Layer.provide(Layer.succeedContext(sharedConfig)),
+            Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          ),
+        ),
+      );
+      const before = yield* makeEventHarness({
+        sharedSecrets: secrets,
+        startupThreads: [shell({ status: "running" })],
+      });
+      yield* before.service.register(SESSION, cardRegistration);
+      yield* before.service.drain;
+      assert.lengthOf(before.calls, 1);
+      const firstGeneration = (yield* storedRegistry(before.secrets))?.devices[0]?.generation;
+
+      // Endpoint rotation creates a new generation; the new endpoint is given the current card.
+      yield* before.service.register(SESSION, {
+        ...cardRegistration,
+        endpoint: ROTATED_ENDPOINT,
+        secret: ROTATED_SECRET_HEX,
+      });
+      yield* before.service.drain;
+      const secondGeneration = (yield* storedRegistry(before.secrets))?.devices[0]?.generation;
+      assert.notEqual(secondGeneration, firstGeneration);
+      assert.lengthOf(
+        before.calls.filter((call) => call.url === ROTATED_ENDPOINT),
+        1,
+      );
+      assert.equal(
+        fieldsOf(before.calls.filter((call) => call.url === ROTATED_ENDPOINT)[0]!).active,
+        "true",
+      );
+
+      // The persisted device receives the reconstructed card before the next thread event.
+      const after = yield* makeEventHarness({
+        sharedSecrets: secrets,
+        startupThreads: [shell({ status: "running" })],
+      });
+      yield* after.service.drain;
+      assert.lengthOf(after.calls, 1);
+      assert.equal(fieldsOf(after.calls[0]!).activity_line_0, "Working\tThread\tProject");
+      assert.lengthOf(alerts(after.calls), 0);
+      yield* after.setShell(shell({ status: "running", title: "Renamed thread" }));
+      yield* after.emit(runUpdated(THREAD_ID, "run:restart", "running", now));
+      yield* after.service.drain;
+      assert.lengthOf(after.calls, 2);
+      assert.equal(after.calls[1]?.url, ROTATED_ENDPOINT);
+      assert.equal(fieldsOf(after.calls[1]!).activity_line_0, "Working\tRenamed thread\tProject");
+      yield* after.emit(runUpdated(THREAD_ID, "run:restart", "running", now));
+      yield* after.service.drain;
+      assert.lengthOf(after.calls, 2);
+      assert.equal((yield* after.service.status(SESSION, device)).liveUpdates, true);
+
+      const idle = yield* makeEventHarness({ sharedSecrets: secrets, startupThreads: [] });
+      yield* idle.service.drain;
+      assert.lengthOf(idle.calls, 1);
+      assert.equal(fieldsOf(idle.calls[0]!).activity_expires_at, "0");
+      assert.lengthOf(alerts(idle.calls), 0);
     }),
   );
 

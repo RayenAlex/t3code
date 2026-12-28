@@ -23,9 +23,12 @@ import { t3Platform } from "../../platform/native.ts";
 import { environmentCatalog } from "../../state/environments.ts";
 import { preferencesAtom } from "../../state/preferences.ts";
 import { useEnvironmentScope } from "../../state/server.ts";
-import { connectedEnvironmentIdsAtom } from "../../state/threadList.ts";
+import {
+  connectedEnvironmentIdsAtom,
+  environmentServerConfigsAtom,
+} from "../../state/threadList.ts";
 import { GroupedSection } from "../../ui/Grouped.tsx";
-import { type AlertAction, showAlert } from "../../ui/uikit.ts";
+import { chooseOption, showAlert } from "../../ui/uikit.ts";
 import { pushRegistrationAtom } from "../notifications/pushRegistration.ts";
 import {
   disableUnifiedPush,
@@ -36,6 +39,7 @@ import {
   reregisterUnifiedPush,
   sendUnifiedPushTest,
   setUnifiedPushDistributor,
+  setUnifiedPushLiveUpdates,
   setUnifiedPushTarget,
   unifiedPushNativeStateAtom,
   unifiedPushSyncStateAtom,
@@ -119,10 +123,6 @@ function distributorName(packageName: string): string {
   return packageName === NTFY ? "ntfy" : packageName;
 }
 
-function choiceActions(options: ReadonlyArray<string>): ReadonlyArray<AlertAction> {
-  return [{ title: mNow(msg("Cancel")), style: "cancel" }, ...options.map((title) => ({ title }))];
-}
-
 function timeOf(at: string | number): string {
   return new Date(at).toLocaleString();
 }
@@ -134,6 +134,11 @@ export function UnifiedPushSettingsSection() {
     (preferences) => preferences.unifiedPushEnvironmentId,
   );
   const binding = useAtomValue(preferencesAtom, (preferences) => preferences.unifiedPushBinding);
+  const targetConfig = useAtomValue(environmentServerConfigsAtom, (configs) =>
+    target === null ? null : (configs.get(target) ?? null),
+  );
+  const serverSupportsLiveUpdates =
+    targetConfig?.environment.capabilities.unifiedPushLiveUpdates === true;
   const native = useAtomValue(unifiedPushNativeStateAtom);
   const sync = useAtomValue(unifiedPushSyncStateAtom);
   const official = useAtomValue(pushRegistrationAtom);
@@ -235,15 +240,6 @@ export function UnifiedPushSettingsSection() {
   const inform = (title: string, message: string): void => {
     void showAlert(title, message).catch(() => undefined);
   };
-  const choose = async (
-    title: string,
-    message: string,
-    options: ReadonlyArray<string>,
-  ): Promise<number> => {
-    const choice = await showAlert(title, message, choiceActions(options)).catch(() => -1);
-    return choice > 0 ? choice - 1 : -1;
-  };
-
   const onToggle = (value: boolean) =>
     void run(async () => {
       if (!value) {
@@ -276,7 +272,7 @@ export function UnifiedPushSettingsSection() {
         const choice = await showAlert(
           mNow(msg("Notifications disabled")),
           mNow(msg("Notifications were not enabled for this app. Open Settings to turn them on.")),
-          choiceActions([mNow(msg("Open Settings"))]),
+          [{ title: mNow(msg("Cancel")), style: "cancel" }, { title: mNow(msg("Open Settings")) }],
         ).catch(() => -1);
         if (choice === 1) t3Platform().openAppSettings();
         return;
@@ -298,14 +294,11 @@ export function UnifiedPushSettingsSection() {
   const pickTarget = () => {
     if (working || known.length < 2) return;
     void run(async () => {
-      const index = await choose(
+      const index = await chooseOption(
         mNow(msg("Server")),
-        native !== null && native.enabled
-          ? mNow(msg("This phone re-registers with the server you pick."))
-          : mNow(msg("Choose the server whose agents should alert this phone.")),
-        known.map(nameOf),
+        known.map((id) => ({ title: nameOf(id), selected: id === target })),
       );
-      const environmentId = index < 0 ? undefined : known[index];
+      const environmentId = known[index];
       if (environmentId === undefined) return;
       await setUnifiedPushTarget(environmentId);
       await refreshUnifiedPushNativeState();
@@ -315,12 +308,14 @@ export function UnifiedPushSettingsSection() {
   const pickDistributor = () => {
     if (working || distributors === null || distributors.length < 2) return;
     void run(async () => {
-      const index = await choose(
+      const index = await chooseOption(
         mNow(msg("Push app")),
-        mNow(msg("Choose the app that delivers UnifiedPush messages to this phone.")),
-        distributors.map(distributorName),
+        distributors.map((id) => ({
+          title: distributorName(id),
+          selected: id === shownDistributor,
+        })),
       );
-      const packageName = index < 0 ? undefined : distributors[index];
+      const packageName = distributors[index];
       if (packageName === undefined) return;
       setPickedDistributor(packageName);
       if (native === null || !native.enabled) return;
@@ -365,6 +360,7 @@ export function UnifiedPushSettingsSection() {
   if (Platform.OS !== "android") return null;
 
   const enabled = native !== null && native.enabled;
+  const liveUpdates = native?.liveUpdates === true;
   const officialOn = official.status === "registered" && official.withPushToken;
   const shownDistributor = pickedDistributor ?? (native === null ? null : native.distributor);
   const severalDistributors = distributors !== null && distributors.length > 1;
@@ -465,6 +461,26 @@ export function UnifiedPushSettingsSection() {
         disabled={working}
         onChange={onToggle}
       />
+      {enabled && typeof t3Platform().setUnifiedPushLiveUpdates === "function" ? (
+        <ToggleRow
+          title={m(msg("Agent Live Updates"))}
+          description={
+            targetConnected && targetConfig !== null && !serverSupportsLiveUpdates
+              ? m(
+                  msg`The ${{ server: "Android" }} app needs a newer ${{ product: "T3 Code" }} server on this environment. Update the server to use it.`,
+                )
+              : m(msg("Show running agents and pending approvals in an ongoing notification"))
+          }
+          value={liveUpdates}
+          disabled={working || (!liveUpdates && !serverSupportsLiveUpdates)}
+          onChange={(value) =>
+            void run(async () => {
+              await setUnifiedPushLiveUpdates(value);
+              await refreshUnifiedPushNativeState();
+            })
+          }
+        />
+      ) : null}
       {serverRow}
       {pushAppRow}
       <StatusRow
