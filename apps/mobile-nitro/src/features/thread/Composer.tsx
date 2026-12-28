@@ -223,6 +223,7 @@ import { resolveComposerSendPresentation } from "./sendPresentation.ts";
 import { useFormattingLocale, useMessages } from "../../i18n/messages.ts";
 import { useThreadContentInsets } from "./embedWidth.ts";
 import { PendingUserInputCard, StopOverlay } from "./RequestCards.tsx";
+import { SessionTaskPlanBar } from "./SessionTaskPlanBar.tsx";
 import { useBarLineBeside } from "../../ui/bottomInsets.ts";
 
 // apps/mobile's composer: a 44 pt row in a pill (48 pt on phone, 62 pt / r31 on iPad split).
@@ -2093,6 +2094,7 @@ export const Composer = memo(function Composer(props: {
           {message}
         </Text>
       )}
+      <SessionTaskPlanBar threadRef={props.threadRef} />
       <ComposerSurface radius={pillRadius}>
         {showAttachmentStrip ? (
           <View layout={{ paddingLeft: 14, paddingRight: 14, paddingTop: 12, paddingBottom: 2 }}>

@@ -266,6 +266,7 @@ import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
+import { SessionTaskPlanBar } from "./SessionTaskPlanBar";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
@@ -2085,6 +2086,11 @@ function ThreadDetailBody(
                       });
                     }}
                   />
+                  {/* Above the panels, not inside the composer slot: a pending question hides the
+                      slot, and the strip's plan and rate entries must stay reachable then. */}
+                  {props.selectedThreadDetailRef !== null && !isProviderSubagent ? (
+                    <SessionTaskPlanBar threadRef={props.selectedThreadDetailRef} />
+                  ) : null}
                   <ComposerPanels
                     className="w-full"
                     style={Platform.OS === "android" ? composerPanelsHeightStyle : undefined}

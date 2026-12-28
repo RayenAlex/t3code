@@ -1,5 +1,10 @@
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { formatWorkingDurationLabel } from "@t3tools/client-runtime/state/shell";
+import {
+  createPlanTimingReader as createSharedPlanTimingReader,
+  stepProgressPercent,
+  type ReadPlanTiming,
+} from "@t3tools/client-runtime/state/models";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import { useMessages } from "gt-react";
 import type { ReactNode } from "react";
@@ -12,7 +17,16 @@ import { estimatePlanTiming } from "../../core/plans";
 import { useDockCopy, useDockRuntime, type DockSnapshot } from "../../host/panelContext";
 import type { PlanStep } from "../../host/types";
 
+export { stepProgressPercent, type ReadPlanTiming };
+
 export const DASH = en.missingMetric;
+
+export function createPlanTimingReader(
+  input: Parameters<typeof createSharedPlanTimingReader>[0],
+): ReadPlanTiming {
+  return createSharedPlanTimingReader({ estimate: estimatePlanTiming, ...input });
+}
+
 const NUMBER = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 export const COMPACT = new Intl.NumberFormat(undefined, {
   notation: "compact",
@@ -35,11 +49,6 @@ export function number(value: number | null | undefined) {
 
 export function percent(value: number | null | undefined) {
   return value == null ? DASH : PERCENT.format(value);
-}
-
-export function stepProgressPercent(step: PlanStep) {
-  if (step.stage === "Done") return 100;
-  return step.stage === "Now" ? Math.min(99, Math.max(0, step.progressPercent)) : 0;
 }
 
 export function measuredStepTime(
@@ -89,40 +98,6 @@ export function formatLiveAction(
         ? copy.actionSubagent.replace("{detail}", action.detail)
         : copy.actionSubagentBare;
   }
-}
-
-export type ReadPlanTiming = (nowMs: number) => {
-  readonly serverNowMs: number;
-  readonly timing: ReturnType<typeof estimatePlanTiming>;
-};
-
-export function createPlanTimingReader(input: {
-  readonly steps: DockSnapshot["plans"]["steps"];
-  readonly runStartedAtMs: number | null;
-  readonly paused: boolean;
-  readonly environmentId: EnvironmentId | undefined;
-}): ReadPlanTiming {
-  let cachedBucket = -1;
-  let cachedResult: ReturnType<ReadPlanTiming> | null = null;
-  return (nowMs: number) => {
-    const bucket = Math.floor(nowMs / 1000);
-    if (cachedResult !== null && cachedBucket === bucket) {
-      return cachedResult;
-    }
-    const serverNowMs =
-      input.environmentId === undefined ? nowMs : toServerClock(input.environmentId, nowMs);
-    cachedBucket = bucket;
-    cachedResult = {
-      serverNowMs,
-      timing: estimatePlanTiming({
-        steps: input.steps,
-        runStartedAtMs: input.runStartedAtMs,
-        nowMs: serverNowMs,
-        paused: input.paused,
-      }),
-    };
-    return cachedResult;
-  };
 }
 
 export function ClockLabel({

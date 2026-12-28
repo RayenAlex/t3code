@@ -22,9 +22,9 @@ import type {
 import type { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ThreadLinkedPullRequest } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
-import { mSource, msg, type Msg } from "gt-i18n";
-import type { M } from "gt-i18n";
+import type { Msg } from "gt-i18n";
 
+import { threadRuntimeIsActive } from "./threadRuntimeStatus.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 
@@ -149,10 +149,6 @@ export interface ThreadRuntimeSummary {
 /** The runtime summary a thread's structure determines; see ThreadStructure. */
 export type ThreadStructureRuntime = Omit<ThreadRuntimeSummary, "updatedAt">;
 
-export function threadRuntimeIsActive(runtime: ThreadStructureRuntime | null | undefined): boolean {
-  return runtime !== null && runtime !== undefined && threadRunStatusIsActive(runtime.status);
-}
-
 /** Whether the thread is at work, so its row shows its environment's connection. */
 export function threadFollowsConnection(
   thread: Pick<EnvironmentThreadShell, "runtime"> & {
@@ -196,15 +192,7 @@ export function threadRuntimeCanArchive(runtime: ThreadRuntimeSummary | null | u
   );
 }
 
-function threadRunStatusIsActive(status: ThreadRuntimeSummary["status"]): boolean {
-  return (
-    status === "preparing" ||
-    status === "queued" ||
-    status === "starting" ||
-    status === "running" ||
-    status === "waiting"
-  );
-}
+export { threadRuntimeIsActive } from "./threadRuntimeStatus.ts";
 
 export interface EnvironmentThreadShell {
   readonly environmentId: EnvironmentId;
@@ -514,21 +502,122 @@ export function resolveThreadWorkingStartedAt(input: {
   return null;
 }
 
-/**
- * The part of `elapsedMs` that `formatWorkingDurationLabel` shows: whole seconds for the first
- * minute, whole minutes after. A ticking label redraws only when this changes.
- */
-export function workingDurationShownMs(elapsedMs: number): number {
-  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
-  return (seconds < 60 ? seconds : seconds - (seconds % 60)) * 1000;
-}
-
-export function formatWorkingDurationLabel(elapsedMs: number, resolve: M = mSource): string {
-  const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
-  if (seconds < 60) return resolve(msg`${{ count: seconds }}s`);
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return resolve(msg`${{ count: minutes }}m`);
-  return resolve(msg`${{ hours: Math.floor(minutes / 60) }}h ${{ minutes: minutes % 60 }}m`);
-}
+export { formatWorkingDurationLabel, workingDurationShownMs } from "./workingDuration.ts";
 
 export * from "../modelPartner.ts";
+
+// task-plan reaches apps through this subpath: package.json is held by the fork hygiene policy lock.
+export {
+  collectRunTimingIntervals,
+  estimateTextTokens,
+  estimateToolCallInputTokens,
+  getObservedStreamSpan,
+  intervalUnionMs,
+  isHumanRequest,
+  isTerminalRun,
+  isToolItem,
+  latestDockRun,
+  mergeIntervals,
+  recordObservedStreamSpan,
+  runRequestScope,
+  subtractIntervals,
+  subtractSegmentTtft,
+  timestampMs,
+  type ObservedStreamSpan,
+  type RunRequestScope,
+  type TimeInterval,
+} from "../task-plan/runStructure.ts";
+export {
+  STALLED_AFTER_MS,
+  classifyCommandRole,
+  countRunToolCalls,
+  deriveActivitySnapshot,
+  deriveRunLiveliness,
+  isCompletedVerifySuccess,
+  isVerifyFailure,
+  type LiveActivityAction,
+} from "../task-plan/activity.ts";
+export { derivePlanSnapshot, estimatePlanTiming } from "../task-plan/plans.ts";
+export type { ActivitySnapshot, PlanSnapshot, PlanStep, ThreadMeta } from "../task-plan/types.ts";
+export {
+  deriveSessionTaskSnapshot,
+  type SessionOutputRate,
+  type SessionRunRef,
+  type SessionTaskSnapshot,
+} from "../task-plan/sessionSnapshot.ts";
+export {
+  createPlanTimingReader,
+  formatLiveAction,
+  measuredStepTime,
+  nowStepLabel,
+  phaseLabel,
+  stepProgressPercent,
+  type PlanTiming,
+  type ReadPlanTiming,
+} from "../task-plan/timing.ts";
+export {
+  TASK_PLAN_DASH,
+  buildTaskPlanViewModel,
+  stopwatchLabel,
+  taskPlanCardTitle,
+  type TaskPlanCountTone,
+  type TaskPlanSegment,
+  type TaskPlanSegmentTone,
+  type TaskPlanStatusTone,
+  type TaskPlanStepRow,
+  type TaskPlanStepRowKind,
+  type TaskPlanViewModel,
+} from "../task-plan/viewModel.ts";
+export {
+  deriveLiveOutputProgress,
+  deriveTurnOutputProgress,
+  latestResponseTokens,
+  type LiveOutputProgress,
+} from "../task-plan/outputProgress.ts";
+export {
+  COMPRESSED_REASONING_RATIO,
+  configureCompressedReasoningStore,
+  observedModelRate,
+  rememberSettledModelRate,
+  RECENT_RATE_TTL_MS,
+  usesCompressedReasoningSummary,
+  type CompressedReasoningStore,
+} from "../task-plan/outputRateHistory.ts";
+export {
+  deriveContextWindowMetrics,
+  deriveContextWindowSnapshot,
+  deriveRecentRunsTelemetry,
+  deriveRunTelemetry,
+} from "../task-plan/telemetry.ts";
+export {
+  deriveLiveStreamTps,
+  deriveRecentSameModelRate,
+  deriveResponseRate,
+  deriveSettledEstimatedResponseRate,
+  latestRunReasoning,
+  latestRunResponse,
+  liveOutputTps,
+  liveTurnOutputTps,
+  recentSameModelRate,
+  sampleReasoningRate,
+  sampleResponseRate,
+  selectLiveStreamRate,
+  selectRunLiveRate,
+  type LiveStreamRateInput,
+  type RunLiveRate,
+} from "../task-plan/outputRate.ts";
+export {
+  buildOutputRateDetails,
+  outputRateBlankText,
+  outputRateText,
+  outputRateTitle,
+  type OutputRateDetails,
+  type OutputRateMetric,
+} from "../task-plan/outputRateView.ts";
+export type {
+  ContextWindowMetrics,
+  RunId,
+  RunSummary,
+  RunTelemetry,
+  TokenCounters,
+} from "../task-plan/types.ts";

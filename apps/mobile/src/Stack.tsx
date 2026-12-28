@@ -79,6 +79,8 @@ import { ThreadHandoffSheet } from "./features/threads/ThreadHandoffSheet";
 import { ProjectMemorySheet } from "./features/projects/ProjectMemorySheet";
 import { ThreadBackgroundWorkSheet } from "./features/threads/ThreadBackgroundWorkSheet";
 import { ThreadQueueSheet } from "./features/threads/ThreadQueueControl";
+import { SessionOutputRateSheet } from "./features/threads/SessionOutputRateSheet";
+import { SessionTaskPlanSheet } from "./features/threads/SessionTaskPlanSheet";
 import {
   FullscreenThreadRouteScreen,
   ThreadRouteScreen,
@@ -911,6 +913,15 @@ const RootStackConfig = createWorkspaceStackNavigator({
     ThreadBackgroundWork: createNativeStackScreen({
       screen: ThreadBackgroundWorkSheet,
       options: sheetRoute({ detent: 0.82, androidMaxDetent: 0.95 }),
+    }),
+    // A numeric detent, not fit-to-contents: a long plan scrolls inside a half-height sheet.
+    ThreadTaskPlan: createNativeStackScreen({
+      screen: SessionTaskPlanSheet,
+      options: sheetRoute({ detent: 0.55, androidMaxDetent: 0.95 }),
+    }),
+    ThreadOutputRate: createNativeStackScreen({
+      screen: SessionOutputRateSheet,
+      options: sheetRoute({ detent: 0.55, androidFit: true }),
     }),
     ThreadGroupEdit: createNativeStackScreen({
       screen: ThreadGroupEditSheet,

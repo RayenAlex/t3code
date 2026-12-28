@@ -46,15 +46,15 @@ import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import * as DateTime from "effect/DateTime";
 import * as Schema from "effect/Schema";
 
-import {
-  threadRuntimeIsActive,
-  type EnvironmentThreadShell,
-  type ThreadRunSummary,
-  type ThreadRuntimeSummary,
-  type ThreadStructure,
-  type ThreadStructureRuntime,
-  type ThreadStructureTurnItem,
+import type {
+  EnvironmentThreadShell,
+  ThreadRunSummary,
+  ThreadRuntimeSummary,
+  ThreadStructure,
+  ThreadStructureRuntime,
+  ThreadStructureTurnItem,
 } from "./models.ts";
+import { threadRuntimeIsActive } from "./threadRuntimeStatus.ts";
 import { commandDisplayText } from "../work-log/commandLabel.ts";
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
 import { mSource, msg, plural, part, type Msg } from "gt-i18n";

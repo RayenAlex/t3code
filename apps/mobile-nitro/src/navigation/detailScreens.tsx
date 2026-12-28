@@ -1,3 +1,4 @@
+import { outputRateTitle, taskPlanCardTitle } from "@t3tools/client-runtime/state/models";
 import { msg } from "gt-i18n";
 import { createStackNavigator } from "nitro-ui-navigation";
 
@@ -46,6 +47,8 @@ import { LinkedThreadScreen } from "../features/thread/LinkedThreadScreen.tsx";
 import { McpAppScreen } from "../features/thread/McpApp.tsx";
 import { ThreadAgentsScreen } from "../features/thread/ThreadAgentsScreen.tsx";
 import { ThreadBackgroundWorkScreen } from "../features/thread/ThreadBackgroundWorkScreen.tsx";
+import { ThreadOutputRateScreen } from "../features/thread/ThreadOutputRateScreen.tsx";
+import { ThreadTaskPlanScreen } from "../features/thread/ThreadTaskPlanScreen.tsx";
 import { NativeChildWorkSheet } from "../features/thread/NativeChildWorkSheet.tsx";
 import { ThreadGuestShareScreen } from "../features/thread/ThreadGuestShareScreen.tsx";
 import { ThreadHandoffSheet } from "../features/thread/ThreadHandoffSheet.tsx";
@@ -282,6 +285,16 @@ export function detailScreens(m: MessageResolver) {
         name="ThreadBackgroundWork"
         component={ThreadBackgroundWorkScreen}
         options={{ title: m(msg("Background work")) }}
+      />
+      <DetailStack.Screen
+        name="ThreadTaskPlan"
+        component={ThreadTaskPlanScreen}
+        options={{ title: taskPlanCardTitle(m) }}
+      />
+      <DetailStack.Screen
+        name="ThreadOutputRate"
+        component={ThreadOutputRateScreen}
+        options={{ title: outputRateTitle(m) }}
       />
       <DetailStack.Screen
         name="Workflows"

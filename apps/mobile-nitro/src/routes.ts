@@ -7,6 +7,7 @@ import type {
   EnvironmentId,
   MessageId,
   ProjectId,
+  RunId,
   ThreadId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
@@ -254,6 +255,14 @@ export type DetailRoutes = AddProjectRoutes & {
   ThreadPullRequests: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
   ThreadGuestShare: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
   ThreadHandoff: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+  /** The composer strip's two sheets: the run's task plan, and its output-rate details. */
+  ThreadTaskPlan: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId };
+  ThreadOutputRate: {
+    readonly environmentId: EnvironmentId;
+    readonly threadId: ThreadId;
+    /** The run whose rates to show: the latest, or the one a historical plan belongs to. */
+    readonly runId: RunId;
+  };
   ProjectMemory: {
     readonly environmentId: EnvironmentId;
     readonly projectId: ProjectId;

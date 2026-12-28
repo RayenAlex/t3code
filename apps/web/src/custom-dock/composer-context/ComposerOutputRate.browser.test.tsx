@@ -8,6 +8,7 @@ import {
   ProviderTurnId,
   RunAttemptId,
   RunId,
+  RuntimeRequestId,
   TurnItemId,
 } from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
@@ -955,6 +956,7 @@ function runningReplyFixture(name: string, tokens: number, lastDeltaAtMs: number
   const at = DateTime.makeUnsafe;
   const run = {
     ...sample.runs[0]!,
+    rootNodeId: NodeId.make(`${name}-root`),
     status: "running" as const,
     completedAt: null,
     requestedAt: at(9_000),
@@ -971,6 +973,7 @@ function runningReplyFixture(name: string, tokens: number, lastDeltaAtMs: number
       turnItems: [
         {
           ...assistantItem(sample.id, run.id, `${name}-reply`, 1, "a".repeat(tokens * 4), true),
+          nodeId: run.rootNodeId,
           startedAt: at(firstDeltaAtMs),
           updatedAt: at(lastDeltaAtMs),
           outputTiming: { firstDeltaAtMs, lastDeltaAtMs },
@@ -982,8 +985,18 @@ function runningReplyFixture(name: string, tokens: number, lastDeltaAtMs: number
 
 const STREAMING_NOW = 13_500;
 
-function pendingQuestion(): OrchestrationV2RuntimeRequest {
-  return { status: "pending", kind: "user_input" } as unknown as OrchestrationV2RuntimeRequest;
+function pendingQuestion(nodeId: NodeId): OrchestrationV2RuntimeRequest {
+  return {
+    id: RuntimeRequestId.make(`${nodeId}-question`),
+    nodeId,
+    providerTurnId: null,
+    nativeRequestRef: null,
+    status: "pending",
+    kind: "user_input",
+    responseCapability: { type: "message" },
+    createdAt: DateTime.makeUnsafe(13_000),
+    resolvedAt: null,
+  };
 }
 
 function rateHarness(name: string) {
@@ -1074,7 +1087,9 @@ it("rolls only the digits that changed, and only while the run streams", async (
   await vi.waitFor(() => expect(chip.textContent).toBe("≈102.0 tok/s"));
   await vi.waitFor(() => expect(parts.indexes()).toEqual(["2", "1", "3", "1"]));
 
-  await update(312, 13_000, { runtimeRequests: [pendingQuestion()] });
+  await update(312, 13_000, {
+    runtimeRequests: [pendingQuestion(live.projection.runs[0]!.rootNodeId)],
+  });
   await vi.waitFor(() => expect(chip.textContent).toBe("≈104.0 tok/s"));
   await vi.waitFor(() => expect(parts.indexes()).toEqual(["2", "1", "5", "1"]));
   expect(parts.reels().every((reel) => reel.style.transition === "none")).toBe(true);
@@ -1102,7 +1117,9 @@ it("shows no live state while the run waits on a person or has stalled, and retu
   expect(chip().dataset.rateLive).toBe("true");
   expect(badge()).not.toBeNull();
 
-  await update(300, 13_000, { runtimeRequests: [pendingQuestion()] });
+  await update(300, 13_000, {
+    runtimeRequests: [pendingQuestion(live.projection.runs[0]!.rootNodeId)],
+  });
   expect(chip().dataset.rateLive).toBeUndefined();
   expect(badge()).toBeNull();
   expect(chip().parentElement!.querySelector("[data-rate-sheen]")).toBeNull();
@@ -1313,7 +1330,9 @@ it("holds the reading still from the first frame once the run waits, with no int
   });
   observer.observe(parts.host, { childList: true, subtree: true, characterData: true });
   try {
-    await update(312, 13_000, { runtimeRequests: [pendingQuestion()] });
+    await update(312, 13_000, {
+      runtimeRequests: [pendingQuestion(live.projection.runs[0]!.rootNodeId)],
+    });
     const frames: string[] = [];
     for (let frame = 0; frame < 30; frame++) {
       await act(async () => {
