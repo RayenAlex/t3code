@@ -109,8 +109,10 @@ it("keeps the run number, Todo and settled token metrics without repeating the o
   await using screen = await render(footer(snapshot));
   await expect.element(screen.getByText("Run 17")).toBeVisible();
   await expect.element(screen.getByText("1/2 steps")).toBeVisible();
-  await expect.element(screen.getByText("This run: 900 tokens")).toBeVisible();
-  await expect.element(screen.getByText("Cache hit 91%")).toBeVisible();
+  await expect
+    .element(screen.getByRole("img", { name: "This run: 900 tokens" }))
+    .toHaveTextContent("900 tok");
+  await expect.element(screen.getByRole("img", { name: "Cache hit 91%" })).toHaveTextContent("91%");
   await expect.element(screen.getByText("89 tok/s")).not.toBeInTheDocument();
 });
 
@@ -130,7 +132,7 @@ it("does not turn a pending run into zero usage or display a stale rate", async 
     }),
   );
   await expect.element(screen.getByText("Pending settlement")).toBeVisible();
-  await expect.element(screen.getByText(/tok\/s|This run:|Cache hit/)).not.toBeInTheDocument();
+  await expect.element(screen.getByText(/tok\/s| tok$|%$/)).not.toBeInTheDocument();
 });
 
 it("shows elapsed time, an updated Todo and the latest response while the run is still pending", async () => {
@@ -170,10 +172,10 @@ it("shows elapsed time, an updated Todo and the latest response while the run is
   );
   await expect.element(screen.getByText("2/2 steps")).toBeVisible();
   await expect.element(screen.getByText("Latest response: 145 tokens")).toBeVisible();
-  await expect.element(screen.getByText(/tok\/s|This run:|Cache hit/)).not.toBeInTheDocument();
+  await expect.element(screen.getByText(/tok\/s| tok$|%$/)).not.toBeInTheDocument();
 
   await screen.rerender(footer(snapshot));
-  await expect.element(screen.getByText("This run: 900 tokens")).toBeVisible();
+  await expect.element(screen.getByText("900 tok", { exact: true })).toBeVisible();
   await expect.element(screen.getByText(/Latest response:|^4s$/)).not.toBeInTheDocument();
 });
 

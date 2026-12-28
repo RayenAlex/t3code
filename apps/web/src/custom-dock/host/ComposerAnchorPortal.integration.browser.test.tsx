@@ -329,14 +329,14 @@ it("drops the tray's secondary metrics step by step on a narrow composer, withou
   const close = () => page.getByRole("button", { name: "Collapse compact bar" });
   await using screen = await render(<Tray width={736} />, { container });
   await expect.element(screen.getByText("Run 9")).toBeVisible();
-  const metrics = () => screen.getByText("This run: 3.1M tokens", { exact: true });
+  const metrics = () => screen.getByText("3.1M tok", { exact: true });
   await expect.element(metrics()).toBeVisible();
-  await expect.element(screen.getByText("Cache hit 96.1%", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("96.1%", { exact: true })).toBeVisible();
 
   for (const width of [560, 448, 360, 280]) {
     await screen.rerender(<Tray width={width} />);
     await expect.element(metrics()).not.toBeVisible();
-    expect(bar().innerText).not.toMatch(/This run:|Cache hit/u);
+    expect(bar().innerText).not.toMatch(/3\.1M tok|96\.1%/u);
     await expect.element(close()).toBeVisible();
     const box = bar().getBoundingClientRect();
     const closeButton = close().element().getBoundingClientRect();

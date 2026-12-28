@@ -1,6 +1,14 @@
-import { CircleAlert, CircleCheck, CircleDot } from "lucide-react";
+import {
+  CircleAlert,
+  CircleCheck,
+  CircleDot,
+  Database,
+  Layers,
+  type LucideIcon,
+} from "lucide-react";
 import { useStore } from "zustand";
 
+import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
 import { cn } from "~/lib/utils";
 
 import { dockPreferences, useDockCopy, useDockRuntime } from "../../host/panelContext";
@@ -83,6 +91,34 @@ export function ComposerStatusProgress() {
   );
 }
 
+function UsageMetric({
+  icon: Icon,
+  label,
+  value,
+}: {
+  readonly icon: LucideIcon;
+  readonly label: string;
+  readonly value: string;
+}) {
+  return (
+    <SharedTooltipTrigger
+      side="top"
+      label={label}
+      render={
+        <span
+          role="img"
+          aria-label={label}
+          tabIndex={0}
+          className="inline-flex h-7 cursor-help items-center gap-1 rounded-md px-1 outline-none hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        />
+      }
+    >
+      <Icon aria-hidden="true" className="size-3.5" />
+      {value}
+    </SharedTooltipTrigger>
+  );
+}
+
 export function ComposerStatusMetrics({ className }: { readonly className?: string }) {
   const { copy, snapshot, metrics } = useComposerStatusModel();
   if (!snapshot) return null;
@@ -92,8 +128,12 @@ export function ComposerStatusMetrics({ className }: { readonly className?: stri
     counters?.inputTokens != null && counters.outputTokens != null
       ? counters.inputTokens + counters.outputTokens
       : null;
-  const showTokens = metrics.includes("tokens") && totalTokens !== null;
-  const showCache = metrics.includes("cache") && run?.cacheHitRate != null;
+  const tokens =
+    metrics.includes("tokens") && totalTokens !== null ? COMPACT.format(totalTokens) : null;
+  const showTokens = tokens !== null;
+  const cache =
+    metrics.includes("cache") && run?.cacheHitRate != null ? percent(run.cacheHitRate) : null;
+  const showCache = cache !== null;
   const usageState =
     run?.status === "pending"
       ? copy.pending
@@ -116,23 +156,27 @@ export function ComposerStatusMetrics({ className }: { readonly className?: stri
   return (
     <span
       className={cn(
-        "flex min-w-0 shrink-0 items-center justify-end gap-1.5 whitespace-nowrap",
+        "flex min-w-0 shrink-0 items-center justify-end gap-1.5 text-xs font-medium whitespace-nowrap text-muted-foreground tabular-nums",
         className,
       )}
     >
-      {showTokens && (
-        <FooterMetric>
-          {(run?.status === "partial" ? copy.footerReportedTokens : copy.footerTokens).replace(
-            "{value}",
-            COMPACT.format(totalTokens),
-          )}
-        </FooterMetric>
-      )}
+      {showTokens &&
+        (run?.status === "partial" ? (
+          <FooterMetric>{copy.footerReportedTokens.replace("{value}", tokens)}</FooterMetric>
+        ) : (
+          <UsageMetric
+            icon={Layers}
+            label={copy.footerTokens.replace("{value}", tokens)}
+            value={`${tokens} tok`}
+          />
+        ))}
       {showCache && (
         <span className={showTokens ? "hidden shrink-0 @xs/dock-bar:inline-flex" : "shrink-0"}>
-          <FooterMetric separated={showTokens}>
-            {copy.footerCache.replace("{value}", percent(run.cacheHitRate))}
-          </FooterMetric>
+          <UsageMetric
+            icon={Database}
+            label={copy.footerCache.replace("{value}", cache)}
+            value={cache}
+          />
         </span>
       )}
       {showLatestResponse && (
