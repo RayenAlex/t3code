@@ -9,7 +9,6 @@ import { configureCompressedReasoningStore } from "@t3tools/client-runtime/state
 
 const COMPRESSED_REASONING_STORAGE_KEY = "t3-custom-dock:compressed-reasoning-v1";
 
-// The flags outlive a reload on the web only; other clients keep them for the session.
 configureCompressedReasoningStore({
   has: hasWebLocalStorage,
   get: () => getLocalStorageRawItem(COMPRESSED_REASONING_STORAGE_KEY),

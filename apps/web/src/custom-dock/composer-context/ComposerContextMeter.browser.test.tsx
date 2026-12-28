@@ -171,7 +171,7 @@ it("anchors to the attachment button, shows scoped provider usage, and compacts 
   await trigger.click();
   await expect.element(dialog.getByText("Classification estimate")).toBeVisible();
   await expect.element(dialog.getByText("90.2% used")).toBeVisible();
-  await expect.element(dialog.getByText("System prompt", { exact: true })).toBeVisible();
+  await expect.element(dialog.getByText("System prompt", { exact: true })).not.toBeInTheDocument();
   await expect.element(dialog.getByText("Remaining space")).toBeVisible();
   await expect.element(dialog.getByText("75.0%")).toBeVisible();
   await expect.element(dialog.getByText(/Auto-compaction threshold/)).toBeVisible();
@@ -1064,43 +1064,54 @@ it("draws a matrix of 100 cells from the reported categories and lights a catego
   const dialog = page.getByRole("dialog", { name: "Context window" });
   await expect.element(dialog).toBeVisible();
   const container = dialog.element();
-  const cells = () => Array.from(container.querySelectorAll<HTMLElement>("[data-context-cell]"));
+  const parts = () => Array.from(container.querySelectorAll<HTMLElement>("[data-context-part]"));
   const count = (category: string) =>
-    cells().filter((cell) => cell.dataset.contextCell === category).length;
-  expect(cells()).toHaveLength(100);
+    parts().filter((part) => part.dataset.contextPart === category).length;
+  expect(container.querySelectorAll("[data-context-cell]")).toHaveLength(100);
   expect(count("messages")).toBeGreaterThan(0);
   expect(count("mcpTools")).toBeGreaterThan(0);
   expect(count("remaining")).toBe(60);
-  expect(count("messages") + count("mcpTools") + count("other")).toBe(40);
+  expect(
+    parts()
+      .filter((part) => part.dataset.contextPart !== "remaining")
+      .reduce((total, part) => total + Number.parseFloat(part.style.width) / 100, 0),
+  ).toBeCloseTo(40);
   expect(count("systemPrompt") + count("plugins") + count("rules")).toBe(0);
   await expect.element(screen.getByText("40.0% used")).toBeVisible();
   await expect.element(screen.getByText("400 / 1K tokens")).toBeVisible();
-  await expect.element(screen.getByText("System prompt", { exact: true })).toBeVisible();
+  await expect.element(screen.getByText("System prompt", { exact: true })).not.toBeInTheDocument();
+  await expect.element(screen.getByText("Unattributed", { exact: true })).toBeVisible();
   await expect.element(screen.getByText("Classification estimate")).toBeVisible();
   await expect.element(screen.getByText("600 remaining")).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Compact context" })).toBeDisabled();
 
   await userEvent.click(dialog.getByText("Context window", { exact: true }));
   await expect
-    .poll(() => cells().filter((cell) => cell.classList.contains("opacity-20")).length)
+    .poll(() => parts().filter((cell) => cell.classList.contains("opacity-20")).length)
     .toBe(0);
   const messagesRow = container.querySelector<HTMLElement>('[data-context-row="messages"]')!;
   await userEvent.hover(messagesRow);
   const lit = count("messages");
   await expect
-    .poll(() => cells().filter((cell) => cell.classList.contains("opacity-20")).length)
-    .toBe(100 - lit);
+    .poll(() => parts().filter((cell) => cell.classList.contains("opacity-20")).length)
+    .toBe(parts().length - lit);
   expect(messagesRow.classList.contains("bg-accent")).toBe(true);
   await userEvent.hover(dialog.getByText("Context window", { exact: true }));
   await expect
-    .poll(() => cells().filter((cell) => cell.classList.contains("opacity-20")).length)
+    .poll(() => parts().filter((cell) => cell.classList.contains("opacity-20")).length)
     .toBe(0);
 
   await userEvent.keyboard("{Tab}");
   await expect.element(messagesRow).toHaveFocus();
   await expect
-    .poll(() => cells().filter((cell) => cell.classList.contains("opacity-20")).length)
-    .toBe(100 - lit);
+    .poll(() => parts().filter((cell) => cell.classList.contains("opacity-20")).length)
+    .toBe(parts().length - lit);
+  const small = matrixProjection({ usedTokens: 118_000, maxTokens: 1_000_000 });
+  await screen.rerender(details(deriveComposerContextWindow(small), small));
+  await expect.element(screen.getByText("11.8% used")).toBeVisible();
+  expect(count("messages")).toBe(1);
+  expect(count("mcpTools")).toBe(1);
+  expect(container.querySelector('[data-context-row="messages"]')?.textContent).toContain("<0.1%");
 });
 
 it("draws no matrix and no shares while the window limit or the usage itself is unreported", async () => {
@@ -1119,7 +1130,7 @@ it("draws no matrix and no shares while the window limit or the usage itself is 
     await expect.element(screen.getByText(/no share can be drawn/)).toBeVisible();
     const shares = Array.from(container.querySelectorAll("dl > div > dd:last-of-type"));
     expect(shares.map((share) => share.textContent)).toEqual(shares.map(() => "–"));
-    expect(shares).toHaveLength(10);
+    expect(shares).toHaveLength(1);
   }
   await using screen = await render(details(null), { router: false });
   expect(screen.container.querySelector("[data-context-matrix]")).toBeNull();

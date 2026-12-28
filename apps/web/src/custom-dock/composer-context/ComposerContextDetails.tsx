@@ -41,7 +41,7 @@ const CATEGORIES: Record<Category, { readonly label: string; readonly color: str
   skills: { label: msg("Skills"), color: "bg-guest-foreground" },
   subagents: { label: msg("Subagents"), color: "bg-destructive-foreground" },
   plugins: { label: msg("Plugins"), color: "bg-info-foreground" },
-  other: { label: msg("Other overhead"), color: "bg-muted-foreground" },
+  other: { label: msg("Unattributed"), color: "bg-muted-foreground" },
   mcpTools: { label: msg("MCP tools"), color: "bg-update-foreground" },
   rules: { label: msg("Rules"), color: "bg-muted-foreground/60" },
   remaining: { label: msg("Remaining space"), color: "border border-border bg-transparent" },
@@ -49,33 +49,22 @@ const CATEGORIES: Record<Category, { readonly label: string; readonly color: str
 
 const MATRIX_CELLS = 100;
 
-function matrixCells(
-  details: NonNullable<ReturnType<typeof deriveContextDetails>>,
-  max: number,
-): Record<Category, number> {
-  const cells: Record<Category, number> = {
-    messages: 0,
-    systemPrompt: 0,
-    systemTools: 0,
-    skills: 0,
-    subagents: 0,
-    plugins: 0,
-    other: 0,
-    mcpTools: 0,
-    rules: 0,
-    remaining: 0,
-  };
-  let boundary = 0;
-  let assigned = 0;
+function matrixCells(details: ReturnType<typeof deriveContextDetails>, max: number) {
+  const cells = Array.from({ length: MATRIX_CELLS }, (_, startPercent) => ({
+    startPercent,
+    parts: new Map<Category, number>(),
+  }));
+  let tokens = 0;
   for (const category of CONTEXT_CATEGORIES) {
     const value = details.composition[category];
-    if (category === "remaining" || value === null || value <= 0) continue;
-    boundary += (value / max) * MATRIX_CELLS;
-    const next = Math.min(MATRIX_CELLS, Math.round(boundary));
-    cells[category] = next - assigned;
-    assigned = next;
+    if (value === null || value <= 0) continue;
+    const start = (tokens * MATRIX_CELLS) / max;
+    tokens += value;
+    const end = Math.min(MATRIX_CELLS, (tokens * MATRIX_CELLS) / max);
+    for (let index = Math.floor(start); index < end; index++) {
+      cells[index]!.parts.set(category, Math.min(index + 1, end) - Math.max(index, start));
+    }
   }
-  cells.remaining = MATRIX_CELLS - assigned;
   return cells;
 }
 
@@ -161,11 +150,13 @@ function UsageRow({
         {label}
       </dt>
       <dd className="text-end text-muted-foreground tabular-nums" aria-label={unavailable}>
-        {value === null ? "–" : format.tokens(value)}
+        {value === null ? "–" : format.decimal(value)}
       </dd>
       <dd className="text-end tabular-nums">
         {value !== null && denominator !== null && denominator > 0
-          ? format.percent((value * 100) / denominator)
+          ? value > 0 && value * 1000 < denominator
+            ? `<${format.percent(0.1)}`
+            : format.percent((value * 100) / denominator)
           : "–"}
       </dd>
     </div>
@@ -176,7 +167,7 @@ function ContextMatrix({
   cells,
   highlighted,
 }: {
-  readonly cells: Record<Category, number>;
+  readonly cells: ReturnType<typeof matrixCells>;
   readonly highlighted: Category | null;
 }) {
   return (
@@ -185,19 +176,26 @@ function ContextMatrix({
       aria-hidden="true"
       className="grid grid-cols-20 gap-0.5 rounded-lg border border-border/60 bg-muted/50 p-1.5"
     >
-      {CONTEXT_CATEGORIES.flatMap((category) =>
-        Array.from({ length: cells[category] }, (_, index) => (
-          <span
-            key={`${category}:${index}`}
-            data-context-cell={category}
-            className={cn(
-              "aspect-square rounded-xs transition-opacity duration-150 motion-reduce:transition-none",
-              category === "remaining" ? "bg-foreground/8" : CATEGORIES[category].color,
-              highlighted !== null && highlighted !== category && "opacity-20",
-            )}
-          />
-        )),
-      )}
+      {cells.map(({ parts, startPercent }) => (
+        <span
+          key={startPercent}
+          data-context-cell={startPercent}
+          className="flex aspect-square overflow-hidden rounded-xs"
+        >
+          {Array.from(parts, ([category, share]) => (
+            <span
+              key={category}
+              data-context-part={category}
+              style={{ width: `${share * 100}%` }}
+              className={cn(
+                "transition-opacity duration-150 motion-reduce:transition-none",
+                category === "remaining" ? "bg-foreground/8" : CATEGORIES[category].color,
+                highlighted !== null && highlighted !== category && "opacity-20",
+              )}
+            />
+          ))}
+        </span>
+      ))}
     </div>
   );
 }
@@ -426,7 +424,11 @@ export function ComposerContextDetails({
               <ContextMatrix cells={cells} highlighted={highlighted} />
             )}
             <dl className="space-y-0.5">
-              {CONTEXT_CATEGORIES.map((category) => (
+              {CONTEXT_CATEGORIES.filter(
+                (category) =>
+                  (details.composition[category] ?? 0) > 0 ||
+                  (category === "remaining" && max !== null),
+              ).map((category) => (
                 <UsageRow
                   key={category}
                   label={m(CATEGORIES[category].label)}
@@ -435,14 +437,16 @@ export function ComposerContextDetails({
                   denominator={max}
                   muted={category === "remaining"}
                   format={format}
-                  category={cells !== null && cells[category] > 0 ? category : undefined}
+                  category={cells?.some(({ parts }) => parts.has(category)) ? category : undefined}
                   highlighted={highlighted === category}
                   onHighlight={setHighlighted}
                 />
               ))}
             </dl>
             <p className="text-2xs text-muted-foreground">
-              {gt`Estimated from visible records. Other overhead includes unattributed tokens; a dash means no data.`}
+              {details.scaled
+                ? gt`Estimates from visible records exceeded reported usage. Categories were scaled down proportionally to match the reported total.`
+                : gt`Usage is reported by the provider. Categories are estimated from visible records. Unattributed tokens cannot be identified from these records.`}
             </p>
           </>
         ) : (
