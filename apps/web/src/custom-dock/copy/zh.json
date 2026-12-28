@@ -234,6 +234,8 @@
   "protoMsgViewportTablet": "平板视口",
   "protoMsgViewportMobile": "移动视口",
   "protoMsgItemState": "   - 视图状态：{state}",
+  "protoMsgSharedViewName": "{label}（同名视图 {number}）",
+  "protoMsgUnnamedView": "未命名视图 {number}",
   "protoMsgItemArea": "   - 区域：{area}",
   "protoMsgAreaDetailed": "{pixels}（页面 {size}，{percent}）",
   "protoMsgPageSize": "{width}×{height}px",

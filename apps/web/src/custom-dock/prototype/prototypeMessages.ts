@@ -120,11 +120,36 @@ function annotationTarget(copy: PrototypeCopy, context: AnnotationContext): stri
     .join(copy.protoMsgTargetSeparator);
 }
 
+function feedbackViewLabels(copy: PrototypeCopy, annotations: readonly PrototypeAnnotation[]) {
+  const scope = ({ variantId, context }: PrototypeAnnotation) =>
+    JSON.stringify([variantId, context?.stateLabel ?? ""]);
+  const keysByLabel = new Map<string, Map<string, number>>();
+  for (const annotation of annotations) {
+    const key = annotation.context?.stateKey;
+    if (!key) continue;
+    const label = scope(annotation);
+    const keys = keysByLabel.get(label) ?? new Map<string, number>();
+    if (!keys.has(key)) keys.set(key, keys.size + 1);
+    keysByLabel.set(label, keys);
+  }
+  return annotations.map((annotation) => {
+    const label = annotation.context?.stateLabel ?? "";
+    const key = annotation.context?.stateKey;
+    const keys = keysByLabel.get(scope(annotation));
+    if (!key || keys === undefined || keys.size < 2) return label;
+    const number = keys.get(key);
+    return number === undefined
+      ? label
+      : fill(label ? copy.protoMsgSharedViewName : copy.protoMsgUnnamedView, { label, number });
+  });
+}
+
 function annotationBlock(
   copy: PrototypeCopy,
   group: PrototypeGroup,
   annotation: PrototypeAnnotation,
   index: number,
+  viewLabel: string,
 ): string {
   const context = annotation.context;
   const marked = group.variants.find((variant) => variant.id === annotation.variantId);
@@ -139,7 +164,7 @@ function annotationBlock(
       ? fill(copy.protoMsgItemHeaderSingle, header)
       : fill(copy.protoMsgItemHeaderVariant, { ...header, key, name: marked?.name ?? "" }),
   ];
-  if (context?.stateLabel) lines.push(fill(copy.protoMsgItemState, { state: context.stateLabel }));
+  if (viewLabel) lines.push(fill(copy.protoMsgItemState, { state: viewLabel }));
   lines.push(fill(copy.protoMsgItemArea, { area: annotationArea(copy, annotation) }));
   if (context !== undefined) {
     const target = annotationTarget(copy, context);
@@ -154,17 +179,18 @@ export function prototypeFeedbackMessage(
   group: PrototypeGroup,
   annotations: readonly PrototypeAnnotation[],
 ): string {
-  const guided = annotations.some((annotation) => {
+  const viewLabels = feedbackViewLabels(copy, annotations);
+  const guided = annotations.some((annotation, index) => {
     const context = annotation.context;
-    return (
-      context !== undefined && (context.stateLabel !== "" || annotationTarget(copy, context) !== "")
-    );
+    return !!viewLabels[index] || (context !== undefined && annotationTarget(copy, context) !== "");
   });
   return fill(copy.protoMsgFeedback, {
     topic: topicLabel(copy, group),
     guide: guided ? `${copy.protoMsgGuide}\n\n` : "\n",
     lines: annotations
-      .map((annotation, index) => annotationBlock(copy, group, annotation, index))
+      .map((annotation, index) =>
+        annotationBlock(copy, group, annotation, index, viewLabels[index] ?? ""),
+      )
       .join("\n\n"),
   });
 }

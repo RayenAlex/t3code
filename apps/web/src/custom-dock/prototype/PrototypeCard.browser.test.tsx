@@ -2350,6 +2350,7 @@ it("learns a behavior-only switch from mouse and keyboard clicks but never from 
 
 async function hostViewLoop(params: {
   readonly listTabs?: boolean;
+  readonly targetSelector?: string;
   readonly id: string;
   readonly title: string;
   readonly page: string;
@@ -2457,6 +2458,11 @@ async function hostViewLoop(params: {
       params.expense,
     ]);
     expect(first?.context?.stateKey).not.toBe(second?.context?.stateKey);
+    if (params.targetSelector) {
+      expect(first?.context?.selector).toBe(params.targetSelector);
+      expect(second?.context?.selector).toBe(params.targetSelector);
+      expect(first?.pin).toEqual(second?.pin);
+    }
 
     await screen.getByRole("button", { name: "Send 2 notes for a new round" }).click();
     const chunks = (readComposerDraftPrompt(SCOPE) ?? "").split("\n\n");
@@ -2476,18 +2482,36 @@ async function hostViewLoop(params: {
 
 it("isolates list pins after six pressed toolbar buttons", async () => {
   const tools = ["加粗", "斜体", "下划线", "居中", "自动保存", "换行"];
-  const prefix = tools.join(" / ");
   await hostViewLoop({
     listTabs: true,
     id: "toolbar-tabs",
     title: "[Prototype] 列表图表",
-    income: `${prefix} / 列表 / 明细`,
-    expense: `${prefix} / 图表 / 明细`,
+    income: "列表 / 明细",
+    expense: "图表 / 明细",
     page: identityDocument(
       `<main><div role="toolbar">${tools.map((text) => `<button aria-pressed="true">${text}</button>`).join("")}</div>
     <div role="tablist">${["列表", "图表"].map((text, index) => `<button role="tab" aria-selected="${index === 0}" onclick="for(const tab of this.parentNode.children) tab.setAttribute('aria-selected',tab===this);setTitle(this.textContent)">${text}</button>`).join("")}</div>
     <section role="tabpanel" id="detail" aria-label="明细"><span id="title">列表</span></section></main>`,
       "",
+    ),
+  });
+});
+
+it("keeps marks on the same save button apart when class-only tabs switch a fixed panel", async () => {
+  await hostViewLoop({
+    id: "class-only-views",
+    title: "[Prototype] 固定面板视图",
+    targetSelector: "#save",
+    income: "订单 / 收入 / 明细",
+    expense: "订单 / 支出 / 明细",
+    page: identityDocument(
+      `<main style="min-height:400px"><h1>订单</h1><div id="flows"><button class="on">收入</button><button>支出</button></div>
+      <section id="detail" role="tabpanel" aria-label="明细"><p id="title">收入记录</p>
+      <button id="save" style="position:absolute;left:50%;top:50%;transform:translate(-50%,-50%)">保存</button></section></main>`,
+      `for (const button of document.querySelectorAll("#flows button")) button.onclick = () => {
+        for (const other of button.parentElement.children) other.classList.toggle("on", other === button);
+        setTitle(button.textContent + "记录");
+      };`,
     ),
   });
 });
@@ -2642,12 +2666,12 @@ it("lets the active candidate of a live switch group win alone across repeated v
   try {
     await vi.waitFor(() => expect(view.latest()?.stateLabel).toBe("账单汇总 / 收入"));
     const income = await expectStableView(view);
-    expect(keyOf(income)).toEqual(["nav", "", ["收入"], ["detail|收入"]]);
+    expect(keyOf(income)).toEqual(["nav", "", [["#flows", "收入"]], ["detail|收入"]]);
     const frame = page.frameLocator(page.getByTitle(title));
 
     await frame.getByRole("button", { name: "支出" }).click();
     const expense = await expectStableView(view);
-    expect(keyOf(expense)).toEqual(["nav", "", ["支出"], ["detail|支出"]]);
+    expect(keyOf(expense)).toEqual(["nav", "", [["#flows", "支出"]], ["detail|支出"]]);
     expect(expense.stateLabel).toBe("账单汇总 / 支出");
 
     await frame.getByRole("button", { name: "收入" }).click();
@@ -2764,7 +2788,7 @@ it("keeps an active control as its own label part when the page title contains i
     await frame.getByRole("button", { name: "支出" }).click();
     const expense = await expectStableView(view);
     expect(expense.stateLabel).toBe("收入与支出 / 支出");
-    expect(keyOf(expense)).toEqual(["nav", "", ["支出"], ["detail"]]);
+    expect(keyOf(expense)).toEqual(["nav", "", [["#flows", "支出"]], ["detail"]]);
   } finally {
     view.close();
   }
@@ -2884,10 +2908,10 @@ it("keeps replaced anonymous panels and icon tabs apart in real Chromium", async
   try {
     await vi.waitFor(() => expect(icons.latest()?.stateLabel).toBe("账单汇总 / 表格"));
     const table = await expectStableView(icons);
-    expect(keyOf(table)).toEqual(["nav", "", ["表格"], ["report"]]);
+    expect(keyOf(table)).toEqual(["nav", "", [["#flows", "表格"]], ["report"]]);
     await page.frameLocator(page.getByTitle(iconTitle)).getByRole("tab", { name: "图表" }).click();
     const chart = await expectStableView(icons);
-    expect(keyOf(chart)).toEqual(["nav", "", ["图表"], ["report"]]);
+    expect(keyOf(chart)).toEqual(["nav", "", [["#flows", "图表"]], ["report"]]);
     expect(chart.stateLabel).toBe("账单汇总 / 图表");
   } finally {
     icons.close();
@@ -2988,7 +3012,7 @@ it("keeps an active control exact when the page title shows the same name in rea
     await page.frameLocator(page.getByTitle(title)).getByRole("button", { name: "支出" }).click();
     const expense = await expectStableView(view);
     expect(expense.stateLabel).toBe("支出 / 收入与支出");
-    expect(keyOf(expense)).toEqual(["nav", "", ["支出"], ["detail"]]);
+    expect(keyOf(expense)).toEqual(["nav", "", [["#flows", "支出"]], ["detail"]]);
   } finally {
     view.close();
   }
@@ -2998,21 +3022,21 @@ it("keeps bracketed business qualifiers apart in active control names in real Ch
   const title = "[Prototype] 括号业务限定";
   const view = mountPrototypePage(
     identityDocument(
-      `<main><h1>账单汇总</h1><div role="toolbar"><button aria-pressed="true" onclick="this.textContent='订单（海外）'">订单（国内）</button><button>导出</button></div><section id="detail">表格</section></main>`,
-      "",
+      `<main><h1>账单汇总</h1><div id="flows"><button aria-pressed="true">订单（国内）</button><button aria-pressed="false">订单（海外）</button></div><section id="detail">表格</section></main>`,
+      PRESS_ON_CLICK,
     ),
     title,
   );
   try {
     await vi.waitFor(() => expect(view.latest()?.stateLabel).toBe("账单汇总 / 订单（国内）"));
     const domestic = await expectStableView(view);
-    expect(keyOf(domestic)).toEqual(["nav", "", ["订单（国内）"], ["detail"]]);
+    expect(keyOf(domestic)).toEqual(["nav", "", [["#flows", "订单（国内）"]], ["detail"]]);
     await page
       .frameLocator(page.getByTitle(title))
-      .getByRole("button", { name: "订单（国内）" })
+      .getByRole("button", { name: "订单（海外）" })
       .click();
     const overseas = await expectStableView(view);
-    expect(keyOf(overseas)).toEqual(["nav", "", ["订单（海外）"], ["detail"]]);
+    expect(keyOf(overseas)).toEqual(["nav", "", [["#flows", "订单（海外）"]], ["detail"]]);
     expect(overseas.stateLabel).toBe("账单汇总 / 订单（海外）");
   } finally {
     view.close();

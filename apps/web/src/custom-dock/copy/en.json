@@ -234,6 +234,8 @@
   "protoMsgViewportTablet": "Tablet viewport",
   "protoMsgViewportMobile": "Mobile viewport",
   "protoMsgItemState": "   - View state: {state}",
+  "protoMsgSharedViewName": "{label} (same-name view {number})",
+  "protoMsgUnnamedView": "Unnamed view {number}",
   "protoMsgItemArea": "   - Region: {area}",
   "protoMsgAreaDetailed": "{pixels} on a {size} page ({percent})",
   "protoMsgPageSize": "{width}×{height}px",

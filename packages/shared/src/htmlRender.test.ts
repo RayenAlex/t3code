@@ -2812,8 +2812,8 @@ describe("prototypeAnnotate script state tracking", () => {
       expect(state.stateKey.slice(0, 360)).toBe(income.stateKey.slice(0, 360));
     }
     expect(expense.stateKey).not.toBe(income.stateKey);
-    expect(income.stateLabel).toMatch(/^收入 #h+$/);
-    expect(expense.stateLabel).toMatch(/^支出 #h+$/);
+    expect(income.stateLabel).toMatch(/^收入 #…h+ \[[\da-f]{8}\]$/);
+    expect(expense.stateLabel).toMatch(/^支出 #…h+ \[[\da-f]{8}\]$/);
 
     const pipe = billingPage({ buttons: ["明细|收入", "支出"], heading: "明细|收入" });
     const piped = expectStableView(pipe.probe);
@@ -2859,9 +2859,11 @@ describe("prototypeAnnotate script state tracking", () => {
           new FakeEl("h3", { left: 0, top: 80, width: 200, height: 24, text: "收入" }),
         );
       }
-      const before = probe.queryCount('button, [role="button"], [role="tab"]');
+      const selector =
+        'button, [role="button"], [role="tab"], a, li, [aria-current="page"], [aria-current="true"]';
+      const before = probe.queryCount(selector);
       probe.requestState();
-      scans.push(probe.queryCount('button, [role="button"], [role="tab"]') - before);
+      scans.push(probe.queryCount(selector) - before);
     }
     expect(scans).toEqual([1, 1]);
   });
@@ -3021,43 +3023,147 @@ describe("prototypeAnnotate script state tracking", () => {
   });
 
   it.each([
-    { attribute: "aria-pressed", on: "true", off: "false" },
-    { attribute: "data-state", on: "active", off: "inactive" },
-  ])("keeps wrapped $attribute view names alongside an active tab", ({ attribute, on, off }) => {
-    const probe = createProbeEnv({ width: 2000 });
-    probe.main.appendChild(
-      new FakeEl(
-        "button",
-        { width: 100, height: 24, text: "国内" },
-        { role: "tab", "aria-selected": "true" },
-      ),
+    { attribute: "aria-pressed", on: "true", off: "false", wrapped: false },
+    { attribute: "data-state", on: "active", off: "inactive", wrapped: false },
+    { attribute: "aria-pressed", on: "true", off: "false", wrapped: true },
+    { attribute: "data-state", on: "active", off: "inactive", wrapped: true },
+    { attribute: "aria-pressed", on: "true", off: null, wrapped: false },
+    { attribute: "data-state", on: "active", off: null, wrapped: false },
+    { attribute: "aria-pressed", on: "true", off: null, wrapped: true },
+    { attribute: "data-state", on: "active", off: null, wrapped: true },
+  ])(
+    "isolates nested $attribute choices from unrelated tools (off=$off, wrapped=$wrapped)",
+    ({ attribute, on, off, wrapped }) => {
+      const probe = createProbeEnv({ width: 2000 });
+      probe.main.appendChild(
+        new FakeEl(
+          "button",
+          { width: 100, height: 24, text: "国内" },
+          { role: "tab", "aria-selected": "true" },
+        ),
+      );
+      const toolbar = probe.main.appendChild(
+        new FakeEl("div", { width: 2000, height: 30 }, { role: "toolbar" }),
+      );
+      const tools = buttonRow(
+        toolbar,
+        Array.from({ length: 25 }, (_, index) => `工具开关${index}`),
+        30,
+      );
+      for (const button of tools) button.attrs["aria-pressed"] = "true";
+      const group = probe.main.appendChild(
+        new FakeEl("div", { width: 400, height: 30 }, { role: "group" }),
+      );
+      const toggle = group.appendChild(
+        new FakeEl("button", { text: "显示单价" }, { [attribute]: on }),
+      );
+      const local = group.appendChild(new FakeEl("div", { width: 400, height: 30 }));
+      const segments = ["列表", "图表"].map((text, index) => {
+        const bounds = { left: index * 70, top: 60, width: 60, height: 24 };
+        const parent = wrapped ? local.appendChild(new FakeEl("span", bounds)) : local;
+        return parent.appendChild(new FakeEl("button", { ...bounds, text }));
+      });
+      const select = (selected: number) => {
+        segments.forEach((button, index) => {
+          const state = index === selected ? on : off;
+          if (state === null) delete button.attrs[attribute];
+          else button.attrs[attribute] = state;
+        });
+      };
+      select(0);
+      const list = expectStableView(probe);
+      delete toggle.attrs[attribute];
+      tools[0]!.attrs["aria-pressed"] = "false";
+      expect(viewOf(expectStableView(probe))).toEqual(viewOf(list));
+      select(1);
+      const chart = expectStableView(probe);
+      expect(chart.stateKey).not.toBe(list.stateKey);
+      expect(list.stateLabel).toBe("国内 / 列表");
+      expect(chart.stateLabel).toBe("国内 / 图表");
+      select(0);
+      expect(viewOf(expectStableView(probe))).toEqual(viewOf(list));
+    },
+  );
+
+  it("ignores a marked action when the only other control is disabled", () => {
+    const probe = createProbeEnv();
+    probe.main.appendChild(new FakeEl("h1", { text: "订单" }));
+    const group = probe.main.appendChild(new FakeEl("div", {}));
+    const action = group.appendChild(new FakeEl("button", { text: "保存" }));
+    group.appendChild(new FakeEl("button", { text: "导出" }, { disabled: "" }));
+    const initial = expectStableView(probe);
+    action.attrs["aria-pressed"] = "true";
+    expect(viewOf(expectStableView(probe))).toEqual(viewOf(initial));
+  });
+
+  it.each(["active", "on"])("keys a fixed panel by its mutually exclusive .%s switch", (marker) => {
+    const probe = createProbeEnv();
+    const tools = probe.main.appendChild(new FakeEl("div", {}, { role: "toolbar" }));
+    tools.appendChild(new FakeEl("button", { text: "刷新" }, {}, [marker]));
+    tools.appendChild(new FakeEl("button", { text: "导出" }));
+    const panel = probe.main.appendChild(
+      new FakeEl("section", {}, { role: "tabpanel", id: "detail" }),
     );
-    const toolbar = probe.main.appendChild(
-      new FakeEl("div", { width: 2000, height: 30 }, { role: "toolbar" }),
+    panel.appendChild(new FakeEl("h2", { text: "订单明细" }));
+    const action = panel.appendChild(
+      new FakeEl("button", { text: "保存" }, { id: "save" }, [marker]),
     );
-    for (const button of buttonRow(
-      toolbar,
-      Array.from({ length: 25 }, (_, index) => `工具开关${index}`),
-      30,
-    )) {
-      button.attrs["aria-pressed"] = "true";
+    const mode = probe.main.appendChild(new FakeEl("div", {}, { id: "mode" }));
+    const [list, chart] = buttonRow(mode, ["列表", "图表"], 40);
+    list!.classes.add(marker);
+    const first = expectStableView(probe);
+    action.classes.delete(marker);
+    expect(viewOf(expectStableView(probe))).toEqual(viewOf(first));
+
+    list!.classes.delete(marker);
+    chart!.classes.add(marker);
+    const second = expectStableView(probe);
+    expect(second.stateKey).not.toBe(first.stateKey);
+    expect(first.stateLabel).toContain("列表");
+    expect(second.stateLabel).toContain("图表");
+
+    chart!.classes.delete(marker);
+    list!.classes.add(marker);
+    expect(viewOf(expectStableView(probe))).toEqual(viewOf(first));
+  });
+
+  it("keeps a moved group's view stable and distinguishes swapping two groups' choices", () => {
+    const probe = createProbeEnv();
+    probe.main.appendChild(new FakeEl("h1", { text: "订单" }));
+    const from = probe.main.appendChild(new FakeEl("div", {}, { id: "from", role: "tablist" }));
+    const to = probe.main.appendChild(new FakeEl("div", {}, { id: "to", role: "tablist" }));
+    const panel = probe.main.appendChild(
+      new FakeEl("section", {}, { role: "tabpanel", id: "detail" }),
+    );
+    for (const group of [from, to]) {
+      for (const button of buttonRow(group, ["上海", "北京"], 40)) button.attrs.role = "tab";
     }
-    const group = probe.main.appendChild(
-      new FakeEl("div", { width: 400, height: 30 }, { role: "group" }),
-    );
-    const segments = ["列表", "图表"].map((text, index) => {
-      const bounds = { left: index * 70, top: 60, width: 60, height: 24 };
-      return group
-        .appendChild(new FakeEl("span", bounds))
-        .appendChild(new FakeEl("button", { ...bounds, text }, { [attribute]: index ? off : on }));
-    });
-    const list = expectStableView(probe);
-    segments[0]!.attrs[attribute] = off;
-    segments[1]!.attrs[attribute] = on;
-    const chart = expectStableView(probe);
-    expect(chart.stateKey).not.toBe(list.stateKey);
-    expect(list.stateLabel).toContain("国内 / 列表");
-    expect(chart.stateLabel).toContain("国内 / 图表");
+    const select = (group: FakeEl, selected: number) =>
+      group.children.forEach((button, index) => {
+        button.attrs["aria-selected"] = String(index === selected);
+      });
+    select(from, 0);
+    select(to, 1);
+    const first = expectStableView(probe);
+
+    probe.main.children.splice(probe.main.children.indexOf(from), 1);
+    panel.appendChild(from);
+    expect(viewOf(expectStableView(probe))).toEqual(viewOf(first));
+
+    select(from, 1);
+    select(to, 0);
+    const reversed = expectStableView(probe);
+    expect(reversed.stateKey).not.toBe(first.stateKey);
+    expect(first.stateLabel).toBe("订单 / 上海 / 北京");
+    expect(reversed.stateLabel).toBe("订单 / 北京 / 上海");
+
+    panel.children.splice(panel.children.indexOf(from), 1);
+    probe.main.children.splice(probe.main.children.indexOf(to), 0, from);
+    from.parentElement = probe.main;
+    expect(viewOf(expectStableView(probe))).toEqual(viewOf(reversed));
+    select(from, 0);
+    select(to, 1);
+    expect(viewOf(expectStableView(probe))).toEqual(viewOf(first));
   });
 
   it("learns a panel heading that updates within the confirmation window", () => {
@@ -3132,6 +3238,29 @@ describe("prototypeAnnotate script state tracking", () => {
     expect(label).not.toContain("%E5");
   });
 
+  it.each(["customer-1234567890", "客户😀".repeat(80)])(
+    "keeps the readable route suffix and the complete route identity",
+    (customer) => {
+      const route = (view: string) => `#/workspace/${encodeURIComponent(customer)}/orders/${view}`;
+      const probe = createProbeEnv({ hash: route("列表") });
+      probe.main.appendChild(new FakeEl("h1", { text: "订单" }));
+      const list = expectStableView(probe);
+      probe.locationStub.hash = route("图表");
+      const chart = expectStableView(probe);
+      expect(chart.stateKey).not.toBe(list.stateKey);
+      expect(list.stateLabel).toContain("/orders/列表");
+      expect(chart.stateLabel).toContain("/orders/图表");
+      for (const view of [list, chart]) {
+        expect(view.stateLabel).not.toContain("%E");
+        expect(view.stateLabel.length).toBeLessThanOrEqual(150);
+        expect(view.stateKey.length).toBeLessThanOrEqual(400);
+        expect(view.hash.length).toBeLessThanOrEqual(200);
+      }
+      probe.locationStub.hash = route("列表");
+      expect(viewOf(expectStableView(probe))).toEqual(viewOf(list));
+    },
+  );
+
   it.each([
     {
       name: "long tab names",
@@ -3176,7 +3305,9 @@ describe("prototypeAnnotate script state tracking", () => {
         button.attrs["aria-selected"] = String(position === index);
       });
       const state = expectStableView(probe);
-      expect(JSON.parse(state.stateKey)[2]).toEqual([...context, choice]);
+      expect(JSON.parse(state.stateKey)[2]).toEqual(
+        [...context, choice].map((text, index) => [`/main0/div${index + 1}`, text]),
+      );
       expect(state.stateLabel).toBe(
         ["账单汇总", ...context, choice].join(" / ") + (hash ? " " + hash : ""),
       );
@@ -3245,11 +3376,19 @@ describe("prototypeAnnotate script state tracking", () => {
     };
     press(true);
     const income = expectStableView(page.probe);
-    expect(viewOf(income)).toEqual(['["nav","",["收入"],["detail|收入"]]', "账单汇总 / 收入", ""]);
+    expect(viewOf(income)).toEqual([
+      '["nav","",[["/main0","收入"]],["detail|收入"]]',
+      "账单汇总 / 收入",
+      "",
+    ]);
 
     press(false);
     const expense = expectStableView(page.probe);
-    expect(viewOf(expense)).toEqual(['["nav","",["支出"],["detail|支出"]]', "账单汇总 / 支出", ""]);
+    expect(viewOf(expense)).toEqual([
+      '["nav","",[["/main0","支出"]],["detail|支出"]]',
+      "账单汇总 / 支出",
+      "",
+    ]);
 
     press(true);
     expect(viewOf(expectStableView(page.probe))).toEqual(viewOf(income));
@@ -3448,7 +3587,11 @@ describe("prototypeAnnotate script state tracking", () => {
     const income = expectStableView(page.probe);
     press(false);
     const expense = expectStableView(page.probe);
-    expect(viewOf(expense)).toEqual(['["nav","",["支出"],["detail|支出"]]', "账单汇总 / 支出", ""]);
+    expect(viewOf(expense)).toEqual([
+      '["nav","",[["/main0","支出"]],["detail|支出"]]',
+      "账单汇总 / 支出",
+      "",
+    ]);
 
     const banner = new FakeEl("div", { left: 0, top: 0, width: 800, height: 30, text: "公告" });
     page.probe.main.children.splice(path(), 0, banner);
@@ -3523,19 +3666,21 @@ describe("prototypeAnnotate script state tracking", () => {
   });
 
   it("keeps bracketed business qualifiers apart in active control names", () => {
-    const page = billingPage({ buttons: ["订单（国内）", "导出"], toolbar: true });
+    const page = billingPage({ buttons: ["订单（国内）", "订单（海外）"] });
     page.buttons[0]!.attrs["aria-pressed"] = "true";
+    page.buttons[1]!.attrs["aria-pressed"] = "false";
     const domestic = expectStableView(page.probe);
     expect(viewOf(domestic)).toEqual([
-      '["nav","",["订单（国内）"],["detail"]]',
+      '["nav","",[["/main0","订单（国内）"]],["detail"]]',
       "账单汇总 / 订单（国内）",
       "",
     ]);
 
-    page.buttons[0]!.textContent = "订单（海外）";
+    page.buttons[0]!.attrs["aria-pressed"] = "false";
+    page.buttons[1]!.attrs["aria-pressed"] = "true";
     const overseas = expectStableView(page.probe);
     expect(viewOf(overseas)).toEqual([
-      '["nav","",["订单（海外）"],["detail"]]',
+      '["nav","",[["/main0","订单（海外）"]],["detail"]]',
       "账单汇总 / 订单（海外）",
       "",
     ]);

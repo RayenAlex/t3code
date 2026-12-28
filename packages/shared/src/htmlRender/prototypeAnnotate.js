@@ -8,15 +8,10 @@ import {
   THEME_FRAGMENT_KEY,
 } from "./protocol.ts";
 
-const ACTIVE_SELECTOR =
-  '[role="tab"][aria-selected="true"], [aria-current="page"], [aria-current="true"], [role="tab"][data-state="active"], button[data-state="active"], a[data-state="active"], [aria-pressed="true"]';
 const SEMANTIC_SELECTOR =
   'table, form, [role="dialog"], [role="tabpanel"], [role="region"], section, article, nav, aside, header, footer, ul, ol, dl, figure';
-const CLASS_ACTIVE_SELECTOR =
-  'button.active, a.active, li.active, [role="tab"].active, [role="button"].active';
-const INTERACTIVE_SELECTOR = 'button, a, li, [role="tab"], [role="button"]';
-const ACTIVE_CONTROL_GROUP_SELECTOR = '[role="tablist"], [role="group"], [role="toolbar"]';
 const SWITCH_BUTTON_SELECTOR = 'button, [role="button"], [role="tab"]';
+const CONTROL_SELECTOR = `${SWITCH_BUTTON_SELECTOR}, a, li, [aria-current="page"], [aria-current="true"]`;
 const CONCRETE_TARGET_SELECTOR = "button, a, input, select, textarea, td, th, label";
 const EXPLICIT_PANEL_SELECTOR = '[role="tabpanel"], [data-panel]';
 const SHOW_TEXT_NODES = 4;
@@ -31,6 +26,7 @@ const SAFE_TEST_ID = /^[\w-]+$/;
 const MUTATION_THROTTLE_MS = 200;
 const CLICK_CONFIRM_WINDOW_MS = 2000;
 const HASH_MAX_LENGTH = 200;
+const ROUTE_LABEL_BUDGET = 48;
 const STATE_KEY_BUDGET = 360;
 const CONTROL_TEXT_LENGTH = 30;
 const CONFIRMED_STATES_PER_SLOT = 16;
@@ -62,6 +58,9 @@ if (window.parent !== window) {
   const knownGroups = new Map();
   const groupOrigins = new WeakMap();
   const panelHeadings = new WeakMap();
+  const controlAnchors = new WeakMap();
+  const contextOrder = new WeakMap();
+  let nextContextOrder = 0;
 
   const collapse = (value, max) =>
     String(value ?? "")
@@ -173,8 +172,7 @@ if (window.parent !== window) {
       .filter(
         (part) => part && !FRAGMENT_KEYS.some((key) => part === key || part.startsWith(key + "=")),
       )
-      .join("&")
-      .slice(0, HASH_MAX_LENGTH);
+      .join("&");
   }
 
   // location.hash is percent-encoded; the label shows it the way the page spells it.
@@ -209,9 +207,7 @@ if (window.parent !== window) {
     return normalName(element.textContent) || normalName(element.getAttribute("title"));
   }
 
-  // Only a count such as " (12)" or "（3 笔）" is dropped from an active control's name, and only
-  // when no interactive sibling shares the core: "方案 (1)" and "方案 (2)" stay apart, a bracketed
-  // business qualifier like "订单（国内）" is kept, and a lone control keeps its name.
+  // Count badges are unstable, but peers with the same core still need their full names.
   const COUNT_BRACKET = /^[\s+\-−]*\d[\d,\s.]*(?:\s*[^\d\s]{1,4})?$/u;
   const coreName = (value) =>
     normalName(
@@ -219,69 +215,6 @@ if (window.parent !== window) {
         COUNT_BRACKET.test(inner) ? "" : match,
       ),
     );
-
-  function switchName(element) {
-    const full = controlLabel(element);
-    const core = coreName(full);
-    const parent = element.parentElement;
-    if (!parent || !core) return full;
-    const siblings = [...parent.children].filter(
-      (node) => node.matches?.(INTERACTIVE_SELECTOR) && isInActiveView(node),
-    );
-    const sameCore = siblings.filter((node) => coreName(controlLabel(node)) === core);
-    return siblings.length >= 2 && sameCore.length === 1 ? core : full;
-  }
-
-  function pushControlLabel(list, element) {
-    if (!isInActiveView(element)) return;
-    const label = switchName(element);
-    if (!label || list.some((control) => control.element === element)) return;
-    list.push({ element, label });
-  }
-
-  const activeControlGroup = (element) =>
-    element.closest(ACTIVE_CONTROL_GROUP_SELECTOR) ?? element.parentElement;
-
-  function readActiveControls() {
-    const found = [];
-    for (const element of document.querySelectorAll(ACTIVE_SELECTOR))
-      pushControlLabel(found, element);
-    for (const element of document.querySelectorAll(CLASS_ACTIVE_SELECTOR)) {
-      const parent = element.parentElement;
-      if (!parent) continue;
-      const siblings = [...parent.children].filter(
-        (node) => node.matches?.(INTERACTIVE_SELECTOR) && isInActiveView(node),
-      );
-      const actives = siblings.filter((node) => node.classList.contains("active"));
-      if (actives.length === 1 && siblings.length >= 2) {
-        pushControlLabel(found, element);
-      }
-    }
-    const groups = new Map();
-    for (const control of found) {
-      const { element } = control;
-      control.solo = element.matches('[role="tab"], [aria-current="page"], [aria-current="true"]');
-      const group = activeControlGroup(element);
-      if (!group || group.getAttribute("role") === "toolbar") continue;
-      if (!groups.has(group)) groups.set(group, []);
-      groups.get(group).push(control);
-    }
-    for (const [group, active] of groups) {
-      if (active.length !== 1 || active[0].solo) continue;
-      const [control] = active;
-      const alternatives = group.matches(ACTIVE_CONTROL_GROUP_SELECTOR)
-        ? group.querySelectorAll(INTERACTIVE_SELECTOR)
-        : group.children;
-      control.solo = [...alternatives].some(
-        (node) =>
-          node !== control.element &&
-          node.matches(INTERACTIVE_SELECTOR) &&
-          activeControlGroup(node) === group &&
-          isInActiveView(node),
-      );
-    }
-    return found;
-  }
 
   function firstVisibleHeading(scope, tag) {
     return scope ? [...scope.querySelectorAll(tag)].find(isInActiveView) : undefined;
@@ -350,19 +283,17 @@ if (window.parent !== window) {
     return false;
   }
 
-  function isNamedByLocalSegmentSwitch(panel) {
+  function hasLocalSelection(panel, selections) {
     const parent = panel.parentElement;
-    if (!parent) return false;
-    return [...parent.querySelectorAll(ACTIVE_SELECTOR)].some((control) => {
-      if (
-        !isInActiveView(control) ||
-        isNodeInside(control, panel) ||
-        isNavigationControl(control)
-      ) {
-        return false;
-      }
-      return true;
-    });
+    return (
+      parent &&
+      selections.some(
+        ({ element }) =>
+          isNodeInside(element, parent) &&
+          !isNodeInside(element, panel) &&
+          !isNavigationControl(element),
+      )
+    );
   }
 
   // A heading inside a nested explicit panel belongs to that panel; the outer panel only
@@ -401,7 +332,7 @@ if (window.parent !== window) {
     return candidates;
   }
 
-  function readPanels(mainScope) {
+  function readPanels(mainScope, selections) {
     const explicit = readVisiblePanels(mainScope, EXPLICIT_PANEL_SELECTOR);
     const plain = readVisiblePanels(mainScope, "section, article");
     return [...new Set([...explicit, ...plain])].map((element) => {
@@ -412,7 +343,7 @@ if (window.parent !== window) {
         base: id || panelPath(element, mainScope),
         explicit: element.matches(EXPLICIT_PANEL_SELECTOR),
         plain: element.matches("section, article"),
-        exclusive: hasInactiveSectionSibling(element) && !isNamedByLocalSegmentSwitch(element),
+        exclusive: hasInactiveSectionSibling(element) && !hasLocalSelection(element, selections),
         candidates: readCandidates(element),
       };
     });
@@ -427,41 +358,110 @@ if (window.parent !== window) {
     );
   }
 
-  function readSwitchGroups(scope) {
+  function controlParent(element) {
+    let parent = element.parentElement;
+    // A span around one button is presentation. A nested group still owns its own choices.
+    while (
+      parent?.tagName === "SPAN" &&
+      parent.children.length === 1 &&
+      !parent.getAttribute("role")
+    ) {
+      parent = parent.parentElement;
+    }
+    return parent;
+  }
+
+  function selectedButton(parent, buttons) {
+    const explicit = buttons.filter(({ element }) => {
+      if (element.matches('[aria-current="page"], [aria-current="true"]')) return true;
+      if (!element.matches('[role="tab"]')) return false;
+      const selected = element.getAttribute("aria-selected");
+      return selected === null
+        ? element.getAttribute("data-state") === "active"
+        : selected === "true";
+    });
+    if (explicit.length) return explicit.length === 1 ? explicit[0] : null;
+    const navigation = parent.closest('nav, [role="navigation"]') !== null;
+    const available = buttons.filter(
+      ({ element }) => !element.matches('[disabled], [aria-disabled="true"]'),
+    );
+    for (const [attribute, on, off] of [
+      ["data-state", "active", "inactive"],
+      ["aria-pressed", "true", "false"],
+    ]) {
+      const active = buttons.filter(({ element }) => element.getAttribute(attribute) === on);
+      if (
+        active.length &&
+        (navigation ||
+          available.some(({ element }) => {
+            const state = element.getAttribute(attribute);
+            return state === null || state === off;
+          }))
+      ) {
+        return active.length === 1 ? active[0] : null;
+      }
+    }
+    const marked = buttons.filter(
+      ({ element }) => element.classList.contains("active") || element.classList.contains("on"),
+    );
+    return marked.length === 1 && available.some((button) => button !== marked[0])
+      ? marked[0]
+      : null;
+  }
+
+  function readControlGroups(scope) {
     const groups = new Map();
-    for (const element of scope.querySelectorAll(SWITCH_BUTTON_SELECTOR)) {
-      if (!isInActiveView(element) || isNavigationControl(element)) continue;
+    for (const element of scope.querySelectorAll(CONTROL_SELECTOR)) {
       if (element.closest('[role="toolbar"]')) continue;
-      const parent = element.parentElement;
+      if (!isInActiveView(element)) continue;
+      const parent = controlParent(element);
       const full = controlLabel(element);
       if (!parent || !full) continue;
-      if (!groups.has(parent)) {
-        groups.set(parent, { base: structuralBase(parent, scope), parent, buttons: [] });
+      if (!groups.has(parent)) groups.set(parent, []);
+      groups.get(parent).push({ element, full, core: coreName(full) });
+    }
+    const selections = [];
+    const switches = [];
+    for (const [parent, buttons] of groups) {
+      const selected = selectedButton(parent, buttons);
+      if (selected) {
+        const sameCore = buttons.filter(({ core }) => core === selected.core);
+        const text =
+          buttons.length > 1 && sameCore.length === 1
+            ? selected.core || selected.full
+            : selected.full;
+        const duplicate = sameCore.filter(({ full }) => full === selected.full).length > 1;
+        const anchor =
+          controlAnchors.get(parent) ??
+          (parent.getAttribute("id")
+            ? `#${parent.getAttribute("id")}`
+            : `/${structuralBase(parent, scope)}`);
+        controlAnchors.set(parent, anchor);
+        const identity = duplicate ? [text, structuralBase(selected.element, parent)] : text;
+        selections.push({ parent, element: selected.element, anchor, identity, text });
       }
-      groups.get(parent).buttons.push({ element, full, core: coreName(full) });
-    }
-    const switches = [...groups.values()].filter((group) => group.buttons.length >= 2);
-    for (const group of switches) {
+      const local = buttons.filter(
+        ({ element }) => element.matches(SWITCH_BUTTON_SELECTOR) && !isNavigationControl(element),
+      );
+      if (local.length < 2) continue;
       const counts = new Map();
-      for (const { core } of group.buttons) counts.set(core, (counts.get(core) ?? 0) + 1);
-      group.counts = counts;
-      group.signature = group.buttons
-        .map((button) => groupName(group, button.full))
-        .sort()
-        .join("\n");
+      for (const { core } of local) counts.set(core, (counts.get(core) ?? 0) + 1);
+      const group = { base: structuralBase(parent, scope), parent, buttons: local, counts };
+      group.signature = JSON.stringify(local.map(({ full }) => groupName(group, full)).sort());
+      switches.push(group);
     }
-    return switches;
+    return { selections, groups: switches };
   }
 
   function readSnapshot() {
     const main = document.querySelector('main, [role="main"]');
     const mainScope = main ?? document.body;
-    const groups = readSwitchGroups(document.body);
+    const { selections, groups } = readControlGroups(document.body);
     for (const group of groups) knownGroups.set(group.base, coreSignature(group));
     return {
       hash: readHash(),
-      activeControls: readActiveControls(),
-      panels: readPanels(mainScope),
+      selections,
+      panels: readPanels(mainScope, selections),
       groups,
       heading:
         firstVisibleHeading(main, "h1") ??
@@ -737,7 +737,7 @@ if (window.parent !== window) {
     const group = snapshot.groups.find((entry) => entry.base === pending.groupBase);
     if (!group || coreSignature(group) !== pending.groupCores) return;
     if (
-      snapshot.activeControls.some((control) =>
+      snapshot.selections.some((control) =>
         group.buttons.some(
           (button) =>
             button.element === control.element && groupName(group, button.full) === pending.clicked,
@@ -939,43 +939,59 @@ if (window.parent !== window) {
     return coreName(text) || text;
   }
 
-  function canonicalActiveControls(snapshot, headingText) {
-    return [
-      ...snapshot.activeControls.map((control) => ({
-        element: control.element,
-        text: control.label,
-        exact: true,
-        solo: control.solo,
-      })),
-      {
+  function describeView(snapshot, views) {
+    const heading = canonicalPageHeading(snapshot, views);
+    const context = snapshot.selections.map((selection) => ({
+      ...selection,
+      exact: true,
+      source: selection.parent,
+    }));
+    if (snapshot.heading && heading) {
+      context.push({
         element: snapshot.heading,
-        text: headingText.slice(0, CONTROL_TEXT_LENGTH),
+        source: document.documentElement,
+        text: heading.slice(0, CONTROL_TEXT_LENGTH),
         exact: false,
-      },
-    ]
-      .filter((entry) => entry.element && entry.text)
-      .sort((a, b) => {
-        if (a.element === b.element) return 0;
-        const position = a.element.compareDocumentPosition(b.element);
-        if (position & DOCUMENT_POSITION_DISCONNECTED) return 0;
-        return position & DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
-      })
-      .map(({ text, exact, solo }) => ({ text, exact, solo: solo ?? false }));
+      });
+    }
+    context.sort((a, b) => {
+      if (a.element === b.element) return 0;
+      const position = a.element.compareDocumentPosition(b.element);
+      if (position & DOCUMENT_POSITION_DISCONNECTED) return 0;
+      return position & DOCUMENT_POSITION_FOLLOWING ? -1 : 1;
+    });
+    // Keep the original reading order when a live group is moved into or out of a panel.
+    for (const { source } of context) {
+      if (!contextOrder.has(source)) contextOrder.set(source, nextContextOrder++);
+    }
+    context.sort((a, b) => contextOrder.get(a.source) - contextOrder.get(b.source));
+    return {
+      route: snapshot.hash,
+      heading,
+      context,
+      panels: [...snapshot.panels]
+        .sort((a, b) => panelDepth(a.element) - panelDepth(b.element))
+        .map((panel) => ({ ...views.get(panel), explicit: panel.explicit, plain: panel.plain })),
+    };
   }
 
-  function serializeState(snapshot, activeLabels, views, headingText) {
+  function viewStateKey(view) {
     const signatures = (flag) => [
-      ...new Set(
-        snapshot.panels.filter((panel) => panel[flag]).map((panel) => views.get(panel).signature),
-      ),
+      ...new Set(view.panels.filter((panel) => panel[flag]).map((panel) => panel.signature)),
     ];
+    const choices = view.context
+      .filter(({ exact }) => exact)
+      .map(({ anchor, identity }) => [anchor, identity]);
+    choices.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
     const explicitPanels = signatures("explicit");
     const merged = [...new Set([...explicitPanels, ...signatures("plain")])];
-    const navPanels = merged.length > 0 ? merged : headingText ? [headingText] : [];
-    return JSON.stringify(
-      snapshot.hash || activeLabels.length > 0 || explicitPanels.length > 0
-        ? ["nav", snapshot.hash, activeLabels, navPanels]
-        : ["view", signatures("plain"), headingText],
+    const navPanels = merged.length > 0 ? merged : view.heading ? [view.heading] : [];
+    return compactStateKey(
+      JSON.stringify(
+        view.route || choices.length > 0 || explicitPanels.length > 0
+          ? ["nav", view.route, choices, navPanels]
+          : ["view", signatures("plain"), view.heading],
+      ),
     );
   }
 
@@ -994,47 +1010,66 @@ if (window.parent !== window) {
     else parts[broader] = { text: label.text, exact: false };
   }
 
-  function composeResolvedLabel(contextLabels, views, limit) {
+  function composeResolvedLabel(view, limit) {
     const parts = [];
-    for (const label of contextLabels) {
+    for (const label of view.context) {
       if (label.exact && parts.some((part) => part.exact && part.text === label.text))
         parts.push(label);
       else pushLabel(parts, label);
     }
-    for (const view of views) {
-      for (const label of view.labels) pushLabel(parts, label);
+    for (const panel of view.panels) {
+      for (const label of panel.labels) pushLabel(parts, label);
     }
     const joined = parts.map(({ text }) => text).join(" / ");
     if (joined.length <= limit) return joined;
-    const active = contextLabels.filter(({ exact }) => exact);
-    if (!active.length) return joined.slice(0, limit);
-    // Single-select switches name the view; when the label does not fit, multi-select toggles yield.
-    const solo = active.filter((entry) => entry.solo);
-    const focus = solo.length > 0 ? solo : active;
-    // Many active controls would shrink each share below a readable length; the caller's slice bounds the whole label.
-    const budget = Math.max(Math.floor((limit + 3) / focus.length) - 3, MIN_ACTIVE_LABEL_BUDGET);
-    const priority = focus.map(({ text }) =>
-      text.length <= budget ? text : "…" + text.slice(1 - budget),
-    );
-    for (const { text } of parts) {
-      if (
-        !active.some((entry) => entry.text === text) &&
-        [...priority, text].join(" / ").length <= limit
-      )
-        priority.push(text);
+    const active = parts.filter(({ exact }) => exact);
+    if (!active.length) return joined.slice(0, limit).trimEnd();
+    const count = Math.floor((limit + 3) / (MIN_ACTIVE_LABEL_BUDGET + 3));
+    const focus = active.slice(-count);
+    const budget = Math.floor((limit + 3) / focus.length) - 3;
+    const priority = focus.map(({ text }) => shortenFromStart(text, budget));
+    for (const { text, exact } of parts) {
+      if (!exact && [...priority, text].join(" / ").length <= limit) priority.push(text);
     }
     return priority.join(" / ");
   }
 
-  const compactStateKey = (key) => {
-    if (key.length <= STATE_KEY_BUDGET) return key;
+  function fingerprint(value) {
     let hash = 0x811c9dc5;
-    for (let i = 0; i < key.length; i++) {
-      hash ^= key.charCodeAt(i);
+    for (let i = 0; i < value.length; i++) {
+      hash ^= value.charCodeAt(i);
       hash = Math.imul(hash, 0x01000193) >>> 0;
     }
-    return key.slice(0, STATE_KEY_BUDGET) + ":" + hash.toString(16).padStart(8, "0");
-  };
+    return hash.toString(16).padStart(8, "0");
+  }
+
+  function compactStateKey(key) {
+    return key.length <= STATE_KEY_BUDGET
+      ? key
+      : `${key.slice(0, STATE_KEY_BUDGET)}:${fingerprint(key)}`;
+  }
+
+  function shortenFromStart(text, limit) {
+    if (text.length <= limit) return text;
+    return `…${text.slice(1 - limit).replace(/^[\uDC00-\uDFFF]/u, "")}`;
+  }
+
+  function viewStateLabel(view) {
+    if (!view.route) return composeResolvedLabel(view, LABEL_MAX_LENGTH);
+    const routeText = normalName(displayHash(view.route));
+    const fullLabel = `#${routeText}`;
+    const suffix = fullLabel.length > ROUTE_LABEL_BUDGET ? ` [${fingerprint(view.route)}]` : "";
+    const routeLabel = `#${shortenFromStart(routeText, ROUTE_LABEL_BUDGET - suffix.length - 1)}${suffix}`;
+    const label = composeResolvedLabel(view, LABEL_MAX_LENGTH - routeLabel.length - 1);
+    const primary = view.context.find(({ exact }) => exact);
+    if (
+      !suffix &&
+      (label === routeText ||
+        (primary?.text === routeText && label.split(" / ").includes(routeText)))
+    )
+      return label;
+    return label ? `${label} ${routeLabel}` : routeLabel;
+  }
 
   function computeState() {
     const snapshot = readSnapshot();
@@ -1057,7 +1092,7 @@ if (window.parent !== window) {
               }))
             : null;
         }),
-        snapshot.activeControls,
+        snapshot.selections,
         panel,
       );
       views.set(
@@ -1065,41 +1100,12 @@ if (window.parent !== window) {
         resolvePanel(panel, withConfirmedIdentity(panel, dims, snapshot), snapshot.groups),
       );
     }
-    const headingText = canonicalPageHeading(snapshot, views);
-    const controls = canonicalActiveControls(snapshot, headingText);
-    const activeLabels = snapshot.activeControls.map((control) => control.label);
-    const stateKey = compactStateKey(serializeState(snapshot, activeLabels, views, headingText));
-    const ordered = [...snapshot.panels].sort(
-      (a, b) => panelDepth(a.element) - panelDepth(b.element),
-    );
-    const hashText = displayHash(snapshot.hash);
-    const hashTag = hashText ? "#" + hashText.slice(0, 32) : "";
-    const labelBudget = LABEL_MAX_LENGTH - (hashTag ? hashTag.length + 1 : 0);
-    const baseLabel = composeResolvedLabel(
-      controls,
-      ordered.map((panel) => views.get(panel)),
-      labelBudget,
-    )
-      .slice(0, labelBudget)
-      .trimEnd();
-    // A page with several named panels must still identify its fragment. Only the primary active
-    // control can stand in for that fragment when the control's whole name is in the rendered label.
-    const hashCovered =
-      baseLabel === hashText ||
-      (controls.find(({ exact }) => exact)?.text === hashText &&
-        baseLabel.split(" / ").includes(hashText));
-    const stateLabel = !hashTag
-      ? baseLabel
-      : !baseLabel
-        ? hashTag
-        : hashCovered
-          ? baseLabel
-          : baseLabel + " " + hashTag;
+    const view = describeView(snapshot, views);
     const root = document.documentElement;
     return {
-      stateKey,
-      stateLabel,
-      hash: snapshot.hash,
+      stateKey: viewStateKey(view),
+      stateLabel: viewStateLabel(view),
+      hash: view.route.slice(0, HASH_MAX_LENGTH),
       pageWidth: Math.round(window.innerWidth),
       pageHeight: Math.ceil(root.getBoundingClientRect().height || root.scrollHeight),
     };

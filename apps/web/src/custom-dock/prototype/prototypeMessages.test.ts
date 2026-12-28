@@ -181,6 +181,49 @@ describe("prototype messages", () => {
     }
   });
 
+  it("distinguishes same-name views at the same target without sending their saved keys", () => {
+    const firstKey = '["nav","/internal-route-a",["Orders"],["raw-internal-view-a"]]';
+    const secondKey = '["nav","/internal-route-b",["Orders"],["raw-internal-view-b"]]';
+    const note = (id: number, variantId: string, stateKey: string, stateLabel = "Orders") => ({
+      ...annotation(id, variantId),
+      context: {
+        stateKey,
+        stateLabel,
+        pageWidth: 960,
+        pageHeight: 720,
+        selector: "#save",
+        tag: "button",
+        targetText: "Save",
+      },
+    });
+    const notes = [
+      note(1, "a", firstKey),
+      note(2, "a", secondKey),
+      note(3, "a", firstKey),
+      note(4, "b", secondKey),
+      note(5, "a", ""),
+      note(6, "a", firstKey, ""),
+      note(7, "a", secondKey, ""),
+    ];
+    const message = prototypeFeedbackMessage(en, group, notes);
+    const blocks = message.split("\n\n").slice(1);
+    expect(
+      blocks.map((block) => block.split("\n").find((line) => line.includes("View state:"))),
+    ).toEqual([
+      "   - View state: Orders (same-name view 1)",
+      "   - View state: Orders (same-name view 2)",
+      "   - View state: Orders (same-name view 1)",
+      "   - View state: Orders",
+      "   - View state: Orders",
+      "   - View state: Unnamed view 1",
+      "   - View state: Unnamed view 2",
+    ]);
+    expect(blocks.every((block) => block.includes("selector: #save"))).toBe(true);
+    expect(message).not.toContain("internal-route");
+    expect(message).not.toContain("raw-internal-view");
+    expect(prototypeFeedbackMessage(zh, group, notes)).toContain("视图状态：Orders（同名视图 2）");
+  });
+
   it("omit the parts a note's probe did not report instead of leaving empty labels", () => {
     const sparse: PrototypeGroup = { ...group, topic: "", variants: [group.variants[1]!] };
     const notes = [
