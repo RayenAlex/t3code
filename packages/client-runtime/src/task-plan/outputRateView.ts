@@ -57,7 +57,7 @@ function rateText(rate: number, estimated: boolean, m: M): OutputRateMetric {
 }
 
 // Whole tenths of a percent without a trailing zero, so 0.62 reads 62% and 0.416 reads 41.6%.
-function percentText(fraction: number): string {
+export function formatOutputRatePercent(fraction: number): string {
   return `${Math.round(fraction * 1000) / 10}%`;
 }
 
@@ -178,7 +178,7 @@ export function buildOutputRateDetails(input: {
     cacheText:
       telemetry === null || usage === null || telemetry.cacheHitRate === null
         ? null
-        : percentText(telemetry.cacheHitRate),
+        : formatOutputRatePercent(telemetry.cacheHitRate),
     latestResponseTitle: m(msg`Latest response`),
     latestResponseText:
       latestResponse === null ? null : m(msg`${{ value: COUNT.format(latestResponse) }} tokens`),
@@ -195,7 +195,7 @@ export function buildOutputRateDetails(input: {
                   )) +
               (context.usedPercentage === null
                 ? ""
-                : ` · ${percentText(context.usedPercentage / 100)}`),
+                : ` · ${formatOutputRatePercent(context.usedPercentage / 100)}`),
             usedPercent: context.usedPercentage,
           },
     missingText,

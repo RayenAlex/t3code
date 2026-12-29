@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  buildIslandPlanViewModel,
   TASK_PLAN_DASH,
   buildTaskPlanViewModel,
   deriveSessionTaskSnapshot,
@@ -53,6 +54,27 @@ export function useTaskPlanModel(
       environmentId,
     }),
     nowMs,
+    m,
+  });
+}
+
+/** Plan C island & sheet model: execution elapsed excludes settled human waits of this run. */
+export function useIslandPlanModel(
+  projection: OrchestrationV2ThreadProjection,
+  live: boolean,
+  environmentId: ScopedThreadRef["environmentId"],
+): TaskPlanViewModel {
+  const m = useMessages();
+  const nowMs = useServerNowMs(environmentId, true);
+  const snapshot = deriveSessionTaskSnapshot(projection, nowMs, {
+    retainCompletedPlan: true,
+    environmentId,
+  });
+  return buildIslandPlanViewModel({
+    base: buildTaskPlanViewModel({ snapshot, nowMs, m }),
+    projection,
+    nowMs,
+    pausedAtMs: snapshot.pausedAtMs,
     m,
   });
 }

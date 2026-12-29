@@ -720,6 +720,7 @@ function replayRunPlan(
   run: PlanRun,
   latestArtifactTodo: ArtifactTodo | undefined,
   nowMs: number | null,
+  excludeRecordedWaits: boolean,
 ): {
   readonly steps: PlanStep[];
   readonly overallPercent: number;
@@ -838,7 +839,11 @@ function replayRunPlan(
         }
         if (record.durationMs === null) {
           if (step.durationMs != null && step.durationMs > 0) {
-            record.durationMs = step.durationMs;
+            const startMs = timestampMs(step.durationAnchorAt);
+            record.durationMs =
+              excludeRecordedWaits && startMs !== null
+                ? activeDurationExcludingWaits(startMs, startMs + step.durationMs, humanWaits)
+                : step.durationMs;
           } else if (
             record.startedAtMs !== null &&
             event.atMs !== null &&
@@ -1020,12 +1025,19 @@ function retainFinishedPlan(
   projection: ThreadStructure,
   artifactTodos: ReadonlyMap<RunId, ArtifactTodo>,
   nowMs: number | null,
+  excludeRecordedWaits: boolean,
 ): { readonly runOrdinal: number; readonly steps: PlanStep[] } | null {
   const finished = (projection.runs ?? [])
     .filter((run) => run.status !== "rolled_back")
     .sort((a, b) => b.ordinal - a.ordinal);
   for (const run of finished) {
-    const plan = replayRunPlan(projection, run, artifactTodos.get(run.id), nowMs);
+    const plan = replayRunPlan(
+      projection,
+      run,
+      artifactTodos.get(run.id),
+      nowMs,
+      excludeRecordedWaits,
+    );
     if (plan === null) continue;
     return { runOrdinal: run.ordinal, steps: plan.steps.map(freezeRetainedStep) };
   }
@@ -1035,7 +1047,7 @@ function retainFinishedPlan(
 export function derivePlanSnapshot(
   projection: ThreadStructure,
   nowMs: number | null = null,
-  options: { readonly retainCompletedPlan?: boolean } = {},
+  options: { readonly retainCompletedPlan?: boolean; readonly excludeRecordedWaits?: boolean } = {},
 ): PlanSnapshot & {
   readonly todoScope: PlanTodoScope;
   readonly todoRunOrdinal: number | null;
@@ -1045,6 +1057,7 @@ export function derivePlanSnapshot(
   const currentRun = latestDockRun(projection);
   const liveRun = currentRun && !isTerminalRun(currentRun) ? currentRun : null;
   const retain = options.retainCompletedPlan === true;
+  const excludeRecordedWaits = options.excludeRecordedWaits === true;
   const { artifactTodos, proposed } = readPlans(
     projection,
     runs,
@@ -1056,7 +1069,7 @@ export function derivePlanSnapshot(
 
   if (liveRun === null) {
     if (retain) {
-      const retained = retainFinishedPlan(projection, artifactTodos, nowMs);
+      const retained = retainFinishedPlan(projection, artifactTodos, nowMs, excludeRecordedWaits);
       if (retained !== null) {
         const { overallPercent } = computePlanProgress({ steps: retained.steps });
         return {
@@ -1083,7 +1096,13 @@ export function derivePlanSnapshot(
     };
   }
 
-  const plan = replayRunPlan(projection, liveRun, artifactTodos.get(liveRun.id), nowMs);
+  const plan = replayRunPlan(
+    projection,
+    liveRun,
+    artifactTodos.get(liveRun.id),
+    nowMs,
+    excludeRecordedWaits,
+  );
   if (plan === null) {
     return {
       todoStatus: "not_provided",

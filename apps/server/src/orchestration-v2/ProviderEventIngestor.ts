@@ -124,6 +124,9 @@ function withPlanStepDurations(
         if (prior?.status === "completed") {
           return {
             ...baseStep,
+            ...(prior.durationAnchorAt === undefined
+              ? {}
+              : { durationAnchorAt: prior.durationAnchorAt }),
             ...(prior.durationMs === undefined ? {} : { durationMs: prior.durationMs }),
           };
         }
@@ -137,7 +140,9 @@ function withPlanStepDurations(
         const durationMs = Number.isFinite(anchorMs) ? Math.max(0, occurredAtMs - anchorMs) : 0;
         return {
           ...baseStep,
-          ...(durationMs > 0 ? { durationMs } : {}),
+          ...(durationMs > 0
+            ? { durationMs, durationAnchorAt: durationAnchorAt ?? occurredAtIso }
+            : {}),
         };
       }
       if (step.status === "running") {

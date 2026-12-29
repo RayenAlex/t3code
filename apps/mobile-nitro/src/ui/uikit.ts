@@ -8,6 +8,17 @@ import { copyText as copyPlatformText, t3Platform } from "../platform/native.ts"
 
 let native: T3UIKit | undefined;
 
+/** System Reduce Motion setting; false on binaries built before this bridge existed. */
+export function isReduceMotionEnabled(): boolean {
+  native ??= new T3UIKit();
+  try {
+    const fn = (native as { isReduceMotionEnabled?: () => boolean }).isReduceMotionEnabled;
+    return typeof fn === "function" ? fn.call(native) === true : false;
+  } catch {
+    return false;
+  }
+}
+
 export function dismissKeyboard(): void {
   native ??= new T3UIKit();
   native.dismiss();

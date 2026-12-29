@@ -140,7 +140,7 @@ export function useThreadHasSubagents(threadRef: ScopedThreadRef | null): boolea
 }
 
 /** This turn's agents, without the archived children the agents screen leaves out. */
-function useThreadTurnSubagents(threadRef: ScopedThreadRef): ThreadTurnSubagents | null {
+export function useThreadTurnSubagents(threadRef: ScopedThreadRef): ThreadTurnSubagents | null {
   const familySettled = useAtomValue(
     threadFamilies.familyAtom(threadRef.environmentId, threadRef.threadId),
     (result) => threadFamilyRead(result) === "settled",

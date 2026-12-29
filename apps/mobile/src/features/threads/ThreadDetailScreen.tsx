@@ -30,7 +30,7 @@ import type { useMissingWorkspace } from "./useThreadWorkspace";
 import { UsageLimitRecoveryCard } from "./UsageLimitRecoveryCard";
 import { threadHandoffClosesComposer } from "@t3tools/client-runtime/state/peerLinks";
 import { ThreadHandoffCard } from "./ThreadHandoffCard";
-import { useFocusEffect, useIsFocused, useNavigation } from "@react-navigation/native";
+import { useFocusEffect, useIsFocused, useNavigation, useRoute } from "@react-navigation/native";
 import { useStableCallback } from "../../lib/useStableCallback";
 import { useAppActive } from "../../lib/appState";
 import {
@@ -113,12 +113,12 @@ import * as Haptics from "expo-haptics";
 import {
   useCallback,
   useEffect,
-  useEffectEvent,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
   type ComponentProps,
+  useEffectEvent,
 } from "react";
 import { useGT, useLocale, useMessages, plural, part } from "gt-react-native";
 
@@ -128,6 +128,7 @@ import {
   Platform,
   useWindowDimensions,
   View,
+  type ViewInstance,
   type GestureResponderEvent,
   type LayoutChangeEvent,
 } from "react-native";
@@ -266,7 +267,19 @@ import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
-import { SessionTaskPlanBar } from "./SessionTaskPlanBar";
+import { SessionTaskPlanBar, useIslandPlanModel, useTaskPlanSource } from "./SessionTaskPlanBar";
+import {
+  ISLAND_OVERLAY_CLOSED,
+  openIslandOverlay,
+  reconcileIslandOverlay,
+  selectCurrentRunApproval,
+  stepIslandOverlayBack,
+  type IslandOverlayState,
+} from "@t3tools/client-runtime/state/models";
+import { usePreventRemove } from "@react-navigation/native";
+import { SessionGlassIslandFrame, SessionGlassIslandHeader } from "./SessionGlassIslandFrame";
+import { registerIslandLayerBackHandler } from "./islandLayerBackRegistry";
+import { SessionGlassIslandOverlay, type ApprovalCardWindowBox } from "./SessionGlassIslandOverlay";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
 import { resolveThreadFeedSubmissionAnchor } from "./thread-feed-scroll-position";
@@ -636,6 +649,106 @@ function ThreadDetailBody(
   };
   const isKeyboardVisible = useKeyboardState((state) => state.isVisible);
   const liveKeyboardHeight = useKeyboardState((state) => state.height);
+  const islandPlanSource = useTaskPlanSource(props.selectedThreadDetailRef);
+  const isGlassIsland =
+    props.draftMode === undefined &&
+    !isProviderNativeSubagentThread(props.selectedThread.source) &&
+    !props.activePendingUserInput &&
+    props.creationState?.kind !== "failed" &&
+    !threadHandoffClosesComposer(props.selectedThread.handoff);
+  const [rawIslandOverlay, setRawIslandOverlay] =
+    useState<IslandOverlayState>(ISLAND_OVERLAY_CLOSED);
+  const [wasGlassIsland, setWasGlassIsland] = useState(isGlassIsland);
+  if (wasGlassIsland !== isGlassIsland) {
+    setWasGlassIsland(isGlassIsland);
+    if (!isGlassIsland) setRawIslandOverlay(ISLAND_OVERLAY_CLOSED);
+  }
+
+  // Only reveal when the card actually rendered on screen is owned by the current non-terminal run.
+  const displayedCurrentApproval =
+    islandPlanSource.projection !== null &&
+    islandPlanSource.snapshot?.activity.phase === "needs_you" &&
+    props.activePendingApproval !== null
+      ? selectCurrentRunApproval({
+          projection: islandPlanSource.projection,
+          approvals: [props.activePendingApproval],
+        })
+      : null;
+
+  // Reconcile overlay state during render so resolved/replaced approvals REALLY clear
+  // approvalRevealOpen (never just visually hiding it), preventing wasted Back presses and
+  // accidental auto-reveal of the next approval request.
+  const islandOverlay = reconcileIslandOverlay(rawIslandOverlay, {
+    sheetAvailable: isGlassIsland && islandPlanSource.snapshot !== null,
+    paused: islandPlanSource.snapshot?.activity.phase === "needs_you",
+    approvalRequestId: displayedCurrentApproval?.requestId ?? null,
+    rateRunId: null,
+  });
+  if (rawIslandOverlay !== islandOverlay) {
+    setRawIslandOverlay(islandOverlay);
+  }
+
+  const routeKey = useRoute().key;
+  const stepIslandLayerBack = useCallback(() => {
+    setRawIslandOverlay((current) => stepIslandOverlayBack(current).next);
+  }, []);
+  useFocusEffect(
+    useCallback(() => {
+      if (!islandOverlay.sheetOpen) return;
+      return registerIslandLayerBackHandler(routeKey, stepIslandLayerBack);
+    }, [islandOverlay.sheetOpen, routeKey, stepIslandLayerBack]),
+  );
+  const islandSheetOpen = islandOverlay.sheetOpen;
+  const hideIslandUnderlay = islandSheetOpen && !islandOverlay.approvalRevealOpen;
+  const islandOpenProgress = useDerivedValue<number>(() =>
+    withTiming(islandSheetOpen ? 1 : 0, { duration: 380, reduceMotion: ReduceMotion.System }),
+  );
+
+  // Every removal route (GO_BACK, POP, RESET from Android workspace list) is consumed to step back
+  // inside the island layer stack first; only a closed overlay lets the screen leave.
+  usePreventRemove(islandOverlay.sheetOpen, () => {
+    stepIslandLayerBack();
+  });
+
+  const glassIslandRef = useRef<ViewInstance>(null);
+  const approvalCardRef = useRef<ViewInstance>(null);
+  const screenRootRef = useRef<ViewInstance>(null);
+  const [islandGeometry, setIslandGeometry] = useState<{
+    readonly islandCenterWindowY: number | null;
+    readonly approvalBox: ApprovalCardWindowBox | null;
+    readonly approvalBoxRequestId: string | null;
+    readonly overlayOriginWindowY: number;
+  }>({
+    islandCenterWindowY: null,
+    approvalBox: null,
+    approvalBoxRequestId: null,
+    overlayOriginWindowY: 0,
+  });
+
+  const measureIslandNow = () => {
+    screenRootRef.current?.measureInWindow((_x, y) => {
+      const overlayOriginWindowY = Number.isFinite(y) ? y : 0;
+      glassIslandRef.current?.measureInWindow((_ix, iy, _w, ih) => {
+        const islandCenterWindowY = ih > 0 ? iy + ih / 2 : null;
+        const requestId = displayedCurrentApproval?.requestId ?? null;
+        const write = (approvalBox: ApprovalCardWindowBox | null, boxRequestId: string | null) =>
+          setIslandGeometry({
+            islandCenterWindowY,
+            approvalBox,
+            approvalBoxRequestId: approvalBox === null ? null : boxRequestId,
+            overlayOriginWindowY,
+          });
+        if (requestId === null || approvalCardRef.current === null) {
+          write(null, null);
+          return;
+        }
+        approvalCardRef.current?.measureInWindow((_ax, ay, _aw, ah) => {
+          write(ah > 0 ? { top: ay, bottom: ay + ah } : null, requestId);
+        });
+      });
+    });
+  };
+
   // Android can lose IME hide callbacks on backgrounding. Quarantine translation on resume unless focused input retained its keyboard.
   const [keyboardStateSuspect, setKeyboardStateSuspect] = useState(false);
   const ownedInputFocusedRef = useRef(false);
@@ -1913,7 +2026,15 @@ function ThreadDetailBody(
   } satisfies Omit<ComponentProps<typeof ThreadFeed>, "feed">;
 
   return (
-    <View className="flex-1" onLayout={handleScreenLayout}>
+    <View
+      ref={screenRootRef}
+      collapsable={false}
+      className="flex-1"
+      onLayout={(event) => {
+        handleScreenLayout(event);
+        measureIslandNow();
+      }}
+    >
       <ThreadViewEffects threadRef={props.selectedThreadDetailRef} />
       {!usesNativeWorkspaceColumns ? <NativeLayoutObserver onChange={setScreenMetrics} /> : null}
       {props.draftMode ? (
@@ -1925,6 +2046,8 @@ function ThreadDetailBody(
       ) : showContent ? (
         <View
           style={{ flex: 1 }}
+          accessibilityElementsHidden={hideIslandUnderlay}
+          importantForAccessibility={hideIslandUnderlay ? "no-hide-descendants" : "auto"}
           onTouchStart={handleFeedTouchStart}
           onTouchMove={handleFeedTouchMove}
           onTouchEnd={handleFeedTouchEnd}
@@ -1983,6 +2106,8 @@ function ThreadDetailBody(
       {showContent ? (
         <KeyboardStickyView
           enabled={keyboardStickyEnabled}
+          accessibilityElementsHidden={hideIslandUnderlay}
+          importantForAccessibility={hideIslandUnderlay ? "no-hide-descendants" : "auto"}
           pointerEvents="box-none"
           style={
             questionInFlow
@@ -2001,8 +2126,8 @@ function ThreadDetailBody(
             inFlow={questionInFlow}
           >
             {/* The fixed sticky host gives this bottom-anchored child a stable
-              coordinate space. Its top and height can then animate together
-              instead of the auto-sized host jumping to Yoga's destination. */}
+            coordinate space. Its top and height can then animate together
+            instead of the auto-sized host jumping to Yoga's destination. */}
             <Animated.View
               pointerEvents="box-none"
               style={
@@ -2031,13 +2156,13 @@ function ThreadDetailBody(
               }
             >
               {/* Android clips accessibility bounds to the parent, so the floating control's
-                space stays inside this host, or TalkBack cannot reach the pill. */}
+              space stays inside this host, or TalkBack cannot reach the pill. */}
               {questionInFlow ? (
                 <Animated.View pointerEvents="none" style={questionStatusSpace} />
               ) : null}
               {/* No paddingTop here: the overlay's measured height becomes the
-                list's bottom inset, so any padding above the pill/composer
-                pushes the resting content floor up by the same amount. */}
+              list's bottom inset, so any padding above the pill/composer
+              pushes the resting content floor up by the same amount. */}
               <Animated.View
                 ref={composerOverlayRef}
                 onLayout={handleComposerOverlayLayout}
@@ -2087,8 +2212,10 @@ function ThreadDetailBody(
                     }}
                   />
                   {/* Above the panels, not inside the composer slot: a pending question hides the
-                      slot, and the strip's plan and rate entries must stay reachable then. */}
-                  {props.selectedThreadDetailRef !== null && !isProviderSubagent ? (
+                    slot, and the strip's plan and rate entries must stay reachable then. */}
+                  {props.selectedThreadDetailRef !== null &&
+                  !isProviderSubagent &&
+                  !isGlassIsland ? (
                     <SessionTaskPlanBar threadRef={props.selectedThreadDetailRef} />
                   ) : null}
                   <ComposerPanels
@@ -2234,20 +2361,28 @@ function ThreadDetailBody(
                         exiting={FadeOut.duration(140)}
                       >
                         {props.activePendingApproval ? (
-                          <Animated.ScrollView
+                          <View
+                            ref={approvalCardRef}
+                            collapsable={false}
                             key={props.activePendingApproval.requestId}
-                            style={approvalHeightStyle}
-                            keyboardShouldPersistTaps="handled"
-                            nestedScrollEnabled
+                            onLayout={() => {
+                              if (islandOverlay.sheetOpen) measureIslandNow();
+                            }}
                           >
-                            <PendingApprovalCard
-                              environmentId={props.environmentId}
-                              canOperateThread={props.canOperateThread}
-                              approval={props.activePendingApproval}
-                              respondingApprovalId={props.respondingApprovalId}
-                              onRespond={props.onRespondToApproval}
-                            />
-                          </Animated.ScrollView>
+                            <Animated.ScrollView
+                              style={approvalHeightStyle}
+                              keyboardShouldPersistTaps="handled"
+                              nestedScrollEnabled
+                            >
+                              <PendingApprovalCard
+                                environmentId={props.environmentId}
+                                canOperateThread={props.canOperateThread}
+                                approval={props.activePendingApproval}
+                                respondingApprovalId={props.respondingApprovalId}
+                                onRespond={props.onRespondToApproval}
+                              />
+                            </Animated.ScrollView>
+                          </View>
                         ) : null}
                         {props.activePendingUserInput ? (
                           <PendingUserInputCard
@@ -2324,108 +2459,181 @@ function ThreadDetailBody(
                       />
                     </View>
                   ) : (
-                    <>
-                      <ThreadComposer
-                        isDraft={Boolean(props.draftMode)}
-                        canOperateThread={props.canOperateThread}
-                        reportedModelSelection={reportedModelSelection}
-                        editorRef={composerEditorRef}
-                        promptSuggestion={
-                          props.draftMode ||
-                          !props.canOperateThread ||
-                          props.activePendingApproval !== null ||
-                          props.activePendingUserInput !== null
-                            ? null
-                            : (props.promptSuggestion ?? null)
-                        }
-                        placeholder={
-                          props.activePendingApproval
-                            ? props.activePendingApproval.supportsFeedback
-                              ? gt`Send feedback to decline this request`
-                              : gt`Send a message to decline and redirect the agent`
-                            : gt`Ask anything`
-                        }
-                        contentMaxWidth={contentMaxWidth}
-                        draftControls={props.draftMode?.controls(draftViewportHeight)}
-                        commandMenuStyle={commandMenuStyle}
-                        connectionState={props.connectionStateLabel}
-                        environmentLabel={props.environmentLabel}
-                        selectedThread={props.selectedThread}
-                        compactBeforeSend={props.compactBeforeSend ?? null}
-                        hasCompactableConversation={
-                          hasCompactableConversation && !props.isCompacting
-                        }
-                        onForkLatest={forkTarget && !forking ? forkLatest : undefined}
-                        {...(freshSessionAvailable
-                          ? {
-                              onFreshSession: () => setFreshSessionPending(selectedThreadKey, true),
-                            }
-                          : {})}
-                        offersSideChat={props.offersSideChat && canRunThreadCommand}
-                        serverConfig={props.serverConfig}
-                        queueCount={props.selectedThreadQueueCount}
-                        activeThreadBusy={props.activeThreadBusy}
-                        redirectsApproval={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                        }
-                        canStopThread={props.canStopThread}
-                        environmentId={props.environmentId}
-                        projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
-                        // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
-                        sendBlockedReason={
-                          props.draftMode
-                            ? props.draftMode.sendBlockedReason
-                            : props.missingWorkspace && props.queuedRunEdit === null
-                              ? gt`Workspace folder missing`
-                              : props.creationState?.kind === "preparing" &&
-                                  !props.creationState.serverOwned
-                                ? gt`Starting the task…`
-                                : null
-                        }
-                        interactionLocked={props.draftMode?.interactionLocked}
-                        draftKey={props.composerDraftKey ?? undefined}
-                        followUpBehavior={
-                          props.activePendingApprovals.length > 0 &&
-                          props.activePendingUserInput === null
-                            ? "steer"
-                            : props.followUpBehavior
-                        }
-                        canSteerActiveTurn={props.canSteerActiveTurn}
-                        hidden={composerSlotHidden}
-                        queuedEdit={
-                          props.queuedRunEdit === null
-                            ? null
-                            : {
-                                edit: props.queuedRunEdit,
-                                saving: props.isSavingQueuedEdit,
-                                onRemoveExistingAttachment: props.onRemoveQueuedEditAttachment,
+                    (() => {
+                      const composerNode = (
+                        <ThreadComposer
+                          isDraft={Boolean(props.draftMode)}
+                          canOperateThread={props.canOperateThread}
+                          reportedModelSelection={reportedModelSelection}
+                          editorRef={composerEditorRef}
+                          promptSuggestion={
+                            props.draftMode ||
+                            !props.canOperateThread ||
+                            props.activePendingApproval !== null ||
+                            props.activePendingUserInput !== null
+                              ? null
+                              : (props.promptSuggestion ?? null)
+                          }
+                          placeholder={
+                            props.activePendingApproval
+                              ? props.activePendingApproval.supportsFeedback
+                                ? gt`Send feedback to decline this request`
+                                : gt`Send a message to decline and redirect the agent`
+                              : gt`Ask anything`
+                          }
+                          contentMaxWidth={contentMaxWidth}
+                          draftControls={props.draftMode?.controls(draftViewportHeight)}
+                          commandMenuStyle={commandMenuStyle}
+                          connectionState={props.connectionStateLabel}
+                          environmentLabel={props.environmentLabel}
+                          selectedThread={props.selectedThread}
+                          compactBeforeSend={props.compactBeforeSend ?? null}
+                          hasCompactableConversation={
+                            hasCompactableConversation && !props.isCompacting
+                          }
+                          onForkLatest={forkTarget && !forking ? forkLatest : undefined}
+                          {...(freshSessionAvailable
+                            ? {
+                                onFreshSession: () =>
+                                  setFreshSessionPending(selectedThreadKey, true),
                               }
-                        }
-                        bottomInset={composerBottomInset}
-                        rowRef={composerRowRef}
-                        rowHeight={composerRowHeight}
-                        onChangeDraftMessage={props.onChangeDraftMessage}
-                        onPickDraftMedia={props.onPickDraftMedia}
-                        onPickDraftFiles={props.onPickDraftFiles}
-                        onNativePasteImages={props.onNativePasteImages}
-                        onNativePasteText={props.onNativePasteText}
-                        onRemoveDraftImage={props.onRemoveDraftImage}
-                        onStopThread={props.onStopThread}
-                        onResumeQueue={props.onResumeQueue}
-                        onSendMessage={handleSendMessage}
-                        onShowUsageLimits={showUsageLimits}
-                        canSwitchProvider={props.canSwitchThreadProvider}
-                        onHeightChange={handleComposerHeightChange}
-                        onEditorFocusChange={handleOwnedInputFocusChange}
-                      />
-                    </>
+                            : {})}
+                          offersSideChat={props.offersSideChat && canRunThreadCommand}
+                          serverConfig={props.serverConfig}
+                          queueCount={props.selectedThreadQueueCount}
+                          activeThreadBusy={props.activeThreadBusy}
+                          redirectsApproval={
+                            props.activePendingApprovals.length > 0 &&
+                            props.activePendingUserInput === null
+                          }
+                          canStopThread={props.canStopThread}
+                          environmentId={props.environmentId}
+                          projectCwd={props.threadCwd ?? props.projectWorkspaceRoot}
+                          // Keep follow-ups in the draft until server creation succeeds, or rejection strands them in the outbox.
+                          sendBlockedReason={
+                            props.draftMode
+                              ? props.draftMode.sendBlockedReason
+                              : props.missingWorkspace && props.queuedRunEdit === null
+                                ? gt`Workspace folder missing`
+                                : props.creationState?.kind === "preparing" &&
+                                    !props.creationState.serverOwned
+                                  ? gt`Starting the task…`
+                                  : null
+                          }
+                          interactionLocked={props.draftMode?.interactionLocked}
+                          draftKey={props.composerDraftKey ?? undefined}
+                          followUpBehavior={
+                            props.activePendingApprovals.length > 0 &&
+                            props.activePendingUserInput === null
+                              ? "steer"
+                              : props.followUpBehavior
+                          }
+                          canSteerActiveTurn={props.canSteerActiveTurn}
+                          hidden={composerSlotHidden}
+                          queuedEdit={
+                            props.queuedRunEdit === null
+                              ? null
+                              : {
+                                  edit: props.queuedRunEdit,
+                                  saving: props.isSavingQueuedEdit,
+                                  onRemoveExistingAttachment: props.onRemoveQueuedEditAttachment,
+                                }
+                          }
+                          bottomInset={composerBottomInset}
+                          rowRef={composerRowRef}
+                          rowHeight={composerRowHeight}
+                          onChangeDraftMessage={props.onChangeDraftMessage}
+                          onPickDraftMedia={props.onPickDraftMedia}
+                          onPickDraftFiles={props.onPickDraftFiles}
+                          onNativePasteImages={props.onNativePasteImages}
+                          onNativePasteText={props.onNativePasteText}
+                          onRemoveDraftImage={props.onRemoveDraftImage}
+                          onStopThread={props.onStopThread}
+                          onResumeQueue={props.onResumeQueue}
+                          onSendMessage={handleSendMessage}
+                          onShowUsageLimits={showUsageLimits}
+                          canSwitchProvider={props.canSwitchThreadProvider}
+                          onHeightChange={handleComposerHeightChange}
+                          onEditorFocusChange={handleOwnedInputFocusChange}
+                          {...(isGlassIsland
+                            ? {
+                                embeddedInIsland: true,
+                                bottomInset: 0,
+                                renderIslandHeader: (partnerPill: React.ReactNode) => (
+                                  <GlassIslandHeaderSlot
+                                    threadRef={props.selectedThreadDetailRef}
+                                    partnerPill={partnerPill}
+                                    agents={agentsSegment}
+                                    onOpenAgents={() => {
+                                      Keyboard.dismiss();
+                                      if (props.onOpenAgentsInspector) {
+                                        props.onOpenAgentsInspector();
+                                        return;
+                                      }
+                                      navigation.navigate("ThreadAgents", {
+                                        environmentId: props.environmentId,
+                                        threadId: props.selectedThread.id,
+                                      });
+                                    }}
+                                    onOpenPlan={() => {
+                                      Keyboard.dismiss();
+                                      measureIslandNow();
+                                      setRawIslandOverlay(openIslandOverlay("plan"));
+                                    }}
+                                    onOpenRate={(rateRunId) => {
+                                      Keyboard.dismiss();
+                                      measureIslandNow();
+                                      setRawIslandOverlay(openIslandOverlay("rate", { rateRunId }));
+                                    }}
+                                  />
+                                ),
+                              }
+                            : {})}
+                        />
+                      );
+                      return isGlassIsland ? (
+                        <SessionGlassIslandFrame
+                          bottomInset={composerBottomInset}
+                          islandRef={glassIslandRef}
+                          openProgress={islandOpenProgress}
+                          sheetOpen={islandSheetOpen}
+                          onLayoutChange={measureIslandNow}
+                        >
+                          {composerNode}
+                        </SessionGlassIslandFrame>
+                      ) : (
+                        composerNode
+                      );
+                    })()
                   )}
                 </View>
               </Animated.View>
             </Animated.View>
           </ComposerPopoverHost>
         </KeyboardStickyView>
+      ) : null}
+      {isGlassIsland &&
+      props.selectedThreadDetailRef !== null &&
+      islandPlanSource.projection !== null &&
+      islandPlanSource.snapshot !== null ? (
+        <SessionGlassIslandOverlay
+          threadRef={props.selectedThreadDetailRef}
+          projection={islandPlanSource.projection}
+          live={islandPlanSource.live}
+          overlay={islandOverlay}
+          openProgress={islandOpenProgress}
+          onOverlayChange={(next) => {
+            setRawIslandOverlay(next);
+            measureIslandNow();
+            requestAnimationFrame(() => measureIslandNow());
+          }}
+          overlayOriginWindowY={islandGeometry.overlayOriginWindowY}
+          safeBottomInset={composerBottomInset}
+          islandCenterWindowY={islandGeometry.islandCenterWindowY}
+          approvalBox={islandGeometry.approvalBox}
+          approvalBoxRequestId={islandGeometry.approvalBoxRequestId}
+          currentApproval={displayedCurrentApproval}
+        />
       ) : null}
       {goalSheetOpen ? (
         <ThreadGoalSheet
@@ -2437,5 +2645,63 @@ function ThreadDetailBody(
         />
       ) : null}
     </View>
+  );
+}
+
+function GlassIslandHeaderSlot(props: {
+  readonly threadRef: ScopedThreadRef | null;
+  readonly partnerPill: React.ReactNode;
+  readonly agents: Parameters<typeof SessionGlassIslandHeader>[0]["agents"];
+  readonly onOpenAgents: () => void;
+  readonly onOpenPlan: () => void;
+  readonly onOpenRate: (runId: RunId | null) => void;
+}) {
+  const source = useTaskPlanSource(props.threadRef);
+  if (source.projection === null || source.snapshot === null || props.threadRef === null) {
+    return (
+      <SessionGlassIslandHeader
+        model={null}
+        partnerPill={props.partnerPill}
+        agents={props.agents}
+        onOpenAgents={props.onOpenAgents}
+        onOpenPlan={props.onOpenPlan}
+        onOpenRate={props.onOpenRate}
+      />
+    );
+  }
+  return (
+    <GlassIslandHeaderInner
+      projection={source.projection}
+      live={source.live}
+      environmentId={props.threadRef.environmentId}
+      partnerPill={props.partnerPill}
+      agents={props.agents}
+      onOpenAgents={props.onOpenAgents}
+      onOpenPlan={props.onOpenPlan}
+      onOpenRate={props.onOpenRate}
+    />
+  );
+}
+
+function GlassIslandHeaderInner(props: {
+  readonly projection: NonNullable<ReturnType<typeof useTaskPlanSource>["projection"]>;
+  readonly live: boolean;
+  readonly environmentId: ScopedThreadRef["environmentId"];
+  readonly partnerPill: React.ReactNode;
+  readonly agents: Parameters<typeof SessionGlassIslandHeader>[0]["agents"];
+  readonly onOpenAgents: () => void;
+  readonly onOpenPlan: () => void;
+  readonly onOpenRate: (runId: RunId | null) => void;
+}) {
+  const model = useIslandPlanModel(props.projection, props.live, props.environmentId);
+  return (
+    <SessionGlassIslandHeader
+      model={model}
+      partnerPill={props.partnerPill}
+      agents={props.agents}
+      onOpenAgents={props.onOpenAgents}
+      onOpenPlan={props.onOpenPlan}
+      onOpenRate={props.onOpenRate}
+    />
   );
 }

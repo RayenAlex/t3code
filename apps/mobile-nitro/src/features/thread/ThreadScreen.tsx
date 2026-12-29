@@ -81,6 +81,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -90,12 +91,14 @@ import {
 import { Platform } from "nitro-ui-core";
 import { type StackNavigationProp, useNavigation, useRoute } from "nitro-ui-navigation";
 import {
+  Keyboard,
   ListDataSource,
   List,
   type ListItem,
   type ListRenderers,
   Text,
   View,
+  type ViewRef,
 } from "nitro-ui-renderer";
 
 import { type MessageResolver, m as mNow, useLocale, useMessages } from "../../i18n/messages.ts";
@@ -177,6 +180,17 @@ import { LinkedThreadScreen } from "./LinkedThreadScreen.tsx";
 import { threadLinkStep } from "./messageLinks.ts";
 import { ProviderSubagentBar } from "./ProviderSubagentBar.tsx";
 import { PendingApprovalCard } from "./RequestCards.tsx";
+import {
+  ISLAND_OVERLAY_CLOSED,
+  openIslandOverlay,
+  reconcileIslandOverlay,
+  selectCurrentRunApproval,
+  stepIslandOverlayBack,
+  type IslandOverlayState,
+} from "@t3tools/client-runtime/state/models";
+import { SessionGlassIslandOverlay } from "./SessionGlassIslandOverlay.tsx";
+import { GlassIslandHeaderSlot } from "./IslandGlassIslandHeader.tsx";
+import { useTaskPlanSource } from "./SessionTaskPlanBar.tsx";
 import {
   ThreadAgentsScreen,
   ThreadInlineWorkflowCards,
@@ -510,6 +524,145 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const approval = requests?.approvals[0] ?? null;
   const userInput = requests?.userInputs[0] ?? null;
+  const islandPlanSource = useTaskPlanSource(threadRef);
+  const isGlassIsland =
+    inspectorPreview === undefined &&
+    shell !== null &&
+    !isProviderNativeSubagentThread(shell.source) &&
+    !threadHandoffClosesComposer(shell.handoff) &&
+    userInput === null;
+  const [rawIslandOverlay, setRawIslandOverlay] =
+    useState<IslandOverlayState>(ISLAND_OVERLAY_CLOSED);
+  const [islandOverlayMounted, setIslandOverlayMounted] = useState(false);
+  const [islandCenterWindowY, setIslandCenterWindowY] = useState<number | null>(null);
+  const islandHostRef = useRef<ViewRef | null>(null);
+  const approvalBoxRef = useRef<ViewRef | null>(null);
+  const islandGlassRef = useRef<ViewRef | null>(null);
+
+  // Reveal the on-screen approval card only when it is owned by the current non-terminal run.
+  const islandApproval =
+    islandPlanSource.projection !== null &&
+    islandPlanSource.snapshot?.activity.phase === "needs_you" &&
+    approval !== null
+      ? selectCurrentRunApproval({ projection: islandPlanSource.projection, approvals: [approval] })
+      : null;
+
+  const reconciledOverlay = reconcileIslandOverlay(rawIslandOverlay, {
+    sheetAvailable: isGlassIsland,
+    paused: islandPlanSource.snapshot?.activity.phase === "needs_you",
+    approvalRequestId: islandApproval?.requestId ?? null,
+    rateRunId: null,
+  });
+  if (reconciledOverlay !== rawIslandOverlay) {
+    setRawIslandOverlay(reconciledOverlay);
+  }
+  const islandOverlay = reconciledOverlay;
+
+  // Latest requestId closure for live geometry queries (never reuses a previous request's box).
+  const islandApprovalRequestIdRef = useRef<string | null>(islandApproval?.requestId ?? null);
+  useEffect(() => {
+    islandApprovalRequestIdRef.current = islandApproval?.requestId ?? null;
+  }, [islandApproval?.requestId]);
+
+  const getApprovalBoxForRequest = useCallback((requestId: string) => {
+    if (islandApprovalRequestIdRef.current !== requestId) return null;
+    const frame = approvalBoxRef.current?.getFrameInWindow();
+    if (frame === undefined || frame.height <= 0) return null;
+    return { top: frame.y, bottom: frame.y + frame.height };
+  }, []);
+
+  const updateIslandVisibility = useCallback(
+    (opacity: number, translateY: number, interactive: boolean) => {
+      const island = islandGlassRef.current;
+      if (island === null) return;
+      island.setHidden(opacity === 0);
+      island.opacity = opacity;
+      island.setTranslation(0, translateY, 0);
+      island.isUserInteractionEnabled = interactive;
+    },
+    [],
+  );
+
+  const measureIslandAnchor = useCallback(() => {
+    const frame = islandGlassRef.current?.getFrameInWindow();
+    setIslandCenterWindowY(
+      frame !== undefined && frame.height > 0 ? frame.y + frame.height / 2 : null,
+    );
+  }, []);
+
+  const openIslandSheet = useCallback(
+    (target: "plan" | "rate", options?: { readonly rateRunId?: RunId | null }) => {
+      // Close the keyboard BEFORE measuring geometry so neither the card nor Dock is lifted.
+      void Keyboard.dismiss({ animated: false }).then(() => measureIslandAnchor());
+      measureIslandAnchor();
+      setIslandOverlayMounted(true);
+      setRawIslandOverlay(openIslandOverlay(target, options));
+    },
+    [measureIslandAnchor],
+  );
+
+  // Keep the overlay mounted through its close morph so returning to the glass island animates back.
+  const [wasSheetOpen, setWasSheetOpen] = useState(islandOverlay.sheetOpen);
+  if (wasSheetOpen !== islandOverlay.sheetOpen) {
+    setWasSheetOpen(islandOverlay.sheetOpen);
+    if (islandOverlay.sheetOpen && !islandOverlayMounted) setIslandOverlayMounted(true);
+  }
+  useEffect(() => {
+    if (islandOverlay.sheetOpen || !islandOverlayMounted) return;
+    const timer = setTimeout(() => setIslandOverlayMounted(false), 450);
+    return () => clearTimeout(timer);
+  }, [islandOverlay.sheetOpen, islandOverlayMounted]);
+
+  // Re-measure anchors on approval reveal/close and request changes (never only once at open).
+  const revealedRequestId = islandOverlay.approvalRequestId ?? null;
+  const currentApprovalRequestId = islandApproval?.requestId ?? null;
+  useEffect(() => {
+    if (!islandOverlay.sheetOpen) return;
+    const _anchorKeys: readonly (string | null)[] = [revealedRequestId, currentApprovalRequestId];
+    if (_anchorKeys.length !== 2) return;
+    measureIslandAnchor();
+    const raf = requestAnimationFrame(measureIslandAnchor);
+    const timer = setTimeout(measureIslandAnchor, 420);
+    return () => {
+      cancelAnimationFrame(raf);
+      clearTimeout(timer);
+    };
+  }, [islandOverlay.sheetOpen, revealedRequestId, currentApprovalRequestId, measureIslandAnchor]);
+
+  const onIslandBackPress = useEffectEvent(() => {
+    setRawIslandOverlay((current) => stepIslandOverlayBack(current).next);
+  });
+
+  // Android hardware/gesture back is delivered straight to onAndroidBackPress without popping native.
+  useLayoutEffect(() => {
+    if (!islandOverlay.sheetOpen) return;
+    navigation.setOptions({ onAndroidBackPress: () => onIslandBackPress() });
+    return () => {
+      navigation.setOptions({ onAndroidBackPress: undefined });
+    };
+  }, [navigation, islandOverlay.sheetOpen]);
+
+  // iOS native back / swipe / GO_BACK: refuse removal, collapse the overlay instead, and let the
+  // enclosing split/GroupStack restore its native screens (createSheetSplitNavigator's restoreScreens).
+  useEffect(() => {
+    if (!islandOverlay.sheetOpen) return;
+    return navigation.addListener("beforeRemove", (event) => {
+      const actionType = (event as { data?: { action?: { type?: string } } }).data?.action?.type;
+      if (
+        actionType !== undefined &&
+        actionType !== "GO_BACK" &&
+        actionType !== "POP" &&
+        actionType !== "POP_TO" &&
+        actionType !== "POP_TO_TOP" &&
+        actionType !== "RESET"
+      ) {
+        return;
+      }
+      event.preventDefault();
+      onIslandBackPress();
+    });
+  }, [navigation, islandOverlay.sheetOpen]);
+
   const runControls = useThreadRunControls(threadRef);
   const guestShare = useThreadGuestShare(threadRef);
 
@@ -1364,12 +1517,14 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
         />
         <PendingReviewComments threadRef={threadRef} onOpenReview={openThreadReview} />
         {approval ? (
-          <PendingApprovalCard
-            key={approval.requestId}
-            threadRef={threadRef}
-            approval={approval}
-            canOperate={canOperate}
-          />
+          <View ref={approvalBoxRef} layout={{ overflow: "visible" }}>
+            <PendingApprovalCard
+              key={approval.requestId}
+              threadRef={threadRef}
+              approval={approval}
+              canOperate={canOperate}
+            />
+          </View>
         ) : null}
       </>
     ),
@@ -1398,160 +1553,190 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
       value={canUseInspectorColumn ? openInspectorPreview : null}
     >
       {shouldMountInspector ? <SplitInspector config={inspectorConfig} /> : null}
-      {/* Native keyboard avoidance: the composer (last child) rides the keyboard, the list gains inset. */}
-      <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
-        <NavigationBar
-          minimization="automatic"
-          title={{
-            text: header.title,
-            subtitle: header.subtitle,
-            ...(titleMenu ? { menu: titleMenu } : {}),
-          }}
-          {...(inspectorPreview !== undefined
-            ? { menu: { title: m(msg("More actions")), items: activityMenuItems } }
-            : {
-                menus: [
-                  {
-                    id: "git",
-                    title: gitMenu.title,
-                    icon: "point.topleft.down.curvedto.point.bottomright.up",
-                    items: [...gitMenu.items, ...threadMenuItems],
+      <View ref={islandHostRef} layout={{ flex: 1 }}>
+        {/* Native keyboard avoidance: the composer (last child) rides the keyboard, the list gains inset. */}
+        <KeyboardInset anchorsToEnd layout={{ flex: 1 }} style={{ background: theme.screen }}>
+          <NavigationBar
+            minimization="automatic"
+            title={{
+              text: header.title,
+              subtitle: header.subtitle,
+              ...(titleMenu ? { menu: titleMenu } : {}),
+            }}
+            {...(inspectorPreview !== undefined
+              ? { menu: { title: m(msg("More actions")), items: activityMenuItems } }
+              : {
+                  menus: [
+                    {
+                      id: "git",
+                      title: gitMenu.title,
+                      icon: "point.topleft.down.curvedto.point.bottomright.up",
+                      items: [...gitMenu.items, ...threadMenuItems],
+                    },
+                    ...(terminalMenuItems.length === 0
+                      ? []
+                      : [
+                          {
+                            id: "terminal",
+                            title: m(msg("Terminal")),
+                            icon: "terminal",
+                            items: terminalMenuItems,
+                          },
+                        ]),
+                  ],
+                })}
+            {...(headerActions.length === 0
+              ? {}
+              : {
+                  actions: {
+                    items: headerActions,
+                    onSelect: (id) => {
+                      if (id === "back-to-agents") {
+                        inspectorPreview?.onBackToAgents?.();
+                      } else if (id === "maximize") {
+                        inspectorPreview?.onMaximize();
+                      } else if (id === "host-pressure" && hostPressure !== null) {
+                        showThreadHostPressureNote(hostPressure);
+                      } else if (id === "devices") {
+                        openDevicePreview();
+                      } else if (id === "browser") {
+                        openBrowserPreview();
+                      } else if (id === "git") {
+                        if (canUseInspector) toggleInspectorMode("git");
+                        else navigation.push("GitOverview", { environmentId, threadId });
+                      } else if (id === "terminal") {
+                        if (canUseInspectorColumn) toggleInspectorMode("terminal");
+                        else navigation.push("ThreadTerminal", { environmentId, threadId });
+                      } else if (id === "inspector") {
+                        toggleInspectorMode(activeInspectorMode);
+                      } else if (id === "files") {
+                        if (canUseInspector) toggleInspectorMode("files");
+                        else navigation.push("ThreadFiles", { environmentId, threadId });
+                      }
+                    },
                   },
-                  ...(terminalMenuItems.length === 0
-                    ? []
-                    : [
-                        {
-                          id: "terminal",
-                          title: m(msg("Terminal")),
-                          icon: "terminal",
-                          items: terminalMenuItems,
-                        },
-                      ]),
-                ],
-              })}
-          {...(headerActions.length === 0
-            ? {}
-            : {
-                actions: {
-                  items: headerActions,
-                  onSelect: (id) => {
-                    if (id === "back-to-agents") {
-                      inspectorPreview?.onBackToAgents?.();
-                    } else if (id === "maximize") {
-                      inspectorPreview?.onMaximize();
-                    } else if (id === "host-pressure" && hostPressure !== null) {
-                      showThreadHostPressureNote(hostPressure);
-                    } else if (id === "devices") {
-                      openDevicePreview();
-                    } else if (id === "browser") {
-                      openBrowserPreview();
-                    } else if (id === "git") {
-                      if (canUseInspector) toggleInspectorMode("git");
-                      else navigation.push("GitOverview", { environmentId, threadId });
-                    } else if (id === "terminal") {
-                      if (canUseInspectorColumn) toggleInspectorMode("terminal");
-                      else navigation.push("ThreadTerminal", { environmentId, threadId });
-                    } else if (id === "inspector") {
-                      toggleInspectorMode(activeInspectorMode);
-                    } else if (id === "files") {
-                      if (canUseInspector) toggleInspectorMode("files");
-                      else navigation.push("ThreadFiles", { environmentId, threadId });
-                    }
-                  },
-                },
-              })}
-        />
-        <ThreadTimelinePane
-          threadRef={threadRef}
-          guestShare={guestShare}
-          shellPreparing={shell?.runtime?.status === "preparing"}
-          hasWorktree={shell?.worktreePath != null}
-          syncingMessages={syncingMessages}
-          latestRun={latestRun}
-          runlessWorkStartedAt={runlessWorkStartedAt}
-          activeWorkStartedAt={activeWorkStartedAt}
-          hasSubagents={hasSubagents}
-          cwd={cwd}
-          canQuoteBase={hasComposer && canOperate}
-          openAgents={openAgents}
-          contentSidesLeft={contentSides.left}
-          contentSidesRight={contentSides.right}
-        />
-        {inspectorPreview === undefined && serverBrowserEnabled ? (
-          <ThreadBrowserFloat
-            environmentId={environmentId}
-            threadId={threadId}
-            enabled={serverBrowserEnabled}
-            onOpen={openBrowserPreview}
+                })}
+          />
+          <ThreadTimelinePane
+            threadRef={threadRef}
+            guestShare={guestShare}
+            shellPreparing={shell?.runtime?.status === "preparing"}
+            hasWorktree={shell?.worktreePath != null}
+            syncingMessages={syncingMessages}
+            latestRun={latestRun}
+            runlessWorkStartedAt={runlessWorkStartedAt}
+            activeWorkStartedAt={activeWorkStartedAt}
+            hasSubagents={hasSubagents}
+            cwd={cwd}
+            canQuoteBase={hasComposer && canOperate}
+            openAgents={openAgents}
+            contentSidesLeft={contentSides.left}
+            contentSidesRight={contentSides.right}
+          />
+          {inspectorPreview === undefined && serverBrowserEnabled ? (
+            <ThreadBrowserFloat
+              environmentId={environmentId}
+              threadId={threadId}
+              enabled={serverBrowserEnabled}
+              onOpen={openBrowserPreview}
+            />
+          ) : null}
+          {isProviderSubagent && shell ? (
+            <View
+              layout={{
+                position: "absolute",
+                left: contentSides.left + 12,
+                right: contentSides.right + 12,
+                bottom: bottomInset + 8,
+                gap: 6,
+              }}
+            >
+              <ThreadHandoffCard thread={shell} />
+              <ChildThreadApprovals threadRef={threadRef} />
+              <ProviderSubagentBar
+                provider={providerSubagentProvider}
+                modelLabel={
+                  providerSubagentModel?.name ?? formatModelSlugName(shell.modelSelection.model)
+                }
+                effortLabel={formatModelSelectionEffort(
+                  shell.modelSelection,
+                  providerSubagentProvider?.models,
+                )}
+                status={providerSubagentStatus}
+                inspect={
+                  providerSubagentProvider?.driver === "antigravity"
+                    ? { environmentId, threadId }
+                    : null
+                }
+                onOpenParent={
+                  shell.lineage.parentThreadId === null
+                    ? null
+                    : () => {
+                        const parent = { environmentId, threadId: shell.lineage.parentThreadId! };
+                        const state = navigation.getState();
+                        if (
+                          inspectorPreview === undefined &&
+                          threadLinkStep(state.routes, state.index, parent) === "pop"
+                        ) {
+                          navigation.goBack();
+                          return;
+                        }
+                        navigation.push("Thread", { ...parent, title: "", subtitle: "" });
+                      }
+                }
+              />
+            </View>
+          ) : handoffClosesComposer && shell ? (
+            <View
+              layout={{
+                position: "absolute",
+                left: contentSides.left + 12,
+                right: contentSides.right + 12,
+                bottom: bottomInset + 8,
+                gap: 6,
+              }}
+            >
+              <ThreadHandoffCard thread={shell} />
+            </View>
+          ) : (
+            <Composer
+              threadRef={threadRef}
+              bottomInset={bottomInset}
+              workspaceMissing={missingWorkspace !== null}
+              run={composerRun}
+              accessory={composerAccessory}
+              {...(isGlassIsland
+                ? {
+                    hidePlanStrip: true,
+                    islandShellRef: islandGlassRef,
+                    islandHeader: (
+                      <GlassIslandHeaderSlot
+                        threadRef={threadRef}
+                        onOpenPlan={() => openIslandSheet("plan")}
+                        onOpenRate={(rateRunId) => openIslandSheet("rate", { rateRunId })}
+                        onOpenAgents={openAgents}
+                      />
+                    ),
+                  }
+                : {})}
+            />
+          )}
+        </KeyboardInset>
+        {isGlassIsland && islandOverlayMounted && islandPlanSource.projection !== null ? (
+          <SessionGlassIslandOverlay
+            threadRef={threadRef}
+            projection={islandPlanSource.projection}
+            live={islandPlanSource.live}
+            overlay={islandOverlay}
+            onOverlayChange={setRawIslandOverlay}
+            getApprovalBoxForRequest={getApprovalBoxForRequest}
+            currentApproval={islandApproval}
+            safeBottomInset={bottomInset}
+            islandCenterWindowY={islandCenterWindowY}
+            updateIslandVisibility={updateIslandVisibility}
           />
         ) : null}
-        {isProviderSubagent && shell ? (
-          <View
-            layout={{
-              position: "absolute",
-              left: contentSides.left + 12,
-              right: contentSides.right + 12,
-              bottom: bottomInset + 8,
-              gap: 6,
-            }}
-          >
-            <ThreadHandoffCard thread={shell} />
-            <ChildThreadApprovals threadRef={threadRef} />
-            <ProviderSubagentBar
-              provider={providerSubagentProvider}
-              modelLabel={
-                providerSubagentModel?.name ?? formatModelSlugName(shell.modelSelection.model)
-              }
-              effortLabel={formatModelSelectionEffort(
-                shell.modelSelection,
-                providerSubagentProvider?.models,
-              )}
-              status={providerSubagentStatus}
-              inspect={
-                providerSubagentProvider?.driver === "antigravity"
-                  ? { environmentId, threadId }
-                  : null
-              }
-              onOpenParent={
-                shell.lineage.parentThreadId === null
-                  ? null
-                  : () => {
-                      const parent = { environmentId, threadId: shell.lineage.parentThreadId! };
-                      const state = navigation.getState();
-                      if (
-                        inspectorPreview === undefined &&
-                        threadLinkStep(state.routes, state.index, parent) === "pop"
-                      ) {
-                        navigation.goBack();
-                        return;
-                      }
-                      navigation.push("Thread", { ...parent, title: "", subtitle: "" });
-                    }
-              }
-            />
-          </View>
-        ) : handoffClosesComposer && shell ? (
-          <View
-            layout={{
-              position: "absolute",
-              left: contentSides.left + 12,
-              right: contentSides.right + 12,
-              bottom: bottomInset + 8,
-              gap: 6,
-            }}
-          >
-            <ThreadHandoffCard thread={shell} />
-          </View>
-        ) : (
-          <Composer
-            threadRef={threadRef}
-            bottomInset={bottomInset}
-            workspaceMissing={missingWorkspace !== null}
-            run={composerRun}
-            accessory={composerAccessory}
-          />
-        )}
-      </KeyboardInset>
+      </View>
     </ThreadInspectorPreviewContext.Provider>
   );
 }
