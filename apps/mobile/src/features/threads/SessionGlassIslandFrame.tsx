@@ -138,8 +138,9 @@ export function SessionGlassIslandHeader(props: {
                 ) : (
                   <Text
                     numberOfLines={1}
+                    ellipsizeMode="clip"
                     className={cn(
-                      "font-mono text-[11.5px] font-t3-bold tabular-nums",
+                      "shrink-0 font-mono text-[11.5px] font-t3-bold tabular-nums",
                       bar.metaTone === "warning"
                         ? "text-adaptive-amber-700-400"
                         : "text-adaptive-sky-600-400",

@@ -436,11 +436,27 @@ function ExpoRateDigitReel(props: {
   const rolling = props.rolling && !props.reducedMotion;
   const reelRows = useMemo(() => buildReelRows(getLocaleDigits()), []);
 
+  const widestDigit = getLocaleDigits()[8] ?? "8";
+
   return (
     <View
-      style={{ width: Math.ceil(props.size * 0.64), height: props.lineHeight }}
+      style={{
+        minWidth: Math.ceil(props.size * 0.72),
+        height: props.lineHeight,
+        paddingHorizontal: 1,
+      }}
       className="shrink-0 overflow-hidden"
     >
+      <Text
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        numberOfLines={1}
+        ellipsizeMode="clip"
+        style={{ opacity: 0, fontSize: props.size, lineHeight: props.lineHeight }}
+        className={`shrink-0 text-center font-mono tabular-nums ${props.textClassName ?? ""}`}
+      >
+        {widestDigit}
+      </Text>
       <Animated.View
         ref={(node: ViewInstance | null) => {
           if (node === null) return;
@@ -480,6 +496,7 @@ function ExpoRateDigitReel(props: {
           <Text
             key={row.key}
             numberOfLines={1}
+            ellipsizeMode="clip"
             style={{
               height: props.lineHeight,
               lineHeight: props.lineHeight,
@@ -634,12 +651,13 @@ function RollingValueOnly(props: {
           <Text
             key={slot.key}
             numberOfLines={1}
+            ellipsizeMode="clip"
             style={{
               lineHeight: props.lineHeight,
               fontSize: props.size,
               ...(props.color !== undefined ? { color: props.color } : {}),
             }}
-            className={`font-mono tabular-nums ${props.textClassName ?? ""}`}
+            className={`shrink-0 font-mono tabular-nums ${props.textClassName ?? ""}`}
           >
             {slot.text}
           </Text>
@@ -677,12 +695,13 @@ function RollingTextOnly(props: {
           <Text
             key={slot.key}
             numberOfLines={1}
+            ellipsizeMode="clip"
             style={{
               lineHeight: props.lineHeight,
               fontSize: props.size,
               ...(props.color !== undefined ? { color: props.color } : {}),
             }}
-            className={`font-mono tabular-nums ${props.textClassName ?? ""}`}
+            className={`shrink-0 font-mono tabular-nums ${props.textClassName ?? ""}`}
           >
             {slot.text}
           </Text>
@@ -709,6 +728,7 @@ export function RollingRateHeroBar(props: {
 }) {
   const reducedMotion = useReducedMotion();
   const target = props.percent ?? 0;
+  const trackWidth = useSharedValue(0);
   const progress = useDerivedValue(() =>
     withTiming(target, {
       duration: props.animate === false || reducedMotion ? 0 : 260,
@@ -716,13 +736,21 @@ export function RollingRateHeroBar(props: {
       reduceMotion: ReduceMotion.System,
     }),
   );
-  const barStyle = useAnimatedStyle(() => ({
-    width: `${Math.max(0, Math.min(100, progress.value))}%`,
-  }));
+  const barStyle = useAnimatedStyle(() => {
+    const p = Math.max(0, Math.min(1, progress.value / 100));
+    return {
+      transform: [{ translateX: -trackWidth.value * (1 - p) * 0.5 }, { scaleX: p }],
+    };
+  });
   return (
-    <View className="mt-3 h-[7px] overflow-hidden rounded-full bg-white/75">
+    <View
+      onLayout={(event) => {
+        trackWidth.value = event.nativeEvent.layout.width;
+      }}
+      className="mt-3 h-[7px] overflow-hidden rounded-full bg-white/75"
+    >
       <Animated.View
-        className="h-full rounded-full"
+        className="h-full w-full rounded-full"
         style={[{ backgroundColor: "#2f6bff" }, barStyle]}
       />
     </View>

@@ -635,6 +635,7 @@ export {
   RATE_ROLL_EASING,
   RATE_ROLL_MS,
   createRateSpringController,
+  createRateTransitionMachine,
   formatRollingRateNumber,
   getLocaleDigits,
   localeDigitGlyphs,
@@ -651,6 +652,9 @@ export {
   type KeyedRateRollSlot,
   type RateRollSlot,
   type RateSpringController,
+  type RateTransitionMachine,
+  type RateTransitionPhase,
+  type RateTransitionTimerScheduler,
   type RateSpringScheduler,
   type RateSpringStep,
 } from "../task-plan/outputRateMotion.ts";
@@ -682,6 +686,7 @@ export {
   planIslandSheetGeometry,
   planIslandSheetTransform,
   planRateMorphGeometry,
+  planRateMorphTransform,
   rateDetailContent,
   selectCurrentRunApproval,
   sheetHeaderSubtitle,
@@ -700,6 +705,7 @@ export {
   type PlanIslandSheetGeometry,
   type RateDetailContent,
   type RateMorphGeometry,
+  type RateMorphTransform,
 } from "../task-plan/islandMotion.ts";
 export type {
   ContextWindowMetrics,

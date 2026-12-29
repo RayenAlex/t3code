@@ -324,6 +324,9 @@ function IslandHeaderBody(props: IslandHeaderProps) {
                     fontWeight="bold"
                     color={bar.metaTone === "warning" ? "#b45309" : "#1d4ed8"}
                     numberOfLines={1}
+                    ellipsizeMode="clip"
+                    iosRenderer="core-text"
+                    layout={{ flexShrink: 0 }}
                   >
                     {(bar.ratePillText ?? "–").replace(" tok/s", "")}
                   </Text>

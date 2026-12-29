@@ -65,7 +65,7 @@ export function useIslandPlanModel(
   environmentId: ScopedThreadRef["environmentId"],
 ): TaskPlanViewModel {
   const m = useMessages();
-  const nowMs = useServerNowMs(environmentId, true);
+  const nowMs = useServerNowMs(environmentId, live);
   const snapshot = deriveSessionTaskSnapshot(projection, nowMs, {
     retainCompletedPlan: true,
     environmentId,

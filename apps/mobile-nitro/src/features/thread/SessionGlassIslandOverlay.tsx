@@ -2,6 +2,7 @@ import {
   APPROVAL_PULL_HANDLE_HEIGHT,
   RATE_DOCK_BOTTOM_REST,
   buildOutputRateDetails,
+  createRateTransitionMachine,
   dockRateTarget,
   islandHeroPresentation,
   islandOverlayRateRunId,
@@ -9,6 +10,7 @@ import {
   planApprovalDropGeometry,
   planIslandSheetTransform,
   planRateMorphGeometry,
+  planRateMorphTransform,
   rateDetailContent,
   sheetHeaderSubtitle,
   stepIslandOverlayBack,
@@ -21,13 +23,24 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { msg } from "gt-i18n";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import {
+  AnimationCurve,
   Keyboard,
   ScrollView,
   ScrollViewContent,
   Text,
   View,
+  type Animator,
   type ViewRef,
   useKeyboardInset,
 } from "nitro-ui-renderer";
@@ -222,6 +235,7 @@ function useRateDetails(
 const MemoRateContent = memo(function MemoRateContent(props: {
   readonly details: OutputRateDetails;
   readonly rateRunId: string | null;
+  readonly active: boolean;
   readonly onBack: () => void;
   readonly m: ReturnType<typeof useMessages>;
 }) {
@@ -329,8 +343,9 @@ const MemoRateContent = memo(function MemoRateContent(props: {
                 marginTop: 6,
                 minHeight: 44,
                 flexDirection: "row",
-                alignItems: "baseline",
+                alignItems: "center",
                 gap: 6,
+                flexWrap: "wrap",
               }}
             >
               {rateContent.heroNumericRate !== null ? (
@@ -342,11 +357,17 @@ const MemoRateContent = memo(function MemoRateContent(props: {
                   lineHeight={40}
                   weight="bold"
                   color="#2563eb"
-                  animate={rateContent.heroStreaming}
-                  rolling={rateContent.heroStreaming}
+                  animate={props.active && rateContent.heroStreaming}
+                  rolling={props.active && rateContent.heroStreaming}
                 />
               ) : (
-                <Text fontSize={32} fontWeight="bold" color="#2563eb" numberOfLines={2}>
+                <Text
+                  fontSize={32}
+                  fontWeight="bold"
+                  color="#2563eb"
+                  numberOfLines={2}
+                  layout={{ flexShrink: 0 }}
+                >
                   {rateContent.heroValue}
                 </Text>
               )}
@@ -357,6 +378,9 @@ const MemoRateContent = memo(function MemoRateContent(props: {
                   fontWeight="semibold"
                   color={theme.muted}
                   numberOfLines={1}
+                  ellipsizeMode="clip"
+                  iosRenderer="core-text"
+                  layout={{ flexShrink: 0 }}
                 >
                   {rateContent.heroUnit}
                 </Text>
@@ -368,7 +392,7 @@ const MemoRateContent = memo(function MemoRateContent(props: {
             {rateContent.heroBarPercent !== null ? (
               <IslandRateHeroBar
                 percent={rateContent.heroBarPercent}
-                animate={rateContent.heroStreaming}
+                animate={props.active && rateContent.heroStreaming}
               />
             ) : null}
           </View>
@@ -481,27 +505,67 @@ export function SessionGlassIslandOverlay(props: {
     interactive: boolean,
   ) => void;
 }) {
-  const { updateIslandVisibility } = props;
+  const { updateIslandVisibility, getApprovalBoxForRequest, safeBottomInset, islandCenterWindowY } =
+    props;
+  const {
+    sheetOpen,
+    rateOpen,
+    approvalRevealOpen,
+    approvalRequestId: rawApprovalRequestId,
+  } = props.overlay;
+  const approvalRequestId = rawApprovalRequestId ?? null;
   const theme = useTheme();
   const m = useMessages();
   const keyboardInset = useKeyboardInset();
   const screenSize = useScreenSize();
   const reduceMotion = isReduceMotionEnabled();
 
-  // Dismiss the keyboard whenever any sheet layer opens so the Dock and sheet sit on a clear bottom.
   useEffect(() => {
     if (!props.overlay.sheetOpen) return;
     void Keyboard.dismiss({ animated: true });
   }, [props.overlay.sheetOpen]);
 
-  const model = useIslandPlanModel(props.projection, props.live, props.threadRef.environmentId);
-  const nowMs = useServerNowMs(props.threadRef.environmentId, true);
+  const model = useIslandPlanModel(
+    props.projection,
+    props.live && props.overlay.sheetOpen,
+    props.threadRef.environmentId,
+  );
+  const nowMs = useServerNowMs(
+    props.threadRef.environmentId,
+    props.live && props.overlay.sheetOpen && props.overlay.rateOpen,
+  );
+  const [rateTransition] = useState(() =>
+    createRateTransitionMachine({
+      initialOpen: rateOpen && sheetOpen,
+      reducedMotion: reduceMotion,
+      enterMs: 420,
+      exitMs: 340,
+      scheduler: {
+        setTimeout: (cb, ms) => setTimeout(cb, ms),
+        clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      },
+    }),
+  );
+  const transitionActive = rateOpen && sheetOpen;
+  const subscribeTransition = useCallback(
+    (onStoreChange: () => void) => {
+      const unsub = rateTransition.subscribe(onStoreChange);
+      rateTransition.sync(transitionActive, reduceMotion);
+      return unsub;
+    },
+    [rateTransition, transitionActive, reduceMotion],
+  );
+  const ratePhase = useSyncExternalStore(subscribeTransition, rateTransition.getPhase);
+  const rateSettledClosed = !rateOpen && ratePhase === "rest-closed";
+  const dockRate = dockRateTarget(model, m);
   const selectedRateRunId = islandOverlayRateRunId(props.overlay);
   const [lastRateRunId, setLastRateRunId] = useState<RunId | null>(selectedRateRunId);
   if (selectedRateRunId !== null && selectedRateRunId !== lastRateRunId) {
     setLastRateRunId(selectedRateRunId);
   }
-  const effectiveRateRunId = selectedRateRunId ?? lastRateRunId;
+  const effectiveRateRunId = rateSettledClosed
+    ? (dockRate.runId ?? model.outputRateRunId ?? lastRateRunId)
+    : (selectedRateRunId ?? lastRateRunId ?? dockRate.runId ?? model.outputRateRunId);
   const details = useRateDetails(
     props.projection,
     effectiveRateRunId ?? UNSELECTED_RUN_SENTINEL,
@@ -510,7 +574,6 @@ export function SessionGlassIslandOverlay(props: {
     m,
   );
 
-  // Live host geometry read directly from the overlay root's window frame each frame (rotation/split safe).
   const rootRef = useRef<ViewRef | null>(null);
   const sheetRef = useRef<ViewRef | null>(null);
   const contentRef = useRef<ViewRef | null>(null);
@@ -524,214 +587,124 @@ export function SessionGlassIslandOverlay(props: {
   const dockBtnRef = useRef<ViewRef | null>(null);
   const pullHandleRef = useRef<ViewRef | null>(null);
 
-  const readHostMetrics = useCallback(() => {
+  const hostWidth = Math.max(1, screenSize.width);
+  const hostHeight = Math.max(1, screenSize.height);
+  const restingTopLocal = hostHeight * 0.085;
+  const sheetHeightPx = Math.max(0, hostHeight - restingTopLocal);
+  const restingBottomOffset = Math.max(
+    RATE_DOCK_BOTTOM_REST + Math.max(safeBottomInset, keyboardInset, 8),
+    keyboardInset + 12,
+  );
+
+  const rateMorphTarget = useMemo(
+    () =>
+      planRateMorphGeometry({
+        sheetWidth: hostWidth,
+        sheetHeight: sheetHeightPx,
+        dockBottomInset: restingBottomOffset,
+        navHeight: 86,
+        anchorTop: 86,
+        dockButtonRect: null,
+        progress: 1,
+      }),
+    [hostWidth, sheetHeightPx, restingBottomOffset],
+  );
+  const dstRect = rateMorphTarget.dstRect;
+
+  const rateSurfaceLayout = useMemo(
+    () => ({
+      position: "absolute" as const,
+      left: dstRect.x,
+      top: dstRect.y,
+      width: dstRect.width,
+      height: dstRect.height,
+      overflow: "hidden" as const,
+      borderWidth: 0.5,
+    }),
+    [dstRect],
+  );
+  const rateSurfaceStyle = useMemo(
+    () => ({
+      cornerRadius: 28,
+      borderColor: colorWithAlpha(theme.border, 0.5),
+      opacity: 0,
+    }),
+    [theme.border],
+  );
+
+  const hostMetricsRef = useRef({ originWindowY: 0, width: hostWidth, height: hostHeight });
+  const progressRef = useRef({ open: 0, drop: 0 });
+  const wantsApproval = approvalRevealOpen && sheetOpen;
+
+  useLayoutEffect(() => {
     const frame = rootRef.current?.getFrameInWindow();
-    if (frame !== undefined && frame.height > 0) {
-      return {
-        originWindowY: frame.y,
-        width: Math.max(1, frame.width),
-        height: Math.max(1, frame.height),
-      };
+    if (frame !== undefined && frame.height > 0 && frame.width > 0) {
+      hostMetricsRef.current = { originWindowY: frame.y, width: frame.width, height: frame.height };
+    } else {
+      hostMetricsRef.current = { originWindowY: 0, width: hostWidth, height: hostHeight };
     }
-    const width = Math.max(1, screenSize.width);
-    const height = Math.max(1, screenSize.height);
-    return { originWindowY: 0, width, height };
-  }, [screenSize.width, screenSize.height]);
 
-  // Keep latest callbacks/state accessible to the imperative frame loop without restarting it.
-  const latestRef = useRef({
-    overlay: props.overlay,
-    onOverlayChange: props.onOverlayChange,
-    getApprovalBoxForRequest: props.getApprovalBoxForRequest,
-    islandCenterWindowY: props.islandCenterWindowY,
-    keyboardInset,
-    safeBottomInset: props.safeBottomInset,
-    reduceMotion,
-    width: Math.max(1, screenSize.width),
-    height: Math.max(1, screenSize.height),
-  });
-  useEffect(() => {
-    latestRef.current = {
-      overlay: props.overlay,
-      onOverlayChange: props.onOverlayChange,
-      getApprovalBoxForRequest: props.getApprovalBoxForRequest,
-      islandCenterWindowY: props.islandCenterWindowY,
-      keyboardInset,
-      safeBottomInset: props.safeBottomInset,
-      reduceMotion,
-      width: Math.max(1, screenSize.width),
-      height: Math.max(1, screenSize.height),
+    const draw = () => {
+      const metrics = hostMetricsRef.current;
+      const cur = progressRef.current;
+      const safeBottom = Math.max(safeBottomInset, keyboardInset, 8);
+      const localRestingTop = metrics.height * 0.085;
+      const localSheetHeight = Math.max(0, metrics.height - localRestingTop);
+      const restingCenterLocal = localRestingTop + localSheetHeight / 2;
+
+      const sheet = sheetRef.current;
+      const islandLocalY =
+        islandCenterWindowY !== null ? islandCenterWindowY - metrics.originWindowY : null;
+      const islandCenterOffset =
+        islandLocalY !== null ? islandLocalY - restingCenterLocal : -localSheetHeight * 0.3;
+      const t = planIslandSheetTransform({
+        islandCenterOffsetY: islandCenterOffset,
+        progress: cur.open,
+      });
+
+      let revealBelowLocalY: number | null = null;
+      if (wantsApproval && approvalRequestId !== null) {
+        const box = getApprovalBoxForRequest(approvalRequestId);
+        const boxLocalY =
+          box !== null ? box.bottom - metrics.originWindowY - localRestingTop : null;
+        if (boxLocalY !== null && boxLocalY > 0) revealBelowLocalY = boxLocalY;
+      }
+      const drop = planApprovalDropGeometry({
+        sheetTop: 0,
+        windowHeight: localSheetHeight,
+        safeBottom,
+        revealBelowY: revealBelowLocalY,
+        progress: cur.drop,
+        openProgress: cur.open,
+      });
+      if (sheet !== null) {
+        sheet.setTranslation(0, t.translateY + drop.dropPx, 0);
+        sheet.setScale(t.scale, t.scale, 1);
+        sheet.opacity = cur.open <= 0.002 ? 0 : Math.min(1, cur.open * 2.2);
+      }
+      updateIslandVisibility(
+        t.islandOpacity,
+        cur.open <= 0.002 ? 0 : (1 - cur.open) * 14,
+        !sheetOpen && cur.open <= 0.002,
+      );
+      if (contentRef.current !== null) {
+        contentRef.current.opacity = t.contentOpacity;
+        contentRef.current.isUserInteractionEnabled = cur.open > 0.7;
+      }
+      if (backdropRef.current !== null) {
+        backdropRef.current.opacity = 0.24 * t.backdropOpacity * (1 - cur.drop);
+      }
+      if (pullHandleRef.current !== null) {
+        const show = drop.pullHandleVisible;
+        pullHandleRef.current.opacity = show ? 1 : 0;
+        pullHandleRef.current.isUserInteractionEnabled = show;
+        pullHandleRef.current.setTranslation(0, show ? 0 : 28, 0);
+      }
+      if (rootRef.current !== null) {
+        rootRef.current.isUserInteractionEnabled = cur.open > 0.01 || wantsApproval;
+      }
     };
-  }, [
-    props.overlay,
-    props.onOverlayChange,
-    props.getApprovalBoxForRequest,
-    props.islandCenterWindowY,
-    keyboardInset,
-    props.safeBottomInset,
-    reduceMotion,
-    screenSize.width,
-    screenSize.height,
-  ]);
 
-  const progressRef = useRef({ open: 0, rate: 0, drop: 0 });
-  const [rateSurfaceOpen, setRateSurfaceOpen] = useState(false);
-  const [dockInteractive, setDockInteractive] = useState(true);
-  const [rateRect, setRateRect] = useState<{
-    left: number;
-    top: number;
-    width: number;
-    height: number;
-    radius: number;
-  } | null>(null);
-
-  const draw = useCallback(() => {
-    const s = latestRef.current;
-    const cur = progressRef.current;
-    const metrics = readHostMetrics();
-    const safeBottom = Math.max(s.safeBottomInset, s.keyboardInset, 8);
-    const restingTopLocal = metrics.height * 0.085;
-    const sheetHeightPx = metrics.height - restingTopLocal;
-    const restingCenterLocal = restingTopLocal + sheetHeightPx / 2;
-
-    const restingBottomOffset = Math.max(RATE_DOCK_BOTTOM_REST + safeBottom, s.keyboardInset + 12);
-
-    const sheet = sheetRef.current;
-    const islandLocalY =
-      s.islandCenterWindowY !== null ? s.islandCenterWindowY - metrics.originWindowY : null;
-    const islandCenterOffset =
-      islandLocalY !== null ? islandLocalY - restingCenterLocal : -sheetHeightPx * 0.3;
-    const t = planIslandSheetTransform({
-      islandCenterOffsetY: islandCenterOffset,
-      progress: cur.open,
-    });
-
-    // Approval reveal geometry in SHEET-LOCAL coordinates; queried LIVE by current requestId.
-    // `revealBelowY` and `windowHeight` share the same space as `sheetTop` (0 at resting top).
-    const wantsApproval = s.overlay.approvalRevealOpen && s.overlay.sheetOpen;
-    const revealedRequestId = s.overlay.approvalRequestId ?? null;
-    let revealBelowLocalY: number | null = null;
-    if (wantsApproval && revealedRequestId !== null) {
-      const box = s.getApprovalBoxForRequest(revealedRequestId);
-      const boxLocalY = box !== null ? box.bottom - metrics.originWindowY - restingTopLocal : null;
-      if (boxLocalY !== null && boxLocalY > 0) revealBelowLocalY = boxLocalY;
-    }
-    const drop = planApprovalDropGeometry({
-      sheetTop: 0,
-      windowHeight: sheetHeightPx,
-      safeBottom,
-      revealBelowY: revealBelowLocalY,
-      progress: cur.drop,
-      openProgress: cur.open,
-    });
-    if (sheet !== null) {
-      sheet.setTranslation(0, t.translateY + drop.dropPx, 0);
-      sheet.setScale(t.scale, t.scale, 1);
-      sheet.opacity = cur.open <= 0.002 ? 0 : Math.min(1, cur.open * 2.2);
-      sheet.cornerRadius = t.topRadius;
-    }
-    updateIslandVisibility(
-      t.islandOpacity,
-      cur.open <= 0.002 ? 0 : (1 - cur.open) * 14,
-      !s.overlay.sheetOpen && cur.open <= 0.002,
-    );
-    if (contentRef.current !== null) contentRef.current.opacity = t.contentOpacity;
-    if (backdropRef.current !== null) {
-      backdropRef.current.opacity = 0.24 * t.backdropOpacity * (1 - cur.drop);
-    }
-
-    // Dock button rect in sheet-local coordinates (fallback matches dock layout geometry).
-    let dockRect: IslandRect | null = null;
-    if (dockBtnRef.current !== null && sheet !== null && cur.open > 0.98) {
-      const b = dockBtnRef.current.getFrameInWindow();
-      const sf = sheet.getFrameInWindow();
-      if (b.width > 0 && sf.width > 0 && Math.abs(t.scale - 1) < 0.02 && drop.dropPx < 1) {
-        dockRect = { x: b.x - sf.x, y: b.y - sf.y, width: b.width, height: b.height };
-      }
-    }
-    const morph = planRateMorphGeometry({
-      sheetWidth: metrics.width,
-      sheetHeight: sheetHeightPx,
-      dockBottomInset: restingBottomOffset,
-      navHeight: 86,
-      anchorTop: 86,
-      dockButtonRect: dockRect,
-      progress: cur.rate,
-    });
-
-    if (rateSurfaceRef.current !== null) {
-      rateSurfaceRef.current.setHidden(!morph.surfaceVisible);
-      if (morph.surfaceVisible) {
-        rateSurfaceRef.current.cornerRadius = morph.radius;
-        rateSurfaceRef.current.setFrame({
-          x: morph.rect.x,
-          y: morph.rect.y,
-          width: morph.rect.width,
-          height: morph.rect.height,
-        });
-        // Mirror into React layout only when integer geometry actually changes.
-        const nextLayout = {
-          left: Math.round(morph.rect.x),
-          top: Math.round(morph.rect.y),
-          width: Math.round(morph.rect.width),
-          height: Math.round(morph.rect.height),
-          radius: Math.round(morph.radius),
-        };
-        setRateRect((prev) =>
-          prev !== null &&
-          prev.left === nextLayout.left &&
-          prev.top === nextLayout.top &&
-          prev.width === nextLayout.width &&
-          prev.height === nextLayout.height &&
-          prev.radius === nextLayout.radius
-            ? prev
-            : nextLayout,
-        );
-      }
-    }
-    if (rateTintRef.current !== null) rateTintRef.current.opacity = morph.tintOpacity;
-    if (rateGlassRef.current !== null) rateGlassRef.current.opacity = morph.glassOpacity;
-    if (rateInnerRef.current !== null) {
-      rateInnerRef.current.opacity = morph.innerOpacity;
-      rateInnerRef.current.setTranslation(0, morph.innerTranslateY, 0);
-    }
-    if (planContentRef.current !== null) {
-      planContentRef.current.opacity = morph.planContentOpacity;
-      planContentRef.current.setScale(morph.planContentScale, morph.planContentScale, 1);
-    }
-    if (dockRef.current !== null) {
-      dockRef.current.setTranslation(0, morph.dockTranslateY, 0);
-      dockRef.current.opacity = morph.dockOpacity;
-      // Never let a hidden Dock intercept touches.
-      dockRef.current.isUserInteractionEnabled = morph.dockInteractive;
-    }
-    if (pullHandleRef.current !== null) {
-      const show = drop.pullHandleVisible;
-      pullHandleRef.current.opacity = show ? 1 : 0;
-      pullHandleRef.current.isUserInteractionEnabled = show;
-      pullHandleRef.current.setTranslation(0, show ? 0 : 28, 0);
-    }
-    if (rootRef.current !== null) {
-      rootRef.current.isUserInteractionEnabled = cur.open > 0.01 || wantsApproval;
-    }
-
-    const wantRateSurface = morph.surfaceVisible;
-    setRateSurfaceOpen((prev) => (prev === wantRateSurface ? prev : wantRateSurface));
-    setDockInteractive((prev) => (prev === morph.dockInteractive ? prev : morph.dockInteractive));
-
-    // Hide content interactivity when the rate card covers it.
-    if (contentRef.current !== null) {
-      contentRef.current.isUserInteractionEnabled = cur.open > 0.7 && cur.rate < 0.2;
-    }
-  }, [updateIslandVisibility, readHostMetrics]);
-
-  useLayoutEffect(() => {
-    draw();
-  });
-
-  // Self-scheduling rAF pump: starts on mount and restarts whenever targets or host geometry change,
-  // stopping by itself as soon as open/rate/drop and layout all settle (no idle repaints).
-  useLayoutEffect(() => {
     let raf = 0;
     let cancelled = false;
     let lastTime = Date.now();
@@ -742,43 +715,295 @@ export function SessionGlassIslandOverlay(props: {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
       lastTime = now;
       const cur = progressRef.current;
-      const s = latestRef.current;
-      const rm = s.reduceMotion;
-
-      const targetOpen = s.overlay.sheetOpen ? 1 : 0;
-      const targetDrop = targetOpen === 1 && s.overlay.approvalRevealOpen ? 1 : 0;
+      const targetOpen = sheetOpen ? 1 : 0;
+      const targetDrop = targetOpen === 1 && wantsApproval ? 1 : 0;
 
       const stepValue = (value: number, target: number, seconds: number): number => {
-        if (rm || Math.abs(target - value) < 0.0015) return target;
+        if (reduceMotion || Math.abs(target - value) < 0.0015) return target;
         const alpha = 1 - Math.exp(-dt / seconds);
         const next = value + (target - value) * alpha;
         return Math.abs(target - next) < 0.0015 ? target : next;
       };
 
       cur.open = stepValue(cur.open, targetOpen, 0.085);
-      const targetRate = targetOpen === 1 && s.overlay.rateOpen && cur.open >= 0.86 ? 1 : 0;
-      cur.rate = stepValue(cur.rate, targetRate, 0.065);
       cur.drop = stepValue(cur.drop, targetDrop, 0.07);
       draw();
 
-      const settled = cur.open === targetOpen && cur.rate === targetRate && cur.drop === targetDrop;
+      const settled = cur.open === targetOpen && cur.drop === targetDrop;
       if (!settled) raf = requestAnimationFrame(tick);
     };
 
+    draw();
     raf = requestAnimationFrame(tick);
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
     };
-  });
+  }, [
+    sheetOpen,
+    approvalRequestId,
+    safeBottomInset,
+    islandCenterWindowY,
+    getApprovalBoxForRequest,
+    wantsApproval,
+    reduceMotion,
+    keyboardInset,
+    hostWidth,
+    hostHeight,
+    updateIslandVisibility,
+  ]);
 
   useLayoutEffect(() => () => updateIslandVisibility(1, 0, true), [updateIslandVisibility]);
+
+  const rateAnimatorRef = useRef<Animator | null>(null);
+  const rateHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rateAnimGenRef = useRef(0);
+  const rateHiddenRef = useRef(true);
+  const rateSourceRectRef = useRef(rateMorphTarget.srcRect);
+  const restingDockRectRef = useRef<IslandRect | null>(null);
+  const rateContentActive = rateOpen && sheetOpen && ratePhase === "rest-open";
+  const rateActiveRef = useRef(rateOpen && sheetOpen);
+
+  useLayoutEffect(() => {
+    rateActiveRef.current = rateOpen && sheetOpen;
+  }, [rateOpen, sheetOpen]);
+
+  useLayoutEffect(() => {
+    const applyPlanRestPose = () => {
+      if (rateTintRef.current !== null) rateTintRef.current.opacity = 1;
+      if (rateGlassRef.current !== null) rateGlassRef.current.opacity = 0;
+      if (rateInnerRef.current !== null) {
+        rateInnerRef.current.opacity = 0;
+        rateInnerRef.current.setTranslation(0, 14, 0);
+      }
+      if (planContentRef.current !== null) {
+        planContentRef.current.opacity = 1;
+        planContentRef.current.setScale(1, 1, 1);
+        planContentRef.current.isUserInteractionEnabled = true;
+      }
+      if (dockRef.current !== null) {
+        dockRef.current.opacity = 1;
+        dockRef.current.setTranslation(0, 0, 0);
+        dockRef.current.isUserInteractionEnabled = true;
+      }
+    };
+    const stopPreviousAnimator = () => {
+      const prev = rateAnimatorRef.current;
+      rateAnimatorRef.current = null;
+      if (prev !== null) {
+        try {
+          prev.stopAnimation(true);
+        } catch {
+          void 0;
+        }
+      }
+    };
+
+    rateAnimGenRef.current += 1;
+    const gen = rateAnimGenRef.current;
+    if (rateHideTimerRef.current !== null) {
+      clearTimeout(rateHideTimerRef.current);
+      rateHideTimerRef.current = null;
+    }
+    stopPreviousAnimator();
+
+    const surface = rateSurfaceRef.current;
+    if (!sheetOpen) {
+      if (surface !== null) {
+        surface.isUserInteractionEnabled = false;
+        surface.setHidden(true);
+        surface.opacity = 0;
+      }
+      rateHiddenRef.current = true;
+      applyPlanRestPose();
+      return;
+    }
+    if (surface === null) {
+      if (!rateOpen) {
+        rateHiddenRef.current = true;
+        applyPlanRestPose();
+      }
+      return;
+    }
+    const dstRect = rateMorphTarget.dstRect;
+
+    const sheet = sheetRef.current;
+    const btn = dockBtnRef.current;
+    const sheetW =
+      sheet !== null && sheet.getFrame().width > 0 ? sheet.getFrame().width : hostWidth;
+    const sheetH =
+      sheet !== null && sheet.getFrame().height > 0 ? sheet.getFrame().height : sheetHeightPx;
+    const btnLayout = btn?.getFrame();
+    const btnW = btnLayout !== undefined && btnLayout.width > 0 ? btnLayout.width : 150;
+    const btnH = btnLayout !== undefined && btnLayout.height > 0 ? btnLayout.height : 44;
+    const layoutSrcRect: IslandRect = {
+      x: Math.max(16, sheetW - 20 - btnW),
+      y: Math.max(0, sheetH - restingBottomOffset - 56 + (56 - btnH) / 2),
+      width: btnW,
+      height: btnH,
+    };
+    if (!rateOpen) {
+      restingDockRectRef.current = layoutSrcRect;
+      rateSourceRectRef.current = layoutSrcRect;
+    }
+    const srcRect =
+      rateOpen && restingDockRectRef.current === null
+        ? layoutSrcRect
+        : (restingDockRectRef.current ?? rateSourceRectRef.current);
+    const from = planRateMorphTransform({ srcRect, dstRect, progress: 0 });
+    const inner = rateInnerRef.current;
+    const tint = rateTintRef.current;
+    const glass = rateGlassRef.current;
+    const planContent = planContentRef.current;
+    const dock = dockRef.current;
+
+    if (rateOpen) {
+      if (rateHiddenRef.current) {
+        surface.setHidden(false);
+        surface.opacity = 1;
+        surface.setTranslation(from.fromTranslateX, from.fromTranslateY, 0);
+        surface.setScale(from.fromScaleX, from.fromScaleY, 1);
+        if (tint !== null) tint.opacity = 1;
+        if (glass !== null) glass.opacity = 0;
+        if (inner !== null) {
+          inner.opacity = 0;
+          inner.setTranslation(0, 14, 0);
+        }
+        rateHiddenRef.current = false;
+      }
+      surface.isUserInteractionEnabled = true;
+      if (dock !== null) dock.isUserInteractionEnabled = false;
+      if (planContent !== null) planContent.isUserInteractionEnabled = false;
+
+      if (reduceMotion) {
+        surface.setTranslation(0, 0, 0);
+        surface.setScale(1, 1, 1);
+        surface.opacity = 1;
+        if (tint !== null) tint.opacity = 0;
+        if (glass !== null) glass.opacity = 1;
+        if (inner !== null) {
+          inner.opacity = 1;
+          inner.setTranslation(0, 0, 0);
+        }
+        if (planContent !== null) {
+          planContent.opacity = 0.12;
+          planContent.setScale(0.97, 0.97, 1);
+        }
+        if (dock !== null) {
+          dock.opacity = 0;
+          dock.setTranslation(0, 14, 0);
+        }
+        return;
+      }
+
+      const delaySeconds = progressRef.current.open >= 0.9 ? 0 : 0.08;
+      const animator = surface.animateSpring(0.32, 0.92, () => {
+        surface.setTranslation(0, 0, 0);
+        surface.setScale(1, 1, 1);
+        surface.opacity = 1;
+        if (tint !== null) tint.opacity = 0;
+        if (glass !== null) glass.opacity = 1;
+        if (inner !== null) {
+          inner.opacity = 1;
+          inner.setTranslation(0, 0, 0);
+        }
+        if (planContent !== null) {
+          planContent.opacity = 0.12;
+          planContent.setScale(0.97, 0.97, 1);
+        }
+        if (dock !== null) {
+          dock.opacity = 0;
+          dock.setTranslation(0, 14, 0);
+        }
+      });
+      rateAnimatorRef.current = animator;
+      if (delaySeconds > 0) animator.startAnimation(delaySeconds);
+      else animator.startAnimation();
+      return;
+    }
+
+    surface.isUserInteractionEnabled = false;
+    if (dock !== null) dock.isUserInteractionEnabled = true;
+    if (planContent !== null) planContent.isUserInteractionEnabled = true;
+
+    if (reduceMotion || rateHiddenRef.current) {
+      surface.setTranslation(from.fromTranslateX, from.fromTranslateY, 0);
+      surface.setScale(from.fromScaleX, from.fromScaleY, 1);
+      surface.opacity = 0;
+      surface.setHidden(true);
+      rateHiddenRef.current = true;
+      applyPlanRestPose();
+      return;
+    }
+
+    const closeAnimator = surface.animate(0.22, AnimationCurve.EaseOut, () => {
+      surface.setTranslation(from.fromTranslateX, from.fromTranslateY, 0);
+      surface.setScale(from.fromScaleX, from.fromScaleY, 1);
+      surface.opacity = 0;
+      if (tint !== null) tint.opacity = 1;
+      if (glass !== null) glass.opacity = 0;
+      if (inner !== null) {
+        inner.opacity = 0;
+        inner.setTranslation(0, 14, 0);
+      }
+      if (planContent !== null) {
+        planContent.opacity = 1;
+        planContent.setScale(1, 1, 1);
+      }
+      if (dock !== null) {
+        dock.opacity = 1;
+        dock.setTranslation(0, 0, 0);
+      }
+    });
+    rateAnimatorRef.current = closeAnimator;
+    closeAnimator.startAnimation();
+    rateHideTimerRef.current = setTimeout(() => {
+      rateHideTimerRef.current = null;
+      if (rateAnimGenRef.current !== gen || rateActiveRef.current) return;
+      try {
+        closeAnimator.stopAnimation(true);
+      } catch {
+        void 0;
+      }
+      surface.setTranslation(from.fromTranslateX, from.fromTranslateY, 0);
+      surface.setScale(from.fromScaleX, from.fromScaleY, 1);
+      surface.opacity = 0;
+      surface.setHidden(true);
+      surface.isUserInteractionEnabled = false;
+      applyPlanRestPose();
+      rateHiddenRef.current = true;
+    }, 260);
+  }, [
+    sheetOpen,
+    rateOpen,
+    reduceMotion,
+    rateMorphTarget,
+    hostWidth,
+    sheetHeightPx,
+    restingBottomOffset,
+  ]);
+
+  useEffect(
+    () => () => {
+      rateAnimGenRef.current += 1;
+      if (rateHideTimerRef.current !== null) clearTimeout(rateHideTimerRef.current);
+      const prev = rateAnimatorRef.current;
+      rateAnimatorRef.current = null;
+      if (prev !== null) {
+        try {
+          prev.stopAnimation(true);
+        } catch {
+          void 0;
+        }
+      }
+    },
+    [],
+  );
 
   const handleBackStep = () => {
     props.onOverlayChange(stepIslandOverlayBack(props.overlay).next);
   };
 
-  const dockRate = dockRateTarget(model, m);
   const subtitle = sheetHeaderSubtitle(model, m);
   const currentApprovalId = props.currentApproval?.requestId ?? null;
   const canRevealApproval =
@@ -788,6 +1013,10 @@ export function SessionGlassIslandOverlay(props: {
     (props.overlay.approvalRequestId == null ||
       props.overlay.approvalRequestId === currentApprovalId);
   const dockAction = canRevealApproval ? "approval" : "rate";
+  const dockDisabled =
+    !props.overlay.sheetOpen || props.overlay.rateOpen || props.overlay.approvalRevealOpen;
+  const dockRateMotionActive =
+    props.overlay.sheetOpen && rateSettledClosed && model.cardOutputRateStreaming;
 
   return (
     <View
@@ -921,28 +1150,17 @@ export function SessionGlassIslandOverlay(props: {
           </View>
         </View>
 
-        {rateSurfaceOpen || props.overlay.rateOpen ? (
+        {props.overlay.sheetOpen || props.overlay.rateOpen ? (
           <View
             ref={rateSurfaceRef}
-            layout={{
-              position: "absolute",
-              left: rateRect?.left ?? 16,
-              top: rateRect?.top ?? 200,
-              width: rateRect?.width ?? Math.max(0, screenSize.width - 32),
-              height: rateRect?.height ?? 320,
-              overflow: "hidden",
-              borderWidth: 0.5,
-            }}
-            style={{
-              cornerRadius: rateRect?.radius ?? 28,
-              borderColor: colorWithAlpha(theme.border, 0.5),
-            }}
-            isUserInteractionEnabled={props.overlay.rateOpen}
+            layout={rateSurfaceLayout}
+            style={rateSurfaceStyle}
+            isUserInteractionEnabled={false}
           >
             <View
               ref={rateTintRef}
               layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
-              style={{ opacity: 0 }}
+              style={{ opacity: 1 }}
             >
               <View layout={{ flex: 1 }} style={{ background: "#4f6bf5" }} />
             </View>
@@ -951,15 +1169,14 @@ export function SessionGlassIslandOverlay(props: {
               layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
               style={{ background: theme.screen, opacity: 0 }}
             />
-            <View ref={rateInnerRef} layout={{ flex: 1 }}>
-              {props.overlay.rateOpen || rateSurfaceOpen ? (
-                <MemoRateContent
-                  details={details}
-                  rateRunId={effectiveRateRunId}
-                  m={m}
-                  onBack={handleBackStep}
-                />
-              ) : null}
+            <View ref={rateInnerRef} layout={{ flex: 1 }} style={{ opacity: 0 }}>
+              <MemoRateContent
+                details={details}
+                rateRunId={effectiveRateRunId}
+                active={rateContentActive}
+                m={m}
+                onBack={handleBackStep}
+              />
             </View>
           </View>
         ) : null}
@@ -970,10 +1187,7 @@ export function SessionGlassIslandOverlay(props: {
             position: "absolute",
             left: 16,
             right: 16,
-            bottom: Math.max(
-              RATE_DOCK_BOTTOM_REST + Math.max(props.safeBottomInset, keyboardInset, 8),
-              keyboardInset + 12,
-            ),
+            bottom: restingBottomOffset,
             height: 56,
             borderWidth: 0.5,
             flexDirection: "row",
@@ -988,7 +1202,6 @@ export function SessionGlassIslandOverlay(props: {
             cornerRadius: 28,
             borderColor: colorWithAlpha(theme.border, 0.5),
           }}
-          isUserInteractionEnabled={dockInteractive}
         >
           <Text
             fontSize={12}
@@ -1002,9 +1215,9 @@ export function SessionGlassIslandOverlay(props: {
           </Text>
           <View ref={dockBtnRef} layout={{ flexShrink: 0 }}>
             <Pressable
-              disabled={!dockInteractive}
+              disabled={dockDisabled}
               onPress={() => {
-                if (!dockInteractive) return;
+                if (dockDisabled) return;
                 if (dockAction === "approval" && currentApprovalId !== null) {
                   props.onOverlayChange(
                     openIslandOverlay("approval", { approvalRequestId: currentApprovalId }),
@@ -1038,19 +1251,27 @@ export function SessionGlassIslandOverlay(props: {
                 </Text>
               ) : model.cardOutputRateValue !== null ? (
                 <View
-                  layout={{ flexDirection: "row", alignItems: "baseline", gap: 3, flexShrink: 0 }}
+                  layout={{ flexDirection: "row", alignItems: "center", gap: 3, flexShrink: 0 }}
                 >
                   <IslandRollingRateText
                     value={model.cardOutputRateValue}
                     estimated={model.cardOutputRateEstimated}
-                    animate={model.cardOutputRateStreaming}
-                    rolling={model.cardOutputRateStreaming}
+                    animate={dockRateMotionActive}
+                    rolling={dockRateMotionActive}
                     size={12}
                     lineHeight={16}
                     weight="bold"
                     color="#ffffff"
                   />
-                  <Text fontSize={10} fontWeight="semibold" color="#ffffff" numberOfLines={1}>
+                  <Text
+                    fontSize={10}
+                    fontWeight="semibold"
+                    color="#ffffff"
+                    numberOfLines={1}
+                    ellipsizeMode="clip"
+                    iosRenderer="core-text"
+                    layout={{ flexShrink: 0 }}
+                  >
                     {"tok/s"}
                   </Text>
                 </View>

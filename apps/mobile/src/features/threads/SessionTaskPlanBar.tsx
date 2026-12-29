@@ -86,7 +86,7 @@ export function useIslandPlanModel(
   environmentId: ScopedThreadRef["environmentId"],
 ): TaskPlanViewModel {
   const m = useMessages();
-  const nowMs = useVisibleSecondClock(true, (ms) => toServerClock(environmentId, ms));
+  const nowMs = useVisibleSecondClock(live, (ms) => toServerClock(environmentId, ms));
   const snapshot = deriveSessionTaskSnapshot(projection, nowMs, {
     retainCompletedPlan: true,
     environmentId,

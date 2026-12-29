@@ -3,10 +3,12 @@ import {
   APPROVAL_PULL_HANDLE_HEIGHT,
   RATE_DOCK_BOTTOM_REST,
   buildOutputRateDetails,
+  createRateTransitionMachine,
   dockRateTarget,
   islandHeroPresentation,
   openIslandOverlay,
   planApprovalDropGeometry,
+  planRateMorphGeometry,
   rateDetailContent,
   sheetHeaderSubtitle,
   stepIslandOverlayBack,
@@ -18,7 +20,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import type { PendingApproval } from "@t3tools/client-runtime/work-log/thread-feed";
 import { msg, useMessages, type M } from "gt-react-native";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, ScrollView, View, useWindowDimensions, type ViewInstance } from "react-native";
 import Animated, {
   type DerivedValue,
@@ -111,7 +113,12 @@ export function SessionGlassIslandOverlay(props: {
     return withIslandTiming(gate, 340, reducedMotion);
   }, [wantsRate, reducedMotion, openP]);
 
-  const model = useIslandPlanModel(props.projection, props.live, props.threadRef.environmentId);
+  const sheetRateOpen = props.overlay.sheetOpen && props.overlay.rateOpen;
+  const model = useIslandPlanModel(
+    props.projection,
+    props.live && props.overlay.sheetOpen,
+    props.threadRef.environmentId,
+  );
   // approvalRevealOpen is reconciled in ThreadDetailScreen state (cleared on resolve/replace, never
   // merely hidden), so Back navigation never spends a press on an invisible layer.
   const approvalRevealActive = props.overlay.approvalRevealOpen && props.overlay.sheetOpen;
@@ -120,16 +127,46 @@ export function SessionGlassIslandOverlay(props: {
     [approvalRevealActive, reducedMotion],
   );
 
-  const nowMs = useVisibleSecondClock(props.live, (ms) =>
+  const nowMs = useVisibleSecondClock(props.live && sheetRateOpen, (ms) =>
     toServerClock(props.threadRef.environmentId, ms),
   );
+  const [rateTransition] = useState(() =>
+    createRateTransitionMachine({
+      initialOpen: sheetRateOpen,
+      reducedMotion: reducedMotion ?? false,
+      enterMs: 740,
+      exitMs: 360,
+      scheduler: {
+        setTimeout: (cb, ms) => setTimeout(cb, ms),
+        clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      },
+    }),
+  );
+  const reduceMotionFlag = reducedMotion ?? false;
+  const subscribeTransition = useCallback(
+    (onStoreChange: () => void) => {
+      const unsub = rateTransition.subscribe(onStoreChange);
+      rateTransition.sync(sheetRateOpen, reduceMotionFlag, openP.value >= 0.86 ? 360 : 740);
+      return unsub;
+    },
+    [rateTransition, sheetRateOpen, reduceMotionFlag, openP],
+  );
+  const ratePhase = useSyncExternalStore(subscribeTransition, rateTransition.getPhase);
+  const rateSettledClosed = !props.overlay.rateOpen && ratePhase === "rest-closed";
+
+  const dockRate = dockRateTarget(model, m);
   // Rate details render ONLY the run selected when rate opened (never another run's rate).
   const selectedRateRunId = props.overlay.rateOpen ? (props.overlay.rateRunId ?? null) : null;
   const [lastRateRunId, setLastRateRunId] = useState<RunId | null>(selectedRateRunId);
   if (selectedRateRunId !== null && selectedRateRunId !== lastRateRunId) {
     setLastRateRunId(selectedRateRunId);
   }
-  const effectiveRateRunId = selectedRateRunId ?? lastRateRunId;
+  const effectiveRateRunId = rateSettledClosed
+    ? (dockRate.runId ?? model.outputRateRunId ?? lastRateRunId)
+    : (selectedRateRunId ?? lastRateRunId ?? dockRate.runId ?? model.outputRateRunId);
+  const rateContentActive = sheetRateOpen && ratePhase === "rest-open";
+  const dockRateMotionActive =
+    props.overlay.sheetOpen && rateSettledClosed && model.cardOutputRateStreaming;
   const details = useRateDetails(
     props.projection,
     effectiveRateRunId ?? UNSELECTED_RUN_SENTINEL,
@@ -202,6 +239,20 @@ export function SessionGlassIslandOverlay(props: {
     }
   };
 
+  const restingRateRect = useMemo(
+    () =>
+      planRateMorphGeometry({
+        sheetWidth: hostWidth,
+        sheetHeight: sheetHeightPx,
+        dockBottomInset,
+        navHeight: 86,
+        anchorTop: anchorTop ?? 0,
+        dockButtonRect,
+        progress: 1,
+      }).dstRect,
+    [hostWidth, sheetHeightPx, dockBottomInset, anchorTop, dockButtonRect],
+  );
+
   const backdropStyle = useAnimatedStyle(() => ({
     opacity: clampUnit(openP.value * 1.2) * 0.24 * (1 - clampUnit(dropP.value)),
   }));
@@ -221,10 +272,6 @@ export function SessionGlassIslandOverlay(props: {
     return {
       transform: [{ translateY: t.translateY + drop.dropPx }, { scale: t.scale }],
       opacity: open <= 0.002 ? 0 : Math.min(1, open * 2.2),
-      borderTopLeftRadius: t.topRadius,
-      borderTopRightRadius: t.topRadius,
-      borderBottomLeftRadius: t.bottomRadius,
-      borderBottomRightRadius: t.bottomRadius,
     };
   });
 
@@ -252,12 +299,13 @@ export function SessionGlassIslandOverlay(props: {
       rateP.value,
     );
     return {
-      left: g.left,
-      top: g.top,
-      width: g.width,
-      height: g.height,
-      borderRadius: g.radius,
       opacity: g.visible ? 1 : 0,
+      transform: [
+        { translateX: g.translateX },
+        { translateY: g.translateY },
+        { scaleX: g.scaleX },
+        { scaleY: g.scaleY },
+      ],
     };
   });
 
@@ -294,7 +342,6 @@ export function SessionGlassIslandOverlay(props: {
     props.onOverlayChange(stepIslandOverlayBack(props.overlay).next);
   };
 
-  const dockRate = dockRateTarget(model, m);
   const subtitle = sheetHeaderSubtitle(model, m);
   const hero = islandHeroPresentation(model, m);
   const rateContent = rateDetailContent({ details, m });
@@ -349,6 +396,8 @@ export function SessionGlassIslandOverlay(props: {
             top: restingTopLocal,
             height: sheetHeightPx,
             opacity: 0,
+            borderTopLeftRadius: 32,
+            borderTopRightRadius: 32,
             boxShadow: "0 -12px 48px -12px rgba(15,23,42,0.24)",
           },
           sheetStyle,
@@ -422,7 +471,7 @@ export function SessionGlassIslandOverlay(props: {
           >
             <ScrollView
               nestedScrollEnabled
-              scrollEnabled={!props.overlay.rateOpen}
+              scrollEnabled={!(props.overlay.rateOpen && props.overlay.sheetOpen)}
               showsVerticalScrollIndicator={false}
               contentContainerStyle={{
                 paddingBottom: restingBottom + 72,
@@ -518,9 +567,26 @@ export function SessionGlassIslandOverlay(props: {
         </Animated.View>
 
         <Animated.View
-          pointerEvents={props.overlay.rateOpen ? "box-none" : "none"}
+          pointerEvents={props.overlay.rateOpen && props.overlay.sheetOpen ? "box-none" : "none"}
+          accessibilityElementsHidden={!(props.overlay.rateOpen && props.overlay.sheetOpen)}
+          importantForAccessibility={
+            props.overlay.rateOpen && props.overlay.sheetOpen ? "auto" : "no-hide-descendants"
+          }
           className="absolute overflow-hidden bg-sheet"
-          style={rateSurfaceStyle}
+          style={[
+            {
+              left: restingRateRect.x,
+              top: restingRateRect.y,
+              width: restingRateRect.width,
+              height: restingRateRect.height,
+              borderRadius: 28,
+              borderWidth: 0.5,
+              borderColor: "rgba(59,130,246,0.14)",
+              opacity: 0,
+              zIndex: props.overlay.rateOpen && props.overlay.sheetOpen ? 30 : 0,
+            },
+            rateSurfaceStyle,
+          ]}
         >
           <Animated.View className="absolute inset-0" style={rateTintStyle}>
             <View
@@ -532,7 +598,7 @@ export function SessionGlassIslandOverlay(props: {
           </Animated.View>
           <Animated.View className="absolute inset-0 bg-sheet" style={rateGlassStyle} />
           <Animated.View
-            pointerEvents={props.overlay.rateOpen ? "box-none" : "none"}
+            pointerEvents={props.overlay.rateOpen && props.overlay.sheetOpen ? "box-none" : "none"}
             className="flex-1"
             style={rateInnerStyle}
           >
@@ -597,14 +663,14 @@ export function SessionGlassIslandOverlay(props: {
                 <Text className="text-[12px] font-t3-bold text-adaptive-sky-600-400">
                   {rateContent.heroTitle}
                 </Text>
-                <View className="mt-1.5 min-h-[46px] flex-row items-baseline gap-2">
+                <View className="mt-1.5 min-h-[46px] flex-row flex-wrap items-center gap-2">
                   {rateContent.heroNumericRate !== null ? (
                     <RollingRateText
                       key={effectiveRateRunId ?? "none"}
                       value={rateContent.heroNumericRate}
                       estimated={rateContent.heroEstimated}
-                      animate={rateContent.heroStreaming}
-                      rolling={rateContent.heroStreaming}
+                      animate={rateContentActive && rateContent.heroStreaming}
+                      rolling={rateContentActive && rateContent.heroStreaming}
                       size={36}
                       lineHeight={46}
                       textClassName="font-t3-bold text-adaptive-sky-600-400"
@@ -612,13 +678,17 @@ export function SessionGlassIslandOverlay(props: {
                   ) : (
                     <Text
                       numberOfLines={2}
-                      className="text-[36px] font-t3-bold tabular-nums leading-tight text-adaptive-sky-600-400"
+                      className="shrink-0 text-[36px] font-t3-bold tabular-nums leading-tight text-adaptive-sky-600-400"
                     >
                       {rateContent.heroValue}
                     </Text>
                   )}
                   {rateContent.heroNumericRate !== null && rateContent.heroUnit !== null ? (
-                    <Text className="text-[15px] leading-[46px] font-t3-semibold text-foreground-muted">
+                    <Text
+                      numberOfLines={1}
+                      ellipsizeMode="clip"
+                      className="shrink-0 text-[15px] leading-[46px] font-t3-semibold text-foreground-muted"
+                    >
                       {rateContent.heroUnit}
                     </Text>
                   ) : null}
@@ -629,7 +699,7 @@ export function SessionGlassIslandOverlay(props: {
                 {rateContent.heroBarPercent !== null ? (
                   <RollingRateHeroBar
                     percent={rateContent.heroBarPercent}
-                    animate={rateContent.heroStreaming}
+                    animate={rateContentActive && rateContent.heroStreaming}
                   />
                 ) : null}
               </View>
@@ -750,12 +820,12 @@ export function SessionGlassIslandOverlay(props: {
                     {model.approvalActionText ?? model.outputRateActionLabel}
                   </Text>
                 ) : model.cardOutputRateValue !== null ? (
-                  <View className="max-w-[140px] flex-row shrink-0 items-baseline gap-1">
+                  <View className="max-w-[200px] flex-row shrink-0 items-center gap-1">
                     <RollingRateText
                       value={model.cardOutputRateValue}
                       estimated={model.cardOutputRateEstimated}
-                      animate={model.cardOutputRateStreaming}
-                      rolling={model.cardOutputRateStreaming}
+                      animate={dockRateMotionActive}
+                      rolling={dockRateMotionActive}
                       size={12}
                       lineHeight={16}
                       textClassName="font-t3-bold text-white"

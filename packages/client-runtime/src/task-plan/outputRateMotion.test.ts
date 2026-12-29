@@ -7,6 +7,7 @@ import {
   RATE_ROLL_EASING,
   RATE_ROLL_MS,
   createRateSpringController,
+  createRateTransitionMachine,
   formatRollingRateNumber,
   localeDigitGlyphs,
   nextRateReelIndex,
@@ -256,4 +257,181 @@ it("keys digit reels by place value from the right and uses locale glyphs", () =
   const arDigits = ["٠", "١", "٢", "٣", "٤", "٥", "٦", "٧", "٨", "٩"];
   const ar = parseKeyedRateRollSlots(`${arDigits[1]}${arDigits[2]}`, "ar-EG");
   expect(ar.map((s) => (s.kind === "digit" ? s.digit : s.text))).toEqual([1, 2]);
+});
+
+it("formats and slots wide rates (218.7, 200.8, 1234.5) into fixed-decimal place-value reels", () => {
+  expect(formatRollingRateNumber(218.7, true, "en-US")).toBe("~218.7");
+  expect(formatRollingRateNumber(200.8, true, "en-US")).toBe("~200.8");
+  expect(formatRollingRateNumber(1234.5, true, "en-US")).toBe("~1,234.5");
+  expect(formatRollingRateNumber(1234.5, false, "de-DE")).toBe("1.234,5");
+
+  for (const [text, expectedDigits] of [
+    ["~218.7", [2, 1, 8, 7]],
+    ["~200.8", [2, 0, 0, 8]],
+  ] as const) {
+    const slots = parseKeyedRateRollSlots(text, "en-US");
+    expect(slots[0]).toEqual({ kind: "text", key: "text-0", text: "~" });
+    const digits = slots.filter((s) => s.kind === "digit");
+    expect(digits).toHaveLength(expectedDigits.length);
+    expect(digits.map((s) => (s.kind === "digit" ? s.digit : -1))).toEqual(expectedDigits);
+    expect(digits.map((s) => (s.kind === "digit" ? s.key : ""))).toEqual([
+      "digit-r-3",
+      "digit-r-2",
+      "digit-r-1",
+      "digit-r-0",
+    ]);
+    expect(
+      slots.filter((s) => s.kind === "text").map((s) => (s.kind === "text" ? s.text : "")),
+    ).toEqual(["~", "."]);
+  }
+
+  const wideSlots = parseKeyedRateRollSlots("~1,234.5", "en-US");
+  const wideDigits = wideSlots.filter((s) => s.kind === "digit");
+  expect(wideDigits).toHaveLength(5);
+  expect(wideDigits.map((s) => (s.kind === "digit" ? s.digit : -1))).toEqual([1, 2, 3, 4, 5]);
+  expect(wideDigits.map((s) => (s.kind === "digit" ? s.key : ""))).toEqual([
+    "digit-r-4",
+    "digit-r-3",
+    "digit-r-2",
+    "digit-r-1",
+    "digit-r-0",
+  ]);
+  expect(
+    wideSlots.filter((s) => s.kind === "text").map((s) => (s.kind === "text" ? s.text : "")),
+  ).toEqual(["~", ",", "."]);
+});
+
+function makeTimerScheduler() {
+  let nowMs = 0;
+  let nextId = 1;
+  const timers = new Map<number, { at: number; cb: () => void }>();
+  return {
+    advance(ms: number) {
+      const target = nowMs + ms;
+      for (;;) {
+        let dueId: number | null = null;
+        let dueAt = Infinity;
+        for (const [id, t] of timers) {
+          if (t.at <= target && t.at < dueAt) {
+            dueAt = t.at;
+            dueId = id;
+          }
+        }
+        if (dueId === null) break;
+        const entry = timers.get(dueId)!;
+        timers.delete(dueId);
+        nowMs = entry.at;
+        entry.cb();
+      }
+      nowMs = target;
+    },
+    pendingCount: () => timers.size,
+    hooks: {
+      setTimeout: (cb: () => void, ms: number) => {
+        const id = nextId++;
+        timers.set(id, { at: nowMs + ms, cb });
+        return id;
+      },
+      clearTimeout: (handle: unknown) => {
+        if (typeof handle === "number") timers.delete(handle);
+      },
+    },
+  };
+}
+
+it("freezes rolling during rate enter/exit windows and cancels stale timers on rapid reversals", () => {
+  const clock = makeTimerScheduler();
+  const machine = createRateTransitionMachine({
+    initialOpen: false,
+    reducedMotion: false,
+    enterMs: 420,
+    exitMs: 340,
+    scheduler: clock.hooks,
+  });
+  let notifications = 0;
+  const unsub = machine.subscribe(() => {
+    notifications++;
+  });
+  expect(machine.getPhase()).toBe("rest-closed");
+
+  machine.sync(true, false);
+  expect(machine.getPhase()).toBe("opening");
+  machine.sync(true, false);
+  clock.advance(300);
+  expect(machine.getPhase()).toBe("opening");
+  clock.advance(120);
+  expect(machine.getPhase()).toBe("rest-open");
+  expect(clock.pendingCount()).toBe(0);
+
+  machine.sync(false, false);
+  expect(machine.getPhase()).toBe("closing");
+  machine.sync(true, false);
+  expect(machine.getPhase()).toBe("opening");
+  clock.advance(250);
+  machine.sync(false, false);
+  expect(machine.getPhase()).toBe("closing");
+  clock.advance(340);
+  expect(machine.getPhase()).toBe("rest-closed");
+  expect(clock.pendingCount()).toBe(0);
+
+  machine.sync(true, true);
+  expect(machine.getPhase()).toBe("rest-open");
+  expect(clock.pendingCount()).toBe(0);
+  machine.sync(false, true);
+  expect(machine.getPhase()).toBe("rest-closed");
+
+  machine.sync(true, false);
+  expect(machine.getPhase()).toBe("opening");
+  machine.dispose();
+  expect(clock.pendingCount()).toBe(0);
+  clock.advance(1000);
+  expect(machine.getPhase()).toBe("opening");
+  expect(notifications).toBeGreaterThan(0);
+  unsub();
+});
+
+it("supports longer direct-open enter window override before unlocking Hero motion", () => {
+  const clock = makeTimerScheduler();
+  const machine = createRateTransitionMachine({
+    initialOpen: false,
+    reducedMotion: false,
+    enterMs: 740,
+    exitMs: 360,
+    scheduler: clock.hooks,
+  });
+  const unsub = machine.subscribe(() => {});
+  machine.sync(true, false, 740);
+  clock.advance(360);
+  expect(machine.getPhase()).toBe("opening");
+  clock.advance(380);
+  expect(machine.getPhase()).toBe("rest-open");
+
+  machine.sync(false, false);
+  clock.advance(360);
+  expect(machine.getPhase()).toBe("rest-closed");
+
+  machine.sync(true, false, 360);
+  clock.advance(359);
+  expect(machine.getPhase()).toBe("opening");
+  clock.advance(1);
+  expect(machine.getPhase()).toBe("rest-open");
+  unsub();
+  machine.dispose();
+});
+
+it("stops its pending transition timer when the last subscriber unsubscribes (unmount safe)", () => {
+  const clock = makeTimerScheduler();
+  const machine = createRateTransitionMachine({
+    initialOpen: true,
+    reducedMotion: false,
+    enterMs: 420,
+    scheduler: clock.hooks,
+  });
+  const unsub = machine.subscribe(() => {});
+  expect(clock.pendingCount()).toBe(1);
+  unsub();
+  expect(clock.pendingCount()).toBe(0);
+  clock.advance(1000);
+  expect(machine.getPhase()).toBe("opening");
+  machine.dispose();
 });
