@@ -8,6 +8,7 @@ import { msg, type M } from "gt-i18n";
 import { latestResponseTokens } from "./outputProgress.ts";
 import { isTerminalRun, latestDockRun, timestampMs } from "./runStructure.ts";
 import {
+  deriveRunStreamingState,
   deriveSessionRunOutputRate,
   type SessionOutputRate,
   type SessionTaskSnapshot,
@@ -22,10 +23,14 @@ const COUNT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 export type OutputRateMetric = {
   readonly text: string;
   readonly estimated: boolean;
+  readonly value: number;
 };
 
 export type OutputRateDetails = {
   readonly title: string;
+  readonly isLive: boolean;
+  readonly isStreaming: boolean;
+  readonly isSettled: boolean;
   readonly modelOutputTitle: string;
   readonly modelOutput: OutputRateMetric | null;
   readonly modelOutputCaption: string;
@@ -53,7 +58,22 @@ export type OutputRateDetails = {
 
 function rateText(rate: number, estimated: boolean, m: M): OutputRateMetric {
   const value = m(msg`${{ value: RATE.format(rate) }} tok/s`);
-  return { text: estimated ? `~${value}` : value, estimated };
+  return { text: estimated ? `~${value}` : value, estimated, value: rate };
+}
+
+/** Whether the selected run is actively streaming tokens right now (same gate as view-model pills). */
+export function isRunStreamingOutput(
+  projection: OrchestrationV2ThreadProjection,
+  run: OrchestrationV2Run | null,
+  nowMs: number,
+  outputRate?: SessionOutputRate | null,
+  environmentId?: string,
+): boolean {
+  const resolved =
+    outputRate !== undefined
+      ? outputRate
+      : deriveSessionRunOutputRate(projection, run, nowMs, environmentId);
+  return deriveRunStreamingState({ projection, run, nowMs, outputRate: resolved });
 }
 
 // Whole tenths of a percent without a trailing zero, so 0.62 reads 62% and 0.416 reads 41.6%.
@@ -152,14 +172,17 @@ export function buildOutputRateDetails(input: {
             ? m(msg`Partially settled`)
             : null;
   const latestResponse = run === null ? null : latestResponseTokens(projection, run);
+  const isStreaming = deriveRunStreamingState({ projection, run, nowMs, outputRate });
   return {
     title: outputRateTitle(m),
+    isLive: isStreaming,
+    isStreaming,
+    isSettled: run !== null && terminal,
     modelOutputTitle: m(msg`Model Output TPS`),
     modelOutput,
-    modelOutputCaption:
-      !terminal && outputRate !== null
-        ? m(msg`Live model output speed (excludes tools & waits)`)
-        : m(msg`Decode time (excludes tools, waits & TTFT)`),
+    modelOutputCaption: isStreaming
+      ? m(msg`Live model output speed (excludes tools & waits)`)
+      : m(msg`Decode time (excludes tools, waits & TTFT)`),
     turnAvgTitle: m(msg`Turn Avg TPS`),
     turnAvg:
       telemetry?.turnAvgOutputTps == null || (!terminal && outputRate === null)

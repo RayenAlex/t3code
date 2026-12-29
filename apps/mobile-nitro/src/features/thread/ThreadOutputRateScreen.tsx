@@ -2,6 +2,7 @@ import {
   buildOutputRateDetails,
   outputRateBlankText,
   outputRateTitle,
+  splitRateHeroText,
   type OutputRateDetails,
 } from "@t3tools/client-runtime/state/models";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -19,6 +20,7 @@ import type { DetailRoutes } from "../../routes.ts";
 import { NavigationBar } from "../../ui/NavigationBar.tsx";
 import { ScrollPage } from "../../ui/ScrollPage.tsx";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
+import { IslandRollingRateText } from "./IslandMotionVisuals.tsx";
 import { MonoText } from "./SessionTaskPlanCard.tsx";
 import { useTaskPlanSource } from "./SessionTaskPlanBar.tsx";
 
@@ -28,8 +30,12 @@ function RateMetricBox(props: {
   readonly caption: string;
   readonly highlight: boolean;
   readonly missingText: string | null;
+  readonly isStreaming?: boolean;
 }) {
   const theme = useTheme();
+  const text = props.value === null ? outputRateBlankText(props.missingText) : props.value.text;
+  const color = props.value !== null && props.highlight ? theme.working : theme.foreground;
+  const unit = props.value !== null ? splitRateHeroText(props.value.text).unit : null;
   return (
     <View
       layout={{
@@ -46,13 +52,29 @@ function RateMetricBox(props: {
       <Text fontSize={12} fontWeight="medium" color={theme.foreground}>
         {props.title}
       </Text>
-      <MonoText
-        size={22}
-        color={props.value !== null && props.highlight ? theme.working : theme.foreground}
-        weight="bold"
-      >
-        {props.value === null ? outputRateBlankText(props.missingText) : props.value.text}
-      </MonoText>
+      {props.highlight && props.value !== null ? (
+        <View layout={{ flexDirection: "row", alignItems: "baseline", gap: 4, flexWrap: "wrap" }}>
+          <IslandRollingRateText
+            value={props.value.value}
+            estimated={props.value.estimated}
+            size={22}
+            lineHeight={30}
+            weight="bold"
+            color={color}
+            animate={props.isStreaming ?? false}
+            rolling={props.isStreaming ?? false}
+          />
+          {unit !== null ? (
+            <Text fontSize={12} fontWeight="semibold" color={theme.muted}>
+              {unit}
+            </Text>
+          ) : null}
+        </View>
+      ) : (
+        <MonoText size={22} color={color} weight="bold">
+          {text}
+        </MonoText>
+      )}
       <Text fontSize={10} color={theme.muted}>
         {props.caption}
       </Text>
@@ -133,6 +155,7 @@ function OutputRateBody({
           value={details.modelOutput}
           caption={details.modelOutputCaption}
           highlight
+          isStreaming={details.isStreaming}
           missingText={details.missingText}
         />
         <RateMetricBox

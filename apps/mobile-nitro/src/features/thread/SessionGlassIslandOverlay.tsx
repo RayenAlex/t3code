@@ -39,7 +39,9 @@ import { isReduceMotionEnabled } from "../../ui/uikit.ts";
 import {
   IslandBadge,
   IslandProgressRing,
+  IslandRateHeroBar,
   IslandRateMetricTile,
+  IslandRollingRateText,
   IslandRollingText,
   IslandStepRowView,
 } from "./IslandMotionVisuals.tsx";
@@ -219,12 +221,12 @@ function useRateDetails(
 
 const MemoRateContent = memo(function MemoRateContent(props: {
   readonly details: OutputRateDetails;
-  readonly live: boolean;
+  readonly rateRunId: string | null;
   readonly onBack: () => void;
   readonly m: ReturnType<typeof useMessages>;
 }) {
   const theme = useTheme();
-  const { details, live, m } = props;
+  const { details, m } = props;
   const rateContent = rateDetailContent({ details, m });
   return (
     <View layout={{ flex: 1 }}>
@@ -265,26 +267,46 @@ const MemoRateContent = memo(function MemoRateContent(props: {
         >
           {details.title}
         </Text>
-        <View
-          layout={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            paddingLeft: 8,
-            paddingRight: 8,
-            paddingTop: 3,
-            paddingBottom: 3,
-          }}
-          style={{ background: "rgba(37,99,235,0.1)", cornerRadius: 12 }}
-        >
+        {details.isStreaming ? (
           <View
-            layout={{ width: 6, height: 6 }}
-            style={{ background: "#2563eb", cornerRadius: 3 }}
-          />
-          <Text fontSize={10.5} fontWeight="bold" color="#2563eb">
-            {live ? m(msg`Output rate`) : m(msg`Settled`)}
-          </Text>
-        </View>
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 4,
+              paddingLeft: 8,
+              paddingRight: 8,
+              paddingTop: 3,
+              paddingBottom: 3,
+            }}
+            style={{ background: "rgba(37,99,235,0.1)", cornerRadius: 12 }}
+          >
+            <View
+              layout={{ width: 6, height: 6 }}
+              style={{ background: "#2563eb", cornerRadius: 3 }}
+            />
+            <Text fontSize={10.5} fontWeight="bold" color="#2563eb">
+              {m(msg`Output rate`)}
+            </Text>
+          </View>
+        ) : details.isSettled ? (
+          <View
+            layout={{
+              flexDirection: "row",
+              alignItems: "center",
+              paddingLeft: 8,
+              paddingRight: 8,
+              paddingTop: 3,
+              paddingBottom: 3,
+            }}
+            style={{ background: colorWithAlpha(theme.muted, 0.1), cornerRadius: 12 }}
+          >
+            <Text fontSize={10.5} fontWeight="bold" color={theme.muted}>
+              {m(msg`Settled`)}
+            </Text>
+          </View>
+        ) : (
+          <View layout={{ minWidth: 54 }} />
+        )}
       </View>
 
       <ScrollView showsVerticalScrollIndicator={false} layout={{ flex: 1, width: "100%" }}>
@@ -302,28 +324,52 @@ const MemoRateContent = memo(function MemoRateContent(props: {
             <Text fontSize={12} fontWeight="bold" color="#2563eb">
               {rateContent.heroTitle}
             </Text>
-            <Text
-              fontSize={32}
-              fontWeight="bold"
-              color="#2563eb"
-              numberOfLines={2}
-              layout={{ marginTop: 6 }}
+            <View
+              layout={{
+                marginTop: 6,
+                minHeight: 44,
+                flexDirection: "row",
+                alignItems: "baseline",
+                gap: 6,
+              }}
             >
-              {rateContent.heroValue}
-            </Text>
+              {rateContent.heroNumericRate !== null ? (
+                <IslandRollingRateText
+                  key={props.rateRunId ?? "none"}
+                  value={rateContent.heroNumericRate}
+                  estimated={rateContent.heroEstimated}
+                  size={32}
+                  lineHeight={40}
+                  weight="bold"
+                  color="#2563eb"
+                  animate={rateContent.heroStreaming}
+                  rolling={rateContent.heroStreaming}
+                />
+              ) : (
+                <Text fontSize={32} fontWeight="bold" color="#2563eb" numberOfLines={2}>
+                  {rateContent.heroValue}
+                </Text>
+              )}
+              {rateContent.heroNumericRate !== null && rateContent.heroUnit !== null ? (
+                <Text
+                  fontSize={14}
+                  lineHeight={40}
+                  fontWeight="semibold"
+                  color={theme.muted}
+                  numberOfLines={1}
+                >
+                  {rateContent.heroUnit}
+                </Text>
+              ) : null}
+            </View>
             <Text fontSize={11} color={theme.muted} layout={{ marginTop: 4 }}>
               {rateContent.heroCaption}
             </Text>
             {rateContent.heroBarPercent !== null ? (
-              <View
-                layout={{ marginTop: 12, height: 7, overflow: "hidden" }}
-                style={{ background: "rgba(255,255,255,0.75)", cornerRadius: 4 }}
-              >
-                <View
-                  layout={{ width: `${rateContent.heroBarPercent}%`, height: "100%" }}
-                  style={{ background: "#2f6bff", cornerRadius: 4 }}
-                />
-              </View>
+              <IslandRateHeroBar
+                percent={rateContent.heroBarPercent}
+                animate={rateContent.heroStreaming}
+              />
             ) : null}
           </View>
 
@@ -451,9 +497,14 @@ export function SessionGlassIslandOverlay(props: {
   const model = useIslandPlanModel(props.projection, props.live, props.threadRef.environmentId);
   const nowMs = useServerNowMs(props.threadRef.environmentId, true);
   const selectedRateRunId = islandOverlayRateRunId(props.overlay);
+  const [lastRateRunId, setLastRateRunId] = useState<RunId | null>(selectedRateRunId);
+  if (selectedRateRunId !== null && selectedRateRunId !== lastRateRunId) {
+    setLastRateRunId(selectedRateRunId);
+  }
+  const effectiveRateRunId = selectedRateRunId ?? lastRateRunId;
   const details = useRateDetails(
     props.projection,
-    selectedRateRunId ?? UNSELECTED_RUN_SENTINEL,
+    effectiveRateRunId ?? UNSELECTED_RUN_SENTINEL,
     props.threadRef.environmentId,
     nowMs,
     m,
@@ -904,7 +955,7 @@ export function SessionGlassIslandOverlay(props: {
               {props.overlay.rateOpen || rateSurfaceOpen ? (
                 <MemoRateContent
                   details={details}
-                  live={props.live}
+                  rateRunId={effectiveRateRunId}
                   m={m}
                   onBack={handleBackStep}
                 />
@@ -981,11 +1032,33 @@ export function SessionGlassIslandOverlay(props: {
                 cornerRadius: 22,
               }}
             >
-              <Text fontSize={12} fontWeight="bold" color="#ffffff" numberOfLines={1}>
-                {dockAction === "approval"
-                  ? (model.approvalActionText ?? model.outputRateActionLabel)
-                  : dockRate.text}
-              </Text>
+              {dockAction === "approval" ? (
+                <Text fontSize={12} fontWeight="bold" color="#ffffff" numberOfLines={1}>
+                  {model.approvalActionText ?? model.outputRateActionLabel}
+                </Text>
+              ) : model.cardOutputRateValue !== null ? (
+                <View
+                  layout={{ flexDirection: "row", alignItems: "baseline", gap: 3, flexShrink: 0 }}
+                >
+                  <IslandRollingRateText
+                    value={model.cardOutputRateValue}
+                    estimated={model.cardOutputRateEstimated}
+                    animate={model.cardOutputRateStreaming}
+                    rolling={model.cardOutputRateStreaming}
+                    size={12}
+                    lineHeight={16}
+                    weight="bold"
+                    color="#ffffff"
+                  />
+                  <Text fontSize={10} fontWeight="semibold" color="#ffffff" numberOfLines={1}>
+                    {"tok/s"}
+                  </Text>
+                </View>
+              ) : (
+                <Text fontSize={12} fontWeight="bold" color="#ffffff" numberOfLines={1}>
+                  {dockRate.text}
+                </Text>
+              )}
             </Pressable>
           </View>
         </View>

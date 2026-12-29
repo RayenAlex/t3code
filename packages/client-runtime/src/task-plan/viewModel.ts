@@ -71,10 +71,15 @@ export type TaskPlanViewModel = {
   readonly footerToolsText: string;
   /** The latest run's output rate for the strip, `~` when live or estimated; null until one exists. */
   readonly outputRateText: string | null;
+  readonly outputRateValue: number | null;
+  readonly outputRateEstimated: boolean;
+  readonly outputRateStreaming: boolean;
   /** The latest run, whose output-rate details the strip's rate opens. */
   readonly outputRateRunId: RunId | null;
   /** The card run's output rate for the card, so an earlier plan never shows a newer turn's speed. */
   readonly cardOutputRateText: string | null;
+  readonly cardOutputRateValue: number | null;
+  readonly cardOutputRateStreaming: boolean;
   /** Whether the card's rate is live or estimated, so a reader can tell it from a settled measurement. */
   readonly cardOutputRateEstimated: boolean;
   /** The run the card describes, whose output-rate details its header action opens. */
@@ -320,8 +325,13 @@ export function buildTaskPlanViewModel(input: {
     ),
     footerToolsText: m(msg`${{ count: snapshot.toolCount }} tool calls`),
     outputRateText: outputRateText(snapshot, m),
+    outputRateValue: snapshot.outputRate?.rate ?? null,
+    outputRateEstimated: snapshot.outputRate?.estimated ?? false,
+    outputRateStreaming: snapshot.outputRateStreaming ?? false,
     outputRateRunId: snapshot.latestRun?.id ?? null,
     cardOutputRateText: sessionOutputRateText(snapshot.cardOutputRate, m),
+    cardOutputRateValue: snapshot.cardOutputRate?.rate ?? null,
+    cardOutputRateStreaming: snapshot.cardOutputRateStreaming ?? false,
     cardOutputRateEstimated: snapshot.cardOutputRate?.estimated ?? false,
     cardOutputRateRunId: snapshot.cardRun?.id ?? null,
     outputRateActionLabel: outputRateTitle(m),

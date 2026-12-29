@@ -5,9 +5,14 @@ import type {
   OrchestrationV2ThreadProjection,
 } from "@t3tools/contracts/orchestrationV2";
 
-import { countRunToolCalls, deriveActivitySnapshot } from "./activity.ts";
+import {
+  STALLED_AFTER_MS,
+  countRunToolCalls,
+  deriveActivitySnapshot,
+  deriveRunLiveliness,
+} from "./activity.ts";
 import { deriveLiveOutputProgress } from "./outputProgress.ts";
-import { selectLiveStreamRate } from "./outputRate.ts";
+import { selectLiveStreamRate, type RunLiveRate } from "./outputRate.ts";
 import { derivePlanSnapshot } from "./plans.ts";
 import {
   isHumanRequest,
@@ -21,12 +26,30 @@ import {
 export type SessionOutputRate = {
   readonly rate: number;
   readonly estimated: boolean;
+  readonly source?: RunLiveRate["source"];
 };
 
 export type SessionRunRef = {
   readonly id: RunId;
   readonly status: OrchestrationV2RunStatus;
 };
+
+/** Single source of truth for whether the latest run is actively producing tokens right now. */
+export function deriveRunStreamingState(input: {
+  readonly projection: OrchestrationV2ThreadProjection;
+  readonly run: OrchestrationV2Run | null;
+  readonly nowMs: number;
+  readonly outputRate: SessionOutputRate | null;
+}): boolean {
+  const { projection, run, nowMs, outputRate } = input;
+  if (run === null || isTerminalRun(run)) return false;
+  if (outputRate === null || outputRate.source === "recent") return false;
+  const latest = latestDockRun(projection);
+  if (latest === null || latest.id !== run.id) return false;
+  const state = deriveRunLiveliness(projection);
+  if (!state.active || state.waitingForUser || state.waiting) return false;
+  return state.lastUpdateMs === null || nowMs - state.lastUpdateMs < STALLED_AFTER_MS;
+}
 
 export type SessionTaskSnapshot = {
   readonly plans: ReturnType<typeof derivePlanSnapshot>;
@@ -47,6 +70,8 @@ export type SessionTaskSnapshot = {
   readonly outputRate: SessionOutputRate | null;
   /** The card run's output rate, so a historical plan never borrows a newer turn's speed. */
   readonly cardOutputRate: SessionOutputRate | null;
+  readonly outputRateStreaming: boolean;
+  readonly cardOutputRateStreaming: boolean;
 };
 
 function runRef(run: OrchestrationV2Run | null): SessionRunRef | null {
@@ -73,7 +98,11 @@ export function deriveSessionRunOutputRate(
   });
   return selected === null
     ? null
-    : { rate: selected.rate, estimated: !terminal || selected.source !== "request" };
+    : {
+        rate: selected.rate,
+        estimated: !terminal || selected.source !== "request",
+        source: selected.source,
+      };
 }
 
 /**
@@ -113,6 +142,10 @@ export function deriveSessionTaskSnapshot(
   }
 
   const outputRate = deriveSessionRunOutputRate(projection, run, nowMs, options.environmentId);
+  const cardOutputRate =
+    cardRun === run
+      ? outputRate
+      : deriveSessionRunOutputRate(projection, cardRun, nowMs, options.environmentId);
   return {
     plans,
     activity,
@@ -132,9 +165,13 @@ export function deriveSessionTaskSnapshot(
     hasRunTime: runStartedAtMs !== null || endedElapsedMs !== null,
     pausedAtMs,
     outputRate,
-    cardOutputRate:
-      cardRun === run
-        ? outputRate
-        : deriveSessionRunOutputRate(projection, cardRun, nowMs, options.environmentId),
+    cardOutputRate,
+    outputRateStreaming: deriveRunStreamingState({ projection, run, nowMs, outputRate }),
+    cardOutputRateStreaming: deriveRunStreamingState({
+      projection,
+      run: cardRun,
+      nowMs,
+      outputRate: cardOutputRate,
+    }),
   };
 }

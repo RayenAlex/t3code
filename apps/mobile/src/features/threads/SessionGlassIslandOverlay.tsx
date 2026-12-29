@@ -42,6 +42,8 @@ import {
   IslandStepRow,
   ProgressRing,
   RateMetricTile,
+  RollingRateHeroBar,
+  RollingRateText,
   RollingText,
   ShieldIcon,
 } from "./IslandPlanVisuals";
@@ -123,9 +125,14 @@ export function SessionGlassIslandOverlay(props: {
   );
   // Rate details render ONLY the run selected when rate opened (never another run's rate).
   const selectedRateRunId = props.overlay.rateOpen ? (props.overlay.rateRunId ?? null) : null;
+  const [lastRateRunId, setLastRateRunId] = useState<RunId | null>(selectedRateRunId);
+  if (selectedRateRunId !== null && selectedRateRunId !== lastRateRunId) {
+    setLastRateRunId(selectedRateRunId);
+  }
+  const effectiveRateRunId = selectedRateRunId ?? lastRateRunId;
   const details = useRateDetails(
     props.projection,
-    selectedRateRunId ?? UNSELECTED_RUN_SENTINEL,
+    effectiveRateRunId ?? UNSELECTED_RUN_SENTINEL,
     props.threadRef.environmentId,
     nowMs,
     m,
@@ -552,15 +559,25 @@ export function SessionGlassIslandOverlay(props: {
               >
                 {details.title}
               </Text>
-              <View
-                className="shrink-0 flex-row items-center gap-1 rounded-full px-2 py-[3px]"
-                style={{ backgroundColor: "rgba(37,99,235,0.1)" }}
-              >
-                <View className="h-1.5 w-1.5 rounded-full bg-adaptive-sky-600-400" />
-                <Text className="text-[10.5px] font-t3-bold text-adaptive-sky-600-400">
-                  {props.live ? m(msg`Output rate`) : m(msg`Settled`)}
-                </Text>
-              </View>
+              {details.isStreaming ? (
+                <View
+                  className="shrink-0 flex-row items-center gap-1 rounded-full px-2 py-[3px]"
+                  style={{ backgroundColor: "rgba(37,99,235,0.1)" }}
+                >
+                  <View className="h-1.5 w-1.5 rounded-full bg-adaptive-sky-600-400" />
+                  <Text className="text-[10.5px] font-t3-bold text-adaptive-sky-600-400">
+                    {m(msg`Output rate`)}
+                  </Text>
+                </View>
+              ) : details.isSettled ? (
+                <View className="shrink-0 flex-row items-center rounded-full bg-foreground/5 px-2 py-[3px]">
+                  <Text className="text-[10.5px] font-t3-bold text-foreground-muted">
+                    {m(msg`Settled`)}
+                  </Text>
+                </View>
+              ) : (
+                <View className="w-[54px] shrink-0" />
+              )}
             </View>
 
             <ScrollView
@@ -580,25 +597,40 @@ export function SessionGlassIslandOverlay(props: {
                 <Text className="text-[12px] font-t3-bold text-adaptive-sky-600-400">
                   {rateContent.heroTitle}
                 </Text>
-                <Text
-                  numberOfLines={2}
-                  className="mt-1.5 text-[36px] font-t3-bold tabular-nums leading-tight text-adaptive-sky-600-400"
-                >
-                  {rateContent.heroValue}
-                </Text>
+                <View className="mt-1.5 min-h-[46px] flex-row items-baseline gap-2">
+                  {rateContent.heroNumericRate !== null ? (
+                    <RollingRateText
+                      key={effectiveRateRunId ?? "none"}
+                      value={rateContent.heroNumericRate}
+                      estimated={rateContent.heroEstimated}
+                      animate={rateContent.heroStreaming}
+                      rolling={rateContent.heroStreaming}
+                      size={36}
+                      lineHeight={46}
+                      textClassName="font-t3-bold text-adaptive-sky-600-400"
+                    />
+                  ) : (
+                    <Text
+                      numberOfLines={2}
+                      className="text-[36px] font-t3-bold tabular-nums leading-tight text-adaptive-sky-600-400"
+                    >
+                      {rateContent.heroValue}
+                    </Text>
+                  )}
+                  {rateContent.heroNumericRate !== null && rateContent.heroUnit !== null ? (
+                    <Text className="text-[15px] leading-[46px] font-t3-semibold text-foreground-muted">
+                      {rateContent.heroUnit}
+                    </Text>
+                  ) : null}
+                </View>
                 <Text className="mt-1 text-[11px] text-foreground-muted">
                   {rateContent.heroCaption}
                 </Text>
                 {rateContent.heroBarPercent !== null ? (
-                  <View className="mt-3 h-[7px] overflow-hidden rounded-full bg-white/75">
-                    <View
-                      className="h-full rounded-full"
-                      style={{
-                        width: `${rateContent.heroBarPercent}%`,
-                        backgroundColor: "#2f6bff",
-                      }}
-                    />
-                  </View>
+                  <RollingRateHeroBar
+                    percent={rateContent.heroBarPercent}
+                    animate={rateContent.heroStreaming}
+                  />
                 ) : null}
               </View>
 
@@ -710,14 +742,36 @@ export function SessionGlassIslandOverlay(props: {
                 ) : (
                   <BoltIcon color="#ffffff" size={13} />
                 )}
-                <Text
-                  numberOfLines={1}
-                  className="max-w-[132px] font-mono text-[12px] font-t3-bold text-white"
-                >
-                  {dockAction === "approval"
-                    ? (model.approvalActionText ?? model.outputRateActionLabel)
-                    : dockRate.text}
-                </Text>
+                {dockAction === "approval" ? (
+                  <Text
+                    numberOfLines={1}
+                    className="max-w-[132px] font-mono text-[12px] font-t3-bold text-white"
+                  >
+                    {model.approvalActionText ?? model.outputRateActionLabel}
+                  </Text>
+                ) : model.cardOutputRateValue !== null ? (
+                  <View className="max-w-[140px] flex-row shrink-0 items-baseline gap-1">
+                    <RollingRateText
+                      value={model.cardOutputRateValue}
+                      estimated={model.cardOutputRateEstimated}
+                      animate={model.cardOutputRateStreaming}
+                      rolling={model.cardOutputRateStreaming}
+                      size={12}
+                      lineHeight={16}
+                      textClassName="font-t3-bold text-white"
+                    />
+                    <Text numberOfLines={1} className="text-[10px] font-t3-semibold text-white">
+                      {"tok/s"}
+                    </Text>
+                  </View>
+                ) : (
+                  <Text
+                    numberOfLines={1}
+                    className="max-w-[132px] font-mono text-[12px] font-t3-bold text-white"
+                  >
+                    {dockRate.text}
+                  </Text>
+                )}
               </Pressable>
             </View>
           </GlassSurface>

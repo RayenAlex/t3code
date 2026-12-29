@@ -1,16 +1,23 @@
 import {
+  RATE_ROLL_MS,
+  createRateSpringController,
+  formatRollingRateNumber,
+  getLocaleDigits,
   islandProgressGlyph,
+  nextRateReelIndex,
+  parseKeyedRateRollSlots,
+  rateReelResetHomeIndex,
   shouldAnimateStepCheck,
   islandStepPresentation,
   type TaskPlanStepRow,
   type TaskPlanStatusTone,
   type TaskPlanViewModel,
 } from "@t3tools/client-runtime/state/models";
-import { useEffect, useMemo, useState } from "react";
-import { Image, Text, View, type ViewRef } from "nitro-ui-renderer";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Image, Text, View, type FontAsset, type ViewRef } from "nitro-ui-renderer";
 import { ImageLoader } from "nitro-ui-renderer/hybrids";
-import { useRef } from "react";
 
+import { useAppearanceTypography } from "../../ui/fonts.ts";
 import { colorWithAlpha, useTheme } from "../../ui/theme.ts";
 import { isReduceMotionEnabled, rasterizeSvg } from "../../ui/uikit.ts";
 
@@ -464,6 +471,435 @@ export function IslandRateMetricTile(props: {
       <Text fontSize={10} color={theme.muted} layout={{ marginTop: 4 }}>
         {props.caption}
       </Text>
+    </View>
+  );
+}
+
+type IslandRollingRateProps = {
+  readonly value?: number | null;
+  readonly estimated?: boolean;
+  readonly text?: string;
+  readonly animate?: boolean;
+  readonly rolling?: boolean;
+  readonly size: number;
+  readonly lineHeight?: number;
+  readonly color: string;
+  readonly weight?: "medium" | "semibold" | "bold";
+};
+
+type ReelRow = { readonly key: string; readonly glyph: string };
+
+function buildReelRows(digits: readonly string[]): readonly ReelRow[] {
+  const glyphs = digits.length === 10 ? digits : ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  return [
+    { key: "lead-9", glyph: glyphs[9]! },
+    ...glyphs.map((glyph, d) => ({ key: `d-${d}`, glyph })),
+    { key: "trail-0", glyph: glyphs[0]! },
+  ];
+}
+
+function easeRateReel(t: number): number {
+  const [x1, y1, x2, y2] = [0.22, 1, 0.36, 1];
+  const x = Math.min(1, Math.max(0, t));
+  let lo = 0;
+  let hi = 1;
+  let guess = x;
+  for (let i = 0; i < 18; i++) {
+    const cx =
+      3 * x1 * (1 - guess) * (1 - guess) * guess +
+      3 * x2 * (1 - guess) * guess * guess +
+      guess * guess * guess;
+    if (Math.abs(cx - x) < 1e-4) break;
+    if (cx < x) lo = guess;
+    else hi = guess;
+    guess = (lo + hi) / 2;
+  }
+  return (
+    3 * y1 * (1 - guess) * (1 - guess) * guess +
+    3 * y2 * (1 - guess) * guess * guess +
+    guess * guess * guess
+  );
+}
+
+type NitroReelTrack = {
+  digit: number;
+  wasRolling: boolean;
+  mounted: boolean;
+  index: number;
+  from: number;
+  to: number;
+  startMs: number;
+  raf: number | null;
+  lineHeight: number;
+  column: ViewRef | null;
+};
+
+function syncNitroReel(
+  track: NitroReelTrack,
+  digit: number,
+  animate: boolean,
+  isFirstAttach: boolean,
+) {
+  const lineHeight = track.lineHeight;
+  const stopFrame = () => {
+    if (track.raf !== null) {
+      cancelAnimationFrame(track.raf);
+      track.raf = null;
+    }
+  };
+
+  if (isFirstAttach || !animate || isReduceMotionEnabled()) {
+    stopFrame();
+    track.digit = digit;
+    track.wasRolling = false;
+    track.index = digit + 1;
+    track.column?.setTranslation(0, -track.index * lineHeight, 0);
+    return;
+  }
+
+  if (track.digit === digit && track.raf !== null) return;
+  if (track.digit === digit && Math.abs(track.index - (digit + 1)) < 0.01) {
+    track.index = digit + 1;
+    track.column?.setTranslation(0, -track.index * lineHeight, 0);
+    return;
+  }
+
+  const target = nextRateReelIndex(track.index, digit);
+  const home = rateReelResetHomeIndex(target);
+  track.digit = digit;
+  track.wasRolling = true;
+  stopFrame();
+  track.from = track.index;
+  track.to = target;
+  track.startMs = Date.now();
+  const tick = () => {
+    track.raf = null;
+    const t = Math.min(1, (Date.now() - track.startMs) / RATE_ROLL_MS);
+    const position =
+      t >= 1 && home !== null ? home : track.from + (track.to - track.from) * easeRateReel(t);
+    track.index = position;
+    track.column?.setTranslation(0, -position * lineHeight, 0);
+    if (t < 1) track.raf = requestAnimationFrame(tick);
+  };
+  track.raf = requestAnimationFrame(tick);
+}
+
+function NitroDigitReel(props: {
+  readonly digit: number;
+  readonly animate: boolean;
+  readonly size: number;
+  readonly lineHeight: number;
+  readonly color: string;
+  readonly weight: "medium" | "semibold" | "bold";
+  readonly font?: FontAsset;
+}) {
+  const trackRef = useRef<NitroReelTrack | null>(null);
+  if (trackRef.current === null) {
+    trackRef.current = {
+      digit: props.digit,
+      wasRolling: props.animate,
+      mounted: false,
+      index: props.digit + 1,
+      from: props.digit + 1,
+      to: props.digit + 1,
+      startMs: 0,
+      raf: null,
+      lineHeight: props.lineHeight,
+      column: null,
+    };
+  }
+
+  const reelRows = useMemo(() => buildReelRows(getLocaleDigits()), []);
+
+  useEffect(() => {
+    const track = trackRef.current!;
+    return () => {
+      if (track.raf !== null) {
+        cancelAnimationFrame(track.raf);
+        track.raf = null;
+      }
+    };
+  }, []);
+
+  return (
+    <View
+      layout={{
+        width: Math.ceil(props.size * 0.64),
+        height: props.lineHeight,
+        overflow: "hidden",
+        flexShrink: 0,
+      }}
+    >
+      <View
+        ref={(view: ViewRef | null) => {
+          const track = trackRef.current!;
+          track.lineHeight = props.lineHeight;
+          track.column = view;
+          if (view === null) return;
+          syncNitroReel(track, props.digit, props.animate, !track.mounted);
+          track.mounted = true;
+          view.setTranslation(0, -track.index * track.lineHeight, 0);
+        }}
+        layout={{ position: "absolute", top: 0, left: 0, right: 0 }}
+      >
+        {reelRows.map((row) => (
+          <Text
+            key={row.key}
+            fontSize={props.size}
+            lineHeight={props.lineHeight}
+            fontWeight={props.weight}
+            color={props.color}
+            textAlign="center"
+            numberOfLines={1}
+            layout={{ height: props.lineHeight, width: "100%" }}
+            {...(props.font !== undefined ? { font: props.font } : {})}
+          >
+            {row.glyph}
+          </Text>
+        ))}
+      </View>
+    </View>
+  );
+}
+
+type NitroRollingStore = {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => string;
+  setInput: (input: {
+    value: number | null;
+    estimated: boolean;
+    text: string | undefined;
+    animate: boolean;
+  }) => void;
+  dispose: () => void;
+};
+
+function createNitroRollingStore(initialText: string): NitroRollingStore {
+  let text = initialText;
+  let lastKey = "";
+  const listeners = new Set<() => void>();
+  const spring = createRateSpringController({
+    scheduleFrame: (cb) => requestAnimationFrame(cb),
+    cancelFrame: (handle) => cancelAnimationFrame(handle as number),
+    now: () => Date.now(),
+    isReducedMotion: () => isReduceMotionEnabled(),
+  });
+
+  const emit = (next: string) => {
+    if (next === text) return;
+    text = next;
+    for (const listener of listeners) listener();
+  };
+
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) spring.pause();
+      };
+    },
+    getSnapshot: () => text,
+    setInput: ({ value, estimated, text: explicitText, animate }) => {
+      if (explicitText !== undefined) {
+        lastKey = "";
+        spring.setTarget(null, () => {}, true);
+        emit(explicitText);
+        return;
+      }
+      const allowAnimation = animate && !isReduceMotionEnabled();
+      const key = `${value === null ? "n" : value}:${estimated ? 1 : 0}:${allowAnimation ? 1 : 0}`;
+      if (key === lastKey) return;
+      lastKey = key;
+      spring.setTarget(
+        value,
+        (next) => emit(next !== null ? formatRollingRateNumber(next, estimated) : ""),
+        !allowAnimation,
+      );
+      if (!spring.isAnimating()) {
+        emit(value !== null ? formatRollingRateNumber(value, estimated) : "");
+      }
+    },
+    dispose: () => spring.dispose(),
+  };
+}
+
+export function IslandRollingRateText(props: IslandRollingRateProps) {
+  const lineHeight = props.lineHeight ?? Math.ceil(props.size * 1.45);
+  if (props.text !== undefined) {
+    return (
+      <NitroRateSlots
+        text={props.text}
+        size={props.size}
+        lineHeight={lineHeight}
+        color={props.color}
+        weight={props.weight ?? "bold"}
+        animate={props.animate !== false && !isReduceMotionEnabled()}
+      />
+    );
+  }
+  return <IslandRollingValueOnly {...props} lineHeight={lineHeight} />;
+}
+
+function NitroRateSlots(props: {
+  readonly text: string;
+  readonly size: number;
+  readonly lineHeight: number;
+  readonly color: string;
+  readonly weight: "medium" | "semibold" | "bold";
+  readonly animate: boolean;
+  readonly rolling?: boolean;
+}) {
+  const { monoFont } = useAppearanceTypography();
+  const slots = useMemo(() => parseKeyedRateRollSlots(props.text), [props.text]);
+
+  return (
+    <View
+      layout={{
+        flexDirection: "row",
+        alignItems: "center",
+        flexShrink: 0,
+        height: props.lineHeight,
+      }}
+    >
+      {slots.map((slot) =>
+        slot.kind === "text" ? (
+          <Text
+            key={slot.key}
+            fontSize={props.size}
+            lineHeight={props.lineHeight}
+            fontWeight={props.weight}
+            color={props.color}
+            numberOfLines={1}
+            layout={{ flexShrink: 0 }}
+            {...(monoFont !== undefined ? { font: monoFont } : {})}
+          >
+            {slot.text}
+          </Text>
+        ) : (
+          <NitroDigitReel
+            key={slot.key}
+            digit={slot.digit}
+            animate={props.rolling ?? props.animate}
+            size={props.size}
+            lineHeight={props.lineHeight}
+            color={props.color}
+            weight={props.weight}
+            font={monoFont}
+          />
+        ),
+      )}
+    </View>
+  );
+}
+
+function IslandRollingValueOnly(
+  props: Omit<IslandRollingRateProps, "text"> & { readonly lineHeight: number },
+) {
+  const initialValue =
+    props.value !== undefined && props.value !== null && Number.isFinite(props.value)
+      ? Math.max(0, props.value)
+      : null;
+  const initialText = formatRollingRateNumber(initialValue ?? 0, props.estimated ?? false);
+  const [store] = useState(() => createNitroRollingStore(initialText));
+  const displayText = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const animate = props.animate !== false && !isReduceMotionEnabled();
+
+  return (
+    <View
+      ref={(node: ViewRef | null) => {
+        if (node === null) return;
+        store.setInput({
+          value: initialValue,
+          estimated: props.estimated ?? false,
+          text: undefined,
+          animate,
+        });
+      }}
+      layout={{ flexShrink: 0, height: props.lineHeight }}
+    >
+      <NitroRateSlots
+        text={displayText}
+        size={props.size}
+        lineHeight={props.lineHeight}
+        color={props.color}
+        weight={props.weight ?? "bold"}
+        animate={animate}
+        rolling={props.rolling}
+      />
+    </View>
+  );
+}
+
+export function IslandRateHeroBar(props: {
+  readonly percent: number | null;
+  readonly animate?: boolean;
+}) {
+  const [store] = useState(() => {
+    let percent = props.percent ?? 0;
+    let lastTarget: number | null | undefined;
+    const listeners = new Set<() => void>();
+    const spring = createRateSpringController({
+      scheduleFrame: (cb) => requestAnimationFrame(cb),
+      cancelFrame: (handle) => cancelAnimationFrame(handle as number),
+      now: () => Date.now(),
+      isReducedMotion: () => isReduceMotionEnabled(),
+    });
+    const emit = (next: number) => {
+      const rounded = Math.round(next * 10) / 10;
+      if (rounded === percent) return;
+      percent = rounded;
+      for (const cb of listeners) cb();
+    };
+    return {
+      subscribe: (cb: () => void) => {
+        listeners.add(cb);
+        return () => {
+          listeners.delete(cb);
+          if (listeners.size === 0) spring.pause();
+        };
+      },
+      getSnapshot: () => percent,
+      set: (target: number | null, animate: boolean) => {
+        if (target === null) {
+          lastTarget = null;
+          spring.pause();
+          emit(0);
+          return;
+        }
+        if (!animate || isReduceMotionEnabled()) {
+          lastTarget = target;
+          spring.setTarget(target, (next) => emit(next ?? 0), true);
+          emit(target);
+          return;
+        }
+        if (lastTarget === target && (spring.isAnimating() || Math.abs(percent - target) < 0.2)) {
+          return;
+        }
+        lastTarget = target;
+        spring.setTarget(target, (next) => {
+          if (next !== null) emit(next);
+        });
+        if (!spring.isAnimating()) emit(target);
+      },
+    };
+  });
+  const percent = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const animate = props.animate !== false;
+
+  return (
+    <View
+      ref={(node: ViewRef | null) => {
+        if (node === null) return;
+        store.set(props.percent, animate);
+      }}
+      layout={{ marginTop: 12, height: 7, overflow: "hidden" }}
+      style={{ background: "rgba(255,255,255,0.75)", cornerRadius: 4 }}
+    >
+      <View
+        layout={{ width: `${percent}%`, height: "100%" }}
+        style={{ background: "#2f6bff", cornerRadius: 4 }}
+      />
     </View>
   );
 }
