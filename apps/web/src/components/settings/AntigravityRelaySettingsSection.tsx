@@ -369,7 +369,7 @@ function AntigravityRelayExecutorModelField({
         "w-full justify-between @min-[32rem]/settings-row:w-56",
       )}
       {...(triggerLabel !== undefined ? { triggerLabel } : {})}
-      triggerAriaLabel={field.label}
+      settingLabel={field.label}
       onInstanceModelChange={handleSelect}
     />
   );

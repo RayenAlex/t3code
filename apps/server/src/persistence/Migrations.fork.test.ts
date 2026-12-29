@@ -73,14 +73,15 @@ describe("fork migration name-resolved ids", () => {
       "LatestAuthoredMessageIndex",
       "FewerEventIndexWrites",
       "ResumingMessageIndex",
+      "RefreshMultilineInlineCodeSearchText",
     ];
-    expect(expectedNames.length).toBe(31);
+    expect(expectedNames.length).toBe(32);
     expect(LONG_MIGRATION_IDS.size).toBe(expectedNames.length);
     const resolvedNames = [...LONG_MIGRATION_IDS].map((id) => nameById.get(id));
     expect(resolvedNames.toSorted()).toEqual(expectedNames.toSorted());
     expect([...LONG_MIGRATION_IDS].toSorted((a, b) => a - b)).toEqual([
       60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 135, 139, 145, 156,
-      160, 168, 170, 172, 175, 189, 194, 195, 196,
+      160, 168, 170, 172, 175, 189, 194, 195, 196, 198,
     ]);
   });
 

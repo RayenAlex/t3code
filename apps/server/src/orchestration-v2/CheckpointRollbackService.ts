@@ -452,6 +452,10 @@ export const layer: Layer.Layer<
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
+      // A shortened provider conversation cannot be put back, so a restore known to fail stops here.
+      if (restoreFiles) {
+        yield* checkpoints.validateRestore({ targets: restoreTargets });
+      }
 
       // Rolled-back turns remain in audit history but no longer exist in the provider conversation.
       const rolledBackAttemptIds = new Set(context.rolledBackAttemptIds);
@@ -578,8 +582,12 @@ export const layer: Layer.Layer<
           },
         };
       };
+      const nothingToDiscard = runsToRollback.length === 0;
+      // Work an earlier rewind to this point left running could overwrite the restored files.
+      const endsKeptWork =
+        nothingToDiscard && restoreFiles && providerThread.rollbackKeptBackgroundWork === true;
       const snapshot =
-        runsToRollback.length === 0 || providerNeverStarted
+        (nothingToDiscard && !endsKeptWork) || providerNeverStarted
           ? { providerThread }
           : session === undefined
             ? clearedNonTruncatingThread()
@@ -587,6 +595,7 @@ export const layer: Layer.Layer<
                 providerThread,
                 target: rollbackTarget,
                 providerThreadTurns,
+                restoreFiles,
               });
       if (restoreFiles) {
         yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });

@@ -57,6 +57,9 @@ export interface AgentThread {
 
 const CORRECTIONS = 2;
 const STEWARD_DEFAULT_QUIET = Duration.minutes(3);
+// Reads of a linked turn's result that may fail in a row before the step gives the turn up. Each
+// is one round of the link's own retries, as many as it took to give up before reads were repeated.
+const LOST_READS = 4;
 
 export interface AgentOptions<A, I> extends AgentLaunch {
   readonly brief: string;
@@ -151,6 +154,13 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* (
   const agents = yield* WorkflowAgents;
   const { turn, startedAt } = watch;
   const threadOf = { threadId: turn.threadId, environment: turn.environment };
+  // A linked machine out of reach says nothing about its turn, so a step that returns its
+  // failure keeps watching the same turn. Reads that fail in a row are counted, and one that saw
+  // the turn at work first starts the count again. Past the count the step has failed with its
+  // turn left alone: stopping it then would stop a healthy turn the moment the link is back.
+  const outOfReach = (error: WorkflowAgentError) =>
+    turn.environment !== undefined && error.final !== true;
+  let lostReads = 0;
   const resultOf = (quiet: number | undefined) =>
     agents
       .result(turn, {
@@ -163,8 +173,25 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* (
       .pipe(
         watch.onFailure === "pause"
           ? Function.identity
-          : Effect.catch((error) =>
-              Effect.succeed<AgentResult>({ ending: "failed", detail: text(error), reply: "" }),
+          : Function.flow(
+              Effect.retry({
+                while: (error) => {
+                  if (!outOfReach(error)) return false;
+                  lostReads = error.reached === true ? 1 : lostReads + 1;
+                  return lostReads < LOST_READS;
+                },
+              }),
+              Effect.catch((error) =>
+                Effect.succeed<AgentResult>(
+                  outOfReach(error)
+                    ? {
+                        ending: "unreadable",
+                        detail: `${text(error)}; its turn may still be running`,
+                        reply: "",
+                      }
+                    : { ending: "failed", detail: text(error), reply: "" },
+                ),
+              ),
             ),
       );
   const settled = Effect.gen(function* () {
@@ -229,7 +256,10 @@ export const settleTurn = Effect.fn("workflow.agent.settle")(function* (
     const stopping = agents
       .interrupt(
         { ...threadOf, turnId: turn.turnId },
-        watch.untilDelegatedWorkSettled ? { requireThreadIdle: true } : undefined,
+        {
+          reason: "Its workflow step ran out of time",
+          ...(watch.untilDelegatedWorkSettled ? { requireThreadIdle: true } : {}),
+        },
       )
       .pipe(Effect.retry({ times: 2 }));
     const stop: "stopped" | "ended" | "failed" = yield* watch.onFailure === "pause"
@@ -672,7 +702,10 @@ const attempt = Effect.fn("workflow.agent")(function* <A, I>(
         `agent/${name}/${round}/stop`,
         Schema.Boolean,
         agents
-          .interrupt({ ...threadOf(lost), turnId: lost.turnId })
+          .interrupt(
+            { ...threadOf(lost), turnId: lost.turnId },
+            { reason: "Its workflow step gave up on this turn" },
+          )
           .pipe(
             Effect.retry({ times: 2 }),
             Effect.as(true),
@@ -742,8 +775,9 @@ const orPause = <A = string, I = string>(
 export const agent = Object.assign(orPause, {
   /**
    * For a workflow that decides for itself what a failed agent means: another model, another
-   * machine, or stop. An agent that could not be started, died twice, ran out of time or never
-   * gave its result comes back as `failed` with the reason, and the run goes on.
+   * machine, or stop. An agent that could not be started, died twice, stayed out of reach, ran
+   * out of time or never gave its result comes back as `failed` with the reason, and the run
+   * goes on.
    */
   try: <A = string, I = string>(
     name: string,

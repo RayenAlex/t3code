@@ -123,6 +123,7 @@ interface SendOptions {
   readonly notification?: OrchestrationV2Notification;
   readonly explicitQueue?: true;
   readonly modelPartner?: ThreadModelPartnerBinding | null;
+  readonly idleCompaction?: "onReturn";
   readonly outputSchema?: OrchestrationV2Run["outputSchema"];
 }
 
@@ -152,6 +153,7 @@ const dispatchMessage = (
   ...(options.notification === undefined ? {} : { notification: options.notification }),
   ...(options.explicitQueue === undefined ? {} : { explicitQueue: options.explicitQueue }),
   ...(options.modelPartner === undefined ? {} : { modelPartner: options.modelPartner }),
+  ...(options.idleCompaction === undefined ? {} : { idleCompaction: options.idleCompaction }),
   ...(options.outputSchema === undefined ? {} : { outputSchema: options.outputSchema }),
   dispatchMode,
   createdBy: options.createdBy ?? "user",

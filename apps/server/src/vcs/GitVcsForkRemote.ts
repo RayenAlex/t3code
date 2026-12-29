@@ -174,6 +174,7 @@ export interface GitVcsForkRemoteDeps {
   readonly pullFailureDetail: (stderr: string) => string;
   readonly isRefLockFailure: (stderr: string) => boolean;
   readonly isHttpTransferFailure: (stderr: string) => boolean;
+  readonly isSshConnectionDrop: (stderr: string) => boolean;
 }
 
 export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
@@ -213,6 +214,7 @@ export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
     pullFailureDetail,
     isRefLockFailure,
     isHttpTransferFailure,
+    isSshConnectionDrop,
   } = deps;
 
   const readDefaultSshPublicKeyHint = Effect.fnUntraced(function* () {
@@ -513,7 +515,11 @@ export const makeGitVcsForkRemoteOps = (deps: GitVcsForkRemoteDeps) => {
     return yield* run(stallBoundedEnv).pipe(
       Effect.flatMap((result) => {
         if (result.exitCode === 0) return Effect.succeed(result);
-        if (isRefLockFailure(result.stderr) || isHttpTransferFailure(result.stderr)) {
+        if (
+          isRefLockFailure(result.stderr) ||
+          isHttpTransferFailure(result.stderr) ||
+          isSshConnectionDrop(result.stderr)
+        ) {
           return run(options.env ?? {});
         }
         return Effect.succeed(result);

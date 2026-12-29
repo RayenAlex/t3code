@@ -63,6 +63,7 @@ import * as CheckpointDiffQuery from "../checkpointing/CheckpointDiffQuery.ts";
 import { CloudManagedEndpointRuntime } from "../cloud/ManagedEndpointRuntime.ts";
 import * as NpmRelease from "../cloud/npmRelease.ts";
 import * as ServerSelfUpdate from "../cloud/selfUpdate.ts";
+import * as LocalUnifiedPushService from "../relay/LocalUnifiedPushService.ts";
 import * as ServerConfig from "../config.ts";
 import * as DeviceService from "../device/DeviceService.ts";
 import * as ProcessDiagnostics from "../diagnostics/ProcessDiagnostics.ts";
@@ -1333,6 +1334,8 @@ it.effect(
         Layer.mock(ServerRuntimeStartup.ServerRuntimeStartup)({}),
         Layer.mock(EnvironmentAuth.EnvironmentAuth)({}),
         Layer.mock(ServerSelfUpdate.ServerSelfUpdate)({}),
+        ServerSelfUpdate.layerRefusedUpdates,
+        Layer.mock(LocalUnifiedPushService.LocalUnifiedPushService)({}),
         Layer.mock(NpmRelease.NpmRelease)({}),
         Layer.mock(ServerBrowser.ServerBrowser)({}),
       );
