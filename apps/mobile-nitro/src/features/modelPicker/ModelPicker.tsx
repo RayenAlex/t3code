@@ -325,7 +325,7 @@ type MainRowMap = {
   };
   /** Solo or a saved partner, above the model list. */
   partnerRow: {
-    readonly key: string;
+    readonly pickKey: string;
     readonly title: string;
     /** `Implementer → Reviewer`; null for solo. */
     readonly summary: string | null;
@@ -618,7 +618,7 @@ function PartnerRowView(props: MainRowMap["partnerRow"]) {
         }}
       >
         <Pressable
-          onPress={() => actions?.current.selectPartner(props.key)}
+          onPress={() => actions?.current.selectPartner(props.pickKey)}
           layout={{
             flexDirection: "row",
             alignItems: "center",
@@ -1161,7 +1161,7 @@ function ModelPickerContent() {
           empty: (left, right) => left.data.message === right.data.message,
           options: (left, right) => left.data.signature === right.data.signature,
           partnerRow: (left, right) =>
-            left.data.key === right.data.key &&
+            left.data.pickKey === right.data.pickKey &&
             left.data.title === right.data.title &&
             left.data.summary === right.data.summary &&
             left.data.selected === right.data.selected &&
@@ -1267,7 +1267,7 @@ function ModelPickerContent() {
       type: "partnerRow",
       key: "partner:solo",
       data: {
-        key: SOLO_PARTNER_KEY,
+        pickKey: SOLO_PARTNER_KEY,
         title: m(msg("Solo")),
         summary: m(msg("One model handles the whole turn")),
         selected: activePartner === null,
@@ -1282,7 +1282,7 @@ function ModelPickerContent() {
         type: "partnerRow",
         key: `partner:${partnerPickKey(pick)}`,
         data: {
-          key: partnerPickKey(pick),
+          pickKey: partnerPickKey(pick),
           title: partner.name,
           summary: modelPartnerSummary(partner, modelPartner.catalog, m),
           selected: modelPartnerQuickPickIsActive(pick, activePartner),
