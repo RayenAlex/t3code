@@ -452,6 +452,10 @@ final class HybridT3UIKit: HybridT3UIKitSpec {
     }
   }
 
+  func isReduceMotionEnabled() throws -> Bool {
+    MainActor.assumeIsolated { UIAccessibility.isReduceMotionEnabled }
+  }
+
   func isHitchRecording() throws -> Bool {
     MainActor.assumeIsolated { HitchMonitor.shared.isEnabled }
   }

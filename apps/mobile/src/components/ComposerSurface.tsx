@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { I18nManager, Platform, type ViewStyle } from "react-native";
+import { I18nManager, Platform, View, type ViewStyle } from "react-native";
 import Animated, {
   FadeIn,
   type LayoutAnimationFunction,
@@ -194,6 +194,7 @@ export function ComposerSurface(props: {
   readonly style: ViewStyle;
   readonly animateLayout?: boolean;
   readonly tone?: "warning";
+  readonly flat?: boolean;
 }) {
   const colors = useUniwindTheme();
   const targetBorderRadius =
@@ -212,9 +213,18 @@ export function ComposerSurface(props: {
     borderRadius: animatedBorderRadius.value,
     ...(borderCurve ? { borderCurve } : {}),
   }));
-  const layoutTransition = shouldAnimate ? COMPOSER_LAYOUT_TRANSITION : undefined;
+  const layoutTransition =
+    shouldAnimate && props.flat !== true ? COMPOSER_LAYOUT_TRANSITION : undefined;
 
   // Animate every native frame or glass and content jump to final height inside the clip.
+  if (props.flat) {
+    return (
+      <View className={props.tone === "warning" ? "bg-warning" : undefined} style={props.style}>
+        {props.children}
+      </View>
+    );
+  }
+
   return (
     <Animated.View
       className={

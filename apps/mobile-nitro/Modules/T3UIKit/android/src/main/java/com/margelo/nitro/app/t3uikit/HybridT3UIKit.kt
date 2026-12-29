@@ -15,6 +15,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -1351,6 +1352,13 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       activity.window.decorView.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
     }
   }
+
+  override fun isReduceMotionEnabled(): Boolean =
+    Settings.Global.getFloat(
+      AndroidHost.context.contentResolver,
+      Settings.Global.ANIMATOR_DURATION_SCALE,
+      1f,
+    ) == 0f
 
   override fun isHitchRecording(): Boolean = AndroidHitchMonitor.isEnabled(AndroidHost.context)
 

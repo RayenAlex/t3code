@@ -11,6 +11,7 @@ import { View } from "react-native";
 import { ScreenContent } from "../../components/ui/ScreenContent";
 import { ThreadDetailScreen, type ThreadDetailScreenProps } from "./ThreadDetailScreen";
 
+/** Imperative layer-back handler for the thread screen, read by ThreadHeader's guardBack button. */
 type ThreadScreenContent =
   | { readonly props: ThreadDetailScreenProps; readonly header?: ReactNode }
   | { readonly fallback: ReactNode; readonly header?: ReactNode };

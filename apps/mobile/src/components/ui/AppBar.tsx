@@ -103,10 +103,10 @@ export function AppBar(props: AppBarProps) {
   const rootBack =
     ownsInspectorBar && props.onBack
       ? props.onBack
-      : !layout.usesSplitView && props.onBackToList && navigation?.canGoBack() === false
-        ? props.onBackToList
-        : props.guardBack && props.onBack
-          ? props.onBack
+      : props.guardBack && props.onBack
+        ? props.onBack
+        : !layout.usesSplitView && props.onBackToList && navigation?.canGoBack() === false
+          ? props.onBackToList
           : null;
   const { themeVariables } = useAppearancePreferences();
   const { colors } = useControlTheme();

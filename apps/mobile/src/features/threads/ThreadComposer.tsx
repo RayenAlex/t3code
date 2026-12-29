@@ -114,6 +114,7 @@ import { ComposerActionButton, ComposerInlineControl } from "../../components/Co
 import { formatTokens } from "@t3tools/shared/usageFormat";
 import { ComposerModelControl } from "../../components/ComposerModelControl";
 import { ComposerModelPartnerNotice } from "./ComposerModelPartnerNotice";
+import { IslandPartnerPill } from "./IslandPartnerPill";
 import { selectThreadModelPartner } from "../../state/thread-model-partner";
 import {
   type ModelPartnerCatalog,
@@ -191,6 +192,8 @@ export interface ThreadComposerProps {
   readonly draftControls?: ReactNode;
   readonly commandMenuStyle?: ComponentProps<typeof Animated.View>["style"];
   readonly bottomInset?: number;
+  readonly embeddedInIsland?: boolean;
+  readonly renderIslandHeader?: (partnerPill: ReactNode) => ReactNode;
   /** The editor row, and its height on the UI thread, which leads the row's layout while it animates. */
   readonly rowRef?: AnimatedRef<Animated.View>;
   readonly rowHeight?: SharedValue<number | null>;
@@ -1032,21 +1035,51 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       />
     ) : null;
 
+  const embedded = props.embeddedInIsland === true;
+  const islandPartnerPill =
+    embedded && canSelectModelPartner ? (
+      <IslandPartnerPill
+        active={activeModelPartner !== null}
+        compactLabel={
+          activeModelPartner !== null
+            ? modelPartnerSummary(activeModelPartner, modelPartnerCatalog, messages)
+            : null
+        }
+        summary={
+          activeModelPartner !== null
+            ? modelPartnerSummary(activeModelPartner, modelPartnerCatalog, messages)
+            : null
+        }
+        unavailable={modelPartnerAvailable.status === "unavailable"}
+        onSwitchToSolo={() =>
+          props.isDraft
+            ? updateComposerDraftSettings(composerDraftKey, { modelPartner: null })
+            : selectThreadModelPartner(
+                { environmentId: props.environmentId, threadId: props.selectedThread.id },
+                null,
+                messages,
+              )
+        }
+        onOpenSettings={openSettings}
+      />
+    ) : null;
   return (
     <Animated.View
       onLayout={(event) => props.onHeightChange?.(event.nativeEvent.layout.height)}
-      className="px-[12px]"
+      className={embedded ? "w-full" : "px-[12px]"}
       style={{
-        paddingTop: 6,
-        paddingBottom: (props.bottomInset ?? 0) + THREAD_COMPOSER_BOTTOM_GUTTER,
+        paddingTop: embedded ? 0 : 6,
+        paddingBottom: embedded ? 4 : (props.bottomInset ?? 0) + THREAD_COMPOSER_BOTTOM_GUTTER,
         backgroundColor:
-          Platform.OS === "android" ? themeColorWithAlpha(composerPanel, 1) : undefined,
+          Platform.OS === "android" && !embedded
+            ? themeColorWithAlpha(composerPanel, 1)
+            : undefined,
       }}
     >
       {/* Use a plain View: Reanimated Animated.View drops experimental_backgroundImage on Android. */}
       <View
         className={
-          Platform.OS === "android"
+          embedded || Platform.OS === "android"
             ? "hidden"
             : "absolute inset-0 bg-linear-to-b from-screen/0 via-screen/60 to-screen/90"
         }
@@ -1054,7 +1087,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
       />
       <Animated.View
         className="relative w-full self-center"
-        style={{ maxWidth: props.contentMaxWidth }}
+        style={{ maxWidth: embedded ? undefined : props.contentMaxWidth }}
       >
         {props.draftControls}
         {showsCommandMenu || showDictationLevel ? (
@@ -1135,7 +1168,7 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
             onPress={openSettings}
           />
         ) : null}
-        {canSelectModelPartner && activeModelPartner !== null ? (
+        {!embedded && canSelectModelPartner && activeModelPartner !== null ? (
           <ComposerModelPartnerNotice
             name={activeModelPartner.name}
             summary={modelPartnerSummary(activeModelPartner, modelPartnerCatalog, messages)}
@@ -1158,13 +1191,16 @@ export const ThreadComposer = function ThreadComposer(props: ThreadComposerProps
 
         <ComposerSurface
           animateLayout={false}
+          flat={embedded}
           style={{
-            borderRadius: usesLargeControls ? 31 : 27,
-            borderCurve: "circular",
-            overflow: "hidden",
-            paddingVertical: surfacePaddingVertical,
+            borderRadius: embedded ? 0 : usesLargeControls ? 31 : 27,
+            borderCurve: embedded ? "continuous" : "circular",
+            overflow: embedded ? "visible" : "hidden",
+            paddingVertical: embedded ? 2 : surfacePaddingVertical,
+            paddingHorizontal: embedded ? 6 : undefined,
           }}
         >
+          {embedded ? props.renderIslandHeader?.(islandPartnerPill) : null}
           {showsCommandMenu ? dictationError : null}
           {showAttachmentStrip ? editingAttachments : null}
           {attachmentBlockReason !== null ? (

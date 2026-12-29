@@ -24,9 +24,11 @@ import {
 import { useNowAfter } from "../../lib/clock";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
+import { getIslandLayerBackHandler } from "./islandLayerBackRegistry";
 import { useThreadListNow } from "./use-thread-list-now";
 import { useAtomCommand } from "../../state/use-atom-command";
 
+import { useNavigation, usePreventRemoveContext, useRoute } from "@react-navigation/native";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction, AppBarMenu, AppBarMenuItem } from "../../components/ui/AppBar.types";
 import {
@@ -58,6 +60,10 @@ export function ThreadHeader(props: {
   const gt = useGT();
   const m = useMessages();
   const goBack = useWorkspaceBackNavigation();
+  const navigation = useNavigation();
+  const route = useRoute();
+  const { preventedRoutes } = usePreventRemoveContext();
+  const guardBack = preventedRoutes[route.key]?.preventRemove === true;
   const { toggleAuxiliaryPane } = useAdaptiveWorkspaceLayout();
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
@@ -171,6 +177,16 @@ export function ThreadHeader(props: {
       subtitle={props.subtitle}
       subtitleAccent={props.subtitleAccent}
       onBackToList={goBack}
+      {...(guardBack
+        ? {
+            guardBack: true,
+            onBack: () => {
+              const stepBack = getIslandLayerBackHandler(route.key);
+              if (stepBack !== undefined) stepBack();
+              else navigation.goBack();
+            },
+          }
+        : {})}
       backInSplitView={
         props.onReturnToThread
           ? {

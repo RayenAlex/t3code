@@ -305,6 +305,9 @@ export declare class T3UIKit extends HybridObject {
   /** A light impact haptic, like apps/mobile's on list actions. */
   impactHaptic(): void;
 
+  /** Whether the system Reduce Motion accessibility setting is on. */
+  isReduceMotionEnabled(): boolean;
+
   /** Whether frame hitch recording is on; it persists across launches. */
   isHitchRecording(): boolean;
   /** Turns frame hitch recording on or off. On keeps the display at its top rate. */

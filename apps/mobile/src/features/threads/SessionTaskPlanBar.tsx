@@ -1,16 +1,19 @@
 import { useAtomValue } from "@effect/atom-react";
+import * as Atom from "effect/reactivity/Atom";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import type { RunId } from "@t3tools/contracts/baseSchemas";
 import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
 import { useMessages } from "gt-react-native";
 import { useNavigation } from "@react-navigation/native";
+import { useMemo } from "react";
 import { Pressable, View } from "react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { environmentThreadDetails } from "../../state/threads";
 import {
+  buildIslandPlanViewModel,
   TASK_PLAN_DASH,
   buildTaskPlanViewModel,
   deriveSessionTaskSnapshot,
@@ -29,16 +32,28 @@ type TaskPlanTarget = {
 type OutputRateTarget = TaskPlanTarget & { readonly runId: RunId };
 
 /** Resolves the card's data once, against the current second, to decide what follows the clock. */
-export function useTaskPlanSource(threadRef: ScopedThreadRef) {
-  const detail = useAtomValue(environmentThreadDetails.threadAtom(threadRef));
+export function useTaskPlanSource(threadRef: ScopedThreadRef | null) {
+  const environmentId = threadRef?.environmentId ?? null;
+  const threadId = threadRef?.threadId ?? null;
+  const atom = useMemo(
+    () =>
+      environmentId === null || threadId === null
+        ? Atom.make(null)
+        : environmentThreadDetails.threadAtom({ environmentId, threadId } as ScopedThreadRef),
+    [environmentId, threadId],
+  );
+  const detail = useAtomValue(atom);
   const projection = detail?.projection ?? null;
-  const nowMs = useVisibleSecondClock(false, (ms) => toServerClock(threadRef.environmentId, ms));
+  const fallbackEnvironmentId = threadRef?.environmentId ?? null;
+  const nowMs = useVisibleSecondClock(false, (ms) =>
+    fallbackEnvironmentId === null ? ms : toServerClock(fallbackEnvironmentId, ms),
+  );
   const snapshot =
-    projection === null
+    projection === null || fallbackEnvironmentId === null
       ? null
       : deriveSessionTaskSnapshot(projection, nowMs, {
           retainCompletedPlan: true,
-          environmentId: threadRef.environmentId,
+          environmentId: fallbackEnvironmentId,
         });
   const live =
     snapshot !== null &&
@@ -60,6 +75,27 @@ export function useTaskPlanModel(
       environmentId,
     }),
     nowMs,
+    m,
+  });
+}
+
+/** Plan C island & sheet model: execution elapsed excludes settled human waits of this run. */
+export function useIslandPlanModel(
+  projection: OrchestrationV2ThreadProjection,
+  live: boolean,
+  environmentId: ScopedThreadRef["environmentId"],
+): TaskPlanViewModel {
+  const m = useMessages();
+  const nowMs = useVisibleSecondClock(true, (ms) => toServerClock(environmentId, ms));
+  const snapshot = deriveSessionTaskSnapshot(projection, nowMs, {
+    retainCompletedPlan: true,
+    environmentId,
+  });
+  return buildIslandPlanViewModel({
+    base: buildTaskPlanViewModel({ snapshot, nowMs, m }),
+    projection,
+    nowMs,
+    pausedAtMs: snapshot.pausedAtMs,
     m,
   });
 }
