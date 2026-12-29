@@ -560,9 +560,9 @@ it("marks a live output rate as an estimate and a settled measured one as measur
     environmentId: ENVIRONMENT,
     m,
   });
-  expect(details.modelOutput).toEqual({ text: "15 tok/s", estimated: false });
+  expect(details.modelOutput).toEqual({ text: "15 tok/s", estimated: false, value: 15 });
   expect(details.modelOutputCaption).toBe("Decode time (excludes tools, waits & TTFT)");
-  expect(details.turnAvg).toEqual({ text: "10 tok/s", estimated: false });
+  expect(details.turnAvg).toEqual({ text: "10 tok/s", estimated: false, value: 10 });
   expect(details.tokensText).toBe("1,300 tokens");
   expect(details.cacheText).toBe("38%");
   expect(details.missingText).toBeNull();
@@ -873,7 +873,7 @@ it("keeps an earlier plan's rate and details on its own run while the strip show
     environmentId: ENVIRONMENT,
     m,
   });
-  expect(plannedDetails.modelOutput).toEqual({ text: "15 tok/s", estimated: false });
+  expect(plannedDetails.modelOutput).toEqual({ text: "15 tok/s", estimated: false, value: 15 });
   const latestDetails = buildOutputRateDetails({
     projection,
     runId: latest.id,
@@ -881,7 +881,7 @@ it("keeps an earlier plan's rate and details on its own run while the strip show
     environmentId: ENVIRONMENT,
     m,
   });
-  expect(latestDetails.modelOutput).toEqual({ text: "100 tok/s", estimated: false });
+  expect(latestDetails.modelOutput).toEqual({ text: "100 tok/s", estimated: false, value: 100 });
 });
 
 it("labels partly settled usage instead of passing its sum off as the whole run", () => {

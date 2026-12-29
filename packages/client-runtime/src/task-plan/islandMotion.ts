@@ -17,6 +17,7 @@ import {
   outputRateBlankText,
   type OutputRateDetails,
 } from "./outputRateView.ts";
+import { rateHeroBarPercent } from "./outputRateMotion.ts";
 import { TASK_PLAN_DASH, measuredStepTime, phaseLabel } from "./timing.ts";
 import {
   stopwatchLabel,
@@ -736,6 +737,11 @@ export type RateDetailMetricRow = { readonly label: string; readonly value: stri
 export type RateDetailContent = {
   readonly heroTitle: string;
   readonly heroValue: string;
+  readonly heroNumericRate: number | null;
+  readonly heroEstimated: boolean;
+  readonly heroUnit: string | null;
+  readonly heroLive: boolean;
+  readonly heroStreaming: boolean;
   readonly heroCaption: string;
   readonly heroBarPercent: number | null;
   readonly turnAvgTitle: string;
@@ -752,8 +758,6 @@ export type RateDetailContent = {
   readonly explanation: string;
 };
 
-const RATE_HERO_FULL_SCALE = 300;
-
 export function rateDetailContent(input: {
   readonly details: OutputRateDetails;
   readonly m: M;
@@ -761,19 +765,20 @@ export function rateDetailContent(input: {
   const { details } = input;
   const blank = (value: string | null): string => outputRateBlankText(value ?? details.missingText);
   const modelOutput = details.modelOutput;
-  const heroRate =
-    modelOutput === null ? null : Number.parseFloat(modelOutput.text.replace("~", ""));
-  const numericRate = heroRate !== null && Number.isFinite(heroRate) ? heroRate : null;
+  const heroValue = modelOutput?.text ?? blank(null);
+  const numericRate = modelOutput?.value ?? null;
   const usedPercent = details.context?.usedPercent;
   const contextPercent = usedPercent == null ? null : Math.min(100, Math.max(0, usedPercent));
   return {
     heroTitle: details.modelOutputTitle,
-    heroValue: modelOutput?.text ?? blank(null),
+    heroValue,
+    heroNumericRate: numericRate !== null && Number.isFinite(numericRate) ? numericRate : null,
+    heroEstimated: modelOutput?.estimated ?? false,
+    heroUnit: modelOutput === null ? null : (splitRateHeroText(heroValue).unit ?? "tok/s"),
+    heroLive: details.isLive === true,
+    heroStreaming: details.isStreaming === true,
     heroCaption: details.modelOutputCaption,
-    heroBarPercent:
-      numericRate === null
-        ? null
-        : Math.min(96, Math.max(4, (numericRate / RATE_HERO_FULL_SCALE) * 100)),
+    heroBarPercent: rateHeroBarPercent(numericRate),
     turnAvgTitle: details.turnAvgTitle,
     turnAvgValue: details.turnAvg?.text ?? blank(null),
     turnAvgCaption: details.turnAvgCaption,

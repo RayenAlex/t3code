@@ -24,7 +24,11 @@ import {
   useThreadPicks,
 } from "../modelPicker/ModelPicker.tsx";
 import { modelPartnerSummary } from "../modelPicker/modelPartner.logic.ts";
-import { IslandProgressRing, IslandRollingText } from "./IslandMotionVisuals.tsx";
+import {
+  IslandProgressRing,
+  IslandRollingRateText,
+  IslandRollingText,
+} from "./IslandMotionVisuals.tsx";
 import { useIslandPlanModel, useTaskPlanSource } from "./SessionTaskPlanBar.tsx";
 import { useThreadHasSubagents, useThreadTurnSubagents } from "./ThreadAgentsScreen.tsx";
 
@@ -303,14 +307,27 @@ function IslandHeaderBody(props: IslandHeaderProps) {
                   size={11}
                   color={bar.metaTone === "warning" ? "#b45309" : "#1d4ed8"}
                 />
-                <Text
-                  fontSize={11.5}
-                  fontWeight="bold"
-                  color={bar.metaTone === "warning" ? "#b45309" : "#1d4ed8"}
-                  numberOfLines={1}
-                >
-                  {(bar.ratePillText ?? "–").replace(" tok/s", "")}
-                </Text>
+                {model.outputRateValue !== null ? (
+                  <IslandRollingRateText
+                    value={model.outputRateValue}
+                    estimated={model.outputRateEstimated}
+                    animate={model.outputRateStreaming}
+                    rolling={model.outputRateStreaming}
+                    size={11.5}
+                    lineHeight={16}
+                    weight="bold"
+                    color={bar.metaTone === "warning" ? "#b45309" : "#1d4ed8"}
+                  />
+                ) : (
+                  <Text
+                    fontSize={11.5}
+                    fontWeight="bold"
+                    color={bar.metaTone === "warning" ? "#b45309" : "#1d4ed8"}
+                    numberOfLines={1}
+                  >
+                    {(bar.ratePillText ?? "–").replace(" tok/s", "")}
+                  </Text>
+                )}
               </Pressable>
             ) : (
               <Pressable

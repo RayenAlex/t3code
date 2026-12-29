@@ -1,14 +1,24 @@
 import {
+  RATE_ROLL_EASING,
+  RATE_ROLL_MS,
+  createRateSpringController,
+  formatRollingRateNumber,
+  getLocaleDigits,
   islandProgressGlyph,
   islandStepPresentation,
+  nextRateReelIndex,
+  parseKeyedRateRollSlots,
+  rateReelResetHomeIndex,
   type IslandStepPresentation,
   type TaskPlanStatusTone,
   type TaskPlanViewModel,
 } from "@t3tools/client-runtime/state/models";
-import { useLayoutEffect, useState } from "react";
-import { View } from "react-native";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { View, type ViewInstance } from "react-native";
 import Animated, {
+  Easing,
   ReduceMotion,
+  cancelAnimation,
   useAnimatedProps,
   useAnimatedStyle,
   useDerivedValue,
@@ -389,6 +399,332 @@ export function RateMetricTile(props: {
         {props.value}
       </Text>
       <Text className="mt-1 text-[10px] text-foreground-muted">{props.caption}</Text>
+    </View>
+  );
+}
+
+const RATE_REEL_EASE = Easing.bezier(
+  RATE_ROLL_EASING[0],
+  RATE_ROLL_EASING[1],
+  RATE_ROLL_EASING[2],
+  RATE_ROLL_EASING[3],
+);
+
+function buildReelRows(digits: readonly string[]): ReadonlyArray<{ key: string; glyph: string }> {
+  const glyphs = digits.length === 10 ? digits : ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"];
+  return [
+    { key: "lead-9", glyph: glyphs[9]! },
+    ...glyphs.map((glyph, d) => ({ key: `d-${d}`, glyph })),
+    { key: "trail-0", glyph: glyphs[0]! },
+  ];
+}
+
+function ExpoRateDigitReel(props: {
+  readonly digit: number;
+  readonly rolling: boolean;
+  readonly reducedMotion: boolean;
+  readonly size: number;
+  readonly lineHeight: number;
+  readonly color?: string;
+  readonly textClassName?: string;
+}) {
+  const position = useSharedValue(props.digit + 1);
+  const trackRef = useRef({ digit: props.digit, mounted: false, rolling: props.rolling });
+  const reelStyle = useAnimatedStyle(() => ({
+    transform: [{ translateY: -position.value * props.lineHeight }],
+  }));
+  const rolling = props.rolling && !props.reducedMotion;
+  const reelRows = useMemo(() => buildReelRows(getLocaleDigits()), []);
+
+  return (
+    <View
+      style={{ width: Math.ceil(props.size * 0.64), height: props.lineHeight }}
+      className="shrink-0 overflow-hidden"
+    >
+      <Animated.View
+        ref={(node: ViewInstance | null) => {
+          if (node === null) return;
+          if (!trackRef.current.mounted) {
+            trackRef.current.mounted = true;
+            trackRef.current.digit = props.digit;
+            trackRef.current.rolling = rolling;
+            cancelAnimation(position);
+            position.value = props.digit + 1;
+            return;
+          }
+          if (!rolling) {
+            trackRef.current.digit = props.digit;
+            trackRef.current.rolling = false;
+            cancelAnimation(position);
+            position.value = props.digit + 1;
+            return;
+          }
+          if (trackRef.current.digit === props.digit) return;
+          trackRef.current.digit = props.digit;
+          trackRef.current.rolling = true;
+          const target = nextRateReelIndex(position.value, props.digit);
+          const resetHome = rateReelResetHomeIndex(target);
+          position.value = withTiming(
+            target,
+            { duration: RATE_ROLL_MS, easing: RATE_REEL_EASE, reduceMotion: ReduceMotion.System },
+            (finished) => {
+              "worklet";
+              if (finished && resetHome !== null) position.value = resetHome;
+            },
+          );
+        }}
+        style={reelStyle}
+        className="absolute inset-x-0 top-0"
+      >
+        {reelRows.map((row) => (
+          <Text
+            key={row.key}
+            numberOfLines={1}
+            style={{
+              height: props.lineHeight,
+              lineHeight: props.lineHeight,
+              fontSize: props.size,
+              ...(props.color !== undefined ? { color: props.color } : {}),
+              textAlign: "center",
+            }}
+            className={`font-mono tabular-nums ${props.textClassName ?? ""}`}
+          >
+            {row.glyph}
+          </Text>
+        ))}
+      </Animated.View>
+    </View>
+  );
+}
+
+type RollingRateTextProps = {
+  readonly value?: number | null;
+  readonly estimated?: boolean;
+  readonly text?: string;
+  readonly rolling?: boolean;
+  readonly animate?: boolean;
+  readonly size: number;
+  readonly lineHeight?: number;
+  readonly color?: string;
+  readonly textClassName?: string;
+};
+
+type RollingStore = {
+  subscribe: (listener: () => void) => () => void;
+  getSnapshot: () => string;
+  setInput: (value: number | null, estimated: boolean, animate: boolean) => void;
+  setReducedMotion: (reduced: boolean) => void;
+  pause: () => void;
+  dispose: () => void;
+};
+
+function createRollingStore(initialText: string, initialReducedMotion: boolean): RollingStore {
+  let text = initialText;
+  let reducedMotion = initialReducedMotion;
+  let lastKey = "";
+  const listeners = new Set<() => void>();
+  const spring = createRateSpringController({
+    scheduleFrame: (cb) => requestAnimationFrame(cb),
+    cancelFrame: (handle) => cancelAnimationFrame(handle as number),
+    now: () => performance.now(),
+    isReducedMotion: () => reducedMotion,
+  });
+
+  const emit = (next: string) => {
+    if (next === text) return;
+    text = next;
+    for (const listener of listeners) listener();
+  };
+
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) spring.pause();
+      };
+    },
+    getSnapshot: () => text,
+    setInput: (value, estimated, animate) => {
+      const key = `${value === null ? "n" : value}:${estimated ? 1 : 0}:${animate ? 1 : 0}:${reducedMotion ? 1 : 0}`;
+      if (key === lastKey) return;
+      lastKey = key;
+      const motionAllowed = animate && !reducedMotion;
+      spring.setTarget(
+        value,
+        (next) => emit(next === null ? "" : formatRollingRateNumber(next, estimated)),
+        !motionAllowed,
+      );
+      if (!spring.isAnimating()) {
+        emit(value === null ? "" : formatRollingRateNumber(value, estimated));
+      }
+    },
+    setReducedMotion: (next) => {
+      reducedMotion = next;
+    },
+    pause: () => spring.pause(),
+    dispose: () => spring.dispose(),
+  };
+}
+
+export function RollingRateText(props: RollingRateTextProps) {
+  const reducedMotion = useReducedMotion();
+  const lineHeight = props.lineHeight ?? Math.ceil(props.size * 1.35);
+
+  if (props.text !== undefined) {
+    return (
+      <RollingTextOnly
+        text={props.text}
+        size={props.size}
+        lineHeight={lineHeight}
+        color={props.color}
+        rolling={props.rolling ?? true}
+        reducedMotion={reducedMotion}
+        textClassName={props.textClassName}
+      />
+    );
+  }
+  return (
+    <RollingValueOnly
+      value={props.value ?? null}
+      estimated={props.estimated ?? false}
+      animate={props.animate !== false && !reducedMotion}
+      rolling={props.rolling ?? true}
+      reducedMotion={reducedMotion}
+      size={props.size}
+      lineHeight={lineHeight}
+      color={props.color}
+      textClassName={props.textClassName}
+    />
+  );
+}
+
+function RollingValueOnly(props: {
+  readonly value: number | null;
+  readonly estimated: boolean;
+  readonly animate: boolean;
+  readonly rolling: boolean;
+  readonly reducedMotion: boolean;
+  readonly size: number;
+  readonly lineHeight: number;
+  readonly color?: string;
+  readonly textClassName?: string;
+}) {
+  const [store] = useState(() =>
+    createRollingStore(
+      props.value !== null ? formatRollingRateNumber(props.value, props.estimated) : "",
+      props.reducedMotion,
+    ),
+  );
+  const displayText = useSyncExternalStore(store.subscribe, store.getSnapshot);
+  const slots = useMemo(() => parseKeyedRateRollSlots(displayText), [displayText]);
+
+  return (
+    <View
+      ref={(node: ViewInstance | null) => {
+        if (node === null) return;
+        store.setReducedMotion(props.reducedMotion);
+        store.setInput(props.value, props.estimated, props.animate);
+      }}
+      className="flex-row shrink-0 items-center"
+      style={{ height: props.lineHeight }}
+    >
+      {slots.map((slot) =>
+        slot.kind === "text" ? (
+          <Text
+            key={slot.key}
+            numberOfLines={1}
+            style={{
+              lineHeight: props.lineHeight,
+              fontSize: props.size,
+              ...(props.color !== undefined ? { color: props.color } : {}),
+            }}
+            className={`font-mono tabular-nums ${props.textClassName ?? ""}`}
+          >
+            {slot.text}
+          </Text>
+        ) : (
+          <ExpoRateDigitReel
+            key={slot.key}
+            digit={slot.digit}
+            rolling={props.rolling}
+            reducedMotion={props.reducedMotion}
+            size={props.size}
+            lineHeight={props.lineHeight}
+            color={props.color}
+            textClassName={props.textClassName}
+          />
+        ),
+      )}
+    </View>
+  );
+}
+
+function RollingTextOnly(props: {
+  readonly text: string;
+  readonly size: number;
+  readonly lineHeight: number;
+  readonly color?: string;
+  readonly rolling: boolean;
+  readonly reducedMotion: boolean;
+  readonly textClassName?: string;
+}) {
+  const slots = useMemo(() => parseKeyedRateRollSlots(props.text), [props.text]);
+  return (
+    <View className="flex-row shrink-0 items-center" style={{ height: props.lineHeight }}>
+      {slots.map((slot) =>
+        slot.kind === "text" ? (
+          <Text
+            key={slot.key}
+            numberOfLines={1}
+            style={{
+              lineHeight: props.lineHeight,
+              fontSize: props.size,
+              ...(props.color !== undefined ? { color: props.color } : {}),
+            }}
+            className={`font-mono tabular-nums ${props.textClassName ?? ""}`}
+          >
+            {slot.text}
+          </Text>
+        ) : (
+          <ExpoRateDigitReel
+            key={slot.key}
+            digit={slot.digit}
+            rolling={props.rolling}
+            reducedMotion={props.reducedMotion}
+            size={props.size}
+            lineHeight={props.lineHeight}
+            color={props.color}
+            textClassName={props.textClassName}
+          />
+        ),
+      )}
+    </View>
+  );
+}
+
+export function RollingRateHeroBar(props: {
+  readonly percent: number | null;
+  readonly animate?: boolean;
+}) {
+  const reducedMotion = useReducedMotion();
+  const target = props.percent ?? 0;
+  const progress = useDerivedValue(() =>
+    withTiming(target, {
+      duration: props.animate === false || reducedMotion ? 0 : 260,
+      easing: islandEaseOut,
+      reduceMotion: ReduceMotion.System,
+    }),
+  );
+  const barStyle = useAnimatedStyle(() => ({
+    width: `${Math.max(0, Math.min(100, progress.value))}%`,
+  }));
+  return (
+    <View className="mt-3 h-[7px] overflow-hidden rounded-full bg-white/75">
+      <Animated.View
+        className="h-full rounded-full"
+        style={[{ backgroundColor: "#2f6bff" }, barStyle]}
+      />
     </View>
   );
 }

@@ -15,7 +15,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import { SymbolView } from "../../components/ui/AppSymbol";
 import { GlassSurface } from "../../components/ui/GlassSurface";
 import { cn } from "../../lib/cn";
-import { ProgressRing, RollingText } from "./IslandPlanVisuals";
+import { ProgressRing, RollingRateText, RollingText } from "./IslandPlanVisuals";
 
 /** Island header rows (partner/agents row + task row) placed inside ThreadComposer's glass pill. */
 export function SessionGlassIslandHeader(props: {
@@ -120,17 +120,34 @@ export function SessionGlassIslandHeader(props: {
                     strokeLinejoin="round"
                   />
                 </Svg>
-                <Text
-                  numberOfLines={1}
-                  className={cn(
-                    "font-mono text-[11.5px] font-t3-bold tabular-nums",
-                    bar.metaTone === "warning"
-                      ? "text-adaptive-amber-700-400"
-                      : "text-adaptive-sky-600-400",
-                  )}
-                >
-                  {(bar.ratePillText ?? TASK_PLAN_DASH).replace(" tok/s", "")}
-                </Text>
+                {model.outputRateValue !== null ? (
+                  <RollingRateText
+                    value={model.outputRateValue}
+                    estimated={model.outputRateEstimated}
+                    animate={model.outputRateStreaming}
+                    rolling={model.outputRateStreaming}
+                    size={11.5}
+                    lineHeight={16}
+                    textClassName={cn(
+                      "font-t3-bold",
+                      bar.metaTone === "warning"
+                        ? "text-adaptive-amber-700-400"
+                        : "text-adaptive-sky-600-400",
+                    )}
+                  />
+                ) : (
+                  <Text
+                    numberOfLines={1}
+                    className={cn(
+                      "font-mono text-[11.5px] font-t3-bold tabular-nums",
+                      bar.metaTone === "warning"
+                        ? "text-adaptive-amber-700-400"
+                        : "text-adaptive-sky-600-400",
+                    )}
+                  >
+                    {(bar.ratePillText ?? TASK_PLAN_DASH).replace(" tok/s", "")}
+                  </Text>
+                )}
               </Pressable>
             ) : (
               <Pressable

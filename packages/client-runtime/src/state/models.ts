@@ -550,6 +550,7 @@ export {
 export { derivePlanSnapshot, estimatePlanTiming } from "../task-plan/plans.ts";
 export type { ActivitySnapshot, PlanSnapshot, PlanStep, ThreadMeta } from "../task-plan/types.ts";
 export {
+  deriveRunStreamingState,
   deriveSessionTaskSnapshot,
   type SessionOutputRate,
   type SessionRunRef,
@@ -618,12 +619,41 @@ export {
 } from "../task-plan/outputRate.ts";
 export {
   buildOutputRateDetails,
+  isRunStreamingOutput,
   outputRateBlankText,
   outputRateText,
   outputRateTitle,
   type OutputRateDetails,
   type OutputRateMetric,
 } from "../task-plan/outputRateView.ts";
+export {
+  RATE_REEL_DIGITS,
+  RATE_REEL_HOME,
+  RATE_REEL_LEADING_NINE,
+  RATE_REEL_ROWS,
+  RATE_REEL_TRAILING_ZERO,
+  RATE_ROLL_EASING,
+  RATE_ROLL_MS,
+  createRateSpringController,
+  formatRollingRateNumber,
+  getLocaleDigits,
+  localeDigitGlyphs,
+  nextRateReelIndex,
+  parseKeyedRateRollSlots,
+  parseRateRollSlots,
+  rateHeroBarPercent,
+  resolveRateReelStep,
+  type RateReelStep,
+  rateReelResetHomeIndex,
+  rateReelShownDigit,
+  rateRollDurationMs,
+  stepRateSpring,
+  type KeyedRateRollSlot,
+  type RateRollSlot,
+  type RateSpringController,
+  type RateSpringScheduler,
+  type RateSpringStep,
+} from "../task-plan/outputRateMotion.ts";
 export {
   APPROVAL_CARD_RESOLVE_MS,
   APPROVAL_PULL_HANDLE_HEIGHT,

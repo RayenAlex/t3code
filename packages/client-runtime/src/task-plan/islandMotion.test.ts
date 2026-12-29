@@ -44,7 +44,11 @@ import {
   cubicBezierEasing,
 } from "./islandMotion.ts";
 import { buildOutputRateDetails, outputRateBlankText } from "./outputRateView.ts";
-import { deriveSessionTaskSnapshot } from "./sessionSnapshot.ts";
+import {
+  deriveRunStreamingState,
+  deriveSessionRunOutputRate,
+  deriveSessionTaskSnapshot,
+} from "./sessionSnapshot.ts";
 import { buildTaskPlanViewModel } from "./viewModel.ts";
 import type { TaskPlanStepRow } from "./viewModel.ts";
 import { rateDetailContent } from "./islandMotion.ts";
@@ -318,8 +322,13 @@ it("renders rate detail cards from real OutputRateDetails with blank states pres
       etaText: null,
       footerToolsText: "3 tool calls",
       outputRateText: null,
+      outputRateValue: null,
+      outputRateEstimated: false,
+      outputRateStreaming: false,
       outputRateRunId: current.id,
       cardOutputRateText: null,
+      cardOutputRateValue: null,
+      cardOutputRateStreaming: false,
       cardOutputRateEstimated: false,
       cardOutputRateRunId: current.id,
       outputRateActionLabel: "Output rate",
@@ -1025,4 +1034,682 @@ it("gates self-drawing checks to newly completed steps with motion allowed and r
   } as unknown as Parameters<typeof islandProgressGlyph>[0];
   expect(islandProgressGlyph(runningModel)).toBe("42");
   expect(islandProgressGlyph({ ...runningModel, paused: true })).toBe("Ⅱ");
+});
+
+function streamingFixture(input?: {
+  readonly outputTokens?: number;
+  readonly decodeMs?: number;
+  readonly lastUpdateSeconds?: number;
+}) {
+  const settled = run({
+    id: RunId.make("run-settled"),
+    ordinal: 2,
+    activeAttemptId: RunAttemptId.make("attempt-settled-motion"),
+    providerThreadId: ProviderThreadId.make("pt-settled-motion"),
+    rootNodeId: NodeId.make("node-settled-motion"),
+    status: "completed",
+    startedAt: at(20),
+    workStartedAt: at(20),
+    requestedAt: at(20),
+    completedAt: at(30),
+  });
+  const current = run({
+    id: RunId.make("run-latest-stream"),
+    ordinal: 3,
+    activeAttemptId: RunAttemptId.make("attempt-latest-motion"),
+    providerThreadId: ProviderThreadId.make("pt-latest-motion"),
+    rootNodeId: NodeId.make("node-latest-motion"),
+    startedAt: at(40),
+    workStartedAt: at(40),
+    requestedAt: at(40),
+  });
+  const runs = [settled, current];
+  const projection: OrchestrationV2ThreadProjection = {
+    ...v2Projection,
+    runs,
+    runtimeRequests: [],
+    attempts: [
+      {
+        id: settled.activeAttemptId!,
+        runId: settled.id,
+        attemptOrdinal: 1,
+        providerInstanceId: settled.providerInstanceId,
+        providerThreadId: settled.providerThreadId!,
+        providerTurnId: null,
+        rootNodeId: NODE,
+        reason: "initial",
+        status: "completed",
+        startedAt: settled.startedAt,
+        completedAt: settled.completedAt,
+      },
+      {
+        id: current.activeAttemptId!,
+        runId: current.id,
+        attemptOrdinal: 1,
+        providerInstanceId: current.providerInstanceId,
+        providerThreadId: current.providerThreadId!,
+        providerTurnId: null,
+        rootNodeId: NODE,
+        reason: "initial",
+        status: "running",
+        startedAt: current.startedAt,
+        completedAt: null,
+      },
+    ],
+    turnItems: [
+      {
+        id: TurnItemId.make("command-latest"),
+        threadId: v2Projection.thread.id,
+        runId: current.id,
+        nodeId: current.rootNodeId!,
+        providerThreadId: current.providerThreadId,
+        providerTurnId: null,
+        nativeItemRef: null,
+        parentItemId: null,
+        ordinal: 1,
+        status: "running",
+        title: null,
+        startedAt: at(40),
+        completedAt: null,
+        updatedAt: at(input?.lastUpdateSeconds ?? 45),
+        type: "command_execution",
+        input: "sleep 10",
+      },
+    ],
+    providerTurns: [
+      {
+        id: "pturn-settled" as never,
+        providerThreadId: settled.providerThreadId!,
+        nodeId: settled.rootNodeId!,
+        runAttemptId: settled.activeAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "completed",
+        startedAt: at(20),
+        completedAt: at(30),
+        turnTokenUsage: {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 500,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 150,
+        },
+        tokenUsage: {
+          usedTokens: 650,
+          outputTokens: 150,
+          updatedAt: DateTime.formatIso(at(30)),
+        },
+      },
+      {
+        id: "pturn-stream" as never,
+        providerThreadId: current.providerThreadId!,
+        nodeId: current.rootNodeId!,
+        runAttemptId: current.activeAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "running",
+        startedAt: at(40),
+        completedAt: null,
+        tokenUsage: {
+          usedTokens: 2000,
+          outputTokens: input?.outputTokens ?? 120,
+          updatedAt: DateTime.formatIso(at(input?.lastUpdateSeconds ?? 45)),
+          liveDecode: {
+            outputTokens: input?.outputTokens ?? 120,
+            decodeMs: input?.decodeMs ?? 2000,
+          },
+        },
+      },
+    ],
+  };
+  return { projection, settled, current };
+}
+
+it("binds isLive, isStreaming and numeric modelOutput to the selected run, never thread-wide live", () => {
+  const { projection, settled, current } = streamingFixture();
+
+  const liveDetails = buildOutputRateDetails({
+    projection,
+    runId: current.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-rate-motion",
+    m,
+  });
+  expect(liveDetails.isLive).toBe(true);
+  expect(liveDetails.isStreaming).toBe(true);
+  expect(liveDetails.modelOutput).not.toBeNull();
+  expect(liveDetails.modelOutput?.value).toBeCloseTo(60, 5);
+  expect(liveDetails.modelOutput?.text).toBe("~60 tok/s");
+
+  const liveContent = rateDetailContent({ details: liveDetails, m });
+  expect(liveContent.heroNumericRate).toBeCloseTo(60, 5);
+  expect(liveContent.heroEstimated).toBe(true);
+  expect(liveContent.heroUnit).toBe("tok/s");
+  expect(liveContent.heroLive).toBe(true);
+  expect(liveContent.heroStreaming).toBe(true);
+  expect(liveContent.heroBarPercent).toBeCloseTo(20, 5);
+
+  const settledDetails = buildOutputRateDetails({
+    projection,
+    runId: settled.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-rate-motion",
+    m,
+  });
+  expect(settledDetails.isLive).toBe(false);
+  expect(settledDetails.isStreaming).toBe(false);
+  const settledContent = rateDetailContent({ details: settledDetails, m });
+  expect(settledContent.heroLive).toBe(false);
+  expect(settledContent.heroStreaming).toBe(false);
+});
+
+it("keeps isLive false for a settled historical run while a newer run streams, and isStreaming false for waits, stalls and recent fallback", () => {
+  const { projection, settled, current } = streamingFixture();
+  const settledWhileActive = buildOutputRateDetails({
+    projection,
+    runId: settled.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-rate-settled-hist",
+    m,
+  });
+  const activeAtSameMoment = buildOutputRateDetails({
+    projection,
+    runId: current.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-rate-settled-hist",
+    m,
+  });
+  expect(activeAtSameMoment.isLive).toBe(true);
+  expect(settledWhileActive.isLive).toBe(false);
+  expect(settledWhileActive.isStreaming).toBe(false);
+  expect(settledWhileActive.modelOutput?.value).toBe(15);
+
+  const { projection: freshProjection, current: freshCurrent } = streamingFixture();
+  const approvalReq = request("approval-stream-wait", { status: "pending", kind: "permission" });
+  const approvalProjection = { ...freshProjection, runtimeRequests: [approvalReq] };
+  const waitingDetails = buildOutputRateDetails({
+    projection: approvalProjection,
+    runId: freshCurrent.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-rate-wait",
+    m,
+  });
+  expect(waitingDetails.isLive).toBe(false);
+  expect(waitingDetails.isStreaming).toBe(false);
+  expect(waitingDetails.modelOutputCaption).toBe("Decode time (excludes tools, waits & TTFT)");
+
+  const stalledDetails = buildOutputRateDetails({
+    projection: streamingFixture({ lastUpdateSeconds: 45 }).projection,
+    runId: freshCurrent.id,
+    nowMs: BASE_MS + 50_000 + 180_001,
+    environmentId: "env-rate-stall",
+    m,
+  });
+  expect(stalledDetails.isLive).toBe(false);
+  expect(stalledDetails.isStreaming).toBe(false);
+  expect(stalledDetails.modelOutputCaption).toBe("Decode time (excludes tools, waits & TTFT)");
+
+  const recentOnlyRun = run({
+    id: RunId.make("run-recent-only"),
+    ordinal: 5,
+    activeAttemptId: RunAttemptId.make("attempt-recent-only"),
+    rootNodeId: NodeId.make("node-recent-only"),
+    providerThreadId: ProviderThreadId.make("pt-recent-only"),
+    modelSelection: {
+      ...v2Projection.thread.modelSelection,
+      model: "recent-model-rate-test",
+    },
+    startedAt: at(150),
+    workStartedAt: at(150),
+    requestedAt: at(150),
+  });
+  const sourceRun = run({
+    id: RunId.make("run-recent-source"),
+    ordinal: 4,
+    activeAttemptId: RunAttemptId.make("attempt-recent-source"),
+    rootNodeId: NodeId.make("node-recent-source"),
+    providerThreadId: ProviderThreadId.make("pt-recent-source"),
+    status: "completed",
+    startedAt: at(100),
+    workStartedAt: at(100),
+    requestedAt: at(100),
+    completedAt: at(120),
+    modelSelection: { ...recentOnlyRun.modelSelection, model: "recent-model-rate-test" },
+  });
+  const recentProjection: OrchestrationV2ThreadProjection = {
+    ...freshProjection,
+    runs: [sourceRun, recentOnlyRun],
+    attempts: [
+      {
+        id: sourceRun.activeAttemptId!,
+        runId: sourceRun.id,
+        attemptOrdinal: 1,
+        providerInstanceId: sourceRun.providerInstanceId,
+        providerThreadId: sourceRun.providerThreadId!,
+        providerTurnId: null,
+        rootNodeId: sourceRun.rootNodeId!,
+        reason: "initial",
+        status: "completed",
+        startedAt: sourceRun.startedAt,
+        completedAt: sourceRun.completedAt,
+      },
+    ],
+    providerTurns: [
+      {
+        id: "pturn-recent" as never,
+        providerThreadId: sourceRun.providerThreadId!,
+        nodeId: NODE,
+        runAttemptId: sourceRun.activeAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "completed",
+        startedAt: at(100),
+        completedAt: at(120),
+        turnTokenUsage: {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 100,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 2000,
+        },
+        tokenUsage: {
+          usedTokens: 2100,
+          outputTokens: 2000,
+          updatedAt: DateTime.formatIso(at(120)),
+        },
+      },
+    ],
+  };
+  const recentDetails = buildOutputRateDetails({
+    projection: recentProjection,
+    runId: recentOnlyRun.id,
+    nowMs: BASE_MS + 155_000,
+    environmentId: "env-recent-source",
+    m,
+  });
+  expect(recentDetails.modelOutput).not.toBeNull();
+  expect(recentDetails.isLive).toBe(false);
+  expect(recentDetails.isStreaming).toBe(false);
+  expect(recentDetails.modelOutputCaption).toBe("Decode time (excludes tools, waits & TTFT)");
+});
+
+it("computes heroBarPercent from modelOutput.value for >=1000 rates and never truncates at the comma", () => {
+  const { projection, current } = streamingFixture({ outputTokens: 2469, decodeMs: 2000 });
+  const details = buildOutputRateDetails({
+    projection,
+    runId: current.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-large-rate",
+    m,
+  });
+  expect(details.modelOutput?.value).toBeCloseTo(1234.5, 5);
+  expect(details.modelOutput?.text).toContain("234");
+  const content = rateDetailContent({ details, m });
+  expect(content.heroNumericRate).toBeCloseTo(1234.5, 5);
+  expect(content.heroBarPercent).toBe(96);
+});
+
+it("keeps live hero fields and caption clean for running vs waiting, stalled and recent-only runs", () => {
+  const { projection, current } = streamingFixture();
+  const liveDetails = buildOutputRateDetails({
+    projection,
+    runId: current.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-caption-live",
+    m,
+  });
+  expect(liveDetails.isLive).toBe(true);
+  expect(liveDetails.isStreaming).toBe(true);
+  expect(liveDetails.modelOutputCaption).toBe("Live model output speed (excludes tools & waits)");
+
+  const stalledProjection = streamingFixture({ lastUpdateSeconds: 45 }).projection;
+  const modelLive = buildTaskPlanViewModel({
+    snapshot: deriveSessionTaskSnapshot(projection, BASE_MS + 50_000, {
+      retainCompletedPlan: true,
+      environmentId: "env-vm-live",
+    }),
+    nowMs: BASE_MS + 50_000,
+    m,
+  });
+  expect(modelLive.outputRateValue).not.toBeNull();
+  expect(modelLive.outputRateStreaming).toBe(true);
+  expect(modelLive.cardOutputRateStreaming).toBe(true);
+
+  const modelStalled = buildTaskPlanViewModel({
+    snapshot: deriveSessionTaskSnapshot(stalledProjection, BASE_MS + 230_001, {
+      retainCompletedPlan: true,
+      environmentId: "env-vm-stalled",
+    }),
+    nowMs: BASE_MS + 230_001,
+    m,
+  });
+  expect(modelStalled.outputRateStreaming).toBe(false);
+  expect(modelStalled.cardOutputRateStreaming).toBe(false);
+
+  const pausedProj = {
+    ...projection,
+    runtimeRequests: [request("approval-vm-pause", { status: "pending", kind: "permission" })],
+  };
+  const modelPaused = buildTaskPlanViewModel({
+    snapshot: deriveSessionTaskSnapshot(pausedProj, BASE_MS + 50_000, {
+      retainCompletedPlan: true,
+      environmentId: "env-vm-paused",
+    }),
+    nowMs: BASE_MS + 50_000,
+    m,
+  });
+  expect(modelPaused.outputRateStreaming).toBe(false);
+  expect(modelPaused.cardOutputRateStreaming).toBe(false);
+
+  const histProjection = streamingFixture();
+  const modelCardHist = buildTaskPlanViewModel({
+    snapshot: deriveSessionTaskSnapshot(histProjection.projection, BASE_MS + 50_000, {
+      retainCompletedPlan: true,
+      environmentId: "env-vm-hist",
+    }),
+    nowMs: BASE_MS + 50_000,
+    m,
+  });
+  expect(modelCardHist.cardOutputRateRunId).toBe(histProjection.current.id);
+
+  const settledHistRun = run({
+    id: RunId.make("run-vm-hist-settled"),
+    ordinal: 6,
+    activeAttemptId: RunAttemptId.make("attempt-vm-hist"),
+    rootNodeId: NodeId.make("node-vm-hist"),
+    providerThreadId: ProviderThreadId.make("pt-vm-hist"),
+    status: "completed",
+    startedAt: at(20),
+    workStartedAt: at(20),
+    completedAt: at(30),
+  });
+  const histOnlyProj: OrchestrationV2ThreadProjection = {
+    ...histProjection.projection,
+    runs: [settledHistRun, histProjection.current],
+    attempts: [
+      ...histProjection.projection.attempts,
+      {
+        id: settledHistRun.activeAttemptId!,
+        runId: settledHistRun.id,
+        attemptOrdinal: 1,
+        providerInstanceId: settledHistRun.providerInstanceId,
+        providerThreadId: settledHistRun.providerThreadId!,
+        providerTurnId: null,
+        rootNodeId: settledHistRun.rootNodeId!,
+        reason: "initial",
+        status: "completed",
+        startedAt: settledHistRun.startedAt,
+        completedAt: settledHistRun.completedAt,
+      },
+    ],
+  };
+  const modelHistoricalOnly = buildTaskPlanViewModel({
+    snapshot: deriveSessionTaskSnapshot(histOnlyProj, BASE_MS + 50_000, {
+      retainCompletedPlan: true,
+      environmentId: "env-vm-hist-only",
+    }),
+    nowMs: BASE_MS + 50_000,
+    m,
+  });
+  expect(modelHistoricalOnly.outputRateStreaming).toBe(true);
+  expect(modelHistoricalOnly.cardOutputRateStreaming).toBe(true);
+});
+
+it("reports cardOutputRateStreaming false when card run is an older settled run while latest streams", () => {
+  const { projection, current, settled } = streamingFixture();
+  const latestSnapshot = deriveSessionTaskSnapshot(projection, BASE_MS + 50_000, {
+    retainCompletedPlan: true,
+    environmentId: "env-card-binding",
+  });
+  expect(latestSnapshot.cardRun?.id).toBe(current.id);
+  expect(latestSnapshot.outputRateStreaming).toBe(true);
+  expect(latestSnapshot.cardOutputRateStreaming).toBe(true);
+
+  const planSnapshot = {
+    ...latestSnapshot,
+    cardRun: { id: settled.id, status: settled.status },
+    cardOutputRate: null,
+    cardOutputRateStreaming: deriveRunStreamingState({
+      projection,
+      run: settled,
+      nowMs: BASE_MS + 50_000,
+      outputRate: latestSnapshot.outputRate,
+    }),
+  };
+  expect(planSnapshot.cardRun?.id).not.toBe(current.id);
+  expect(planSnapshot.outputRateStreaming).toBe(true);
+  expect(planSnapshot.cardOutputRateStreaming).toBe(false);
+
+  const model = buildTaskPlanViewModel({ snapshot: planSnapshot, nowMs: BASE_MS + 50_000, m });
+  expect(model.outputRateStreaming).toBe(true);
+  expect(model.cardOutputRateStreaming).toBe(false);
+});
+
+it("never leaks Environment A's live estimate rate into Environment B's recent-only run", () => {
+  const sharedRunId = RunId.make("run-cross-env-shared");
+  const modelSelection = {
+    ...v2Projection.thread.modelSelection,
+    model: "cross-env-model-isolation",
+  };
+  const activeRun = run({
+    id: sharedRunId,
+    ordinal: 7,
+    activeAttemptId: RunAttemptId.make("attempt-cross-env-shared"),
+    rootNodeId: NodeId.make("node-cross-env-shared"),
+    providerThreadId: ProviderThreadId.make("pt-cross-env-shared"),
+    modelSelection,
+    startedAt: at(200),
+    workStartedAt: at(200),
+    requestedAt: at(200),
+  });
+
+  const envAProviderTurn = {
+    id: "pturn-env-a-stream" as never,
+    providerThreadId: activeRun.providerThreadId!,
+    nodeId: activeRun.rootNodeId!,
+    runAttemptId: activeRun.activeAttemptId,
+    nativeTurnRef: null,
+    ordinal: 1,
+    status: "running" as const,
+    startedAt: at(200),
+    completedAt: null,
+    tokenUsage: {
+      usedTokens: 2000,
+      outputTokens: 120,
+      updatedAt: DateTime.formatIso(at(205)),
+      liveDecode: { outputTokens: 120, decodeMs: 2000 },
+    },
+  };
+  const envAProjection: OrchestrationV2ThreadProjection = {
+    ...v2Projection,
+    runs: [activeRun],
+    runtimeRequests: [],
+    attempts: [
+      {
+        id: activeRun.activeAttemptId!,
+        runId: activeRun.id,
+        attemptOrdinal: 1,
+        providerInstanceId: activeRun.providerInstanceId,
+        providerThreadId: activeRun.providerThreadId!,
+        providerTurnId: null,
+        rootNodeId: activeRun.rootNodeId!,
+        reason: "initial",
+        status: "running",
+        startedAt: activeRun.startedAt,
+        completedAt: null,
+      },
+    ],
+    turnItems: [],
+    providerTurns: [envAProviderTurn],
+  };
+
+  const envARateDefaultScope = deriveSessionRunOutputRate(
+    envAProjection,
+    activeRun,
+    BASE_MS + 205_000,
+    undefined,
+  );
+  expect(envARateDefaultScope).not.toBeNull();
+  expect(envARateDefaultScope?.rate).toBeCloseTo(60, 5);
+  expect(envARateDefaultScope?.source).not.toBe("recent");
+  const envAExplicit = deriveSessionRunOutputRate(
+    envAProjection,
+    activeRun,
+    BASE_MS + 205_000,
+    "env-cross-A",
+  );
+  expect(envAExplicit?.source).not.toBe("recent");
+
+  const prevCompleted = run({
+    id: RunId.make("run-env-b-prev-completed"),
+    ordinal: 6,
+    activeAttemptId: RunAttemptId.make("attempt-env-b-prev"),
+    rootNodeId: NodeId.make("node-env-b-prev"),
+    providerThreadId: ProviderThreadId.make("pt-env-b-prev"),
+    modelSelection,
+    status: "completed",
+    startedAt: at(140),
+    workStartedAt: at(140),
+    requestedAt: at(140),
+    completedAt: at(160),
+  });
+  const envBActiveRun: OrchestrationV2Run = {
+    ...activeRun,
+    providerThreadId: ProviderThreadId.make("pt-env-b-active"),
+    activeAttemptId: RunAttemptId.make("attempt-env-b-active"),
+  };
+  const envBProjection: OrchestrationV2ThreadProjection = {
+    ...v2Projection,
+    runs: [prevCompleted, { ...envBActiveRun, id: sharedRunId }],
+    runtimeRequests: [],
+    attempts: [
+      {
+        id: prevCompleted.activeAttemptId!,
+        runId: prevCompleted.id,
+        attemptOrdinal: 1,
+        providerInstanceId: prevCompleted.providerInstanceId,
+        providerThreadId: prevCompleted.providerThreadId!,
+        providerTurnId: null,
+        rootNodeId: prevCompleted.rootNodeId!,
+        reason: "initial",
+        status: "completed",
+        startedAt: prevCompleted.startedAt,
+        completedAt: prevCompleted.completedAt,
+      },
+      {
+        id: envBActiveRun.activeAttemptId!,
+        runId: envBActiveRun.id,
+        attemptOrdinal: 1,
+        providerInstanceId: envBActiveRun.providerInstanceId,
+        providerThreadId: envBActiveRun.providerThreadId!,
+        providerTurnId: null,
+        rootNodeId: envBActiveRun.rootNodeId!,
+        reason: "initial",
+        status: "running",
+        startedAt: envBActiveRun.startedAt,
+        completedAt: null,
+      },
+    ],
+    turnItems: [],
+    providerTurns: [
+      {
+        id: "pturn-env-b-prev" as never,
+        providerThreadId: prevCompleted.providerThreadId!,
+        nodeId: prevCompleted.rootNodeId!,
+        runAttemptId: prevCompleted.activeAttemptId,
+        nativeTurnRef: null,
+        ordinal: 1,
+        status: "completed",
+        startedAt: at(140),
+        completedAt: at(160),
+        turnTokenUsage: {
+          usageScope: "main_agent",
+          usageStatus: "complete",
+          hasSubagents: false,
+          inputTokens: 200,
+          cachedInputTokens: 0,
+          cacheCreationTokens: 0,
+          outputTokens: 300,
+        },
+        tokenUsage: {
+          usedTokens: 500,
+          outputTokens: 300,
+          updatedAt: DateTime.formatIso(at(160)),
+        },
+      },
+    ],
+  };
+
+  const targetRun = envBProjection.runs[1]!;
+  const nowMs = BASE_MS + 205_000;
+  const envBOutputRate = deriveSessionRunOutputRate(
+    envBProjection,
+    targetRun,
+    nowMs,
+    "env-cross-B",
+  );
+  expect(envBOutputRate).not.toBeNull();
+  expect(envBOutputRate?.source).toBe("recent");
+  expect(envBOutputRate?.rate).toBeCloseTo(15, 5);
+
+  const envBDetails = buildOutputRateDetails({
+    projection: envBProjection,
+    runId: targetRun.id,
+    nowMs,
+    environmentId: "env-cross-B",
+    m,
+  });
+  expect(envBDetails.modelOutput?.value).toBeCloseTo(15, 5);
+  expect(envBDetails.isStreaming).toBe(false);
+  expect(envBDetails.isLive).toBe(false);
+  expect(envBDetails.isSettled).toBe(false);
+
+  const envBSnapshot = deriveSessionTaskSnapshot(envBProjection, nowMs, {
+    retainCompletedPlan: true,
+    environmentId: "env-cross-B",
+  });
+  expect(envBSnapshot.outputRate?.source).toBe("recent");
+  expect(envBSnapshot.outputRateStreaming).toBe(false);
+  expect(envBSnapshot.cardOutputRateStreaming).toBe(false);
+});
+
+it("exposes isSettled true only for terminal runs and false for active waiting runs", () => {
+  const { projection, current, settled } = streamingFixture();
+  const live = buildOutputRateDetails({
+    projection,
+    runId: current.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-settled-check",
+    m,
+  });
+  expect(live.isStreaming).toBe(true);
+  expect(live.isSettled).toBe(false);
+
+  const done = buildOutputRateDetails({
+    projection,
+    runId: settled.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-settled-check",
+    m,
+  });
+  expect(done.isSettled).toBe(true);
+  expect(done.isStreaming).toBe(false);
+
+  const paused = buildOutputRateDetails({
+    projection: {
+      ...projection,
+      runtimeRequests: [request("approval-badge-wait", { status: "pending", kind: "permission" })],
+    },
+    runId: current.id,
+    nowMs: BASE_MS + 50_000,
+    environmentId: "env-settled-check",
+    m,
+  });
+  expect(paused.isStreaming).toBe(false);
+  expect(paused.isSettled).toBe(false);
+  expect(paused.isLive).toBe(false);
 });

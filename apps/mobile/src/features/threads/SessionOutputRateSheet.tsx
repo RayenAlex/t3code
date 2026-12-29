@@ -3,6 +3,7 @@ import {
   buildOutputRateDetails,
   outputRateBlankText,
   outputRateTitle,
+  splitRateHeroText,
   type OutputRateDetails,
 } from "@t3tools/client-runtime/state/models";
 import type { OrchestrationV2ThreadProjection } from "@t3tools/contracts/orchestrationV2";
@@ -20,6 +21,7 @@ import { SheetHeader } from "../../components/ui/SheetHeader";
 import { cn } from "../../lib/cn";
 import { useTaskPlanSource, type OutputRateTarget } from "./SessionTaskPlanBar";
 import { useVisibleSecondClock } from "./use-visible-second-clock";
+import { RollingRateText } from "./IslandPlanVisuals";
 
 function RateMetricBox({
   title,
@@ -27,24 +29,49 @@ function RateMetricBox({
   caption,
   highlight,
   missingText,
+  isStreaming,
 }: {
   readonly title: string;
-  readonly value: { readonly text: string; readonly estimated: boolean } | null;
+  readonly value: {
+    readonly text: string;
+    readonly estimated: boolean;
+    readonly value: number;
+  } | null;
   readonly caption: string;
   readonly highlight: boolean;
   readonly missingText: string | null;
+  readonly isStreaming?: boolean;
 }) {
   return (
     <View className="min-w-0 flex-1 gap-0.5 rounded-lg bg-subtle px-2.5 py-2">
       <Text className="text-2xs font-t3-medium text-foreground">{title}</Text>
-      <Text
-        className={cn(
-          "font-mono text-[22px] font-t3-bold tabular-nums",
-          value !== null && highlight ? "text-adaptive-sky-600-400" : "text-foreground",
-        )}
-      >
-        {value === null ? outputRateBlankText(missingText) : value.text}
-      </Text>
+      {highlight && value !== null ? (
+        <View className="flex-row flex-wrap items-baseline gap-1">
+          <RollingRateText
+            value={value.value}
+            estimated={value.estimated}
+            animate={isStreaming ?? false}
+            rolling={isStreaming ?? false}
+            size={22}
+            lineHeight={30}
+            textClassName="text-adaptive-sky-600-400 font-t3-bold"
+          />
+          {splitRateHeroText(value.text).unit !== null ? (
+            <Text className="text-xs font-t3-semibold text-foreground-muted">
+              {splitRateHeroText(value.text).unit}
+            </Text>
+          ) : null}
+        </View>
+      ) : (
+        <Text
+          className={cn(
+            "font-mono text-[22px] font-t3-bold tabular-nums",
+            value !== null && highlight ? "text-adaptive-sky-600-400" : "text-foreground",
+          )}
+        >
+          {value === null ? outputRateBlankText(missingText) : value.text}
+        </Text>
+      )}
       <Text className="text-2xs leading-snug text-foreground-muted">{caption}</Text>
     </View>
   );
@@ -108,6 +135,7 @@ function OutputRateBody({
           value={details.modelOutput}
           caption={details.modelOutputCaption}
           highlight
+          isStreaming={details.isStreaming}
           missingText={details.missingText}
         />
         <RateMetricBox
