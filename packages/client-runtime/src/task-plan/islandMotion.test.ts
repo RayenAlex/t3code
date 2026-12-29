@@ -37,6 +37,7 @@ import {
   planApprovalDropGeometry,
   planIslandSheetGeometry,
   planRateMorphGeometry,
+  planRateMorphTransform,
   selectCurrentRunApproval,
   stepIslandOverlayBack,
   topIslandOverlayLayer,
@@ -163,6 +164,92 @@ it("keeps the rate surface symmetric side to side and aligned to the dock bottom
   });
   expect(closed.surfaceVisible).toBe(false);
   expect(closed.dockInteractive).toBe(true);
+});
+
+it("computes center-based composite transforms from dstRect that map back onto srcRect at p=0", () => {
+  const srcRect = { x: 210, y: 650, width: 144, height: 44 };
+  const dstRect = { x: 16, y: 86, width: 361, height: 654 };
+  const at0 = planRateMorphTransform({ srcRect, dstRect, progress: 0 });
+  const at05 = planRateMorphTransform({ srcRect, dstRect, progress: 0.5 });
+  const at1 = planRateMorphTransform({ srcRect, dstRect, progress: 1 });
+
+  const mappedRect = (t: {
+    translateX: number;
+    translateY: number;
+    scaleX: number;
+    scaleY: number;
+  }) => ({
+    x: dstRect.x + t.translateX + (dstRect.width - dstRect.width * t.scaleX) / 2,
+    y: dstRect.y + t.translateY + (dstRect.height - dstRect.height * t.scaleY) / 2,
+    width: dstRect.width * t.scaleX,
+    height: dstRect.height * t.scaleY,
+  });
+
+  const r0 = mappedRect(at0);
+  expect(r0.x).toBeCloseTo(srcRect.x, 8);
+  expect(r0.y).toBeCloseTo(srcRect.y, 8);
+  expect(r0.width).toBeCloseTo(srcRect.width, 8);
+  expect(r0.height).toBeCloseTo(srcRect.height, 8);
+
+  expect(at05.translateX).toBeCloseTo(at0.translateX * 0.5, 8);
+  expect(at05.translateY).toBeCloseTo(at0.translateY * 0.5, 8);
+  expect(at05.scaleX).toBeCloseTo((at0.scaleX + 1) / 2, 8);
+  expect(at05.scaleY).toBeCloseTo((at0.scaleY + 1) / 2, 8);
+  expect(Math.abs(at0.translateX)).toBeGreaterThan(Math.abs(at05.translateX));
+  expect(Math.abs(at05.translateX)).toBeGreaterThan(Math.abs(at1.translateX));
+  expect(Math.abs(at0.scaleX - 1)).toBeGreaterThan(Math.abs(at05.scaleX - 1));
+  expect(Math.abs(at05.scaleX - 1)).toBeGreaterThan(Math.abs(at1.scaleX - 1));
+
+  expect(at1).toMatchObject({
+    translateX: 0,
+    translateY: 0,
+    scaleX: 1,
+    scaleY: 1,
+  });
+  expect(at1.fromScaleX).toBeCloseTo(at0.scaleX, 8);
+  expect(at1.fromTranslateX).toBeCloseTo(at0.translateX, 8);
+
+  for (const progress of [0, 0.5, 1]) {
+    const geo = planRateMorphGeometry({
+      sheetWidth: 393,
+      sheetHeight: 780,
+      dockBottomInset: 40,
+      navHeight: 86,
+      anchorTop: 86,
+      dockButtonRect: srcRect,
+      progress,
+    });
+    const tr = planRateMorphTransform({ srcRect: geo.srcRect, dstRect: geo.dstRect, progress });
+    expect(geo.translateX).toBe(tr.translateX);
+    expect(geo.translateY).toBe(tr.translateY);
+    expect(geo.scaleX).toBe(tr.scaleX);
+    expect(geo.scaleY).toBe(tr.scaleY);
+  }
+
+  for (const degenerate of [
+    { srcRect: { x: 0, y: 0, width: 0, height: 0 }, dstRect: { x: 0, y: 0, width: 0, height: 0 } },
+    {
+      srcRect: { x: -10, y: -10, width: 0.4, height: 0.4 },
+      dstRect: { x: 0, y: 0, width: 0.5, height: 0.5 },
+    },
+    {
+      srcRect: { x: Number.NaN, y: 0, width: Number.POSITIVE_INFINITY, height: -20 },
+      dstRect: { x: Number.NaN, y: Number.NaN, width: -5, height: -5 },
+    },
+  ]) {
+    for (const progress of [-2, 0.3, 3]) {
+      const t = planRateMorphTransform({ ...degenerate, progress });
+      for (const v of Object.values(t)) {
+        expect(Number.isFinite(v)).toBe(true);
+      }
+      expect(t.scaleX).toBeGreaterThanOrEqual(0.05);
+      expect(t.scaleY).toBeGreaterThanOrEqual(0.05);
+      expect(t.scaleX).toBeLessThanOrEqual(1);
+      expect(t.scaleY).toBeLessThanOrEqual(1);
+    }
+  }
+  expect(planRateMorphTransform({ srcRect, dstRect, progress: -1 }).scaleX).toBe(at0.scaleX);
+  expect(planRateMorphTransform({ srcRect, dstRect, progress: 2 }).scaleX).toBe(1);
 });
 
 it("drops the sheet below the approval card and shows the pull handle only when dropped", () => {

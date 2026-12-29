@@ -286,3 +286,116 @@ export function rateHeroBarPercent(rate: number | null): number | null {
   if (rate === null || !Number.isFinite(rate)) return null;
   return Math.min(96, Math.max(4, (Math.max(0, rate) / RATE_HERO_FULL_SCALE) * 100));
 }
+
+export type RateTransitionPhase = "rest-closed" | "opening" | "rest-open" | "closing";
+
+export type RateTransitionTimerScheduler = {
+  readonly setTimeout: (callback: () => void, delayMs: number) => unknown;
+  readonly clearTimeout: (handle: unknown) => void;
+};
+
+export type RateTransitionMachine = {
+  readonly getPhase: () => RateTransitionPhase;
+  readonly subscribe: (listener: () => void) => () => void;
+  readonly sync: (open: boolean, reducedMotion: boolean, enterMsOverride?: number) => void;
+  readonly dispose: () => void;
+};
+
+/**
+ * Tracks rate-card enter/exit transition windows outside React so consumers can freeze rolling
+ * springs & JS streaming ticks until the compositor morph finishes (and resume them afterwards).
+ * `sync` is idempotent and safe to call on every commit.
+ */
+export function createRateTransitionMachine(input: {
+  readonly initialOpen: boolean;
+  readonly reducedMotion: boolean;
+  readonly enterMs?: number;
+  readonly exitMs?: number;
+  readonly scheduler: RateTransitionTimerScheduler;
+}): RateTransitionMachine {
+  const enterMs = input.enterMs ?? 420;
+  const exitMs = input.exitMs ?? 340;
+  let activeEnterMs = enterMs;
+  let open = input.initialOpen;
+  let reduced = input.reducedMotion;
+  let phase: RateTransitionPhase = reduced
+    ? open
+      ? "rest-open"
+      : "rest-closed"
+    : open
+      ? "opening"
+      : "rest-closed";
+  let timer: unknown = null;
+  const listeners = new Set<() => void>();
+
+  const clearTimer = () => {
+    if (timer !== null) {
+      input.scheduler.clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  const setPhase = (next: RateTransitionPhase) => {
+    if (phase === next) return;
+    phase = next;
+    for (const listener of listeners) listener();
+  };
+
+  const schedule = (ms: number, target: RateTransitionPhase) => {
+    clearTimer();
+    timer = input.scheduler.setTimeout(() => {
+      timer = null;
+      setPhase(target);
+    }, ms);
+  };
+
+  if (phase === "opening") schedule(enterMs, "rest-open");
+
+  const resumePendingTimer = () => {
+    if (timer !== null || reduced) return;
+    if (phase === "opening") schedule(activeEnterMs, "rest-open");
+    else if (phase === "closing") schedule(exitMs, "rest-closed");
+  };
+
+  return {
+    getPhase: () => phase,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      resumePendingTimer();
+      return () => {
+        listeners.delete(listener);
+        if (listeners.size === 0) clearTimer();
+      };
+    },
+    sync: (nextOpen, nextReduced, enterMsOverride) => {
+      if (nextOpen === open && nextReduced === reduced) {
+        if (listeners.size > 0) resumePendingTimer();
+        return;
+      }
+      const wasOpen = open;
+      open = nextOpen;
+      reduced = nextReduced;
+      clearTimer();
+      if (reduced) {
+        setPhase(open ? "rest-open" : "rest-closed");
+        return;
+      }
+      if (open) {
+        activeEnterMs = enterMsOverride ?? enterMs;
+        setPhase("opening");
+        schedule(activeEnterMs, "rest-open");
+        return;
+      }
+      if (wasOpen || phase === "rest-open" || phase === "opening") {
+        setPhase("closing");
+        schedule(exitMs, "rest-closed");
+      } else {
+        setPhase("rest-closed");
+      }
+    },
+    dispose: () => {
+      clearTimer();
+      listeners.clear();
+    },
+  };
+}

@@ -142,10 +142,60 @@ export function planIslandSheetTransform(input: {
   };
 }
 
+export type RateMorphTransform = {
+  readonly fromScaleX: number;
+  readonly fromScaleY: number;
+  readonly fromTranslateX: number;
+  readonly fromTranslateY: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
+  readonly translateX: number;
+  readonly translateY: number;
+};
+
+/**
+ * Center-based GPU affine transform from `dstRect` (fixed resting layout) back to `srcRect`.
+ * At progress 0 it maps dstRect onto srcRect; at progress 1 it is identity (translate 0, scale 1).
+ */
+export function planRateMorphTransform(input: {
+  readonly srcRect: IslandRect;
+  readonly dstRect: IslandRect;
+  readonly progress: number;
+}): RateMorphTransform {
+  "worklet";
+  const progress = clampUnit(input.progress);
+  const srcX = Number.isFinite(input.srcRect.x) ? input.srcRect.x : 0;
+  const srcY = Number.isFinite(input.srcRect.y) ? input.srcRect.y : 0;
+  const srcW = Number.isFinite(input.srcRect.width) ? Math.max(0, input.srcRect.width) : 0;
+  const srcH = Number.isFinite(input.srcRect.height) ? Math.max(0, input.srcRect.height) : 0;
+  const dstX = Number.isFinite(input.dstRect.x) ? input.dstRect.x : 0;
+  const dstY = Number.isFinite(input.dstRect.y) ? input.dstRect.y : 0;
+  const dstW = Number.isFinite(input.dstRect.width) ? Math.max(0, input.dstRect.width) : 0;
+  const dstH = Number.isFinite(input.dstRect.height) ? Math.max(0, input.dstRect.height) : 0;
+  const fromScaleX = Math.max(0.05, srcW / Math.max(1, dstW));
+  const fromScaleY = Math.max(0.05, srcH / Math.max(1, dstH));
+  const fromTranslateX = srcX + srcW / 2 - (dstX + dstW / 2);
+  const fromTranslateY = srcY + srcH / 2 - (dstY + dstH / 2);
+  return {
+    fromScaleX,
+    fromScaleY,
+    fromTranslateX,
+    fromTranslateY,
+    scaleX: lerp(fromScaleX, 1, progress),
+    scaleY: lerp(fromScaleY, 1, progress),
+    translateX: lerp(fromTranslateX, 0, progress),
+    translateY: lerp(fromTranslateY, 0, progress),
+  };
+}
+
 export type RateMorphGeometry = {
   readonly srcRect: IslandRect;
   readonly dstRect: IslandRect;
   readonly rect: IslandRect;
+  readonly translateX: number;
+  readonly translateY: number;
+  readonly scaleX: number;
+  readonly scaleY: number;
   readonly radius: number;
   readonly tintOpacity: number;
   readonly glassOpacity: number;
@@ -215,10 +265,15 @@ export function planRateMorphGeometry(input: {
     height: Math.min(bottomLimit - dstTop, dstHeight),
   };
   const dockOpacity = clampUnit(1 - progress * 1.5);
+  const transform = planRateMorphTransform({ srcRect, dstRect, progress });
   return {
     srcRect,
     dstRect,
     rect: interpolateIslandRect(srcRect, dstRect, progress),
+    translateX: transform.translateX,
+    translateY: transform.translateY,
+    scaleX: transform.scaleX,
+    scaleY: transform.scaleY,
     radius: lerp(22, 28, progress),
     tintOpacity: clampUnit(1 - progress * 2.2),
     glassOpacity: clampUnit(progress * 1.6),

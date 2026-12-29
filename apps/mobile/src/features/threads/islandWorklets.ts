@@ -73,13 +73,23 @@ export function islandRateMorphWorklet(
     Math.max(preferredMinHeight, bottomLimit - dstTop),
   );
 
+  const dstLeft = 16;
+  const dstWidth = Math.max(0, w - 32);
+  const fromScaleX = Math.max(0.05, fromW / Math.max(1, dstWidth));
+  const fromScaleY = Math.max(0.05, fromH / Math.max(1, dstHeight));
+  const fromTranslateX = fromX + fromW / 2 - (dstLeft + dstWidth / 2);
+  const fromTranslateY = fromY + fromH / 2 - (dstTop + dstHeight / 2);
+
   const dockOpacity = clampUnit(1 - p * 1.5);
   return {
-    left: lerp(fromX, 16, p),
-    top: lerp(fromY, dstTop, p),
-    width: lerp(fromW, Math.max(0, w - 32), p),
-    height: lerp(fromH, Math.max(0, dstHeight), p),
-    radius: lerp(22, 28, p),
+    dstLeft,
+    dstTop,
+    dstWidth,
+    dstHeight,
+    translateX: lerp(fromTranslateX, 0, p),
+    translateY: lerp(fromTranslateY, 0, p),
+    scaleX: lerp(fromScaleX, 1, p),
+    scaleY: lerp(fromScaleY, 1, p),
     tintOpacity: clampUnit(1 - p * 2.2),
     glassOpacity: clampUnit(p * 1.6),
     innerOpacity: clampUnit((p - 0.45) / 0.55),

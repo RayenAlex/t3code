@@ -14,7 +14,15 @@ import {
   type TaskPlanViewModel,
 } from "@t3tools/client-runtime/state/models";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Image, Text, View, type FontAsset, type ViewRef } from "nitro-ui-renderer";
+import {
+  AnimationCurve,
+  Image,
+  Text,
+  View,
+  type Animator,
+  type FontAsset,
+  type ViewRef,
+} from "nitro-ui-renderer";
 import { ImageLoader } from "nitro-ui-renderer/hybrids";
 
 import { useAppearanceTypography } from "../../ui/fonts.ts";
@@ -498,90 +506,81 @@ function buildReelRows(digits: readonly string[]): readonly ReelRow[] {
   ];
 }
 
-function easeRateReel(t: number): number {
-  const [x1, y1, x2, y2] = [0.22, 1, 0.36, 1];
-  const x = Math.min(1, Math.max(0, t));
-  let lo = 0;
-  let hi = 1;
-  let guess = x;
-  for (let i = 0; i < 18; i++) {
-    const cx =
-      3 * x1 * (1 - guess) * (1 - guess) * guess +
-      3 * x2 * (1 - guess) * guess * guess +
-      guess * guess * guess;
-    if (Math.abs(cx - x) < 1e-4) break;
-    if (cx < x) lo = guess;
-    else hi = guess;
-    guess = (lo + hi) / 2;
-  }
-  return (
-    3 * y1 * (1 - guess) * (1 - guess) * guess +
-    3 * y2 * (1 - guess) * guess * guess +
-    guess * guess * guess
-  );
-}
-
 type NitroReelTrack = {
   digit: number;
-  wasRolling: boolean;
   mounted: boolean;
+  rolling: boolean;
   index: number;
-  from: number;
-  to: number;
-  startMs: number;
-  raf: number | null;
   lineHeight: number;
   column: ViewRef | null;
+  animator: Animator | null;
+  resetTimer: ReturnType<typeof setTimeout> | null;
+  gen: number;
 };
 
-function syncNitroReel(
-  track: NitroReelTrack,
-  digit: number,
-  animate: boolean,
-  isFirstAttach: boolean,
-) {
-  const lineHeight = track.lineHeight;
-  const stopFrame = () => {
-    if (track.raf !== null) {
-      cancelAnimationFrame(track.raf);
-      track.raf = null;
+function stopNitroReel(track: NitroReelTrack) {
+  if (track.animator !== null) {
+    try {
+      track.animator.stopAnimation(true);
+    } catch {
+      void 0;
     }
-  };
+    track.animator = null;
+  }
+  if (track.resetTimer !== null) {
+    clearTimeout(track.resetTimer);
+    track.resetTimer = null;
+  }
+}
 
-  if (isFirstAttach || !animate || isReduceMotionEnabled()) {
-    stopFrame();
+function syncNitroReel(track: NitroReelTrack, digit: number, animate: boolean) {
+  const lineHeight = track.lineHeight;
+  const firstSync = !track.mounted;
+  track.mounted = true;
+  if (firstSync || !animate || isReduceMotionEnabled()) {
+    stopNitroReel(track);
+    track.rolling = false;
     track.digit = digit;
-    track.wasRolling = false;
     track.index = digit + 1;
     track.column?.setTranslation(0, -track.index * lineHeight, 0);
     return;
   }
 
-  if (track.digit === digit && track.raf !== null) return;
-  if (track.digit === digit && Math.abs(track.index - (digit + 1)) < 0.01) {
-    track.index = digit + 1;
-    track.column?.setTranslation(0, -track.index * lineHeight, 0);
-    return;
-  }
+  if (track.digit === digit && track.rolling) return;
 
   const target = nextRateReelIndex(track.index, digit);
   const home = rateReelResetHomeIndex(target);
   track.digit = digit;
-  track.wasRolling = true;
-  stopFrame();
-  track.from = track.index;
-  track.to = target;
-  track.startMs = Date.now();
-  const tick = () => {
-    track.raf = null;
-    const t = Math.min(1, (Date.now() - track.startMs) / RATE_ROLL_MS);
-    const position =
-      t >= 1 && home !== null ? home : track.from + (track.to - track.from) * easeRateReel(t);
-    track.index = position;
-    track.column?.setTranslation(0, -position * lineHeight, 0);
-    if (t < 1) track.raf = requestAnimationFrame(tick);
-  };
-  track.raf = requestAnimationFrame(tick);
+  track.index = target;
+  track.rolling = true;
+  stopNitroReel(track);
+
+  const column = track.column;
+  if (column !== null) {
+    const animator = column.animate(RATE_ROLL_MS / 1000, AnimationCurve.EaseOut, () => {
+      column.setTranslation(0, -target * lineHeight, 0);
+    });
+    animator.startAnimation();
+    track.animator = animator;
+  }
+
+  const gen = track.gen + 1;
+  track.gen = gen;
+  track.resetTimer = setTimeout(() => {
+    if (track.gen !== gen) return;
+    track.resetTimer = null;
+    track.rolling = false;
+    if (track.animator !== null) {
+      try {
+        track.animator.stopAnimation(true);
+      } catch {
+        void 0;
+      }
+    }
+    const settled = home ?? track.index;
+    track.index = settled;
+    track.column?.setTranslation(0, -settled * track.lineHeight, 0);
+  }, RATE_ROLL_MS + 30);
 }
 
 function NitroDigitReel(props: {
@@ -597,49 +596,68 @@ function NitroDigitReel(props: {
   if (trackRef.current === null) {
     trackRef.current = {
       digit: props.digit,
-      wasRolling: props.animate,
       mounted: false,
+      rolling: false,
       index: props.digit + 1,
-      from: props.digit + 1,
-      to: props.digit + 1,
-      startMs: 0,
-      raf: null,
       lineHeight: props.lineHeight,
       column: null,
+      animator: null,
+      resetTimer: null,
+      gen: 0,
     };
   }
 
-  const reelRows = useMemo(() => buildReelRows(getLocaleDigits()), []);
+  const localeDigits = useMemo(() => getLocaleDigits(), []);
+  const reelRows = useMemo(() => buildReelRows(localeDigits), [localeDigits]);
+  const widestDigit = localeDigits[8] ?? "8";
 
   useEffect(() => {
     const track = trackRef.current!;
-    return () => {
-      if (track.raf !== null) {
-        cancelAnimationFrame(track.raf);
-        track.raf = null;
-      }
-    };
+    track.lineHeight = props.lineHeight;
+    syncNitroReel(track, props.digit, props.animate);
+  }, [props.digit, props.animate, props.lineHeight]);
+
+  useEffect(() => {
+    const track = trackRef.current!;
+    return () => stopNitroReel(track);
   }, []);
 
   return (
     <View
       layout={{
-        width: Math.ceil(props.size * 0.64),
+        minWidth: Math.ceil(props.size * 0.72),
         height: props.lineHeight,
         overflow: "hidden",
         flexShrink: 0,
+        paddingLeft: 1,
+        paddingRight: 1,
       }}
+      isUserInteractionEnabled={false}
     >
       <View
+        isUserInteractionEnabled={false}
+        layout={{ alignItems: "center", height: props.lineHeight }}
+        style={{ opacity: 0 }}
+      >
+        <Text
+          fontSize={props.size}
+          lineHeight={props.lineHeight}
+          fontWeight={props.weight}
+          textAlign="center"
+          numberOfLines={1}
+          ellipsizeMode="clip"
+          iosRenderer="core-text"
+          layout={{ flexShrink: 0 }}
+          {...(props.font !== undefined ? { font: props.font } : {})}
+        >
+          {widestDigit}
+        </Text>
+      </View>
+      <View
         ref={(view: ViewRef | null) => {
-          const track = trackRef.current!;
-          track.lineHeight = props.lineHeight;
-          track.column = view;
-          if (view === null) return;
-          syncNitroReel(track, props.digit, props.animate, !track.mounted);
-          track.mounted = true;
-          view.setTranslation(0, -track.index * track.lineHeight, 0);
+          trackRef.current!.column = view;
         }}
+        isUserInteractionEnabled={false}
         layout={{ position: "absolute", top: 0, left: 0, right: 0 }}
       >
         {reelRows.map((row) => (
@@ -651,6 +669,8 @@ function NitroDigitReel(props: {
             color={props.color}
             textAlign="center"
             numberOfLines={1}
+            ellipsizeMode="clip"
+            iosRenderer="core-text"
             layout={{ height: props.lineHeight, width: "100%" }}
             {...(props.font !== undefined ? { font: props.font } : {})}
           >
@@ -804,20 +824,14 @@ function IslandRollingValueOnly(
   const [store] = useState(() => createNitroRollingStore(initialText));
   const displayText = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const animate = props.animate !== false && !isReduceMotionEnabled();
+  const estimated = props.estimated ?? false;
+
+  useEffect(() => {
+    store.setInput({ value: initialValue, estimated, text: undefined, animate });
+  }, [store, initialValue, estimated, animate]);
 
   return (
-    <View
-      ref={(node: ViewRef | null) => {
-        if (node === null) return;
-        store.setInput({
-          value: initialValue,
-          estimated: props.estimated ?? false,
-          text: undefined,
-          animate,
-        });
-      }}
-      layout={{ flexShrink: 0, height: props.lineHeight }}
-    >
+    <View layout={{ flexShrink: 0, height: props.lineHeight }}>
       <NitroRateSlots
         text={displayText}
         size={props.size}
@@ -835,70 +849,92 @@ export function IslandRateHeroBar(props: {
   readonly percent: number | null;
   readonly animate?: boolean;
 }) {
-  const [store] = useState(() => {
-    let percent = props.percent ?? 0;
-    let lastTarget: number | null | undefined;
-    const listeners = new Set<() => void>();
-    const spring = createRateSpringController({
-      scheduleFrame: (cb) => requestAnimationFrame(cb),
-      cancelFrame: (handle) => cancelAnimationFrame(handle as number),
-      now: () => Date.now(),
-      isReducedMotion: () => isReduceMotionEnabled(),
-    });
-    const emit = (next: number) => {
-      const rounded = Math.round(next * 10) / 10;
-      if (rounded === percent) return;
-      percent = rounded;
-      for (const cb of listeners) cb();
-    };
-    return {
-      subscribe: (cb: () => void) => {
-        listeners.add(cb);
-        return () => {
-          listeners.delete(cb);
-          if (listeners.size === 0) spring.pause();
-        };
-      },
-      getSnapshot: () => percent,
-      set: (target: number | null, animate: boolean) => {
-        if (target === null) {
-          lastTarget = null;
-          spring.pause();
-          emit(0);
-          return;
-        }
-        if (!animate || isReduceMotionEnabled()) {
-          lastTarget = target;
-          spring.setTarget(target, (next) => emit(next ?? 0), true);
-          emit(target);
-          return;
-        }
-        if (lastTarget === target && (spring.isAnimating() || Math.abs(percent - target) < 0.2)) {
-          return;
-        }
-        lastTarget = target;
-        spring.setTarget(target, (next) => {
-          if (next !== null) emit(next);
-        });
-        if (!spring.isAnimating()) emit(target);
-      },
-    };
+  const trackRef = useRef<ViewRef | null>(null);
+  const fillRef = useRef<ViewRef | null>(null);
+  const stateRef = useRef<{ animator: Animator | null; trackWidth: number }>({
+    animator: null,
+    trackWidth: 0,
   });
-  const percent = useSyncExternalStore(store.subscribe, store.getSnapshot);
+
+  const percent = props.percent;
   const animate = props.animate !== false;
+
+  useEffect(() => {
+    const state = stateRef.current;
+    if (state.animator !== null) {
+      try {
+        state.animator.stopAnimation(true);
+      } catch {
+        void 0;
+      }
+    }
+
+    const fraction = percent === null ? 0 : Math.min(1, Math.max(0, percent / 100));
+    let raf = 0;
+    const measure = () => {
+      const measured = trackRef.current?.getFrame().width ?? 0;
+      if (measured > 0) state.trackWidth = measured;
+      return state.trackWidth;
+    };
+    const applyTransform = () => {
+      const fill = fillRef.current;
+      if (fill === null) return;
+      const trackWidth = measure();
+      fill.setScale(Math.max(0.0001, fraction), 1, 1);
+      fill.setTranslation((-trackWidth * (1 - fraction)) / 2, 0, 0);
+    };
+
+    if (!animate || isReduceMotionEnabled()) {
+      applyTransform();
+    } else {
+      measure();
+      const fill = fillRef.current;
+      if (fill !== null && state.trackWidth > 0) {
+        const animator = fill.animate(0.24, AnimationCurve.EaseOut, applyTransform);
+        state.animator = animator;
+        animator.startAnimation();
+      } else {
+        applyTransform();
+      }
+    }
+
+    if (state.trackWidth <= 0) {
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        applyTransform();
+      });
+    }
+
+    return () => {
+      if (raf !== 0) cancelAnimationFrame(raf);
+    };
+  }, [percent, animate]);
+
+  useEffect(() => {
+    const state = stateRef.current;
+    return () => {
+      if (state.animator !== null) {
+        try {
+          state.animator.stopAnimation(true);
+        } catch {
+          void 0;
+        }
+      }
+    };
+  }, []);
 
   return (
     <View
-      ref={(node: ViewRef | null) => {
-        if (node === null) return;
-        store.set(props.percent, animate);
-      }}
+      ref={trackRef}
       layout={{ marginTop: 12, height: 7, overflow: "hidden" }}
       style={{ background: "rgba(255,255,255,0.75)", cornerRadius: 4 }}
     >
       <View
-        layout={{ width: `${percent}%`, height: "100%" }}
-        style={{ background: "#2f6bff", cornerRadius: 4 }}
+        ref={(view: ViewRef | null) => {
+          fillRef.current = view;
+        }}
+        layout={{ width: "100%", height: "100%" }}
+        style={{ background: "#2f6bff", cornerRadius: 4, scaleX: 0.0001 }}
       />
     </View>
   );
