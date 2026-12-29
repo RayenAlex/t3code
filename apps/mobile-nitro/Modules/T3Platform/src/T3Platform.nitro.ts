@@ -297,29 +297,30 @@ export declare class T3Platform extends HybridObject {
   openAndroidLiveUpdateSettings(): boolean;
 
   /**
-   * JSON `{ enabled, phase, deviceId, endpoint, secret, distributor, error, revision, lastReceivedAt }`
-   * of this device's UnifiedPush registration; `phase: "unsupported"` where none can run.
+   * Versioned JSON snapshot (`version: 2`) of this device's per-server UnifiedPush registrations;
+   * `error: "unsupported"` where none can run.
    */
   getUnifiedPushState(): Promise<string>;
 
   /**
-   * Stores the target and asks `distributorPackage` (or an installed one) for an endpoint. Resolves
-   * the state at once; the endpoint arrives later through {@linkcode setUnifiedPushStateListener}.
+   * Reconciles active UnifiedPush registrations against `environmentIdsJson` (JSON string array).
+   * Resolves the updated v2 snapshot; endpoints arrive later through {@linkcode setUnifiedPushStateListener}.
    */
-  enableUnifiedPush(
+  configureUnifiedPush(
     scheme: string,
-    environmentId: string,
+    enabled: boolean,
     distributorPackage: string,
+    environmentIdsJson: string,
   ): Promise<string>;
 
-  /** Stops receiving on this device at once; resolves the state. */
-  disableUnifiedPush(): Promise<string>;
-
-  /** Enables or clears the ongoing card without changing alert registration. */
+  /** Enables or clears the aggregated ongoing card without changing alert registrations. */
   setUnifiedPushLiveUpdates(enabled: boolean): Promise<string>;
 
-  /** Asks the distributor for an endpoint again, when enabled; resolves the state. */
-  refreshUnifiedPush(): Promise<string>;
+  /** Asks the distributor for an endpoint again for `environmentId`'s existing instance. */
+  refreshUnifiedPush(environmentId: string): Promise<string>;
+
+  /** Updates short human-readable server labels (JSON object) for merged Live Update cards. */
+  setUnifiedPushEnvironmentLabels(labelsJson: string): Promise<string>;
 
   /** Package names of the installed UnifiedPush distributors. */
   getUnifiedPushDistributors(): Promise<string[]>;

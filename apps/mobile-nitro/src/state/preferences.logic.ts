@@ -10,6 +10,10 @@ import {
   PullRequestSavedView,
 } from "@t3tools/client-runtime/pull-request-list";
 import { SavedViewIdentity } from "@t3tools/client-runtime/saved-views";
+import {
+  hasV2UnifiedPushPreferences,
+  migrateUnifiedPushPreferences,
+} from "@t3tools/client-runtime/state/server";
 import { readSearchQueryHistory } from "@t3tools/client-runtime/search-query-history";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts/baseSchemas";
 import { IssueInvolvement, IssueListSort, IssueListState } from "@t3tools/contracts/issue";
@@ -233,10 +237,11 @@ const ThreadProjectRef = Schema.Struct({
 });
 export type ThreadProjectRef = typeof ThreadProjectRef.Type;
 
-const UnifiedPushBinding = Schema.Struct({
+const UnifiedPushBindingSchema = Schema.Struct({
   environmentId: EnvironmentId,
   deviceId: Schema.String,
 });
+const isUnifiedPushBinding = Schema.is(UnifiedPushBindingSchema);
 
 const NavigationTabSchema = Schema.Literals(NAVIGATION_TAB_ORDER);
 
@@ -322,10 +327,14 @@ const Preferences = Schema.Struct({
   openThreadsAtLastUserMessage: Schema.Boolean,
   /** Fill usage limit bars from 0% to 100% used instead of draining remaining allowance. */
   usageLimitsShowUsed: Schema.Boolean,
-  /** The environment whose agents alert this phone through UnifiedPush; `null` until one is chosen. */
-  unifiedPushEnvironmentId: Schema.NullOr(EnvironmentId),
-  /** The UnifiedPush registration last synced to a server; the endpoint and secret stay native. */
-  unifiedPushBinding: Schema.NullOr(UnifiedPushBinding),
+  /** Environments opted into UnifiedPush on this phone. Preserved while the master switch is off. */
+  unifiedPushEnvironmentIds: Schema.Array(EnvironmentId),
+  /** Server registrations last confirmed or in-flight. Endpoints and secrets stay native. */
+  unifiedPushBindings: Schema.Array(UnifiedPushBindingSchema),
+  /** Removed or superseded registrations awaiting remote unregister once reachable. */
+  unifiedPushPendingUnregisters: Schema.Array(UnifiedPushBindingSchema),
+  /** True while v2 preferences were decoded from legacy single-server fields and await startup reconcile. */
+  unifiedPushNeedsLegacyReconcile: Schema.optionalKey(Schema.Boolean),
 });
 export type Preferences = typeof Preferences.Type;
 
@@ -389,8 +398,9 @@ export const DEFAULT_PREFERENCES: Preferences = {
   resizeImageAttachments: true,
   openThreadsAtLastUserMessage: false,
   usageLimitsShowUsed: false,
-  unifiedPushEnvironmentId: null,
-  unifiedPushBinding: null,
+  unifiedPushEnvironmentIds: [],
+  unifiedPushBindings: [],
+  unifiedPushPendingUnregisters: [],
 };
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
@@ -670,16 +680,56 @@ export function decodePreferences(raw: string | undefined): Preferences {
       record.usageLimitsShowUsed,
       DEFAULT_PREFERENCES.usageLimitsShowUsed,
     ),
-    unifiedPushEnvironmentId: nullableFieldOr(
-      EnvironmentId,
-      record.unifiedPushEnvironmentId,
-      DEFAULT_PREFERENCES.unifiedPushEnvironmentId,
-    ),
-    unifiedPushBinding: nullableFieldOr(
-      UnifiedPushBinding,
-      record.unifiedPushBinding,
-      DEFAULT_PREFERENCES.unifiedPushBinding,
-    ),
+    ...(() => {
+      const hasV2 = hasV2UnifiedPushPreferences(record as Record<string, unknown>);
+      const legacyEnvironmentId = nullableFieldOr(
+        EnvironmentId,
+        record.unifiedPushEnvironmentId,
+        null,
+      );
+      const legacyBinding = nullableFieldOr(
+        UnifiedPushBindingSchema,
+        record.unifiedPushBinding,
+        null,
+      );
+      const migrated = migrateUnifiedPushPreferences({
+        unifiedPushEnvironmentId: legacyEnvironmentId,
+        unifiedPushBinding: legacyBinding,
+        ...(Array.isArray(record.unifiedPushEnvironmentIds)
+          ? {
+              unifiedPushEnvironmentIds: record.unifiedPushEnvironmentIds.filter(
+                cachedSchemaIs(EnvironmentId),
+              ),
+            }
+          : {}),
+        ...(Array.isArray(record.unifiedPushBindings)
+          ? {
+              unifiedPushBindings: record.unifiedPushBindings.filter(isUnifiedPushBinding),
+            }
+          : {}),
+        ...(Array.isArray(record.unifiedPushPendingUnregisters)
+          ? {
+              unifiedPushPendingUnregisters:
+                record.unifiedPushPendingUnregisters.filter(isUnifiedPushBinding),
+            }
+          : {}),
+      });
+      const legacyReconcile =
+        record.unifiedPushNeedsLegacyReconcile === true ||
+        (!hasV2 && (legacyEnvironmentId !== null || legacyBinding !== null));
+      return {
+        unifiedPushEnvironmentIds: migrated.unifiedPushEnvironmentIds,
+        unifiedPushBindings: migrated.unifiedPushBindings,
+        unifiedPushPendingUnregisters: migrated.unifiedPushPendingUnregisters,
+        ...(legacyReconcile ? { unifiedPushNeedsLegacyReconcile: true } : {}),
+      } satisfies Pick<
+        Preferences,
+        | "unifiedPushEnvironmentIds"
+        | "unifiedPushBindings"
+        | "unifiedPushPendingUnregisters"
+        | "unifiedPushNeedsLegacyReconcile"
+      >;
+    })(),
   };
 }
 

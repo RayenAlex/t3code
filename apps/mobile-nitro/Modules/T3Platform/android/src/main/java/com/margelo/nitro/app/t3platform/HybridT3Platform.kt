@@ -601,23 +601,32 @@ class HybridT3Platform : HybridT3PlatformSpec() {
   override fun getUnifiedPushState(): Promise<String> =
     Promise.resolved(T3UnifiedPush.snapshot(AndroidHost.context.applicationContext))
 
-  override fun enableUnifiedPush(
+  override fun configureUnifiedPush(
     scheme: String,
-    environmentId: String,
+    enabled: Boolean,
     distributorPackage: String,
+    environmentIdsJson: String,
   ): Promise<String> =
     Promise.async {
-      T3UnifiedPush.enable(AndroidHost.context.applicationContext, scheme, environmentId, distributorPackage)
+      T3UnifiedPush.configure(
+        AndroidHost.context.applicationContext,
+        scheme,
+        enabled,
+        distributorPackage,
+        environmentIdsJson,
+      )
     }
-
-  override fun disableUnifiedPush(): Promise<String> =
-    Promise.async { T3UnifiedPush.disable(AndroidHost.context.applicationContext) }
 
   override fun setUnifiedPushLiveUpdates(enabled: Boolean): Promise<String> =
     Promise.async { T3UnifiedPush.setLiveUpdates(AndroidHost.context.applicationContext, enabled) }
 
-  override fun refreshUnifiedPush(): Promise<String> =
-    Promise.async { T3UnifiedPush.refresh(AndroidHost.context.applicationContext) }
+  override fun refreshUnifiedPush(environmentId: String): Promise<String> =
+    Promise.async { T3UnifiedPush.refresh(AndroidHost.context.applicationContext, environmentId) }
+
+  override fun setUnifiedPushEnvironmentLabels(labelsJson: String): Promise<String> =
+    Promise.async {
+      T3UnifiedPush.setEnvironmentLabels(AndroidHost.context.applicationContext, labelsJson)
+    }
 
   override fun getUnifiedPushDistributors(): Promise<Array<String>> =
     Promise.async { T3UnifiedPush.distributors(AndroidHost.context.applicationContext).toTypedArray() }

@@ -9,26 +9,31 @@ import {
 } from "@t3tools/client-runtime/state/runtime";
 import {
   decodeUnifiedPushNativeState,
-  type UnifiedPushBinding,
+  dedupeEnvironmentIds,
+  moveUnifiedPushBindingsToPending,
   type UnifiedPushNativeError,
   type UnifiedPushNativePhase,
-  type UnifiedPushNativeState,
+  type UnifiedPushNativeRegistrationV2,
+  type UnifiedPushNativeStateV2,
 } from "@t3tools/client-runtime/state/server";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { UnifiedPushStatus } from "@t3tools/contracts/rpc";
 import * as AsyncResult from "effect/reactivity/AsyncResult";
 import { useMemo, useState, useSyncExternalStore } from "react";
-import { AppState, Linking, Platform } from "react-native";
+import { AppState, Linking, Platform, Pressable, View } from "react-native";
 
+import { SymbolView } from "../../components/ui/AppSymbol";
+import { AppText } from "../../components/ui/AppText";
 import { ListChoiceRow } from "../../components/ui/ListChoiceRow";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
+import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
 import * as Dialog from "../../components/ui/Dialog";
 import { runtime } from "../../lib/runtime";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { connectedEnvironmentIdsAtom } from "../../state/presentation";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
-import { serverEnvironment } from "../../state/server";
+import { environmentServerConfigsAtom, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   useSavedEnvironmentLabels,
@@ -48,10 +53,11 @@ import {
 } from "../agent-awareness/unifiedPushRegistration";
 import {
   DELIVERY_ERROR,
-  selectUnifiedPushServer,
+  nextUnifiedPushEnvironmentIds,
   UNIFIED_PUSH_TEST_NOT_SENT_TITLE,
   unifiedPushTestOutcome,
 } from "./unifiedPushSettingsLogic";
+import { ProviderStatusDot } from "./components/ProviderStatusDot";
 import { SettingsRow } from "./components/SettingsRow";
 import { SettingsSection } from "./components/SettingsSection";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
@@ -59,7 +65,7 @@ import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 const PHASE_STATUS: Record<UnifiedPushNativePhase, string | Msg> = {
   disabled: msg`Off`,
   registering: msg`Waiting for the push app…`,
-  ready: msg`On`,
+  ready: msg`Ready`,
   temporarily_unavailable: msg`The push server is temporarily unavailable`,
   unregistered: msg`Unregistered by the push app`,
   error: msg`Needs attention`,
@@ -81,8 +87,12 @@ const NTFY_PACKAGE = "io.heckel.ntfy";
 const distributorLabel = (packageName: string) =>
   packageName === NTFY_PACKAGE ? "ntfy" : packageName;
 
+function timeOf(at: string | number): string {
+  return new Date(at).toLocaleString();
+}
+
 interface UnifiedPushSnapshot {
-  readonly native: UnifiedPushNativeState | null;
+  readonly native: UnifiedPushNativeStateV2 | null;
   readonly distributors: ReadonlyArray<string>;
 }
 
@@ -95,7 +105,6 @@ let stopForeground: (() => void) | null = null;
 
 async function refreshUnifiedPushSnapshot(bridge: NonNullable<typeof androidUnifiedPushBridge>) {
   const refresh = ++latestRefresh;
-  // Settled, not thrown: a failed read keeps the last snapshot for the next change to replace.
   const [state, installed] = await Promise.allSettled([bridge.getState(), bridge.distributors()]);
   if (
     refresh !== latestRefresh ||
@@ -123,9 +132,7 @@ function subscribeUnifiedPush(listener: () => void): () => void {
   const bridge = androidUnifiedPushBridge;
   if (bridge === null) return () => undefined;
   unifiedPushListeners.add(listener);
-  // One native subscription serves every mounted section; it ends with the last one.
   stopNative ??= bridge.subscribe(() => void refreshUnifiedPushSnapshot(bridge));
-  // A channel mute is only visible by reading, as after a visit to the system notification settings.
   stopForeground ??= (() => {
     let backgrounded = false;
     const subscription = AppState.addEventListener("change", (state) => {
@@ -146,8 +153,7 @@ function subscribeUnifiedPush(listener: () => void): () => void {
 
 const getUnifiedPushSnapshot = () => unifiedPushSnapshot;
 
-/** The server's delivery record for one registered device, read once per subscriber. */
-function createDeliveryStore(binding: UnifiedPushBinding) {
+function createDeliveryStore(environmentId: EnvironmentId, deviceId: string) {
   let status: UnifiedPushStatus | null = null;
   let pending = false;
   const listeners = new Set<() => void>();
@@ -158,7 +164,7 @@ function createDeliveryStore(binding: UnifiedPushBinding) {
       const result = await runAtomCommand(
         appAtomRegistry,
         serverEnvironment.unifiedPushStatus,
-        { environmentId: binding.environmentId, input: { deviceId: binding.deviceId } },
+        { environmentId, input: { deviceId } },
         { reportFailure: false },
       );
       status = AsyncResult.isSuccess(result) ? result.value : null;
@@ -188,19 +194,227 @@ export function UnifiedPushSettingsSection() {
   return <AndroidUnifiedPushSettingsSection />;
 }
 
+function ServerAccordionItem(props: {
+  readonly environmentId: EnvironmentId;
+  readonly label: string;
+  readonly selected: boolean;
+  readonly masterEnabled: boolean;
+  readonly liveUpdatesEnabled: boolean;
+  readonly online: boolean;
+  readonly registration: UnifiedPushNativeRegistrationV2 | null;
+  readonly hasBinding: boolean;
+  readonly hasPendingUnregister: boolean;
+  readonly syncFailure: unknown | null;
+  readonly syncedRevision: number | null;
+  readonly syncedDeviceId: string | null;
+  readonly expanded: boolean;
+  readonly working: boolean;
+  readonly testBusy: boolean;
+  readonly onToggleExpand: () => void;
+  readonly onToggleServer: (value: boolean) => void;
+  readonly onSendTest: (deviceId: string) => void;
+  readonly onReregister: () => void;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const config = useEnvironmentServerConfig(props.environmentId);
+  const serverSupportsLiveUpdates =
+    config?.environment.capabilities.unifiedPushLiveUpdates === true;
+  const permitted = useAtomValue(
+    serverEnvironment.unifiedPushRegister.permissionAtom(props.environmentId),
+  );
+  const reg = props.registration;
+  const activeHere = props.masterEnabled && props.selected;
+  const syncedHere =
+    activeHere &&
+    reg !== null &&
+    reg.phase === "ready" &&
+    props.syncedDeviceId === reg.deviceId &&
+    props.syncedRevision === reg.revision;
+
+  const delivery = useMemo(
+    () =>
+      props.expanded && syncedHere && props.online && permitted && reg !== null
+        ? createDeliveryStore(props.environmentId, reg.deviceId)
+        : null,
+    [props.expanded, syncedHere, props.online, permitted, props.environmentId, reg],
+  );
+  const subscribeDelivery = delivery?.subscribe ?? (() => () => undefined);
+  const readDelivery = delivery?.getSnapshot ?? (() => null);
+  const deliveryStatus = useSyncExternalStore(subscribeDelivery, readDelivery, () => null);
+
+  const badge = ((): {
+    readonly label: string;
+    readonly tone: "success" | "warning" | "danger" | "muted";
+  } => {
+    if (props.hasPendingUnregister && !activeHere) {
+      return { label: gt`Pending removal`, tone: "warning" };
+    }
+    if (!props.masterEnabled) {
+      return props.selected
+        ? { label: gt`Saved`, tone: "muted" }
+        : { label: gt`Off`, tone: "muted" };
+    }
+    if (!props.selected) return { label: gt`Off`, tone: "muted" };
+    if (
+      reg?.error != null ||
+      reg?.phase === "error" ||
+      reg?.phase === "unregistered" ||
+      props.syncFailure !== null
+    ) {
+      return { label: gt`Needs attention`, tone: "danger" };
+    }
+    if (!props.online) return { label: gt`Waiting to connect`, tone: "warning" };
+    if (!permitted) return { label: gt`Needs attention`, tone: "danger" };
+    if (reg === null || reg.phase === "registering" || !syncedHere) {
+      return { label: gt`Syncing…`, tone: "warning" };
+    }
+    if (props.liveUpdatesEnabled && !serverSupportsLiveUpdates) {
+      return { label: gt`Alerts only`, tone: "warning" };
+    }
+    return { label: gt`Registered`, tone: "success" };
+  })();
+
+  const subtitle = props.online
+    ? serverSupportsLiveUpdates
+      ? gt`Online · Live Updates`
+      : gt`Online · Alerts only`
+    : gt`Offline`;
+
+  const detailLines = [
+    reg !== null ? gt`Endpoint status: ${{ status: m(PHASE_STATUS[reg.phase]) }}.` : null,
+    reg?.error != null ? m(NATIVE_ERROR[reg.error]) : null,
+    props.syncFailure !== null
+      ? gt`Could not update the server: ${{ reason: errorDisplayMessage(props.syncFailure, m) ?? String(props.syncFailure) }}`
+      : null,
+    activeHere && !props.online
+      ? gt`The server is offline. The registration is sent once it is back.`
+      : null,
+    activeHere && props.online && !permitted
+      ? gt`This sign-in may not change the server's settings.`
+      : null,
+    props.hasPendingUnregister && !activeHere
+      ? gt`This device is removed from the server as soon as the server is back online.`
+      : null,
+    activeHere && props.liveUpdatesEnabled && props.online && !serverSupportsLiveUpdates
+      ? gt`The ${{ server: "Android" }} app needs a newer ${{ product: "T3 Code" }} server on this environment. Update the server to use it.`
+      : null,
+    deliveryStatus?.lastError != null
+      ? gt`Last delivery: ${{ reason: m(DELIVERY_ERROR[deliveryStatus.lastError]) }}`
+      : null,
+    deliveryStatus?.lastSuccessAt != null
+      ? gt`Last delivery time: ${{ time: timeOf(deliveryStatus.lastSuccessAt) }}.`
+      : null,
+    reg?.lastReceivedAt != null
+      ? gt`Last received: ${{ time: timeOf(reg.lastReceivedAt) }}.`
+      : null,
+    !activeHere && props.hasBinding && !props.hasPendingUnregister
+      ? gt`Waiting to remove this device from the server.`
+      : null,
+  ].filter((line): line is string => line !== null);
+
+  const badgeClass =
+    badge.tone === "success"
+      ? "text-foreground-secondary"
+      : badge.tone === "warning"
+        ? "text-warning-foreground"
+        : badge.tone === "danger"
+          ? "text-danger-foreground"
+          : "text-foreground-muted";
+
+  const canSendTest =
+    activeHere &&
+    reg !== null &&
+    reg.phase === "ready" &&
+    syncedHere &&
+    props.online &&
+    permitted &&
+    !props.working &&
+    !props.testBusy;
+
+  return (
+    <View>
+      <View className="flex-row items-center gap-3 px-4 py-3">
+        <Pressable
+          accessibilityRole="button"
+          className="flex-1 flex-row items-center gap-3"
+          onPress={props.onToggleExpand}
+        >
+          <ProviderStatusDot tone={badge.tone} />
+          <View className="flex-1 gap-0.5">
+            <View className="flex-row items-center gap-2">
+              <AppText
+                className="shrink text-base font-t3-medium text-foreground"
+                numberOfLines={1}
+              >
+                {props.label}
+              </AppText>
+              <AppText className={`text-xs font-t3-medium ${badgeClass}`} numberOfLines={1}>
+                {badge.label}
+              </AppText>
+            </View>
+            <AppText className="text-sm text-foreground-muted" numberOfLines={1}>
+              {subtitle}
+            </AppText>
+          </View>
+          <SymbolView
+            name={props.expanded ? "chevron.down" : "chevron.right"}
+            size={14}
+            tintColor="#888888"
+          />
+        </Pressable>
+        <ThemedSwitch
+          accessibilityLabel={props.label}
+          disabled={props.working}
+          value={activeHere}
+          onValueChange={props.onToggleServer}
+        />
+      </View>
+      {props.expanded ? (
+        <View className="bg-subtle">
+          {detailLines.length > 0 ? (
+            <View className="gap-1 px-4 pt-3 pb-1">
+              {detailLines.map((line) => (
+                <AppText key={line} className="text-sm text-foreground-secondary">
+                  {line}
+                </AppText>
+              ))}
+            </View>
+          ) : null}
+          <SettingsRow
+            icon="bell.badge"
+            label={gt`Send a test notification`}
+            disabled={!canSendTest}
+            onPress={() => {
+              if (reg !== null) props.onSendTest(reg.deviceId);
+            }}
+          />
+          <SettingsRow
+            icon="arrow.clockwise"
+            label={gt`Register again`}
+            disabled={!activeHere || props.working}
+            onPress={props.onReregister}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function AndroidUnifiedPushSettingsSection() {
   const gt = useGT();
   const m = useMessages();
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const connectedEnvironmentIds = useAtomValue(connectedEnvironmentIdsAtom);
+  const serverConfigs = useAtomValue(environmentServerConfigsAtom);
   const { savedConnectionsById } = useSavedRemoteConnections();
   const labels = useSavedEnvironmentLabels();
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const sendTest = useAtomCommand(serverEnvironment.unifiedPushTest);
   const [pickedDistributor, setPickedDistributor] = useState<string | null>(null);
-  const [choosingServer, setChoosingServer] = useState(false);
-  const [enableAfterChoice, setEnableAfterChoice] = useState(false);
-  const [busy, setBusy] = useState<"toggle" | "test" | null>(null);
+  const [choosingDistributor, setChoosingDistributor] = useState(false);
+  const [expandedEnvId, setExpandedEnvId] = useState<EnvironmentId | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const { native, distributors } = useSyncExternalStore(
     subscribeUnifiedPush,
     getUnifiedPushSnapshot,
@@ -215,77 +429,33 @@ function AndroidUnifiedPushSettingsSection() {
   const preferences = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value
     : undefined;
-  const targetEnvironmentId = preferences?.unifiedPushEnvironmentId ?? null;
-  const targetConfig = useEnvironmentServerConfig(targetEnvironmentId);
-  const serverSupportsLiveUpdates =
-    targetConfig?.environment.capabilities.unifiedPushLiveUpdates === true;
-  const binding = preferences?.unifiedPushBinding ?? null;
-  const targetOnline =
-    targetEnvironmentId !== null && connectedEnvironmentIds.includes(targetEnvironmentId);
-  const bindingOnline = binding !== null && connectedEnvironmentIds.includes(binding.environmentId);
-  const targetPermitted = useAtomValue(
-    serverEnvironment.unifiedPushRegister.permissionAtom(targetEnvironmentId),
-  );
-  const bindingPermitted = useAtomValue(
-    serverEnvironment.unifiedPushRegister.permissionAtom(binding?.environmentId ?? null),
-  );
-  const delivery = useMemo(
-    () => (bindingOnline && binding !== null ? createDeliveryStore(binding) : null),
-    [binding, bindingOnline],
-  );
-  const subscribeDelivery = delivery?.subscribe ?? (() => () => undefined);
-  const readDelivery = delivery?.getSnapshot ?? (() => null);
-  const deliveryStatus = useSyncExternalStore(subscribeDelivery, readDelivery, () => null);
-  const lastDeliveryError =
-    binding !== null && bindingOnline && deliveryStatus !== null ? deliveryStatus.lastError : null;
-
   const environmentOptions = [
     ...new Set<EnvironmentId>([
       ...Object.values(savedConnectionsById).map((connection) => connection.environmentId),
       ...connectedEnvironmentIds,
     ]),
   ];
-  const enabled = native?.enabled === true;
-  const unsupported = native?.phase === "unsupported";
+  const knownSet = new Set(environmentOptions);
+  const connectedSet = new Set(connectedEnvironmentIds);
+  const storedTargetIds = preferences?.unifiedPushEnvironmentIds ?? [];
+  const bindings = preferences?.unifiedPushBindings ?? [];
+  const pendingUnregisters = preferences?.unifiedPushPendingUnregisters ?? [];
+  const selectedIds = dedupeEnvironmentIds(storedTargetIds.filter((id) => knownSet.has(id)));
+  const selectedSet = new Set(selectedIds);
+  const orphanPending = pendingUnregisters.filter((item) => !knownSet.has(item.environmentId));
+
+  const masterEnabled = native?.enabled === true;
+  const unsupported = native?.error === "unsupported" && !masterEnabled;
   const liveUpdates = native?.liveUpdates === true;
   const distributor = pickedDistributor ?? native?.distributor ?? "";
-  // A registration still on the server for another environment, or for one switched off.
-  const removalPending =
-    binding !== null &&
-    ((native !== null && !enabled) || binding.environmentId !== targetEnvironmentId);
-  // The server confirmed this very native registration, so a test cannot ride an older one.
-  const registrationConfirmed =
-    binding !== null &&
-    binding.environmentId === targetEnvironmentId &&
-    syncStatus.syncedRevision === native?.revision;
-  // Nothing may start a second registration or removal while one is on its way.
   const working = busy !== null || syncStatus.pending;
-  const statusLine =
-    native === null
-      ? gt`Checking…`
-      : native.error !== null
-        ? m(NATIVE_ERROR[native.error])
-        : m(PHASE_STATUS[native.phase]);
-  const hints = [
-    removalPending && !bindingOnline
-      ? gt`This device is removed from the server as soon as the server is back online.`
-      : null,
-    removalPending && bindingOnline && !bindingPermitted
-      ? gt`This sign-in may not change the server's settings.`
-      : null,
-    enabled && targetEnvironmentId !== null && !targetOnline
-      ? gt`The server is offline. The registration is sent once it is back.`
-      : null,
-    enabled && targetOnline && !targetPermitted
-      ? gt`This sign-in may not change the server's settings.`
-      : null,
-    syncStatus.failure === null
-      ? null
-      : gt`Could not update the server: ${{ reason: errorDisplayMessage(syncStatus.failure, m) ?? String(syncStatus.failure) }}`,
-    lastDeliveryError == null
-      ? null
-      : gt`Last delivery: ${{ reason: m(DELIVERY_ERROR[lastDeliveryError]) }}`,
-  ].filter((line): line is string => line !== null);
+  const offlineSelectedCount = selectedIds.filter((id) => !connectedSet.has(id)).length;
+  const liveSupportedSelectedCount = selectedIds.filter(
+    (id) => serverConfigs.get(id)?.environment.capabilities.unifiedPushLiveUpdates === true,
+  ).length;
+  const regByEnv = new Map(
+    (native?.registrations ?? []).map((reg) => [reg.environmentId as EnvironmentId, reg]),
+  );
 
   const reportUnsaved = () =>
     Dialog.alert(
@@ -293,36 +463,55 @@ function AndroidUnifiedPushSettingsSection() {
       gt`It could not be updated on this device. Try again.`,
     );
 
-  const withBusy = async (slot: "toggle" | "test", action: () => Promise<void>) => {
+  const withBusy = async (slot: string, action: () => Promise<void>) => {
     setBusy(slot);
     try {
       await action();
     } catch {
-      // The registration is whatever native last reported; only the user needs telling.
       reportUnsaved();
     } finally {
       setBusy(null);
     }
   };
 
-  const enable = (environmentId: EnvironmentId, distributorPackage: string) =>
-    withBusy("toggle", async () => {
-      // A refusal is not a reason to stop: the registration then reports the missing permission.
+  const saveTargets = async (ids: ReadonlyArray<EnvironmentId>): Promise<boolean> =>
+    AsyncResult.isSuccess(
+      await savePreferences({
+        transform: () => ({ unifiedPushEnvironmentIds: dedupeEnvironmentIds(ids) }),
+      }),
+    );
+
+  const configureAndSync = async (
+    enabled: boolean,
+    distributorPackage: string,
+    targetIds: ReadonlyArray<EnvironmentId>,
+  ) => {
+    const bridge = androidUnifiedPushBridge;
+    if (bridge === null) return;
+    if (enabled) {
       await settleAsyncResult(() => runtime.runPromiseExit(requestAgentNotificationPermission));
-      await androidUnifiedPushBridge?.enable(environmentId, distributorPackage);
-      await requestUnifiedPushSync();
-    });
+    }
+    const raw = await bridge.configure(enabled, distributorPackage, targetIds);
+    const state = decodeUnifiedPushNativeState(raw);
+    if (state.error === "no_distributor") {
+      Dialog.alert(gt`No push app found`, m(NATIVE_ERROR.no_distributor));
+    }
+    await requestUnifiedPushSync();
+  };
 
-  // The choice must be on disk before anything follows it; a failed save leaves everything as it was.
-  const saveTarget = async (environmentId: EnvironmentId) =>
-    AsyncResult.isSuccess(await savePreferences({ unifiedPushEnvironmentId: environmentId }));
-
-  const handleEnabledChange = async (value: boolean) => {
+  const handleMasterChange = async (value: boolean) => {
     if (androidUnifiedPushBridge === null) return;
     if (!value) {
-      await withBusy("toggle", async () => {
-        await androidUnifiedPushBridge?.disable();
-        await requestUnifiedPushSync();
+      await withBusy("master", async () => {
+        // Keep unifiedPushEnvironmentIds so turning master back on restores the selection.
+        await savePreferences({
+          transform: (current) =>
+            moveUnifiedPushBindingsToPending(
+              current.unifiedPushBindings ?? [],
+              current.unifiedPushPendingUnregisters ?? [],
+            ),
+        });
+        await configureAndSync(false, "", []);
       });
       return;
     }
@@ -330,63 +519,111 @@ function AndroidUnifiedPushSettingsSection() {
       Dialog.alert(gt`No push app found`, m(NATIVE_ERROR.no_distributor));
       return;
     }
-    if (targetEnvironmentId !== null) {
-      await enable(targetEnvironmentId, distributor);
-      return;
-    }
     if (environmentOptions.length === 0) {
       Dialog.alert(gt`No server yet`, gt`Add a server before turning on UnifiedPush.`);
       return;
     }
-    const [onlyServer, ...otherServers] = environmentOptions;
-    if (onlyServer === undefined || otherServers.length > 0) {
-      setEnableAfterChoice(true);
-      setChoosingServer(true);
+    const targetIds =
+      selectedIds.length > 0
+        ? selectedIds
+        : environmentOptions.length === 1
+          ? [environmentOptions[0]!]
+          : [];
+    if (targetIds.length === 0) {
+      Dialog.alert(
+        gt`Choose a server`,
+        gt`Turn on one or more servers in the Servers section below.`,
+      );
       return;
     }
-    if (!(await selectUnifiedPushServer(onlyServer, { saveTarget }))) {
-      reportUnsaved();
-      return;
-    }
-    await enable(onlyServer, distributor);
+    await withBusy("master", async () => {
+      if (selectedIds.length === 0 && !(await saveTargets(targetIds))) {
+        reportUnsaved();
+        return;
+      }
+      if (environmentOptions.length === 1 && environmentOptions[0] !== undefined) {
+        setExpandedEnvId(environmentOptions[0]);
+      }
+      await configureAndSync(true, distributor, targetIds);
+    });
   };
 
-  const handleServerChange = async (environmentId: EnvironmentId) => {
-    // Turning on with no server chosen yet: native is off, so the sync alone would not start it.
-    const turningOn = enableAfterChoice;
-    const chosenDistributor = distributor;
-    setChoosingServer(false);
-    setEnableAfterChoice(false);
-    // While already on, the sync moves the registration to this server once it reads the choice.
-    if (!(await selectUnifiedPushServer(environmentId, { saveTarget }))) {
-      reportUnsaved();
-      return;
-    }
-    if (turningOn) await enable(environmentId, chosenDistributor);
-  };
-
-  const handleDistributorChange = async (packageName: string) => {
-    setPickedDistributor(packageName);
-    if (androidUnifiedPushBridge !== null && enabled && targetEnvironmentId !== null) {
-      await enable(targetEnvironmentId, packageName);
-    }
-  };
-
-  const handleRegisterAgain = () =>
-    withBusy("toggle", async () => {
-      await androidUnifiedPushBridge?.refresh();
-      await requestUnifiedPushSync({ force: true });
-      void delivery?.reload();
+  const handleServerToggle = (environmentId: EnvironmentId, value: boolean) =>
+    void withBusy(`toggle:${environmentId}`, async () => {
+      if (value && distributors.length === 0) {
+        Dialog.alert(gt`No push app found`, m(NATIVE_ERROR.no_distributor));
+        return;
+      }
+      const nextIds = nextUnifiedPushEnvironmentIds({
+        masterEnabled,
+        currentIds: selectedIds,
+        environmentId,
+        enabled: value,
+      });
+      const saved = await savePreferences({
+        transform: (current) => ({
+          unifiedPushEnvironmentIds: dedupeEnvironmentIds(nextIds),
+          ...(value
+            ? {}
+            : moveUnifiedPushBindingsToPending(
+                current.unifiedPushBindings ?? [],
+                current.unifiedPushPendingUnregisters ?? [],
+                new Set([environmentId]),
+              )),
+        }),
+      });
+      if (!AsyncResult.isSuccess(saved)) {
+        reportUnsaved();
+        return;
+      }
+      if (nextIds.length === 0) {
+        await configureAndSync(false, "", []);
+      } else {
+        await configureAndSync(true, distributor, nextIds);
+      }
     });
 
-  const handleSendTest = async () => {
-    if (binding === null || !registrationConfirmed) return;
-    setBusy("test");
+  const applyDistributorChange = async (packageName: string) => {
+    setChoosingDistributor(false);
+    setPickedDistributor(packageName);
+    if (!masterEnabled || selectedIds.length === 0) return;
+    await withBusy("distributor", async () => {
+      await configureAndSync(true, packageName, selectedIds);
+    });
+  };
+
+  const handleDistributorChange = (packageName: string) => {
+    if (packageName === distributor) {
+      setChoosingDistributor(false);
+      return;
+    }
+    if (masterEnabled && selectedIds.length > 0) {
+      void Dialog.confirm({
+        title: gt`Switch push app?`,
+        message: gt`Switching to ${{ app: distributorLabel(packageName) }} will re-register ${{ count: String(selectedIds.length) }} enabled server(s).`,
+        confirmText: gt`Switch`,
+        onConfirm: () => {
+          void applyDistributorChange(packageName);
+        },
+      });
+      return;
+    }
+    void applyDistributorChange(packageName);
+  };
+
+  const handleReregister = (environmentId: EnvironmentId) =>
+    void withBusy(`refresh:${environmentId}`, async () => {
+      await androidUnifiedPushBridge?.refresh(environmentId);
+      await requestUnifiedPushSync({ forceEnvironmentId: environmentId });
+    });
+
+  const handleSendTest = async (environmentId: EnvironmentId, deviceId: string) => {
+    setBusy(`test:${environmentId}`);
     let result: Awaited<ReturnType<typeof sendTest>> | null = null;
     try {
       result = await sendTest({
-        environmentId: binding.environmentId,
-        input: { deviceId: binding.deviceId },
+        environmentId,
+        input: { deviceId },
       });
     } finally {
       setBusy(null);
@@ -401,7 +638,6 @@ function AndroidUnifiedPushSettingsSection() {
       }
       return;
     }
-    void delivery?.reload();
     const outcome = unifiedPushTestOutcome(result.value);
     Dialog.alert(m(outcome.title), m(outcome.body));
   };
@@ -418,116 +654,169 @@ function AndroidUnifiedPushSettingsSection() {
     );
   }
 
+  const masterSubtitle = ((): string => {
+    if (native === null) return gt`Checking…`;
+    if (environmentOptions.length === 0) return gt`Add a server before turning on UnifiedPush.`;
+    if (masterEnabled) {
+      const base = gt`Enabled on ${{ enabled: String(selectedIds.length) }} / ${{ total: String(environmentOptions.length) }} servers`;
+      return offlineSelectedCount > 0
+        ? `${base} · ${gt`${{ count: String(offlineSelectedCount) }} waiting to connect`}`
+        : base;
+    }
+    if (selectedIds.length > 0) {
+      const paused = gt`Paused · ${{ count: String(selectedIds.length) }} server(s) restore when turned back on`;
+      return pendingUnregisters.length > 0
+        ? `${paused} · ${gt`${{ count: String(pendingUnregisters.length) }} pending removal`}`
+        : paused;
+    }
+    return gt`Agent alerts through a push app you choose, without T3 Connect`;
+  })();
+
+  const footerHints = [
+    native?.error != null ? m(NATIVE_ERROR[native.error]) : null,
+    syncStatus.failure !== null
+      ? gt`Could not update the server: ${{ reason: errorDisplayMessage(syncStatus.failure, m) ?? String(syncStatus.failure) }}`
+      : null,
+    gt`Newly paired servers start off until you enable them. Each server registers independently.`,
+  ].filter((line): line is string => line !== null);
+
   const setLiveUpdates = androidUnifiedPushBridge.setLiveUpdates;
+  const serversTitle =
+    environmentOptions.length > 0
+      ? gt`Servers · ${{ enabled: String(masterEnabled ? selectedIds.length : 0) }} / ${{ total: String(environmentOptions.length) }}`
+      : gt`Servers`;
+
   return (
-    <SettingsSection
-      title={gt`UnifiedPush`}
-      footer={hints.length > 0 ? [...new Set(hints)].join("\n") : undefined}
-    >
-      <SettingsSwitchRow
-        icon="envelope.badge"
-        label={gt`UnifiedPush notifications`}
-        subtitle={statusLine}
-        value={enabled}
-        disabled={unsupported || native === null || working}
-        onValueChange={(value) => void handleEnabledChange(value)}
-      />
-      {enabled && setLiveUpdates !== undefined ? (
+    <>
+      <SettingsSection title={gt`UnifiedPush`}>
         <SettingsSwitchRow
-          icon="bolt.circle"
-          label={gt`Agent Live Updates`}
-          subtitle={
-            targetOnline && targetConfig !== null && !serverSupportsLiveUpdates
-              ? gt`The ${{ server: "Android" }} app needs a newer ${{ product: "T3 Code" }} server on this environment. Update the server to use it.`
-              : gt`Show running agents and pending approvals in an ongoing notification`
-          }
-          value={liveUpdates}
-          disabled={working || (!liveUpdates && !serverSupportsLiveUpdates)}
-          onValueChange={(value) =>
-            void withBusy("toggle", async () => {
-              await setLiveUpdates(value);
-              await requestUnifiedPushSync();
-            })
-          }
-        />
-      ) : null}
-      {enabled && liveUpdates && supportsAndroidLiveUpdateSettings() ? (
-        <SettingsRow
-          icon="bolt.circle"
-          label={gt`Live Update Settings`}
-          onPress={() => void openAndroidLiveUpdateSettings()}
-        />
-      ) : null}
-      {native?.error === "permission_denied" ? (
-        <SettingsRow
-          icon="bell.badge"
-          label={gt`Open notification settings`}
-          onPress={() => void Linking.openSettings()}
-        />
-      ) : null}
-      {environmentOptions.length > 0 ? (
-        <SettingsRow
-          icon="server.rack"
-          label={gt`Server`}
-          value={
-            targetEnvironmentId === null
-              ? gt`Choose a server`
-              : (labels.get(targetEnvironmentId) ?? targetEnvironmentId)
-          }
-          disabled={busy !== null || syncStatus.pending}
-          onPress={() => setChoosingServer((current) => !current)}
-        />
-      ) : null}
-      {choosingServer
-        ? environmentOptions.map((environmentId) => (
-            <ListChoiceRow
-              key={environmentId}
-              label={labels.get(environmentId) ?? environmentId}
-              description={
-                connectedEnvironmentIds.includes(environmentId) ? gt`Connected` : gt`Offline`
-              }
-              selected={environmentId === targetEnvironmentId}
-              disabled={working}
-              onPress={() => void handleServerChange(environmentId)}
-            />
-          ))
-        : null}
-      {distributors.length === 1 ? (
-        <ListRowLayout
           icon="envelope.badge"
-          label={gt`Push app`}
-          detail={distributorLabel(distributors[0] ?? "")}
+          label={gt`Use UnifiedPush notifications`}
+          subtitle={masterSubtitle}
+          value={masterEnabled}
+          disabled={unsupported || native === null || working || environmentOptions.length === 0}
+          onValueChange={(value) => void handleMasterChange(value)}
         />
-      ) : distributors.length > 1 ? (
-        distributors.map((packageName) => (
-          <ListChoiceRow
-            key={packageName}
-            label={distributorLabel(packageName)}
-            description={packageName}
-            selected={packageName === distributor}
-            disabled={working}
-            onPress={() => void handleDistributorChange(packageName)}
+        {masterEnabled && setLiveUpdates !== undefined ? (
+          <SettingsSwitchRow
+            icon="bolt.circle"
+            label={gt`Agent Live Updates`}
+            subtitle={
+              liveSupportedSelectedCount === 0
+                ? gt`None of the enabled servers support Live Updates yet. Update the server to enable merged activity cards.`
+                : gt`Merge running agents and pending approvals across all enabled servers`
+            }
+            value={liveUpdates}
+            disabled={working || (!liveUpdates && liveSupportedSelectedCount === 0)}
+            onValueChange={(value) =>
+              void withBusy("live-updates", async () => {
+                await setLiveUpdates(value);
+                await requestUnifiedPushSync();
+              })
+            }
           />
-        ))
-      ) : null}
-      <SettingsRow
-        icon="bell.badge"
-        label={gt`Send a test notification`}
-        disabled={
-          native?.phase !== "ready" ||
-          !registrationConfirmed ||
-          !bindingOnline ||
-          !targetPermitted ||
-          busy !== null
-        }
-        onPress={() => void handleSendTest()}
-      />
-      <SettingsRow
-        icon="arrow.clockwise"
-        label={gt`Register again`}
-        disabled={!enabled || working}
-        onPress={() => void handleRegisterAgain()}
-      />
-    </SettingsSection>
+        ) : null}
+        {masterEnabled && liveUpdates && supportsAndroidLiveUpdateSettings() ? (
+          <SettingsRow
+            icon="bolt.circle"
+            label={gt`Live Update Settings`}
+            onPress={() => void openAndroidLiveUpdateSettings()}
+          />
+        ) : null}
+        {native?.error === "permission_denied" ? (
+          <SettingsRow
+            icon="bell.badge"
+            label={gt`Open notification settings`}
+            onPress={() => void Linking.openSettings()}
+          />
+        ) : null}
+        {distributors.length === 0 ? (
+          <ListRowLayout
+            icon="envelope.badge"
+            label={gt`Push app`}
+            detail={gt`None installed`}
+            description={m(NATIVE_ERROR.no_distributor)}
+          />
+        ) : distributors.length === 1 ? (
+          <ListRowLayout
+            icon="envelope.badge"
+            label={gt`Push app`}
+            detail={distributorLabel(distributors[0] ?? "")}
+          />
+        ) : (
+          <SettingsRow
+            icon="envelope.badge"
+            label={gt`Push app`}
+            value={distributor ? distributorLabel(distributor) : gt`Not chosen yet`}
+            disabled={working}
+            onPress={() => setChoosingDistributor((current) => !current)}
+          />
+        )}
+        {choosingDistributor && distributors.length > 1
+          ? distributors.map((packageName) => (
+              <ListChoiceRow
+                key={packageName}
+                label={distributorLabel(packageName)}
+                description={packageName}
+                selected={packageName === distributor}
+                disabled={working}
+                onPress={() => handleDistributorChange(packageName)}
+              />
+            ))
+          : null}
+      </SettingsSection>
+      <SettingsSection title={serversTitle} footer={footerHints.join("\n")}>
+        {environmentOptions.length === 0 ? (
+          <ListRowLayout
+            icon="server.rack"
+            label={gt`No servers yet`}
+            description={gt`Pair or connect a server to enable UnifiedPush alerts.`}
+          />
+        ) : (
+          environmentOptions.map((environmentId) => {
+            const reg = regByEnv.get(environmentId) ?? null;
+            const envSync = syncStatus.byEnvironment[environmentId];
+            const isExpanded =
+              environmentOptions.length === 1 ? masterEnabled : expandedEnvId === environmentId;
+            return (
+              <ServerAccordionItem
+                key={environmentId}
+                environmentId={environmentId}
+                label={labels.get(environmentId) ?? environmentId}
+                selected={selectedSet.has(environmentId)}
+                masterEnabled={masterEnabled}
+                liveUpdatesEnabled={liveUpdates}
+                online={connectedSet.has(environmentId)}
+                registration={reg}
+                hasBinding={bindings.some((item) => item.environmentId === environmentId)}
+                hasPendingUnregister={pendingUnregisters.some(
+                  (item) => item.environmentId === environmentId,
+                )}
+                syncFailure={envSync?.failure ?? null}
+                syncedRevision={envSync?.syncedRevision ?? null}
+                syncedDeviceId={envSync?.syncedDeviceId ?? null}
+                expanded={isExpanded}
+                working={working}
+                testBusy={busy === `test:${environmentId}`}
+                onToggleExpand={() =>
+                  setExpandedEnvId((current) => (current === environmentId ? null : environmentId))
+                }
+                onToggleServer={(value) => handleServerToggle(environmentId, value)}
+                onSendTest={(deviceId) => void handleSendTest(environmentId, deviceId)}
+                onReregister={() => handleReregister(environmentId)}
+              />
+            );
+          })
+        )}
+        {orphanPending.map((pending) => (
+          <ListRowLayout
+            key={`orphan:${pending.environmentId}:${pending.deviceId}`}
+            label={pending.environmentId}
+            detail={gt`Pending removal`}
+            description={gt`Removed server awaiting remote unregister when reachable.`}
+          />
+        ))}
+      </SettingsSection>
+    </>
   );
 }

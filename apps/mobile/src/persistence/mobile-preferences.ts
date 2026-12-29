@@ -23,7 +23,11 @@ import {
   HostPressureDismissal,
   type HostPressureDismissals,
 } from "@t3tools/client-runtime/host-pressure-dismissals";
-import type { UnifiedPushBinding } from "@t3tools/client-runtime/state/server";
+import {
+  hasV2UnifiedPushPreferences,
+  migrateUnifiedPushPreferences,
+  type UnifiedPushBinding,
+} from "@t3tools/client-runtime/state/server";
 import type { AndroidNavigationStyle } from "../lib/androidNavigationStyle";
 import type { MobileFontId, MobileMonoFontId } from "../lib/fontFamilies";
 import type { ComposerEnterBehavior } from "../lib/composerEnterBehavior";
@@ -220,9 +224,16 @@ export interface Preferences {
   readonly workspaceSelections?: WorkspaceSelections;
   readonly pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
   readonly issueSavedViews?: ReadonlyArray<IssueSavedView>;
-  /** The server environment whose agent alerts arrive over UnifiedPush; null until one is chosen. */
+  /** Environments opted into UnifiedPush on this phone. Preserved while master switch is off. */
+  readonly unifiedPushEnvironmentIds?: ReadonlyArray<EnvironmentId>;
+  /** Server registrations last confirmed or in-flight. Endpoints and secrets stay native. */
+  readonly unifiedPushBindings?: ReadonlyArray<UnifiedPushBinding>;
+  /** Removed or superseded registrations awaiting remote unregister once reachable. */
+  readonly unifiedPushPendingUnregisters?: ReadonlyArray<UnifiedPushBinding>;
+  /** True while v2 preferences were decoded from legacy single-server fields and await startup reconcile. */
+  readonly unifiedPushNeedsLegacyReconcile?: boolean;
+  /** Legacy fields kept for decode migration only; never written by v2 saves. */
   readonly unifiedPushEnvironmentId?: EnvironmentId | null;
-  /** The registration the server last confirmed. The endpoint and secret stay in native storage. */
   readonly unifiedPushBinding?: UnifiedPushBinding | null;
 }
 
@@ -344,8 +355,10 @@ function sanitizePreferences(parsed: Preferences): Preferences {
     workspaceSelections?: WorkspaceSelections;
     pullRequestSavedViews?: ReadonlyArray<PullRequestSavedView>;
     issueSavedViews?: ReadonlyArray<IssueSavedView>;
-    unifiedPushEnvironmentId?: EnvironmentId | null;
-    unifiedPushBinding?: UnifiedPushBinding | null;
+    unifiedPushEnvironmentIds?: ReadonlyArray<EnvironmentId>;
+    unifiedPushBindings?: ReadonlyArray<UnifiedPushBinding>;
+    unifiedPushPendingUnregisters?: ReadonlyArray<UnifiedPushBinding>;
+    unifiedPushNeedsLegacyReconcile?: boolean;
   } = {};
 
   if (isReadAloudSettings(parsed.readAloud)) preferences.readAloud = parsed.readAloud;
@@ -614,11 +627,41 @@ function sanitizePreferences(parsed: Preferences): Preferences {
   if (Array.isArray(parsed.issueSavedViews)) {
     preferences.issueSavedViews = parsed.issueSavedViews.filter(isIssueSavedView);
   }
-  preferences.unifiedPushEnvironmentId =
+  const hasV2 = hasV2UnifiedPushPreferences(parsed);
+  const legacyEnvironmentId =
     typeof parsed.unifiedPushEnvironmentId === "string" ? parsed.unifiedPushEnvironmentId : null;
-  preferences.unifiedPushBinding = isUnifiedPushBinding(parsed.unifiedPushBinding)
+  const legacyBinding = isUnifiedPushBinding(parsed.unifiedPushBinding)
     ? parsed.unifiedPushBinding
     : null;
+  const migratedUnifiedPush = migrateUnifiedPushPreferences({
+    unifiedPushEnvironmentId: legacyEnvironmentId,
+    unifiedPushBinding: legacyBinding,
+    ...(Array.isArray(parsed.unifiedPushEnvironmentIds)
+      ? {
+          unifiedPushEnvironmentIds: parsed.unifiedPushEnvironmentIds.filter(
+            (id): id is EnvironmentId => typeof id === "string" && id.length > 0,
+          ),
+        }
+      : {}),
+    ...(Array.isArray(parsed.unifiedPushBindings)
+      ? { unifiedPushBindings: parsed.unifiedPushBindings.filter(isUnifiedPushBinding) }
+      : {}),
+    ...(Array.isArray(parsed.unifiedPushPendingUnregisters)
+      ? {
+          unifiedPushPendingUnregisters:
+            parsed.unifiedPushPendingUnregisters.filter(isUnifiedPushBinding),
+        }
+      : {}),
+  });
+  preferences.unifiedPushEnvironmentIds = migratedUnifiedPush.unifiedPushEnvironmentIds;
+  preferences.unifiedPushBindings = migratedUnifiedPush.unifiedPushBindings;
+  preferences.unifiedPushPendingUnregisters = migratedUnifiedPush.unifiedPushPendingUnregisters;
+  if (
+    parsed.unifiedPushNeedsLegacyReconcile === true ||
+    (!hasV2 && (legacyEnvironmentId !== null || legacyBinding !== null))
+  ) {
+    preferences.unifiedPushNeedsLegacyReconcile = true;
+  }
   return preferences;
 }
 

@@ -1,5 +1,6 @@
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { UnifiedPushDeliveryErrorCode, UnifiedPushStatus } from "@t3tools/contracts/rpc";
+import { dedupeEnvironmentIds } from "@t3tools/client-runtime/state/server";
 import { msg, type Msg } from "gt-react-native";
 
 import { requestUnifiedPushSync } from "../agent-awareness/unifiedPushRegistration";
@@ -29,34 +30,42 @@ export interface UnifiedPushTestOutcome {
   readonly body: string | Msg;
 }
 
-/**
- * What to tell the user about a test push. Only a registered device with an attempt on record
- * and no error from it counts as sent; a status carried over from an earlier push does not.
- */
 export function unifiedPushTestOutcome(status: UnifiedPushStatus): UnifiedPushTestOutcome {
   if (status.registered && status.lastError === null && status.lastAttemptAt !== null) {
     return { sent: true, title: TEST_SENT_TITLE, body: TEST_DELIVERED_BODY };
   }
-  // Without an attempt there is no delivery error to name; the push never left the server.
   const code =
     status.lastError ?? (status.lastAttemptAt === null ? "network_error" : "not_registered");
   return { sent: false, title: UNIFIED_PUSH_TEST_NOT_SENT_TITLE, body: DELIVERY_ERROR[code] };
 }
 
 /**
- * Points UnifiedPush at another server. The choice is saved first; when that fails nothing
- * else runs, so the registration never moves to a server this device did not record. Moving an
- * on registration is then the sync's doing, which asks native for each target only once.
+ * Computes the next opted-in server list when toggling one server switch. Turning a server on
+ * while master is off enables master for that server alone; turning the last server off empties
+ * the selection so master turns off too.
  */
-export async function selectUnifiedPushServer(
-  environmentId: EnvironmentId,
+export function nextUnifiedPushEnvironmentIds(params: {
+  readonly masterEnabled: boolean;
+  readonly currentIds: ReadonlyArray<EnvironmentId>;
+  readonly environmentId: EnvironmentId;
+  readonly enabled: boolean;
+}): ReadonlyArray<EnvironmentId> {
+  if (params.enabled) {
+    return params.masterEnabled
+      ? dedupeEnvironmentIds([...params.currentIds, params.environmentId])
+      : [params.environmentId];
+  }
+  return dedupeEnvironmentIds(params.currentIds.filter((id) => id !== params.environmentId));
+}
+
+export async function saveUnifiedPushSelection(
+  environmentIds: ReadonlyArray<EnvironmentId>,
   deps: {
-    /** Resolves false when the choice could not be saved. */
-    readonly saveTarget: (environmentId: EnvironmentId) => Promise<boolean>;
+    readonly saveTargets: (ids: ReadonlyArray<EnvironmentId>) => Promise<boolean>;
     readonly requestSync?: () => Promise<void>;
   },
 ): Promise<boolean> {
-  if (!(await deps.saveTarget(environmentId))) return false;
+  if (!(await deps.saveTargets(dedupeEnvironmentIds(environmentIds)))) return false;
   await (deps.requestSync ?? requestUnifiedPushSync)();
   return true;
 }

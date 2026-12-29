@@ -102,7 +102,7 @@ function memoryFile(initial?: string) {
 const savedDark = encodePreferences({
   ...DEFAULT_PREFERENCES,
   theme: "dark",
-  unifiedPushBinding: { environmentId: EnvironmentId.make("env-a"), deviceId: "a".repeat(32) },
+  unifiedPushBindings: [{ environmentId: EnvironmentId.make("env-a"), deviceId: "a".repeat(32) }],
 });
 
 function memoryStore(file: ReturnType<typeof memoryFile>) {
@@ -264,21 +264,40 @@ describe("decodePreferences", () => {
       resizeImageAttachments: false,
       openThreadsAtLastUserMessage: true,
       usageLimitsShowUsed: true,
-      unifiedPushEnvironmentId: EnvironmentId.make("env-1"),
-      unifiedPushBinding: { environmentId: EnvironmentId.make("env-1"), deviceId: "a".repeat(32) },
+      unifiedPushEnvironmentIds: [EnvironmentId.make("env-1")],
+      unifiedPushBindings: [
+        { environmentId: EnvironmentId.make("env-1"), deviceId: "a".repeat(32) },
+      ],
+      unifiedPushPendingUnregisters: [],
     } as const;
     expect(decodePreferences(encodePreferences(preferences))).toEqual(preferences);
   });
 
-  it("restores the UnifiedPush target and binding, and drops a malformed binding", () => {
+  it("restores v2 UnifiedPush targets/bindings, migrates legacy v1 fields, and drops malformed entries", () => {
     const saved = encodePreferences({
       ...DEFAULT_PREFERENCES,
-      unifiedPushEnvironmentId: EnvironmentId.make("env-1"),
-      unifiedPushBinding: { environmentId: EnvironmentId.make("env-1"), deviceId: "a".repeat(32) },
+      unifiedPushEnvironmentIds: [EnvironmentId.make("env-1")],
+      unifiedPushBindings: [
+        { environmentId: EnvironmentId.make("env-1"), deviceId: "a".repeat(32) },
+      ],
     });
     expect(decodePreferences(saved)).toMatchObject({
-      unifiedPushEnvironmentId: "env-1",
-      unifiedPushBinding: { environmentId: "env-1", deviceId: "a".repeat(32) },
+      unifiedPushEnvironmentIds: ["env-1"],
+      unifiedPushBindings: [{ environmentId: "env-1", deviceId: "a".repeat(32) }],
+      unifiedPushPendingUnregisters: [],
+    });
+    expect(
+      decodePreferences(
+        JSON.stringify({
+          unifiedPushEnvironmentId: "env-1",
+          unifiedPushBinding: { environmentId: "env-1", deviceId: "a".repeat(32) },
+        }),
+      ),
+    ).toMatchObject({
+      unifiedPushEnvironmentIds: ["env-1"],
+      unifiedPushBindings: [{ environmentId: "env-1", deviceId: "a".repeat(32) }],
+      unifiedPushPendingUnregisters: [],
+      unifiedPushNeedsLegacyReconcile: true,
     });
     expect(
       decodePreferences(
@@ -287,14 +306,19 @@ describe("decodePreferences", () => {
           unifiedPushBinding: { environmentId: "env-1", deviceId: 7 },
         }),
       ),
-    ).toMatchObject({ unifiedPushEnvironmentId: "env-1", unifiedPushBinding: null });
+    ).toMatchObject({
+      unifiedPushEnvironmentIds: ["env-1"],
+      unifiedPushBindings: [],
+      unifiedPushNeedsLegacyReconcile: true,
+    });
     expect(decodePreferences(JSON.stringify({}))).toMatchObject({
-      unifiedPushEnvironmentId: null,
-      unifiedPushBinding: null,
+      unifiedPushEnvironmentIds: [],
+      unifiedPushBindings: [],
+      unifiedPushPendingUnregisters: [],
     });
     expect(
-      decodePreferences(encodePreferences({ ...DEFAULT_PREFERENCES, unifiedPushBinding: null })),
-    ).toMatchObject({ unifiedPushBinding: null });
+      decodePreferences(encodePreferences({ ...DEFAULT_PREFERENCES, unifiedPushBindings: [] })),
+    ).toMatchObject({ unifiedPushBindings: [] });
   });
 });
 
@@ -306,7 +330,7 @@ describe("createPreferencesStore", () => {
     expect(store.load()).toBe(false);
     await expect(store.save({ theme: "light" })).rejects.toThrow("could not be read");
     await expect(
-      store.save((current) => ({ ...current, unifiedPushBinding: null })),
+      store.save((current) => ({ ...current, unifiedPushBindings: [] })),
     ).rejects.toThrow("could not be read");
     expect(file.writes).toEqual([]);
     expect(file.contents()).toBe(savedDark);
@@ -326,7 +350,7 @@ describe("createPreferencesStore", () => {
     expect(store.load()).toBe(true);
     expect(store.read()).toMatchObject({
       theme: "dark",
-      unifiedPushBinding: { environmentId: "env-a", deviceId: "a".repeat(32) },
+      unifiedPushBindings: [{ environmentId: "env-a", deviceId: "a".repeat(32) }],
     });
 
     const empty = memoryFile(undefined);
@@ -343,17 +367,19 @@ describe("createPreferencesStore", () => {
     file.failReads(true);
     const { store } = memoryStore(file);
     expect(store.load()).toBe(false);
-    expect(store.read().unifiedPushBinding).toBeNull();
+    expect(store.read().unifiedPushBindings).toEqual([]);
     file.failReads(false);
 
     await store.save((current) => ({
       ...current,
-      unifiedPushEnvironmentId: EnvironmentId.make("env-b"),
+      unifiedPushEnvironmentIds: [EnvironmentId.make("env-b")],
     }));
     const saved = decodePreferences(file.contents() ?? "");
     expect(saved.theme).toBe("dark");
-    expect(saved.unifiedPushEnvironmentId).toBe("env-b");
-    expect(saved.unifiedPushBinding).toEqual({ environmentId: "env-a", deviceId: "a".repeat(32) });
+    expect(saved.unifiedPushEnvironmentIds).toEqual(["env-b"]);
+    expect(saved.unifiedPushBindings).toEqual([
+      { environmentId: "env-a", deviceId: "a".repeat(32) },
+    ]);
     expect(store.read()).toEqual(saved);
   });
 
@@ -391,13 +417,12 @@ describe("createPreferencesStore", () => {
     store.load();
     file.failWrites(true);
     await expect(
-      store.save((current) => ({ ...current, theme: "light", unifiedPushBinding: null })),
+      store.save((current) => ({ ...current, theme: "light", unifiedPushBindings: [] })),
     ).rejects.toThrow("ENOSPC");
     expect(store.read().theme).toBe("dark");
-    expect(store.read().unifiedPushBinding).toEqual({
-      environmentId: "env-a",
-      deviceId: "a".repeat(32),
-    });
+    expect(store.read().unifiedPushBindings).toEqual([
+      { environmentId: "env-a", deviceId: "a".repeat(32) },
+    ]);
     expect(file.contents()).toBe(savedDark);
   });
 
@@ -421,7 +446,7 @@ describe("createPreferencesStore", () => {
     store.load();
     const binding = { environmentId: EnvironmentId.make("env-b"), deviceId: "b".repeat(32) };
     file.holdWrites();
-    const update = store.save((current) => ({ ...current, unifiedPushBinding: binding }));
+    const update = store.save((current) => ({ ...current, unifiedPushBindings: [binding] }));
     const firstWrite = await file.nextHeldWrite();
     const patch = store.save({ theme: "light" });
     expect(store.read().theme).toBe("light");
@@ -430,10 +455,10 @@ describe("createPreferencesStore", () => {
     await Promise.all([update, patch]);
 
     expect(store.read().theme).toBe("light");
-    expect(store.read().unifiedPushBinding).toEqual(binding);
+    expect(store.read().unifiedPushBindings).toEqual([binding]);
     const saved = decodePreferences(file.contents() ?? "");
     expect(saved.theme).toBe("light");
-    expect(saved.unifiedPushBinding).toEqual(binding);
+    expect(saved.unifiedPushBindings).toEqual([binding]);
   });
 
   it("drops an update whose write fails, but keeps the patch applied while it was out", async () => {
@@ -445,7 +470,7 @@ describe("createPreferencesStore", () => {
     const update = store.save((current) => ({
       ...current,
       theme: "auto",
-      unifiedPushBinding: binding,
+      unifiedPushBindings: [binding],
     }));
     const failingWrite = await file.nextHeldWrite();
     const patch = store.save({ theme: "light" });
@@ -455,16 +480,19 @@ describe("createPreferencesStore", () => {
     await patch;
 
     expect(store.read().theme).toBe("light");
-    expect(store.read().unifiedPushBinding).toEqual({
-      environmentId: "env-a",
-      deviceId: "a".repeat(32),
-    });
+    expect(store.read().unifiedPushBindings).toEqual([
+      { environmentId: "env-a", deviceId: "a".repeat(32) },
+    ]);
     const saved = decodePreferences(file.contents() ?? "");
     expect(saved.theme).toBe("light");
-    expect(saved.unifiedPushBinding).toEqual({ environmentId: "env-a", deviceId: "a".repeat(32) });
-    expect(changes.some((change) => change.unifiedPushBinding?.environmentId === "env-b")).toBe(
-      false,
-    );
+    expect(saved.unifiedPushBindings).toEqual([
+      { environmentId: "env-a", deviceId: "a".repeat(32) },
+    ]);
+    expect(
+      changes.some((change) =>
+        change.unifiedPushBindings.some((item) => item.environmentId === "env-b"),
+      ),
+    ).toBe(false);
   });
 
   it("keeps every change across overlapping updates and patches", async () => {
@@ -473,13 +501,13 @@ describe("createPreferencesStore", () => {
     store.load();
     const binding = { environmentId: EnvironmentId.make("env-b"), deviceId: "b".repeat(32) };
     file.holdWrites();
-    const first = store.save((current) => ({ ...current, unifiedPushBinding: binding }));
+    const first = store.save((current) => ({ ...current, unifiedPushBindings: [binding] }));
     const firstWrite = await file.nextHeldWrite();
     const theme = store.save({ theme: "light" });
     const onlyWhenNeeded = store.save({ notificationsOnlyWhenNeeded: true });
     const second = store.save((current) => ({
       ...current,
-      unifiedPushEnvironmentId: EnvironmentId.make("env-c"),
+      unifiedPushEnvironmentIds: [EnvironmentId.make("env-c")],
     }));
     firstWrite.resolve();
     for (let index = 0; index < 3; index++) (await file.nextHeldWrite()).resolve();
@@ -488,8 +516,8 @@ describe("createPreferencesStore", () => {
     const expected = {
       theme: "light",
       notificationsOnlyWhenNeeded: true,
-      unifiedPushBinding: binding,
-      unifiedPushEnvironmentId: "env-c",
+      unifiedPushBindings: [binding],
+      unifiedPushEnvironmentIds: ["env-c"],
     };
     expect(store.read()).toMatchObject(expected);
     expect(decodePreferences(file.contents() ?? "")).toMatchObject(expected);
@@ -502,12 +530,12 @@ describe("createPreferencesStore", () => {
     store.load();
     const binding = { environmentId: EnvironmentId.make("env-b"), deviceId: "b".repeat(32) };
     file.holdWrites();
-    const first = store.save((current) => ({ ...current, unifiedPushBinding: binding }));
+    const first = store.save((current) => ({ ...current, unifiedPushBindings: [binding] }));
     const failingWrite = await file.nextHeldWrite();
     const patch = store.save({ theme: "light" });
     const second = store.save((current) => ({
       ...current,
-      unifiedPushEnvironmentId: EnvironmentId.make("env-c"),
+      unifiedPushEnvironmentIds: [EnvironmentId.make("env-c")],
     }));
     file.releaseWrites();
     failingWrite.reject(new Error("EIO"));
@@ -516,8 +544,8 @@ describe("createPreferencesStore", () => {
 
     const expected = {
       theme: "light",
-      unifiedPushEnvironmentId: "env-c",
-      unifiedPushBinding: { environmentId: "env-a", deviceId: "a".repeat(32) },
+      unifiedPushEnvironmentIds: ["env-c"],
+      unifiedPushBindings: [{ environmentId: "env-a", deviceId: "a".repeat(32) }],
     };
     expect(store.read()).toMatchObject(expected);
     expect(decodePreferences(file.contents() ?? "")).toMatchObject(expected);
@@ -533,7 +561,7 @@ describe("createPreferencesStore", () => {
       onChange: () => {
         if (!armed) return;
         armed = false;
-        reentered = store.save((current) => ({ ...current, unifiedPushBinding: binding }));
+        reentered = store.save((current) => ({ ...current, unifiedPushBindings: [binding] }));
       },
     });
     store.load();
@@ -548,7 +576,7 @@ describe("createPreferencesStore", () => {
     if (reentered === undefined) throw new Error("The notification did not start the second save.");
     await Promise.all([outer, reentered]);
 
-    const expected = { notificationsOnlyWhenNeeded: true, unifiedPushBinding: binding };
+    const expected = { notificationsOnlyWhenNeeded: true, unifiedPushBindings: [binding] };
     expect(decodePreferences(file.contents() ?? "")).toMatchObject(expected);
     expect(store.read()).toMatchObject(expected);
     expect(startedWhileFirstWasOut).toBe(1);
@@ -570,7 +598,7 @@ describe("createPreferencesStore", () => {
         armed = false;
         reentered = [
           store.save({ theme: "light" }),
-          store.save((current) => ({ ...current, unifiedPushEnvironmentId: target })),
+          store.save((current) => ({ ...current, unifiedPushEnvironmentIds: [target] })),
         ];
       },
     });
@@ -589,7 +617,7 @@ describe("createPreferencesStore", () => {
     const expected = {
       notificationsOnlyWhenNeeded: true,
       theme: "light",
-      unifiedPushEnvironmentId: "env-c",
+      unifiedPushEnvironmentIds: ["env-c"],
       language: "de",
     };
     expect(decodePreferences(file.contents() ?? "")).toMatchObject(expected);

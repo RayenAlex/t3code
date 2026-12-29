@@ -64,21 +64,26 @@ class T3AgentNotificationsModule : Module() {
 
     AsyncFunction("getUnifiedPushState") { T3UnifiedPush.snapshot(context()) }
 
-    AsyncFunction("enableUnifiedPush") {
+    AsyncFunction("configureUnifiedPush") {
         scheme: String,
-        environmentId: String,
-        distributorPackage: String
+        enabled: Boolean,
+        distributorPackage: String,
+        environmentIdsJson: String
       ->
-      T3UnifiedPush.enable(context(), scheme, environmentId, distributorPackage)
+      T3UnifiedPush.configure(context(), scheme, enabled, distributorPackage, environmentIdsJson)
     }
-
-    AsyncFunction("disableUnifiedPush") { T3UnifiedPush.disable(context()) }
 
     AsyncFunction("setUnifiedPushLiveUpdates") { enabled: Boolean ->
       T3UnifiedPush.setLiveUpdates(context(), enabled)
     }
 
-    AsyncFunction("refreshUnifiedPush") { T3UnifiedPush.refresh(context()) }
+    AsyncFunction("refreshUnifiedPush") { environmentId: String ->
+      T3UnifiedPush.refresh(context(), environmentId)
+    }
+
+    AsyncFunction("setUnifiedPushEnvironmentLabels") { labelsJson: String ->
+      T3UnifiedPush.setEnvironmentLabels(context(), labelsJson)
+    }
 
     AsyncFunction("getUnifiedPushDistributors") { T3UnifiedPush.distributors(context()) }
   }

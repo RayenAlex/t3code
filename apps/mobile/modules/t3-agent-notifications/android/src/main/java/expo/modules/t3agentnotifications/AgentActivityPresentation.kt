@@ -86,7 +86,11 @@ internal fun activityPhase(data: Map<String, String>, rows: List<ActivityRow>): 
     else -> rows.firstOrNull()?.let { ActivityPhase.forStatus(it.status) }
   }
 
-internal class ActivityPresentation(data: Map<String, String>, private val active: Boolean) {
+internal class ActivityPresentation(
+  data: Map<String, String>,
+  private val active: Boolean,
+  private val serverCount: Int = 1,
+) {
   private val rows = activityRows(data)
   private val hero = rows.firstOrNull()
   val phase = activityPhase(data, rows)
@@ -135,7 +139,8 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
     if (rows.size > 1) {
       builder.setSubText(
         listOfNotNull(
-          hero!!.project.takeIf { singleProject && it.isNotBlank() },
+          "$serverCount servers".takeIf { serverCount > 1 },
+          hero!!.project.takeIf { serverCount <= 1 && singleProject && it.isNotBlank() },
           if (activeCount > 0) "$activeCount active" else "$threadCount threads"
         ).joinToString(" · ")
       )
@@ -155,7 +160,13 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
     else -> SpannableStringBuilder().apply {
       rows.forEachIndexed { index, row ->
         if (index > 0) append("\n")
-        append(statusLine(context, row, row.project.takeUnless { singleProject }.orEmpty()))
+        append(
+          statusLine(
+            context,
+            row,
+            row.project.takeUnless { serverCount <= 1 && singleProject }.orEmpty(),
+          ),
+        )
       }
     }
   }

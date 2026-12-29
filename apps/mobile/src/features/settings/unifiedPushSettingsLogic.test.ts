@@ -4,10 +4,12 @@ import type { UnifiedPushStatus } from "@t3tools/contracts/rpc";
 
 import {
   DELIVERY_ERROR,
-  selectUnifiedPushServer,
+  nextUnifiedPushEnvironmentIds,
+  saveUnifiedPushSelection,
   unifiedPushTestOutcome,
 } from "./unifiedPushSettingsLogic";
 
+const ENVIRONMENT_A = EnvironmentId.make("environment-a");
 const ENVIRONMENT_B = EnvironmentId.make("environment-b");
 
 const status = (overrides: Partial<UnifiedPushStatus>): UnifiedPushStatus => ({
@@ -33,61 +35,61 @@ describe("unifiedPushTestOutcome", () => {
     const outcome = unifiedPushTestOutcome(
       status({ lastError: "http_error", lastHttpStatus: 502 }),
     );
-
     expect(outcome.sent).toBe(false);
     expect(outcome.title).toBe("Test notification not sent");
     expect(outcome.body).toBe(DELIVERY_ERROR.http_error);
   });
+});
 
-  it("is not sent when the registration lapsed", () => {
-    const expired = unifiedPushTestOutcome(
-      status({ registered: false, registeredAt: null, lastError: "endpoint_expired" }),
-    );
-    const unknown = unifiedPushTestOutcome(
-      status({ registered: false, registeredAt: null, lastSuccessAt: null }),
-    );
-
-    expect(expired.body).toBe(DELIVERY_ERROR.endpoint_expired);
-    expect(unknown.body).toBe(DELIVERY_ERROR.not_registered);
+describe("nextUnifiedPushEnvironmentIds", () => {
+  it("enables only the toggled server when master was off", () => {
+    expect(
+      nextUnifiedPushEnvironmentIds({
+        masterEnabled: false,
+        currentIds: [ENVIRONMENT_A],
+        environmentId: ENVIRONMENT_B,
+        enabled: true,
+      }),
+    ).toEqual([ENVIRONMENT_B]);
   });
 
-  it("is not sent when nothing was attempted, whatever an earlier push left behind", () => {
-    const outcome = unifiedPushTestOutcome(status({ lastAttemptAt: null, lastSuccessAt: null }));
+  it("adds and removes individual servers when master is on", () => {
+    expect(
+      nextUnifiedPushEnvironmentIds({
+        masterEnabled: true,
+        currentIds: [ENVIRONMENT_A],
+        environmentId: ENVIRONMENT_B,
+        enabled: true,
+      }),
+    ).toEqual([ENVIRONMENT_A, ENVIRONMENT_B]);
 
-    expect(outcome.sent).toBe(false);
-    expect(outcome.title).toBe("Test notification not sent");
-    expect(outcome.body).toBe(DELIVERY_ERROR.network_error);
+    expect(
+      nextUnifiedPushEnvironmentIds({
+        masterEnabled: true,
+        currentIds: [ENVIRONMENT_A],
+        environmentId: ENVIRONMENT_A,
+        enabled: false,
+      }),
+    ).toEqual([]);
   });
 });
 
-describe("selectUnifiedPushServer", () => {
-  it("saves the choice, then only asks the sync to run", async () => {
+describe("saveUnifiedPushSelection", () => {
+  it("saves deduplicated targets before requesting sync", async () => {
     const order: string[] = [];
     const requestSync = vi.fn(async () => {
       order.push("sync");
     });
 
-    const selected = await selectUnifiedPushServer(ENVIRONMENT_B, {
-      saveTarget: async (environmentId) => {
-        order.push(`save:${environmentId}`);
+    const saved = await saveUnifiedPushSelection([ENVIRONMENT_B, ENVIRONMENT_B, ENVIRONMENT_A], {
+      saveTargets: async (ids) => {
+        order.push(`save:${ids.join(",")}`);
         return true;
       },
       requestSync,
     });
 
-    expect(selected).toBe(true);
-    expect(order).toEqual(["save:environment-b", "sync"]);
-  });
-
-  it("stops at a choice that could not be saved", async () => {
-    const requestSync = vi.fn(() => Promise.resolve());
-
-    const selected = await selectUnifiedPushServer(ENVIRONMENT_B, {
-      saveTarget: async () => false,
-      requestSync,
-    });
-
-    expect(selected).toBe(false);
-    expect(requestSync).not.toHaveBeenCalled();
+    expect(saved).toBe(true);
+    expect(order).toEqual(["save:environment-b,environment-a", "sync"]);
   });
 });

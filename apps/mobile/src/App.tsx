@@ -30,6 +30,7 @@ import { useAuth } from "@clerk/expo";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { subscribeMovedThreadDrafts } from "@t3tools/client-runtime/state/peerLinks";
 import { environmentCatalog } from "./connection/catalog";
+import { savedEnvironmentLabelsAtom } from "./state/use-remote-environment-registry";
 import { runAtomCommand, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { unifiedPushLiveUpdateEnvironmentIds } from "@t3tools/client-runtime/state/server";
 import * as Atom from "effect/reactivity/Atom";
@@ -291,17 +292,16 @@ function installUnifiedPushSync(): () => void {
     unregister: serverEnvironment.unifiedPushUnregister,
     sources: {
       preferencesAtom: mobilePreferencesAtom,
+      catalogAtom: environmentCatalog.catalogValueAtom,
+      labelsAtom: savedEnvironmentLabelsAtom,
       connectedEnvironmentIdsAtom,
       liveUpdateEnvironmentsAtom: Atom.map(
         environmentServerConfigsAtom,
         unifiedPushLiveUpdateEnvironmentIds,
       ),
     },
-    saveBinding: async (unifiedPushBinding) => {
-      const result = await runAtomCommand(appAtomRegistry, saveMobilePreferences, {
-        unifiedPushBinding,
-      });
-      // A save that failed leaves the server ahead of this device; the sync must hear of it.
+    updatePreferences: async (transform) => {
+      const result = await runAtomCommand(appAtomRegistry, saveMobilePreferences, { transform });
       if (AsyncResult.isFailure(result)) {
         throw new Error("The UnifiedPush registration could not be saved on this device.", {
           cause: squashAtomCommandFailure(result),

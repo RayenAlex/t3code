@@ -11,22 +11,22 @@ import org.unifiedpush.android.connector.data.PushMessage
  */
 class T3UnifiedPushService : PushService() {
   override fun onNewEndpoint(endpoint: PushEndpoint, instance: String) {
-    T3UnifiedPush.onNewEndpoint(applicationContext, endpoint)
+    T3UnifiedPush.onNewEndpoint(applicationContext, endpoint, instance)
   }
 
   override fun onMessage(message: PushMessage, instance: String) {
-    T3AgentNotifications.receiveUnifiedPush(applicationContext, message.content)
+    T3AgentNotifications.receiveUnifiedPush(applicationContext, message.content, instance)
   }
 
   override fun onRegistrationFailed(reason: FailedReason, instance: String) {
-    T3UnifiedPush.onRegistrationFailed(applicationContext)
+    T3UnifiedPush.onRegistrationFailed(applicationContext, instance)
   }
 
   override fun onUnregistered(instance: String) {
-    T3UnifiedPush.onUnregistered(applicationContext)
+    T3UnifiedPush.onUnregistered(applicationContext, instance)
   }
 
   override fun onTempUnavailable(instance: String) {
-    T3UnifiedPush.onTempUnavailable(applicationContext)
+    T3UnifiedPush.onTempUnavailable(applicationContext, instance)
   }
 }

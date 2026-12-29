@@ -457,19 +457,15 @@ final class HybridT3Platform: HybridT3PlatformSpec {
   func openAndroidLiveUpdateSettings() throws -> Bool { false }
 
   private static let unsupportedUnifiedPushState =
-    #"{"enabled":false,"phase":"unsupported","environmentId":null,"deviceId":null,"endpoint":null,"secret":null,"distributor":null,"error":"unsupported","revision":0,"lastReceivedAt":null}"#
+    #"{"version":2,"enabled":false,"liveUpdates":false,"distributor":null,"scheme":"","revision":0,"error":"unsupported","registrations":[]}"#
 
   func getUnifiedPushState() throws -> any Promise<String> {
     return .async { Self.unsupportedUnifiedPushState }
   }
 
-  func enableUnifiedPush(scheme: String, environmentId: String, distributorPackage: String) throws
-    -> any Promise<String>
-  {
-    try getUnifiedPushState()
-  }
-
-  func disableUnifiedPush() throws -> any Promise<String> {
+  func configureUnifiedPush(
+    scheme: String, enabled: Bool, distributorPackage: String, environmentIdsJson: String
+  ) throws -> any Promise<String> {
     try getUnifiedPushState()
   }
 
@@ -477,7 +473,11 @@ final class HybridT3Platform: HybridT3PlatformSpec {
     try getUnifiedPushState()
   }
 
-  func refreshUnifiedPush() throws -> any Promise<String> {
+  func refreshUnifiedPush(environmentId: String) throws -> any Promise<String> {
+    try getUnifiedPushState()
+  }
+
+  func setUnifiedPushEnvironmentLabels(labelsJson: String) throws -> any Promise<String> {
     try getUnifiedPushState()
   }
 
