@@ -365,7 +365,6 @@ function ServerAccordionRow(props: {
           />
         </Pressable>
         <Switch
-          inRow
           value={activeHere}
           disabled={props.working}
           accessibilityTitle={props.name}
@@ -534,7 +533,7 @@ export function UnifiedPushSettingsSection() {
   };
 
   const onMasterToggle = (value: boolean) =>
-    void run("master", async () => {
+    run("master", async () => {
       if (!value) {
         await setUnifiedPushMasterEnabled(false, "");
         await refreshUnifiedPushNativeState();
@@ -562,7 +561,7 @@ export function UnifiedPushSettingsSection() {
     });
 
   const onServerToggle = (environmentId: EnvironmentId, value: boolean) =>
-    void run(`toggle:${environmentId}`, async () => {
+    run(`toggle:${environmentId}`, async () => {
       if (value && !masterEnabled && !(await ensurePermission())) return;
       await setUnifiedPushEnvironmentEnabled(environmentId, value, installedDistributor());
       const state = await refreshUnifiedPushNativeState();
