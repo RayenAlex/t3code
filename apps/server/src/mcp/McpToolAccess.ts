@@ -57,6 +57,7 @@ let declare: <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   remote: RemoteCheck<P> | undefined,
   forwarded?: Forwarded<P, A, E, R>,
+  around?: AroundForwarding<P, A, E, R>,
 ) => Declaration<(params: P) => Effect.Effect<A, E, R>>;
 
 /**
@@ -79,6 +80,16 @@ let forwardedOf: <Handler>(
   declaration: Declaration<Handler>,
 ) => Forwarded<never, unknown, unknown, unknown> | undefined;
 
+/** Wraps a call forwarded to a linked environment, running after permission checks and around `forwarding.call`. */
+type AroundForwarding<P, A, E, R> = (
+  params: P,
+  environmentId: EnvironmentId,
+  forward: Effect.Effect<A, OrchestratorMcpFailure>,
+) => Effect.Effect<A, E, R>;
+let aroundOf: <Handler>(
+  declaration: Declaration<Handler>,
+) => AroundForwarding<never, unknown, unknown, unknown> | undefined;
+
 type CheckedHandlerOf<D> = D extends Declaration<infer Handler> ? Handler : never;
 
 interface CheckedHandler extends Struct.Lambda {
@@ -96,28 +107,33 @@ export class Declaration<out Handler> {
   readonly #handle: Handler;
   readonly #remote: RemoteCheck<never> | undefined;
   readonly #forwarded: Forwarded<never, unknown, unknown, unknown> | undefined;
+  readonly #around: AroundForwarding<never, unknown, unknown, unknown> | undefined;
   private constructor(
     token: typeof builtHere,
     handle: Handler,
     remote: RemoteCheck<never> | undefined,
     forwarded: Forwarded<never, unknown, unknown, unknown> | undefined,
+    around: AroundForwarding<never, unknown, unknown, unknown> | undefined,
   ) {
     refuseOutsideConstruction(token);
     this.#handle = handle;
     this.#remote = remote;
     this.#forwarded = forwarded;
+    this.#around = around;
   }
   static {
-    declare = (handle, remote, forwarded) =>
+    declare = (handle, remote, forwarded, around) =>
       new Declaration(
         builtHere,
         handle,
         remote,
         forwarded as Forwarded<never, unknown, unknown, unknown> | undefined,
+        around as AroundForwarding<never, unknown, unknown, unknown> | undefined,
       );
     checkedHandler = Struct.lambda<CheckedHandler>((declaration) => declaration.#handle);
     remoteCheckOf = (declaration) => declaration.#remote;
     forwardedOf = (declaration) => declaration.#forwarded;
+    aroundOf = (declaration) => declaration.#around;
   }
 }
 
@@ -375,6 +391,22 @@ export const afterForwarding = <P, A, E, R, E2, R2>(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
     remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
     forwarded,
+    aroundOf(declaration) as AroundForwarding<P, A, E | E2, R | R2> | undefined,
+  );
+
+/**
+ * `declaration`, whose forwarded call runs through `around` after remote permission
+ * checks pass and before returning to `afterForwarding` (if any).
+ */
+export const aroundForwarding = <P, A, E, R, R2>(
+  declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
+  around: AroundForwarding<P, A, E, R2>,
+) =>
+  declare(
+    checkedHandler(declaration) as (params: P) => Effect.Effect<A, E, R | R2>,
+    remoteCheckOf(declaration) as RemoteCheck<P> | undefined,
+    forwardedOf(declaration) as Forwarded<P, A, E, R | R2> | undefined,
+    around,
   );
 
 const fullAccessRequired =
@@ -505,6 +537,9 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
     const forwarded = forwardedOf(declaration) as
       | Forwarded<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
       | undefined;
+    const around = aroundOf(declaration) as
+      | AroundForwarding<object, unknown, Tool.Failure<Tools[keyof Tools]>, never>
+      | undefined;
     if (remote === undefined)
       return yield* Effect.die(
         `${name} takes a linked environment, but it acts as its calling thread, which is here.`,
@@ -520,10 +555,12 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
         yield* (remote as RemoteCheck<typeof params>)(params);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const result = yield* forwarding.value.call(scope, tool, target, {
+        const forward = forwarding.value.call(scope, tool, target, {
           ...params,
           environmentId,
         });
+        const result =
+          around === undefined ? yield* forward : yield* around(params, target, forward);
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }

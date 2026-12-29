@@ -1,3 +1,4 @@
+import type { NodeId } from "@t3tools/contracts/baseSchemas";
 import type { OrchestratorMcpPartnerTaskInput } from "@t3tools/contracts/orchestratorMcp";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
 import {
@@ -12,23 +13,47 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { refusal } from "./ModelPartnerAcceptanceIdentity.ts";
 import {
+  DEFAULT_MAX_STALLED_ROUNDS,
   applyEvidenceGate,
   buildSnapshot,
   mergeDraftItems,
   mergeFindings,
-  readFinding,
+  parseFinding,
   readPrototypeReview,
+  stalledBlockingFindings,
 } from "./ModelPartnerAcceptanceRules.ts";
 
 interface SnapshotFields {
   readonly items: ReadonlyArray<ModelPartnerAcceptanceItem>;
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
   readonly reviewVerdict: ModelPartnerAcceptanceSnapshot["reviewVerdict"];
+  readonly reviewTaskId: NodeId | undefined;
+  readonly maxStalledRounds: number | null | undefined;
   readonly prototypeNote: string | undefined;
   readonly prototypeHash: string | undefined;
   readonly prototypeReview: ModelPartnerPrototypeReview | undefined;
   readonly reviewer: ModelPartnerRoleTarget | null;
 }
+
+export interface ReviewContext {
+  readonly reviewTaskId?: NodeId | undefined;
+  readonly canIncrementStalled?: boolean | undefined;
+  readonly maxStalledRounds?: number | null | undefined;
+}
+
+const appendRedesignNote = (
+  findings: ReadonlyArray<ModelPartnerFindingItem>,
+  maxStalledRounds: number | null | undefined,
+  notes: Array<string>,
+): void => {
+  const stalled = stalledBlockingFindings(findings, maxStalledRounds);
+  if (stalled.length === 0) return;
+  const threshold = maxStalledRounds ?? DEFAULT_MAX_STALLED_ROUNDS;
+  const labels = stalled.map((finding) => finding.findingId ?? `"${finding.summary}"`).join(", ");
+  notes.push(
+    `Redesign required: open blocking finding(s) [${labels}] stalled for >= ${threshold} repair round(s). Stop repeated fixes and revisit design.`,
+  );
+};
 
 export interface Changed {
   readonly snapshot: ModelPartnerAcceptanceSnapshot;
@@ -58,6 +83,7 @@ export const setAcceptance = Effect.fn("ModelPartnerAcceptance.setAcceptance")(f
   input: OrchestratorMcpPartnerTaskInput,
   current: ModelPartnerAcceptanceSnapshot | null,
   reviewer: ModelPartnerRoleTarget | null,
+  maxStalledRounds?: number | null,
 ): Effect.fn.Return<Changed, OrchestratorMcpFailure> {
   const notes: Array<string> = [];
   const merged = mergeDraftItems({
@@ -73,19 +99,21 @@ export const setAcceptance = Effect.fn("ModelPartnerAcceptance.setAcceptance")(f
     prototypeNote === current?.prototypeNote &&
     (input.prototypeHash === undefined || input.prototypeHash === current?.prototypeHash);
   const prototypeReview = prototypeUnchanged ? current?.prototypeReview : undefined;
-  return {
-    notes,
-    snapshot: yield* assemble({
-      items: merged.items,
-      findings: current?.findings ?? [],
-      // The Lead changed the list: an earlier review pass no longer applies to it.
-      reviewVerdict: undefined,
-      prototypeNote,
-      prototypeHash,
-      prototypeReview,
-      reviewer,
-    }),
-  };
+  const findings = current?.findings ?? [];
+  const snapshot = yield* assemble({
+    items: merged.items,
+    findings,
+    // The Lead changed the list: an earlier review pass no longer applies to it.
+    reviewVerdict: undefined,
+    reviewTaskId: current?.reviewTaskId,
+    maxStalledRounds,
+    prototypeNote,
+    prototypeHash,
+    prototypeReview,
+    reviewer,
+  });
+  appendRedesignNote(findings, maxStalledRounds, notes);
+  return { notes, snapshot };
 });
 
 /** What the Lead checked itself: its evidence is a report, never the reviewer's own check. */
@@ -93,6 +121,7 @@ export const recordEvidence = Effect.fn("ModelPartnerAcceptance.recordEvidence")
   input: OrchestratorMcpPartnerTaskInput,
   current: ModelPartnerAcceptanceSnapshot | null,
   reviewer: ModelPartnerRoleTarget | null,
+  maxStalledRounds?: number | null,
 ): Effect.fn.Return<Changed, OrchestratorMcpFailure> {
   const { itemId, status, evidenceLevel } = input;
   if (current === null) {
@@ -125,19 +154,20 @@ export const recordEvidence = Effect.fn("ModelPartnerAcceptance.recordEvidence")
         )
       : candidate,
   );
-  return {
-    notes,
-    snapshot: yield* assemble({
-      items,
-      findings: current.findings,
-      // Evidence the Lead recorded itself is not the reviewer's pass; the reviewer must confirm again.
-      reviewVerdict: undefined,
-      prototypeNote: current.prototypeNote,
-      prototypeHash: current.prototypeHash,
-      prototypeReview: current.prototypeReview,
-      reviewer,
-    }),
-  };
+  const snapshot = yield* assemble({
+    items,
+    findings: current.findings,
+    // Evidence the Lead recorded itself is not the reviewer's pass; the reviewer must confirm again.
+    reviewVerdict: undefined,
+    reviewTaskId: current.reviewTaskId,
+    maxStalledRounds,
+    prototypeNote: current.prototypeNote,
+    prototypeHash: current.prototypeHash,
+    prototypeReview: current.prototypeReview,
+    reviewer,
+  });
+  appendRedesignNote(current.findings, maxStalledRounds, notes);
+  return { notes, snapshot };
 });
 
 const applyReviewItems = (
@@ -173,6 +203,7 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
   input: OrchestratorMcpPartnerTaskInput,
   current: ModelPartnerAcceptanceSnapshot | null,
   reviewer: ModelPartnerRoleTarget | null,
+  context?: ReviewContext,
 ): Effect.fn.Return<Changed, OrchestratorMcpFailure> {
   const { verdict, reviewItems } = input;
   if (verdict === undefined || reviewItems === undefined) {
@@ -181,14 +212,17 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
   if (current === null) {
     return yield* refusal("The Lead has not set an acceptance list for this request yet.");
   }
+  const maxStalledRounds = context?.maxStalledRounds;
   if (verdict === "unavailable") {
-    // Reporting an unavailable review never alters items, findings or prototype comparison.
+    // Reporting an unavailable review never alters items, findings, reviewTaskId or prototype comparison.
     return {
       notes: ["Review recorded as unavailable; independent review remains incomplete."],
       snapshot: yield* assemble({
         items: current.items,
         findings: current.findings,
         reviewVerdict: "unavailable",
+        reviewTaskId: current.reviewTaskId,
+        maxStalledRounds,
         prototypeNote: current.prototypeNote,
         prototypeHash: current.prototypeHash,
         prototypeReview: current.prototypeReview,
@@ -198,22 +232,28 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
   }
   const notes: Array<string> = [];
   const items = applyReviewItems(current.items, reviewItems, notes);
-  // Omitting `findings` leaves stored findings alone; only an explicit list resolves unreported ones.
   let nextFindings = current.findings;
   if (input.findings !== undefined) {
     const findings: Array<ModelPartnerFindingItem> = [];
     for (const reported of input.findings) {
-      const finding = readFinding(reported);
-      // An empty finding cannot be dropped silently: refuse so a blocking issue never vanishes.
-      if (finding === null) {
-        return yield* refusal("Each finding needs a non-empty summary (at most 300 characters).");
-      }
-      if (finding.summary !== reported.summary.trim()) {
+      const parsed = parseFinding(reported);
+      if (!parsed.ok) return yield* refusal(parsed.message);
+      if (parsed.summaryShortened) {
         notes.push("A long finding summary was shortened to fit 300 characters and kept.");
       }
-      findings.push(finding);
+      if (parsed.reproductionShortened) {
+        notes.push("Long finding reproduction text was shortened to fit 200 characters and kept.");
+      }
+      findings.push(parsed.finding);
     }
-    nextFindings = mergeFindings(current.findings, findings);
+    const merged = mergeFindings({
+      previous: current.findings,
+      reported: findings,
+      canIncrementStalled: context?.canIncrementStalled ?? false,
+      notes,
+    });
+    if (!merged.ok) return yield* refusal(merged.message);
+    nextFindings = merged.findings;
   } else {
     notes.push("No findings list given; existing findings are unchanged.");
   }
@@ -239,16 +279,17 @@ export const recordReview = Effect.fn("ModelPartnerAcceptance.recordReview")(fun
     }
     nextPrototypeReview = parsed.review;
   }
-  return {
-    notes,
-    snapshot: yield* assemble({
-      items,
-      findings: nextFindings,
-      reviewVerdict: verdict,
-      prototypeNote: nextPrototypeNote,
-      prototypeHash: nextPrototypeHash,
-      prototypeReview: nextPrototypeReview,
-      reviewer,
-    }),
-  };
+  const snapshot = yield* assemble({
+    items,
+    findings: nextFindings,
+    reviewVerdict: verdict,
+    reviewTaskId: context?.reviewTaskId ?? current.reviewTaskId,
+    maxStalledRounds,
+    prototypeNote: nextPrototypeNote,
+    prototypeHash: nextPrototypeHash,
+    prototypeReview: nextPrototypeReview,
+    reviewer,
+  });
+  appendRedesignNote(nextFindings, maxStalledRounds, notes);
+  return { notes, snapshot };
 });

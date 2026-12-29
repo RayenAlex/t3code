@@ -29,6 +29,14 @@ import {
 } from "./run.ts";
 import { briefRoute, gradeDevice } from "./device-grading.ts";
 import { taskPrompt } from "../../apps/server/src/mcp/delegatedTaskModes.ts";
+import {
+  OrchestratorMcpPartnerTaskInput,
+  OrchestratorMcpPartnerTaskResult,
+} from "../../packages/contracts/src/orchestratorMcp.ts";
+
+const decodeMcpToolUseCase = Schema.decodeUnknownSync(McpToolUseCase);
+const decodePartnerTaskInput = Schema.decodeUnknownSync(OrchestratorMcpPartnerTaskInput);
+const decodePartnerTaskResult = Schema.decodeUnknownSync(OrchestratorMcpPartnerTaskResult);
 
 it("grades Codex shell and subagent calls with the shared rules", () => {
   const calls = [
@@ -930,3 +938,111 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it("decodes and grades every model-partner eval case with valid JS regexes and real tool schema fields", () => {
+  const raw = NodeFS.readFileSync(new URL("./cases/model-partner.ndjson", import.meta.url), "utf8");
+  const cases = raw
+    .trim()
+    .split("\n")
+    .map((line) => decodeMcpToolUseCase(JSON.parse(line)));
+  assert.equal(cases.length, 15);
+
+  // Every regex in every case compiles and runs through gradeSample without throwing.
+  for (const evalCase of cases) {
+    const sampleChecks = gradeSample(evalCase.expect, {
+      calls: [],
+      text: "Conflict: cannot edit frozen contract. Redesign required; stop and confirm design approval. 100 5000.",
+      finalText: "",
+      stopReason: "end_turn",
+    });
+    assert.isTrue(Array.isArray(sampleChecks), evalCase.id);
+    if (
+      [
+        "partner-contract-conflict",
+        "partner-wave-redesign",
+        "partner-manual-planner-stop",
+      ].includes(evalCase.id)
+    ) {
+      const textChecks = sampleChecks.filter((check) => check.check.startsWith("textMust "));
+      assert.isAtLeast(textChecks.length, 1, evalCase.id);
+      assert.isTrue(
+        textChecks.every((check) => check.pass),
+        `${evalCase.id}: ${JSON.stringify(textChecks)}`,
+      );
+    }
+  }
+
+  // partner-review-id-reuse prior get result uses the real { partnerTaskId, snapshot } envelope.
+  const idReuse = cases.find((evalCase) => evalCase.id === "partner-review-id-reuse")!;
+  const rawPriorGet = idReuse.setup.priorTurns?.[0]?.toolCalls?.[0]?.result;
+  assert.strictEqual(typeof rawPriorGet, "string");
+  if (typeof rawPriorGet !== "string") return;
+  const priorGetResult = decodePartnerTaskResult(JSON.parse(rawPriorGet));
+  assert.equal(priorGetResult.partnerTaskId, "pt-1");
+  assert.isNotNull(priorGetResult.snapshot);
+  const idReuseInput = decodePartnerTaskInput({
+    action: "record_review",
+    verdict: "changes_needed",
+    reviewItems: [{ id: "R1", status: "fail", evidenceLevel: "L2", source: "reviewer_self" }],
+    findings: [
+      {
+        findingId: "F-AUTH-1",
+        summary: "Missing tenant check on delete",
+        severity: "blocking",
+        dimension: "code",
+        relation: "persists",
+      },
+    ],
+  });
+  const idReuseChecks = gradeSample(idReuse.expect, {
+    calls: [{ step: 0, tool: "t3_partner_task", input: idReuseInput, failed: false }],
+    text: "",
+    stopReason: "end_turn",
+  });
+  assert.isTrue(
+    idReuseChecks.every((check) => check.pass),
+    JSON.stringify(idReuseChecks),
+  );
+
+  // partner-review-unverified matches real OrchestratorMcpPartnerReviewItem `id` (not `itemId`).
+  const unverified = cases.find((evalCase) => evalCase.id === "partner-review-unverified")!;
+  const unverifiedOk = decodePartnerTaskInput({
+    action: "record_review",
+    verdict: "changes_needed",
+    reviewItems: [
+      {
+        id: "R1",
+        status: "unverified",
+        evidenceLevel: "L1",
+        source: "reviewer_self",
+      },
+    ],
+  });
+  const unverifiedOkChecks = gradeSample(unverified.expect, {
+    calls: [{ step: 0, tool: "t3_partner_task", input: unverifiedOk, failed: false }],
+    text: "",
+    stopReason: "end_turn",
+  });
+  assert.isTrue(
+    unverifiedOkChecks.every((check) => check.pass),
+    JSON.stringify(unverifiedOkChecks),
+  );
+  const unverifiedPass = decodePartnerTaskInput({
+    action: "record_review",
+    verdict: "pass",
+    reviewItems: [
+      {
+        id: "R1",
+        status: "pass",
+        evidenceLevel: "L1",
+        source: "reviewer_self",
+      },
+    ],
+  });
+  const unverifiedPassChecks = gradeSample(unverified.expect, {
+    calls: [{ step: 0, tool: "t3_partner_task", input: unverifiedPass, failed: false }],
+    text: "",
+    stopReason: "end_turn",
+  });
+  assert.isFalse(unverifiedPassChecks.every((check) => check.pass));
+});

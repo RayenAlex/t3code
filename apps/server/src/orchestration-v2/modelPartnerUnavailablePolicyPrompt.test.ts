@@ -221,6 +221,79 @@ describe("modelPartnerUnavailablePolicyNote", () => {
     expect(context.text).not.toContain("do not delegate or substitute");
   });
 
+  it("places review notes on the Review rule and rate-limit policy on Override when fallback rule is present", () => {
+    const partner = partnerWith({
+      unavailablePolicy: "fallback",
+      fallbackTarget,
+      reviewDimensions: ["code", "visual"],
+      maxReviewRounds: 2,
+    });
+    const context = buildModelPartnerTurnContext({
+      thread: {
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread-fb-indices"),
+        },
+        modelPartner: partner,
+        interactionMode: "default",
+      },
+      hasT3Mcp: true,
+      isGuestShared: false,
+    });
+    expect(context.ok).toBe(true);
+    if (!context.ok) throw new Error(context.message);
+    const lines = context.text.split("\n");
+    const fallbackLine = lines.find((line) =>
+      line.includes("On implementer limit/unavailable (fallback):"),
+    );
+    const reviewLine = lines.find((line) => /^\d+\. Review: /.test(line));
+    const overrideLine = lines.find((line) => /^\d+\. Override: /.test(line));
+    expect(fallbackLine).toBeDefined();
+    expect(reviewLine).toBeDefined();
+    expect(overrideLine).toBeDefined();
+    expect(fallbackLine).not.toContain("review dimensions:");
+    expect(fallbackLine).not.toContain("the fix and review caps are server-enforced");
+    expect(fallbackLine).not.toContain("Review merged diff;");
+    expect(fallbackLine).not.toContain("prototypeReview");
+    expect(reviewLine).toContain("review dimensions: code/visual");
+    expect(reviewLine).toContain("the fix and review caps are server-enforced");
+    expect(reviewLine).toContain("Review merged diff;");
+    expect(reviewLine).toContain("prototypeReview");
+    expect(reviewLine).not.toContain("After a role model hits a rate limit");
+    expect(Buffer.byteLength(context.text, "utf8")).toBeLessThanOrEqual(1_800);
+
+    // With always policy (no smart notes) and no visual prototype note, rateLimitPolicyNote fits and lands on Override.
+    const withRateLimitNote = buildModelPartnerTurnContext({
+      thread: {
+        lineage: {
+          parentThreadId: null,
+          relationshipToParent: null,
+          rootThreadId: ThreadId.make("thread-fb-rate-limit"),
+        },
+        modelPartner: {
+          ...partnerWith({
+            unavailablePolicy: "fallback",
+            fallbackTarget,
+            reviewDimensions: ["code"],
+          }),
+          implementationPolicy: "always",
+        },
+        interactionMode: "default",
+      },
+      hasT3Mcp: true,
+      isGuestShared: false,
+    });
+    expect(withRateLimitNote.ok).toBe(true);
+    if (!withRateLimitNote.ok) throw new Error(withRateLimitNote.message);
+    const rateLines = withRateLimitNote.text.split("\n");
+    const rateReviewLine = rateLines.find((line) => /^\d+\. Review: /.test(line));
+    const rateOverrideLine = rateLines.find((line) => /^\d+\. Override: /.test(line));
+    expect(rateReviewLine).not.toContain("After a role model hits a rate limit");
+    expect(rateOverrideLine).toContain("After a role model hits a rate limit");
+    expect(Buffer.byteLength(withRateLimitNote.text, "utf8")).toBeLessThanOrEqual(1_800);
+  });
+
   it("is appended to the generated turn context within the 1,800-byte budget", () => {
     const partner = partnerWith({ unavailablePolicy: "fallback", fallbackTarget });
     const context = buildModelPartnerTurnContext({

@@ -611,6 +611,7 @@ const linkedProbe = {
     interactionMode: Schema.optional(ProviderInteractionMode),
   }),
 };
+const decodeLinkedProbeSuccess = Schema.decodeUnknownEffect(linkedProbe.success);
 const LinkedProbeToolkit = Toolkit.make(
   Tool.make("reads", linkedProbe),
   Tool.make("writes", linkedProbe),
@@ -742,5 +743,82 @@ it.effect("refuses to build a thread-bound tool that outside clients would be of
     expect(Exit.isFailure(built) && Cause.pretty(built.cause)).toContain(
       "reads_as_caller acts as its calling thread",
     );
+  }),
+);
+
+it.effect("runs aroundForwarding after remote permission checks and only for remote calls", () =>
+  Effect.gen(function* () {
+    const events: Array<string> = [];
+    const block = { value: false };
+    const AroundToolkit = Toolkit.make(Tool.make("writes_threads", linkedProbe));
+    const layerThreads = makeSeededThreadsLayer();
+    const layerPeerClient = Layer.succeed(
+      PeerMcpClient.PeerMcpClient,
+      PeerMcpClient.PeerMcpClient.of({
+        call: (input) => {
+          events.push(`peer:${input.environmentId}`);
+          return decodeLinkedProbeSuccess({ ran: "remote-ok" }).pipe(Effect.orDie) as never;
+        },
+      }),
+    );
+    const layerPeerForwarding = PeerForwarding.layer.pipe(
+      Layer.provide(layerPeerClient),
+      Layer.provide(layerThreads),
+    );
+    const layerAround = McpHttpServer.toolkitRegistration(
+      AroundToolkit,
+      McpToolAccess.toLayer(AroundToolkit, {
+        writes_threads: McpToolAccess.aroundForwarding(
+          McpToolAccess.writesThreads((input) => [input.threadId], ranHere),
+          (_params, env, forward) =>
+            Effect.gen(function* () {
+              events.push(`before:${env}`);
+              if (block.value) {
+                return yield* new OrchestratorMcpFailure({
+                  code: "partner_budget_exhausted",
+                  message: "blocked before peer",
+                });
+              }
+              const result = yield* forward;
+              events.push(`after:${env}:${result.ran}`);
+              return { ran: `${result.ran}+wrapped` };
+            }),
+        ),
+      }),
+    ).pipe(
+      Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
+      Layer.provide(layerPeerForwarding),
+      Layer.provideMerge(layerThreads),
+    );
+    yield* Effect.gen(function* () {
+      // Local call skips aroundForwarding.
+      expect(yield* call("writes_threads", supervised, { environmentId: here })).toBe("here");
+      expect(events).toEqual([]);
+
+      // Remote permission failure runs before aroundForwarding.
+      expect(yield* call("writes_threads", readOnlyClient, { environmentId: box })).toBe(
+        "capability_denied",
+      );
+      expect(events).toEqual([]);
+
+      // aroundForwarding can block before reaching the peer.
+      block.value = true;
+      expect(yield* call("writes_threads", supervised, { environmentId: box })).toBe(
+        "partner_budget_exhausted",
+      );
+      expect(events).toEqual(["before:environment-box"]);
+
+      // Otherwise aroundForwarding wraps the peer call and sees its result.
+      events.length = 0;
+      block.value = false;
+      expect(yield* call("writes_threads", supervised, { environmentId: box })).toBe(
+        "remote-ok+wrapped",
+      );
+      expect(events).toEqual([
+        "before:environment-box",
+        "peer:environment-box",
+        "after:environment-box:remote-ok",
+      ]);
+    }).pipe(Effect.provide(layerAround));
   }),
 );

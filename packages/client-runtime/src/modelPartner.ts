@@ -217,7 +217,7 @@ export interface ModelPartnerTurnProgress {
   readonly canRequestManualReview: boolean;
   /** How many times the partner's reviewer reviewed this turn; absent for a thread without a partner. */
   readonly reviewCount?: number;
-  /** How many fix rounds the implementer ran this turn; absent for a thread without a partner. */
+  /** How many delegated fix tasks the implementer ran this turn (distinct from server repair-wave budget); absent for a thread without a partner. */
   readonly fixCount?: number;
 }
 
@@ -1008,6 +1008,35 @@ export function partnerTurnActivity(
     }
   }
   return activity;
+}
+
+/** True when the acceptance snapshot flags a redesign after repeated repair waves. */
+export function isModelPartnerRedesignRequired(
+  acceptance: Pick<ModelPartnerAcceptanceSnapshot, "redesignRequired"> | null | undefined,
+): boolean {
+  return acceptance?.redesignRequired === true;
+}
+
+/** True when independent review passed with no redesign flag and no open blocking finding. */
+export function isModelPartnerAcceptancePassed(
+  acceptance:
+    | Pick<
+        ModelPartnerAcceptanceSnapshot,
+        "independentReviewPassed" | "redesignRequired" | "findings"
+      >
+    | null
+    | undefined,
+): boolean {
+  if (acceptance == null) return false;
+  if (acceptance.redesignRequired === true) return false;
+  if (
+    acceptance.findings.some(
+      (finding) => finding.severity === "blocking" && finding.status === "open",
+    )
+  ) {
+    return false;
+  }
+  return acceptance.independentReviewPassed === true;
 }
 
 /** The most recent acceptance snapshot (by updatedAt) stamped on a partner review task, if any. */

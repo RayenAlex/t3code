@@ -19,6 +19,9 @@ import {
   DEFAULT_MODEL_PARTNER_PLANNER,
   isModelPartnerEligibleThread,
   ModelPartnerAcceptanceSnapshot,
+  ModelPartnerFindingId,
+  ModelPartnerFindingItem,
+  ModelPartnerFindingRelation,
   ModelPartnerImplementationPolicy,
   ModelPartnerPreset,
   RECOMMENDED_MODEL_PARTNER_POLICY,
@@ -431,10 +434,118 @@ describe("ModelPartnerAcceptance wire and internal command boundary", () => {
       reviewItems: [
         { id: "R1", status: "fail", evidenceLevel: "L3", source: "reviewer_self", note: "clipped" },
       ],
-      findings: [{ summary: "Edit button clipped", severity: "blocking", dimension: "visual" }],
+      findings: [
+        {
+          findingId: "ui-clip.1",
+          summary: "Edit button clipped",
+          severity: "blocking",
+          dimension: "visual",
+          relation: "new",
+          reproduction: "Open preset editor at 390px width",
+        },
+      ],
     };
     expect(decodePartnerTaskInput(input)).toEqual(input);
     const result = { partnerTaskId: "pt-1", snapshot, notes: ["downgraded R1"] };
     expect(decodePartnerTaskResult(result)).toEqual(result);
+  });
+
+  it("validates structured finding fields, strips server-only stalledRounds on MCP input, and keeps legacy snapshots readable", () => {
+    const decodeFindingId = Schema.decodeUnknownSync(ModelPartnerFindingId);
+    const decodeRelation = Schema.decodeUnknownSync(ModelPartnerFindingRelation);
+    const decodeFinding = Schema.decodeUnknownSync(ModelPartnerFindingItem);
+    const decodeSnapshot = Schema.decodeUnknownSync(ModelPartnerAcceptanceSnapshot);
+
+    expect(decodeFindingId("  F1_save.race-2  ")).toBe("F1_save.race-2");
+    expect(decodeFindingId("a".repeat(48))).toBe("a".repeat(48));
+    for (const bad of ["", "   ", "-bad", ".bad", "has space", "bad/id", "a".repeat(49)]) {
+      expect(() => decodeFindingId(bad)).toThrow();
+    }
+    for (const rel of ["new", "persists", "regression", "resolved"]) {
+      expect(decodeRelation(rel)).toBe(rel);
+    }
+    expect(() => decodeRelation("ignored")).toThrow();
+
+    // Legacy finding and snapshot without Batch 1 fields decode unchanged.
+    const legacyFinding = {
+      summary: "Race on save",
+      severity: "blocking",
+      dimension: "code",
+      status: "open",
+    };
+    expect(decodeFinding(legacyFinding)).toEqual(legacyFinding);
+    expect(decodeSnapshot(snapshot)).toEqual(snapshot);
+
+    // Enriched snapshot round-trips through OrchestrationV2SubagentJson.
+    const enrichedSnapshot = {
+      ...snapshot,
+      reviewTaskId: "node:review-2",
+      redesignRequired: true,
+      findings: [
+        {
+          findingId: "F1",
+          summary: "Race on save",
+          severity: "blocking",
+          dimension: "code",
+          status: "open",
+          relation: "persists",
+          reproduction: "Run concurrent save test",
+          stalledRounds: 2,
+        },
+      ],
+    };
+    expect(decodeSnapshot(enrichedSnapshot)).toEqual(enrichedSnapshot);
+    const subagentCodec = Schema.fromJsonString(OrchestrationV2SubagentJson);
+    const subagentRow = {
+      id: "node:review-2",
+      threadId: "thread-parent",
+      runId: "run-1",
+      parentNodeId: "node-root",
+      origin: "app_owned",
+      createdBy: "agent",
+      driver: "codex",
+      providerInstanceId: "codex",
+      providerThreadId: null,
+      nativeTaskRef: null,
+      childThreadId: "thread-review-child",
+      model: "review-model",
+      modelSelection: { instanceId: "codex", model: "review-model" },
+      prompt: "review",
+      title: null,
+      status: "completed",
+      result: "done",
+      startedAt: "2026-12-25T05:29:00.000Z",
+      completedAt: "2026-12-25T05:30:00.000Z",
+      updatedAt: "2026-12-25T05:30:00.000Z",
+      partnerPurpose: "review",
+      partnerAcceptance: enrichedSnapshot,
+    };
+    const decodedRow = Schema.decodeSync(subagentCodec)(JSON.stringify(subagentRow));
+    expect(decodedRow.partnerAcceptance).toEqual(decodeSnapshot(enrichedSnapshot));
+
+    // MCP input rejects invalid findingId and does not surface stalledRounds.
+    expect(() =>
+      decodePartnerTaskInput({
+        action: "record_review",
+        verdict: "changes_needed",
+        reviewItems: [],
+        findings: [{ findingId: "bad id", summary: "x", severity: "blocking", dimension: "code" }],
+      }),
+    ).toThrow();
+    const withServerOnlyField = decodePartnerTaskInput({
+      action: "record_review",
+      verdict: "changes_needed",
+      reviewItems: [],
+      findings: [
+        {
+          findingId: "F1",
+          summary: "x",
+          severity: "blocking",
+          dimension: "code",
+          stalledRounds: 99,
+        },
+      ],
+    });
+    expect(withServerOnlyField.findings?.[0]).not.toHaveProperty("stalledRounds");
   });
 });

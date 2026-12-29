@@ -187,6 +187,9 @@ interface StoredEntry {
   readonly purpose: string;
   readonly state: string;
   readonly taskId: string | null;
+  readonly commandId: string | null;
+  readonly sourceReviewKey?: string;
+  readonly ownerKey?: string;
 }
 interface StoredState {
   readonly partnerTaskId: string;
@@ -2314,6 +2317,523 @@ describe("ModelPartnerTaskService rate limit policy", () => {
           assert.isDefined(freshRow);
           assert.deepStrictEqual(Object.keys(freshRow?.entries ?? {}), []);
         }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    const insertAcceptanceReviewTask = (
+      threadId: ThreadId,
+      anchorRunId: RunId,
+      reviewTaskId: NodeId | undefined,
+      reviewVerdict: "pass" | "changes_needed" | "unavailable" = "changes_needed",
+    ) =>
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const snapshot = {
+          items: [],
+          findings: [],
+          independentReviewPassed: false,
+          reviewVerdict,
+          ...(reviewTaskId === undefined ? {} : { reviewTaskId }),
+          updatedAt: "2026-12-29T00:00:00.000Z",
+        };
+        yield* sql`
+          INSERT INTO model_partner_acceptance (
+            acceptance_id, thread_id, anchor_run_id, partner_task_id, review_subagent_id,
+            snapshot_json, created_at, updated_at
+          )
+          VALUES (
+            ${`${threadId}:${anchorRunId}`}, ${threadId}, ${anchorRunId},
+            ${`pt:${threadId}:${anchorRunId}`}, ${reviewTaskId ?? null},
+            ${JSON.stringify(snapshot)},
+            '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z'
+          )
+          ON CONFLICT (thread_id, anchor_run_id) DO UPDATE SET
+            review_subagent_id = excluded.review_subagent_id,
+            snapshot_json = excluded.snapshot_json,
+            updated_at = excluded.updated_at
+        `.pipe(Effect.orDie);
+      });
+
+    const seedReviewSubagent = (
+      history: History,
+      thread: Thread,
+      taskId: NodeId,
+      status: OrchestrationV2Subagent["status"],
+      startedAtIso: string,
+    ) => {
+      const startedAt = DateTime.makeUnsafe(startedAtIso);
+      history.subagents.set(taskId, {
+        id: taskId,
+        threadId: thread.id,
+        runId: RunId.make("run:root"),
+        parentNodeId: NodeId.make("node:parent"),
+        origin: "app_owned",
+        createdBy: "agent",
+        driver: ProviderDriverKind.make("codex"),
+        providerInstanceId: codex,
+        providerThreadId: null,
+        childThreadId: ThreadId.make(`thread:child:${taskId}`),
+        nativeTaskRef: null,
+        role: "review",
+        partnerPurpose: "review",
+        prompt: "Review",
+        title: null,
+        model: "gpt-5.4-reviewer",
+        modelSelection: reviewer.kind === "model" ? reviewer.selection : undefined,
+        status,
+        result: status === "completed" || status === "failed" ? "done" : null,
+        startedAt,
+        completedAt: status === "completed" || status === "failed" ? startedAt : null,
+        updatedAt: startedAt,
+      });
+    };
+
+    it.effect(
+      "bills a wave once for up to 3 parallel owners and 6 total dispatches, rejecting the 4th owner and 7th dispatch",
+      () => {
+        const { thread, run, history } = singleRun();
+        const r0Id = NodeId.make("node:r0");
+        const { reserve, review } = caller(thread, history, run, partner({ maxFixRounds: 1 }));
+        return Effect.gen(function* () {
+          yield* review({ entryKey: "r0" }).pipe(Effect.flatMap(confirmed(r0Id)));
+          yield* insertAcceptanceReviewTask(thread.id, run.id, r0Id);
+
+          const [a, b, c] = yield* Effect.all(
+            [
+              reserve({ entryKey: "owner-a" }),
+              reserve({ entryKey: "owner-b" }),
+              reserve({ entryKey: "owner-c" }),
+            ],
+            { concurrency: 3 },
+          );
+          assert.strictEqual(a?.purpose, "implementer_fix");
+          assert.strictEqual(b?.purpose, "implementer_fix");
+          assert.strictEqual(c?.purpose, "implementer_fix");
+          assert.strictEqual((yield* stored(thread))[0]?.implementerFixUsed, 1);
+
+          const fourth = yield* reserve({ entryKey: "owner-d" }).pipe(Effect.flip);
+          assert.strictEqual(fourth._tag, "ModelPartnerWaveLimitExceeded");
+          if (fourth._tag === "ModelPartnerWaveLimitExceeded") {
+            assert.include(fourth, { reason: "owners", sourceReviewKey: r0Id, used: 3, limit: 3 });
+          }
+
+          yield* confirmed("node:fix-a")(a);
+          yield* confirmed("node:fix-b")(b);
+          yield* confirmed("node:fix-c")(c);
+          assert.strictEqual(
+            (yield* stored(thread))[0]?.entries["owner-a"]?.ownerKey,
+            "task:node:fix-a",
+          );
+          assert.strictEqual((yield* stored(thread))[0]?.entries["owner-a"]?.sourceReviewKey, r0Id);
+
+          // Follow-ups to existing owners reuse owner slots until the 6-dispatch wave cap hits.
+          const fu1 = yield* reserve({
+            entryKey: "fu-a-1",
+            followupOwnerKey: "task:node:fix-a",
+          });
+          const fu2 = yield* reserve({
+            entryKey: "fu-a-2",
+            followupOwnerKey: "task:node:fix-a",
+          });
+          const fu3 = yield* reserve({
+            entryKey: "fu-b-1",
+            followupOwnerKey: "task:node:fix-b",
+          });
+          yield* confirmed("node:fu-a-1")(fu1);
+          yield* confirmed("node:fu-a-2")(fu2);
+          yield* confirmed("node:fu-b-1")(fu3);
+          assert.strictEqual((yield* stored(thread))[0]?.implementerFixUsed, 1);
+          assert.strictEqual(
+            (yield* stored(thread))[0]?.entries["fu-a-1"]?.ownerKey,
+            "task:node:fix-a",
+          );
+
+          const seventh = yield* reserve({
+            entryKey: "fu-a-3",
+            followupOwnerKey: "task:node:fix-a",
+          }).pipe(Effect.flip);
+          assert.strictEqual(seventh._tag, "ModelPartnerWaveLimitExceeded");
+          if (seventh._tag === "ModelPartnerWaveLimitExceeded") {
+            assert.include(seventh, {
+              reason: "dispatches",
+              sourceReviewKey: r0Id,
+              used: 6,
+              limit: 6,
+            });
+          }
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "keeps wave budget charged when the first owner releases after a second confirms, and refunds only when all leave",
+      () => {
+        const r0Id = NodeId.make("node:r0");
+        return Effect.gen(function* () {
+          // Race: A reserves (used=1) -> B reserves (used=1) -> B confirms -> A releases => used stays 1.
+          const race = singleRun();
+          yield* Effect.gen(function* () {
+            const { reserve, review } = caller(
+              race.thread,
+              race.history,
+              race.run,
+              partner({ maxFixRounds: 1 }),
+            );
+            yield* review({ entryKey: "r0" }).pipe(Effect.flatMap(confirmed(r0Id)));
+            yield* insertAcceptanceReviewTask(race.thread.id, race.run.id, r0Id);
+
+            const a = yield* reserve({ entryKey: "a" });
+            assert.strictEqual((yield* stored(race.thread))[0]?.implementerFixUsed, 1);
+            const b = yield* reserve({ entryKey: "b" });
+            assert.strictEqual((yield* stored(race.thread))[0]?.implementerFixUsed, 1);
+            yield* confirmed("node:b")(b);
+            yield* released(a);
+
+            const [after] = yield* stored(race.thread);
+            assert.strictEqual(after?.implementerFixUsed, 1);
+            assert.isUndefined(after?.entries["a"]);
+            assert.include(after?.entries["b"], {
+              state: "accepted",
+              taskId: "node:b",
+              sourceReviewKey: r0Id,
+            });
+          }).pipe(Effect.provide(serviceLayer(race.history)));
+
+          // Full refund: releasing both A and B returns used to 0.
+          const full = singleRun();
+          yield* Effect.gen(function* () {
+            const { reserve, review } = caller(
+              full.thread,
+              full.history,
+              full.run,
+              partner({ maxFixRounds: 1 }),
+            );
+            yield* review({ entryKey: "r0" }).pipe(Effect.flatMap(confirmed(r0Id)));
+            yield* insertAcceptanceReviewTask(full.thread.id, full.run.id, r0Id);
+
+            const a = yield* reserve({ entryKey: "a" });
+            const b = yield* reserve({ entryKey: "b" });
+            yield* released(a);
+            assert.strictEqual((yield* stored(full.thread))[0]?.implementerFixUsed, 1);
+            yield* released(b);
+            const [after] = yield* stored(full.thread);
+            assert.strictEqual(after?.implementerFixUsed, 0);
+            assert.deepStrictEqual(Object.keys(after?.entries ?? {}), ["r0"]);
+          }).pipe(Effect.provide(serviceLayer(full.history)));
+        });
+      },
+    );
+
+    it.effect(
+      "blocks fixes during an in-flight review, refuses failed/unavailable reviews from opening W2, and opens W2 only on a new effective review",
+      () => {
+        const { thread, run, history } = singleRun();
+        const r0 = NodeId.make("node:r0");
+        const rFail = NodeId.make("node:r-fail");
+        const r1 = NodeId.make("node:r1");
+        const r2 = NodeId.make("node:r2");
+        const { reserve, review } = caller(thread, history, run, partner({ maxFixRounds: 2 }));
+        return Effect.gen(function* () {
+          yield* review({ entryKey: "r0" }).pipe(Effect.flatMap(confirmed(r0)));
+          seedReviewSubagent(history, thread, r0, "completed", "2026-12-29T00:01:00.000Z");
+          yield* insertAcceptanceReviewTask(thread.id, run.id, r0);
+
+          yield* reserve({ entryKey: "w1-a" }).pipe(Effect.flatMap(confirmed("node:w1-a")));
+          assert.strictEqual((yield* stored(thread))[0]?.implementerFixUsed, 1);
+
+          // A reserved review or active newer review blocks interleaving fixes.
+          const pendingReview = yield* review({ entryKey: "r-fail" });
+          const blockedReserved = yield* reserve({ entryKey: "blocked-1" }).pipe(Effect.flip);
+          assert.strictEqual(blockedReserved._tag, "ModelPartnerReviewInFlight");
+
+          yield* confirmed(rFail)(pendingReview);
+          seedReviewSubagent(history, thread, rFail, "running", "2026-12-29T00:02:00.000Z");
+          const blockedActive = yield* reserve({ entryKey: "blocked-2" }).pipe(Effect.flip);
+          assert.strictEqual(blockedActive._tag, "ModelPartnerReviewInFlight");
+
+          // Failed / unavailable review keeps reviewTaskId=r0 and does NOT open W2.
+          seedReviewSubagent(history, thread, rFail, "failed", "2026-12-29T00:02:00.000Z");
+          yield* insertAcceptanceReviewTask(thread.id, run.id, r0, "unavailable");
+          const stillW1 = yield* reserve({ entryKey: "w1-b" });
+          yield* confirmed("node:w1-b")(stillW1);
+          const [afterW1B] = yield* stored(thread);
+          assert.strictEqual(afterW1B?.implementerFixUsed, 1);
+          assert.strictEqual(afterW1B?.entries["w1-b"]?.sourceReviewKey, r0);
+
+          // A fresh effective review r1 opens W2 (used becomes 2).
+          yield* review({ entryKey: "r1" }).pipe(Effect.flatMap(confirmed(r1)));
+          seedReviewSubagent(history, thread, r1, "completed", "2026-12-29T00:03:00.000Z");
+          yield* insertAcceptanceReviewTask(thread.id, run.id, r1);
+          const w2 = yield* reserve({ entryKey: "w2-a" });
+          yield* confirmed("node:w2-a")(w2);
+          const [afterW2] = yield* stored(thread);
+          assert.strictEqual(afterW2?.implementerFixUsed, 2);
+          assert.strictEqual(afterW2?.entries["w2-a"]?.sourceReviewKey, r1);
+
+          // A fresh effective review r2 hits the 2-wave budget cap with wave-specific wording.
+          yield* review({ entryKey: "r2" }).pipe(Effect.flatMap(confirmed(r2)));
+          seedReviewSubagent(history, thread, r2, "completed", "2026-12-29T00:04:00.000Z");
+          yield* insertAcceptanceReviewTask(thread.id, run.id, r2);
+          const out = yield* reserve({ entryKey: "w3-a" }).pipe(Effect.flip);
+          exhausted(out, "implementer_fix", 2, 2);
+          if (out._tag === "ModelPartnerBudgetExhausted") {
+            assert.strictEqual(out.sourceReviewKey, r2);
+            assert.include(out.message, "fix wave budget exhausted");
+          }
+        }).pipe(Effect.provide(serviceLayer(history)));
+      },
+    );
+
+    it.effect(
+      "preserves legacy counts, keeps sourceReviewKey/ownerKey/null taskId across reconcile, and fails closed on receipt read errors",
+      () => {
+        const thread = newThread();
+        const run = makeRun(thread, RunId.make("run:reconcile-wave"));
+        const history = new History([run]);
+        const r0 = NodeId.make("node:r0-reconcile");
+        const acceptedSend = CommandId.make("command:wave-send-accepted");
+        const orphanSend = CommandId.make("command:wave-send-orphan");
+        return Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* insertAcceptanceReviewTask(thread.id, run.id, r0);
+          yield* sql`
+            INSERT INTO model_partner_tasks (
+              partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
+            )
+            VALUES (
+              ${"pt-wave-reconcile"}, ${thread.id}, ${run.id},
+              ${JSON.stringify({
+                partnerTaskId: "pt-wave-reconcile",
+                threadId: thread.id,
+                anchorRunId: run.id,
+                implementerFixUsed: 2,
+                reviewUsed: 1,
+                entries: {
+                  r0: { purpose: "review", state: "accepted", taskId: r0, commandId: null },
+                  legacy: {
+                    purpose: "implementer_fix",
+                    state: "accepted",
+                    taskId: "node:legacy",
+                    commandId: null,
+                  },
+                  "send-ok": {
+                    purpose: "implementer_fix",
+                    state: "reserved",
+                    taskId: null,
+                    commandId: acceptedSend,
+                    sourceReviewKey: r0,
+                    ownerKey: "task:node:impl",
+                  },
+                  "send-orphan": {
+                    purpose: "implementer_fix",
+                    state: "reserved",
+                    taskId: null,
+                    commandId: orphanSend,
+                    sourceReviewKey: r0,
+                    ownerKey: "entry:orphan",
+                  },
+                },
+              })},
+              '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z'
+            )
+          `.pipe(Effect.orDie);
+          yield* insertAcceptedReceipt(acceptedSend);
+
+          yield* Effect.gen(function* () {
+            const { reserve } = caller(thread, history, run, partner({ maxFixRounds: 2 }));
+            // Reconcile keeps send-ok (preserving sourceReviewKey/ownerKey/taskId:null), drops
+            // send-orphan without refunding W1, and keeps historical legacy count (2 total).
+            const next = yield* reserve({
+              entryKey: "send-2",
+              followupOwnerKey: "task:node:impl",
+            });
+            assert.strictEqual(next?.purpose, "implementer_fix");
+            const [state] = yield* stored(thread);
+            assert.strictEqual(state?.implementerFixUsed, 2);
+            assert.include(state?.entries["send-ok"], {
+              state: "accepted",
+              taskId: null,
+              sourceReviewKey: r0,
+              ownerKey: "task:node:impl",
+            });
+            assert.isUndefined(state?.entries["send-orphan"]);
+            assert.strictEqual(state?.entries["legacy"]?.sourceReviewKey, undefined);
+          }).pipe(Effect.provide(serviceLayer(history)));
+
+          // Receipt lookup failure fails closed without refunding the reserved wave entry.
+          const failThread = newThread();
+          const failRun = makeRun(failThread, RunId.make("run:receipt-fail"));
+          const failHistory = new History([failRun]);
+          yield* sql`
+            INSERT INTO model_partner_tasks (
+              partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
+            )
+            VALUES (
+              ${"pt-receipt-fail"}, ${failThread.id}, ${failRun.id},
+              ${JSON.stringify({
+                partnerTaskId: "pt-receipt-fail",
+                threadId: failThread.id,
+                anchorRunId: failRun.id,
+                implementerFixUsed: 1,
+                reviewUsed: 1,
+                entries: {
+                  held: {
+                    purpose: "implementer_fix",
+                    state: "reserved",
+                    taskId: null,
+                    commandId: "command:unreadable",
+                    sourceReviewKey: r0,
+                    ownerKey: "entry:held",
+                  },
+                },
+              })},
+              '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z'
+            )
+          `.pipe(Effect.orDie);
+          yield* sql`DROP TABLE orchestration_command_receipts`.pipe(Effect.orDie);
+          yield* Effect.gen(function* () {
+            const { reserve } = caller(
+              failThread,
+              failHistory,
+              failRun,
+              partner({ maxFixRounds: 1 }),
+            );
+            const err = yield* reserve({ entryKey: "after-drop" }).pipe(Effect.flip);
+            assert.strictEqual(err._tag, "ModelPartnerTaskStoreError");
+            const [unchanged] = yield* stored(failThread);
+            assert.strictEqual(unchanged?.implementerFixUsed, 1);
+            assert.strictEqual(unchanged?.entries["held"]?.state, "reserved");
+          }).pipe(Effect.provide(serviceLayer(failHistory)));
+        });
+      },
+    );
+
+    it.effect(
+      "fails closed on restart for reserved entries with null commandId instead of refunding remote follow-ups",
+      () => {
+        const r0 = NodeId.make("node:r0-remote");
+        return Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          // 1. Wave entries with commandId: null (both `remote:` and production `task:` ownerKey shapes).
+          const waveThread = newThread();
+          const waveRun = makeRun(waveThread, RunId.make("run:remote-reconcile"));
+          const waveHistory = new History([waveRun]);
+          yield* insertAcceptanceReviewTask(waveThread.id, waveRun.id, r0);
+          yield* sql`
+            INSERT INTO model_partner_tasks (
+              partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
+            )
+            VALUES (
+              ${"pt-remote-reconcile"}, ${waveThread.id}, ${waveRun.id},
+              ${JSON.stringify({
+                partnerTaskId: "pt-remote-reconcile",
+                threadId: waveThread.id,
+                anchorRunId: waveRun.id,
+                implementerFixUsed: 1,
+                reviewUsed: 1,
+                entries: {
+                  r0: { purpose: "review", state: "accepted", taskId: r0, commandId: null },
+                  "remote-prefix": {
+                    purpose: "implementer_fix",
+                    state: "reserved",
+                    taskId: null,
+                    commandId: null,
+                    sourceReviewKey: r0,
+                    ownerKey: "remote:env-a:thread-a",
+                  },
+                  "remote-task-owner": {
+                    purpose: "implementer_fix",
+                    state: "reserved",
+                    taskId: null,
+                    commandId: null,
+                    sourceReviewKey: r0,
+                    ownerKey: "task:node:remote-impl",
+                  },
+                },
+              })},
+              '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z'
+            )
+          `.pipe(Effect.orDie);
+
+          yield* Effect.gen(function* () {
+            const { reserve } = caller(
+              waveThread,
+              waveHistory,
+              waveRun,
+              partner({ maxFixRounds: 1 }),
+            );
+            const next = yield* reserve({
+              entryKey: "same-wave-followup",
+              followupOwnerKey: "task:node:remote-impl",
+            });
+            assert.strictEqual(next?.purpose, "implementer_fix");
+            const [state] = yield* stored(waveThread);
+            assert.strictEqual(state?.implementerFixUsed, 1);
+            assert.include(state?.entries["remote-prefix"], {
+              state: "accepted",
+              taskId: null,
+              commandId: null,
+              sourceReviewKey: r0,
+              ownerKey: "remote:env-a:thread-a",
+            });
+            assert.include(state?.entries["remote-task-owner"], {
+              state: "accepted",
+              taskId: null,
+              commandId: null,
+              sourceReviewKey: r0,
+              ownerKey: "task:node:remote-impl",
+            });
+          }).pipe(Effect.provide(serviceLayer(waveHistory)));
+
+          // 2. Unscoped null-commandId reservation keeps the single fix budget spent across restart.
+          const capThread = newThread();
+          const capRun = makeRun(capThread, RunId.make("run:remote-cap"));
+          const capHistory = new History([capRun]);
+          yield* sql`
+            INSERT INTO model_partner_tasks (
+              partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
+            )
+            VALUES (
+              ${"pt-remote-cap"}, ${capThread.id}, ${capRun.id},
+              ${JSON.stringify({
+                partnerTaskId: "pt-remote-cap",
+                threadId: capThread.id,
+                anchorRunId: capRun.id,
+                implementerFixUsed: 1,
+                reviewUsed: 1,
+                entries: {
+                  r0: { purpose: "review", state: "accepted", taskId: r0, commandId: null },
+                  "remote-held": {
+                    purpose: "implementer_fix",
+                    state: "reserved",
+                    taskId: null,
+                    commandId: null,
+                    ownerKey: "remote:env-b:thread-b",
+                  },
+                },
+              })},
+              '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z'
+            )
+          `.pipe(Effect.orDie);
+
+          yield* Effect.gen(function* () {
+            const { reserve } = caller(capThread, capHistory, capRun, partner({ maxFixRounds: 1 }));
+            exhausted(
+              yield* reserve({ entryKey: "after-restart-remote" }).pipe(Effect.flip),
+              "implementer_fix",
+              1,
+              1,
+            );
+            const [state] = yield* stored(capThread);
+            assert.strictEqual(state?.implementerFixUsed, 1);
+            assert.include(state?.entries["remote-held"], {
+              state: "accepted",
+              taskId: null,
+              commandId: null,
+              ownerKey: "remote:env-b:thread-b",
+            });
+          }).pipe(Effect.provide(serviceLayer(capHistory)));
+        });
       },
     );
   });

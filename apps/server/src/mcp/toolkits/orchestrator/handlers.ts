@@ -237,7 +237,7 @@ const handlers = {
         return yield* service.update(scope, input);
       }),
   ),
-  t3_thread_send: McpToolAccess.afterForwarding(
+  t3_thread_send: McpToolAccess.aroundForwarding(
     McpToolAccess.writesThreads(
       (input) => [input.threadId],
       (input) =>
@@ -247,12 +247,15 @@ const handlers = {
           return yield* service.sendToThread(scope, input);
         }),
     ),
-    // There the thread's parent is here, so only this side can make a follow-up a task.
-    (input, environmentId, sent) =>
+    // Gate partner remote follow-ups before forwarding, then settle with RemoteDelegation.followUp.
+    (input, environmentId, forward) =>
       Effect.gen(function* () {
         const scope = yield* McpInvocationContext.McpInvocationContext;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         const remote = yield* RemoteDelegation.RemoteDelegation;
-        return yield* remote.followUp(scope, environmentId, input, sent);
+        return yield* service.sendToRemoteThread(scope, environmentId, input, forward, (sent) =>
+          remote.followUp(scope, environmentId, input, sent),
+        );
       }),
   ),
   t3_thread_wait: McpToolAccess.reads((input) =>

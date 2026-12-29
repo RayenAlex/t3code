@@ -3,6 +3,7 @@ import * as Schema from "effect/Schema";
 import {
   EnvironmentId,
   IsoDateTime,
+  NodeId,
   NonNegativeInt,
   RunId,
   ThreadId,
@@ -166,11 +167,29 @@ export const ModelPartnerAcceptanceItem = Schema.Struct({
 });
 export type ModelPartnerAcceptanceItem = typeof ModelPartnerAcceptanceItem.Type;
 
+export const ModelPartnerFindingId = TrimmedNonEmptyString.check(
+  Schema.isMaxLength(48),
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+);
+export type ModelPartnerFindingId = typeof ModelPartnerFindingId.Type;
+
+export const ModelPartnerFindingRelation = Schema.Literals([
+  "new",
+  "persists",
+  "regression",
+  "resolved",
+]);
+export type ModelPartnerFindingRelation = typeof ModelPartnerFindingRelation.Type;
+
 export const ModelPartnerFindingItem = Schema.Struct({
+  findingId: Schema.optionalKey(ModelPartnerFindingId),
   summary: TrimmedNonEmptyString.check(Schema.isMaxLength(300)),
   severity: Schema.Literals(["blocking", "non_blocking"]),
   dimension: ModelPartnerReviewDimension,
   status: Schema.Literals(["open", "resolved"]),
+  relation: Schema.optionalKey(ModelPartnerFindingRelation),
+  reproduction: Schema.optionalKey(TrimmedNonEmptyString.check(Schema.isMaxLength(200))),
+  stalledRounds: Schema.optionalKey(NonNegativeInt),
 });
 export type ModelPartnerFindingItem = typeof ModelPartnerFindingItem.Type;
 
@@ -214,6 +233,8 @@ export const ModelPartnerAcceptanceSnapshot = Schema.Struct({
   findings: Schema.Array(ModelPartnerFindingItem).check(Schema.isMaxLength(60)),
   independentReviewPassed: Schema.Boolean,
   reviewVerdict: Schema.optionalKey(Schema.Literals(["pass", "changes_needed", "unavailable"])),
+  reviewTaskId: Schema.optionalKey(NodeId),
+  redesignRequired: Schema.optionalKey(Schema.Boolean),
   prototypeNote: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(300))),
   prototypeHash: Schema.optionalKey(TrimmedString.check(Schema.isMaxLength(128))),
   updatedAt: IsoDateTime,

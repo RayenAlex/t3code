@@ -494,8 +494,8 @@ export function ModelPartnerPresetEditor(props: {
               </div>
               <p className="text-2xs leading-snug text-muted-foreground">
                 <T>
-                  How many times the implementer is sent back to fix review findings. The lead's own
-                  fixes are not counted.
+                  One repair wave can include several fixes from the same review. Lead fixes do not
+                  count.
                 </T>
               </p>
               {sameModelWarning ? (
@@ -640,8 +640,8 @@ export function ModelPartnerPresetEditor(props: {
                 choices: MODEL_PARTNER_STALLED_ROUND_CHOICES,
                 note: (
                   <T>
-                    Stops the turn after this many rounds without progress. Set by prompt guidance,
-                    not enforced.
+                    Signals when the same blocker survives repeated repair waves. The lead should
+                    reconsider the design.
                   </T>
                 ),
               })}

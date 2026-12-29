@@ -1,6 +1,7 @@
 import type { RunId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import {
   isModelPartnerEligibleThread,
+  resolveModelPartnerPolicy,
   type ModelPartnerRoleTarget,
 } from "@t3tools/contracts/modelPartner";
 import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
@@ -34,12 +35,14 @@ export type PartnerCaller =
       readonly role: "lead";
       readonly threadId: ThreadId;
       readonly reviewer: ModelPartnerRoleTarget | null;
+      readonly maxStalledRounds: number | null;
       readonly startRunId: RunId | null;
     }
   | {
       readonly role: "reviewer";
       readonly threadId: ThreadId;
       readonly reviewer: ModelPartnerRoleTarget | null;
+      readonly maxStalledRounds: number | null;
       readonly reviewTask: OrchestrationV2Subagent;
     };
 
@@ -61,6 +64,7 @@ export const identifyPartnerCaller = Effect.fn("ModelPartnerAcceptance.identifyC
       role: "lead",
       threadId: thread.id,
       reviewer: partner.reviewer,
+      maxStalledRounds: resolveModelPartnerPolicy(partner).maxStalledRounds,
       startRunId: activeRunId,
     } satisfies PartnerCaller;
   }
@@ -85,6 +89,7 @@ export const identifyPartnerCaller = Effect.fn("ModelPartnerAcceptance.identifyC
     role: "reviewer",
     threadId: parentThreadId,
     reviewer: partner.reviewer,
+    maxStalledRounds: resolveModelPartnerPolicy(partner).maxStalledRounds,
     reviewTask,
   } satisfies PartnerCaller;
 });

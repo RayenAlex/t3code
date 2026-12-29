@@ -16,6 +16,7 @@ import type {
   DelegatedTaskRole,
   OrchestrationV2AppThread,
   OrchestrationV2Run,
+  OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
 import { isSameModelPartnerTarget, modelSelectionOptionsToRecord } from "@t3tools/shared/model";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -32,18 +33,49 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import { isActiveRun } from "./ThreadManagementService.ts";
 import { parseModelPartnerRateLimit } from "./modelPartnerRateLimit.ts";
 
+export const MAX_FIX_WAVE_OWNERS = 3;
+export const MAX_FIX_WAVE_DISPATCHES = 6;
+
 export class ModelPartnerBudgetExhausted extends Schema.TaggedError<ModelPartnerBudgetExhausted>()(
   "ModelPartnerBudgetExhausted",
   {
     purpose: Schema.Literals(["implementer_fix", "review"]),
     used: Schema.Number,
     limit: Schema.Number,
+    sourceReviewKey: Schema.optionalKey(NodeId),
   },
 ) {
   override get message(): string {
     return this.purpose === "implementer_fix"
-      ? `Implementer fix budget exhausted (${this.used}/${this.limit}). Do not delegate another implementer fix; Lead should fix remaining targeted blockers directly or report them honestly to the user.`
+      ? this.sourceReviewKey !== undefined
+        ? `Implementer fix wave budget exhausted (${this.used}/${this.limit}). Do not delegate another implementer fix wave; Lead should fix remaining targeted blockers directly or report them honestly to the user.`
+        : `Implementer fix budget exhausted (${this.used}/${this.limit}). Do not delegate another implementer fix; Lead should fix remaining targeted blockers directly or report them honestly to the user.`
       : `Independent review budget exhausted (${this.used}/${this.limit}). Do not delegate another review; Lead should verify the remaining findings itself and must not claim an independent review passed.`;
+  }
+}
+
+export class ModelPartnerWaveLimitExceeded extends Schema.TaggedError<ModelPartnerWaveLimitExceeded>()(
+  "ModelPartnerWaveLimitExceeded",
+  {
+    reason: Schema.Literals(["owners", "dispatches"]),
+    sourceReviewKey: NodeId,
+    used: Schema.Number,
+    limit: Schema.Number,
+  },
+) {
+  override get message(): string {
+    return this.reason === "owners"
+      ? `Implementer fix wave for review ${this.sourceReviewKey} reached its distinct owner limit (${this.used}/${this.limit}). Reuse an existing owner with t3_thread_send or wait for the next independent review.`
+      : `Implementer fix wave for review ${this.sourceReviewKey} reached its dispatch limit (${this.used}/${this.limit}). Run an independent review or fix remaining targeted blockers directly as Lead.`;
+  }
+}
+
+export class ModelPartnerReviewInFlight extends Schema.TaggedError<ModelPartnerReviewInFlight>()(
+  "ModelPartnerReviewInFlight",
+  {},
+) {
+  override get message(): string {
+    return "An independent review is currently in flight or changed for this request. Wait for it to settle and retry so the fix is billed to the current review wave.";
   }
 }
 
@@ -90,6 +122,8 @@ export class ModelPartnerRateLimitBlocked extends Schema.TaggedError<ModelPartne
 
 export type ModelPartnerTaskError =
   | ModelPartnerBudgetExhausted
+  | ModelPartnerWaveLimitExceeded
+  | ModelPartnerReviewInFlight
   | ModelPartnerTaskStoreError
   | ModelPartnerDelegationInFlight
   | ModelPartnerInterventionBlocked
@@ -121,8 +155,10 @@ export interface ModelPartnerTaskServiceShape {
     readonly leadSelection: ModelSelection | null;
     readonly partnerInitiated: boolean | undefined;
     readonly entryKey: string;
-    /** Null when no retry can name the command, so a restart cannot look up whether it was accepted. */
+    /** Null when no local receipt can name the command, so a restart fails closed and keeps the charge. */
     readonly commandId: CommandId | null;
+    /** Server-derived owner id for follow-up sends, so retries to one owner share a wave slot. */
+    readonly followupOwnerKey?: string | undefined;
   }) => Effect.Effect<ModelPartnerReservation | undefined, ModelPartnerTaskError>;
 
   readonly getControl: (
@@ -200,7 +236,16 @@ const Entry = Schema.Struct({
   state: Schema.Literals(["reserved", "accepted"]),
   taskId: Schema.NullOr(NodeId),
   commandId: Schema.NullOr(CommandId),
+  sourceReviewKey: Schema.optionalKey(NodeId),
+  ownerKey: Schema.optionalKey(Schema.String),
 });
+
+const AcceptanceSnapshotRead = Schema.fromJsonString(
+  Schema.Struct({
+    reviewTaskId: Schema.optionalKey(NodeId),
+  }),
+);
+const decodeAcceptanceSnapshot = Schema.decodeUnknownEffect(AcceptanceSnapshotRead);
 
 const TaskState = Schema.Struct({
   partnerTaskId: Schema.String,
@@ -264,15 +309,32 @@ type ReservedEntry = TaskEntry & { readonly state: "reserved" };
 const isReserved = (entry: TaskEntry | undefined): entry is ReservedEntry =>
   entry?.state === "reserved";
 
+const entryOwnerKey = (entry: TaskEntry, entryKey: string): string =>
+  entry.ownerKey ?? (entry.taskId !== null ? `task:${entry.taskId}` : `entry:${entryKey}`);
+
+const isInFlightSubagentStatus = (status: OrchestrationV2Subagent["status"]): boolean =>
+  status === "pending" || status === "running" || status === "waiting";
+
+const subagentStartTime = (task: Pick<OrchestrationV2Subagent, "startedAt" | "updatedAt">) =>
+  task.startedAt ?? task.updatedAt;
+
 const withoutEntry = (state: TaskState, entryKey: string): TaskState => {
   // An own-property check: a key such as "constructor" must not read a count off the prototype.
   if (!Object.hasOwn(state.entries, entryKey)) return state;
   const entry = state.entries[entryKey] as TaskEntry;
   const { [entryKey]: _removed, ...entries } = state.entries;
+  const refundFix =
+    entry.purpose === "implementer_fix" &&
+    (entry.sourceReviewKey === undefined ||
+      !Object.values(entries).some(
+        (remaining) =>
+          remaining.purpose === "implementer_fix" &&
+          remaining.sourceReviewKey === entry.sourceReviewKey,
+      ));
   return {
     ...state,
     entries,
-    implementerFixUsed: state.implementerFixUsed - (entry.purpose === "implementer_fix" ? 1 : 0),
+    implementerFixUsed: state.implementerFixUsed - (refundFix ? 1 : 0),
     reviewUsed: state.reviewUsed - (entry.purpose === "review" ? 1 : 0),
   };
 };
@@ -396,16 +458,80 @@ const make = Effect.gen(function* () {
       ? Effect.succeedNone
       : decodeState(rows[0].stateJson).pipe(Effect.mapError(storeError), Effect.asSome);
 
-  const loadByAnchor = (threadId: ThreadId, anchor: RunId) =>
-    sql<{ readonly stateJson: string }>`
+  const loadByAnchor = (threadId: ThreadId, anchor: RunId, writer = false) => {
+    const query = sql<{ readonly stateJson: string }>`
       SELECT state_json AS "stateJson" FROM model_partner_tasks
       WHERE thread_id = ${threadId} AND anchor_run_id = ${anchor}
-    `.pipe(
-      NodeSqliteClient.readOnly,
+    `;
+    return (writer ? query : query.pipe(NodeSqliteClient.readOnly)).pipe(
       Effect.flatMap(readState),
       Effect.map(Option.getOrUndefined),
       Effect.mapError(storeError),
     );
+  };
+
+  const loadAcceptanceReviewTaskId = Effect.fn(
+    "ModelPartnerTaskService.loadAcceptanceReviewTaskId",
+  )(function* (threadId: ThreadId, anchor: RunId) {
+    const rows = yield* sql<{ readonly snapshotJson: string | null }>`
+      SELECT snapshot_json AS "snapshotJson" FROM model_partner_acceptance
+      WHERE thread_id = ${threadId} AND anchor_run_id = ${anchor}
+      LIMIT 1
+    `;
+    const raw = rows[0]?.snapshotJson;
+    if (raw == null) return undefined;
+    const decoded = yield* decodeAcceptanceSnapshot(raw);
+    return decoded.reviewTaskId;
+  }, Effect.mapError(storeError));
+
+  const hasConflictingInFlightReview = Effect.fn(
+    "ModelPartnerTaskService.hasConflictingInFlightReview",
+  )(function* (threadId: ThreadId, entries: TaskState["entries"], sourceReviewKey: NodeId) {
+    const orderedEntries = Object.entries(entries);
+    if (
+      orderedEntries.some(
+        ([, existing]) => existing.purpose === "review" && existing.state === "reserved",
+      )
+    ) {
+      return true;
+    }
+    const otherAcceptedReviewIds = orderedEntries
+      .filter(
+        ([, existing]) =>
+          existing.purpose === "review" &&
+          existing.state === "accepted" &&
+          existing.taskId !== null &&
+          existing.taskId !== sourceReviewKey,
+      )
+      .map(([, existing]) => existing.taskId)
+      .filter((taskId): taskId is NodeId => taskId !== null);
+    if (otherAcceptedReviewIds.length === 0) return false;
+    const queryIds = [...new Set<NodeId>([sourceReviewKey, ...otherAcceptedReviewIds])];
+    const { subagents } = yield* projections
+      .getThreadRecords(threadId, ["subagents"], { subagentIds: queryIds })
+      .pipe(Effect.mapError(storeError));
+    const sourceTask = subagents.find((task) => task.id === sourceReviewKey);
+    const sourceIndex = orderedEntries.findIndex(
+      ([, existing]) => existing.purpose === "review" && existing.taskId === sourceReviewKey,
+    );
+    for (const candidateId of otherAcceptedReviewIds) {
+      const candidate = subagents.find((task) => task.id === candidateId);
+      if (candidate === undefined || !isInFlightSubagentStatus(candidate.status)) continue;
+      if (sourceTask === undefined) return true;
+      const candidateStart = subagentStartTime(candidate);
+      const sourceStart = subagentStartTime(sourceTask);
+      const candidateIndex = orderedEntries.findIndex(
+        ([, existing]) => existing.purpose === "review" && existing.taskId === candidateId,
+      );
+      if (
+        DateTime.isGreaterThan(candidateStart, sourceStart) ||
+        (DateTime.Equivalence(candidateStart, sourceStart) && candidateIndex > sourceIndex)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
 
   const loadById = (partnerTaskId: string) =>
     sql<{ readonly stateJson: string }>`
@@ -468,7 +594,7 @@ const make = Effect.gen(function* () {
       Effect.mapError(storeError),
     );
 
-  /** Settles entries a stopped process left `reserved`: kept when their command was accepted, returned otherwise. */
+  /** Settles entries a stopped process left `reserved`: kept when their command was accepted or has no local receipt to disprove delivery, returned otherwise. */
   const reconcile = Effect.fn("ModelPartnerTaskService.reconcile")(function* (
     state: TaskState,
   ): Effect.fn.Return<TaskState, ModelPartnerTaskStoreError> {
@@ -481,7 +607,7 @@ const make = Effect.gen(function* () {
         continue;
       }
       const accepted =
-        entry.commandId !== null && (yield* hasAcceptedReceiptStrict(entry.commandId));
+        entry.commandId === null || (yield* hasAcceptedReceiptStrict(entry.commandId));
       settled = accepted
         ? {
             ...settled,
@@ -694,7 +820,7 @@ const make = Effect.gen(function* () {
           if (input.commandId !== null && (yield* hasAcceptedReceiptStrict(input.commandId))) {
             return undefined;
           }
-          let state = yield* loadByAnchor(threadId, anchor);
+          let state = yield* loadByAnchor(threadId, anchor, true);
           if (state === undefined) {
             const fresh: TaskState = {
               partnerTaskId: yield* random.uuidV4(),
@@ -712,7 +838,7 @@ const make = Effect.gen(function* () {
               ),
             );
             // Another process made the row first: its counts stand.
-            state = yield* loadByAnchor(threadId, anchor);
+            state = yield* loadByAnchor(threadId, anchor, true);
             if (state === undefined) return yield* storeError(new Error("No row after insert."));
           } else if (Object.values(state.entries).some((entry) => entry.state === "reserved")) {
             const settled = yield* reconcile(state);
@@ -787,9 +913,52 @@ const make = Effect.gen(function* () {
           // A preset without a policy keeps its reviews unlimited.
           const reviewLimit = resolveModelPartnerPolicy(partner).maxReviewRounds;
           const effectiveMaxFix = partner.maxFixRounds + (state.control?.bonusFixBudget ?? 0);
-          const budget =
+          const sourceReviewKey =
             purpose === "implementer_fix"
-              ? { purpose, used: state.implementerFixUsed, limit: effectiveMaxFix }
+              ? yield* loadAcceptanceReviewTaskId(threadId, anchor)
+              : undefined;
+          let waveOwnerKey: string | undefined;
+          let chargesFixBudget = purpose === "implementer_fix";
+          if (purpose === "implementer_fix" && sourceReviewKey !== undefined) {
+            if (yield* hasConflictingInFlightReview(threadId, state.entries, sourceReviewKey)) {
+              return yield* new ModelPartnerReviewInFlight({});
+            }
+            const waveMembers = Object.entries(state.entries).filter(
+              ([, existing]) =>
+                existing.purpose === "implementer_fix" &&
+                existing.sourceReviewKey === sourceReviewKey,
+            );
+            waveOwnerKey = input.followupOwnerKey ?? `entry:${input.entryKey}`;
+            const owners = new Set(
+              waveMembers.map(([existingKey, existing]) => entryOwnerKey(existing, existingKey)),
+            );
+            const nextOwnerCount = owners.size + (owners.has(waveOwnerKey) ? 0 : 1);
+            if (nextOwnerCount > MAX_FIX_WAVE_OWNERS) {
+              return yield* new ModelPartnerWaveLimitExceeded({
+                reason: "owners",
+                sourceReviewKey,
+                used: owners.size,
+                limit: MAX_FIX_WAVE_OWNERS,
+              });
+            }
+            if (waveMembers.length + 1 > MAX_FIX_WAVE_DISPATCHES) {
+              return yield* new ModelPartnerWaveLimitExceeded({
+                reason: "dispatches",
+                sourceReviewKey,
+                used: waveMembers.length,
+                limit: MAX_FIX_WAVE_DISPATCHES,
+              });
+            }
+            chargesFixBudget = waveMembers.length === 0;
+          }
+          const budget =
+            purpose === "implementer_fix" && chargesFixBudget
+              ? {
+                  purpose,
+                  used: state.implementerFixUsed,
+                  limit: effectiveMaxFix,
+                  ...(sourceReviewKey === undefined ? {} : { sourceReviewKey }),
+                }
               : purpose === "review" && reviewLimit !== null
                 ? { purpose, used: state.reviewUsed, limit: reviewLimit }
                 : null;
@@ -798,7 +967,7 @@ const make = Effect.gen(function* () {
           }
           const next: TaskState = {
             ...state,
-            implementerFixUsed: state.implementerFixUsed + (purpose === "implementer_fix" ? 1 : 0),
+            implementerFixUsed: state.implementerFixUsed + (chargesFixBudget ? 1 : 0),
             reviewUsed: state.reviewUsed + (purpose === "review" ? 1 : 0),
             entries: {
               ...state.entries,
@@ -807,20 +976,43 @@ const make = Effect.gen(function* () {
                 state: "reserved",
                 taskId: null,
                 commandId: input.commandId,
+                ...(sourceReviewKey === undefined ? {} : { sourceReviewKey }),
+                ...(waveOwnerKey === undefined ? {} : { ownerKey: waveOwnerKey }),
               },
             },
           };
-          yield* save(next);
+          if (purpose === "implementer_fix") {
+            yield* sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  const latestReviewTaskId = yield* loadAcceptanceReviewTaskId(threadId, anchor);
+                  if (latestReviewTaskId !== sourceReviewKey) {
+                    return yield* new ModelPartnerReviewInFlight({});
+                  }
+                  yield* save(next);
+                }),
+              )
+              .pipe(
+                Effect.mapError((error) =>
+                  error._tag === "ModelPartnerReviewInFlight" ||
+                  error._tag === "ModelPartnerTaskStoreError"
+                    ? error
+                    : storeError(error),
+                ),
+              );
+          } else {
+            yield* save(next);
+          }
           const { partnerTaskId } = next;
-          const ownerKey = ownEntryKey(partnerTaskId, input.entryKey);
-          ownEntries.add(ownerKey);
+          const inFlightKey = ownEntryKey(partnerTaskId, input.entryKey);
+          ownEntries.add(inFlightKey);
           // The task exists by the time these run, so a failed write only costs bookkeeping: the
           // entry says `reserved`, which a restart settles by its command's receipt or returns.
           const settle = (effect: Effect.Effect<void, ModelPartnerTaskStoreError>) =>
             lock
               .withPermits(1)(effect.pipe(Effect.uninterruptible))
               .pipe(
-                Effect.onExit(() => Effect.sync(() => ownEntries.delete(ownerKey))),
+                Effect.onExit(() => Effect.sync(() => ownEntries.delete(inFlightKey))),
                 Effect.catchCause((cause) =>
                   Effect.logWarning("model-partner-task.settle-failed", {
                     partnerTaskId: next.partnerTaskId,
@@ -837,7 +1029,15 @@ const make = Effect.gen(function* () {
                   ...current,
                   entries: {
                     ...current.entries,
-                    [input.entryKey]: { ...entry, state: "accepted", taskId },
+                    [input.entryKey]: {
+                      ...entry,
+                      state: "accepted",
+                      taskId,
+                      ...(entry.sourceReviewKey !== undefined &&
+                      input.followupOwnerKey === undefined
+                        ? { ownerKey: `task:${taskId}` }
+                        : {}),
+                    },
                   },
                 })),
               ),

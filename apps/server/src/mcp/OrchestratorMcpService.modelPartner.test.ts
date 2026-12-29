@@ -22,7 +22,10 @@ import type {
   OrchestrationV2Run,
   OrchestrationV2Subagent,
 } from "@t3tools/contracts/orchestrationV2";
-import { OrchestratorMcpFailure } from "@t3tools/contracts/orchestratorMcp";
+import {
+  OrchestratorMcpFailure,
+  type OrchestratorMcpThreadSendResult,
+} from "@t3tools/contracts/orchestratorMcp";
 import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ServerProvider } from "@t3tools/contracts/server";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -297,6 +300,8 @@ interface StoredState {
         readonly state: string;
         readonly taskId: string | null;
         readonly commandId: string | null;
+        readonly sourceReviewKey?: string;
+        readonly ownerKey?: string;
       }
     >
   >;
@@ -1885,5 +1890,311 @@ describe("OrchestratorMcpService t3_thread_send with a model partner", () => {
         ),
       );
     },
+  );
+
+  it.effect(
+    "reuses the pre-review owner slot for local follow-ups in wave mode and caps distinct owners at 3",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const sql = yield* SqlClient.SqlClient;
+        const threadId = ThreadId.make("thread:wave-owner-reuse");
+        yield* startThread(orchestrator, threadId, partner({ maxFixRounds: 1 }));
+
+        const impl = yield* delegate(service, threadId, {
+          task: "Initial implementation.",
+          role: "implementation",
+          target: implementerTarget,
+          clientRequestId: "impl-1",
+        });
+        const review = yield* delegate(service, threadId, {
+          task: "Review the change.",
+          role: "review",
+          target: reviewerTarget,
+          clientRequestId: "review-0",
+        });
+        const [taskRow] = yield* stored(threadId);
+        yield* sql`
+          INSERT INTO model_partner_acceptance (
+            acceptance_id, thread_id, anchor_run_id, partner_task_id, review_subagent_id,
+            snapshot_json, created_at, updated_at
+          )
+          VALUES (
+            ${`${threadId}:${taskRow!.anchorRunId}`}, ${threadId}, ${taskRow!.anchorRunId},
+            ${`pt:${threadId}`}, ${review.taskId!},
+            ${JSON.stringify({
+              items: [],
+              findings: [],
+              independentReviewPassed: false,
+              reviewVerdict: "changes_needed",
+              reviewTaskId: review.taskId!,
+              updatedAt: "2026-12-29T00:00:00.000Z",
+            })},
+            '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z'
+          )
+        `.pipe(Effect.orDie);
+
+        const implChild = (yield* subagents(orchestrator, threadId)).find(
+          (task) => task.id === impl.taskId,
+        )?.childThreadId;
+        assert.isDefined(implChild);
+        yield* settleTask(projections, orchestrator, threadId, impl.taskId!);
+        yield* settleTask(projections, orchestrator, threadId, review.taskId!);
+
+        // Follow-ups to the pre-review owner count as 1 wave owner and charge 1 wave total.
+        const fu1 = yield* followUp(service, threadId, implChild!, "fu-1");
+        yield* settleTask(projections, orchestrator, threadId, fu1.taskId!);
+        const fu2 = yield* followUp(service, threadId, implChild!, "fu-2");
+        assert.isDefined(fu2.taskId);
+
+        const afterFollowups = (yield* stored(threadId))[0];
+        assert.strictEqual(afterFollowups?.implementerFixUsed, 1);
+        assert.strictEqual(
+          entryOf(afterFollowups, sendCommandId(threadId, "fu-1"))?.ownerKey,
+          `task:${impl.taskId!}`,
+        );
+        assert.strictEqual(
+          entryOf(afterFollowups, sendCommandId(threadId, "fu-2"))?.ownerKey,
+          `task:${impl.taskId!}`,
+        );
+
+        // Two more distinct owners fit in the same wave; the 4th is refused.
+        yield* delegate(service, threadId, {
+          task: "Fix owner B.",
+          role: "implementation",
+          target: implementerTarget,
+          clientRequestId: "fix-b",
+        });
+        yield* delegate(service, threadId, {
+          task: "Fix owner C.",
+          role: "implementation",
+          target: implementerTarget,
+          clientRequestId: "fix-c",
+        });
+        assert.strictEqual((yield* stored(threadId))[0]?.implementerFixUsed, 1);
+
+        const fourth = yield* delegate(service, threadId, {
+          task: "Fix owner D.",
+          role: "implementation",
+          target: implementerTarget,
+          clientRequestId: "fix-d",
+        }).pipe(Effect.flip);
+        refused(fourth, "partner_budget_exhausted");
+        assert.include(fourth.message, "distinct owner limit (3/3)");
+      }).pipe(Effect.provide(layerEnvironment({ name: "partner-wave-owner-reuse" }))),
+  );
+
+  it.effect(
+    "sendToRemoteThread releases on unambiguous rejection, keeps charge on replyLost/gateway/post-send failure, and confirms taskId on success or steer",
+    () =>
+      Effect.gen(function* () {
+        const orchestrator = yield* Orchestrator.OrchestratorV2;
+        const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const threadId = ThreadId.make("thread:remote-send-gate");
+        const remoteThreadId = ThreadId.make("thread:remote-child");
+        const remoteImplementer = role("gpt-5.4-coder", boxId);
+        yield* startThread(
+          orchestrator,
+          threadId,
+          partner({ implementer: remoteImplementer, maxFixRounds: 1 }),
+        );
+        const { runs } = yield* orchestrator.getThreadRecords(threadId, ["runs"], {
+          includeLatestExecutedRun: true,
+        });
+        const run = runs[0]!;
+        const implEvent = (yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:remote-impl"),
+          parentThreadId: threadId,
+          parentRunId: run.id,
+          parentNodeId: run.rootNodeId!,
+          task: "Implement on box.",
+          role: "implementation",
+          partnerPurpose: "implement",
+          driver,
+          modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4-coder" },
+          remoteChild: {
+            environmentId: boxId,
+            threadId: remoteThreadId,
+            label: "Box",
+            runId: RunId.make("run:remote-1"),
+          },
+          completionWake: "always",
+        })).storedEvents.find(({ event }) => event.type === "subagent.updated")?.event;
+        assert.strictEqual(implEvent?.type, "subagent.updated");
+        const implTaskId =
+          implEvent!.type === "subagent.updated" ? implEvent.payload.id : NodeId.make("x");
+        const reviewEvent = (yield* orchestrator.dispatch({
+          type: "delegated_task.remote.request",
+          commandId: CommandId.make("command:remote-review"),
+          parentThreadId: threadId,
+          parentRunId: run.id,
+          parentNodeId: run.rootNodeId!,
+          task: "Review.",
+          role: "review",
+          partnerPurpose: "review",
+          driver,
+          modelSelection: { instanceId: codexInstanceId, model: "gpt-5.4-reviewer" },
+          remoteChild: {
+            environmentId: boxId,
+            threadId: ThreadId.make("thread:remote-rev"),
+            label: "Box",
+            runId: RunId.make("run:remote-rev"),
+          },
+          completionWake: "always",
+        })).storedEvents.find(({ event }) => event.type === "subagent.updated")?.event;
+        assert.strictEqual(reviewEvent?.type, "subagent.updated");
+        const reviewTaskId =
+          reviewEvent!.type === "subagent.updated" ? reviewEvent.payload.id : NodeId.make("y");
+        // Record the accepted review in model_partner_tasks directly (since dispatch bypassed reserve).
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`
+          INSERT INTO model_partner_tasks (
+            partner_task_id, thread_id, anchor_run_id, state_json, created_at, updated_at
+          )
+          VALUES (
+            ${`pt:${threadId}`}, ${threadId}, ${run.id},
+            ${JSON.stringify({
+              partnerTaskId: `pt:${threadId}`,
+              threadId,
+              anchorRunId: run.id,
+              implementerFixUsed: 0,
+              reviewUsed: 1,
+              entries: {
+                rev: {
+                  purpose: "review",
+                  state: "accepted",
+                  taskId: reviewTaskId,
+                  commandId: null,
+                },
+              },
+            })},
+            '2026-12-29T00:00:00.000Z', '2026-12-29T00:00:00.000Z'
+          )
+        `.pipe(Effect.orDie);
+        const sentStub = {
+          threadId: remoteThreadId,
+          link: "[remote](t3://thread/remote)",
+          messageId: MessageId.make("message:remote-1"),
+          runId: RunId.make("run:remote-2"),
+          status: "running" as const,
+          delivery: "started" as const,
+        };
+        const callRemote = (
+          clientRequestId: string,
+          forward: Effect.Effect<typeof sentStub, OrchestratorMcpFailure>,
+          afterSend: (
+            sent: OrchestratorMcpThreadSendResult,
+          ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure> = (sent) =>
+            Effect.succeed(sent),
+        ) =>
+          service.sendToRemoteThread(
+            scopeFor(threadId),
+            boxId,
+            { threadId: remoteThreadId, message: "Fix blocker.", clientRequestId },
+            forward,
+            afterSend,
+          );
+
+        // 1. Unambiguous pre-acceptance transport failure releases the charge.
+        const unreachable = yield* callRemote(
+          "rem-unreachable",
+          Effect.fail(
+            PeerMcpClient.PeerTransportFailure.from({
+              kind: "unreachable",
+              label: "Box",
+              urls: ["https://box.test"],
+            }),
+          ),
+        ).pipe(Effect.flip);
+        assert.strictEqual(unreachable.code, "orchestration_error");
+        assert.strictEqual((yield* stored(threadId))[0]?.implementerFixUsed, 0);
+
+        // 2. Peer refusal (thread_not_sendable) releases the charge.
+        const rejected = yield* callRemote(
+          "rem-rejected",
+          Effect.fail(
+            new OrchestratorMcpFailure({ code: "thread_not_sendable", message: "archived" }),
+          ),
+        ).pipe(Effect.flip);
+        assert.strictEqual(rejected.code, "thread_not_sendable");
+        assert.strictEqual((yield* stored(threadId))[0]?.implementerFixUsed, 0);
+
+        // 3. Uncertain replyLost keeps the charge (never auto-refunds).
+        const lost = yield* callRemote(
+          "rem-lost",
+          Effect.fail(PeerMcpClient.PeerTransportFailure.from({ kind: "replyLost" })),
+        ).pipe(Effect.flip);
+        assert.strictEqual(lost.code, "orchestration_error");
+        assert.strictEqual((yield* stored(threadId))[0]?.implementerFixUsed, 1);
+
+        // 4. With budget spent, a new remote send fails before invoking forward.
+        let forwardCalled = false;
+        const blocked = yield* callRemote(
+          "rem-blocked",
+          Effect.sync(() => {
+            forwardCalled = true;
+            return sentStub;
+          }),
+        ).pipe(Effect.flip);
+        refused(blocked, "partner_budget_exhausted");
+        assert.isFalse(forwardCalled);
+
+        // 5. Post-send local followUp registration failure keeps the charge and confirms original taskId.
+        yield* sql`
+          UPDATE model_partner_tasks
+          SET state_json = json_set(state_json, '$.implementerFixUsed', 0, '$.entries', json('{"rev":{"purpose":"review","state":"accepted","taskId":"' || ${reviewTaskId} || '","commandId":null}}'))
+          WHERE thread_id = ${threadId}
+        `.pipe(Effect.orDie);
+        const followErr = yield* callRemote("rem-after-fail", Effect.succeed(sentStub), () =>
+          Effect.fail(
+            new OrchestratorMcpFailure({
+              code: "orchestration_error",
+              message: "local record failed",
+            }),
+          ),
+        ).pipe(Effect.flip);
+        assert.strictEqual(followErr.message, "local record failed");
+        const afterFollowFail = (yield* stored(threadId))[0];
+        assert.strictEqual(afterFollowFail?.implementerFixUsed, 1);
+        const afterFailKey = String(
+          OrchestratorMcpService.stableCommandId({
+            scope: scopeFor(threadId),
+            requestKey: `${boxId}:${remoteThreadId}:rem-after-fail`,
+            operation: "remote-thread-send",
+          }),
+        );
+        assert.include(afterFollowFail?.entries[afterFailKey], {
+          state: "accepted",
+          taskId: implTaskId,
+        });
+
+        // 6. Successful followUp confirms the new follow-up taskId.
+        void projections;
+        yield* sql`
+          UPDATE model_partner_tasks
+          SET state_json = json_set(state_json, '$.implementerFixUsed', 0, '$.entries', json('{"rev":{"purpose":"review","state":"accepted","taskId":"' || ${reviewTaskId} || '","commandId":null}}'))
+          WHERE thread_id = ${threadId}
+        `.pipe(Effect.orDie);
+        const followedTaskId = NodeId.make("node:remote-followup-1");
+        const ok = yield* callRemote("rem-ok", Effect.succeed(sentStub), (sent) =>
+          Effect.succeed({ ...sent, taskId: followedTaskId }),
+        );
+        assert.strictEqual(ok.taskId, followedTaskId);
+        const okKey = String(
+          OrchestratorMcpService.stableCommandId({
+            scope: scopeFor(threadId),
+            requestKey: `${boxId}:${remoteThreadId}:rem-ok`,
+            operation: "remote-thread-send",
+          }),
+        );
+        assert.include((yield* stored(threadId))[0]?.entries[okKey], {
+          state: "accepted",
+          taskId: followedTaskId,
+        });
+      }).pipe(Effect.provide(layerEnvironment({ name: "partner-remote-send-gate" }))),
   );
 });

@@ -69,6 +69,7 @@ import { CodexProviderCapabilities } from "../orchestration-v2/Adapters/CodexAda
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
+import * as ModelPartnerTaskService from "../orchestration-v2/ModelPartnerTaskService.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
@@ -168,6 +169,8 @@ interface BoxThread {
   readonly releaseRead: Deferred.Deferred<void>;
   /** Messages sent to the thread there after its launch, each starting a later run. */
   readonly sent: Ref.Ref<ReadonlyArray<string>>;
+  /** Rejects sends there as archived (`thread_not_sendable`) when true. */
+  readonly sendArchived: Ref.Ref<boolean>;
   readonly queuedStarted: Deferred.Deferred<"started" | "promoted">;
   /** Runs as the launch there is answered, before the laptop hears back. */
   readonly afterLaunch: Ref.Ref<Effect.Effect<void>>;
@@ -211,6 +214,7 @@ const makeBoxThread = Effect.gen(function* () {
     readStarted: yield* Deferred.make<void>(),
     releaseRead: yield* Deferred.make<void>(),
     sent: yield* Ref.make<ReadonlyArray<string>>([]),
+    sendArchived: yield* Ref.make(false),
     queuedStarted: yield* Deferred.make<"started" | "promoted">(),
     afterLaunch: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     real: yield* Ref.make<ThreadManagement.ThreadManagementService["Service"] | null>(null),
@@ -640,31 +644,39 @@ const boxToolkitLayer = (thread: BoxThread, options?: BoxOptions) => {
         : Effect.die(`The box does not expect ${command.type}`),
     stopDelegatedTasks: (input) => recordStop(input.commandId, "delegated-tasks"),
     sendToThread: (input) =>
-      Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
-        Effect.as({
-          dispatch: { sequence: 0, storedEvents: [] },
-          message: {
-            id: input.messageId,
-            threadId: input.threadId,
-            runId: input.mode === "queue" ? boxQueuedRunId : boxLaterRunId,
-            nodeId: null,
-            createdBy: "agent" as const,
-            creationSource: "mcp" as const,
-            role: "user" as const,
-            text: input.text,
-            attachments: [],
-            turnId: null,
-            streaming: false,
-            createdAt: DateTime.makeUnsafe(0),
-            updatedAt: DateTime.makeUnsafe(0),
-          },
-          run:
-            input.mode === "queue"
-              ? runOf("queued", boxQueuedRunId, 2, input.messageId)
-              : runOf("running", boxLaterRunId, 2, input.messageId),
-          turnItem: null,
-          delivery: input.mode === "queue" ? ("queued" as const) : ("started" as const),
-        }),
+      Effect.flatMap(Ref.get(thread.sendArchived), (archived) =>
+        archived
+          ? Effect.fail(
+              new ThreadManagement.ThreadManagementThreadArchivedError({
+                threadId: input.threadId,
+              }),
+            )
+          : Ref.update(thread.sent, (seen) => [...seen, input.text]).pipe(
+              Effect.as({
+                dispatch: { sequence: 0, storedEvents: [] },
+                message: {
+                  id: input.messageId,
+                  threadId: input.threadId,
+                  runId: input.mode === "queue" ? boxQueuedRunId : boxLaterRunId,
+                  nodeId: null,
+                  createdBy: "agent" as const,
+                  creationSource: "mcp" as const,
+                  role: "user" as const,
+                  text: input.text,
+                  attachments: [],
+                  turnId: null,
+                  streaming: false,
+                  createdAt: DateTime.makeUnsafe(0),
+                  updatedAt: DateTime.makeUnsafe(0),
+                },
+                run:
+                  input.mode === "queue"
+                    ? runOf("queued", boxQueuedRunId, 2, input.messageId)
+                    : runOf("running", boxLaterRunId, 2, input.messageId),
+                turnItem: null,
+                delivery: input.mode === "queue" ? ("queued" as const) : ("started" as const),
+              }),
+            ),
       ),
   } satisfies Partial<Threads>;
   const layerBoxCore = (() => {
@@ -1026,6 +1038,7 @@ const makeLaptop = (
       ),
       Layer.provide(McpToolkitSupport.layerMcpToolkitSupport),
       Layer.provide(FetchHttpClient.layer),
+      Layer.provide(layerDatabase),
       Layer.provide(Layer.succeedContext(linking)),
       Layer.provide(NodeCrypto.layer),
       Layer.provideMerge(layerThreads),
@@ -3012,4 +3025,117 @@ it.effect("delegations stay in the peer project root unless worktree isolation i
       });
     }),
   ).pipe(Effect.provide(Layer.merge(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
+it.effect(
+  "gates remote t3_thread_send follow-ups to a partner implementer before calling the peer",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const preset: ModelPartnerPreset = {
+          id: ModelPartnerPresetId.make("box-followup-gate"),
+          name: "Lead → Box impl + reviewer",
+          implementer: {
+            kind: "model",
+            selection: { instanceId, model: "gpt-5.4" },
+            environmentId: box.environmentId,
+          },
+          reviewer: {
+            kind: "model",
+            selection: { instanceId: boxClaude.instanceId, model: "claude-sonnet-4-6" },
+            environmentId: box.environmentId,
+          },
+          reviewTrigger: "always",
+          maxFixRounds: 1,
+          policy: { maxReviewRounds: 2 },
+        };
+        const { thread, database, a } = yield* setupDelegation({
+          startRemote: true,
+          modelPartner: toThreadModelPartnerBinding(preset),
+        });
+        const sql = Context.get(database, SqlClient.SqlClient);
+        const partnerTasks = Context.get(
+          yield* Layer.build(
+            Layer.fresh(
+              ModelPartnerTaskService.layer.pipe(
+                Layer.provide(Layer.succeed(SqlClient.SqlClient, sql)),
+                Layer.provide(Layer.succeed(ProjectionStore.ProjectionStoreV2, a.projections)),
+                Layer.provide(NodeCrypto.layerSecureRandom),
+              ),
+            ),
+          ),
+          ModelPartnerTaskService.ModelPartnerTaskService,
+        );
+
+        const delegatedCall = yield* a.call("delegate_task", {
+          task: "Implement on box.",
+          role: "implementation",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: instanceId,
+            model: "gpt-5.4",
+          },
+          mode: "async",
+          clientRequestId: "impl-on-box",
+        });
+        expect(delegatedCall.isError, JSON.stringify(delegatedCall.content)).toBe(false);
+        const delegated = delegatedCall.structuredContent as {
+          taskId: NodeId;
+          remoteChild: { environmentId: string; threadId: ThreadId; label: string };
+        };
+        yield* Ref.set(thread.reply, "Implemented.");
+        yield* Ref.set(thread.status, "completed");
+        yield* Deferred.succeed(thread.finished, undefined);
+        expect(yield* taskResult(a, delegated.taskId)).toMatchObject({ status: "completed" });
+
+        // Record an accepted review on the same anchor (legacy mode: no snapshot_json).
+        const review = yield* a.call("delegate_task", {
+          task: "Review on box.",
+          role: "review",
+          target: {
+            environmentId: box.environmentId,
+            providerInstanceId: boxClaude.instanceId,
+            model: "claude-sonnet-4-6",
+          },
+          clientRequestId: "box-rev-1",
+        });
+        expect(review.isError, JSON.stringify(review.content)).toBe(false);
+        // The box stub tracks only one launched thread id at a time; point it back at the implementer child.
+        yield* Ref.set(thread.launched, delegated.remoteChild.threadId);
+
+        const sendRemote = (clientRequestId: string) =>
+          a.call("t3_thread_send", {
+            environmentId: box.environmentId,
+            threadId: delegated.remoteChild.threadId,
+            message: "Fix review findings.",
+            clientRequestId,
+          });
+
+        // 1. Paused parent blocks before the peer hears anything.
+        yield* partnerTasks.intervene(parentThreadId, "pause");
+        const paused = yield* sendRemote("send-paused");
+        expect(paused.isError).toBe(true);
+        expect(JSON.stringify(paused.content)).toContain("paused");
+        expect(yield* Ref.get(thread.sent)).toEqual([]);
+
+        // 2. Rejected peer send releases the reserved budget.
+        yield* partnerTasks.intervene(parentThreadId, "resume");
+        yield* Ref.set(thread.sendArchived, true);
+        const rejected = yield* sendRemote("send-rejected");
+        expect(rejected.isError).toBe(true);
+        expect(JSON.stringify(rejected.content)).toContain("thread_not_sendable");
+        expect(yield* Ref.get(thread.sent)).toEqual([]);
+
+        // 3. Accepted send spends the 1 fix budget; next send is refused with zero extra peer calls.
+        yield* Ref.set(thread.sendArchived, false);
+        const first = yield* sendRemote("send-ok");
+        expect(first.isError, JSON.stringify(first.content)).toBe(false);
+        expect(yield* Ref.get(thread.sent)).toEqual(["Fix review findings."]);
+
+        const exhausted = yield* sendRemote("send-over-cap");
+        expect(exhausted.isError).toBe(true);
+        expect(JSON.stringify(exhausted.content)).toContain("partner_budget_exhausted");
+        expect(yield* Ref.get(thread.sent)).toEqual(["Fix review findings."]);
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

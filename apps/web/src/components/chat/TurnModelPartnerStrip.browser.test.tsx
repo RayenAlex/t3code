@@ -930,6 +930,107 @@ it("pages open blockers one at a time within a fixed stack, never past either en
   await expect.element(screen.getByText("Delete missing")).not.toBeInTheDocument();
 });
 
+it("keys duplicate-summary blockers by findingId and shows redesign and stalled-wave hints ahead of a stale pass", async () => {
+  const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const duplicateFindings: ReadonlyArray<ModelPartnerFindingItem> = [
+      {
+        findingId: "F1",
+        summary: "Validation guard fails",
+        severity: "blocking",
+        dimension: "code",
+        status: "open",
+        stalledRounds: 2,
+      },
+      {
+        findingId: "F2",
+        summary: "Validation guard fails",
+        severity: "blocking",
+        dimension: "code",
+        status: "open",
+      },
+    ];
+    await using screen = await render(
+      strip({
+        notice: "progress",
+        state: {
+          ...reviewedTurn,
+          steps: [{ id: "implement", status: "done", roleTarget: { kind: "lead" } }],
+          acceptance: {
+            items: [
+              {
+                id: "R1",
+                text: "Guard holds",
+                origin: "user",
+                requiredLevel: "L2",
+                status: "pass",
+                evidenceLevel: "L2",
+                evidenceSource: "reviewer_self",
+              },
+            ],
+            findings: duplicateFindings,
+            independentReviewPassed: true,
+            redesignRequired: true,
+            reviewVerdict: "pass",
+            updatedAt: "2026-12-29T00:00:00.000Z",
+          },
+        },
+      }),
+    );
+
+    // redesignRequired and open blockers block the passing state even when independentReviewPassed is true.
+    await expect.element(screen.getByText("2 open blockers")).toBeInTheDocument();
+    await expect.element(screen.getByText("Design review needed")).toBeInTheDocument();
+    await expect.element(screen.getByText("All done!")).not.toBeInTheDocument();
+    await expect
+      .element(screen.getByText("Turn finished with a passing review"))
+      .not.toBeInTheDocument();
+
+    await expand(screen);
+    await screen.getByRole("tab", { name: /^Open blockers/ }).click();
+    await expect
+      .element(screen.getByText("This blocker persists after 2 repair waves."))
+      .toBeInTheDocument();
+    expect(
+      document.querySelector('[role="tabpanel"] [data-partner-redesign-required="true"]')
+        ?.textContent,
+    ).toBe("Design review needed");
+
+    await screen.getByRole("button", { name: "List" }).click();
+    const listItems = document.querySelectorAll('[role="tabpanel"] li');
+    expect(listItems.length).toBe(2);
+    await expect
+      .element(screen.getByText("This blocker persists after 2 repair waves."))
+      .toBeInTheDocument();
+    expect(
+      document.querySelector('[role="tabpanel"] [data-partner-redesign-required="true"]')
+        ?.textContent,
+    ).toBe("Design review needed");
+
+    await screen.getByRole("tab", { name: /^Acceptance/ }).click();
+    await expect.element(screen.getByText("Acceptance not yet met")).toBeInTheDocument();
+    await expect.element(screen.getByText("Independent review passed")).not.toBeInTheDocument();
+    expect(document.querySelector('[data-partner-acceptance-status="passed"]')).toBeNull();
+    const compactItems = document.querySelectorAll('[data-partner-open-blockers="true"] li');
+    expect(compactItems.length).toBe(2);
+    expect(
+      document.querySelector(
+        '[data-partner-open-blockers="true"] [data-partner-redesign-required="true"]',
+      )?.textContent,
+    ).toBe("Design review needed");
+    await expect
+      .element(screen.getByText("This blocker persists after 2 repair waves."))
+      .toBeInTheDocument();
+
+    const duplicateKeyWarnings = errorSpy.mock.calls.filter((args) =>
+      args.some((arg) => typeof arg === "string" && arg.includes("same key")),
+    );
+    expect(duplicateKeyWarnings).toEqual([]);
+  } finally {
+    errorSpy.mockRestore();
+  }
+});
+
 it("shows the partner in use on its own when the turn has nothing to show, and switches to solo", async () => {
   const partner = makePartner({ activePartner: binding, activeSummary: "Lead → Opus" });
   await using screen = await render(<TurnModelPartnerStrip turn={null} partner={partner} />);
@@ -1231,6 +1332,28 @@ function partnerStateCases() {
       }),
       text: "Turn finished with a passing review",
       state: { tone: "ok", pose: "success", busy: false, bubble: "All done!", plate: "Passed" },
+    },
+    {
+      name: "redesign required overriding a stale pass",
+      turn: turn({
+        state: {
+          ...reviewedTurn,
+          acceptance: {
+            ...acceptanceWith([]),
+            independentReviewPassed: true,
+            redesignRequired: true,
+          },
+        },
+        notice: "progress",
+      }),
+      text: "Design review needed",
+      state: {
+        tone: "warn",
+        pose: "failure",
+        busy: false,
+        bubble: "Needs attention",
+        plate: "Needs attention",
+      },
     },
     {
       name: "an open blocker",

@@ -9,6 +9,8 @@ import {
   partnerTurnHasPendingBackgroundWork,
   partnerTurnSubagentsOf,
   buildModelPartnerReport,
+  isModelPartnerAcceptancePassed,
+  isModelPartnerRedesignRequired,
   type ModelPartnerTurnStep,
   type PartnerTurnActivity,
   type PartnerTurnSubagent,
@@ -547,7 +549,7 @@ export function derivePartnerDisplayState(
       input.inUseSummary,
     );
   }
-  if (input.acceptance?.independentReviewPassed === true) {
+  if (isModelPartnerAcceptancePassed(input.acceptance)) {
     return state(
       "passed",
       "ok",
@@ -576,6 +578,19 @@ export function derivePartnerDisplayState(
       m(msg("Open blockers")),
       m(msg("Needs attention")),
       blockers,
+      isModelPartnerRedesignRequired(input.acceptance) ? m(msg("Design review needed")) : null,
+    );
+  }
+  if (isModelPartnerRedesignRequired(input.acceptance)) {
+    return state(
+      "blockers",
+      "warn",
+      "failure",
+      "warn",
+      false,
+      m(msg("Needs attention")),
+      m(msg("Needs attention")),
+      m(msg("Design review needed")),
     );
   }
   if (input.inUseSummary !== null) {

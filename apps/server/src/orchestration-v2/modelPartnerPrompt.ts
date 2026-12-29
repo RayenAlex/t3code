@@ -460,21 +460,46 @@ export function buildModelPartnerTurnContext(input: {
               (partner.maxFixRounds === 0
                 ? "report blocking findings only (0 fix rounds)."
                 : `owner fixes blockers (≤${partner.maxFixRounds}); Lead: tiny low-risk unpinned fixes only.`);
+    const batchGateSuffix = " Lead gates batches before review.";
+    const canGateBatches =
+      implementer.kind === "model" &&
+      implementerMissing === undefined &&
+      reviewer !== null &&
+      reviewer.kind === "model" &&
+      reviewerMissing === undefined;
+    const baseImplementRule = sameImplementerModel
+      ? `${implementRule} Same model: Lead verifies differently.`
+      : implementRule;
     const fallbackRule =
       promptFallback !== null
         ? `On implementer limit/unavailable (fallback): delegate with role="implementation" to target=${fallbackPromptTargetJson(promptFallback)} in place of the implementer, and report that the fallback model was used.`
         : null;
-    rules = [
-      planRule,
-      sameImplementerModel
-        ? `${implementRule} Same model: Lead verifies differently.`
-        : implementRule,
-      ...(fallbackRule !== null ? [fallbackRule] : []),
-      reviewRule,
+    const overrideRule =
       promptFallback !== null
         ? "Override: user instructions win; implementer fallback per policy allowed; never substitute review or other roles."
-        : "Override: user instructions win; never substitute an unavailable role; wait if needed.",
+        : "Override: user instructions win; never substitute an unavailable role; wait if needed.";
+    const buildRules = (implRule: string): Rules => [
+      planRule,
+      implRule,
+      ...(fallbackRule !== null ? [fallbackRule] : []),
+      reviewRule,
+      overrideRule,
     ];
+    const baseRules = buildRules(baseImplementRule);
+    const gatedRules = canGateBatches
+      ? buildRules(
+          sameImplementerModel
+            ? `${implementRule}${batchGateSuffix} Same model: Lead verifies differently.`
+            : `${implementRule}${batchGateSuffix}`,
+        )
+      : null;
+    rules =
+      gatedRules !== null &&
+      byteLength(render("", "", gatedRules)) <= MODEL_PARTNER_CONTEXT_MAX_BYTES
+        ? gatedRules
+        : baseRules;
+    const reviewIndex = fallbackRule === null ? 2 : 3;
+    const overrideIndex = reviewIndex + 1;
     // A partner with no role to delegate to has no marker a delegation could pass.
     const markerNote = settings.some((line) => line.includes("delegate_task("))
       ? "Omit partnerInitiated for partner work; false if user-asked."
@@ -493,6 +518,19 @@ export function buildModelPartnerTurnContext(input: {
       budget.planningPolicy === "smart"
         ? "Fixes that keep failing and cross-module, migration or permission work warrant it too."
         : undefined;
+    const batchPlanNote =
+      partner.policy !== undefined &&
+      implementer.kind === "model" &&
+      implementerMissing === undefined
+        ? "Lead/Planner own plan and invariants. Send one narrow slice per batch. Verify each before the next."
+        : undefined;
+    const reviewConvergenceNote =
+      partner.policy !== undefined &&
+      reviewer !== null &&
+      reviewer.kind === "model" &&
+      reviewerMissing === undefined
+        ? "Review merged diff; recheck old findings/regressions first; on redesignRequired, revisit design."
+        : undefined;
     const rateLimitPolicyNote =
       partner.policy?.unavailablePolicy === undefined
         ? undefined
@@ -507,7 +545,8 @@ export function buildModelPartnerTurnContext(input: {
       planExtraNote === undefined ? undefined : { at: 0, kind: "sentence", text: planExtraNote },
       rateLimitPolicyNote === undefined
         ? undefined
-        : { at: 3, kind: "sentence", text: rateLimitPolicyNote },
+        : { at: overrideIndex, kind: "sentence", text: rateLimitPolicyNote },
+      batchPlanNote === undefined ? undefined : { at: 0, kind: "sentence", text: batchPlanNote },
       smartDispatch
         ? {
             at: 1,
@@ -518,18 +557,23 @@ export function buildModelPartnerTurnContext(input: {
       smartDispatch && !sameImplementerModel
         ? { at: 1, kind: "sentence", text: "Lead tests a counterexample." }
         : undefined,
-      dimensionNote === undefined ? undefined : { at: 2, kind: "clauses", text: dimensionNote },
+      reviewConvergenceNote === undefined
+        ? undefined
+        : { at: reviewIndex, kind: "sentence", text: reviewConvergenceNote },
+      dimensionNote === undefined
+        ? undefined
+        : { at: reviewIndex, kind: "clauses", text: dimensionNote },
       prototypeVisualNote === undefined
         ? undefined
-        : { at: 2, kind: "sentence", text: prototypeVisualNote },
+        : { at: reviewIndex, kind: "sentence", text: prototypeVisualNote },
       markerNote === undefined ? undefined : { at: 0, kind: "rule", text: markerNote },
       reviewNotes.conduct === undefined
         ? undefined
-        : { at: 2, kind: "clauses", text: reviewNotes.conduct },
+        : { at: reviewIndex, kind: "clauses", text: reviewNotes.conduct },
       unavailableNote === "" ? undefined : { at: 1, kind: "sentence", text: unavailableNote },
       reviewNotes.enforced === undefined
         ? undefined
-        : { at: 2, kind: "clauses", text: reviewNotes.enforced },
+        : { at: reviewIndex, kind: "clauses", text: reviewNotes.enforced },
     ];
     const optionalNotes = notes.filter((note): note is OptionalNote => note !== undefined);
     const withNotes = (kept: number): Rules =>

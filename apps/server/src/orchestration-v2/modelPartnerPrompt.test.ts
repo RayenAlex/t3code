@@ -154,9 +154,85 @@ describe("model partner turn context", () => {
     expect(context).toContain("delegate before edits with tests, even one risky line");
     expect(context).not.toContain("1-5 files");
     expect(context).toContain("Keep owner");
+    expect(context).toContain("Lead gates batches before review.");
     expect(context).toContain("tiny low-risk unpinned fixes only");
     expect(context).toContain("Omit partnerInitiated for partner work; false if user-asked.");
+    expect(context).not.toContain("Lead/Planner own plan and invariants.");
+    expect(context).not.toContain("Review merged diff;");
     expect(byteLength(context)).toBeLessThan(1_300);
+  });
+
+  it("gates batches before review only for active model implementer and reviewer pairs and drops gracefully near 1,800 bytes", () => {
+    const withBothModels: ThreadModelPartnerBinding = {
+      ...partner,
+      implementer: {
+        kind: "model",
+        selection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+      },
+      reviewer: claude,
+      policy: {},
+    };
+    const active = contextOf({ thread: { ...ownThread, modelPartner: withBothModels } });
+    expect(active).toContain("Lead gates batches before review.");
+    expect(active).toContain(
+      "Lead/Planner own plan and invariants. Send one narrow slice per batch. Verify each before the next.",
+    );
+    expect(active).toContain(
+      "Review merged diff; recheck old findings/regressions first; on redesignRequired, revisit design",
+    );
+    expect(byteLength(active)).toBeLessThanOrEqual(1_800);
+
+    // Absent in plan mode, with lead/null roles, or when implementer/reviewer is unavailable.
+    expect(
+      contextOf({
+        thread: { ...ownThread, modelPartner: withBothModels, interactionMode: "plan" },
+      }),
+    ).not.toContain("Lead gates batches before review.");
+    expect(
+      contextOf({ thread: { ...ownThread, modelPartner: { ...withBothModels, reviewer: null } } }),
+    ).not.toContain("Lead gates batches before review.");
+    expect(
+      contextOf({
+        thread: { ...ownThread, modelPartner: withBothModels },
+        unavailableRoles: [
+          {
+            role: "reviewer",
+            selection: claude.selection,
+            reason: "not-ready",
+          },
+        ],
+      }),
+    ).not.toContain("Lead gates batches before review.");
+
+    // A preset whose base rules sit just under 1,800 bytes still succeeds by omitting the batch-gate suffix.
+    const { policy: _dropPolicy, ...withoutPolicy } = withBothModels;
+    let tightModelLen = 600;
+    let fittedWithoutGate = "";
+    for (; tightModelLen <= 1_600; tightModelLen += 1) {
+      const candidate = build({
+        thread: {
+          ...ownThread,
+          modelPartner: {
+            ...withoutPolicy,
+            implementer: {
+              kind: "model",
+              selection: {
+                instanceId: ProviderInstanceId.make("codex"),
+                model: `m${"x".repeat(tightModelLen)}`,
+              },
+            },
+          },
+        },
+      });
+      if (!candidate.ok) break;
+      if (!candidate.text.includes("Lead gates batches before review.")) {
+        fittedWithoutGate = candidate.text;
+        break;
+      }
+    }
+    expect(fittedWithoutGate).not.toBe("");
+    expect(byteLength(fittedWithoutGate)).toBeLessThanOrEqual(1_800);
+    expect(fittedWithoutGate).toContain(`"model":"m${"x".repeat(tightModelLen)}"`);
   });
 
   it("deduplicates the Planner by model and effort in plan mode too", () => {
@@ -742,6 +818,7 @@ describe("model partner turn context", () => {
     expect(bare).toContain(
       "\n2. Implement (smart): Lead only for diagnosed low-risk small local edits",
     );
+    expect(bare).toContain("Lead gates batches before review.");
     expect(bare).toContain("server-enforced: never claim a review that did not run");
     expect(bare).toContain("\n5. Override: user instructions win");
     // Caps, server enforcement and the marker stay; only the lowest-priority planning note drops.

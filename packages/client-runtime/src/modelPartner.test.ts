@@ -42,6 +42,8 @@ import {
   detectSavablePartnerFromTurn,
   formatModelPartnerCompactLabel,
   formatModelSelectionOptionSummary,
+  isModelPartnerAcceptancePassed,
+  isModelPartnerRedesignRequired,
   isUnstartedModelImplement,
   latestUserTurnRunIds,
   matchModelPartnerPreset,
@@ -2287,5 +2289,63 @@ describe("buildModelPartnerReport", () => {
     );
     expect(noServerTokens.tokens).toBe(serverTokens);
     expect(noServerTokens.interventionCount).toBe(3);
+  });
+});
+
+describe("acceptance status helpers", () => {
+  const base: ModelPartnerAcceptanceSnapshot = {
+    items: [],
+    findings: [],
+    independentReviewPassed: true,
+    updatedAt: "2026-12-29T00:00:00.000Z",
+  };
+
+  it("rejects pass when redesignRequired is set or any open blocking finding exists", () => {
+    expect(isModelPartnerAcceptancePassed(null)).toBe(false);
+    expect(isModelPartnerAcceptancePassed(undefined)).toBe(false);
+    expect(isModelPartnerRedesignRequired(null)).toBe(false);
+    expect(isModelPartnerAcceptancePassed(base)).toBe(true);
+    expect(isModelPartnerRedesignRequired(base)).toBe(false);
+
+    const redesign = { ...base, redesignRequired: true };
+    expect(isModelPartnerRedesignRequired(redesign)).toBe(true);
+    expect(isModelPartnerAcceptancePassed(redesign)).toBe(false);
+
+    expect(
+      isModelPartnerAcceptancePassed({
+        ...base,
+        findings: [
+          {
+            findingId: "F1",
+            summary: "Still broken",
+            severity: "blocking" as const,
+            dimension: "code" as const,
+            status: "open" as const,
+          },
+        ],
+      }),
+    ).toBe(false);
+
+    expect(
+      isModelPartnerAcceptancePassed({
+        ...base,
+        findings: [
+          {
+            findingId: "F1",
+            summary: "Fixed",
+            severity: "blocking" as const,
+            dimension: "code" as const,
+            status: "resolved" as const,
+          },
+          {
+            findingId: "F2",
+            summary: "Minor note",
+            severity: "non_blocking" as const,
+            dimension: "code" as const,
+            status: "open" as const,
+          },
+        ],
+      }),
+    ).toBe(true);
   });
 });

@@ -2,6 +2,7 @@ import { graphemePrefix } from "@t3tools/shared/graphemes";
 
 import {
   CommandId,
+  type EnvironmentId,
   MessageId,
   NodeId,
   TurnItemId,
@@ -118,6 +119,7 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
@@ -209,6 +211,7 @@ import {
 import { WITHHELD, withoutWebhookUrlToken } from "../scheduledTasks/webhookUrlToken.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as RemoteDelegation from "../peer/RemoteDelegation.ts";
 
 const DEFAULT_SECRET_REQUEST_TIMEOUT_MS = 10 * 60 * 1_000;
@@ -301,6 +304,15 @@ export interface OrchestratorMcpServiceShape {
   readonly sendToThread: (
     scope: McpInvocationScope,
     input: OrchestratorMcpThreadSendInput,
+  ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
+  readonly sendToRemoteThread: (
+    scope: McpInvocationScope,
+    environmentId: EnvironmentId,
+    input: Omit<OrchestratorMcpThreadSendInput, "environmentId">,
+    forward: Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>,
+    afterSend: (
+      sent: OrchestratorMcpThreadSendResult,
+    ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>,
   ) => Effect.Effect<OrchestratorMcpThreadSendResult, OrchestratorMcpFailure>;
   readonly waitForThread: (
     scope: McpInvocationScope,
@@ -1815,6 +1827,17 @@ function threadListRowsWithinBudget(
   return count;
 }
 
+function isUnambiguousRemoteRejection(error: OrchestratorMcpFailure): boolean {
+  if (PeerMcpClient.isPeerTransportFailure(error)) {
+    return (
+      error.loss.kind === "unreachable" ||
+      error.loss.kind === "sessionNotStarted" ||
+      (error.loss.kind === "gateway" && !error.loss.toolRequestSent)
+    );
+  }
+  return error.code !== "orchestration_error";
+}
+
 /** A task the server stamped as the partner's implementation (not an unstamped task that shares its model). */
 function isPartnerImplementation(
   task: OrchestrationV2Subagent,
@@ -2423,9 +2446,11 @@ const make = Effect.gen(function* () {
       .reserve(input)
       .pipe(
         Effect.mapError((error): OrchestratorMcpFailure =>
-          error._tag === "ModelPartnerBudgetExhausted"
+          error._tag === "ModelPartnerBudgetExhausted" ||
+          error._tag === "ModelPartnerWaveLimitExceeded"
             ? failure("partner_budget_exhausted", error.message)
-            : error._tag === "ModelPartnerDelegationInFlight"
+            : error._tag === "ModelPartnerDelegationInFlight" ||
+                error._tag === "ModelPartnerReviewInFlight"
               ? failure("invalid_request", error.message)
               : error._tag === "ModelPartnerInterventionBlocked"
                 ? failure("orchestration_error", error.message)
@@ -2471,10 +2496,51 @@ const make = Effect.gen(function* () {
         partnerInitiated: undefined,
         entryKey: String(commandId),
         commandId,
+        followupOwnerKey: `task:${task.id}`,
       });
       return reservation === undefined ? undefined : { reservation, taskId: task.id };
     },
   );
+
+  const reserveRemotePartnerFollowup = Effect.fn(
+    "OrchestratorMcpService.reserveRemotePartnerFollowup",
+  )(function* (
+    scope: McpInvocationScope,
+    environmentId: EnvironmentId,
+    remoteThreadId: ThreadId,
+    entryKey: string,
+  ) {
+    if (scope.thread === undefined) return undefined;
+    const parent = yield* loadThreadRecords(scope.thread.threadId, ["runs", "subagents"], {
+      runStatuses: ThreadManagementService.ACTIVE_RUN_STATUSES,
+    });
+    const binding = parent.thread.modelPartner;
+    if (binding == null) return undefined;
+    const task = parent.subagents.find(
+      (candidate) =>
+        candidate.remoteChild?.environmentId === environmentId &&
+        candidate.remoteChild.threadId === remoteThreadId &&
+        isPartnerImplementation(candidate, binding),
+    );
+    const selection = task?.modelSelection;
+    if (task === undefined || selection === undefined) return undefined;
+    const parentRun =
+      ThreadManagementService.latestActiveRun(parent) ??
+      (yield* backgroundSubagentRun(scope, parent.thread.id));
+    if (parentRun === undefined) return undefined;
+    const reservation = yield* reservePartnerBudget({
+      thread: parent.thread,
+      run: parentRun,
+      role: "implementation",
+      target: { kind: "model", selection, environmentId },
+      leadSelection: parent.thread.modelSelection,
+      partnerInitiated: undefined,
+      entryKey,
+      commandId: null,
+      followupOwnerKey: `task:${task.id}`,
+    });
+    return reservation === undefined ? undefined : { reservation, taskId: task.id };
+  });
 
   const taskNotFound = Effect.fn("OrchestratorMcpService.taskNotFound")(function* (
     scope: McpThreadInvocationScope,
@@ -4779,6 +4845,76 @@ const make = Effect.gen(function* () {
         ...(items.some((item) => item.textTruncated) ? { note: THREAD_READ_TRUNCATED_NOTE } : {}),
       });
     }),
+    sendToRemoteThread: Effect.fn("OrchestratorMcpService.sendToRemoteThread")(
+      function* (scope, environmentId, input, forward, afterSend) {
+        const key = yield* requestKey(input.clientRequestId);
+        const entryKey = String(
+          stableCommandId({
+            scope,
+            requestKey: `${environmentId}:${input.threadId}:${key}`,
+            operation: "remote-thread-send",
+          }),
+        );
+        const openReservation = yield* Ref.make<
+          | {
+              readonly reservation: ModelPartnerTaskService.ModelPartnerReservation;
+              readonly taskId: NodeId;
+            }
+          | undefined
+        >(undefined);
+        const settled = yield* Ref.make(false);
+        return yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const budget = yield* reserveRemotePartnerFollowup(
+              scope,
+              environmentId,
+              input.threadId,
+              entryKey,
+            );
+            yield* Ref.set(openReservation, budget);
+            const sent = yield* restore(forward).pipe(
+              Effect.onExit((exit) =>
+                Effect.gen(function* () {
+                  if (Exit.isSuccess(exit) || budget === undefined) return;
+                  yield* Ref.set(settled, true);
+                  const failed = Cause.findErrorOption(exit.cause);
+                  if (
+                    Option.isSome(failed) &&
+                    !Cause.hasDies(exit.cause) &&
+                    !Cause.hasInterrupts(exit.cause) &&
+                    isUnambiguousRemoteRejection(failed.value)
+                  ) {
+                    yield* budget.reservation.release();
+                    return;
+                  }
+                  yield* budget.reservation.confirm(budget.taskId);
+                }),
+              ),
+            );
+            return yield* restore(afterSend(sent)).pipe(
+              Effect.onExit((exit) =>
+                Effect.gen(function* () {
+                  if (budget === undefined) return;
+                  yield* Ref.set(settled, true);
+                  yield* budget.reservation.confirm(
+                    Exit.isSuccess(exit) ? (exit.value.taskId ?? budget.taskId) : budget.taskId,
+                  );
+                }),
+              ),
+            );
+          }),
+        ).pipe(
+          Effect.onExit((exit) =>
+            Effect.gen(function* () {
+              if (Exit.isSuccess(exit) || (yield* Ref.get(settled))) return;
+              const open = yield* Ref.get(openReservation);
+              if (open === undefined) return;
+              yield* open.reservation.confirm(open.taskId);
+            }),
+          ),
+        );
+      },
+    ),
     sendToThread: Effect.fn("OrchestratorMcpService.sendToThread")(function* (scope, input) {
       const { parent, limits, target } = yield* loadScopedThread(scope, input.threadId, ["runs"]);
       yield* assertLiveCallerForOtherThread(scope, parent, target);

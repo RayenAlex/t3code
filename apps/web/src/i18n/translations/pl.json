@@ -1066,6 +1066,13 @@
   "13c5ed28dedd64dc": "Ten profil nie jest już dostępny. Wybierz, gdzie zaimportować te pliki cookie.",
   "13c99e288a2f97be": "Wysyłaj na swoje telefony",
   "13cf23e550bff7c3": "T3 Connect jest włączone, ale aplikacja nie może uzyskać dostępu do tego komputera.",
+  "13cfeab9964d6a3c": [
+    [
+      "count",
+      "plural",
+      { "one": ["Ten bloker nadal występuje po ", ["count"], " fali poprawek."], "few": ["Ten bloker nadal występuje po ", ["count"], " falach poprawek."], "many": ["Ten bloker nadal występuje po ", ["count"], " falach poprawek."], "other": ["Ten bloker nadal występuje po ", ["count"], " fali poprawek."] }
+    ]
+  ],
   "13d078f8b571281a": "Usuń teraz",
   "13d102953829974d": "Nie udało się skopiować pliku",
   "13d300e9a0c1acc6": "Remote branch refreshed. No changes were merged.",
@@ -1276,6 +1283,7 @@
   "17c9ab9aeaeaba26": ["Usuń ", ["label"]],
   "17cac761b50ad02a": "Literówka",
   "17cd422cc04c96ad": [["name"], " ma mało pamięci"],
+  "17d2972fbf49269c": "Jedna fala poprawek może obejmować kilka poprawek z tego samego przeglądu. Poprawki leada się nie wliczają.",
   "17d60a07476eb42f": "Recenzenci",
   "17d92bc7d0d96b75": "Zmień konto",
   "17fa2f20e4ca5c3f": "Niektóre zadania czekają na odczyt lub zapis danych na dysku.",
@@ -4442,7 +4450,6 @@
   "4c87b38125336ea7": "Wydłużony czas oczekiwania",
   "4c8fdccc2aa47bd4": "Użyj małych liter, cyfr, - i _, zaczynając od litery.",
   "4c9d23857ae8ff93": "Artefakty i logi",
-  "4c9eabdf66dbfe43": "Stops the turn after this many rounds without progress. Set by prompt guidance, not enforced.",
   "4ca87c4e87b59c95": ["Zaktualizować „", { "i": 1, "v": "v" }, "”?"],
   "4ca899fc9f087a9e": "Grupa",
   "4caaafb5bd6e5556": "Informacje prawne",
@@ -4506,6 +4513,7 @@
   "4de003568e8815a2": "Sprawdzanie zasobów komputera",
   "4de11659532e840c": "Niepowodzenie",
   "4de86ef104523c56": [["duration"], " do tej pory"],
+  "4dfb29578d200e04": "Sygnalizuje, gdy ten sam bloker przetrwa kolejne fale poprawek. Lead powinien ponownie przemyśleć projekt.",
   "4dfea773d58f15a8": ["Wejście: ", ["tokens"]],
   "4e00c150291d7944": "Prześlij pliki do przeglądarki podglądu",
   "4e039697e2ab9f67": "Projekt dla dostawców ACP",
@@ -11046,6 +11054,7 @@
   "bbb06b41a032f146": "Działające podagenty",
   "bbb158c9f8808458": "Nie udało się opublikować komentarza",
   "bbb46141e6b2842e": "ID lub link",
+  "bbc53525d8688170": "Wymagany przegląd projektu",
   "bbc5a6605d82655d": [["status"], ": ", ["title"]],
   "bbc8c49a486ca959": [
     [
@@ -14032,7 +14041,6 @@
   "ee0fa654072fd5eb": "Wersja robocza odrzuciła ten załącznik (duplikat lub osiągnięto limit załączników).",
   "ee21fef822c4f18b": "Nazwa wyświetlana",
   "ee22957b5fbb641a": "To połączenie nie może przeszukiwać plików hosta.",
-  "ee232cf7eed98ddc": "How many times the implementer is sent back to fix review findings. The lead's own fixes are not counted.",
   "ee259f524d89c2a9": [["count", "plural", { "few": [["count"], " aktualizacje w ", ["environment"], "."], "many": [["count"], " aktualizacji w ", ["environment"], "."], "one": [["count"], " aktualizacja w ", ["environment"], "."], "other": [["count"], " aktualizacji w ", ["environment"], "."] }]],
   "ee29435a561b86a5": "Nie zaplanowano",
   "ee305820609daa52": ["Utwórz ", ["term", "select", { "cr": "zgłoszenie zmian", "mr": "MR", "other": "PR" }]],

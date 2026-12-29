@@ -1,19 +1,23 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  MAX_ACCEPTANCE_FINDINGS,
   applyEvidenceGate,
   buildSnapshot,
   computeIndependentReviewPassed,
+  computeRedesignRequired,
   isPartnerReviewTask,
   levelRank,
   mergeDraftItems,
   mergeFindings,
+  parseFinding,
   readFinding,
   readPrototypeReview,
 } from "./ModelPartnerAcceptanceRules.ts";
 
 import type {
   ModelPartnerAcceptanceItem,
+  ModelPartnerFindingItem,
   ModelPartnerPrototypeReview,
 } from "@t3tools/contracts/modelPartner";
 
@@ -122,24 +126,87 @@ describe("model partner acceptance rules", () => {
     ).toEqual(finding("Off by one"));
   });
 
-  it("resolves an open finding the next review no longer reports and keeps what it repeats", () => {
-    const previous = [
+  it("keeps omitted blockers and findingId items open, closes legacy non-blocking omissions, and resolves explicitly with reproduction", () => {
+    const previous: ReadonlyArray<ModelPartnerFindingItem> = [
       finding("Delete misses the second row"),
       finding("Button clipped", "non_blocking"),
-      finding("Old issue", "blocking", "resolved"),
+      finding("Omitted legacy nit", "non_blocking"),
+      { ...finding("Tracked nit", "non_blocking"), findingId: "NIT-1" },
+      { ...finding("Old issue", "blocking", "resolved"), stalledRounds: 2 },
     ];
-    const next = mergeFindings(previous, [
-      finding("Button clipped", "blocking"),
-      finding("Old issue"),
+    const notes: Array<string> = [];
+    const next = mergeFindings({
+      previous,
+      reported: [
+        finding("Button clipped", "blocking"),
+        finding("Old issue"),
+        finding("New regression"),
+      ],
+      canIncrementStalled: false,
+      notes,
+    });
+    expect(next.ok).toBe(true);
+    if (!next.ok) return;
+    expect(next.findings).toEqual([
+      finding("Delete misses the second row"),
+      { ...finding("Button clipped", "blocking", "open"), relation: "persists" },
+      finding("Omitted legacy nit", "non_blocking", "resolved"),
+      { ...finding("Tracked nit", "non_blocking"), findingId: "NIT-1" },
+      { ...finding("Old issue", "blocking", "open"), relation: "regression", stalledRounds: 0 },
       finding("New regression"),
     ]);
-    expect(next).toEqual([
-      finding("Delete misses the second row", "blocking", "resolved"),
-      finding("Button clipped", "blocking"),
-      finding("Old issue"),
-      finding("New regression"),
-    ]);
-    expect(mergeFindings([], [])).toEqual([]);
+    expect(notes.some((note) => note.includes("Delete misses the second row"))).toBe(true);
+    expect(notes.some((note) => note.includes("NIT-1"))).toBe(true);
+
+    // Explicit resolution requires non-empty reproduction evidence.
+    const noRepro = mergeFindings({
+      previous: next.findings,
+      reported: [
+        {
+          summary: "Delete misses the second row",
+          severity: "blocking",
+          dimension: "code",
+          status: "resolved",
+          relation: "resolved",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(noRepro.ok).toBe(false);
+
+    const resolved = mergeFindings({
+      previous: next.findings,
+      reported: [
+        {
+          findingId: "DEL-1",
+          summary: "Delete misses the second row",
+          severity: "blocking",
+          dimension: "code",
+          status: "resolved",
+          relation: "resolved",
+          reproduction: "Ran delete test for multi-row selection: passed",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.findings[0]).toEqual({
+      findingId: "DEL-1",
+      summary: "Delete misses the second row",
+      severity: "blocking",
+      dimension: "code",
+      status: "resolved",
+      relation: "resolved",
+      reproduction: "Ran delete test for multi-row selection: passed",
+      stalledRounds: 0,
+    });
+
+    expect(
+      mergeFindings({ previous: [], reported: [], canIncrementStalled: false, notes: [] }),
+    ).toEqual({ ok: true, findings: [] });
   });
 
   it("passes an independent review only on every condition together", () => {
@@ -301,15 +368,370 @@ describe("finding normalization never drops or lowers blockers", () => {
     expect(readFinding({ summary: "   ", severity: "blocking", dimension: "code" })).toBeNull();
 
     // Two reports share a summary; the non-blocking one arrives later and must not lower it.
-    const merged = mergeFindings(
-      [],
-      [
+    const merged = mergeFindings({
+      previous: [],
+      reported: [
         readFinding({ summary: "race on save", severity: "blocking", dimension: "code" })!,
         readFinding({ summary: "race on save", severity: "non_blocking", dimension: "code" })!,
       ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(merged.ok).toBe(true);
+    if (!merged.ok) return;
+    expect(merged.findings).toHaveLength(1);
+    expect(merged.findings[0]?.severity).toBe("blocking");
+  });
+
+  it("matches case-sensitive findingId across rewordings, separates duplicate summaries, and refuses ambiguities or conflicts", () => {
+    const reworded = mergeFindings({
+      previous: [{ ...finding("Original wording"), findingId: "F1", stalledRounds: 0 }],
+      reported: [
+        {
+          ...finding("Completely different wording"),
+          findingId: "F1",
+          severity: "non_blocking",
+          relation: "persists",
+        },
+        { ...finding("Original wording"), findingId: "f1" },
+      ],
+      canIncrementStalled: true,
+      notes: [],
+    });
+    expect(reworded.ok).toBe(true);
+    if (!reworded.ok) return;
+    expect(reworded.findings).toHaveLength(2);
+    expect(reworded.findings[0]).toMatchObject({
+      findingId: "F1",
+      summary: "Completely different wording",
+      severity: "blocking",
+      status: "open",
+      relation: "persists",
+      stalledRounds: 1,
+    });
+    expect(reworded.findings[1]).toMatchObject({
+      findingId: "f1",
+      summary: "Original wording",
+      status: "open",
+    });
+
+    // Two distinct findingIds with identical summaries stay separate; ID-less repeat is ambiguous.
+    const dupIds = mergeFindings({
+      previous: [],
+      reported: [
+        { ...finding("Duplicate summary"), findingId: "A1" },
+        { ...finding("Duplicate summary"), findingId: "A2" },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(dupIds.ok).toBe(true);
+    if (!dupIds.ok) return;
+    expect(dupIds.findings).toHaveLength(2);
+    const ambiguous = mergeFindings({
+      previous: dupIds.findings,
+      reported: [finding("Duplicate summary")],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(ambiguous.ok).toBe(false);
+
+    // Conflicting resolved + open on the same identity refuses the whole report.
+    const conflict = mergeFindings({
+      previous: dupIds.findings,
+      reported: [
+        { ...finding("Duplicate summary"), findingId: "A1", relation: "persists" },
+        {
+          ...finding("Duplicate summary", "blocking", "resolved"),
+          findingId: "A1",
+          relation: "resolved",
+          reproduction: "Verified fixed",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(conflict.ok).toBe(false);
+
+    // Unknown identity with resolved or persists is refused.
+    expect(
+      mergeFindings({
+        previous: [],
+        reported: [{ ...finding("Missing"), findingId: "GHOST", relation: "persists" }],
+        canIncrementStalled: false,
+        notes: [],
+      }).ok,
+    ).toBe(false);
+    expect(
+      mergeFindings({
+        previous: [],
+        reported: [
+          {
+            ...finding("Missing", "blocking", "resolved"),
+            findingId: "GHOST",
+            relation: "resolved",
+            reproduction: "Verified",
+          },
+        ],
+        canIncrementStalled: false,
+        notes: [],
+      }).ok,
+    ).toBe(false);
+
+    // Two distinct findingIds cannot both take over one legacy item without findingId.
+    const ambiguousTakeover = mergeFindings({
+      previous: [finding("Legacy issue")],
+      reported: [
+        { ...finding("Legacy issue"), findingId: "T1" },
+        { ...finding("Legacy issue"), findingId: "T2" },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(ambiguousTakeover.ok).toBe(false);
+
+    // Legacy takeover and a separate item cannot share the same findingId in one report.
+    const idTakeoverResolveThenNew = mergeFindings({
+      previous: [finding("A")],
+      reported: [
+        {
+          ...finding("A", "blocking", "resolved"),
+          findingId: "F",
+          relation: "resolved",
+          reproduction: "Verified fixed",
+        },
+        { ...finding("B"), findingId: "F", relation: "new" },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(idTakeoverResolveThenNew.ok).toBe(false);
+
+    const idTakeoverNewThenResolve = mergeFindings({
+      previous: [finding("A")],
+      reported: [
+        { ...finding("B"), findingId: "F", relation: "new" },
+        {
+          ...finding("A", "blocking", "resolved"),
+          findingId: "F",
+          relation: "resolved",
+          reproduction: "Verified fixed",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(idTakeoverNewThenResolve.ok).toBe(false);
+
+    const idTakeoverTwoLegacy = mergeFindings({
+      previous: [finding("A"), finding("B")],
+      reported: [
+        { ...finding("A"), findingId: "F" },
+        { ...finding("B"), findingId: "F" },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(idTakeoverTwoLegacy.ok).toBe(false);
+
+    const idTakeoverOpenAndNew = mergeFindings({
+      previous: [finding("A")],
+      reported: [
+        { ...finding("A"), findingId: "F" },
+        { ...finding("B"), findingId: "F", relation: "new" },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(idTakeoverOpenAndNew.ok).toBe(false);
+
+    const corruptedPreviousDup = mergeFindings({
+      previous: [
+        { ...finding("A"), findingId: "F" },
+        { ...finding("B"), findingId: "F" },
+      ],
+      reported: [],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(corruptedPreviousDup.ok).toBe(false);
+  });
+
+  it("refuses mixed ID-less and findingId creation for the same summary and avoids deadlocks closing legacy items", () => {
+    // 1. Same-report mixed new items (both orders) must be refused.
+    expect(
+      mergeFindings({
+        previous: [],
+        reported: [finding("A"), { ...finding("A"), findingId: "F" }],
+        canIncrementStalled: false,
+        notes: [],
+      }).ok,
+    ).toBe(false);
+    expect(
+      mergeFindings({
+        previous: [],
+        reported: [{ ...finding("A"), findingId: "F" }, finding("A")],
+        canIncrementStalled: false,
+        notes: [],
+      }).ok,
+    ).toBe(false);
+
+    // 2a. Mixed history [anon A (open), F/A (open)]: resolve F first, then close anon A by summary.
+    const mixedHistory: ReadonlyArray<ModelPartnerFindingItem> = [
+      finding("A"),
+      { ...finding("A"), findingId: "F" },
+    ];
+    const afterResolveF = mergeFindings({
+      previous: mixedHistory,
+      reported: [
+        {
+          ...finding("A", "blocking", "resolved"),
+          findingId: "F",
+          relation: "resolved",
+          reproduction: "Verified F fixed",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(afterResolveF.ok).toBe(true);
+    if (!afterResolveF.ok) return;
+    expect(afterResolveF.findings[0]?.findingId).toBeUndefined();
+    expect(afterResolveF.findings[0]?.status).toBe("open");
+    expect(afterResolveF.findings[1]?.findingId).toBe("F");
+    expect(afterResolveF.findings[1]?.status).toBe("resolved");
+
+    const afterResolveAnon = mergeFindings({
+      previous: afterResolveF.findings,
+      reported: [
+        {
+          ...finding("A", "blocking", "resolved"),
+          relation: "resolved",
+          reproduction: "Verified anon A fixed",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(afterResolveAnon.ok).toBe(true);
+    if (!afterResolveAnon.ok) return;
+    expect(afterResolveAnon.findings[0]?.status).toBe("resolved");
+    expect(afterResolveAnon.findings[1]?.status).toBe("resolved");
+
+    // 2b. Mixed history while F/A is still open: a new findingId G can take over and close anon A.
+    const takeoverCloseAnon = mergeFindings({
+      previous: mixedHistory,
+      reported: [
+        {
+          ...finding("A", "blocking", "resolved"),
+          findingId: "G",
+          relation: "resolved",
+          reproduction: "Verified anon A fixed via takeover",
+        },
+      ],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(takeoverCloseAnon.ok).toBe(true);
+    if (!takeoverCloseAnon.ok) return;
+    expect(takeoverCloseAnon.findings[0]?.findingId).toBe("G");
+    expect(takeoverCloseAnon.findings[0]?.status).toBe("resolved");
+    expect(takeoverCloseAnon.findings[1]?.findingId).toBe("F");
+    expect(takeoverCloseAnon.findings[1]?.status).toBe("open");
+
+    // 3. [F1/Same (open), F2/Same (open)] remains ambiguous for ID-less reports.
+    expect(
+      mergeFindings({
+        previous: [
+          { ...finding("Same"), findingId: "F1" },
+          { ...finding("Same"), findingId: "F2" },
+        ],
+        reported: [
+          {
+            ...finding("Same", "blocking", "resolved"),
+            relation: "resolved",
+            reproduction: "Ambiguous",
+          },
+        ],
+        canIncrementStalled: false,
+        notes: [],
+      }).ok,
+    ).toBe(false);
+  });
+
+  it("clips reproduction safely, evicts only oldest resolved findings, and gates redesignRequired", () => {
+    const parsedRepro = parseFinding({
+      findingId: "R1",
+      summary: "Crash",
+      severity: "blocking",
+      dimension: "code",
+      relation: "resolved",
+      reproduction: `${"a".repeat(199)}😀`,
+    });
+    expect(parsedRepro.ok).toBe(true);
+    if (!parsedRepro.ok) return;
+    expect(parsedRepro.reproductionShortened).toBe(true);
+    expect(parsedRepro.finding.reproduction).toBe("a".repeat(199));
+
+    // Resolved without reproduction is refused at parse time too.
+    expect(
+      parseFinding({
+        summary: "Crash",
+        severity: "blocking",
+        dimension: "code",
+        relation: "resolved",
+        reproduction: "   ",
+      }).ok,
+    ).toBe(false);
+
+    // 58 open + 2 resolved + 1 new open => evicts 1 oldest resolved and keeps 60.
+    const twoResolved: ReadonlyArray<ModelPartnerFindingItem> = [
+      { ...finding("old-1", "blocking", "resolved"), findingId: "OLD-1" },
+      { ...finding("old-2", "blocking", "resolved"), findingId: "OLD-2" },
+    ];
+    const openFiftyEight: ReadonlyArray<ModelPartnerFindingItem> = Array.from(
+      { length: MAX_ACCEPTANCE_FINDINGS - 2 },
+      (_, idx) => ({ ...finding(`open-${idx}`), findingId: `O-${idx}` }),
     );
-    expect(merged).toHaveLength(1);
-    expect(merged[0]?.severity).toBe("blocking");
+    const evicted = mergeFindings({
+      previous: [...twoResolved, ...openFiftyEight],
+      reported: [{ ...finding("open-extra"), findingId: "O-EXTRA" }],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(evicted.ok).toBe(true);
+    if (!evicted.ok) return;
+    expect(evicted.findings).toHaveLength(MAX_ACCEPTANCE_FINDINGS);
+    expect(evicted.findings.some((f) => f.findingId === "OLD-1")).toBe(false);
+    expect(evicted.findings.some((f) => f.findingId === "OLD-2")).toBe(true);
+
+    // 60 open + 1 new open => refused rather than dropping an open blocker.
+    const allOpen = [
+      ...openFiftyEight,
+      { ...finding("open-59"), findingId: "O-59" },
+      { ...finding("open-60"), findingId: "O-60" },
+    ];
+    const overflow = mergeFindings({
+      previous: allOpen,
+      reported: [{ ...finding("open-61"), findingId: "O-61" }],
+      canIncrementStalled: false,
+      notes: [],
+    });
+    expect(overflow.ok).toBe(false);
+
+    // redesignRequired threshold defaults to 2 and blocks independentReviewPassed.
+    const stalled = [{ ...finding("Looping blocker"), findingId: "ST-1", stalledRounds: 2 }];
+    expect(computeRedesignRequired(stalled, null)).toBe(true);
+    expect(computeRedesignRequired(stalled, 3)).toBe(false);
+    expect(
+      computeIndependentReviewPassed({
+        reviewer,
+        reviewVerdict: "pass",
+        findings: [],
+        items: [item({ id: "R1", status: "pass", evidenceLevel: "L1" })],
+        redesignRequired: true,
+      }),
+    ).toBe(false);
   });
 
   it("clips by UTF-16 length without cutting an emoji surrogate pair, matching Schema length", () => {

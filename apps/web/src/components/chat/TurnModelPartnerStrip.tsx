@@ -1,4 +1,6 @@
 import {
+  isModelPartnerAcceptancePassed,
+  isModelPartnerRedesignRequired,
   isUnstartedModelImplement,
   type ModelPartnerTurnStep,
 } from "@t3tools/client-runtime/state/models";
@@ -13,7 +15,7 @@ import type {
 } from "@t3tools/contracts/modelPartner";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { MessageResolver } from "~/i18n/messages";
-import { type Msg, msg, useGT, useMessages } from "gt-react";
+import { type Msg, msg, part, plural, useGT, useMessages } from "gt-react";
 import {
   ArrowUpRightIcon,
   CheckIcon,
@@ -197,6 +199,30 @@ const PROTOTYPE_VERDICT_LABELS: Record<ModelPartnerPrototypeVerdict, string | Ms
   unverified: msg("Prototype not compared"),
 };
 
+const stalledRoundsMessage = (count: number) =>
+  msg`${plural(
+    { count },
+    {
+      one: part`This blocker persists after ${{ count }} repair wave.`,
+      other: part`This blocker persists after ${{ count }} repair waves.`,
+    },
+  )}`;
+
+function keyFindings(
+  findings: ReadonlyArray<ModelPartnerFindingItem>,
+): ReadonlyArray<{ readonly key: string; readonly finding: ModelPartnerFindingItem }> {
+  const seen = new Map<string, number>();
+  return findings.map((finding) => {
+    const base = finding.findingId ?? `${finding.dimension}:${finding.summary}`;
+    const count = seen.get(base) ?? 0;
+    seen.set(base, count + 1);
+    return {
+      key: count === 0 ? base : `${base}#${count}`,
+      finding,
+    };
+  });
+}
+
 /** What the partner's acceptance list and its latest review evidence say, never masking open work. */
 function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcceptanceSnapshot }) {
   const m = useMessages();
@@ -206,10 +232,12 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
   const openFindings = acceptance.findings
     .filter((finding) => finding.status === "open")
     .toSorted((a, b) => Number(b.severity === "blocking") - Number(a.severity === "blocking"));
-  const passed = acceptance.independentReviewPassed;
+  const redesignRequired = isModelPartnerRedesignRequired(acceptance);
+  const passed = isModelPartnerAcceptancePassed(acceptance);
   const unmet =
     !passed &&
-    (unmetItems.length > 0 ||
+    (redesignRequired ||
+      unmetItems.length > 0 ||
       openBlockers.length > 0 ||
       acceptance.reviewVerdict === "changes_needed");
   const statusKind = passed ? "passed" : unmet ? "unmet" : "in_progress";
@@ -277,35 +305,50 @@ function PartnerAcceptanceSummary(props: { readonly acceptance: ModelPartnerAcce
           ))}
         </ul>
       ) : null}
-      {openFindings.length > 0 ? (
+      {openFindings.length > 0 || redesignRequired ? (
         <div
           className="grid min-w-0 grid-cols-1 gap-0.5 text-2xs"
           data-partner-open-blockers="true"
         >
-          <ul className="grid min-w-0 grid-cols-1 gap-0.5">
-            {openFindings.slice(0, 3).map((finding) => (
-              <li
-                key={`${finding.dimension}:${finding.summary}`}
-                className="flex min-w-0 items-center gap-1.5"
-              >
-                <span
-                  className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground"
-                  data-partner-finding-dimension={finding.dimension}
-                >
-                  {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[finding.dimension])}
-                </span>
-                <span
-                  className={
-                    finding.severity === "blocking"
-                      ? "min-w-0 truncate text-warning-foreground"
-                      : "min-w-0 truncate text-muted-foreground"
-                  }
-                >
-                  {finding.summary}
-                </span>
-              </li>
-            ))}
-          </ul>
+          {redesignRequired ? (
+            <div
+              className="font-medium text-warning-foreground"
+              data-partner-redesign-required="true"
+            >
+              {m(msg("Design review needed"))}
+            </div>
+          ) : null}
+          {openFindings.length > 0 ? (
+            <ul className="grid min-w-0 grid-cols-1 gap-0.5">
+              {keyFindings(openFindings.slice(0, 3)).map(({ key, finding }) => (
+                <li key={key} className="flex min-w-0 items-center gap-1.5">
+                  <span
+                    className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground"
+                    data-partner-finding-dimension={finding.dimension}
+                  >
+                    {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[finding.dimension])}
+                  </span>
+                  <span
+                    className={
+                      finding.severity === "blocking"
+                        ? "min-w-0 truncate text-warning-foreground"
+                        : "min-w-0 truncate text-muted-foreground"
+                    }
+                  >
+                    {finding.summary}
+                  </span>
+                  {(finding.stalledRounds ?? 0) > 0 ? (
+                    <span
+                      className="shrink-0 text-3xs text-warning-foreground"
+                      data-partner-finding-stalled={finding.stalledRounds}
+                    >
+                      {m(stalledRoundsMessage(finding.stalledRounds ?? 0))}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : null}
           {openFindings.length > 3 ? (
             <div
               className="text-3xs text-muted-foreground"
@@ -591,6 +634,7 @@ type BlockerView = "stack" | "list";
 function OpenBlockersPanel(props: {
   readonly baseId: string;
   readonly findings: ReadonlyArray<ModelPartnerFindingItem>;
+  readonly redesignRequired: boolean;
   readonly view: BlockerView;
   readonly onViewChange: (view: BlockerView) => void;
 }) {
@@ -609,36 +653,54 @@ function OpenBlockersPanel(props: {
       className="grid h-30.5 grid-rows-[minmax(0,1fr)_auto] gap-1"
     >
       {finding === undefined ? null : props.view === "list" ? (
-        <ul className="grid h-full min-h-0 content-start gap-0.5 overflow-y-auto rounded-lg border border-border/60 bg-muted/30 p-1">
-          {props.findings.map((item, itemIndex) => (
-            <li key={`${item.dimension}:${item.summary}:${item.status}`}>
-              <button
-                type="button"
-                aria-current={itemIndex === current ? "true" : undefined}
-                onClick={() => {
-                  setIndex(itemIndex);
-                  props.onViewChange("stack");
-                }}
-                className={cn(
-                  "flex w-full cursor-pointer items-center gap-2 rounded-md border px-1.5 py-1 text-start text-xs outline-none transition-colors motion-reduce:transition-none hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.09]",
-                  itemIndex === current
-                    ? "border-border/60 bg-card"
-                    : "border-transparent bg-card/60",
-                )}
-              >
-                <span className="w-4 shrink-0 text-2xs text-muted-foreground tabular-nums">
-                  {itemIndex + 1}
-                </span>
-                <span className="min-w-0 flex-1 truncate" dir="auto">
-                  {item.summary}
-                </span>
-                <span className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground">
-                  {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[item.dimension])}
-                </span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="grid h-full min-h-0 content-start gap-0.5 overflow-y-auto rounded-lg border border-border/60 bg-muted/30 p-1">
+            {keyFindings(props.findings).map(({ key, finding: item }, itemIndex) => (
+              <li key={key}>
+                <button
+                  type="button"
+                  aria-current={itemIndex === current ? "true" : undefined}
+                  onClick={() => {
+                    setIndex(itemIndex);
+                    props.onViewChange("stack");
+                  }}
+                  className={cn(
+                    "flex w-full cursor-pointer items-center gap-2 rounded-md border px-1.5 py-1 text-start text-xs outline-none transition-colors motion-reduce:transition-none hover:bg-foreground/[0.06] focus-visible:bg-foreground/[0.09]",
+                    itemIndex === current
+                      ? "border-border/60 bg-card"
+                      : "border-transparent bg-card/60",
+                  )}
+                >
+                  <span className="w-4 shrink-0 text-2xs text-muted-foreground tabular-nums">
+                    {itemIndex + 1}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate" dir="auto">
+                    {item.summary}
+                  </span>
+                  {(item.stalledRounds ?? 0) > 0 ? (
+                    <span
+                      className="shrink-0 text-3xs text-warning-foreground"
+                      data-partner-finding-stalled={item.stalledRounds}
+                    >
+                      {m(stalledRoundsMessage(item.stalledRounds ?? 0))}
+                    </span>
+                  ) : null}
+                  <span className="shrink-0 rounded bg-muted px-1 text-3xs text-muted-foreground">
+                    {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[item.dimension])}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {props.redesignRequired ? (
+            <div
+              className="truncate text-2xs font-medium text-warning-foreground"
+              data-partner-redesign-required="true"
+            >
+              {m(msg("Design review needed"))}
+            </div>
+          ) : null}
+        </>
       ) : (
         <>
           <div className="relative min-h-0 pt-3">
@@ -666,6 +728,14 @@ function OpenBlockersPanel(props: {
                 >
                   {m(MODEL_PARTNER_REVIEW_DIMENSION_LABELS[finding.dimension])}
                 </span>
+                {(finding.stalledRounds ?? 0) > 0 ? (
+                  <span
+                    className="min-w-0 truncate font-normal text-warning-foreground"
+                    data-partner-finding-stalled={finding.stalledRounds}
+                  >
+                    {m(stalledRoundsMessage(finding.stalledRounds ?? 0))}
+                  </span>
+                ) : null}
               </div>
               <p className="line-clamp-2 min-h-0 text-xs font-medium text-foreground" dir="auto">
                 {finding.summary}
@@ -673,9 +743,19 @@ function OpenBlockersPanel(props: {
             </article>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-2xs text-muted-foreground tabular-nums">
-              {current + 1} / {count}
-            </span>
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 text-2xs text-muted-foreground tabular-nums">
+                {current + 1} / {count}
+              </span>
+              {props.redesignRequired ? (
+                <span
+                  className="min-w-0 truncate text-2xs font-medium text-warning-foreground"
+                  data-partner-redesign-required="true"
+                >
+                  {m(msg("Design review needed"))}
+                </span>
+              ) : null}
+            </div>
             <div className="flex items-center gap-1">
               <Button
                 size="micro"
@@ -1011,6 +1091,7 @@ export function TurnModelPartnerStrip(props: {
             <OpenBlockersPanel
               baseId={baseId}
               findings={openBlockers}
+              redesignRequired={isModelPartnerRedesignRequired(state.acceptance)}
               view={blockerView}
               onViewChange={setBlockerView}
             />

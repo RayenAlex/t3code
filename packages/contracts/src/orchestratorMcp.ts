@@ -3,6 +3,8 @@ import * as Schema from "effect/Schema";
 import {
   ModelPartnerEvidenceLevel,
   ModelPartnerEvidenceSource,
+  ModelPartnerFindingId,
+  ModelPartnerFindingRelation,
   ModelPartnerReviewDimension,
   ModelPartnerAcceptanceSnapshot,
   ModelPartnerPrototypeReviewInput,
@@ -1377,9 +1379,18 @@ export const OrchestratorMcpPartnerReviewItem = Schema.Struct({
 });
 
 export const OrchestratorMcpPartnerFinding = Schema.Struct({
+  findingId: Schema.optional(ModelPartnerFindingId).annotate({
+    description: "Stable id for this root cause across review rounds",
+  }),
   summary: Schema.String,
   severity: Schema.Literals(["blocking", "non_blocking"]),
   dimension: ModelPartnerReviewDimension,
+  relation: Schema.optional(ModelPartnerFindingRelation).annotate({
+    description: "new, persists, regression, or resolved (resolved requires reproduction)",
+  }),
+  reproduction: Schema.optional(Schema.String).annotate({
+    description: "Short reproduction or verification evidence (clipped to 200 chars)",
+  }),
 });
 
 export const OrchestratorMcpPartnerTaskInput = Schema.Struct({
