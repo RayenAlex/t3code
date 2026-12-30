@@ -75,12 +75,14 @@ import {
 import {
   Platform,
   Pressable,
+  StyleSheet,
   Text as RNText,
   useWindowDimensions,
   View,
   type AccessibilityActionEvent,
   type GestureResponderEvent,
   type TextLayoutEvent,
+  type ViewStyle,
 } from "react-native";
 import type { SwipeableMethods } from "react-native-gesture-handler/ReanimatedSwipeable";
 
@@ -93,19 +95,27 @@ import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { groupIconFallbacks, sameProjects } from "@t3tools/client-runtime/state/project-grouping";
 import type {
+  HomeCardDivider,
+  HomeCardPlacement,
+  HomeThreadActivity,
   ProjectFolderDot,
   ThreadListGroupHeading,
   ThreadListProjectFolderListItem,
   ThreadListProjectFolderMoreListItem,
   ThreadListVariant,
 } from "@t3tools/client-runtime/state/thread-list";
+import {
+  formatCompactRelativeElapsed,
+  relativeTimeElapsedMs,
+} from "@t3tools/client-runtime/relative-time";
+import { resolveHomeGroupedPalette, type HomeGroupedPalette } from "../home/home-grouped-palette";
 import type { HomeProjectScope } from "../home/homeThreadList";
 import {
   ProviderIcon,
   ProviderInstanceIcon,
   providerInstanceNameLabel,
 } from "../../components/ProviderIcon";
-import { useNowAfter } from "../../lib/clock";
+import { useNowAfter, useNowMinuteMs } from "../../lib/clock";
 import { cn } from "../../lib/cn";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { copyThreadReference } from "../../lib/copyThreadReference";
@@ -599,19 +609,177 @@ const FOLDER_DOT_CLASS_NAME: Record<ProjectFolderDot, string> = {
   working: "bg-adaptive-sky-600-400",
 };
 
+const HOME_CARD_DIVIDER_INSET: Record<Exclude<HomeCardDivider, null>, number> = {
+  project: 52,
+  firstThread: 14,
+  thread: 34,
+  more: 34,
+};
+
+function homeCardContainerStyle(
+  card: HomeCardPlacement,
+  palette: HomeGroupedPalette,
+  backgroundColor = palette.cardColor,
+): ViewStyle {
+  const radius = card.collapsedCluster ? 18 : 20;
+  const hasTop = card.role === "solo" || card.role === "top";
+  const hasBottom = card.role === "solo" || card.role === "bottom";
+  return {
+    backgroundColor,
+    marginHorizontal: 14,
+    marginBottom: hasBottom ? 10 : 0,
+    borderTopLeftRadius: hasTop ? radius : 0,
+    borderTopRightRadius: hasTop ? radius : 0,
+    borderBottomLeftRadius: hasBottom ? radius : 0,
+    borderBottomRightRadius: hasBottom ? radius : 0,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderRightWidth: StyleSheet.hairlineWidth,
+    borderTopWidth: hasTop ? StyleSheet.hairlineWidth : 0,
+    borderBottomWidth: hasBottom ? StyleSheet.hairlineWidth : 0,
+    borderColor: palette.borderColor,
+    overflow: "hidden",
+  };
+}
+
+function HomeCardDividerLine(props: { readonly kind: HomeCardDivider; readonly color: string }) {
+  if (props.kind === null) return null;
+  return (
+    <View
+      pointerEvents="none"
+      style={{
+        height: StyleSheet.hairlineWidth,
+        marginLeft: HOME_CARD_DIVIDER_INSET[props.kind],
+        marginRight: 14,
+        backgroundColor: props.color,
+      }}
+    />
+  );
+}
+
+function HomeFolderStatusBadge(props: {
+  readonly tone: "working" | "waiting";
+  readonly waitingSinceMs: number | null;
+  readonly palette: HomeGroupedPalette;
+}) {
+  const m = useMessages();
+  const nowMs = useNowMinuteMs(props.tone === "waiting" && props.waitingSinceMs !== null);
+  if (props.tone === "working") {
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 5,
+          paddingHorizontal: 8,
+          paddingVertical: 3,
+          borderRadius: 999,
+          borderWidth: StyleSheet.hairlineWidth,
+          backgroundColor: props.palette.workingBg,
+          borderColor: props.palette.workingBorder,
+        }}
+      >
+        <View
+          style={{
+            width: 10,
+            height: 10,
+            borderRadius: 5,
+            borderWidth: 1.5,
+            borderColor: props.palette.workingText,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <View
+            style={{
+              width: 4,
+              height: 4,
+              borderRadius: 2,
+              backgroundColor: props.palette.workingText,
+            }}
+          />
+        </View>
+        <Text
+          numberOfLines={1}
+          style={{
+            fontSize: 11.5,
+            lineHeight: 14,
+            fontWeight: "600",
+            fontVariant: ["tabular-nums"],
+            color: props.palette.workingText,
+          }}
+        >
+          {m(msg({ context: "thread list status badge, currently running" })`Running`)}
+        </Text>
+      </View>
+    );
+  }
+  const elapsedMs =
+    props.waitingSinceMs !== null ? relativeTimeElapsedMs(props.waitingSinceMs, nowMs) : null;
+  const duration =
+    elapsedMs !== null && elapsedMs >= 60_000 ? formatCompactRelativeElapsed(elapsedMs, m) : "";
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: 999,
+        borderWidth: StyleSheet.hairlineWidth,
+        backgroundColor: props.palette.amberBg,
+        borderColor: props.palette.amberBorder,
+      }}
+    >
+      <View
+        style={{
+          width: 10,
+          height: 10,
+          borderRadius: 5,
+          borderWidth: 1.5,
+          borderStyle: "dashed",
+          borderColor: props.palette.amberText,
+        }}
+      />
+      <Text
+        numberOfLines={1}
+        style={{
+          fontSize: 11.5,
+          lineHeight: 14,
+          fontWeight: "600",
+          fontVariant: ["tabular-nums"],
+          color: props.palette.amberText,
+        }}
+      >
+        {duration.length > 0
+          ? m(
+              msg({
+                context: "thread list status badge, waiting duration",
+              })`Waiting ${{ duration }}`,
+            )
+          : m(msg({ context: "thread list status badge, waiting for user" })`Waiting`)}
+      </Text>
+    </View>
+  );
+}
+
 const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeader(props: {
   readonly scope: HomeProjectScope;
   readonly collapsed: boolean;
   readonly hiddenCount: number;
+  readonly totalCount?: number;
   readonly dot: ProjectFolderDot | null;
   readonly disabled?: boolean;
   readonly pane?: "screen" | "sidebar";
+  readonly environmentLabel?: string | null;
+  readonly card?: HomeCardPlacement;
   readonly onToggle: (folderKey: string) => void;
   readonly targetProject?: EnvironmentProject | undefined;
   readonly onNewThreadInProject?: ((project: EnvironmentProject) => void) | undefined;
 }) {
   const gt = useGT();
-  const { scope, targetProject, onNewThreadInProject } = props;
+  const theme = useUniwindTheme();
+  const { scope, targetProject, onNewThreadInProject, card } = props;
   const project = scope.representative;
   const sidebarPane = props.pane === "sidebar";
   const mutedText = sidebarPane ? "text-drawer-foreground-muted" : "text-foreground-muted";
@@ -626,6 +794,193 @@ const ThreadListProjectFolderHeader = memo(function ThreadListProjectFolderHeade
           : props.dot === "working"
             ? gt`${{ project: scope.title }}, working`
             : scope.title;
+
+  if (card) {
+    const palette = resolveHomeGroupedPalette(theme);
+    const displayCount = props.totalCount ?? (props.collapsed ? props.hiddenCount : undefined);
+    const collapsedDotColors =
+      props.collapsed && props.dot === "attention"
+        ? { dot: palette.amberDot, halo: palette.amberBg }
+        : props.collapsed && props.dot === "working"
+          ? { dot: palette.workingDot, halo: palette.workingBg }
+          : props.collapsed && props.dot === "unread"
+            ? { dot: palette.recentDot, halo: palette.recentBg }
+            : null;
+    return (
+      <View style={homeCardContainerStyle(card, palette)}>
+        <HomeCardDividerLine kind={card.dividerBefore} color={palette.dividerColor} />
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            minHeight: 48,
+            paddingLeft: 14,
+            paddingRight: 8,
+            paddingVertical: 6,
+            gap: 6,
+          }}
+        >
+          <Pressable
+            accessibilityLabel={folderLabel}
+            accessibilityRole="button"
+            accessibilityState={{ disabled: props.disabled, expanded: !props.collapsed }}
+            style={({ pressed }) => ({
+              flex: 1,
+              minWidth: 0,
+              minHeight: 36,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 10,
+              opacity: pressed ? 0.65 : 1,
+            })}
+            disabled={props.disabled}
+            onPress={() => props.onToggle(scope.key)}
+          >
+            <View
+              style={{
+                width: 26,
+                height: 26,
+                borderRadius: 8,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: palette.subtleFill,
+                overflow: "hidden",
+              }}
+            >
+              <ProjectFavicon
+                environmentId={project.environmentId}
+                faviconPath={project.faviconPath}
+                projectIcon={project.projectIcon}
+                size={20}
+                projectTitle={project.title}
+                workspaceRoot={project.workspaceRoot}
+                fallbackProjects={groupIconFallbacks(scope.projects, project)}
+              />
+            </View>
+            <View
+              style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 6 }}
+            >
+              <Text
+                style={{
+                  flexShrink: 1,
+                  fontSize: 15,
+                  lineHeight: 20,
+                  fontWeight: "600",
+                  color: theme["--color-foreground"],
+                }}
+                numberOfLines={1}
+              >
+                {scope.title}
+              </Text>
+              {props.environmentLabel ? (
+                <View
+                  style={{
+                    flexShrink: 0,
+                    paddingHorizontal: 6,
+                    paddingVertical: 2,
+                    borderRadius: 6,
+                    backgroundColor: palette.subtleFill,
+                  }}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: 10.5,
+                      lineHeight: 13,
+                      fontWeight: "500",
+                      color: theme["--color-foreground-tertiary"],
+                    }}
+                  >
+                    {props.environmentLabel}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+            {collapsedDotColors ? (
+              <View
+                style={{
+                  width: 10,
+                  height: 10,
+                  borderRadius: 5,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: collapsedDotColors.halo,
+                }}
+              >
+                <View
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: 3,
+                    backgroundColor: collapsedDotColors.dot,
+                  }}
+                />
+              </View>
+            ) : props.collapsed && props.dot === "failed" ? (
+              <View className={cn("h-1.5 w-1.5 rounded-full", FOLDER_DOT_CLASS_NAME.failed)} />
+            ) : null}
+            {displayCount !== undefined && displayCount > 0 ? (
+              <Text
+                style={{
+                  flexShrink: 0,
+                  fontSize: 12,
+                  lineHeight: 16,
+                  fontWeight: "500",
+                  fontVariant: ["tabular-nums"],
+                  color: theme["--color-foreground-tertiary"],
+                  minWidth: 20,
+                  textAlign: "right",
+                }}
+              >
+                {displayCount}
+              </Text>
+            ) : null}
+          </Pressable>
+          {targetProject && onNewThreadInProject ? (
+            <Pressable
+              accessibilityLabel={gt`New thread in ${{ project: scope.title }}`}
+              accessibilityRole="button"
+              hitSlop={6}
+              style={({ pressed }) => ({
+                width: 30,
+                height: 30,
+                borderRadius: 15,
+                alignItems: "center",
+                justifyContent: "center",
+                opacity: pressed ? 0.55 : 1,
+              })}
+              onPress={() => onNewThreadInProject(targetProject)}
+            >
+              <SymbolView name="plus" size={14} tintColorClassName={mutedTint} type="monochrome" />
+            </Pressable>
+          ) : null}
+          <Pressable
+            accessibilityElementsHidden
+            importantForAccessibility="no"
+            hitSlop={6}
+            style={({ pressed }) => ({
+              width: 22,
+              height: 30,
+              alignItems: "center",
+              justifyContent: "center",
+              opacity: pressed ? 0.55 : 1,
+            })}
+            disabled={props.disabled}
+            onPress={() => props.onToggle(scope.key)}
+          >
+            <SymbolView
+              name="chevron.right"
+              size={12}
+              tintColorClassName={mutedTint}
+              type="monochrome"
+              style={{ transform: [{ rotate: props.collapsed ? "0deg" : "90deg" }] }}
+            />
+          </Pressable>
+        </View>
+      </View>
+    );
+  }
+
   return (
     <View className={cn("mt-2 flex-row items-center", sidebarPane ? "pl-3 pr-1" : "pl-5 pr-3")}>
       <Pressable
@@ -1067,15 +1422,60 @@ const ThreadListProjectFolderMoreRow = memo(function ThreadListProjectFolderMore
   readonly folderKey: string;
   readonly hiddenCount: number;
   readonly pane?: "screen" | "sidebar";
+  readonly card?: HomeCardPlacement;
   readonly onPress: (folderKey: string) => void;
 }) {
   const gt = useGT();
+  const theme = useUniwindTheme();
   const sidebarPane = props.pane === "sidebar";
   const count = props.hiddenCount;
   const label =
     count > 0
       ? gt`${plural({ count }, { one: part`Show ${{ count }} more`, other: part`Show ${{ count }} more` })}`
       : gt`Show less`;
+  if (props.card) {
+    const palette = resolveHomeGroupedPalette(theme);
+    return (
+      <View style={homeCardContainerStyle(props.card, palette)}>
+        <HomeCardDividerLine kind={props.card.dividerBefore} color={palette.dividerColor} />
+        <Pressable
+          accessibilityLabel={label}
+          accessibilityRole="button"
+          onPress={() => props.onPress(props.folderKey)}
+          style={({ pressed }) => ({
+            minHeight: 40,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingLeft: 34,
+            paddingRight: 14,
+            paddingVertical: 9,
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <SymbolView
+            name="chevron.down"
+            size={13}
+            tintColorClassName={
+              sidebarPane ? "accent-drawer-foreground-muted" : "accent-foreground-muted"
+            }
+            type="monochrome"
+            style={{ transform: [{ rotate: count === 0 ? "180deg" : "0deg" }] }}
+          />
+          <Text
+            style={{
+              fontSize: 13,
+              lineHeight: 17,
+              fontWeight: "500",
+              color: theme["--color-foreground-tertiary"],
+            }}
+          >
+            {label}
+          </Text>
+        </Pressable>
+      </View>
+    );
+  }
   return (
     <Pressable
       accessibilityLabel={label}
@@ -1122,6 +1522,7 @@ export function renderThreadListProjectFolderRow(input: {
       <ThreadListProjectFolderMoreRow
         folderKey={input.item.folderKey}
         hiddenCount={input.item.hiddenCount}
+        card={input.item.card}
         onPress={input.onToggleShowAll}
         pane={input.pane}
       />
@@ -1135,8 +1536,11 @@ export function renderThreadListProjectFolderRow(input: {
       scope={scope}
       collapsed={input.item.collapsed}
       hiddenCount={input.item.hiddenCount}
+      totalCount={input.item.totalCount}
       dot={input.item.dot}
       disabled={input.item.disabled}
+      environmentLabel={input.item.environmentLabel}
+      card={input.item.card}
       onToggle={input.onToggle}
       targetProject={targetProject}
       onNewThreadInProject={input.onNewThreadInProject}
@@ -1219,6 +1623,20 @@ const DRAFT_TASK_MENU_ACTIONS: UnresolvedMenuAction[] = [
   },
 ];
 
+function sameOptionalObject(left: unknown, right: unknown) {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== "object" || left === null || typeof right !== "object" || right === null) {
+    return false;
+  }
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && Object.is(a[key], b[key]))
+  );
+}
+
 // Fallback lists are rebuilt whenever any project changes; their projects are not.
 function rowPropsEqual<
   TProps extends { readonly projectIconFallbacks: ReadonlyArray<EnvironmentProject> | undefined },
@@ -1231,7 +1649,9 @@ function rowPropsEqual<
         Object.hasOwn(right, key) &&
         (key === "projectIconFallbacks"
           ? sameProjects(left.projectIconFallbacks, right.projectIconFallbacks)
-          : Object.is(left[key], right[key])),
+          : key === "card" || key === "homeActivity"
+            ? sameOptionalObject(left[key], right[key])
+            : Object.is(left[key], right[key])),
     )
   );
 }
@@ -1482,6 +1902,8 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   readonly groupActive?: boolean;
   readonly thread: EnvironmentThreadShell;
   readonly variant: ThreadListVariant;
+  readonly card?: HomeCardPlacement;
+  readonly homeActivity?: HomeThreadActivity;
   readonly hasQueuedMessages?: boolean;
   readonly snoozed?: boolean;
   readonly pinned?: boolean;
@@ -1622,12 +2044,25 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
   const sidebarPane = props.pane === "sidebar";
   const selected = props.selected === true;
   const grouped = props.outline !== undefined;
+  const cardPlacement = inFolder ? props.card : undefined;
+  const homeActivity = inFolder ? props.homeActivity : undefined;
+  const groupedPalette = cardPlacement ? resolveHomeGroupedPalette(theme) : null;
   const rowAppearance = getThreadListRowAppearance(theme, sidebarPane, selected);
 
   const swipeContainerStyle =
-    grouped && rowAppearance.swipeContainerStyle
-      ? { ...rowAppearance.swipeContainerStyle, marginVertical: 0 }
-      : rowAppearance.swipeContainerStyle;
+    cardPlacement && groupedPalette
+      ? homeCardContainerStyle(
+          cardPlacement,
+          groupedPalette,
+          selected
+            ? theme["--color-thread-selected"]
+            : multiSelected
+              ? theme["--color-thread-hover"]
+              : groupedPalette.cardColor,
+        )
+      : grouped && rowAppearance.swipeContainerStyle
+        ? { ...rowAppearance.swipeContainerStyle, marginVertical: 0 }
+        : rowAppearance.swipeContainerStyle;
 
   const rawStatus = resolveThreadListStatus(thread);
   const status = resolveThreadListRowStatus(thread);
@@ -2644,9 +3079,42 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
       ? { ...rowAppearance.cardStyle, backgroundColor: theme["--color-thread-hover"] }
       : rowAppearance.cardStyle;
   const slimStyle =
-    multiSelected && !selected
-      ? { ...rowAppearance.style, backgroundColor: theme["--color-thread-hover"] }
-      : rowAppearance.style;
+    cardPlacement && groupedPalette
+      ? {
+          backgroundColor: selected
+            ? theme["--color-thread-selected"]
+            : multiSelected
+              ? theme["--color-thread-hover"]
+              : groupedPalette.cardColor,
+        }
+      : multiSelected && !selected
+        ? { ...rowAppearance.style, backgroundColor: theme["--color-thread-hover"] }
+        : rowAppearance.style;
+  const showHomeWaitingBadge =
+    Boolean(cardPlacement) &&
+    !pendingSync &&
+    !showsWoke &&
+    homeActivity?.tone === "waiting" &&
+    (status === "waiting" ||
+      status === "approval" ||
+      status === "input" ||
+      status === "action" ||
+      status === "request");
+  const showHomeWorkingBadge =
+    Boolean(cardPlacement) &&
+    !pendingSync &&
+    !showsWoke &&
+    homeActivity?.tone === "working" &&
+    (status === "working" || status === "preparing");
+  const homeDotTone =
+    Boolean(cardPlacement) &&
+    !pendingSync &&
+    status !== "failed" &&
+    status !== "offline" &&
+    status !== "connecting" &&
+    status !== "reconnecting"
+      ? (homeActivity?.tone ?? null)
+      : null;
 
   // Without a swipeable, Pressable treats a drag across the row as a tap.
   const pressStartX = useRef<number | null>(null);
@@ -2740,30 +3208,90 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         accessibilityRole={selectionMode ? "checkbox" : "button"}
         accessibilityState={selectionMode ? { checked: multiSelected } : { selected }}
         {...accessibility}
-        className={rowBackgroundClassName}
+        className={cardPlacement ? undefined : rowBackgroundClassName}
         {...rowPress(close)}
         style={slimStyle}
       >
+        {cardPlacement && groupedPalette ? (
+          <HomeCardDividerLine
+            kind={cardPlacement.dividerBefore}
+            color={groupedPalette.dividerColor}
+          />
+        ) : null}
         <View
           collapsable={false}
-          style={syncDimmed ? SYNC_DIMMED_STYLE : undefined}
-          className={cn(
-            "flex-row items-center gap-2",
-            inFolder
-              ? cn(
-                  "min-h-[38px] py-1.5",
-                  sidebarPane
-                    ? THREAD_LIST_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME
-                    : THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME,
+          style={[
+            syncDimmed ? SYNC_DIMMED_STYLE : undefined,
+            cardPlacement
+              ? {
+                  flexDirection: "row",
+                  alignItems: "center",
+                  minHeight: 44,
+                  paddingLeft: 18,
+                  paddingRight: 14,
+                  paddingVertical: 10,
+                  gap: 10,
+                }
+              : undefined,
+          ]}
+          className={
+            cardPlacement
+              ? undefined
+              : cn(
+                  "flex-row items-center gap-2",
+                  inFolder
+                    ? cn(
+                        "min-h-[38px] py-1.5",
+                        sidebarPane
+                          ? THREAD_LIST_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME
+                          : THREAD_LIST_FOLDER_ROW_CONTENT_CLASS_NAME,
+                      )
+                    : cn(
+                        "min-h-[44px] py-2",
+                        THREAD_LIST_ROW_CONTENT_CLASS_NAME,
+                        sidebarPane && "px-3",
+                      ),
                 )
-              : cn("min-h-[44px] py-2", THREAD_LIST_ROW_CONTENT_CLASS_NAME, sidebarPane && "px-3"),
-          )}
+          }
         >
           {selectionMode && !inFolder && props.project ? (
             selectionCheckbox
           ) : (
             <>
               {selectionCheckbox}
+              {cardPlacement && groupedPalette ? (
+                <View
+                  style={{
+                    width: 11,
+                    height: 11,
+                    borderRadius: 5.5,
+                    marginLeft: -2,
+                    marginRight: -2,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor:
+                      homeDotTone === "waiting"
+                        ? groupedPalette.amberBg
+                        : homeDotTone === "working"
+                          ? groupedPalette.workingBg
+                          : "transparent",
+                  }}
+                >
+                  <View
+                    style={{
+                      width: 7,
+                      height: 7,
+                      borderRadius: 3.5,
+                      backgroundColor:
+                        homeDotTone === "waiting"
+                          ? groupedPalette.amberDot
+                          : homeDotTone === "working"
+                            ? groupedPalette.workingDot
+                            : "transparent",
+                    }}
+                  />
+                </View>
+              ) : null}
               {!inFolder &&
               props.project &&
               !rowLayout.hidden.some((token) => token.id === "projectIcon") ? (
@@ -2784,11 +3312,22 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
           <View className="min-w-0 flex-1">
             <Text
               className={cn(
-                "text-base",
-                inFolder && !recede && "font-t3-medium",
+                cardPlacement ? undefined : "text-base",
+                inFolder && !recede && !cardPlacement && "font-t3-medium",
                 inFolder || selected ? titleColor : rowAppearance.mutedForegroundClassName,
-                (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
+                (isRegeneratingTitle ||
+                  (inFolder && fadeCard && !showHomeWaitingBadge && !showHomeWorkingBadge)) &&
+                  "opacity-55",
               )}
+              style={
+                cardPlacement
+                  ? {
+                      fontSize: 14.5,
+                      lineHeight: 19,
+                      fontWeight: homeDotTone !== null ? "600" : "400",
+                    }
+                  : undefined
+              }
               numberOfLines={1}
             >
               {thread.title}
@@ -2840,7 +3379,15 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
             ? threadRowItemNode({ id: "issues", form: null, key: "issues" }, rowItemContent, m)
             : null}
           {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
-          {inFolder && statusNode ? (
+          {showHomeWaitingBadge && groupedPalette ? (
+            <HomeFolderStatusBadge
+              tone="waiting"
+              waitingSinceMs={homeActivity?.waitingSinceMs ?? null}
+              palette={groupedPalette}
+            />
+          ) : showHomeWorkingBadge && groupedPalette ? (
+            <HomeFolderStatusBadge tone="working" waitingSinceMs={null} palette={groupedPalette} />
+          ) : inFolder && statusNode ? (
             fadeCard ? (
               <View className="opacity-55">{statusNode}</View>
             ) : (
@@ -2921,7 +3468,11 @@ export const ThreadListRow = memo(function ThreadListRow(props: {
         <ThreadSwipeable
           dormant={dormant}
           threadKey={`${thread.environmentId}:${thread.id}`}
-          backgroundColor={rowAppearance.swipeBackgroundColor}
+          backgroundColor={
+            cardPlacement && groupedPalette
+              ? groupedPalette.cardColor
+              : rowAppearance.swipeBackgroundColor
+          }
           compactActions={variant !== "card"}
           containerStyle={swipeContainerStyle}
           enableTrackpadSwipe

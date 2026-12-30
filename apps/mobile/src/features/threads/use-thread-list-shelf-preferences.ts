@@ -65,6 +65,19 @@ export function useThreadListShelfPreferences() {
     });
   };
 
+  const setCollapsedProjectFolders = (
+    update: (current: ReadonlySet<string>) => readonly string[],
+  ) => {
+    if (!loaded) return;
+    void savePreferences({
+      transform: (current) => ({
+        threadListCollapsedProjectFolders: [
+          ...update(new Set(current.threadListCollapsedProjectFolders ?? [])),
+        ],
+      }),
+    });
+  };
+
   const toggleThreadGroup = ({ section, group }: ThreadListGroupHeading) => {
     if (!loaded) return;
     void savePreferences({
@@ -92,5 +105,6 @@ export function useThreadListShelfPreferences() {
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    setCollapsedProjectFolders,
   } as const;
 }

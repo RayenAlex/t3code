@@ -82,7 +82,15 @@ vi.mock("../../settings/appearance/AppearancePreferencesProvider", () => ({
   useAppearancePreferences: () => ({
     appearance: { baseFontSize: 16 },
     themeVariables: {
+      "--color-screen": "#fcfcfc",
+      "--color-grouped-card": "#f4f4f5",
+      "--color-card": "#ffffff",
+      "--color-secondary": "#fafafa",
+      "--color-secondary-foreground": "#27272a",
+      "--color-header": "#fcfcfc",
+      "--color-header-foreground": "#27272a",
       "--color-primary": "#1b4ed8",
+      "--color-primary-text": "#1b4ed8",
       "--color-primary-foreground": "#ffffff",
     },
   }),
@@ -98,6 +106,35 @@ vi.mock("@expo/ui/jetpack-compose", () => {
     ExtendedFloatingActionButton: Object.assign(Slot, { Icon: Slot, Text: Slot }),
     Icon: () => null,
     Text: Slot,
+  };
+});
+vi.mock("react-native-svg", () => {
+  const Slot = ({ children }: { readonly children?: ReactNode }) =>
+    createElement("div", null, children);
+  return {
+    default: Slot,
+    Circle: Slot,
+    Defs: Slot,
+    Ellipse: Slot,
+    LinearGradient: Slot,
+    Path: () => null,
+    Stop: () => null,
+  };
+});
+vi.mock("react-native-reanimated", () => {
+  const AnimatedView = ({ children }: { readonly children?: ReactNode }) =>
+    createElement("div", null, children);
+  return {
+    default: { View: AnimatedView },
+    useAnimatedStyle: (fn: () => Record<string, unknown>) => fn(),
+    useReducedMotion: () => false,
+    useSharedValue: (initial: number) => ({
+      value: initial,
+      set(next: number) {
+        this.value = next;
+      },
+    }),
+    withSpring: (target: number) => target,
   };
 });
 vi.mock("@expo/ui/jetpack-compose/modifiers", () => ({

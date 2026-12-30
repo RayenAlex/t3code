@@ -3,6 +3,7 @@ import {
   buildBoringProjectFolderScopes,
   resolveProjectFolderNewThreadProject,
   toProjectFolderGroups,
+  toggleAllHomeProjectFolders,
   type HomeProjectScope,
 } from "@t3tools/client-runtime/state/home-project-scopes";
 import type {
@@ -17,6 +18,7 @@ import {
   threadListInboxReturns,
   threadListLayoutTime,
   threadListMinute,
+  type HomeThreadFilter,
   type ThreadListItem,
   type ThreadListMessageMatches,
   type ThreadListProjectFolders,
@@ -24,7 +26,14 @@ import {
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import { useLocale, useMessages } from "gt-react-native";
-import { useMemo, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import { scopedProjectKey, scopedThreadKey } from "../../lib/scopedEntities";
 import { useOlderSettledShelf, useOlderSettledShelfGrowth } from "../../state/olderSettledShelf";
@@ -191,6 +200,7 @@ export function useThreadList(input: {
   const messages = useMessages();
   const { threads, workingShelfEnabled, projectFolders = null } = input;
   const activeReorderDisabled = workingShelfEnabled || projectFolders !== null;
+  const isHomeFiltered = projectFolders !== null && (projectFolders.filter ?? "all") !== "all";
   const layoutTime = useMemo(
     () => threadListLayoutTime({ threads, now: input.now, searchQuery: input.searchQuery }),
     [threads, input.now, input.searchQuery],
@@ -386,7 +396,7 @@ export function useThreadList(input: {
     );
     return buildThreadListRowItems({
       items: layout.items,
-      pendingTasks,
+      pendingTasks: isHomeFiltered ? [] : pendingTasks,
       projectFolders: layout.projectFolders,
       workingCount: layout.workingCount,
       workingShelfExpanded: input.workingShelfExpanded,
@@ -409,6 +419,7 @@ export function useThreadList(input: {
     });
   }, [
     layout,
+    isHomeFiltered,
     pendingTasks,
     input.workingShelfExpanded,
     input.snoozedShelfExpanded,
@@ -433,9 +444,45 @@ export function useThreadListProjectFolders(input: {
   readonly filterScope: HomeProjectScope | null;
   readonly collapsedKeys: ReadonlySet<string>;
   readonly selectedThreadKey: string | null;
+  readonly searchQuery?: string;
+  readonly nowMs?: number;
+  readonly environmentLabelsByFolderKey?: ReadonlyMap<string, string>;
 }) {
-  const { enabled, projectScopes, threads, filterScope, collapsedKeys, selectedThreadKey } = input;
+  const {
+    enabled,
+    projectScopes,
+    threads,
+    filterScope,
+    collapsedKeys,
+    selectedThreadKey,
+    searchQuery = "",
+    nowMs,
+    environmentLabelsByFolderKey,
+  } = input;
   const [showAllKeys, setShowAllKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const [homeFilter, setHomeFilter] = useState<HomeThreadFilter>("all");
+  const [temporaryCollapsedKeys, setTemporaryCollapsedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  if (!enabled && homeFilter !== "all") {
+    setHomeFilter("all");
+  }
+  const effectiveHomeFilter: HomeThreadFilter = enabled ? homeFilter : "all";
+  const trimmedSearch = searchQuery.trim();
+  const temporaryResetKey = `${effectiveHomeFilter}:${trimmedSearch}`;
+  const [lastTemporaryResetKey, setLastTemporaryResetKey] = useState(temporaryResetKey);
+  if (lastTemporaryResetKey !== temporaryResetKey) {
+    setLastTemporaryResetKey(temporaryResetKey);
+    if (temporaryCollapsedKeys.size > 0) setTemporaryCollapsedKeys(new Set());
+  } else if (!enabled && temporaryCollapsedKeys.size > 0) {
+    setTemporaryCollapsedKeys(new Set());
+  }
+  const autoExpand = trimmedSearch.length > 0 || effectiveHomeFilter !== "all";
+  const autoExpandRef = useRef(autoExpand);
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- keeps stable folder toggle callbacks aligned with the latest autoExpand state
+  useLayoutEffect(() => {
+    autoExpandRef.current = autoExpand;
+  }, [autoExpand]);
   const scopeByKey = useMemo(() => {
     if (!enabled) return EMPTY_PROJECT_SCOPES;
     const scopes = filterScope !== null ? [filterScope] : projectScopes;
@@ -448,8 +495,24 @@ export function useThreadListProjectFolders(input: {
       groups: toProjectFolderGroups(scopes, filterScope !== null),
       collapsedKeys,
       showAllKeys,
+      filter: effectiveHomeFilter,
+      ...(nowMs !== undefined ? { nowMs } : {}),
+      temporaryCollapsedKeys,
+      ...(environmentLabelsByFolderKey !== undefined ? { environmentLabelsByFolderKey } : {}),
+      useHomeFolderStyling: true,
     };
-  }, [enabled, projectScopes, threads, filterScope, collapsedKeys, showAllKeys]);
+  }, [
+    enabled,
+    projectScopes,
+    threads,
+    filterScope,
+    collapsedKeys,
+    showAllKeys,
+    effectiveHomeFilter,
+    nowMs,
+    temporaryCollapsedKeys,
+    environmentLabelsByFolderKey,
+  ]);
   const selectedThread =
     selectedThreadKey === null
       ? undefined
@@ -463,13 +526,51 @@ export function useThreadListProjectFolders(input: {
       if (!next.delete(folderKey)) next.add(folderKey);
       return next;
     });
+  const toggleFolder = useCallback((folderKey: string, onPersistToggle: (key: string) => void) => {
+    if (autoExpandRef.current) {
+      setTemporaryCollapsedKeys((current) => {
+        const next = new Set(current);
+        if (!next.delete(folderKey)) next.add(folderKey);
+        return next;
+      });
+      return;
+    }
+    onPersistToggle(folderKey);
+  }, []);
+  const toggleAllFolders = useCallback(
+    (
+      visibleFolderKeys: readonly string[],
+      onPersistUpdate: (update: (current: ReadonlySet<string>) => readonly string[]) => void,
+    ) => {
+      if (visibleFolderKeys.length === 0) return;
+      if (autoExpandRef.current) {
+        setTemporaryCollapsedKeys(
+          (current) => new Set(toggleAllHomeProjectFolders(current, visibleFolderKeys)),
+        );
+        return;
+      }
+      onPersistUpdate((current) => toggleAllHomeProjectFolders(current, visibleFolderKeys));
+    },
+    [],
+  );
+  const isAllFoldersCollapsed = (visibleFolderKeys: readonly string[]) => {
+    if (visibleFolderKeys.length === 0) return false;
+    const activeCollapsed = autoExpand ? temporaryCollapsedKeys : collapsedKeys;
+    return visibleFolderKeys.every((key) => activeCollapsed.has(key));
+  };
   return {
     projectFolders,
+    homeFilter: effectiveHomeFilter,
+    setHomeFilter,
+    autoExpand,
     scopeByKey,
     preferredProjectKey: preferredProjectRef
       ? scopedProjectKey(preferredProjectRef.environmentId, preferredProjectRef.projectId)
       : null,
     toggleShowAll,
+    toggleFolder,
+    toggleAllFolders,
+    isAllFoldersCollapsed,
     resolveNewThreadProject: (
       scope: HomeProjectScope,
       canOperate: (environmentId: EnvironmentId) => boolean,

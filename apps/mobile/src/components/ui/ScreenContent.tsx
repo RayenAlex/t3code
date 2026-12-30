@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { Platform, View, type LayoutChangeEvent } from "react-native";
 
 import { useAdaptiveWorkspaceLayout } from "../../features/layout/adaptive-workspace-context";
+import { resolveHomeGroupedPalette } from "../../features/home/home-grouped-palette";
+import { useAppearancePreferences } from "../../features/settings/appearance/AppearancePreferencesProvider";
 import { KeyboardPaddedBody } from "./KeyboardPaddedBody";
 
 const SURFACE_CLASS_NAMES = {
@@ -18,6 +20,7 @@ const SURFACE_CLASS_NAMES = {
 export function ScreenContent({
   children,
   surface = "sheet",
+  groupedCanvas = false,
   insetHorizontal,
   fitToContents = false,
   avoidsKeyboard = false,
@@ -25,6 +28,8 @@ export function ScreenContent({
 }: {
   readonly children: ReactNode;
   readonly surface?: keyof typeof SURFACE_CLASS_NAMES;
+  /** Uses an open grouped background so project cards float without an enclosing sheet card. */
+  readonly groupedCanvas?: boolean;
   /** Keeps the card off the window edge. Defaults to on wherever the workspace is split. */
   readonly insetHorizontal?: boolean;
   readonly fitToContents?: boolean;
@@ -32,13 +37,37 @@ export function ScreenContent({
   readonly onLayout?: (event: LayoutChangeEvent) => void;
 }) {
   const { layout } = useAdaptiveWorkspaceLayout();
+  const { themeVariables: theme } = useAppearancePreferences();
+  const groupedStyle = groupedCanvas
+    ? { backgroundColor: resolveHomeGroupedPalette(theme).canvasColor }
+    : undefined;
   if (Platform.OS !== "android") {
-    return onLayout ? (
-      <View className="flex-1" onLayout={onLayout}>
+    return onLayout || groupedStyle ? (
+      <View className="flex-1" onLayout={onLayout} style={groupedStyle}>
         {children}
       </View>
     ) : (
       children
+    );
+  }
+
+  if (groupedCanvas) {
+    return (
+      <View
+        className={fitToContents ? "shrink" : "flex-1"}
+        collapsable={false}
+        onLayout={onLayout}
+        style={[
+          groupedStyle,
+          { marginHorizontal: (insetHorizontal ?? layout.usesSplitView) ? 4 : 0 },
+        ]}
+      >
+        {avoidsKeyboard && !fitToContents ? (
+          <KeyboardPaddedBody>{children}</KeyboardPaddedBody>
+        ) : (
+          children
+        )}
+      </View>
     );
   }
 

@@ -17,6 +17,9 @@ import {
   threadGroupHeadingsEqual,
   threadListInboxReturns,
   threadListLayoutTime,
+  type HomeCardPlacement,
+  type HomeThreadCounts,
+  type HomeThreadFilter,
   type ProjectFolderDot,
   type ThreadListGroupHeading,
   type ThreadListProjectFolders,
@@ -60,10 +63,12 @@ import {
   buildBoringProjectFolderScopes,
   buildHomeProjectScopes,
   homeProjectDisplayNamesByKey,
+  homeProjectEnvironmentLabelsByKey,
   homeProjectIconFallbacksByKey,
   resolveHomeProjectFilterScope,
   resolveProjectFolderNewThreadProject,
   sortHomeProjectScopes,
+  toggleAllHomeProjectFolders,
   toProjectFolderGroups,
   type HomeProjectScope,
 } from "@t3tools/client-runtime/state/home-project-scopes";
@@ -189,6 +194,7 @@ import {
   ListEmptyCard,
   ProjectFolderHeader,
   ProjectFolderMoreRow,
+  QuickFiltersRow,
   SHELF_MIN_HEIGHT,
   ShelfHeader,
   ShowMoreRow,
@@ -221,6 +227,15 @@ const NO_HARDWARE_COMMANDS: ReadonlyArray<HardwareKeyboardCommand> = [];
 type Rows = {
   shelfGap: null;
   chips: { readonly groups: ReadonlyArray<FilterGroup | ChipButton> };
+  quickFilters: {
+    readonly filter: HomeThreadFilter;
+    readonly counts: HomeThreadCounts;
+    readonly allCollapsed: boolean;
+    readonly hasFolders: boolean;
+    readonly sidebarPane: boolean;
+    readonly onSelectFilter: (filter: HomeThreadFilter) => void;
+    readonly onToggleCollapseAll: () => void;
+  };
   group: Parameters<typeof ThreadGroupHeader>[0] & { readonly sidebarPane: boolean };
   thread: ThreadRowData;
   threadGroup: ThreadRowData;
@@ -238,7 +253,10 @@ type Rows = {
     readonly scope: HomeProjectScope;
     readonly collapsed: boolean;
     readonly hiddenCount: number;
+    readonly totalCount: number;
     readonly dot: ProjectFolderDot | null;
+    readonly environmentLabel?: string | null;
+    readonly card?: HomeCardPlacement;
     readonly newThreadProjectKey?: string;
     readonly sidebarPane: boolean;
     readonly onToggle: () => void;
@@ -246,6 +264,7 @@ type Rows = {
   };
   projectFolderMore: {
     readonly hiddenCount: number;
+    readonly card?: HomeCardPlacement;
     readonly onPress: () => void;
     readonly sidebarPane: boolean;
   };
@@ -262,7 +281,12 @@ type Rows = {
     readonly onPress: () => void;
     readonly sidebarPane: boolean;
   };
-  empty: { readonly title: string; readonly detail: string };
+  empty: {
+    readonly title: string;
+    readonly detail: string;
+    readonly grouped?: boolean;
+    readonly sidebarPane?: boolean;
+  };
 };
 
 const LIST_END_GAP = 16;
@@ -276,6 +300,7 @@ const SHELF_PREFERENCE = {
 const chatRenderers: ListRenderers<Rows> = {
   shelfGap: ({ item }) => <View layout={{ height: item.height }} />,
   chips: ({ item }) => <MenuChips groups={item.data.groups} inset={20} />,
+  quickFilters: ({ item }) => <QuickFiltersRow {...item.data} />,
   group: ({ item }) => <ThreadGroupHeader {...item.data} />,
   thread: ({ item }) => <ThreadListRow {...item.data} />,
   threadGroup: ({ item }) => <ThreadListRow {...item.data} />,
@@ -313,7 +338,14 @@ const chatRenderers: ListRenderers<Rows> = {
       sidebarPane={item.data.sidebarPane}
     />
   ),
-  empty: ({ item }) => <ListEmptyCard title={item.data.title} detail={item.data.detail} />,
+  empty: ({ item }) => (
+    <ListEmptyCard
+      title={item.data.title}
+      detail={item.data.detail}
+      {...(item.data.grouped === undefined ? {} : { grouped: item.data.grouped })}
+      {...(item.data.sidebarPane === undefined ? {} : { sidebarPane: item.data.sidebarPane })}
+    />
+  ),
 };
 
 // Android's list holds its first visible row in place, also at rest at its top, where a new thread
@@ -366,6 +398,7 @@ function measureChatRows(
   const renderers: ListRenderers<Rows> = {
     ...chatRenderers,
     chips: measured("chips"),
+    quickFilters: measured("quickFilters"),
     group: measured("group"),
     thread: measured("thread"),
     threadGroup: measured("threadGroup"),
@@ -391,6 +424,14 @@ function measureChatRows(
 const sameThreadRow = (left: { data: ThreadRowData }, right: { data: ThreadRowData }) =>
   threadRowsEqual(left.data, right.data);
 
+const sameHomeCard = (left: HomeCardPlacement | undefined, right: HomeCardPlacement | undefined) =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    left.role === right.role &&
+    left.dividerBefore === right.dividerBefore &&
+    left.collapsedCluster === right.collapsedCluster);
+
 function threadRowCellType(
   item: ThreadListThreadRow["item"],
 ): "thread" | "threadGroup" | "threadSlim" {
@@ -401,6 +442,15 @@ function threadRowCellType(
 const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]> = {
   shelfGap: () => true,
   chips: (left, right) => left.key === right.key,
+  quickFilters: (left, right) =>
+    left.data.filter === right.data.filter &&
+    left.data.counts.all === right.data.counts.all &&
+    left.data.counts.working === right.data.counts.working &&
+    left.data.counts.waiting === right.data.counts.waiting &&
+    left.data.counts.recent === right.data.counts.recent &&
+    left.data.allCollapsed === right.data.allCollapsed &&
+    left.data.hasFolders === right.data.hasFolders &&
+    left.data.sidebarPane === right.data.sidebarPane,
   group: (left, right) =>
     threadGroupHeadingsEqual(left.data.heading, right.data.heading) &&
     left.data.sharedWakeLabelText === right.data.sharedWakeLabelText &&
@@ -429,11 +479,15 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     sameProjects(left.data.scope.projects, right.data.scope.projects) &&
     left.data.collapsed === right.data.collapsed &&
     left.data.hiddenCount === right.data.hiddenCount &&
+    left.data.totalCount === right.data.totalCount &&
     left.data.dot === right.data.dot &&
+    left.data.environmentLabel === right.data.environmentLabel &&
+    sameHomeCard(left.data.card, right.data.card) &&
     left.data.newThreadProjectKey === right.data.newThreadProjectKey &&
     left.data.sidebarPane === right.data.sidebarPane,
   projectFolderMore: (left, right) =>
     left.data.hiddenCount === right.data.hiddenCount &&
+    sameHomeCard(left.data.card, right.data.card) &&
     left.data.sidebarPane === right.data.sidebarPane,
   shelf: (left, right) =>
     left.data.count === right.data.count &&
@@ -444,7 +498,10 @@ const rowContent: NonNullable<ListDataSourceConfig<Rows>["isContentEqualByType"]
     left.data.state === right.data.state &&
     left.data.sidebarPane === right.data.sidebarPane,
   empty: (left, right) =>
-    left.data.title === right.data.title && left.data.detail === right.data.detail,
+    left.data.title === right.data.title &&
+    left.data.detail === right.data.detail &&
+    left.data.grouped === right.data.grouped &&
+    left.data.sidebarPane === right.data.sidebarPane,
 };
 
 function sameListItem<Key extends keyof Rows & string>(
@@ -892,11 +949,42 @@ function ChatsContent() {
   }
 
   const now = useThreadListNow(threads, focused);
+  const parsedNowMs = Date.parse(now);
+  const threadListNowMs = Number.isFinite(parsedNowMs) ? parsedNowMs : undefined;
   const layoutTime = threadListLayoutTime({ threads, now, searchQuery: query });
   const workingShelfEnabled = preferences.workingShelfEnabled;
   const boringSidebarEnabled = preferences.boringSidebarEnabled;
   const activeReorderDisabled = workingShelfEnabled || boringSidebarEnabled;
+  const [rawHomeFilter, setRawHomeFilter] = useState<HomeThreadFilter>("all");
+  const homeFilter: HomeThreadFilter = boringSidebarEnabled ? rawHomeFilter : "all";
+  if (!boringSidebarEnabled && rawHomeFilter !== "all") {
+    setRawHomeFilter("all");
+  }
+  const tempCollapseResetKey = `${boringSidebarEnabled}:${homeFilter}:${searchQuery}`;
+  const [lastTempCollapseResetKey, setLastTempCollapseResetKey] = useState(tempCollapseResetKey);
+  const [temporaryCollapsedKeys, setTemporaryCollapsedKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  if (lastTempCollapseResetKey !== tempCollapseResetKey) {
+    setLastTempCollapseResetKey(tempCollapseResetKey);
+    if (temporaryCollapsedKeys.size > 0) setTemporaryCollapsedKeys(new Set());
+  }
   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
+  const fullProjectScopes = useMemo(
+    () =>
+      environmentFilter === "all"
+        ? projectScopes
+        : buildHomeProjectScopes({ projects, environmentId: null, projectGroupingMode }, m),
+    [environmentFilter, projectScopes, projects, projectGroupingMode, m],
+  );
+  const environmentLabelsByFolderKey = useMemo(
+    () => homeProjectEnvironmentLabelsByKey(fullProjectScopes, labelByEnvironmentId),
+    [fullProjectScopes, labelByEnvironmentId],
+  );
+  const collapsedFolderKeysSet = useMemo(
+    () => new Set(preferences.threadListCollapsedProjectFolders),
+    [preferences.threadListCollapsedProjectFolders],
+  );
   const { projectFolders, folderScopeByKey } = useMemo(() => {
     if (!boringSidebarEnabled) {
       return { projectFolders: null, folderScopeByKey: new Map<string, HomeProjectScope>() };
@@ -910,8 +998,12 @@ function ChatsContent() {
       folderScopeByKey: new Map(scopes.map((scope) => [scope.key, scope] as const)),
       projectFolders: {
         groups: toProjectFolderGroups(scopes, projectScope !== null),
-        collapsedKeys: new Set(preferences.threadListCollapsedProjectFolders),
+        collapsedKeys: collapsedFolderKeysSet,
         showAllKeys: showAllFolderKeys,
+        filter: homeFilter,
+        ...(threadListNowMs === undefined ? {} : { nowMs: threadListNowMs }),
+        temporaryCollapsedKeys,
+        environmentLabelsByFolderKey,
       } satisfies ThreadListProjectFolders,
     };
   }, [
@@ -919,8 +1011,12 @@ function ChatsContent() {
     projectScopes,
     threads,
     projectScope,
-    preferences.threadListCollapsedProjectFolders,
+    collapsedFolderKeysSet,
     showAllFolderKeys,
+    homeFilter,
+    threadListNowMs,
+    temporaryCollapsedKeys,
+    environmentLabelsByFolderKey,
   ]);
   // A thread can stop working when the threads change, or when its exit grace expires.
   const inboxVersion = useSyncExternalStoreWhileVisible(
@@ -1083,7 +1179,7 @@ function ChatsContent() {
     () =>
       buildThreadListRowItems({
         items: layout.items,
-        pendingTasks,
+        pendingTasks: boringSidebarEnabled && homeFilter !== "all" ? [] : pendingTasks,
         projectFolders: layout.projectFolders,
         workingCount: layout.workingCount,
         workingShelfExpanded,
@@ -1101,6 +1197,8 @@ function ChatsContent() {
       }),
     [
       layout,
+      boringSidebarEnabled,
+      homeFilter,
       pendingTasks,
       workingShelfExpanded,
       snoozedShelfExpanded,
@@ -1362,10 +1460,58 @@ function ChatsContent() {
     const key = SHELF_PREFERENCE[kind];
     void savePreferences({ [key]: !readPreferences()[key] });
   }, []);
-  const toggleProjectFolder = useCallback((folderKey: string) => {
-    const next = new Set(readPreferences().threadListCollapsedProjectFolders);
-    if (!next.delete(folderKey)) next.add(folderKey);
-    void savePreferences({ threadListCollapsedProjectFolders: [...next] });
+  const toggleProjectFolder = useCallback(
+    (folderKey: string) => {
+      if (homeFilter !== "all" || searching) {
+        setTemporaryCollapsedKeys((current) => {
+          const next = new Set(current);
+          if (!next.delete(folderKey)) next.add(folderKey);
+          return next;
+        });
+        return;
+      }
+      const next = new Set(readPreferences().threadListCollapsedProjectFolders);
+      if (!next.delete(folderKey)) next.add(folderKey);
+      void savePreferences({ threadListCollapsedProjectFolders: [...next] });
+    },
+    [homeFilter, searching],
+  );
+  const visibleFolderKeys = layout.visibleProjectFolderKeys ?? [];
+  const effectiveCollapsedFolderKeys =
+    homeFilter !== "all" || searching ? temporaryCollapsedKeys : collapsedFolderKeysSet;
+  const allFoldersCollapsed =
+    visibleFolderKeys.length > 0 &&
+    visibleFolderKeys.every((key) => effectiveCollapsedFolderKeys.has(key));
+  const toggleAllProjectFolders = useCallback(() => {
+    if (visibleFolderKeys.length === 0) return;
+    if (homeFilter === "all" && !searching) {
+      const nextCollapsed = toggleAllHomeProjectFolders(
+        new Set(readPreferences().threadListCollapsedProjectFolders),
+        visibleFolderKeys,
+      );
+      void savePreferences({ threadListCollapsedProjectFolders: [...nextCollapsed] });
+      return;
+    }
+    setTemporaryCollapsedKeys(
+      (current) => new Set(toggleAllHomeProjectFolders(current, visibleFolderKeys)),
+    );
+  }, [homeFilter, searching, visibleFolderKeys]);
+  const toggleProjectFolderRef = useRef(toggleProjectFolder);
+  const toggleAllProjectFoldersRef = useRef(toggleAllProjectFolders);
+  const setHomeFilterRef = useRef(setRawHomeFilter);
+  useLayoutEffect(() => {
+    toggleProjectFolderRef.current = toggleProjectFolder;
+    toggleAllProjectFoldersRef.current = toggleAllProjectFolders;
+    setHomeFilterRef.current = setRawHomeFilter;
+  });
+  const handleToggleProjectFolder = useCallback((folderKey: string) => {
+    toggleProjectFolderRef.current(folderKey);
+  }, []);
+  const handleToggleAllProjectFolders = useCallback(() => {
+    toggleAllProjectFoldersRef.current();
+  }, []);
+  const handleSelectHomeFilter = useCallback((filter: HomeThreadFilter) => {
+    setHomeFilterRef.current(filter);
   }, []);
   const toggleThreadGroup = useCallback((heading: ThreadListGroupHeading) => {
     void savePreferences({
@@ -1418,28 +1564,33 @@ function ChatsContent() {
               msg`Couldn't search messages for "${{ query: searchQuery }}". Change the search to try again.`,
             ),
           }
-        : searchQuery !== ""
+        : boringSidebarEnabled && homeFilter !== "all"
           ? {
-              title: m(msg("No results")),
-              detail: m(msg`No threads matching "${{ query: searchQuery }}".`),
+              title: m(msg("No matching threads")),
+              detail: m(msg("Change the filter or search term.")),
             }
-          : projectScope !== null
+          : searchQuery !== ""
             ? {
-                title: m(msg`No threads in ${{ name: projectScope.title }}`),
-                detail: m(msg("Choose another project or create a new task.")),
+                title: m(msg("No results")),
+                detail: m(msg`No threads matching "${{ query: searchQuery }}".`),
               }
-            : environmentFilter !== "all"
+            : projectScope !== null
               ? {
-                  title:
-                    selectedEnvironmentLabel === null
-                      ? m(msg("No threads in this environment"))
-                      : m(msg`No threads in ${{ name: selectedEnvironmentLabel }}`),
-                  detail: m(msg("Choose another environment or create a new task.")),
+                  title: m(msg`No threads in ${{ name: projectScope.title }}`),
+                  detail: m(msg("Choose another project or create a new task.")),
                 }
-              : {
-                  title: m(msg("No threads yet")),
-                  detail: m(msg("Create a task to start a new coding session.")),
-                };
+              : environmentFilter !== "all"
+                ? {
+                    title:
+                      selectedEnvironmentLabel === null
+                        ? m(msg("No threads in this environment"))
+                        : m(msg`No threads in ${{ name: selectedEnvironmentLabel }}`),
+                    detail: m(msg("Choose another environment or create a new task.")),
+                  }
+                : {
+                    title: m(msg("No threads yet")),
+                    detail: m(msg("Create a task to start a new coding session.")),
+                  };
 
   const [rows] = useState(() => new ListDataSource<Rows>({ isContentEqualByType: rowContent }));
   const [noticeClearance, setNoticeClearance] = useState(0);
@@ -1504,6 +1655,18 @@ function ChatsContent() {
   const { title: emptyTitle, detail: emptyDetail } = listEmpty;
   const hiddenSettledCount = layout.hiddenSettledCount;
 
+  const homeThreadCounts = layout.homeThreadCounts ?? {
+    all: 0,
+    working: 0,
+    waiting: 0,
+    recent: 0,
+  };
+  const homeCanvasBg = inSidebar
+    ? theme.drawer
+    : boringSidebarEnabled && theme.appearance === "light"
+      ? theme.header
+      : theme.screen;
+
   // Chats stays mounted under a thread. Submit rows only when Chats is visible. A layout effect
   // hands rows known at mount to the list in the commit that mounts it; the list applies them in
   // a microtask, so they draw in the same frame instead of a scheduler turn later.
@@ -1521,6 +1684,23 @@ function ChatsContent() {
             },
           ]
         : [];
+    const quickFilterRows: ListItem<Rows>[] = boringSidebarEnabled
+      ? [
+          {
+            type: "quickFilters",
+            key: "quick-filters",
+            data: {
+              filter: homeFilter,
+              counts: homeThreadCounts,
+              allCollapsed: allFoldersCollapsed,
+              hasFolders: visibleFolderKeys.length > 0,
+              sidebarPane: inSidebar,
+              onSelectFilter: handleSelectHomeFilter,
+              onToggleCollapseAll: handleToggleAllProjectFolders,
+            },
+          },
+        ]
+      : [];
     const listRows: ListItem<Rows>[] = [];
     let includesThread = false;
     for (const entry of items) {
@@ -1591,9 +1771,14 @@ function ChatsContent() {
             scope,
             collapsed: entry.collapsed,
             hiddenCount: entry.hiddenCount,
+            totalCount: entry.totalCount,
             dot: entry.dot,
+            ...(entry.environmentLabel !== undefined
+              ? { environmentLabel: entry.environmentLabel }
+              : {}),
+            ...(entry.card === undefined ? {} : { card: entry.card }),
             sidebarPane: inSidebar,
-            onToggle: () => toggleProjectFolder(entry.folderKey),
+            onToggle: () => handleToggleProjectFolder(entry.folderKey),
             ...(targetProject
               ? {
                   newThreadProjectKey: `${targetProject.environmentId}:${targetProject.id}`,
@@ -1608,6 +1793,7 @@ function ChatsContent() {
           key: entry.key,
           data: {
             hiddenCount: entry.hiddenCount,
+            ...(entry.card === undefined ? {} : { card: entry.card }),
             sidebarPane: inSidebar,
             onPress: () => toggleProjectFolderShowAll(entry.folderKey),
           },
@@ -1636,7 +1822,11 @@ function ChatsContent() {
       listRows.push({
         type: "empty",
         key: "empty",
-        data: { title: emptyTitle, detail: emptyDetail },
+        data: {
+          title: emptyTitle,
+          detail: emptyDetail,
+          ...(boringSidebarEnabled ? { grouped: true, sidebarPane: inSidebar } : {}),
+        },
       });
     if (settledShelfExpanded && hiddenSettledCount > 0) {
       listRows.push({
@@ -1650,7 +1840,7 @@ function ChatsContent() {
         },
       });
     }
-    const next: ListItem<Rows>[] = [...chips, ...listRows];
+    const next: ListItem<Rows>[] = [...chips, ...quickFilterRows, ...listRows];
     if (gap > 0) {
       const firstShelf = next.findIndex((row) => row.type === "shelf");
       if (firstShelf >= 0) {
@@ -1698,7 +1888,14 @@ function ChatsContent() {
     snoozeEnvironmentIds,
     folderScopeByKey,
     preferredFolderProjectRef,
-    toggleProjectFolder,
+    handleToggleProjectFolder,
+    handleToggleAllProjectFolders,
+    handleSelectHomeFilter,
+    boringSidebarEnabled,
+    homeFilter,
+    homeThreadCounts,
+    allFoldersCollapsed,
+    visibleFolderKeys.length,
     toggleThreadGroup,
     groupDestinationsOf,
     toggleProjectFolderShowAll,
@@ -1862,7 +2059,7 @@ function ChatsContent() {
   };
 
   return (
-    <View layout={{ flex: 1 }} style={{ background: inSidebar ? theme.drawer : theme.screen }}>
+    <View layout={{ flex: 1 }} style={{ background: homeCanvasBg }}>
       {focused ? null : <HiddenInboxObserver searching={searching} />}
       <NavigationBar
         title={{
@@ -1911,6 +2108,7 @@ function ChatsContent() {
           detail={emptyState.detail}
           loading={emptyState.loading}
           sidebarPane={inSidebar}
+          background={homeCanvasBg}
           {...(emptyState.showsAddEnvironment
             ? { action: { label: m(msg("Add environment")), onPress: openAddEnvironment } }
             : {})}
@@ -1919,7 +2117,7 @@ function ChatsContent() {
       {showSearchRecents ? (
         <View
           layout={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0 }}
-          style={{ background: inSidebar ? theme.drawer : theme.screen }}
+          style={{ background: homeCanvasBg }}
         >
           <ThreadSearchRecents
             searches={searchHistory}

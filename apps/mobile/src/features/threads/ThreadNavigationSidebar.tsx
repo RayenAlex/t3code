@@ -10,7 +10,7 @@ import {
   threadGroupHeadingPermissions,
   threadListRowsAreEqual,
 } from "@t3tools/client-runtime/state/thread-list";
-import { useGT, useMessages } from "gt-react-native";
+import { msg, useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../state/active-new-task";
 import { ThreadUndoNotice } from "../home/ThreadUndoNotice";
 import { useAndroidControlSizing } from "../../components/ui/useAndroidControlSizing";
@@ -85,10 +85,13 @@ import {
 import {
   buildHomeProjectScopes,
   homeProjectDisplayNamesByKey,
+  homeProjectEnvironmentLabelsByKey,
   homeProjectIconFallbacksByKey,
   resolveHomeProjectFilterScope,
   sortHomeProjectScopes,
 } from "../home/homeThreadList";
+import { HomeFilterBar } from "../home/HomeFilterBar";
+import { resolveHomeGroupedPalette } from "../home/home-grouped-palette";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "../home/thread-swipe-actions";
 import { usePendingTaskListActions } from "../home/usePendingTaskListActions";
 import { useThreadListActions } from "../home/useThreadListActions";
@@ -256,6 +259,24 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       ),
     [projects, options.selectedEnvironmentId, options.projectGroupingMode, messages],
   );
+  const fullProjectScopes = useMemo(
+    () =>
+      options.selectedEnvironmentId === null
+        ? projectScopes
+        : buildHomeProjectScopes(
+            {
+              projects,
+              environmentId: null,
+              projectGroupingMode: options.projectGroupingMode,
+            },
+            messages,
+          ),
+    [options.selectedEnvironmentId, projectScopes, projects, options.projectGroupingMode, messages],
+  );
+  const environmentLabelsByFolderKey = useMemo(
+    () => homeProjectEnvironmentLabelsByKey(fullProjectScopes, environmentLabelsById),
+    [fullProjectScopes, environmentLabelsById],
+  );
   const projectFilterOptions = pickableProjectGroups(
     sortHomeProjectScopes({
       scopes: projectScopes,
@@ -333,14 +354,23 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    setCollapsedProjectFolders,
   } = useThreadListShelfPreferences();
   const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
   const listedThreadGroups = readListedThreadGroups(launchingThreads);
+  const now = useThreadListNow(threads);
+  const nowMs = Date.parse(now);
   const {
     projectFolders,
+    homeFilter,
+    setHomeFilter,
+    autoExpand: projectFolderAutoExpand,
     scopeByKey: folderScopeByKey,
     preferredProjectKey: preferredFolderProjectKey,
     toggleShowAll: toggleProjectFolderShowAll,
+    toggleFolder: toggleHomeProjectFolder,
+    toggleAllFolders: toggleAllHomeProjectFolders,
+    isAllFoldersCollapsed,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
     enabled: boringSidebarEnabled,
@@ -349,8 +379,10 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     filterScope: selectedProjectScope,
     collapsedKeys: collapsedProjectFolderKeys,
     selectedThreadKey,
+    searchQuery: props.searchQuery,
+    ...(Number.isFinite(nowMs) ? { nowMs } : {}),
+    environmentLabelsByFolderKey,
   });
-  const now = useThreadListNow(threads);
   const {
     providersByEnvironmentId,
     machineByEnvironmentId,
@@ -468,7 +500,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   );
   const shelfAnchor = useThreadListShelfAnchor({
     listRef,
-    listMounted: Platform.OS === "ios" || listItems.length > 0,
+    listMounted: Platform.OS === "ios" || boringSidebarEnabled || listItems.length > 0,
     estimatedItemSize: 64,
     nativeTopInset: Platform.OS === "ios" ? barInset : 0,
     paddingBottom: Platform.OS === "ios" ? iosListPaddingBottom : androidListPaddingBottom,
@@ -483,7 +515,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       activeNewTask === null &&
       shelfPreferencesLoaded,
     options.selectedEnvironmentId,
-    selectedProjectKey,
+    `${selectedProjectKey ?? "all"}:${homeFilter}`,
     () => listRef.current?.getState(),
   );
 
@@ -545,6 +577,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
     selectedThreadKeys,
     preferredFolderProjectKey,
     folderScopeByKey,
+    projectFolderAutoExpand,
+    homeFilter,
     projectByKey,
     projectIconFallbacksByKey,
     projectDisplayNameByKey,
@@ -653,6 +687,8 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             onNewThreadOnBranch={props.onNewThreadOnBranch}
             thread={thread}
             variant={item.item.variant}
+            card={item.card}
+            homeActivity={item.homeActivity}
             outline={item.item.outline}
             groupEnd={item.item.groupEnd}
             groupActive={item.item.groupActive}
@@ -755,7 +791,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
               (id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false,
             ),
           onNewThreadInProject,
-          onToggle: toggleProjectFolder,
+          onToggle: (folderKey) => toggleHomeProjectFolder(folderKey, toggleProjectFolder),
           onToggleShowAll: toggleProjectFolderShowAll,
           pane: "sidebar",
         });
@@ -838,11 +874,67 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       }}
     />
   );
+  const groupedPalette = boringSidebarEnabled ? resolveHomeGroupedPalette(materialTheme) : null;
+  const visibleProjectFolderKeys = threadListLayout.visibleProjectFolderKeys ?? [];
+  const homeThreadCounts = threadListLayout.homeThreadCounts ?? {
+    all: 0,
+    working: 0,
+    waiting: 0,
+    recent: 0,
+  };
+  const homeFilterBar = boringSidebarEnabled ? (
+    <HomeFilterBar
+      activeFilter={homeFilter}
+      counts={homeThreadCounts}
+      allCollapsed={isAllFoldersCollapsed(visibleProjectFolderKeys)}
+      hasFolders={visibleProjectFolderKeys.length > 0}
+      onSelectFilter={setHomeFilter}
+      onToggleAllFolders={() =>
+        toggleAllHomeProjectFolders(visibleProjectFolderKeys, setCollapsedProjectFolders)
+      }
+    />
+  ) : null;
   const showAddEnvironment =
     !catalogState.isLoadingConnections &&
     !catalogState.hasReadyEnvironment &&
     !catalogState.hasConnectingEnvironment;
-  const listEmpty = (
+  const showHomeFilterEmpty =
+    !catalogState.isLoadingConnections && !showAddEnvironment && homeFilter !== "all";
+  const listEmpty = showHomeFilterEmpty ? (
+    <View
+      style={
+        groupedPalette
+          ? {
+              backgroundColor: groupedPalette.cardColor,
+              borderColor: groupedPalette.borderColor,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderRadius: 20,
+              marginHorizontal: 14,
+              marginTop: 6,
+              paddingHorizontal: 16,
+              paddingVertical: 20,
+              alignItems: "center",
+              gap: 6,
+            }
+          : { paddingHorizontal: 16, paddingVertical: 16, alignItems: "center", gap: 6 }
+      }
+    >
+      <Text className="text-center text-sm font-t3-semibold text-foreground">
+        {messages(msg("No matching threads"))}
+      </Text>
+      <Text className="text-center text-xs text-foreground-muted">
+        {messages(msg("Change the filter or search term."))}
+      </Text>
+      <View className="mt-2">
+        <Button
+          tone="secondary"
+          size="compact"
+          label={messages(msg({ context: "home thread filter, all threads" })`All`)}
+          onPress={() => setHomeFilter("all")}
+        />
+      </View>
+    </View>
+  ) : (
     <View>
       <Text
         className={
@@ -920,7 +1012,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 // The column lays the list under its bar, glass or solid; UIKit insets it past both.
                 contentInsetAdjustmentBehavior="automatic"
                 contentContainerStyle={[
-                  styles.threadListContent,
+                  boringSidebarEnabled ? undefined : styles.threadListContent,
                   {
                     paddingBottom: iosListPaddingBottom,
                     paddingTop: 6,
@@ -933,6 +1025,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={homeFilterBar}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>
@@ -955,16 +1048,24 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       <View
         ref={bindContainer}
         className="flex-1"
-        style={{
-          marginHorizontal: 4,
-          paddingBottom: insets.bottom,
-          backgroundColor: drawerColor,
-          borderTopLeftRadius: 28,
-          borderTopRightRadius: 28,
-          overflow: "hidden",
-        }}
+        style={
+          groupedPalette
+            ? {
+                marginHorizontal: 4,
+                paddingBottom: insets.bottom,
+                backgroundColor: groupedPalette.canvasColor,
+              }
+            : {
+                marginHorizontal: 4,
+                paddingBottom: insets.bottom,
+                backgroundColor: drawerColor,
+                borderTopLeftRadius: 28,
+                borderTopRightRadius: 28,
+                overflow: "hidden",
+              }
+        }
       >
-        {listItems.length === 0 ? (
+        {!boringSidebarEnabled && listItems.length === 0 ? (
           <View className="flex-1 items-center justify-center">{listEmpty}</View>
         ) : (
           <SwipeableScrollGateProvider enabled={swipeEnabled}>
@@ -997,6 +1098,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
                 scrollEventThrottle={16}
                 showsVerticalScrollIndicator={false}
                 style={styles.threadList}
+                ListHeaderComponent={homeFilterBar}
                 ListEmptyComponent={listEmpty}
               />
             </GestureDetector>

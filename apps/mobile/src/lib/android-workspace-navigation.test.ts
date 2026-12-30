@@ -1,9 +1,17 @@
 import * as NodeModule from "node:module";
 import { describe, expect, it } from "vite-plus/test";
+import { androidWorkspaceNavigationColors } from "../features/layout/workspace/android-workspace-navigation-colors";
 import {
   androidWorkspaceTabNavigationState,
   type AndroidWorkspaceNavigationTab,
 } from "../features/layout/workspace/android-workspace-tabs";
+import {
+  flattenThemeColor,
+  themeAccentWithContrast,
+  themeColorContrastRatio,
+  themeColorWithAlpha,
+  type MobileThemeVariables,
+} from "./mobileTheme";
 import { linkedThreadStep, returnToAndroidWorkspaceList } from "./android-workspace-navigation";
 import type { RootStackResetAction } from "./root-stack-reset";
 
@@ -172,5 +180,69 @@ describe("Android Settings tab", () => {
     const back = apply(settings, StackActions.pop());
     expect(names(back)).toEqual(["Home"]);
     expect(back.routes[0]?.key).toBe(previous.routes[0]?.key);
+  });
+});
+
+describe("Android floating glass navigation colors", () => {
+  const baseTheme = (overrides: Partial<MobileThemeVariables>): MobileThemeVariables =>
+    ({
+      "--color-screen": "#fcfcfc",
+      "--color-grouped-card": "#f4f4f5",
+      "--color-card": "#ffffff",
+      "--color-secondary": "#fafafa",
+      "--color-secondary-foreground": "#27272a",
+      "--color-header": "#fcfcfc",
+      "--color-header-foreground": "#27272a",
+      "--color-primary": "#1b4ed8",
+      "--color-primary-text": "#1b4ed8",
+      "--color-primary-foreground": "#ffffff",
+      ...overrides,
+    }) as MobileThemeVariables;
+
+  it("brightens light-mode icons while keeping AA label contrast", () => {
+    const colors = baseTheme({});
+    const { floatingGlass, selectedColor, unselectedColor } = androidWorkspaceNavigationColors(
+      colors,
+      false,
+      true,
+    );
+    const lensBase = flattenThemeColor(themeColorWithAlpha("#1b4ed8", 0.08), "#FFFFFF");
+    const expectedBright = themeAccentWithContrast("#1b4ed8", ["#000000"], 5.8);
+
+    expect(floatingGlass.selectedIconColor).toBe(expectedBright);
+    expect(floatingGlass.orbIconColor).toBe(expectedBright);
+    expect(floatingGlass.unselectedIconColor).toBe("#748196");
+    expect(floatingGlass.unselectedColor).toBe("#647084");
+    expect(selectedColor).toBe(floatingGlass.selectedColor);
+    expect(unselectedColor).toBe("#647084");
+    expect(
+      themeColorContrastRatio(floatingGlass.selectedIconColor, lensBase),
+    ).toBeGreaterThanOrEqual(3);
+    expect(themeColorContrastRatio(floatingGlass.selectedColor, lensBase)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+    expect(
+      themeColorContrastRatio(floatingGlass.unselectedColor, "#FFFFFF"),
+    ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("preserves dark-mode floating glass colors with symmetric icon fields", () => {
+    const colors = baseTheme({
+      "--color-screen": "#0a0a0a",
+      "--color-grouped-card": "#1a1b1b",
+      "--color-card": "#111111",
+      "--color-secondary": "#111111",
+      "--color-secondary-foreground": "#f5f5f5",
+      "--color-header": "#0a0a0a",
+      "--color-header-foreground": "#f5f5f5",
+      "--color-primary": "#346bf1",
+      "--color-primary-text": "#4b7cf3",
+    });
+    const { floatingGlass } = androidWorkspaceNavigationColors(colors, false, true);
+
+    expect(floatingGlass.selectedIconColor).toBe(floatingGlass.selectedColor);
+    expect(floatingGlass.unselectedIconColor).toBe("#A1A6B3");
+    expect(floatingGlass.unselectedColor).toBe("#A1A6B3");
+    expect(floatingGlass.orbIconColor).toBe("#8AC5FF");
   });
 });

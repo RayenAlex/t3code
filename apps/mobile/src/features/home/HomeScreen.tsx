@@ -8,7 +8,7 @@ import {
   threadGroupHeadingPermissions,
   threadListRowsAreEqual,
 } from "@t3tools/client-runtime/state/thread-list";
-import { useGT, useMessages } from "gt-react-native";
+import { useGT, useMessages, msg } from "gt-react-native";
 
 import { useContentTopInset } from "../../components/ui/useBarInset";
 import { usePaneRole } from "../../components/ui/Pane";
@@ -44,6 +44,7 @@ import {
 import {
   Platform,
   ScrollView,
+  StyleSheet,
   useWindowDimensions,
   View,
   type ScrollViewProps,
@@ -123,15 +124,21 @@ import type { HomeListFilterMenuEnvironment } from "./home-list-filter-menu";
 import {
   buildHomeProjectScopes,
   homeProjectDisplayNamesByKey,
+  homeProjectEnvironmentLabelsByKey,
   homeProjectIconFallbacksByKey,
   findHomeProjectScope,
   type HomeProjectSortOrder,
   sortHomeProjectScopes,
 } from "./homeThreadList";
+import { HomeFilterBar } from "./HomeFilterBar";
+import { resolveHomeGroupedPalette } from "./home-grouped-palette";
 import { createSwipeRowActivation } from "./swipe-row-activation";
 import { SwipeableScrollGateProvider, useSwipeableScrollGate } from "./thread-swipe-actions";
 import { FabTopContext, useFabScroll } from "./FabScrollContext";
-import { useAndroidFloatingTabs } from "../settings/appearance/AppearancePreferencesProvider";
+import {
+  useAndroidFloatingTabs,
+  useAppearancePreferences,
+} from "../settings/appearance/AppearancePreferencesProvider";
 import { holdLaunchSplashForHomeRows, settleLaunchSplashHomeRows } from "./home-launch-splash";
 import {
   useWorkspaceTabControls,
@@ -222,12 +229,16 @@ const ANDROID_LIST_TOP_SPACER_HEIGHT = 16;
 /** The row at the top of the list and how far it sits from the viewport's top edge. */
 function createListScrollAnchor() {
   let anchor: { readonly key: string; readonly viewOffset: number } | null = null;
+  let headerHeight = ANDROID_LIST_TOP_SPACER_HEIGHT;
   return {
+    setHeaderHeight: (height: number) => {
+      headerHeight = Math.max(0, height);
+    },
     record: (state: LegendListState | undefined) => {
       const row = state?.data[state.start] as { readonly key: string } | undefined;
       if (!state || !row) return;
-      // Row positions exclude the list header (the spacer below); the scroll offset includes it.
-      const top = state.positionAtIndex(state.start) + ANDROID_LIST_TOP_SPACER_HEIGHT;
+      // Row positions exclude the list header; the scroll offset includes it.
+      const top = state.positionAtIndex(state.start) + headerHeight;
       anchor = { key: row.key, viewOffset: top - state.scroll };
     },
     resolve: (rows: ReadonlyArray<{ readonly key: string }>): ListScrollTarget | undefined => {
@@ -270,6 +281,7 @@ export function HomeScreen(props: HomeScreenProps) {
   const rowLayout = useThreadRowLayout();
   const threadSwipes = useThreadSwipes();
   const m = useMessages();
+  const { themeVariables: theme } = useAppearancePreferences();
   const usesNativeWorkspaceColumns = useNativeWorkspaceColumnsSupported();
   const workspace = useWorkspaceTabControls();
   const threadsTab = useWorkspaceTabsSelector((state) => state.tabs.threads);
@@ -439,6 +451,24 @@ export function HomeScreen(props: HomeScreenProps) {
     [projects, projectScopes],
   );
   const environmentLabelsById = useSavedEnvironmentLabels();
+  const fullProjectScopes = useMemo(
+    () =>
+      selectedEnvironmentId === null
+        ? projectScopes
+        : buildHomeProjectScopes(
+            {
+              projects,
+              environmentId: null,
+              projectGroupingMode,
+            },
+            m,
+          ),
+    [selectedEnvironmentId, projectScopes, projects, projectGroupingMode, m],
+  );
+  const environmentLabelsByFolderKey = useMemo(
+    () => homeProjectEnvironmentLabelsByKey(fullProjectScopes, environmentLabelsById),
+    [fullProjectScopes, environmentLabelsById],
+  );
   const {
     search: threadSearch,
     searchMatches: threadSearchMatchByKey,
@@ -489,14 +519,23 @@ export function HomeScreen(props: HomeScreenProps) {
     toggleSnoozedShelf,
     toggleWorkingShelf,
     toggleProjectFolder,
+    setCollapsedProjectFolders,
   } = useThreadListShelfPreferences();
   const [readListedThreadGroups] = useState(createListedThreadGroupsCache);
   const listedThreadGroups = readListedThreadGroups(props.threads);
+  const now = useThreadListNow(props.threads);
+  const nowMs = Date.parse(now);
   const {
     projectFolders,
+    homeFilter,
+    setHomeFilter,
+    autoExpand: projectFolderAutoExpand,
     scopeByKey: folderScopeByKey,
     preferredProjectKey: preferredFolderProjectKey,
     toggleShowAll: toggleProjectFolderShowAll,
+    toggleFolder: toggleHomeProjectFolder,
+    toggleAllFolders: toggleAllHomeProjectFolders,
+    isAllFoldersCollapsed,
     resolveNewThreadProject,
   } = useThreadListProjectFolders({
     enabled: boringSidebarEnabled,
@@ -505,8 +544,10 @@ export function HomeScreen(props: HomeScreenProps) {
     filterScope: scopedProjectGroup,
     collapsedKeys: collapsedProjectFolderKeys,
     selectedThreadKey,
+    searchQuery: props.searchQuery,
+    ...(Number.isFinite(nowMs) ? { nowMs } : {}),
+    environmentLabelsByFolderKey,
   });
-  const now = useThreadListNow(props.threads);
   const listEnvironments = useAtomValue(threadListEnvironmentsAtom);
   const {
     providersByEnvironmentId,
@@ -641,7 +682,9 @@ export function HomeScreen(props: HomeScreenProps) {
         ? workspace.bottomClearance
         : Math.max(insets.bottom, 16, (fabTop ?? 0) + 12),
   );
-  const listMounted = hasAnyThreads && (Platform.OS !== "android" || threadListItems.length > 0);
+  const listMounted =
+    hasAnyThreads &&
+    (Platform.OS !== "android" || boringSidebarEnabled || threadListItems.length > 0);
   // Android unmounts the list for an empty search. A remount measures rows afresh, so a pixel
   // offset drifts; anchor on the row that was at the top when returning to the unfiltered list.
   const [lastListMounted, setLastListMounted] = useState(listMounted);
@@ -671,7 +714,7 @@ export function HomeScreen(props: HomeScreenProps) {
       activeNewTask === null &&
       shelfPreferencesLoaded,
     props.selectedEnvironmentId,
-    scopedProjectGroup?.key ?? null,
+    `${scopedProjectGroup?.key ?? "all"}:${homeFilter}`,
     () => listRef.current?.getState(),
   );
   const jumpHintByKey = useThreadJumpShortcuts(
@@ -784,7 +827,7 @@ export function HomeScreen(props: HomeScreenProps) {
             (id) => rowPermissionsByEnvironmentId.get(id)?.canOperateThread ?? false,
           ),
         onNewThreadInProject,
-        onToggle: toggleProjectFolder,
+        onToggle: (folderKey) => toggleHomeProjectFolder(folderKey, toggleProjectFolder),
         onToggleShowAll: toggleProjectFolderShowAll,
         pane: sidebarSurface ? "sidebar" : "screen",
       });
@@ -848,6 +891,8 @@ export function HomeScreen(props: HomeScreenProps) {
         onNewThreadOnBranch={props.onNewThreadOnBranch}
         thread={thread}
         variant={item.item.variant}
+        card={item.card}
+        homeActivity={item.homeActivity}
         outline={item.item.outline}
         groupEnd={item.item.groupEnd}
         groupActive={item.item.groupActive}
@@ -942,6 +987,8 @@ export function HomeScreen(props: HomeScreenProps) {
     selectedThreadKeys,
     preferredFolderProjectKey,
     folderScopeByKey,
+    projectFolderAutoExpand,
+    homeFilter,
     threadSearchMatchByKey,
     rowLayout,
     threadSwipes,
@@ -1048,10 +1095,29 @@ export function HomeScreen(props: HomeScreenProps) {
     );
   }
 
-  const topSpacer = Platform.OS === "ios" ? undefined : <HomeTopContentSpacer />;
+  const groupedPalette = boringSidebarEnabled ? resolveHomeGroupedPalette(theme) : null;
+  const visibleProjectFolderKeys = threadListLayout.visibleProjectFolderKeys ?? [];
+  const homeThreadCounts = threadListLayout.homeThreadCounts ?? {
+    all: 0,
+    working: 0,
+    waiting: 0,
+    recent: 0,
+  };
+  const topSpacer =
+    Platform.OS === "ios" ? undefined : boringSidebarEnabled ? (
+      <View style={{ height: 6 }} />
+    ) : (
+      <HomeTopContentSpacer />
+    );
 
   const listHeader = (
-    <>
+    <View
+      onLayout={
+        Platform.OS === "android"
+          ? (event) => scrollAnchor.setHeaderHeight(event.nativeEvent.layout.height)
+          : undefined
+      }
+    >
       {topSpacer}
       {Platform.OS === "ios" && workspace ? (
         <ThreadListFilters
@@ -1080,49 +1146,87 @@ export function HomeScreen(props: HomeScreenProps) {
           }
         />
       ) : null}
-    </>
+      {boringSidebarEnabled ? (
+        <HomeFilterBar
+          activeFilter={homeFilter}
+          counts={homeThreadCounts}
+          allCollapsed={isAllFoldersCollapsed(visibleProjectFolderKeys)}
+          hasFolders={visibleProjectFolderKeys.length > 0}
+          onSelectFilter={setHomeFilter}
+          onToggleAllFolders={() =>
+            toggleAllHomeProjectFolders(visibleProjectFolderKeys, setCollapsedProjectFolders)
+          }
+        />
+      ) : null}
+    </View>
   );
 
+  const emptyVariant = Platform.OS === "android" ? "plain" : undefined;
   const listEmpty =
     hasSearchQuery && threadSearch.isPending ? (
       <EmptyState
         title={gt`Searching thread messages…`}
         detail={gt`Looking for "${{ query: props.searchQuery }}" in messages.`}
-        variant={Platform.OS === "android" ? "plain" : undefined}
+        variant={emptyVariant}
       />
     ) : hasSearchQuery && threadSearch.failed ? (
       <EmptyState
         title={gt`Search failed`}
         detail={gt`Couldn't search messages for "${{ query: props.searchQuery }}". Change the search to try again.`}
-        variant={Platform.OS === "android" ? "plain" : undefined}
+        variant={emptyVariant}
       />
+    ) : homeFilter !== "all" ? (
+      <View
+        style={
+          groupedPalette
+            ? {
+                backgroundColor: groupedPalette.cardColor,
+                borderColor: groupedPalette.borderColor,
+                borderWidth: StyleSheet.hairlineWidth,
+                borderRadius: 20,
+                marginHorizontal: 14,
+                marginTop: 6,
+                paddingHorizontal: 20,
+                paddingVertical: 24,
+              }
+            : undefined
+        }
+      >
+        <EmptyState
+          title={m(msg("No matching threads"))}
+          detail={m(msg("Change the filter or search term."))}
+          actionLabel={m(msg({ context: "home thread filter, all threads" })`All`)}
+          onAction={() => setHomeFilter("all")}
+          variant={emptyVariant}
+        />
+      </View>
     ) : hasSearchQuery ? (
       <EmptyState
         title={gt`No results`}
         detail={gt`No threads matching "${{ query: props.searchQuery }}".`}
-        variant={Platform.OS === "android" ? "plain" : undefined}
+        variant={emptyVariant}
       />
     ) : scopedProjectGroup !== null ? (
       <EmptyState
         title={gt`No threads in ${{ name: scopedProjectGroup.title }}`}
         detail={gt`Choose another project or create a new task.`}
-        variant={Platform.OS === "android" ? "plain" : undefined}
+        variant={emptyVariant}
       />
     ) : selectedEnvironmentLabel ? (
       <EmptyState
         title={gt`No threads in ${{ name: selectedEnvironmentLabel }}`}
         detail={gt`Choose another environment or create a new task.`}
-        variant={Platform.OS === "android" ? "plain" : undefined}
+        variant={emptyVariant}
       />
     ) : (
       <EmptyState
         title={gt`No threads yet`}
         detail={gt`Create a task to start a new coding session.`}
-        variant={Platform.OS === "android" ? "plain" : undefined}
+        variant={emptyVariant}
       />
     );
 
-  if (Platform.OS === "android" && threadListItems.length === 0) {
+  if (Platform.OS === "android" && !boringSidebarEnabled && threadListItems.length === 0) {
     return (
       <View className={containerClassName}>
         <ScreenContent surface="screen">
@@ -1143,10 +1247,13 @@ export function HomeScreen(props: HomeScreenProps) {
 
   return (
     <View className={containerClassName}>
-      <ScreenContent surface="screen">
+      <ScreenContent surface="screen" groupedCanvas={boringSidebarEnabled}>
         <View
           ref={bindContainer}
-          className={cn("flex-1", Platform.OS !== "android" && contentBackground)}
+          className={cn(
+            "flex-1",
+            Platform.OS !== "android" && !boringSidebarEnabled && contentBackground,
+          )}
         >
           <SwipeableScrollGateProvider enabled={swipeEnabled} activation={swipeRowActivation}>
             <GestureDetector gesture={homeScrollGesture}>
@@ -1196,7 +1303,11 @@ export function HomeScreen(props: HomeScreenProps) {
                 }
                 // Rows inset their own content, so the card needs the same inset to clear the edges.
                 ListEmptyComponent={
-                  <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  boringSidebarEnabled ? (
+                    listEmpty
+                  ) : (
+                    <View className={sidebarSurface ? "px-3" : "px-5"}>{listEmpty}</View>
+                  )
                 }
                 style={{ flex: 1 }}
                 automaticallyAdjustsScrollIndicatorInsets={Platform.OS === "ios"}
@@ -1215,9 +1326,13 @@ export function HomeScreen(props: HomeScreenProps) {
                 scrollEventThrottle={16}
                 contentContainerStyle={{
                   paddingLeft:
-                    (contentSideInsets?.left ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
+                    (contentSideInsets?.left ?? 0) +
+                    (sidebarSurface && !boringSidebarEnabled ? 8 : 0) +
+                    androidListGutter,
                   paddingRight:
-                    (contentSideInsets?.right ?? 0) + (sidebarSurface ? 8 : 0) + androidListGutter,
+                    (contentSideInsets?.right ?? 0) +
+                    (sidebarSurface && !boringSidebarEnabled ? 8 : 0) +
+                    androidListGutter,
                   paddingBottom: listPaddingBottom,
                 }}
               />

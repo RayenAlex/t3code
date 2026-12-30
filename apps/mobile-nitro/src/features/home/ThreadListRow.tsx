@@ -1,5 +1,6 @@
 import { MACHINE_SYMBOLS } from "@t3tools/client-runtime/machine-symbols";
 import { ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
+import { formatCompactRelativeElapsed } from "@t3tools/client-runtime/relative-time";
 import { toServerClock } from "@t3tools/client-runtime/clock";
 import { issueChoiceLabels } from "@t3tools/client-runtime/issue-presentation";
 import { offersLinkedEnvironments } from "@t3tools/client-runtime/link-request";
@@ -87,7 +88,7 @@ import { MenuOverlay } from "../../ui/MenuButton.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
 import { type SwipeActionSpec, SwipeActions } from "../../ui/SwipeActions.tsx";
 import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
-import { type Theme, useTheme } from "../../ui/theme.ts";
+import { colorWithAlpha, type Theme, useTheme } from "../../ui/theme.ts";
 import { alert, chooseOption, copyText } from "../../ui/uikit.ts";
 import { ProviderIcon, ProviderInstanceIcon } from "../modelPicker/ProviderIcon.tsx";
 import {
@@ -101,6 +102,7 @@ import {
   joinThreadGroup,
   removeThreadFromGroup,
 } from "./threadGroupActions.ts";
+import { HomeCardShell } from "./ThreadListParts.tsx";
 import { threadPrBadge } from "./threadPrBadge.ts";
 import { rememberActiveThreadSearch } from "./threadSearchHistory.ts";
 import {
@@ -216,6 +218,42 @@ const SIDEBAR_FOLDER_ROW_LAYOUT = {
   paddingLeft: 38.5,
   paddingRight: 10.5,
 } as const;
+// In card mode: 18 left + 7 dot slot + 9 gap = 34, aligning titles with the row divider.
+const HOME_CARD_ROW_LAYOUT = {
+  minHeight: 44,
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  gap: 9,
+  paddingLeft: 18,
+  paddingRight: 14,
+  paddingTop: 10,
+  paddingBottom: 10,
+};
+const HOME_DOT_SLOT_LAYOUT = {
+  width: 7,
+  height: 7,
+  alignItems: "center" as const,
+  justifyContent: "center" as const,
+  flexShrink: 0,
+};
+const HOME_DOT_HALO_LAYOUT = {
+  position: "absolute" as const,
+  width: 13,
+  height: 13,
+  left: -3,
+  top: -3,
+};
+const HOME_BADGE_LAYOUT = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  gap: 4,
+  paddingLeft: 8,
+  paddingRight: 8,
+  paddingTop: 3,
+  paddingBottom: 3,
+  borderWidth: 0.5,
+  flexShrink: 0,
+};
 const TOP_ROW_LAYOUT = {
   flexDirection: "row" as const,
   alignItems: "flex-start" as const,
@@ -963,6 +1001,86 @@ export function threadCardLines(props: ThreadCardProps, theme: Theme, m: Message
   );
 }
 
+function HomeWaitingBadge(props: {
+  readonly environmentId: EnvironmentId;
+  readonly waitingSinceMs: number | null;
+  readonly iconName: string;
+  readonly overrideColor: string | null;
+  readonly theme: Theme;
+}) {
+  const m = useMessages();
+  const { environmentId, waitingSinceMs, overrideColor, theme } = props;
+  const elapsedMinutes = useSecondClock(waitingSinceMs !== null, (nowMs) => {
+    if (waitingSinceMs === null) return 0;
+    return Math.floor(Math.max(0, toServerClock(environmentId, nowMs) - waitingSinceMs) / 60_000);
+  });
+  const fg = overrideColor ?? theme.warningForeground;
+  const bg =
+    overrideColor !== null
+      ? colorWithAlpha(overrideColor, 0.18)
+      : colorWithAlpha(theme.warningForeground, 0.14);
+  const border =
+    overrideColor !== null
+      ? colorWithAlpha(overrideColor, 0.3)
+      : colorWithAlpha(theme.warningForeground, 0.26);
+  const label =
+    waitingSinceMs !== null && elapsedMinutes >= 1
+      ? m(
+          msg({ context: "thread list status badge, waiting duration" })`Waiting ${{
+            duration: formatCompactRelativeElapsed(elapsedMinutes * 60_000, m),
+          }}`,
+        )
+      : m(msg({ context: "thread list status badge, waiting for user" })`Waiting`);
+  return (
+    <View
+      layout={HOME_BADGE_LAYOUT}
+      style={{ background: bg, borderColor: border, cornerRadius: 12 }}
+    >
+      <Icon name={props.iconName} size={11} color={fg} />
+      <Text
+        fontSize={11}
+        fontWeight="semibold"
+        color={fg}
+        numberOfLines={1}
+        iosRenderer="core-text"
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+function HomeRunningBadge(props: { readonly overrideColor: string | null; readonly theme: Theme }) {
+  const m = useMessages();
+  const { overrideColor, theme } = props;
+  const fg = overrideColor ?? theme.working;
+  const bg =
+    overrideColor !== null
+      ? colorWithAlpha(overrideColor, 0.18)
+      : colorWithAlpha(theme.working, 0.14);
+  const border =
+    overrideColor !== null
+      ? colorWithAlpha(overrideColor, 0.3)
+      : colorWithAlpha(theme.working, 0.24);
+  return (
+    <View
+      layout={HOME_BADGE_LAYOUT}
+      style={{ background: bg, borderColor: border, cornerRadius: 12 }}
+    >
+      <Icon name="circle.dashed" size={11} color={fg} />
+      <Text
+        fontSize={11}
+        fontWeight="semibold"
+        color={fg}
+        numberOfLines={1}
+        iosRenderer="core-text"
+      >
+        {m(msg({ context: "thread list status badge, currently running" })`Running`)}
+      </Text>
+    </View>
+  );
+}
+
 function renderStatusControl(input: {
   readonly card: ReturnType<typeof threadCardStatus>;
   readonly environmentId: EnvironmentId;
@@ -1658,7 +1776,32 @@ function ThreadListRowView(props: ThreadRowData) {
       : rowStyles.sidebarTone;
   preloadRowIcons(theme, tone);
   const inFolder = variant === "folder";
+  const homeCard = inFolder ? item.card : undefined;
+  const homeActivity = inFolder ? (item.homeActivity ?? item.item.homeActivity) : undefined;
   const folderCard = inFolder ? threadCardStatus(thread, item.item.wokeAt, context) : null;
+  const folderStatus = folderCard?.status;
+  const showHomeWaitingBadge =
+    homeCard !== undefined &&
+    !folderCard?.showsWoke &&
+    homeActivity?.tone === "waiting" &&
+    (folderStatus === "waiting" ||
+      folderStatus === "approval" ||
+      folderStatus === "input" ||
+      folderStatus === "action" ||
+      folderStatus === "request");
+  const showHomeWorkingBadge =
+    homeCard !== undefined &&
+    !folderCard?.showsWoke &&
+    homeActivity?.tone === "working" &&
+    (folderStatus === "working" || folderStatus === "preparing");
+  const homeTone =
+    homeCard !== undefined &&
+    folderStatus !== "failed" &&
+    folderStatus !== "offline" &&
+    folderStatus !== "connecting" &&
+    folderStatus !== "reconnecting"
+      ? (homeActivity?.tone ?? null)
+      : null;
   const syncDimmed =
     context.syncing === true &&
     (folderCard?.syncDimmed ?? resolveThreadListRowStatus(thread) === "ready");
@@ -1739,13 +1882,15 @@ function ThreadListRowView(props: ThreadRowData) {
     ) : (
       <View
         layout={
-          inFolder
-            ? sidebarPane
-              ? SIDEBAR_FOLDER_ROW_LAYOUT
-              : FOLDER_ROW_LAYOUT
-            : sidebarPane
-              ? SIDEBAR_SLIM_CONTAINER_LAYOUT
-              : SLIM_CONTAINER_LAYOUT
+          homeCard !== undefined
+            ? HOME_CARD_ROW_LAYOUT
+            : inFolder
+              ? sidebarPane
+                ? SIDEBAR_FOLDER_ROW_LAYOUT
+                : FOLDER_ROW_LAYOUT
+              : sidebarPane
+                ? SIDEBAR_SLIM_CONTAINER_LAYOUT
+                : SLIM_CONTAINER_LAYOUT
         }
         style={syncStyle}
       >
@@ -1754,6 +1899,34 @@ function ThreadListRowView(props: ThreadRowData) {
         ) : (
           <>
             {selectionCheckbox}
+            {homeCard !== undefined ? (
+              <View layout={HOME_DOT_SLOT_LAYOUT}>
+                {homeTone === null ? null : (
+                  <>
+                    <View
+                      layout={HOME_DOT_HALO_LAYOUT}
+                      style={{
+                        background: colorWithAlpha(
+                          tone.status ??
+                            (homeTone === "waiting" ? theme.warningForeground : theme.working),
+                          0.18,
+                        ),
+                        cornerRadius: 6.5,
+                      }}
+                    />
+                    <View
+                      layout={HOME_DOT_SLOT_LAYOUT}
+                      style={{
+                        background:
+                          tone.status ??
+                          (homeTone === "waiting" ? theme.warningForeground : theme.working),
+                        cornerRadius: 3.5,
+                      }}
+                    />
+                  </>
+                )}
+              </View>
+            ) : null}
             {inFolder || project === null || !showsSlimProjectIcon ? null : (
               <ProjectFavicon
                 environmentId={thread.environmentId}
@@ -1773,15 +1946,34 @@ function ThreadListRowView(props: ThreadRowData) {
         <View layout={FLEX_ONE_LAYOUT}>
           {folderTitleParts === null ? (
             <Text
-              fontSize={16}
-              lineHeight={TITLE_LINE_HEIGHT}
-              fontWeight={inFolder && !folderCard?.recede ? "medium" : "regular"}
+              fontSize={homeCard !== undefined ? 15 : 16}
+              lineHeight={homeCard !== undefined ? 20 : TITLE_LINE_HEIGHT}
+              fontWeight={
+                homeCard !== undefined
+                  ? homeTone !== null || !folderCard?.recede
+                    ? "medium"
+                    : "regular"
+                  : inFolder && !folderCard?.recede
+                    ? "medium"
+                    : "regular"
+              }
               color={
-                tone.status ?? (inFolder && !folderCard?.muteTitle ? tone.foreground : tone.muted)
+                tone.status ??
+                (homeCard !== undefined
+                  ? homeTone !== null || !folderCard?.muteTitle
+                    ? tone.foreground
+                    : tone.secondary
+                  : inFolder && !folderCard?.muteTitle
+                    ? tone.foreground
+                    : tone.muted)
               }
               numberOfLines={1}
               iosRenderer="core-text"
-              style={regenerating || folderCard?.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE}
+              style={
+                regenerating || (homeCard === undefined && folderCard?.fade)
+                  ? OPACITY_DIM_STYLE
+                  : OPACITY_FULL_STYLE
+              }
             >
               {thread.title}
             </Text>
@@ -1789,9 +1981,20 @@ function ThreadListRowView(props: ThreadRowData) {
             <HighlightedTitle
               parts={folderTitleParts}
               color={
-                tone.status ?? (inFolder && !folderCard?.muteTitle ? tone.foreground : tone.muted)
+                tone.status ??
+                (homeCard !== undefined
+                  ? homeTone !== null || !folderCard?.muteTitle
+                    ? tone.foreground
+                    : tone.secondary
+                  : inFolder && !folderCard?.muteTitle
+                    ? tone.foreground
+                    : tone.muted)
               }
-              style={regenerating || folderCard?.fade ? OPACITY_DIM_STYLE : OPACITY_FULL_STYLE}
+              style={
+                regenerating || (homeCard === undefined && folderCard?.fade)
+                  ? OPACITY_DIM_STYLE
+                  : OPACITY_FULL_STYLE
+              }
             />
           )}
           {context.searchMatch === undefined ? null : (
@@ -1819,7 +2022,17 @@ function ThreadListRowView(props: ThreadRowData) {
         {item.hasQueuedMessages ? (
           <Icon name="tray.and.arrow.up" size={12} color={tone.muted} />
         ) : null}
-        {folderCard !== null ? (
+        {showHomeWaitingBadge ? (
+          <HomeWaitingBadge
+            environmentId={thread.environmentId}
+            waitingSinceMs={homeActivity?.waitingSinceMs ?? null}
+            iconName={folderCard?.entry?.icon ?? "circle.dashed.inset.filled"}
+            overrideColor={tone.status}
+            theme={theme}
+          />
+        ) : showHomeWorkingBadge ? (
+          <HomeRunningBadge overrideColor={tone.status} theme={theme} />
+        ) : folderCard !== null ? (
           renderStatusControl({
             card: folderCard,
             environmentId: thread.environmentId,
@@ -1864,13 +2077,21 @@ function ThreadListRowView(props: ThreadRowData) {
       body
     );
 
-  const background = sidebarPane
-    ? rowSelected
-      ? rowStyles.sidebarSelectedBg
-      : rowStyles.sidebarBg
-    : rowSelected
-      ? rowStyles.selectedBg
-      : rowStyles.screenBg;
+  const homeCardBgColor = rowSelected
+    ? sidebarPane
+      ? theme.threadSelected
+      : theme.splitSelection
+    : theme.groupedCard;
+  const background =
+    homeCard !== undefined
+      ? { background: homeCardBgColor }
+      : sidebarPane
+        ? rowSelected
+          ? rowStyles.sidebarSelectedBg
+          : rowStyles.sidebarBg
+        : rowSelected
+          ? rowStyles.selectedBg
+          : rowStyles.screenBg;
   const rowContent = (
     <>
       {outline?.color ? (
@@ -1889,7 +2110,8 @@ function ThreadListRowView(props: ThreadRowData) {
         />
       ) : null}
       {bodyWithSelection}
-      {((variant === "card" && !grouped) || item.item.groupEnd === true) &&
+      {homeCard === undefined &&
+      ((variant === "card" && !grouped) || item.item.groupEnd === true) &&
       item.showTrailingDivider &&
       !sidebarPane ? (
         <View layout={DIVIDER_LAYOUT} style={rowStyles.dividerBg} />
@@ -1898,8 +2120,11 @@ function ThreadListRowView(props: ThreadRowData) {
     </>
   );
   if (selectionMode) {
-    return (
-      <View style={background} {...(sidebarPane ? { layout: SIDEBAR_ROW_LAYOUT } : {})}>
+    const selectionView = (
+      <View
+        style={background}
+        {...(sidebarPane && homeCard === undefined ? { layout: SIDEBAR_ROW_LAYOUT } : {})}
+      >
         <View isUserInteractionEnabled={false}>{rowContent}</View>
         <MenuOverlay
           items={[]}
@@ -1913,6 +2138,13 @@ function ThreadListRowView(props: ThreadRowData) {
         />
       </View>
     );
+    return homeCard === undefined ? (
+      selectionView
+    ) : (
+      <HomeCardShell card={homeCard} sidebarPane={sidebarPane}>
+        {selectionView}
+      </HomeCardShell>
+    );
   }
   const row = (
     <Pressable onPress={openThread} style={background}>
@@ -1922,16 +2154,24 @@ function ThreadListRowView(props: ThreadRowData) {
 
   // The swipe view stays mounted while the row cannot swipe: swiping becomes available once the
   // host answers, and a row whose root changed then would be built a second time.
-  return (
+  const swipeView = (
     <SwipeActions
       actions={swipeActionSpecs}
       hasActions={canSwipe}
       compact={variant !== "card"}
       resetKey={`${thread.environmentId}:${thread.id}:${variant}:${snoozedRow}:${thread.settledAt}:${thread.unsettledAt}:${thread.snoozedUntil}:${thread.pinnedAt}:${canSwipe}:${customButtons?.primary}:${customButtons?.secondary}`}
       background={
-        sidebarPane ? theme.drawer : context.selected ? theme.splitSelection : theme.screen
+        homeCard !== undefined
+          ? homeCardBgColor
+          : sidebarPane
+            ? theme.drawer
+            : context.selected
+              ? theme.splitSelection
+              : theme.screen
       }
-      {...(sidebarPane ? { layout: SIDEBAR_ROW_LAYOUT, style: rowStyles.sidebarSwipe } : {})}
+      {...(sidebarPane && homeCard === undefined
+        ? { layout: SIDEBAR_ROW_LAYOUT, style: rowStyles.sidebarSwipe }
+        : {})}
       onAction={(id) => {
         // A full swipe slides the row offscreen. Only the triage actions remove it.
         return handleAction(id, shownPresets("swipe")) ?? Promise.resolve(false);
@@ -1941,6 +2181,13 @@ function ThreadListRowView(props: ThreadRowData) {
         {row}
       </ContextMenu>
     </SwipeActions>
+  );
+  return homeCard === undefined ? (
+    swipeView
+  ) : (
+    <HomeCardShell card={homeCard} sidebarPane={sidebarPane}>
+      {swipeView}
+    </HomeCardShell>
   );
 }
 

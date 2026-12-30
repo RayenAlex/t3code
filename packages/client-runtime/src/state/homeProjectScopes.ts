@@ -107,6 +107,69 @@ export function homeProjectDisplayNamesByKey(
   );
 }
 
+function normalizeHomeProjectTitle(title: string): string {
+  return title.normalize("NFKC").trim().toLowerCase();
+}
+
+export function homeProjectEnvironmentLabelsByKey(
+  scopes: readonly HomeProjectScope[],
+  labels: ReadonlyMap<EnvironmentId, string>,
+): ReadonlyMap<string, string> {
+  const scopesByTitle = new Map<string, HomeProjectScope[]>();
+  const seenKeysByTitle = new Map<string, Set<string>>();
+  for (const scope of scopes) {
+    const normalized = normalizeHomeProjectTitle(scope.title);
+    let bucket = scopesByTitle.get(normalized);
+    let seenKeys = seenKeysByTitle.get(normalized);
+    if (bucket === undefined || seenKeys === undefined) {
+      bucket = [];
+      seenKeys = new Set();
+      scopesByTitle.set(normalized, bucket);
+      seenKeysByTitle.set(normalized, seenKeys);
+    }
+    if (!seenKeys.has(scope.key)) {
+      seenKeys.add(scope.key);
+      bucket.push(scope);
+    }
+  }
+  const result = new Map<string, string>();
+  for (const colliding of scopesByTitle.values()) {
+    if (colliding.length < 2) continue;
+    for (const scope of colliding) {
+      const envIds = [
+        ...new Set([
+          scope.representative.environmentId,
+          ...scope.projects.map((project) => project.environmentId),
+          ...scope.projectRefs.map((ref) => ref.environmentId),
+        ]),
+      ];
+      const labeled = envIds.flatMap((environmentId) => {
+        const label = (labels.get(environmentId) ?? "").trim();
+        return label.length > 0 ? [label] : [];
+      });
+      if (labeled.length === 0) continue;
+      const extraCount = labeled.length - 1;
+      result.set(scope.key, extraCount > 0 ? `${labeled[0]!} +${extraCount}` : labeled[0]!);
+    }
+  }
+  return result;
+}
+
+export function toggleAllHomeProjectFolders(
+  collapsed: ReadonlySet<string>,
+  visibleKeys: readonly string[],
+): readonly string[] {
+  const uniqueVisible = new Set(visibleKeys);
+  if (uniqueVisible.size === 0) return [...collapsed];
+  const allCollapsed = [...uniqueVisible].every((key) => collapsed.has(key));
+  if (allCollapsed) {
+    return [...collapsed].filter((key) => !uniqueVisible.has(key));
+  }
+  const next = new Set(collapsed);
+  for (const key of uniqueVisible) next.add(key);
+  return [...next];
+}
+
 /** The scope the thread list's project filter shows; an archived or unknown key shows all projects. */
 export function resolveHomeProjectFilterScope(
   scopes: ReadonlyArray<HomeProjectScope>,

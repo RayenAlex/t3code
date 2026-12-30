@@ -1,11 +1,12 @@
 import { createContext, startTransition, use, useMemo, type ReactNode } from "react";
-import { AppState, Appearance, Platform, useColorScheme } from "react-native";
+import { AppState, Appearance, Platform, useColorScheme, useWindowDimensions } from "react-native";
 
 import { manufacturer } from "expo-device";
 import {
   resolveAndroidNavigationStyle,
   type AndroidNavigationStyle,
 } from "../../../lib/androidNavigationStyle";
+import { deriveLayout } from "../../../lib/layout";
 
 import { useAtomValue } from "@effect/atom-react";
 import * as Atom from "effect/reactivity/Atom";
@@ -210,6 +211,11 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences);
   const systemColorScheme = useColorScheme() === "dark" ? "dark" : "light";
+  const windowDimensions = useWindowDimensions();
+  const compactWindow = !deriveLayout({
+    width: windowDimensions.width,
+    height: windowDimensions.height,
+  }).usesSplitView;
   const storedPreferences = AsyncResult.isSuccess(preferencesResult)
     ? preferencesResult.value
     : null;
@@ -221,6 +227,7 @@ export function AppearancePreferencesProvider(props: { readonly children: ReactN
     storedPreferences?.androidNavigationStyle,
     manufacturer,
     process.env.EXPO_PUBLIC_T3_FLOATING_TABS === "1",
+    compactWindow,
   );
   const themeMode = normalizeMobileThemeMode(storedPreferences?.themeMode);
   const themeAppearance = themeMode === "system" ? systemColorScheme : themeMode;

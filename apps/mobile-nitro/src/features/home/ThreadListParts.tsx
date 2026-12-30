@@ -4,6 +4,10 @@ import {
   THREAD_LIST_SETTLED_PAGE_COUNT,
   resolveThreadListSnoozeMenuSelection,
   resolveThreadListSnoozePresets,
+  type HomeCardDivider,
+  type HomeCardPlacement,
+  type HomeThreadCounts,
+  type HomeThreadFilter,
   type ProjectFolderDot,
   type ThreadListGroupHeading,
 } from "@t3tools/client-runtime/state/thread-list";
@@ -18,8 +22,8 @@ import { msg, plural, part } from "gt-i18n";
 import { useNavigation, type StackNavigationProp } from "nitro-ui-navigation";
 import type { DetailRoutes } from "../../routes.ts";
 import { Platform } from "nitro-ui-core";
-import { useRef } from "react";
-import { Text, View } from "nitro-ui-renderer";
+import { useRef, type ReactNode } from "react";
+import { ScrollView, ScrollViewContent, Text, View } from "nitro-ui-renderer";
 
 import { useMessages } from "../../i18n/messages.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
@@ -30,7 +34,7 @@ import { Pressable } from "../../ui/Pressable.tsx";
 import { ProjectFavicon } from "../../ui/ProjectFavicon.tsx";
 import { useBottomInset } from "../../ui/bottomInsets.ts";
 import { useSafeArea } from "../../ui/safeArea.ts";
-import { useTheme, type Theme } from "../../ui/theme.ts";
+import { colorWithAlpha, useTheme, type Theme } from "../../ui/theme.ts";
 import { alert } from "../../ui/uikit.ts";
 import { ThreadGroupIcon, ThreadGroupTint } from "./ThreadGroupEditSheet.tsx";
 import {
@@ -422,11 +426,346 @@ export function ThreadGroupHeader(props: {
   );
 }
 
+const HOME_CARD_DIVIDER_LEFT: Record<Exclude<HomeCardDivider, null>, number> = {
+  project: 52,
+  firstThread: 14,
+  thread: 34,
+  more: 34,
+};
+const HOME_CARD_CLIP_LAYOUT = { overflow: "hidden" as const };
+const HOME_CARD_BORDER_LAYOUT = {
+  top: {
+    position: "absolute" as const,
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: -2,
+    borderWidth: 0.5,
+  },
+  middle: {
+    position: "absolute" as const,
+    left: 0,
+    right: 0,
+    top: -2,
+    bottom: -2,
+    borderWidth: 0.5,
+  },
+  bottom: {
+    position: "absolute" as const,
+    left: 0,
+    right: 0,
+    top: -2,
+    bottom: 0,
+    borderWidth: 0.5,
+  },
+} as const;
+const HOME_CARD_TOP_CORNERS = ["topLeft", "topRight"] satisfies Array<
+  "topLeft" | "topRight" | "bottomLeft" | "bottomRight"
+>;
+const HOME_CARD_BOTTOM_CORNERS = ["bottomLeft", "bottomRight"] satisfies Array<
+  "topLeft" | "topRight" | "bottomLeft" | "bottomRight"
+>;
+const HOME_CARD_OUTER_LAYOUTS = {
+  screen: {
+    tight: { paddingLeft: 14, paddingRight: 14, paddingBottom: 0 },
+    gap: { paddingLeft: 14, paddingRight: 14, paddingBottom: 10 },
+  },
+  sidebar: {
+    tight: { paddingLeft: 8, paddingRight: 8, paddingBottom: 0 },
+    gap: { paddingLeft: 8, paddingRight: 8, paddingBottom: 10 },
+  },
+} as const;
+
+/** Shared inset grouped card slice for boring-mode project headers, thread rows, and more rows. */
+export function HomeCardShell(props: {
+  readonly card: HomeCardPlacement;
+  readonly sidebarPane?: boolean;
+  readonly children: ReactNode;
+}) {
+  const theme = useTheme();
+  const { card } = props;
+  const sidebarPane = props.sidebarPane === true;
+  const hasBottomGap = card.role === "solo" || card.role === "bottom";
+  const radius = card.collapsedCluster ? 18 : 20;
+  const outerLayout = sidebarPane
+    ? hasBottomGap
+      ? HOME_CARD_OUTER_LAYOUTS.sidebar.gap
+      : HOME_CARD_OUTER_LAYOUTS.sidebar.tight
+    : hasBottomGap
+      ? HOME_CARD_OUTER_LAYOUTS.screen.gap
+      : HOME_CARD_OUTER_LAYOUTS.screen.tight;
+  const maskedCorners =
+    card.role === "top"
+      ? HOME_CARD_TOP_CORNERS
+      : card.role === "bottom"
+        ? HOME_CARD_BOTTOM_CORNERS
+        : undefined;
+  const cardCornerRadius = card.role === "middle" ? 0 : radius;
+  const dividerLeft =
+    card.dividerBefore === null ? null : HOME_CARD_DIVIDER_LEFT[card.dividerBefore];
+  return (
+    <View layout={outerLayout}>
+      <View
+        layout={
+          card.role === "solo" ? { overflow: "hidden", borderWidth: 0.5 } : HOME_CARD_CLIP_LAYOUT
+        }
+        style={{
+          background: theme.groupedCard,
+          cornerRadius: cardCornerRadius,
+          ...(maskedCorners === undefined ? {} : { maskedCorners }),
+          ...(card.role === "solo" ? { borderColor: theme.borderSubtle } : {}),
+        }}
+      >
+        {props.children}
+        {card.role === "solo" ? null : (
+          <View
+            isUserInteractionEnabled={false}
+            layout={HOME_CARD_BORDER_LAYOUT[card.role]}
+            style={{
+              borderColor: theme.borderSubtle,
+              cornerRadius: cardCornerRadius,
+              ...(maskedCorners === undefined ? {} : { maskedCorners }),
+            }}
+          />
+        )}
+        {dividerLeft === null ? null : (
+          <View
+            isUserInteractionEnabled={false}
+            layout={{
+              position: "absolute",
+              top: 0,
+              left: dividerLeft,
+              right: 14,
+              height: 0.5,
+            }}
+            style={{ background: theme.borderSubtle }}
+          />
+        )}
+      </View>
+    </View>
+  );
+}
+
+const QUICK_FILTER_OPTIONS = [
+  { key: "all", label: msg({ context: "home thread filter, all threads" })`All` },
+  {
+    key: "working",
+    label: msg({ context: "home thread filter, running threads" })`Running`,
+    dot: "working",
+  },
+  {
+    key: "waiting",
+    label: msg({ context: "home thread filter, waiting threads" })`Waiting`,
+    dot: "waiting",
+  },
+  {
+    key: "recent",
+    label: msg({ context: "home thread filter, recent threads" })`Recent`,
+    dot: "recent",
+  },
+] as const;
+const QUICK_FILTER_HIT = Platform.OS === "android" ? 48 : 44;
+const QUICK_FILTER_CIRCLE = 28;
+const QUICK_FILTER_ROW_LAYOUT = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  minHeight: QUICK_FILTER_HIT,
+  paddingTop: 2,
+  paddingBottom: 2,
+};
+const QUICK_FILTER_SCROLL_LAYOUT = {
+  flex: 1,
+  flexDirection: "row" as const,
+  height: QUICK_FILTER_HIT,
+};
+const QUICK_FILTER_PILL_LAYOUT = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  gap: 5,
+  minHeight: 30,
+  paddingLeft: 10,
+  paddingRight: 10,
+  borderWidth: 0.5,
+};
+const QUICK_FILTER_DOT_HALO_LAYOUT = {
+  width: 10,
+  height: 10,
+  alignItems: "center" as const,
+  justifyContent: "center" as const,
+};
+const QUICK_FILTER_DOT_LAYOUT = { width: 6, height: 6 };
+const QUICK_FILTER_COLLAPSE_HIT_LAYOUT = {
+  width: QUICK_FILTER_HIT,
+  height: QUICK_FILTER_HIT,
+  alignItems: "center" as const,
+  justifyContent: "center" as const,
+};
+const QUICK_FILTER_COLLAPSE_CIRCLE_LAYOUT = {
+  width: QUICK_FILTER_CIRCLE,
+  height: QUICK_FILTER_CIRCLE,
+  alignItems: "center" as const,
+  justifyContent: "center" as const,
+  borderWidth: 0.5,
+};
+
+function quickFilterDotColor(theme: Theme, dot: "working" | "waiting" | "recent") {
+  if (dot === "working") return theme.working;
+  if (dot === "waiting") return theme.warningForeground;
+  return theme.online;
+}
+
+/** Scrollable four-state filter strip with a fixed collapse/expand-all button. */
+export function QuickFiltersRow(props: {
+  readonly filter: HomeThreadFilter;
+  readonly counts: HomeThreadCounts;
+  readonly allCollapsed: boolean;
+  readonly hasFolders: boolean;
+  readonly sidebarPane?: boolean;
+  readonly onSelectFilter: (filter: HomeThreadFilter) => void;
+  readonly onToggleCollapseAll: () => void;
+}) {
+  const theme = useTheme();
+  const m = useMessages();
+  const sidebarPane = props.sidebarPane === true;
+  const gutter = sidebarPane ? 8 : 14;
+  const hitPad = (QUICK_FILTER_HIT - QUICK_FILTER_CIRCLE) / 2;
+  const collapseMarginRight = Math.max(0, gutter - hitPad);
+  const collapseLabel = props.allCollapsed
+    ? m(msg("Expand all projects"))
+    : m(msg("Collapse all projects"));
+  return (
+    <View layout={QUICK_FILTER_ROW_LAYOUT}>
+      <ScrollView showsHorizontalScrollIndicator={false} layout={QUICK_FILTER_SCROLL_LAYOUT}>
+        <ScrollViewContent
+          layout={{
+            flexDirection: "row",
+            alignItems: "center",
+            minHeight: QUICK_FILTER_HIT,
+            gap: 6,
+            paddingLeft: gutter,
+            paddingRight: 4,
+          }}
+        >
+          {QUICK_FILTER_OPTIONS.map((option) => {
+            const active = props.filter === option.key;
+            const dotColor = "dot" in option ? quickFilterDotColor(theme, option.dot) : null;
+            return (
+              <Pressable
+                key={option.key}
+                onPress={() => props.onSelectFilter(option.key)}
+                layout={QUICK_FILTER_PILL_LAYOUT}
+                style={{
+                  background: active ? theme.foreground : theme.groupedCard,
+                  borderColor: active ? theme.foreground : theme.borderSubtle,
+                  cornerRadius: 15,
+                }}
+              >
+                {dotColor === null ? null : (
+                  <View
+                    layout={QUICK_FILTER_DOT_HALO_LAYOUT}
+                    style={{
+                      background: colorWithAlpha(dotColor, active ? 0.28 : 0.16),
+                      cornerRadius: 5,
+                    }}
+                  >
+                    <View
+                      layout={QUICK_FILTER_DOT_LAYOUT}
+                      style={{ background: dotColor, cornerRadius: 3 }}
+                    />
+                  </View>
+                )}
+                <Text
+                  fontSize={12}
+                  fontWeight="medium"
+                  color={active ? theme.groupedCard : theme.secondary}
+                  numberOfLines={1}
+                  iosRenderer="core-text"
+                >
+                  {m(option.label)}
+                </Text>
+                <Text
+                  fontSize={11}
+                  color={active ? colorWithAlpha(theme.groupedCard, 0.72) : theme.tertiary}
+                  numberOfLines={1}
+                  iosRenderer="core-text"
+                >
+                  {String(props.counts[option.key])}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </ScrollViewContent>
+      </ScrollView>
+      <View layout={{ marginRight: collapseMarginRight }}>
+        <Pressable
+          onPress={() => {
+            if (props.hasFolders) props.onToggleCollapseAll();
+          }}
+          isUserInteractionEnabled={props.hasFolders}
+          accessibilityTitle={collapseLabel}
+          layout={QUICK_FILTER_COLLAPSE_HIT_LAYOUT}
+        >
+          <View
+            layout={QUICK_FILTER_COLLAPSE_CIRCLE_LAYOUT}
+            style={{
+              background: theme.groupedCard,
+              borderColor: theme.borderSubtle,
+              cornerRadius: QUICK_FILTER_CIRCLE / 2,
+              opacity: props.hasFolders ? 1 : 0.4,
+            }}
+          >
+            <Icon name="chevron.up.chevron.down" size={13} color={theme.secondary} />
+          </View>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const FOLDER_CARD_HEADER_LAYOUT = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  paddingLeft: 14,
+  paddingRight: 8,
+};
+const FOLDER_CARD_PRESSABLE_LAYOUT = {
+  flex: 1,
+  minHeight: 48,
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  gap: 10,
+  paddingRight: 6,
+};
+const FOLDER_CARD_TITLE_ROW_LAYOUT = {
+  flex: 1,
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  gap: 6,
+};
+const FOLDER_ENV_PILL_LAYOUT = {
+  paddingLeft: 6,
+  paddingRight: 6,
+  paddingTop: 2,
+  paddingBottom: 2,
+  flexShrink: 0,
+};
+const FOLDER_DOT_HALO_LAYOUT = {
+  width: 11,
+  height: 11,
+  alignItems: "center" as const,
+  justifyContent: "center" as const,
+};
+const FOLDER_DOT_INNER_LAYOUT = { width: 6, height: 6 };
+const FOLDER_COUNT_LAYOUT = { minWidth: 20 };
+
 export function ProjectFolderHeader(props: {
   readonly scope: HomeProjectScope;
   readonly collapsed: boolean;
   readonly hiddenCount: number;
+  readonly totalCount?: number;
   readonly dot: ProjectFolderDot | null;
+  readonly environmentLabel?: string | null;
+  readonly card?: HomeCardPlacement;
   readonly onToggle: () => void;
   readonly onNewThread?: (() => void) | undefined;
   readonly sidebarPane?: boolean;
@@ -435,28 +774,52 @@ export function ProjectFolderHeader(props: {
   const m = useMessages();
   const project = props.scope.representative;
   const sidebarPane = props.sidebarPane === true;
-  const titleColor = sidebarPane ? theme.drawerForeground : theme.foreground;
-  const mutedColor = sidebarPane ? theme.drawerForegroundMuted : theme.muted;
-  return (
+  const inCard = props.card !== undefined;
+  const titleColor = inCard
+    ? theme.foreground
+    : sidebarPane
+      ? theme.drawerForeground
+      : theme.foreground;
+  const mutedColor = inCard
+    ? theme.tertiary
+    : sidebarPane
+      ? theme.drawerForegroundMuted
+      : theme.muted;
+  const dotColor = props.dot === null ? null : FOLDER_DOT_COLOR[props.dot](theme);
+  const displayCount =
+    inCard && props.totalCount !== undefined
+      ? props.totalCount
+      : props.collapsed && props.hiddenCount > 0
+        ? props.hiddenCount
+        : null;
+  const header = (
     <View
-      layout={{
-        flexDirection: "row",
-        alignItems: "center",
-        marginTop: 8,
-        paddingLeft: sidebarPane ? SIDEBAR_EDGE_INSET : 20,
-        paddingRight: sidebarPane ? 10 : 12,
-      }}
+      layout={
+        inCard
+          ? FOLDER_CARD_HEADER_LAYOUT
+          : {
+              flexDirection: "row",
+              alignItems: "center",
+              marginTop: 8,
+              paddingLeft: sidebarPane ? SIDEBAR_EDGE_INSET : 20,
+              paddingRight: sidebarPane ? 10 : 12,
+            }
+      }
     >
       <Pressable
         onPress={props.onToggle}
-        layout={{
-          flex: 1,
-          minHeight: 40,
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-          paddingRight: 8,
-        }}
+        layout={
+          inCard
+            ? FOLDER_CARD_PRESSABLE_LAYOUT
+            : {
+                flex: 1,
+                minHeight: 40,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                paddingRight: 8,
+              }
+        }
       >
         <ProjectFavicon
           environmentId={project.environmentId}
@@ -464,28 +827,64 @@ export function ProjectFolderHeader(props: {
           workspaceRoot={project.workspaceRoot}
           faviconPath={project.faviconPath}
           projectIcon={project.projectIcon}
-          size={20}
+          size={inCard ? 24 : 20}
           fallbackProjects={groupIconFallbacks(props.scope.projects, project)}
         />
-        <Text
-          fontSize={16}
-          fontWeight="medium"
-          color={titleColor}
-          numberOfLines={1}
-          iosRenderer="label"
-          layout={{ flex: 1 }}
-        >
-          {props.scope.title}
-        </Text>
-        {props.dot !== null ? (
-          <View
-            layout={{ width: 6, height: 6 }}
-            style={{ background: FOLDER_DOT_COLOR[props.dot](theme), cornerRadius: 3 }}
-          />
+        <View layout={FOLDER_CARD_TITLE_ROW_LAYOUT}>
+          <Text
+            fontSize={inCard ? 15 : 16}
+            fontWeight={inCard ? "semibold" : "medium"}
+            color={titleColor}
+            numberOfLines={1}
+            iosRenderer="label"
+            layout={{ flexShrink: 1 }}
+          >
+            {props.scope.title}
+          </Text>
+          {props.environmentLabel ? (
+            <View
+              layout={FOLDER_ENV_PILL_LAYOUT}
+              style={{ background: theme.subtle, cornerRadius: 6 }}
+            >
+              <Text
+                fontSize={11}
+                fontWeight="medium"
+                color={theme.tertiary}
+                numberOfLines={1}
+                iosRenderer="core-text"
+              >
+                {props.environmentLabel}
+              </Text>
+            </View>
+          ) : null}
+        </View>
+        {dotColor !== null ? (
+          inCard ? (
+            <View
+              layout={FOLDER_DOT_HALO_LAYOUT}
+              style={{ background: colorWithAlpha(dotColor, 0.16), cornerRadius: 5.5 }}
+            >
+              <View
+                layout={FOLDER_DOT_INNER_LAYOUT}
+                style={{ background: dotColor, cornerRadius: 3 }}
+              />
+            </View>
+          ) : (
+            <View
+              layout={FOLDER_DOT_INNER_LAYOUT}
+              style={{ background: dotColor, cornerRadius: 3 }}
+            />
+          )
         ) : null}
-        {props.collapsed && props.hiddenCount > 0 ? (
-          <Text fontSize={12} color={mutedColor}>
-            {String(props.hiddenCount)}
+        {displayCount !== null ? (
+          <Text
+            fontSize={12}
+            fontWeight="medium"
+            color={mutedColor}
+            textAlign="center"
+            layout={inCard ? FOLDER_COUNT_LAYOUT : undefined}
+          >
+            {String(displayCount)}
           </Text>
         ) : null}
       </Pressable>
@@ -493,7 +892,12 @@ export function ProjectFolderHeader(props: {
         <Pressable
           onPress={props.onNewThread}
           accessibilityTitle={m(msg`New thread in ${{ project: props.scope.title }}`)}
-          layout={{ width: 32, height: 40, alignItems: "center", justifyContent: "center" }}
+          layout={{
+            width: 32,
+            height: inCard ? 48 : 40,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
         >
           <Icon name="plus" size={14} color={mutedColor} />
         </Pressable>
@@ -505,7 +909,12 @@ export function ProjectFolderHeader(props: {
             ? m(msg`Open ${{ title: props.scope.title }}`)
             : m(msg`Close ${{ title: props.scope.title }}`)
         }
-        layout={{ width: 28, height: 40, alignItems: "center", justifyContent: "center" }}
+        layout={{
+          width: 28,
+          height: inCard ? 48 : 40,
+          alignItems: "center",
+          justifyContent: "center",
+        }}
       >
         <Icon
           name={props.collapsed ? "chevron.right" : "chevron.down"}
@@ -515,32 +924,59 @@ export function ProjectFolderHeader(props: {
       </Pressable>
     </View>
   );
+  return props.card === undefined ? (
+    header
+  ) : (
+    <HomeCardShell card={props.card} sidebarPane={sidebarPane}>
+      {header}
+    </HomeCardShell>
+  );
 }
+
+const FOLDER_CARD_MORE_LAYOUT = {
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  gap: 6,
+  minHeight: 40,
+  paddingLeft: 34,
+  paddingRight: 14,
+};
 
 export function ProjectFolderMoreRow(props: {
   readonly hiddenCount: number;
+  readonly card?: HomeCardPlacement;
   readonly onPress: () => void;
   readonly sidebarPane?: boolean;
 }) {
   const theme = useTheme();
   const m = useMessages();
   const sidebarPane = props.sidebarPane === true;
-  const color = sidebarPane ? theme.drawerForegroundMuted : theme.muted;
+  const inCard = props.card !== undefined;
+  const color = inCard ? theme.tertiary : sidebarPane ? theme.drawerForegroundMuted : theme.muted;
   const count = props.hiddenCount;
-  return (
+  const row = (
     <Pressable
       onPress={props.onPress}
-      layout={{
-        flexDirection: "row",
-        alignItems: "center",
-        gap: 8,
-        minHeight: 36,
-        paddingLeft: sidebarPane ? SIDEBAR_EDGE_INSET + 28 : 48,
-        paddingRight: sidebarPane ? SIDEBAR_EDGE_INSET : 20,
-      }}
+      layout={
+        inCard
+          ? FOLDER_CARD_MORE_LAYOUT
+          : {
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 8,
+              minHeight: 36,
+              paddingLeft: sidebarPane ? SIDEBAR_EDGE_INSET + 28 : 48,
+              paddingRight: sidebarPane ? SIDEBAR_EDGE_INSET : 20,
+            }
+      }
     >
       <Icon name={count === 0 ? "chevron.up" : "chevron.down"} size={13} color={color} />
-      <Text fontSize={14} color={color} layout={{ flex: 1 }}>
+      <Text
+        fontSize={inCard ? 13 : 14}
+        fontWeight={inCard ? "medium" : "regular"}
+        color={color}
+        layout={{ flex: 1 }}
+      >
         {count > 0
           ? m(
               msg`${plural({ count }, { one: part`Show ${{ count }} more`, other: part`Show ${{ count }} more` })}`,
@@ -548,6 +984,13 @@ export function ProjectFolderMoreRow(props: {
           : m(msg("Show less"))}
       </Text>
     </Pressable>
+  );
+  return props.card === undefined ? (
+    row
+  ) : (
+    <HomeCardShell card={props.card} sidebarPane={sidebarPane}>
+      {row}
+    </HomeCardShell>
   );
 }
 
@@ -592,23 +1035,46 @@ export function ShowMoreRow(props: {
 }
 
 /** apps/mobile's EmptyState card, under the filters when the list has nothing to show. */
-export function ListEmptyCard(props: { readonly title: string; readonly detail: string }) {
+export function ListEmptyCard(props: {
+  readonly title: string;
+  readonly detail: string;
+  readonly grouped?: boolean;
+  readonly sidebarPane?: boolean;
+}) {
   const theme = useTheme();
+  const grouped = props.grouped === true;
+  const gutter = props.sidebarPane === true ? 8 : 14;
   return (
-    <View layout={{ paddingLeft: 16, paddingRight: 16, paddingTop: 8 }}>
+    <View
+      layout={{
+        paddingLeft: grouped ? gutter : 16,
+        paddingRight: grouped ? gutter : 16,
+        paddingTop: 8,
+      }}
+    >
       <View
-        layout={{ padding: 20 }}
-        style={{ background: theme.card, borderColor: theme.border, cornerRadius: 22 }}
+        layout={grouped ? { padding: 24, borderWidth: 0.5, alignItems: "center" } : { padding: 20 }}
+        style={{
+          background: grouped ? theme.groupedCard : theme.card,
+          borderColor: grouped ? theme.borderSubtle : theme.border,
+          cornerRadius: grouped ? 20 : 22,
+        }}
       >
-        <Text fontSize={18} fontWeight="bold" color={theme.foreground}>
+        <Text
+          fontSize={grouped ? 15 : 18}
+          fontWeight={grouped ? "semibold" : "bold"}
+          color={theme.foreground}
+          textAlign={grouped ? "center" : undefined}
+        >
           {props.title}
         </Text>
         <Text
-          fontSize={14}
-          lineHeight={22}
-          color={theme.muted}
+          fontSize={grouped ? 13 : 14}
+          lineHeight={grouped ? 19 : 22}
+          color={grouped ? theme.tertiary : theme.muted}
+          textAlign={grouped ? "center" : undefined}
           numberOfLines={0}
-          layout={{ marginTop: 8 }}
+          layout={{ marginTop: grouped ? 4 : 8 }}
         >
           {props.detail}
         </Text>
@@ -625,6 +1091,7 @@ export function HomeEmptyState(props: {
   readonly loading?: boolean;
   readonly action?: { readonly label: string; readonly onPress: () => void };
   readonly sidebarPane?: boolean;
+  readonly background?: string;
 }) {
   const theme = useTheme();
   const insets = useSafeArea("top", "left", "right");
@@ -640,7 +1107,9 @@ export function HomeEmptyState(props: {
         paddingLeft: insets.left + 32,
         paddingRight: insets.right + 32,
       }}
-      style={{ background: props.sidebarPane === true ? theme.drawer : theme.screen }}
+      style={{
+        background: props.background ?? (props.sidebarPane === true ? theme.drawer : theme.screen),
+      }}
     >
       <View layout={{ alignSelf: "stretch", maxWidth: 430, alignItems: "center", padding: 32 }}>
         <Text

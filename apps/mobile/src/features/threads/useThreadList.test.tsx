@@ -6,6 +6,7 @@ import { presentThreadShell } from "@t3tools/client-runtime/state/shell";
 import * as DateTime from "effect/DateTime";
 import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import type { ServerConfig } from "@t3tools/contracts/server";
+import * as AsyncResult from "effect/reactivity/AsyncResult";
 import * as Atom from "effect/reactivity/Atom";
 import * as AtomRegistry from "effect/reactivity/AtomRegistry";
 import { expect, it, vi } from "vite-plus/test";
@@ -19,7 +20,26 @@ import {
   threadListRowsAreEqual,
 } from "@t3tools/client-runtime/state/thread-list";
 import { isSimpleActiveInsertion } from "./thread-list-scroll-anchor";
-import { useThreadList, useThreadListSnoozePresets } from "./useThreadList";
+import { useThreadListShelfPreferences } from "./use-thread-list-shelf-preferences";
+import {
+  useThreadList,
+  useThreadListProjectFolders,
+  useThreadListSnoozePresets,
+} from "./useThreadList";
+
+const preferenceMocks = vi.hoisted(() => ({
+  atom: undefined as unknown,
+  save: vi.fn(),
+}));
+vi.mock("../../state/preferences", () => ({
+  get mobilePreferencesAtom() {
+    return preferenceMocks.atom;
+  },
+  saveMobilePreferences: Symbol("saveMobilePreferences"),
+}));
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: () => preferenceMocks.save,
+}));
 
 vi.mock("../../state/threads", () => ({
   olderSettledThreads: { shelfAtom: vi.fn() },
@@ -736,4 +756,119 @@ it("anchors a scrolled thread list only when new active chats are inserted", () 
     isSimpleActiveInsertion(base, list([pinned, row("p2", "card", true), a1, a2, settled])),
   ).toBe(false);
   expect(isSimpleActiveInsertion(base, list([pinned, row("n1"), a2, a1, settled]))).toBe(false);
+});
+
+it("toggles all visible project folders twice in one frame using the latest optimistic state while keeping hidden keys", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  let currentPreferences: {
+    readonly boringSidebarEnabled?: boolean;
+    readonly threadListCollapsedProjectFolders?: readonly string[];
+  } = {
+    boringSidebarEnabled: true,
+    threadListCollapsedProjectFolders: ["hidden"],
+  };
+  const writes: Array<readonly string[]> = [];
+  preferenceMocks.atom = Atom.make(AsyncResult.success(currentPreferences));
+  preferenceMocks.save.mockImplementation(
+    (update: {
+      readonly transform: (
+        current: typeof currentPreferences,
+      ) => Partial<typeof currentPreferences>;
+    }) => {
+      const patch = update.transform(currentPreferences);
+      currentPreferences = { ...currentPreferences, ...patch };
+      writes.push(patch.threadListCollapsedProjectFolders ?? []);
+    },
+  );
+  const registry = AtomRegistry.make();
+  using _registry = { [Symbol.dispose]: () => registry.dispose() };
+
+  let latest:
+    | {
+        readonly toggleAllFolders: ReturnType<
+          typeof useThreadListProjectFolders
+        >["toggleAllFolders"];
+        readonly setCollapsedProjectFolders: ReturnType<
+          typeof useThreadListShelfPreferences
+        >["setCollapsedProjectFolders"];
+      }
+    | undefined;
+  function Probe() {
+    const shelf = useThreadListShelfPreferences();
+    const folders = useThreadListProjectFolders({
+      enabled: true,
+      projectScopes: [],
+      threads: [],
+      filterScope: null,
+      collapsedKeys: shelf.collapsedProjectFolderKeys,
+      selectedThreadKey: null,
+    });
+    useLayoutEffect(() => {
+      latest = {
+        toggleAllFolders: folders.toggleAllFolders,
+        setCollapsedProjectFolders: shelf.setCollapsedProjectFolders,
+      };
+    });
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () =>
+    root.render(
+      <RegistryContext value={registry}>
+        <Probe />
+      </RegistryContext>,
+    ),
+  );
+
+  // Both calls run before a re-render, so the closure still holds ["hidden"].
+  await act(async () => {
+    latest!.toggleAllFolders(["visible"], latest!.setCollapsedProjectFolders);
+    latest!.toggleAllFolders(["visible"], latest!.setCollapsedProjectFolders);
+  });
+
+  expect(writes).toEqual([["hidden", "visible"], ["hidden"]]);
+  expect(currentPreferences.threadListCollapsedProjectFolders).toEqual(["hidden"]);
+});
+
+it("routes a previously captured toggleFolder callback to temporaryCollapsedKeys after switching to a filtered view", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  using _globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+  let latest: ReturnType<typeof useThreadListProjectFolders> | undefined;
+  function Probe() {
+    const result = useThreadListProjectFolders({
+      enabled: true,
+      projectScopes: [],
+      threads: [],
+      filterScope: null,
+      collapsedKeys: new Set(),
+      selectedThreadKey: null,
+    });
+    useLayoutEffect(() => {
+      latest = result;
+    });
+    return null;
+  }
+
+  const root = createRoot(document.createElement("div"));
+  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+  await act(async () => root.render(<Probe />));
+
+  const capturedToggleFolder = latest!.toggleFolder;
+  const persistToggle = vi.fn();
+
+  await act(async () => {
+    latest!.setHomeFilter("working");
+  });
+  expect(latest!.autoExpand).toBe(true);
+  expect(latest!.toggleFolder).toBe(capturedToggleFolder);
+
+  await act(async () => {
+    capturedToggleFolder("project-a", persistToggle);
+  });
+
+  expect(persistToggle).not.toHaveBeenCalled();
+  expect(latest!.projectFolders?.temporaryCollapsedKeys?.has("project-a")).toBe(true);
 });

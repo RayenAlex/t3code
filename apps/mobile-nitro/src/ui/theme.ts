@@ -7,6 +7,7 @@ import {
   getMobileThemeVariables,
   type MobileThemeAppearance,
   type MobileThemeVariables,
+  themeAccentWithContrast,
   themeColorWithAlpha,
   themeColorWithContrast,
 } from "@t3tools/shared/mobileTheme";
@@ -391,6 +392,58 @@ function androidMenuColors(v: MobileThemeVariables) {
   };
 }
 
+/** Liquid glass dock colors for Android's floating bottom capsule and detached compose orb. */
+function androidGlassDockColors(v: MobileThemeVariables, appearance: MobileThemeAppearance) {
+  const primary = v["--color-primary"];
+  const primaryText = v["--color-primary-text"];
+  const docked = androidDockedNavColors(v);
+  if (appearance === "dark") {
+    return {
+      glassBarTop: themeColorWithAlpha("#2c2f3a", 0.82),
+      glassBarMid: themeColorWithAlpha("#181a21", 0.76),
+      glassBarBottom: themeColorWithAlpha("#20232c", 0.84),
+      glassBarBorder: themeColorWithAlpha("#ffffff", 0.22),
+      glassBarRing: themeColorWithAlpha("#000000", 0.58),
+      glassLensTop: themeColorWithAlpha(primary, 0.26),
+      glassLensBottom: themeColorWithAlpha(primary, 0.12),
+      glassLensBorder: themeColorWithAlpha("#ffffff", 0.22),
+      glassOrbTop: themeColorWithAlpha(primary, 0.34),
+      glassOrbBottom: themeColorWithAlpha(
+        flattenThemeColor(themeColorWithAlpha(primary, 0.36), "#1e293b"),
+        0.82,
+      ),
+      glassOrbIcon: primaryText,
+      glassSelected: primaryText,
+      glassSelectedIcon: primaryText,
+      glassUnselected: docked.unselectedColor,
+      glassUnselectedIcon: docked.unselectedColor,
+    };
+  }
+  const lightLensSurface = flattenThemeColor(themeColorWithAlpha(primary, 0.08), "#ffffff");
+  const brightAccent = themeAccentWithContrast(primary, ["#000000"], 5.8);
+  const brightSelectedLabel = themeColorWithContrast(brightAccent, lightLensSurface, 4.5);
+  return {
+    glassBarTop: themeColorWithAlpha("#ffffff", 0.92),
+    glassBarMid: themeColorWithAlpha("#fafcff", 0.8),
+    glassBarBottom: themeColorWithAlpha("#ffffff", 0.9),
+    glassBarBorder: themeColorWithAlpha("#ffffff", 0.98),
+    glassBarRing: themeColorWithAlpha("#0f172a", 0.06),
+    glassLensTop: themeColorWithAlpha("#ffffff", 0.98),
+    glassLensBottom: themeColorWithAlpha(lightLensSurface, 0.94),
+    glassLensBorder: themeColorWithAlpha(brightAccent, 0.18),
+    glassOrbTop: themeColorWithAlpha("#ffffff", 0.95),
+    glassOrbBottom: themeColorWithAlpha(
+      flattenThemeColor(themeColorWithAlpha(brightAccent, 0.12), "#f0f7ff"),
+      0.92,
+    ),
+    glassOrbIcon: brightAccent,
+    glassSelected: brightSelectedLabel,
+    glassSelectedIcon: brightAccent,
+    glassUnselected: "#647084",
+    glassUnselectedIcon: "#748196",
+  };
+}
+
 /** Encodes Android native chrome & navigation colors matching apps/mobile's exact contrast math. */
 export function buildAndroidChromeConfigJson(input: {
   readonly theme: Theme;
@@ -428,6 +481,7 @@ export function buildAndroidChromeConfigJson(input: {
     searchCursor: flattenThemeColor(v["--color-primary-text"], screen),
     prominentAction: v["--color-prominent-action"],
     prominentActionFg: v["--color-prominent-action-foreground"],
+    ...androidGlassDockColors(v, theme.appearance),
     ...androidMenuColors(v),
     uiFont: input.uiFont ?? "",
     uiFontMedium: input.uiFontMedium ?? "",

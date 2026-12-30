@@ -102,6 +102,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
     mainHandler.post {
       runCatching { AndroidHost.activity }.getOrNull()?.let { activity ->
         styleTabBar(activity)
+        AndroidGlassDock.attach(activity)
         AndroidHitchMonitor.attach(activity)
       }
     }
@@ -110,6 +111,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
   override fun onActivityAttached(activity: FragmentActivity) {
     mainHandler.post {
       styleTabBar(activity)
+      AndroidGlassDock.attach(activity)
       AndroidHitchMonitor.attach(activity)
       // A recreated Activity holds the camera's result under the same key until it is re-registered.
       pendingCapture?.let { registerCapture(activity, it) }
@@ -117,6 +119,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
   }
 
   override fun onActivityDetached() {
+    AndroidGlassDock.detach()
     AndroidHitchMonitor.detach()
   }
   override fun dismiss() {
@@ -1048,6 +1051,19 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       dragX = it
       place()
     }
+    val glassDock = AndroidGlassDock.activeDockView()
+    if (glassDock != null) {
+      snackbar.anchorView = glassDock
+      snackbar.animationMode = Snackbar.ANIMATION_MODE_SLIDE
+      (view.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
+        val gap = (8 * density).toInt()
+        if (it.bottomMargin < gap) {
+          it.bottomMargin = gap
+          view.layoutParams = it
+        }
+      }
+      return
+    }
     val bar = AndroidNavigationChrome.bottomBar?.get()?.takeIf { it.isShown } ?: return
     snackbar.anchorView = bar
     snackbar.animationMode = Snackbar.ANIMATION_MODE_SLIDE
@@ -1486,7 +1502,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       ViewCompat.getRootWindowInsets(decor)?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
     var top = nav + dp(72)
     val at = IntArray(2)
-    for (chrome in listOfNotNull(AndroidNavigationChrome.bottomBar?.get(), AndroidNavigationChrome.composeFab?.get())) {
+    for (chrome in listOfNotNull(AndroidGlassDock.activeDockView(), AndroidNavigationChrome.bottomBar?.get(), AndroidNavigationChrome.composeFab?.get())) {
       if (!chrome.isShown) continue
       chrome.getLocationInWindow(at)
       top = max(top, decor.height - at[1])
@@ -1599,6 +1615,7 @@ class HybridT3UIKit : HybridT3UIKitSpec(), ActivityAttachment {
       json.optString(key).takeIf { it.isNotEmpty() }?.let(HybridComposerEditorView::parseColor)
     val json = runCatching { JSONObject(config) }.getOrNull() ?: return
     T3MenuStyle.update(json)
+    AndroidGlassDock.updateConfig(json)
     val text = color(json, "inputText") ?: return
     val placeholder = color(json, "inputPlaceholder") ?: return
     confirmColors = color(json, "prominentAction")?.let { bg ->

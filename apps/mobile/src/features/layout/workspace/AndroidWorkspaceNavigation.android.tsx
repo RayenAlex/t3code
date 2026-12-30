@@ -56,10 +56,20 @@ interface NativeNavigationProps extends ViewProps {
   readonly headerHeight: number;
   readonly containerColor: number;
   readonly selectedColor: number;
+  readonly selectedIconColor?: number;
   readonly indicatorColor: number;
   readonly unselectedColor: number;
+  readonly unselectedIconColor?: number;
   readonly actionColor: number;
   readonly actionContentColor: number;
+  readonly glassSurfaceTop: number;
+  readonly glassSurfaceMiddle: number;
+  readonly glassSurfaceBottom: number;
+  readonly glassHighlightColor: number;
+  readonly glassBorderColor: number;
+  readonly glassLensTop: number;
+  readonly glassLensBottom: number;
+  readonly glassLensBorderColor: number;
   readonly onTabSelected: (
     event: NativeSyntheticEvent<{ readonly tab: AndroidWorkspaceNavigationTab }>,
   ) => void;
@@ -108,7 +118,7 @@ export function AndroidWorkspaceNavigation(props: {
   const rail = Boolean(props.rail);
   const floating = !rail && Boolean(props.floating);
   const tabs = [...visibleNavigationTabs(order, hidden, rail ? 5 : 4), "settings" as const];
-  const { containerColor, indicatorColor, selectedColor, unselectedColor } =
+  const { containerColor, indicatorColor, selectedColor, unselectedColor, floatingGlass } =
     androidWorkspaceNavigationColors(colors, rail, floating);
   const selectedTab = selectedNavigationTab(
     order,
@@ -130,7 +140,7 @@ export function AndroidWorkspaceNavigation(props: {
         rail
           ? { flex: 1 }
           : floating
-            ? undefined
+            ? { overflow: "visible" }
             : { backgroundColor: containerColor, paddingBottom: insets.bottom }
       }
     >
@@ -150,10 +160,22 @@ export function AndroidWorkspaceNavigation(props: {
         headerHeight={toolbar.height}
         containerColor={nativeColor(containerColor)}
         selectedColor={nativeColor(selectedColor)}
+        selectedIconColor={nativeColor(floating ? floatingGlass.selectedIconColor : selectedColor)}
         indicatorColor={nativeColor(indicatorColor)}
         unselectedColor={nativeColor(unselectedColor)}
+        unselectedIconColor={nativeColor(
+          floating ? floatingGlass.unselectedIconColor : unselectedColor,
+        )}
         actionColor={nativeColor(colors["--color-primary"])}
         actionContentColor={nativeColor(colors["--color-primary-foreground"])}
+        glassSurfaceTop={nativeColor(floatingGlass.surfaceTop)}
+        glassSurfaceMiddle={nativeColor(floatingGlass.surfaceMiddle)}
+        glassSurfaceBottom={nativeColor(floatingGlass.surfaceBottom)}
+        glassHighlightColor={nativeColor(floatingGlass.highlightColor)}
+        glassBorderColor={nativeColor(floatingGlass.borderColor)}
+        glassLensTop={nativeColor(floatingGlass.lensTop)}
+        glassLensBottom={nativeColor(floatingGlass.lensBottom)}
+        glassLensBorderColor={nativeColor(floatingGlass.lensBorderColor)}
         onTabSelected={(event) => {
           Keyboard.dismiss();
           const tab = event.nativeEvent.tab;
@@ -214,6 +236,7 @@ export function FloatingWorkspaceTabs(props: {
         right: 0,
         bottom: insets.bottom + FLOATING_TABS.bottom - FLOATING_TABS.shadow,
         alignItems: "flex-start",
+        overflow: "visible",
       }}
     >
       <AndroidWorkspaceNavigation {...props} floating />

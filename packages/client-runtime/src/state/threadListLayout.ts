@@ -477,6 +477,31 @@ export function getThreadListOrderedSection(input: {
 
 export type ThreadListVariant = "card" | "slim" | "folder";
 export type ProjectFolderDot = "attention" | "failed" | "unread" | "working";
+export type HomeThreadFilter = "all" | "working" | "waiting" | "recent";
+export type HomeThreadTone = "working" | "waiting" | null;
+export type HomeThreadCounts = Readonly<Record<HomeThreadFilter, number>>;
+export type HomeCardRole = "solo" | "top" | "middle" | "bottom";
+export type HomeCardDivider = "project" | "firstThread" | "thread" | "more" | null;
+
+export interface HomeThreadActivity {
+  readonly tone: HomeThreadTone;
+  readonly recent: boolean;
+  readonly waitingSinceMs: number | null;
+}
+
+export interface HomeCardPlacement {
+  readonly role: HomeCardRole;
+  readonly dividerBefore: HomeCardDivider;
+  readonly collapsedCluster: boolean;
+}
+
+export interface HomeFolderCardPlacement {
+  readonly header: HomeCardPlacement;
+  readonly threads: ReadonlyArray<HomeCardPlacement>;
+  readonly more: HomeCardPlacement | null;
+}
+
+const HOME_THREAD_RECENT_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export const PROJECT_FOLDER_PREVIEW_COUNT = 6;
 
@@ -488,6 +513,11 @@ export interface ThreadListProjectFolders {
   }>;
   readonly collapsedKeys: ReadonlySet<string>;
   readonly showAllKeys: ReadonlySet<string>;
+  readonly filter?: HomeThreadFilter;
+  readonly nowMs?: number;
+  readonly temporaryCollapsedKeys?: ReadonlySet<string>;
+  readonly environmentLabelsByFolderKey?: ReadonlyMap<string, string>;
+  readonly useHomeFolderStyling?: boolean;
 }
 
 export interface ThreadListProjectFolder {
@@ -496,8 +526,101 @@ export interface ThreadListProjectFolder {
   readonly startIndex: number;
   readonly rowCount: number;
   readonly hiddenCount: number;
+  readonly totalCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly canShowLess: boolean;
+  readonly environmentLabel?: string | null;
+  readonly useHomeFolderStyling?: boolean;
+}
+
+function resolveWaitingSinceMs(
+  thread: EnvironmentThreadShell,
+  status: ThreadListStatus,
+): number | null {
+  if (status === "input" || status === "action") {
+    if (
+      (!thread.hasPendingUserInput && thread.pendingSubagentRequest !== "user_input") ||
+      thread.pendingUserInputAt == null
+    ) {
+      return null;
+    }
+    const parsed = Date.parse(thread.pendingUserInputAt);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (status === "approval") {
+    if (!thread.hasPendingApprovals) return null;
+    const request = thread.source?.pendingRuntimeRequest;
+    if (request == null || request.kind === "user_input" || request.kind === "auth_refresh") {
+      return null;
+    }
+    const ms = request.createdAt.epochMilliseconds;
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+export function resolveHomeThreadActivity(
+  thread: EnvironmentThreadShell,
+  nowMs: number,
+): HomeThreadActivity {
+  const status = resolveThreadListRowStatus(thread);
+  const tone: HomeThreadTone =
+    status === "working" || status === "preparing"
+      ? "working"
+      : status === "waiting" ||
+          status === "approval" ||
+          status === "input" ||
+          status === "action" ||
+          status === "request" ||
+          status === "limited"
+        ? "waiting"
+        : null;
+  const activityTimestamp = resolveThreadActivityTimestamp(thread) ?? thread.createdAt;
+  const activityMs = Date.parse(activityTimestamp);
+  const recent =
+    tone !== null ||
+    (Number.isFinite(nowMs) &&
+      Number.isFinite(activityMs) &&
+      nowMs - activityMs <= HOME_THREAD_RECENT_WINDOW_MS);
+  return {
+    tone,
+    recent,
+    waitingSinceMs: resolveWaitingSinceMs(thread, status),
+  };
+}
+
+export function filterHomeThreads(
+  threads: readonly EnvironmentThreadShell[],
+  filter: HomeThreadFilter,
+  nowMs: number,
+): { readonly threads: readonly EnvironmentThreadShell[]; readonly counts: HomeThreadCounts } {
+  let working = 0;
+  let waiting = 0;
+  let recent = 0;
+  const filtered: EnvironmentThreadShell[] = [];
+  for (const thread of threads) {
+    const activity = resolveHomeThreadActivity(thread, nowMs);
+    if (activity.tone === "working") working += 1;
+    else if (activity.tone === "waiting") waiting += 1;
+    if (activity.recent) recent += 1;
+    if (
+      filter === "all" ||
+      (filter === "working" && activity.tone === "working") ||
+      (filter === "waiting" && activity.tone === "waiting") ||
+      (filter === "recent" && activity.recent)
+    ) {
+      filtered.push(thread);
+    }
+  }
+  return {
+    threads: filter === "all" ? threads : filtered,
+    counts: {
+      all: threads.length,
+      working,
+      waiting,
+      recent,
+    },
+  };
 }
 
 export function resolveProjectFolderDot(
@@ -524,26 +647,130 @@ export function resolveProjectFolderDot(
   return hasFailed ? "failed" : hasWorking ? "working" : hasUnread ? "unread" : null;
 }
 
-/** Group active threads into boring-mode project folders and slice each folder's preview. */
-function buildProjectFolderSections(input: {
-  readonly projectFolders: ThreadListProjectFolders;
-  readonly activeThreads: ReadonlyArray<EnvironmentThreadShell>;
-  readonly startIndex: number;
-  readonly selectedThreadKey: string | null;
-}): {
-  readonly folders: ThreadListProjectFolder[];
-  readonly visibleThreads: EnvironmentThreadShell[];
-} {
-  const { groups, collapsedKeys, showAllKeys } = input.projectFolders;
+export function resolveHomeProjectFolderDot(
+  threads: ReadonlyArray<ThreadListRowStatusInput>,
+): ProjectFolderDot | null {
+  let hasWorking = false;
+  let hasFailed = false;
+  let hasUnread = false;
+  for (const thread of threads) {
+    const status = resolveThreadListRowStatus(thread);
+    if (
+      status === "waiting" ||
+      status === "approval" ||
+      status === "input" ||
+      status === "action" ||
+      status === "request" ||
+      status === "limited"
+    )
+      return "attention";
+    if (status === "working" || status === "preparing") hasWorking = true;
+    else if (status === "failed") hasFailed = true;
+    else if (status === "ready" && hasUnseenCompletion(thread)) hasUnread = true;
+  }
+  return hasWorking ? "working" : hasFailed ? "failed" : hasUnread ? "unread" : null;
+}
+
+function projectFolderHasMore(
+  folder: Pick<ThreadListProjectFolder, "collapsed" | "hiddenCount" | "canShowLess">,
+): boolean {
+  return (!folder.collapsed && folder.hiddenCount > 0) || folder.canShowLess;
+}
+
+function isCollapsedClusterFolder(
+  folder: Pick<ThreadListProjectFolder, "collapsed" | "rowCount">,
+): boolean {
+  return folder.collapsed && folder.rowCount === 0;
+}
+
+export function deriveHomeCardPlacements(
+  folders: ReadonlyArray<
+    Pick<ThreadListProjectFolder, "collapsed" | "rowCount" | "hiddenCount" | "canShowLess">
+  >,
+): HomeFolderCardPlacement[] {
+  return folders.map((folder, index) => {
+    const hasMore = projectFolderHasMore(folder);
+    if (isCollapsedClusterFolder(folder)) {
+      const prevCluster = index > 0 && isCollapsedClusterFolder(folders[index - 1]!);
+      const nextCluster =
+        index + 1 < folders.length && isCollapsedClusterFolder(folders[index + 1]!);
+      const role: HomeCardRole = prevCluster
+        ? nextCluster
+          ? "middle"
+          : "bottom"
+        : nextCluster
+          ? "top"
+          : "solo";
+      return {
+        header: {
+          role,
+          dividerBefore: prevCluster ? "project" : null,
+          collapsedCluster: true,
+        },
+        threads: [],
+        more: null,
+      };
+    }
+
+    if (!folder.collapsed && folder.rowCount === 0 && !hasMore) {
+      return {
+        header: { role: "solo", dividerBefore: null, collapsedCluster: false },
+        threads: [],
+        more: null,
+      };
+    }
+
+    const threads: HomeCardPlacement[] = [];
+    for (let rowIndex = 0; rowIndex < folder.rowCount; rowIndex += 1) {
+      threads.push({
+        role: !hasMore && rowIndex === folder.rowCount - 1 ? "bottom" : "middle",
+        dividerBefore: rowIndex === 0 ? "firstThread" : "thread",
+        collapsedCluster: false,
+      });
+    }
+    return {
+      header: { role: "top", dividerBefore: null, collapsedCluster: false },
+      threads,
+      more: hasMore ? { role: "bottom", dividerBefore: "more", collapsedCluster: false } : null,
+    };
+  });
+}
+
+function buildProjectFolderGroupIndex(
+  groups: ThreadListProjectFolders["groups"],
+): Map<string, number> {
   const groupIndexByProject = new Map<string, number>();
   groups.forEach((group, index) => {
     for (const ref of group.memberProjectRefs) {
       groupIndexByProject.set(`${ref.environmentId}:${ref.projectId}`, index);
     }
   });
+  return groupIndexByProject;
+}
+
+/** Group active threads into boring-mode project folders and slice each folder's preview. */
+function buildProjectFolderSections(input: {
+  readonly projectFolders: ThreadListProjectFolders;
+  readonly groupIndexByProject: ReadonlyMap<string, number>;
+  readonly activeThreads: ReadonlyArray<EnvironmentThreadShell>;
+  readonly startIndex: number;
+  readonly selectedThreadKey: string | null;
+  readonly autoExpand: boolean;
+  readonly useHomeFolderStyling: boolean;
+}): {
+  readonly folders: ThreadListProjectFolder[];
+  readonly visibleThreads: EnvironmentThreadShell[];
+} {
+  const {
+    groups,
+    collapsedKeys,
+    showAllKeys,
+    temporaryCollapsedKeys,
+    environmentLabelsByFolderKey,
+  } = input.projectFolders;
   const buckets = groups.map((): EnvironmentThreadShell[] => []);
   for (const thread of input.activeThreads) {
-    const idx = groupIndexByProject.get(`${thread.environmentId}:${thread.projectId}`);
+    const idx = input.groupIndexByProject.get(`${thread.environmentId}:${thread.projectId}`);
     if (idx !== undefined) buckets[idx]!.push(thread);
   }
   const folders: ThreadListProjectFolder[] = [];
@@ -551,9 +778,11 @@ function buildProjectFolderSections(input: {
   for (let index = 0; index < groups.length; index += 1) {
     const group = groups[index]!;
     const threads = buckets[index]!;
-    if (threads.length === 0 && !group.keepEmpty) continue;
-    const collapsed = collapsedKeys.has(group.key);
-    const showAll = !collapsed && showAllKeys.has(group.key);
+    if (threads.length === 0 && (input.autoExpand || !group.keepEmpty)) continue;
+    const collapsed = input.autoExpand
+      ? (temporaryCollapsedKeys?.has(group.key) ?? false)
+      : collapsedKeys.has(group.key);
+    const showAll = input.autoExpand ? !collapsed : !collapsed && showAllKeys.has(group.key);
     const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
     const tail = threads.slice(previewCount);
     const isSelected = (thread: EnvironmentThreadShell) =>
@@ -564,14 +793,20 @@ function buildProjectFolderSections(input: {
       ? threads
       : [...threads.slice(0, previewCount), ...tail.filter(isSelected)];
     const hiddenThreads = listsAll ? [] : hidden;
+    const environmentLabel = environmentLabelsByFolderKey?.get(group.key);
     folders.push({
       key: group.key,
       collapsed,
       startIndex: input.startIndex + visibleThreads.length,
       rowCount: shown.length,
       hiddenCount: hiddenThreads.length,
-      dot: resolveProjectFolderDot(hiddenThreads),
-      canShowLess: showAll && hidden.length > 0,
+      totalCount: threads.length,
+      dot: input.useHomeFolderStyling
+        ? resolveHomeProjectFolderDot(hiddenThreads)
+        : resolveProjectFolderDot(hiddenThreads),
+      canShowLess: !input.autoExpand && showAll && hidden.length > 0,
+      ...(environmentLabel ? { environmentLabel } : {}),
+      ...(input.useHomeFolderStyling ? {} : { useHomeFolderStyling: false }),
     });
     visibleThreads.push(...shown);
   }
@@ -801,11 +1036,14 @@ export interface ThreadListItem {
   readonly pinned: boolean;
   readonly wokeAt: string | null;
   readonly isLast: boolean;
+  readonly homeActivity?: HomeThreadActivity;
 }
 
 export interface ThreadListLayout {
   readonly items: ThreadListItem[];
   readonly projectFolders?: ReadonlyArray<ThreadListProjectFolder> | null;
+  readonly homeThreadCounts?: HomeThreadCounts;
+  readonly visibleProjectFolderKeys?: ReadonlyArray<string>;
   readonly hiddenSettledCount: number;
   /** The settled rows the shelf may list, before its visible limit. */
   readonly listedSettledThreads: ReadonlyArray<EnvironmentThreadShell>;
@@ -842,6 +1080,8 @@ export interface ThreadListThreadRow {
   readonly reorderSupported: boolean;
   readonly canMoveUp: boolean;
   readonly canMoveDown: boolean;
+  readonly card?: HomeCardPlacement;
+  readonly homeActivity?: HomeThreadActivity;
 }
 
 export interface ThreadListPendingListItem<
@@ -885,8 +1125,11 @@ export interface ThreadListProjectFolderListItem {
   readonly folderKey: string;
   readonly collapsed: boolean;
   readonly hiddenCount: number;
+  readonly totalCount: number;
   readonly dot: ProjectFolderDot | null;
   readonly disabled: boolean;
+  readonly environmentLabel?: string | null;
+  readonly card?: HomeCardPlacement;
 }
 
 export interface ThreadListProjectFolderMoreListItem {
@@ -894,6 +1137,7 @@ export interface ThreadListProjectFolderMoreListItem {
   readonly key: string;
   readonly folderKey: string;
   readonly hiddenCount: number;
+  readonly card?: HomeCardPlacement;
 }
 
 export type ThreadListRowItem<P extends ThreadListPendingTask = ThreadListPendingTask> =
@@ -906,31 +1150,73 @@ export type ThreadListRowItem<P extends ThreadListPendingTask = ThreadListPendin
   | ThreadListSnoozedShelfListItem
   | ThreadListSettledShelfListItem;
 
-function spliceProjectFolderListItems<Item>(
-  threadItems: ReadonlyArray<Item>,
+function homeCardPlacementsEqual(
+  a: HomeCardPlacement | undefined,
+  b: HomeCardPlacement | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return (
+    a.role === b.role &&
+    a.dividerBefore === b.dividerBefore &&
+    a.collapsedCluster === b.collapsedCluster
+  );
+}
+
+function homeThreadActivitiesEqual(
+  a: HomeThreadActivity | undefined,
+  b: HomeThreadActivity | undefined,
+): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return a.tone === b.tone && a.recent === b.recent && a.waitingSinceMs === b.waitingSinceMs;
+}
+
+function spliceProjectFolderListItems<P extends ThreadListPendingTask>(
+  threadItems: ReadonlyArray<ThreadListRowItem<P>>,
   activeEnd: number,
   folders: ReadonlyArray<ThreadListProjectFolder>,
   shelfDisabled: boolean,
-): Array<Item | ThreadListProjectFolderListItem | ThreadListProjectFolderMoreListItem> {
-  const out: Array<Item | ThreadListProjectFolderListItem | ThreadListProjectFolderMoreListItem> =
-    threadItems.slice(0, folders[0]?.startIndex ?? activeEnd);
-  for (const folder of folders) {
+): Array<ThreadListRowItem<P>> {
+  const placements = deriveHomeCardPlacements(folders);
+  const out: Array<ThreadListRowItem<P>> = threadItems.slice(
+    0,
+    folders[0]?.startIndex ?? activeEnd,
+  );
+  for (let index = 0; index < folders.length; index += 1) {
+    const folder = folders[index]!;
+    const placement = placements[index]!;
+    const includeCard = folder.useHomeFolderStyling !== false;
     out.push({
       type: "list-project-folder",
       key: `list-project-folder:${folder.key}`,
       folderKey: folder.key,
       collapsed: folder.collapsed,
       hiddenCount: folder.hiddenCount,
+      totalCount: folder.totalCount,
       dot: folder.dot,
       disabled: shelfDisabled,
+      ...(folder.environmentLabel !== undefined
+        ? { environmentLabel: folder.environmentLabel }
+        : {}),
+      ...(includeCard ? { card: placement.header } : {}),
     });
-    out.push(...threadItems.slice(folder.startIndex, folder.startIndex + folder.rowCount));
-    if ((!folder.collapsed && folder.hiddenCount > 0) || folder.canShowLess) {
+    const rows = threadItems.slice(folder.startIndex, folder.startIndex + folder.rowCount);
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+      const row = rows[rowIndex]!;
+      out.push(
+        includeCard && row.type === "list-thread"
+          ? { ...row, card: placement.threads[rowIndex]! }
+          : row,
+      );
+    }
+    if (projectFolderHasMore(folder)) {
       out.push({
         type: "list-project-folder-more",
         key: `list-project-folder-more:${folder.key}`,
         folderKey: folder.key,
         hiddenCount: folder.collapsed ? 0 : folder.hiddenCount,
+        ...(includeCard && placement.more !== null ? { card: placement.more } : {}),
       });
     }
   }
@@ -948,15 +1234,19 @@ function projectFolderListItemsAreEqual(
       prev.folderKey === item.folderKey &&
       prev.collapsed === item.collapsed &&
       prev.hiddenCount === item.hiddenCount &&
+      prev.totalCount === item.totalCount &&
       prev.dot === item.dot &&
-      prev.disabled === item.disabled
+      prev.disabled === item.disabled &&
+      prev.environmentLabel === item.environmentLabel &&
+      homeCardPlacementsEqual(prev.card, item.card)
     );
   }
   const prev = previous as ThreadListProjectFolderMoreListItem;
   return (
     prev.type === "list-project-folder-more" &&
     prev.folderKey === item.folderKey &&
-    prev.hiddenCount === item.hiddenCount
+    prev.hiddenCount === item.hiddenCount &&
+    homeCardPlacementsEqual(prev.card, item.card)
   );
 }
 
@@ -1010,7 +1300,9 @@ export function threadListRowsAreEqual<P extends ThreadListPendingTask>(
         previous.hasQueuedMessages === item.hasQueuedMessages &&
         previous.reorderSupported === item.reorderSupported &&
         previous.canMoveUp === item.canMoveUp &&
-        previous.canMoveDown === item.canMoveDown
+        previous.canMoveDown === item.canMoveDown &&
+        homeCardPlacementsEqual(previous.card, item.card) &&
+        homeThreadActivitiesEqual(previous.homeActivity, item.homeActivity)
       );
     case "list-group":
       return (
@@ -1167,6 +1459,7 @@ export function buildThreadListRowItems<P extends ThreadListPendingTask>(input: 
       reorderSupported,
       canMoveUp: move?.canMoveUp === true,
       canMoveDown: move?.canMoveDown === true,
+      ...(item.homeActivity !== undefined ? { homeActivity: item.homeActivity } : {}),
     };
   });
   const pendingItems = input.pendingTasks.map((pendingTask, index): ThreadListRowItem<P> => ({
@@ -1326,15 +1619,23 @@ export function buildThreadListItems(input: {
     sortSections: sortSectionsReusingLast,
   });
 
-  if (foldSearchQuery(input.searchQuery).length > 0) {
+  const isSearching = foldSearchQuery(input.searchQuery).length > 0;
+  let contentOnlyThreadKeys = NO_CONTENT_ONLY_KEYS;
+  let pinnedSource = partition.pinnedThreads;
+  let activeSource = partition.activeThreads;
+  let snoozedSource = partition.snoozedThreads;
+  let settledSource = partition.settledThreads;
+
+  if (isSearching) {
     // Searching lists every match across shelves, in the order the palette and
     // the web sidebar use. Each row keeps its shelf's look.
     const { projectTitleByKey, environmentLabelById } = input;
+    const searchNowMs = projectFolders?.nowMs ?? Date.parse(now);
     const { results, contentMatches } = searchThreadList(
       filterSearchableThreads(partition.searchableThreads),
       input.searchQuery,
       input.messageMatches,
-      Date.parse(now),
+      searchNowMs,
       {
         ...(projectTitleByKey === undefined
           ? {}
@@ -1350,60 +1651,88 @@ export function buildThreadListItems(input: {
             }),
       },
     );
-    const contentOnlyThreadKeys = new Set(
+    contentOnlyThreadKeys = new Set(
       contentMatches.map((thread) =>
         threadSearchMatchKey({ environmentId: thread.environmentId, threadId: thread.id }),
       ),
     );
-    const slim = new Set([...partition.snoozedThreads, ...partition.settledThreads]);
     const snoozedThreads = new Set(partition.snoozedThreads);
     const pinnedThreads = new Set(partition.pinnedThreads);
-    return {
-      items: results.map((thread, index) => ({
-        thread,
-        variant: slim.has(thread) ? "slim" : "card",
-        snoozed: snoozedThreads.has(thread),
-        pinned: pinnedThreads.has(thread),
-        wokeAt: slim.has(thread) ? null : resolveThreadListWokeAt(thread, { now }),
-        isLast: index === results.length - 1,
-      })),
-      hiddenSettledCount: 0,
-      listedSettledThreads: [],
-      workingCount: 0,
-      workingShelfHeaderIndex: null,
-      snoozedCount: 0,
-      snoozedShelfHeaderIndex: null,
-      settledCount: 0,
-      settledShelfHeaderIndex: null,
-      nextSnoozeWakeAt: partition.nextSnoozeWakeAt,
-      contentOnlyThreadKeys,
-    };
+    if (projectFolders === null) {
+      const slim = new Set([...partition.snoozedThreads, ...partition.settledThreads]);
+      return {
+        items: results.map((thread, index) => ({
+          thread,
+          variant: slim.has(thread) ? "slim" : "card",
+          snoozed: snoozedThreads.has(thread),
+          pinned: pinnedThreads.has(thread),
+          wokeAt: slim.has(thread) ? null : resolveThreadListWokeAt(thread, { now }),
+          isLast: index === results.length - 1,
+        })),
+        hiddenSettledCount: 0,
+        listedSettledThreads: [],
+        workingCount: 0,
+        workingShelfHeaderIndex: null,
+        snoozedCount: 0,
+        snoozedShelfHeaderIndex: null,
+        settledCount: 0,
+        settledShelfHeaderIndex: null,
+        nextSnoozeWakeAt: partition.nextSnoozeWakeAt,
+        contentOnlyThreadKeys,
+      };
+    }
+    const activeThreads = new Set(partition.activeThreads);
+    const settledThreads = new Set(partition.settledThreads);
+    pinnedSource = results.filter((thread) => pinnedThreads.has(thread));
+    activeSource = results.filter((thread) => activeThreads.has(thread));
+    snoozedSource = results.filter((thread) => snoozedThreads.has(thread));
+    settledSource = results.filter((thread) => settledThreads.has(thread));
+  }
+
+  const homeFilter: HomeThreadFilter = projectFolders?.filter ?? "all";
+  const isFiltered = projectFolders !== null && homeFilter !== "all";
+  const useHomeFolderStyling =
+    projectFolders !== null && projectFolders.useHomeFolderStyling !== false;
+  const parsedNow = Date.parse(now);
+  const activityNowMs = projectFolders?.nowMs ?? (Number.isFinite(parsedNow) ? parsedNow : 0);
+  const groupIndexByProject =
+    projectFolders !== null ? buildProjectFolderGroupIndex(projectFolders.groups) : null;
+  let homeThreadCounts: HomeThreadCounts | undefined;
+  if (projectFolders !== null && groupIndexByProject !== null) {
+    const eligibleActive = activeSource.filter((thread) =>
+      groupIndexByProject.has(`${thread.environmentId}:${thread.projectId}`),
+    );
+    const filtered = filterHomeThreads(eligibleActive, homeFilter, activityNowMs);
+    homeThreadCounts = filtered.counts;
+    activeSource = filtered.threads;
   }
 
   // A pending reorder can split a group, so its members are put back together.
-  const orderedPinned = adjacentGroupMembers(
-    applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
-  );
+  const orderedPinned =
+    isFiltered || isSearching
+      ? isFiltered
+        ? []
+        : pinnedSource
+      : adjacentGroupMembers(applyPendingThreadOrder(pinnedSource, "pinned", pending));
   const orderedActive =
     projectFolders !== null || workingShelfEnabled
-      ? partition.activeThreads
-      : adjacentGroupMembers(
-          applyPendingThreadOrder(partition.activeThreads, "active", pending),
-          true,
-        );
+      ? activeSource
+      : adjacentGroupMembers(applyPendingThreadOrder(activeSource, "active", pending), true);
   const selectedThreadKey = input.selectedThreadKey ?? null;
   const shelves = deriveThreadListShelves({
-    workingThreads: partition.workingThreads,
-    snoozedThreads: partition.snoozedThreads,
-    settledThreads: partition.settledThreads,
+    workingThreads: isFiltered ? [] : partition.workingThreads,
+    snoozedThreads: isFiltered ? [] : snoozedSource,
+    settledThreads: isFiltered ? [] : settledSource,
     workingShelfExpanded: input.workingShelfExpanded === true,
     snoozedShelfExpanded: input.snoozedShelfExpanded === true,
     settledShelfExpanded: input.settledShelfExpanded !== false,
     workingRouteThreadKey: selectedThreadKey,
     parkedRouteThreadKey: selectedThreadKey,
-    settledLimit: input.settledLimit ?? Number.POSITIVE_INFINITY,
-    isListedSettled: input.isListedSettled,
-    unloadedSettledCount: input.unloadedSettledCount,
+    settledLimit: isSearching
+      ? Number.POSITIVE_INFINITY
+      : (input.settledLimit ?? Number.POSITIVE_INFINITY),
+    isListedSettled: isSearching ? undefined : input.isListedSettled,
+    unloadedSettledCount: isFiltered || isSearching ? 0 : input.unloadedSettledCount,
   });
 
   const items: ThreadListItem[] = [];
@@ -1417,7 +1746,7 @@ export function buildThreadListItems(input: {
   ) => {
     // A closed shelf keeps only the open thread. Its group cannot expand until the shelf opens.
     const grouped =
-      loaded === null || shape.variant === "folder"
+      loaded === null || shape.variant === "folder" || isSearching
         ? { threads: listed, outlines: null, headings: [], ends: null, activeIds: null }
         : layoutThreadGroupSection({
             threads: listed,
@@ -1440,17 +1769,23 @@ export function buildThreadListItems(input: {
         pinned: shape.pinned && thread.pinnedAt != null,
         wokeAt: shape.variant !== "slim" ? resolveThreadListWokeAt(thread, { now }) : null,
         isLast: false,
+        ...(useHomeFolderStyling
+          ? { homeActivity: resolveHomeThreadActivity(thread, activityNowMs) }
+          : {}),
       });
     }
   };
   push("pinned", orderedPinned, { variant: "card", snoozed: false, pinned: true });
   let folders: ThreadListProjectFolder[] | null = null;
-  if (projectFolders !== null) {
+  if (projectFolders !== null && groupIndexByProject !== null) {
     const built = buildProjectFolderSections({
       projectFolders,
+      groupIndexByProject,
       activeThreads: orderedActive,
       startIndex: items.length,
       selectedThreadKey,
+      autoExpand: isSearching || isFiltered,
+      useHomeFolderStyling,
     });
     folders = built.folders;
     push("active", built.visibleThreads, { variant: "folder", snoozed: false, pinned: false });
@@ -1469,14 +1804,14 @@ export function buildThreadListItems(input: {
     "snoozed",
     shelves.visibleSnoozedThreads,
     { variant: "slim", snoozed: true, pinned: false },
-    input.snoozedShelfExpanded ? partition.snoozedThreads : null,
+    input.snoozedShelfExpanded ? snoozedSource : null,
   );
   const settledShelfHeaderIndex = shelves.settledCount > 0 ? items.length : null;
   push(
     "settled",
     shelves.renderedSettledThreads,
     { variant: "slim", snoozed: false, pinned: false },
-    input.settledShelfExpanded !== false ? partition.settledThreads : null,
+    input.settledShelfExpanded !== false ? settledSource : null,
   );
   const last = items.at(-1);
   if (last) {
@@ -1485,6 +1820,8 @@ export function buildThreadListItems(input: {
   return {
     items,
     projectFolders: folders,
+    ...(homeThreadCounts !== undefined ? { homeThreadCounts } : {}),
+    ...(folders !== null ? { visibleProjectFolderKeys: folders.map((folder) => folder.key) } : {}),
     hiddenSettledCount: shelves.hiddenSettledCount,
     listedSettledThreads: shelves.listedSettledThreads,
     workingCount: shelves.workingCount,
@@ -1494,7 +1831,7 @@ export function buildThreadListItems(input: {
     settledCount: shelves.settledCount,
     settledShelfHeaderIndex,
     nextSnoozeWakeAt: partition.nextSnoozeWakeAt,
-    contentOnlyThreadKeys: NO_CONTENT_ONLY_KEYS,
+    contentOnlyThreadKeys,
     groupHeadings,
   };
 }

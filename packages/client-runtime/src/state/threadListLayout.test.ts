@@ -1,11 +1,18 @@
-import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  EnvironmentId,
+  ProjectId,
+  RuntimeRequestId,
+  ThreadId,
+} from "@t3tools/contracts/baseSchemas";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+import * as DateTime from "effect/DateTime";
 import { mSource, type M } from "gt-i18n";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { editedThreadGroup, groupDraft, threadGroupEdits } from "../threadGroupEditor.ts";
 import { previewThreads } from "../threadRowPreviewThreads.ts";
 import { threadGroupEditTargets } from "./threadGroups.ts";
+import { threadSearchMatchKey } from "./threadSearch.ts";
 import { sortActiveThreadsByOrderKey } from "./threadSort.ts";
 // Import through the same entry as the apps so threadList.ts initializes before threadListLayout.ts.
 import {
@@ -13,14 +20,23 @@ import {
   buildThreadListRowItems,
   changeThreadSwipe,
   DEFAULT_THREAD_SWIPES,
+  deriveHomeCardPlacements,
+  filterHomeThreads,
   getThreadListOrderedSection,
   partitionThreadList,
+  resolveHomeProjectFolderDot,
+  resolveHomeThreadActivity,
+  resolveProjectFolderDot,
   resolveThreadGroupHeadingAction,
+  resolveThreadListRowStatus,
   resolveThreadSwipeButtons,
   threadGroupHeadingsEqual,
   threadListRowsAreEqual,
   threadTitleActions,
   type ThreadListItem,
+  type ThreadListProjectFolder,
+  type ThreadListProjectFolderListItem,
+  type ThreadListThreadRow,
 } from "./threadList.ts";
 
 const NOW = "2026-06-02T00:00:00.000Z";
@@ -474,5 +490,690 @@ describe("buildThreadListRowItems time labels", () => {
       before.map((row) => (row.type === "list-thread" ? row.snoozeWakeLabelText : "")),
     ).toEqual([undefined, "5m"]);
     expect(invalidatedRows(before, after)).toBe(2);
+  });
+});
+
+describe("home compact project folders", () => {
+  const nowMs = Date.parse(NOW);
+  const envId = active!.environmentId;
+  const projectA = ProjectId.make("project-a");
+  const projectB = ProjectId.make("project-b");
+  const projectC = ProjectId.make("project-c");
+  const makeThread = (
+    id: string,
+    projectId: ProjectId,
+    overrides: Partial<ThreadListItem["thread"]> = {},
+  ): ThreadListItem["thread"] => ({
+    ...active!,
+    id: ThreadId.make(id),
+    projectId,
+    title: id,
+    pinnedAt: null,
+    settledOverride: null,
+    snoozedUntil: null,
+    latestRun: null,
+    runtime: null,
+    hasPendingApprovals: false,
+    hasPendingUserInput: false,
+    pendingUserInputAt: null,
+    pendingSubagentRequest: null,
+    pendingGuestMessageCount: 0,
+    blockedOnThreadWait: false,
+    connectionPhase: undefined,
+    remoteWorking: undefined,
+    pendingBackgroundTasks: [],
+    lastVisitedAt: "2026-06-01T23:00:00.000Z",
+    latestUserMessageAt: "2026-06-01T20:00:00.000Z",
+    latestUserAuthoredMessageAt: "2026-06-01T20:00:00.000Z",
+    createdAt: "2026-05-01T00:00:00.000Z",
+    updatedAt: "2026-06-01T20:00:00.000Z",
+    source: { ...active!.source, pendingRuntimeRequest: null, latestRunQuiet: false },
+    ...overrides,
+  });
+  const makeGroup = (key: string, projectId: ProjectId) => ({
+    key,
+    memberProjectRefs: [{ environmentId: envId, projectId }],
+  });
+
+  it("clusters adjacent collapsed folders, splits on expand, and re-clusters on collapse", () => {
+    const groups = [makeGroup("a", projectA), makeGroup("b", projectB), makeGroup("c", projectC)];
+    const threads = [
+      makeThread("a-1", projectA),
+      makeThread("b-1", projectB, { latestUserAuthoredMessageAt: "2026-06-01T21:00:00.000Z" }),
+      makeThread("b-2", projectB, { latestUserAuthoredMessageAt: "2026-06-01T20:00:00.000Z" }),
+      makeThread("c-1", projectC),
+    ];
+    const cardsOf = (collapsedKeys: ReadonlySet<string>) => {
+      const layout = buildThreadListItems({
+        threads,
+        environmentId: envId,
+        searchQuery: "",
+        now: NOW,
+        projectFolders: { groups, collapsedKeys, showAllKeys: new Set(), nowMs },
+      });
+      return buildThreadListRowItems({ ...layout, pendingTasks: [] }).map((row) =>
+        row.type === "list-project-folder"
+          ? [row.folderKey, row.card]
+          : row.type === "list-thread"
+            ? [row.item.thread.id, row.card]
+            : [row.type, undefined],
+      );
+    };
+
+    const allCollapsed = [
+      ["a", { role: "top", dividerBefore: null, collapsedCluster: true }],
+      ["b", { role: "middle", dividerBefore: "project", collapsedCluster: true }],
+      ["c", { role: "bottom", dividerBefore: "project", collapsedCluster: true }],
+    ];
+    expect(cardsOf(new Set(["a", "b", "c"]))).toEqual(allCollapsed);
+    expect(cardsOf(new Set(["a", "c"]))).toEqual([
+      ["a", { role: "solo", dividerBefore: null, collapsedCluster: true }],
+      ["b", { role: "top", dividerBefore: null, collapsedCluster: false }],
+      ["b-1", { role: "middle", dividerBefore: "firstThread", collapsedCluster: false }],
+      ["b-2", { role: "bottom", dividerBefore: "thread", collapsedCluster: false }],
+      ["c", { role: "solo", dividerBefore: null, collapsedCluster: true }],
+    ]);
+    expect(cardsOf(new Set(["a", "b", "c"]))).toEqual(allCollapsed);
+
+    expect(
+      deriveHomeCardPlacements([
+        { collapsed: false, rowCount: 0, hiddenCount: 0, canShowLess: false },
+        { collapsed: false, rowCount: 6, hiddenCount: 2, canShowLess: false },
+      ]),
+    ).toEqual([
+      {
+        header: { role: "solo", dividerBefore: null, collapsedCluster: false },
+        threads: [],
+        more: null,
+      },
+      {
+        header: { role: "top", dividerBefore: null, collapsedCluster: false },
+        threads: [
+          { role: "middle", dividerBefore: "firstThread", collapsedCluster: false },
+          { role: "middle", dividerBefore: "thread", collapsedCluster: false },
+          { role: "middle", dividerBefore: "thread", collapsedCluster: false },
+          { role: "middle", dividerBefore: "thread", collapsedCluster: false },
+          { role: "middle", dividerBefore: "thread", collapsedCluster: false },
+          { role: "middle", dividerBefore: "thread", collapsedCluster: false },
+        ],
+        more: { role: "bottom", dividerBefore: "more", collapsedCluster: false },
+      },
+    ]);
+  });
+
+  it("does not merge a collapsed folder that retains the selected thread with adjacent collapsed folders", () => {
+    const groups = [makeGroup("a", projectA), makeGroup("b", projectB), makeGroup("c", projectC)];
+    const threads = [
+      makeThread("a-1", projectA),
+      makeThread("b-selected", projectB),
+      makeThread("c-1", projectC),
+    ];
+    const layout = buildThreadListItems({
+      threads,
+      environmentId: envId,
+      searchQuery: "",
+      now: NOW,
+      selectedThreadKey: `${envId}:b-selected`,
+      projectFolders: {
+        groups,
+        collapsedKeys: new Set(["a", "b", "c"]),
+        showAllKeys: new Set(),
+        nowMs,
+      },
+    });
+    const rows = buildThreadListRowItems({ ...layout, pendingTasks: [] });
+    expect(
+      rows.map((row) =>
+        row.type === "list-project-folder"
+          ? [row.folderKey, row.totalCount, row.hiddenCount, row.card]
+          : row.type === "list-thread"
+            ? [row.item.thread.id, row.card]
+            : [row.type, undefined],
+      ),
+    ).toEqual([
+      ["a", 1, 1, { role: "solo", dividerBefore: null, collapsedCluster: true }],
+      ["b", 1, 0, { role: "top", dividerBefore: null, collapsedCluster: false }],
+      ["b-selected", { role: "bottom", dividerBefore: "firstThread", collapsedCluster: false }],
+      ["c", 1, 1, { role: "solo", dividerBefore: null, collapsedCluster: true }],
+    ]);
+  });
+
+  it("flags attention past the preview limit, fast-filters waiting rows, and keeps search grouped with message matches", () => {
+    const approvalAt = "2026-06-01T23:40:00.000Z";
+    const approvalRequest = {
+      id: RuntimeRequestId.make("req-approval"),
+      kind: "command" as const,
+      createdAt: DateTime.makeUnsafe(approvalAt),
+    };
+    const historyThreads = Array.from({ length: 6 }, (_, index) =>
+      makeThread(`history-${index + 1}`, projectA, {
+        latestUserAuthoredMessageAt: `2026-06-01T23:0${6 - index}:00.000Z`,
+        latestUserMessageAt: `2026-05-20T00:00:00.000Z`,
+        updatedAt: `2026-05-20T00:00:00.000Z`,
+      }),
+    );
+    const waitingSeventh = makeThread("waiting-7", projectA, {
+      title: "Deploy pipeline",
+      latestUserAuthoredMessageAt: "2026-06-01T22:00:00.000Z",
+      latestUserMessageAt: "2026-05-20T00:00:00.000Z",
+      updatedAt: "2026-05-20T00:00:00.000Z",
+      hasPendingApprovals: true,
+      source: { ...active!.source, pendingRuntimeRequest: approvalRequest },
+    });
+    const pinnedThread = makeThread("pinned-row", projectA, { pinnedAt: NOW });
+    const settledThread = makeThread("settled-row", projectA, { settledOverride: "settled" });
+    const snoozedThread = makeThread("snoozed-row", projectA, {
+      snoozedUntil: "2026-06-03T00:00:00.000Z",
+    });
+    const msgOnlyMatch = makeThread("msg-hit", projectB, {
+      title: "Unrelated title",
+      hasPendingApprovals: true,
+      source: { ...active!.source, pendingRuntimeRequest: approvalRequest },
+    });
+    const threads = [
+      ...historyThreads,
+      waitingSeventh,
+      pinnedThread,
+      settledThread,
+      snoozedThread,
+      msgOnlyMatch,
+    ];
+    const groups = [makeGroup("a", projectA), makeGroup("b", projectB)];
+
+    const collapsedAll = buildThreadListItems({
+      threads,
+      environmentId: envId,
+      searchQuery: "",
+      now: NOW,
+      projectFolders: {
+        groups,
+        collapsedKeys: new Set(["a", "b"]),
+        showAllKeys: new Set(),
+        filter: "all",
+        nowMs,
+      },
+    });
+    expect(collapsedAll.projectFolders?.[0]).toMatchObject({
+      key: "a",
+      collapsed: true,
+      dot: "attention",
+      totalCount: 7,
+      hiddenCount: 7,
+    });
+    expect(collapsedAll.homeThreadCounts).toEqual({
+      all: 8,
+      working: 0,
+      waiting: 2,
+      recent: 2,
+    });
+
+    const expandedWaiting = buildThreadListItems({
+      threads,
+      environmentId: envId,
+      searchQuery: "",
+      now: NOW,
+      projectFolders: {
+        groups,
+        collapsedKeys: new Set(["a", "b"]),
+        showAllKeys: new Set(),
+        filter: "waiting",
+        nowMs,
+      },
+    });
+    expect(expandedWaiting.items.map((item) => item.thread.id)).toEqual(["waiting-7", "msg-hit"]);
+    expect(expandedWaiting.homeThreadCounts).toEqual({
+      all: 8,
+      working: 0,
+      waiting: 2,
+      recent: 2,
+    });
+    expect(expandedWaiting.visibleProjectFolderKeys).toEqual(["a", "b"]);
+    expect(expandedWaiting.snoozedCount).toBe(0);
+    expect(expandedWaiting.settledCount).toBe(0);
+
+    const tempCollapsed = buildThreadListItems({
+      threads,
+      environmentId: envId,
+      searchQuery: "",
+      now: NOW,
+      projectFolders: {
+        groups,
+        collapsedKeys: new Set(),
+        temporaryCollapsedKeys: new Set(["a"]),
+        showAllKeys: new Set(),
+        filter: "waiting",
+        nowMs,
+      },
+    });
+    expect(tempCollapsed.items.map((item) => item.thread.id)).toEqual(["msg-hit"]);
+    expect(tempCollapsed.projectFolders?.[0]).toMatchObject({
+      key: "a",
+      collapsed: true,
+      dot: "attention",
+      totalCount: 1,
+    });
+
+    const msgKey = threadSearchMatchKey({
+      environmentId: envId,
+      threadId: ThreadId.make("msg-hit"),
+    });
+    const searched = buildThreadListItems({
+      threads,
+      environmentId: envId,
+      searchQuery: "deploy",
+      messageMatches: new Map([[msgKey, { leads: true }]]),
+      now: NOW,
+      projectFolders: {
+        groups,
+        collapsedKeys: new Set(["a", "b"]),
+        showAllKeys: new Set(),
+        filter: "waiting",
+        nowMs,
+      },
+    });
+    expect(searched.projectFolders?.map((folder) => folder.key)).toEqual(["a", "b"]);
+    expect(searched.items.map((item) => item.thread.id)).toEqual(["waiting-7", "msg-hit"]);
+    expect(searched.contentOnlyThreadKeys.has(msgKey)).toBe(true);
+    expect(searched.homeThreadCounts).toEqual({
+      all: 2,
+      working: 0,
+      waiting: 2,
+      recent: 2,
+    });
+  });
+
+  it("classifies all 13 statuses, 24h boundary, reliable waiting starts, home dot priority, and row equality", () => {
+    const baseRuntime = {
+      activeRunId: null,
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: null,
+      lastError: null,
+      lastErrorClass: null,
+      lastErrorCode: null,
+      updatedAt: "2026-06-01T23:59:00.000Z",
+    };
+    const userInputAt = "2026-06-01T23:50:00.000Z";
+    const approvalAt = "2026-06-01T23:45:00.000Z";
+    const statusSamples = [
+      [
+        "connecting",
+        {
+          runtime: { ...baseRuntime, status: "running" as const },
+          connectionPhase: "connecting" as const,
+        },
+        null,
+        null,
+      ],
+      [
+        "reconnecting",
+        {
+          runtime: { ...baseRuntime, status: "running" as const },
+          connectionPhase: "reconnecting" as const,
+        },
+        null,
+        null,
+      ],
+      [
+        "offline",
+        {
+          runtime: { ...baseRuntime, status: "running" as const },
+          connectionPhase: "offline" as const,
+        },
+        null,
+        null,
+      ],
+      [
+        "approval",
+        {
+          hasPendingApprovals: true,
+          source: {
+            ...active!.source,
+            pendingRuntimeRequest: {
+              id: RuntimeRequestId.make("r-1"),
+              kind: "command" as const,
+              createdAt: DateTime.makeUnsafe(approvalAt),
+            },
+          },
+        },
+        "waiting",
+        Date.parse(approvalAt),
+      ],
+      [
+        "input",
+        { hasPendingUserInput: true, pendingUserInputAt: userInputAt },
+        "waiting",
+        Date.parse(userInputAt),
+      ],
+      [
+        "action",
+        {
+          hasPendingUserInput: true,
+          pendingUserInputAt: userInputAt,
+          pendingBackgroundTasks: [
+            {
+              ...active!.pendingBackgroundTasks[0]!,
+              kind: "command" as const,
+              needsUserAction: true,
+              needsUserActionAt: userInputAt,
+            },
+          ],
+        },
+        "waiting",
+        Date.parse(userInputAt),
+      ],
+      ["request", { pendingGuestMessageCount: 1 }, "waiting", null],
+      ["preparing", { runtime: { ...baseRuntime, status: "preparing" as const } }, "working", null],
+      ["working", { runtime: { ...baseRuntime, status: "running" as const } }, "working", null],
+      [
+        "waiting",
+        {
+          runtime: { ...baseRuntime, status: "idle" as const },
+          latestRun: {
+            runId: "run-1" as never,
+            status: "completed" as const,
+            requestedAt: "2026-06-01T23:00:00.000Z",
+            startedAt: "2026-06-01T23:01:00.000Z",
+            completedAt: null,
+            assistantMessageId: null,
+          },
+        },
+        "waiting",
+        null,
+      ],
+      [
+        "failed",
+        {
+          runtime: {
+            ...baseRuntime,
+            status: "failed" as const,
+            lastErrorClass: "provider_error" as const,
+          },
+        },
+        null,
+        null,
+      ],
+      [
+        "limited",
+        {
+          runtime: {
+            ...baseRuntime,
+            status: "failed" as const,
+            lastErrorClass: "usage_limit" as const,
+          },
+        },
+        "waiting",
+        null,
+      ],
+      ["ready", {}, null, null],
+    ] as const;
+
+    for (const [expectedStatus, overrides, expectedTone, expectedWaitMs] of statusSamples) {
+      const sample = makeThread(`status-${expectedStatus}`, projectA, overrides);
+      expect(resolveThreadListRowStatus(sample)).toBe(expectedStatus);
+      const activity = resolveHomeThreadActivity(sample, nowMs);
+      expect(activity.tone).toBe(expectedTone);
+      expect(activity.waitingSinceMs).toBe(expectedWaitMs);
+    }
+
+    const subagentApproval = makeThread("sub-approval", projectA, {
+      pendingSubagentRequest: "approval",
+      updatedAt: "2026-06-01T23:59:00.000Z",
+    });
+    expect(resolveHomeThreadActivity(subagentApproval, nowMs)).toMatchObject({
+      tone: "waiting",
+      waitingSinceMs: null,
+    });
+
+    const deniedAction = makeThread("denied-action", projectA, {
+      lastVisitedAt: "2026-06-01T22:00:00.000Z",
+      latestRun: {
+        runId: "run-denied" as never,
+        status: "completed",
+        requestedAt: "2026-06-01T23:00:00.000Z",
+        startedAt: "2026-06-01T23:00:00.000Z",
+        completedAt: "2026-06-01T23:05:00.000Z",
+        assistantMessageId: null,
+      },
+      source: { ...active!.source, latestRunPermissionDenied: true },
+    });
+    expect(resolveThreadListRowStatus(deniedAction)).toBe("action");
+    expect(resolveHomeThreadActivity(deniedAction, nowMs).waitingSinceMs).toBeNull();
+
+    const isoAt = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+    const exactly24h = makeThread("exact-24h", projectA, {
+      latestUserMessageAt: isoAt(nowMs - 86_400_000),
+      updatedAt: isoAt(nowMs - 86_400_000),
+    });
+    const past24h = makeThread("past-24h", projectA, {
+      latestUserMessageAt: isoAt(nowMs - 86_400_001),
+      updatedAt: isoAt(nowMs - 86_400_001),
+    });
+    const invalidTs = makeThread("invalid-ts", projectA, {
+      latestUserMessageAt: null,
+      updatedAt: "invalid",
+      createdAt: "invalid",
+    });
+    const activeOld = makeThread("active-old", projectA, {
+      latestUserMessageAt: isoAt(nowMs - 10 * 86_400_000),
+      updatedAt: isoAt(nowMs - 10 * 86_400_000),
+      runtime: { ...baseRuntime, status: "running" },
+    });
+    expect(resolveHomeThreadActivity(exactly24h, nowMs).recent).toBe(true);
+    expect(resolveHomeThreadActivity(past24h, nowMs).recent).toBe(false);
+    expect(resolveHomeThreadActivity(invalidTs, nowMs).recent).toBe(false);
+    expect(resolveHomeThreadActivity(activeOld, nowMs).recent).toBe(true);
+
+    expect(filterHomeThreads([exactly24h, past24h, activeOld], "recent", nowMs).counts).toEqual({
+      all: 3,
+      working: 1,
+      waiting: 0,
+      recent: 2,
+    });
+
+    const failedThread = makeThread("dot-failed", projectA, {
+      runtime: { ...baseRuntime, status: "failed", lastErrorClass: "provider_error" },
+    });
+    const workingThread = makeThread("dot-working", projectA, {
+      runtime: { ...baseRuntime, status: "running" },
+    });
+    const waitingThread = makeThread("dot-waiting", projectA, {
+      runtime: { ...baseRuntime, status: "idle" },
+    });
+    const unreadThread = makeThread("dot-unread", projectA, {
+      lastVisitedAt: "2026-06-01T22:00:00.000Z",
+      latestRun: {
+        runId: "run-done" as never,
+        status: "completed",
+        requestedAt: "2026-06-01T23:00:00.000Z",
+        startedAt: "2026-06-01T23:00:00.000Z",
+        completedAt: "2026-06-01T23:10:00.000Z",
+        assistantMessageId: null,
+      },
+    });
+    expect(resolveProjectFolderDot([failedThread, workingThread, waitingThread])).toBe("failed");
+    expect(resolveHomeProjectFolderDot([failedThread, waitingThread])).toBe("attention");
+    expect(resolveHomeProjectFolderDot([failedThread, workingThread])).toBe("working");
+    expect(resolveHomeProjectFolderDot([failedThread, unreadThread])).toBe("failed");
+    expect(resolveHomeProjectFolderDot([unreadThread])).toBe("unread");
+    expect(resolveHomeProjectFolderDot([makeThread("dot-clean", projectA)])).toBeNull();
+
+    const legacyFolders: readonly ThreadListProjectFolder[] = buildThreadListItems({
+      threads: [failedThread, workingThread],
+      environmentId: envId,
+      searchQuery: "",
+      now: NOW,
+      projectFolders: {
+        groups: [makeGroup("a", projectA)],
+        collapsedKeys: new Set(["a"]),
+        showAllKeys: new Set(),
+        useHomeFolderStyling: false,
+        nowMs,
+      },
+    }).projectFolders!;
+    expect(legacyFolders[0]?.dot).toBe("failed");
+
+    const folderRow: ThreadListProjectFolderListItem = {
+      type: "list-project-folder",
+      key: "list-project-folder:a",
+      folderKey: "a",
+      collapsed: true,
+      hiddenCount: 2,
+      totalCount: 2,
+      dot: "working",
+      disabled: false,
+      environmentLabel: "Mac",
+      card: { role: "solo", dividerBefore: null, collapsedCluster: true },
+    };
+    expect(
+      threadListRowsAreEqual(folderRow, {
+        ...folderRow,
+        card: { role: "solo", dividerBefore: null, collapsedCluster: true },
+      }),
+    ).toBe(true);
+    expect(threadListRowsAreEqual(folderRow, { ...folderRow, totalCount: 3 })).toBe(false);
+    expect(threadListRowsAreEqual(folderRow, { ...folderRow, environmentLabel: "Linux" })).toBe(
+      false,
+    );
+    expect(
+      threadListRowsAreEqual(folderRow, {
+        ...folderRow,
+        card: { role: "top", dividerBefore: null, collapsedCluster: true },
+      }),
+    ).toBe(false);
+    expect(
+      threadListRowsAreEqual(folderRow, {
+        ...folderRow,
+        card: { role: "solo", dividerBefore: "project", collapsedCluster: true },
+      }),
+    ).toBe(false);
+    expect(
+      threadListRowsAreEqual(folderRow, {
+        ...folderRow,
+        card: { role: "solo", dividerBefore: null, collapsedCluster: false },
+      }),
+    ).toBe(false);
+
+    const threadRow: ThreadListThreadRow = {
+      type: "list-thread",
+      key: `list-thread:${envId}:row`,
+      item: {
+        thread: exactly24h,
+        variant: "folder",
+        snoozed: false,
+        pinned: false,
+        wokeAt: null,
+        isLast: true,
+      },
+      snoozeWakeLabelText: undefined,
+      timeLabel: "1d",
+      showTrailingDivider: false,
+      hasQueuedMessages: false,
+      reorderSupported: false,
+      canMoveUp: false,
+      canMoveDown: false,
+      card: { role: "bottom", dividerBefore: "firstThread", collapsedCluster: false },
+      homeActivity: { tone: null, recent: true, waitingSinceMs: null },
+    };
+    expect(
+      threadListRowsAreEqual(threadRow, {
+        ...threadRow,
+        card: { role: "bottom", dividerBefore: "firstThread", collapsedCluster: false },
+        homeActivity: { tone: null, recent: true, waitingSinceMs: null },
+      }),
+    ).toBe(true);
+    expect(
+      threadListRowsAreEqual(threadRow, {
+        ...threadRow,
+        homeActivity: { tone: "waiting", recent: true, waitingSinceMs: null },
+      }),
+    ).toBe(false);
+    expect(
+      threadListRowsAreEqual(threadRow, {
+        ...threadRow,
+        homeActivity: { tone: null, recent: false, waitingSinceMs: null },
+      }),
+    ).toBe(false);
+    expect(
+      threadListRowsAreEqual(threadRow, {
+        ...threadRow,
+        homeActivity: { tone: null, recent: true, waitingSinceMs: nowMs },
+      }),
+    ).toBe(false);
+    expect(
+      threadListRowsAreEqual(threadRow, {
+        ...threadRow,
+        card: { role: "middle", dividerBefore: "firstThread", collapsedCluster: false },
+      }),
+    ).toBe(false);
+  });
+
+  it("keeps snoozed and settled search matches aligned with shelf expanded state", () => {
+    const snoozedMatch = makeThread("snoozed-hit", projectA, {
+      title: "Alpha snoozed",
+      snoozedUntil: "2026-06-03T00:00:00.000Z",
+    });
+    const settledMatch = makeThread("settled-hit", projectA, {
+      title: "Alpha settled",
+      settledOverride: "settled",
+    });
+    const runSearch = (expanded: boolean) => {
+      const layout = buildThreadListItems({
+        threads: [snoozedMatch, settledMatch],
+        environmentId: envId,
+        searchQuery: "alpha",
+        now: NOW,
+        snoozedShelfExpanded: expanded,
+        settledShelfExpanded: expanded,
+        projectFolders: {
+          groups: [makeGroup("a", projectA)],
+          collapsedKeys: new Set(),
+          showAllKeys: new Set(),
+          filter: "all",
+          nowMs,
+        },
+      });
+      const rows = buildThreadListRowItems({
+        ...layout,
+        pendingTasks: [],
+        snoozedShelfExpanded: expanded,
+        settledShelfExpanded: expanded,
+      });
+      return { layout, rows };
+    };
+
+    const collapsed = runSearch(false);
+    expect(collapsed.layout.snoozedCount).toBe(1);
+    expect(collapsed.layout.settledCount).toBe(1);
+    expect(collapsed.layout.items).toEqual([]);
+    expect(
+      collapsed.rows.map((row) =>
+        row.type === "list-thread"
+          ? row.item.thread.id
+          : row.type === "list-snoozed-shelf" || row.type === "list-settled-shelf"
+            ? [row.type, row.count, row.expanded]
+            : row.type,
+      ),
+    ).toEqual([
+      ["list-snoozed-shelf", 1, false],
+      ["list-settled-shelf", 1, false],
+    ]);
+
+    const expanded = runSearch(true);
+    expect(expanded.layout.snoozedCount).toBe(1);
+    expect(expanded.layout.settledCount).toBe(1);
+    expect(
+      expanded.rows.map((row) =>
+        row.type === "list-thread"
+          ? row.item.thread.id
+          : row.type === "list-snoozed-shelf" || row.type === "list-settled-shelf"
+            ? [row.type, row.count, row.expanded]
+            : row.type,
+      ),
+    ).toEqual([
+      ["list-snoozed-shelf", 1, true],
+      "snoozed-hit",
+      ["list-settled-shelf", 1, true],
+      "settled-hit",
+    ]);
   });
 });

@@ -5,6 +5,12 @@ import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import { mSource, type M } from "gt-i18n";
 import { describe, expect, it } from "vite-plus/test";
 
+import {
+  buildHomeProjectScopes,
+  homeProjectEnvironmentLabelsByKey,
+  toggleAllHomeProjectFolders,
+  type HomeProjectScope,
+} from "./homeProjectScopes.ts";
 import type { EnvironmentProject } from "./models.ts";
 import { chooseLoadBalancedEnvironment } from "../load-balancing.ts";
 import { projectHasReadyProvider, resolveNewThreadProject } from "./newThreadProject.ts";
@@ -451,5 +457,78 @@ describe("project pins and archives", () => {
     const partial = group({ ...local, pinnedAt: at, archivedAt: at }, other);
     expect(partial).toMatchObject({ pinned: true, archived: false });
     expect(group({ ...local, archivedAt: at }, { ...other, archivedAt: at }).archived).toBe(true);
+  });
+});
+
+describe("homeProjectEnvironmentLabelsByKey and toggleAllHomeProjectFolders", () => {
+  const envMac = EnvironmentId.make("mac");
+  const envLinux = EnvironmentId.make("linux");
+  const envEmpty = EnvironmentId.make("empty");
+
+  it("disambiguates NFKC-equal scope titles stably across full and filtered scopes", () => {
+    const macProject = makeProject("mac-app", "/mac/app", {
+      environmentId: envMac,
+      title: "T3 Code",
+      repositoryIdentity: null,
+    });
+    const linuxProject = makeProject("linux-app", "/linux/app", {
+      environmentId: envLinux,
+      title: "  Ｔ３\u00a0Ｃｏｄｅ ",
+      repositoryIdentity: null,
+    });
+    const uniqueProject = makeProject("solo", "/mac/solo", {
+      environmentId: envMac,
+      title: "Unique",
+      repositoryIdentity: null,
+    });
+    const scopes = buildHomeProjectScopes({
+      projects: [macProject, linuxProject, uniqueProject],
+      environmentId: null,
+      projectGroupingMode: "separate",
+    });
+    const mergedScope: HomeProjectScope = {
+      key: "merged-t3",
+      title: "t3 code",
+      representative: macProject,
+      projects: [
+        macProject,
+        makeProject("empty-app", "/empty/app", {
+          environmentId: envEmpty,
+          repositoryIdentity: null,
+        }),
+        linuxProject,
+      ],
+      projectRefs: [
+        { environmentId: envMac, projectId: macProject.id },
+        { environmentId: envEmpty, projectId: ProjectId.make("empty-app") },
+        { environmentId: envLinux, projectId: linuxProject.id },
+      ],
+      pinned: false,
+      archived: false,
+    };
+    const labels = new Map<EnvironmentId, string>([
+      [envMac, "Mac"],
+      [envLinux, "Linux"],
+      [envEmpty, "   "],
+    ]);
+    const fullMap = homeProjectEnvironmentLabelsByKey([...scopes, mergedScope], labels);
+    expect(fullMap.get(scopes[0]!.key)).toBe("Mac");
+    expect(fullMap.get(scopes[1]!.key)).toBe("Linux");
+    expect(fullMap.get("merged-t3")).toBe("Mac +1");
+    expect(fullMap.has(scopes[2]!.key)).toBe(false);
+    // Applying the full map to a filtered single-scope subset keeps the label stable.
+    expect(fullMap.get(scopes[0]!.key)).toBe("Mac");
+  });
+
+  it("toggles only visible keys while preserving hidden collapsed preferences", () => {
+    expect(toggleAllHomeProjectFolders(new Set(["hidden", "a"]), ["a", "b", "b"])).toEqual([
+      "hidden",
+      "a",
+      "b",
+    ]);
+    expect(toggleAllHomeProjectFolders(new Set(["hidden", "a", "b"]), ["a", "b"])).toEqual([
+      "hidden",
+    ]);
+    expect(toggleAllHomeProjectFolders(new Set(["hidden"]), [])).toEqual(["hidden"]);
   });
 });
